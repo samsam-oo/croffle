@@ -10,8 +10,8 @@ export interface IdText {
   readonly title: string;
   readonly one: string;
   readonly placeholder: string;
-  /** What an empty list means. */
-  readonly empty: string;
+  /** What an empty list means, when that is not plain. */
+  readonly empty?: string;
   /** The list keeps its entries out instead of letting them in. */
   readonly blocks?: boolean;
 }
@@ -81,7 +81,9 @@ export function IdList({
             ref={field}
             label={text.title}
             problem={problem}
-            {...(ids.length === 0 ? { help: text.empty } : {})}
+            {...(ids.length === 0 && text.empty !== undefined
+              ? { help: text.empty }
+              : {})}
             placeholder={text.placeholder}
             value={typed}
             disabled={disabled}
@@ -147,19 +149,16 @@ export const ID_TEXTS: Readonly<
       title: "Channel IDs",
       one: "channel",
       placeholder: "Channel ID",
-      empty: "Where the bot reads and writes.",
     },
     users: {
       title: "User IDs",
       one: "user",
       placeholder: "User ID",
-      empty: "Who may talk to the bot.",
     },
     roles: {
       title: "Role IDs",
       one: "role",
       placeholder: "Role ID",
-      empty: "Optional. Their members may, too, but not in direct messages.",
     },
   },
   slack: {
@@ -167,14 +166,12 @@ export const ID_TEXTS: Readonly<
       title: "Channel IDs",
       one: "channel",
       placeholder: "C0123456789",
-      empty: "Where the bot reads and writes.",
     },
     users: {
       title: "Member IDs",
       one: "member",
       placeholder: "U0123456789",
-      empty: "Who may talk to the bot.",
     },
-    roles: { title: "", one: "", placeholder: "", empty: "" },
+    roles: { title: "", one: "", placeholder: "" },
   },
 };

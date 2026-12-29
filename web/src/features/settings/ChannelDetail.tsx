@@ -61,7 +61,6 @@ export function statusText(
       ? { label: "Starting", variant: "secondary", help: null }
       : { label: "Off", variant: "secondary", help: null };
   }
-  const name = api.PROVIDERS[config.provider];
   switch (status) {
     case "connected":
       return {
@@ -75,7 +74,7 @@ export function statusText(
       return {
         label: "Reconnecting",
         variant: "warning",
-        help: `The connection to ${name} was lost. The engine keeps trying.`,
+        help: null,
       };
     case "error":
       return {
@@ -83,14 +82,14 @@ export function statusText(
         variant: "destructive",
         help:
           config.provider === "discord"
-            ? "Discord refused the connection. Check that Message Content Intent is on, or replace the token."
-            : `${name} refused the connection. Check the app's settings there, or replace the credentials.`,
+            ? "Turn on Message Content Intent or replace the token."
+            : "Check the app's settings or replace the credentials.",
       };
     case "disabled":
       return {
         label: "Not running",
         variant: "warning",
-        help: "If this stays, the device that set this channel up is no longer paired. Replace the credentials to run it from this device.",
+        help: "If this stays, its device is no longer paired. Replace the credentials.",
       };
   }
 }
@@ -379,10 +378,7 @@ function Grants({ config, bots, labels, onChange }: GrantsProps) {
 /** What each bot may do by itself with an outgoing webhook. */
 function WebhookBots(props: GrantsProps) {
   return (
-    <SettingsSection
-      title="What bots can do on their own"
-      description="When a chat or a schedule asks for it."
-    >
+    <SettingsSection title="What bots can do on their own">
       <SettingsGroup>
         <Grants {...props} />
       </SettingsGroup>
@@ -435,8 +431,8 @@ function RemoveChannel({
         <Confirm
           question={
             api.isChat(provider)
-              ? `Remove ${name}? The bot leaves ${api.PROVIDERS[provider]} at once, and the engine forgets its token and rules.`
-              : `Remove ${name}? It stops at once, and the engine forgets its ${provider === "incoming" ? "address and secret" : "address"}.`
+              ? `Remove ${name}? This deletes its token and rules.`
+              : `Remove ${name}? This deletes its ${provider === "incoming" ? "address and secret" : "address"}.`
           }
           confirm="Remove"
           keep="Keep"
@@ -490,10 +486,7 @@ function AddressSection({ id }: { readonly id: string }) {
             POST a JSON object, signed in X-Hub-Signature-256 as GitHub does.
           </li>
           <li>Give each event a new X-GitHub-Delivery or X-Delivery-Id.</li>
-          <li>
-            Senders must be on a private network, unless the engine’s operator
-            lets services on the internet send here.
-          </li>
+          <li>By default, senders must be on a private network.</li>
         </ul>
       </Disclosure>
     </SettingsSection>
@@ -511,14 +504,7 @@ function InstructionsSection({
   readonly onCommit: (instructions: string) => void;
 }) {
   return (
-    <SettingsSection
-      title="Instructions"
-      description={
-        hook
-          ? "What to do with each event. Results are not shown in chat or posted back."
-          : "How the bot should answer here. It decides which context, memory, and tools help, within the settings above."
-      }
-    >
+    <SettingsSection title="Instructions">
       <SettingsGroup>
         <Instructions
           value={value}
@@ -604,10 +590,10 @@ function AnsweringBot({
         {next === undefined ? null : (
           <div className="px-3 py-2">
             <Confirm
-              question={`Switch from ${owner} to ${name}? ${name} does not see ${
+              question={`Switch from ${owner} to ${name}? ${
                 api.isChat(config.provider)
-                  ? `earlier conversations, messages still waiting get no answer, and platform history is turned off for all channels. Memory and profile settings stay: where memory is on, answers use ${name}’s own notes. What bots may do on their own stays the same.`
-                  : "earlier events, and events still waiting are dropped."
+                  ? "Earlier conversations and waiting messages are dropped."
+                  : "Events still waiting are dropped."
               }`}
               confirm="Switch bot"
               keep="Keep"
@@ -693,7 +679,6 @@ function SetupTab({
           {provider === "incoming" ? (
             <RateRow
               label="Limit"
-              description="Events over it are refused."
               value={config.rate}
               onChange={(rate) => {
                 onEdit({ rate });
@@ -722,7 +707,6 @@ function SetupTab({
               label={
                 provider === "slack" ? "Bot tokens" : TOKEN_LABELS[provider]
               }
-              description="Encrypted on your engine."
               control={
                 <Button
                   // Closing the form gives the focus back to its button.
@@ -789,7 +773,7 @@ function nextStep(config: api.ChannelConfig): {
   if (!api.isChat(config.provider)) return null;
   if (!letsSomeoneIn(config)) {
     return {
-      text: "No one can use this channel yet. Add who may talk to the bot.",
+      text: "No one can use this channel yet.",
       tab: "access",
       action: "Add people",
     };
@@ -905,11 +889,6 @@ export function ChannelDetail({
   return (
     <SettingsPage
       title={config.name}
-      description={
-        provider === "outgoing"
-          ? "Bots you allow post JSON to one address."
-          : `${owner} ${chat === null ? "works on what another service sends" : `answers here on ${api.PROVIDERS[provider]}`}.`
-      }
       action={
         <Button ref={backButton} variant="ghost" size="sm" onClick={onBack}>
           <ChevronLeft aria-hidden="true" className="size-4" />
@@ -1019,12 +998,7 @@ export function ChannelDetail({
             />
           </ChannelPanel>
           <ChannelPanel base={base} id="access" active={tab === "access"}>
-            <AccessSections
-              provider={chat}
-              config={config}
-              owner={owner}
-              onEdit={edit}
-            />
+            <AccessSections provider={chat} config={config} onEdit={edit} />
           </ChannelPanel>
         </>
       )}

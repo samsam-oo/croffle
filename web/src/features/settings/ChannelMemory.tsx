@@ -28,13 +28,6 @@ function sharedText({ memory, user_profile: profile }: Sharing): string | null {
   return profile ? "your profile" : null;
 }
 
-/** For whom, as part of a sentence. */
-const AUDIENCE: Readonly<Record<MemoryScope, string>> = {
-  selected: "the people you chose",
-  all: "everyone the bot answers",
-  listed: "the people listed by ID on the Access tab",
-};
-
 /** What the closed details say. */
 export function sharingSummary(rules: Sharing): string {
   if (!rules.memory && !rules.user_profile) return "Off";
@@ -145,21 +138,13 @@ export function MemoryRows({
           ? "people you add next"
           : `${String(count)} ${count === 1 ? "person" : "people"} on your list`;
     ask(
-      `Use ${shared} in answers to ${people}? They can ask for anything in it, private details included. ${
-        base
-          ? "Channels stay off until you turn them on."
-          : "This channel stays off until you turn it on."
-      }`,
+      `Use ${shared} in answers to ${people}?`,
       next === "all" ? "Share with everyone" : "Share with them",
       change,
     );
   };
 
   const wanted = asked?.change.memory_scope ?? scope;
-  // Documents can be changed only with the app's own tools.
-  const changeable = rules.app_tools
-    ? " People can ask the bot to change it."
-    : "";
   return (
     <div
       ref={region}
@@ -172,17 +157,8 @@ export function MemoryRows({
         }
       }}
     >
-      <p className="px-3 py-1 text-sm text-muted-foreground">
-        The bot judges from the conversation who is speaking and what matters.
-        Answers may give this away to everyone in it.
-      </p>
       <SwitchRow
         label="Use the bot’s memory"
-        description={`What the bot has noted.${changeable}${
-          provider === "discord"
-            ? " It also takes notes from these conversations, as set under Automatic learning for the bot."
-            : ""
-        }`}
         checked={rules.memory}
         disabled={disabled}
         onChange={(memory) => {
@@ -191,7 +167,6 @@ export function MemoryRows({
       />
       <SwitchRow
         label="Use your profile"
-        description={`What all your bots know about you.${changeable}`}
         checked={rules.user_profile}
         disabled={disabled}
         onChange={(profile) => {
@@ -202,15 +177,6 @@ export function MemoryRows({
         <>
           <ChoiceRow
             label="Use them in answers to"
-            description={
-              scope === "listed"
-                ? `From an earlier version: people and channels listed by ID on the Access tab, and direct messages.${
-                    provider === "discord" ? " A role is not enough." : ""
-                  }`
-                : scope === "all"
-                  ? "Anyone the bot answers can ask for what is in them."
-                  : undefined
-            }
             value={wanted === "listed" ? null : wanted}
             choices={SCOPES}
             unset="Listed people"
@@ -229,8 +195,7 @@ export function MemoryRows({
               text={{
                 ...ID_TEXTS[provider].users,
                 title: "People who get them",
-                empty:
-                  "No one yet, so nothing is used. This does not let anyone in.",
+                empty: "No one yet, so nothing is used.",
               }}
               ids={rules.memory_users}
               disabled={disabled}
@@ -246,13 +211,9 @@ export function MemoryRows({
             <SwitchRow
               label={base ? "Also in channels" : "Use them in this channel"}
               description={
-                inRooms
-                  ? "Everyone who can read the channel sees the answers."
-                  : base
-                    ? rules.dm
-                      ? "Off: only in direct messages."
-                      : "Off: nothing is used while direct messages are off."
-                    : "Off: nothing is used here."
+                !inRooms && base && !rules.dm
+                  ? "Nothing is used while direct messages are off."
+                  : undefined
               }
               checked={inRooms}
               disabled={disabled}
@@ -262,7 +223,7 @@ export function MemoryRows({
                   return;
                 }
                 ask(
-                  `Use ${shared} in ${base ? "channels" : "this channel"}, too? Everyone who can read ${base ? "them" : "it"} sees the answers, not only ${AUDIENCE[scope]}.`,
+                  `Use ${shared} in ${base ? "channels" : "this channel"}, too?`,
                   base ? "Use in channels" : "Use here",
                   { memory_in_rooms: true },
                 );

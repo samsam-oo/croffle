@@ -318,9 +318,6 @@ describe("ChannelRules", () => {
     const { saved, user } = show(configOf());
     await user.click(details("Context"));
     expect(toggle("Read platform history")).not.toBeChecked();
-    expect(
-      screen.getByText(/before it was connected.*sent to your AI provider/u),
-    ).toBeVisible();
     await user.click(toggle("Read platform history"));
     expect(saved.mock.lastCall?.[0].rules).toEqual(
       answering({ platform_history: true }),
@@ -329,9 +326,6 @@ describe("ChannelRules", () => {
       "Up to 10 messages, older on request",
     );
 
-    expect(screen.queryByText(/Not for questions in a thread/u)).toBeNull();
-    await pickOption(user, select("Where to answer"), "In the channel");
-    expect(screen.getByText(/Not for questions in a thread/u)).toBeVisible();
     await pickOption(user, select("Messages the bot reads first"), "None");
     expect(
       screen.getByText("No effect while the bot reads no messages first."),
@@ -407,21 +401,6 @@ describe("ChannelRules", () => {
     ).toBeNull();
   });
 
-  it("says that a new Discord thread opens first and stays without an answer", async () => {
-    const { user } = show(configOf());
-    expect(screen.queryByText(/stays even if the answer fails/u)).toBeNull();
-    await pickOption(user, select("Where to answer"), "In a thread");
-    expect(screen.getByText(/stays even if the answer fails/u)).toBeVisible();
-  });
-
-  it("mentions rereading on Slack only while the bot reads messages first", async () => {
-    const { user } = show(configOf({ provider: "slack" }));
-    await user.click(details("Context"));
-    expect(screen.getByText(/reread this conversation/u)).toBeVisible();
-    await pickOption(user, select("Messages the bot reads first"), "None");
-    expect(screen.queryByText(/reread this conversation/u)).toBeNull();
-  });
-
   it("says what keeps an answer to another bot from happening", async () => {
     const { saved, user } = show(configOf());
     await user.click(details("Triggers"));
@@ -461,18 +440,6 @@ describe("ChannelRules", () => {
     await user.click(toggle("Use the bot’s memory"));
     expect(saved.mock.lastCall?.[0].rules).toEqual({ ...rules, memory: true });
   });
-
-  it.each([
-    ["discord", 1],
-    ["slack", 0],
-  ] as const)(
-    "tells on Discord alone that the bot takes notes: %s",
-    async (provider, count) => {
-      const { user } = show(configOf({ provider }));
-      await user.click(details("Memory and profile"));
-      expect(screen.queryAllByText(/takes notes from/u)).toHaveLength(count);
-    },
-  );
 
   it("asks before more people get memory, and takes channels back each time", async () => {
     const rules = answering({
@@ -571,7 +538,6 @@ describe("ChannelRules", () => {
     const { saved, user } = show(config);
     await pickOption(user, select("Rules for"), `${OTHER_ROOM} (own rules)`);
     await user.click(details("Memory and profile"));
-    expect(screen.getByText("Off: nothing is used here.")).toBeVisible();
     await user.click(toggle("Use them in this channel"));
     await user.click(screen.getByRole("button", { name: "Use here" }));
     expect(saved.mock.lastCall?.[0]).toEqual({
@@ -589,7 +555,6 @@ describe("ChannelRules", () => {
       }),
     );
     await user.click(details("Memory and profile"));
-    expect(screen.getByText(/A role is not enough/u)).toBeVisible();
     expect(screen.getByText(/No one is listed by ID/u)).toBeVisible();
   });
 
@@ -642,7 +607,7 @@ describe("ChannelRules", () => {
       "Every message after any start",
     );
     expect(screen.queryByText(/Nothing starts an answer yet/u)).toBeNull();
-    expect(screen.getByText("Slack has these only in threads.")).toBeVisible();
+    expect(screen.queryByText(/^No effect on Slack/u)).toBeNull();
   });
 
   it("changes nothing while disabled", async () => {

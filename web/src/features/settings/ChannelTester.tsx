@@ -306,7 +306,7 @@ export function ChannelTester({
               ? "Available once the channel is on and saved."
               : busy
                 ? "Checking…"
-                : (shown?.text ?? "Nothing is sent or stored.")}
+                : shown?.text}
           </p>
         )}
       </div>

@@ -60,13 +60,6 @@ const THREAD_MODES: Choices<ThreadMode> = [
   ["never", "Never"],
 ];
 
-/** Only what the choice itself does not say. */
-const THREAD_HELP: Readonly<Partial<Record<ThreadMode, string>>> = {
-  after_mention:
-    "Only a mention starts it. If replies are on, a reply to the bot gets one answer.",
-  after_reply: "Mentions, replies, and keywords can start it.",
-};
-
 const FOLLOW_SECONDS = [0, 300, 900, 1800, 3600, 21_600, 86_400, 604_800];
 
 const STATUSES = [
@@ -103,8 +96,8 @@ function MainGroup({ rules, provider, base, disabled, onChange }: ScopeProps) {
           picked.length === 0 ? (
             <span role="status" className="text-warning">
               {answers
-                ? "Nothing starts an answer yet. Pick a preset, a trigger, or a keyword."
-                : "Nothing is kept yet. Pick a preset, a trigger, or a keyword."}
+                ? "Nothing starts an answer yet. Pick a preset, trigger, or keyword."
+                : "Nothing is kept yet. Pick a preset, trigger, or keyword."}
             </span>
           ) : answers ? (
             `Answers ${LIST.format(picked)}.`
@@ -132,11 +125,6 @@ function MainGroup({ rules, provider, base, disabled, onChange }: ScopeProps) {
       {answers ? (
         <ChoiceRow
           label="Where to answer"
-          description={
-            provider === "discord" && rules.reply === "thread"
-              ? "A new thread opens right away, before the answer is ready, and stays even if the answer fails."
-              : undefined
-          }
           value={rules.reply}
           choices={REPLY_PLACES}
           disabled={disabled}
@@ -152,9 +140,7 @@ function MainGroup({ rules, provider, base, disabled, onChange }: ScopeProps) {
           (threads === "mention" ||
             (threads === "after_mention" && !rules.replied))
             ? "Nothing counts there while mentions are off."
-            : !answers && follows
-              ? "Only what starts a conversation is kept."
-              : THREAD_HELP[threads]
+            : undefined
         }
         value={threads}
         choices={THREAD_MODES}
@@ -197,7 +183,6 @@ function KeywordRows({ rules, disabled, onChange }: EditorProps) {
       <TextRow
         ref={field}
         label="Add a keyword"
-        help="Press Enter to add it."
         value=""
         placeholder={rules.match_mode === "regex" ? "Expression" : "Keyword"}
         maxLength={200}
@@ -286,11 +271,6 @@ function ReplyRows({
       ) : null}
       <SwitchRow
         label="Show the bot typing"
-        description={
-          provider === "slack"
-            ? "A status in threads, with steps for longer answers where Slack supports them. Elsewhere, a short message that the answer replaces."
-            : undefined
-        }
         checked={rules.typing}
         disabled={disabled}
         onChange={(typing) => {
@@ -361,11 +341,10 @@ function MoreGroup({
         <SwitchRow
           label="Replies to the bot"
           description={
-            provider !== "slack"
-              ? undefined
-              : threads === "mention" || threads === "never"
-                ? "No effect on Slack with the current thread choice."
-                : "Slack has these only in threads."
+            provider === "slack" &&
+            (threads === "mention" || threads === "never")
+              ? "No effect on Slack with the current thread choice."
+              : undefined
           }
           checked={rules.replied}
           disabled={disabled}
@@ -386,7 +365,7 @@ function MoreGroup({
             label="Direct messages"
             description={
               rules.dm && !config.all_users && config.users.length === 0
-                ? "Add people by their user ID first. Roles do not count here."
+                ? "Add people by user ID first."
                 : undefined
             }
             checked={rules.dm}
@@ -411,7 +390,7 @@ function MoreGroup({
               !rules.mention
                 ? "No effect while mentions are off."
                 : rules.read_bots || rules.read_webhooks
-                  ? "Never your other bots connected here."
+                  ? undefined
                   : "No effect until other bots are read, under Context."
             }
             checked={rules.answer_bots}
@@ -444,7 +423,6 @@ function MoreGroup({
           {rules.all ? null : (
             <ChoiceRow
               label="Keep answering in the channel for"
-              description="After an answer, without a new mention."
               value={rules.channel_follow}
               choices={numberChoices(
                 FOLLOW_SECONDS,
@@ -482,7 +460,6 @@ function MoreGroup({
       {answers ? (
         <SwitchRow
           label="Use app tools"
-          description="People with access can ask the bot to view screens and files or run commands, within connected tool scopes and subject to normal approvals."
           checked={rules.app_tools}
           disabled={disabled}
           onChange={(app_tools) => {
@@ -491,13 +468,7 @@ function MoreGroup({
         />
       ) : null}
       <Expander label="Context" value={contextSummary(rules)}>
-        <ContextRows
-          rules={rules}
-          provider={provider}
-          everyone={config.all_users}
-          disabled={disabled}
-          onChange={onChange}
-        />
+        <ContextRows rules={rules} disabled={disabled} onChange={onChange} />
       </Expander>
       {answers ? (
         <Expander label="Memory and profile" value={sharingSummary(rules)}>
@@ -536,7 +507,6 @@ function AddRoomRow({
     <>
       <TextRow
         label="Channel ID"
-        help="Press Enter. It starts with the rules for all channels."
         value=""
         placeholder={provider === "slack" ? "C0123456789" : "Channel ID"}
         maxLength={200}
@@ -573,7 +543,7 @@ function AddRoomRow({
         "
       >
         {added !== null && config.overrides[added] !== undefined
-          ? `${added} has its own rules. Choose it above, under “Rules for”.`
+          ? `${added} has its own rules.`
           : ""}
       </p>
     </>
@@ -636,13 +606,6 @@ export function ChannelRules({
         <SettingsGroup>
           <ChoiceRow
             label="Rules for"
-            description={
-              room === ""
-                ? undefined
-                : own === undefined
-                  ? "Uses the rules for all channels."
-                  : "Has its own rules."
-            }
             value={room}
             choices={[
               ["", "All channels"],

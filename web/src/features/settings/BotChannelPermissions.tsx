@@ -78,7 +78,7 @@ export function BotChannelPermissions({
             >
               {channels === null
                 ? "Could not load the channels."
-                : "Could not refresh the channels. Showing the last loaded ones."}
+                : "Could not refresh the channels."}
             </Problem>
           </div>
         ) : null}
@@ -97,8 +97,7 @@ export function BotChannelPermissions({
               No Discord or Slack connections yet.
             </span>
             <span className="text-sm text-muted-foreground">
-              Add one in Settings → Channels. Rooms linked by the engine’s
-              environment variables are not listed here.
+              Add one in Settings → Channels.
             </span>
           </div>
         ) : loadFailed ? null : (

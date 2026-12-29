@@ -15,7 +15,7 @@ import { Problem } from "./Problem";
 
 /** Shown once another device's change replaced one made here. */
 export const REPLACED =
-  "This channel changed on another device first. Your last change was not saved.";
+  "This channel changed on another device first. Your change was not saved.";
 
 /** Why a change of a channel was not saved, with what to do about it. */
 export function DraftProblem({
@@ -162,37 +162,6 @@ function withRule(
   };
 }
 
-/** What the switch of the raw API covers, and what limits it right now. */
-function platformApiText(
-  config: api.ChannelConfig,
-  rules: PermissionRules,
-  allowed: boolean,
-): string {
-  const service = api.PROVIDERS[config.provider];
-  const parts = [
-    `Anything the bot token can do on ${service}, admin actions included, even if turned off above.`,
-  ];
-  const exceptions = Object.entries(rules).filter(
-    ([node, value]) =>
-      node.startsWith("api.") && node !== PLATFORM_API && value !== allowed,
-  ).length;
-  if (exceptions > 0) {
-    const one = exceptions === 1;
-    const effect = allowed
-      ? `${one ? "blocks" : "block"} some`
-      : `${one ? "allows" : "allow"} more`;
-    parts.push(
-      `Except ${String(exceptions)} ${one ? "rule" : "rules"} below that ${effect}.`,
-    );
-  }
-  if (!config.all_rooms || config.blocked_rooms.length > 0) {
-    parts.push(
-      "Not usable now: this connection must allow all channels and block none.",
-    );
-  }
-  return parts.join(" ");
-}
-
 /** Actions of one purpose, under their title. */
 function ActionGroup({
   title,
@@ -324,7 +293,7 @@ function AdvancedRules({
       setError(
         key.length === 0
           ? "Enter a permission key."
-          : "Use lowercase dot-separated letters, digits, or underscores; only a final .* wildcard or * is allowed.",
+          : "Use lowercase dot-separated letters, digits, or underscores, with * only at the end.",
       );
       field.current?.focus();
       return;
@@ -342,11 +311,6 @@ function AdvancedRules({
           : `${String(entries.length)} ${entries.length === 1 ? "rule" : "rules"}`
       }
     >
-      <p className="px-3 py-2 text-sm text-muted-foreground">
-        For single API calls and wildcards. An exact key wins, then the longest{" "}
-        <code>.*</code> prefix, then <code>*</code>, then the default. Send,
-        React, and Read history take no rules.
-      </p>
       {entries.map(([key, allowed]) => (
         <RuleRow
           key={key}
@@ -454,7 +418,10 @@ export function ChannelPermissionEditor({
     {
       description,
       available = true,
-    }: { readonly description?: string; readonly available?: boolean } = {},
+    }: {
+      readonly description?: string | undefined;
+      readonly available?: boolean;
+    } = {},
   ) => (
     <ActionRow
       key={node}
@@ -479,7 +446,6 @@ export function ChannelPermissionEditor({
       <ActionGroup title="Messages">
         <ActionRow
           name="Send"
-          description="When a chat or a schedule asks. Answering people needs no permission."
           allowed={grant.send}
           onChange={(send) => {
             setGrant({ send });
@@ -497,7 +463,6 @@ export function ChannelPermissionEditor({
       <ActionGroup title="Reading">
         <ActionRow
           name="Read history"
-          description={`Older messages on ${api.PROVIDERS[config.provider]}, never direct messages. They go to the bot’s AI provider.`}
           allowed={grant.history}
           onChange={(history) => {
             setGrant({ history });
@@ -506,18 +471,17 @@ export function ChannelPermissionEditor({
         {READ_ACTIONS.map(([node, name]) => action(node, name))}
       </ActionGroup>
       <ActionGroup title="Files">
-        {action(UPLOAD, "Upload files", {
-          description: uploads
-            ? "From the sources turned on below."
-            : "Turn this on to choose where files may come from.",
-        })}
+        {action(UPLOAD, "Upload files")}
         {SOURCE_ACTIONS.map(([node, name]) =>
           action(node, name, { available: uploads }),
         )}
       </ActionGroup>
       <ActionGroup title="Full access">
         {action(PLATFORM_API, "Platform API", {
-          description: platformApiText(config, rules, allows(PLATFORM_API)),
+          description:
+            config.all_rooms && config.blocked_rooms.length === 0
+              ? undefined
+              : "This connection must allow all channels and block none.",
         })}
       </ActionGroup>
       <SettingsGroup>

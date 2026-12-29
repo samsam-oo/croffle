@@ -48,8 +48,7 @@ function failureText(error: unknown): string {
 }
 
 /** Shown when a conflict was found but not what the engine now holds. */
-const OUTDATED =
-  "Not saved: the channels changed on another device, and the newest settings could not be loaded.";
+const OUTDATED = "Not saved: the channels changed on another device.";
 
 /**
  * The channel connections of one engine, as an external store for

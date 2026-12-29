@@ -15,7 +15,6 @@ import {
   cn,
   DialogClose,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -24,7 +23,6 @@ import {
 } from "../../ui";
 import { Disclosure } from "../chat/Disclosure";
 import type { Bot } from "../connection";
-import { audienceText } from "./ChannelAccess";
 import * as api from "./channels";
 import { errorCode } from "./channelStore";
 import { Expander } from "./Expander";
@@ -57,7 +55,7 @@ function secretsFailure(
     case "invalid":
       switch (provider) {
         case "outgoing":
-          return "The engine refused this. The address must be a public https:// address.";
+          return "The engine refused this. Use a public https:// address.";
         case "incoming":
           return "The engine refused this signing secret.";
         default:
@@ -66,7 +64,7 @@ function secretsFailure(
     case "conflict":
       if (replacing) {
         return api.isChat(provider)
-          ? "This token belongs to another bot, or something changed first. Add another bot as a new channel."
+          ? "This token belongs to another bot, or something changed first."
           : "Something changed first. Try again.";
       }
       return api.isChat(provider)
@@ -77,7 +75,7 @@ function secretsFailure(
         ? "Slack refused the app-level token. It needs the scope connections:write."
         : "The engine refused this request.";
     case "limited":
-      return `The engine stores up to ${String(api.MAX_CONNECTIONS)} channels, or there were too many requests. Try again later.`;
+      return `Too many requests, or all ${String(api.MAX_CONNECTIONS)} channels are in use.`;
     case "unauthorized":
       return "This device can no longer change channels.";
     default:
@@ -207,8 +205,9 @@ function Guide({ provider }: { readonly provider: api.Provider }) {
       steps = [
         "Create an application and open its Bot page.",
         "Turn on Message Content Intent, then reset and copy the token.",
-        "Invite the bot with View Channels, Send Messages, Read Message History, and Add Reactions. File uploads also need Attach Files; channel and attachment reads need View Channels. For threads, add Create Public Threads and Send Messages in Threads; without them, it cannot answer there.",
-        "To keep others from adding the bot to their servers, set Install Link to None under Installation, then turn off Public Bot.",
+        "Invite the bot with View Channels, Send Messages, Read Message History, and Add Reactions.",
+        "For threads, add Create Public Threads and Send Messages in Threads. For uploads, add Attach Files.",
+        "To keep others from adding it, set Install Link to None, then turn off Public Bot.",
       ];
       break;
     case "slack":
@@ -219,24 +218,21 @@ function Guide({ provider }: { readonly provider: api.Provider }) {
       );
       steps = [
         "Create an app and turn on Socket Mode. Its app-level token needs connections:write.",
-        "Add the bot scopes chat:write, reactions:write, app_mentions:read, channels:history, groups:history (private channels), and im:history (direct messages). File uploads need files:write; reading attachments needs files:read. Fine-grained permissions cannot add scopes the installed bot token does not have.",
+        "Add the bot scopes chat:write, reactions:write, app_mentions:read, channels:history, groups:history (private channels), and im:history (direct messages). For files, add files:write and files:read.",
         "Subscribe to the bot events app_mention, message.channels, message.groups, and message.im.",
         "For direct messages, turn on the Messages Tab under App Home and let people send messages from it.",
-        "Optional, for Slack’s stop button in threads: make the app an agent in Slack’s app settings and subscribe to the bot event agent_session_stopped. The bot answers without this, and croffle does not turn it on for you. Warning: an existing app that switches from assistant_view to agent_view cannot switch back.",
         "Install the app, copy the bot token, and invite the bot to each channel.",
       ];
       break;
     case "incoming":
       steps = [
         "Copy the signing secret into the service that sends the events.",
-        "After you add the webhook, its page shows the address to send to.",
-        "The sender signs each JSON body with X-Hub-Signature-256, as GitHub does, and must be able to reach this engine.",
+        "Add the webhook, then send events to the address on its page.",
       ];
       break;
     case "outgoing":
       steps = [
-        "Create a webhook in the service that should receive data and copy its https:// address.",
-        "Bots you allow can post JSON to this one address and never see it.",
+        "Create a webhook in the receiving service and copy its https:// address.",
       ];
   }
   const title = api.isChat(provider)
@@ -265,11 +261,6 @@ const GRANTS = [
   { field: "react", label: "React" },
   { field: "history", label: "Read history" },
 ] as const;
-
-/** What “Read history” allows. */
-export function historyGrantHelp(provider: "discord" | "slack"): string {
-  return `Only the answering bot can search messages the engine kept automatically; it needs no grant. Read history looks up older messages still visible on ${api.PROVIDERS[provider]}, even from before it was connected, and sends them to the bot’s AI provider. Never direct messages.`;
-}
 
 /** What one bot may do by itself; a webhook can only be sent to. */
 export function GrantBoxes({
@@ -396,11 +387,7 @@ export function SecretFields({
         {...shared}
         ref={token}
         label={TOKEN_LABELS[provider]}
-        help={
-          hook
-            ? "Copy it now: it is not shown again. You can also enter your own."
-            : "Encrypted on your engine and never shown again."
-        }
+        help={hook ? "Copy it now. It isn’t shown again." : undefined}
         problem={problem?.field === "token" ? problem.text : null}
         type={hook ? "text" : "password"}
         placeholder={
@@ -474,9 +461,7 @@ export function ReplaceSecrets({
       },
       (error: unknown) => {
         setBusy(false);
-        setFailure(
-          `${secretsFailure(provider, error, true)} The old credentials stay in use.`,
-        );
+        setFailure(secretsFailure(provider, error, true));
       },
     );
   };
@@ -526,14 +511,6 @@ export const KINDS: readonly api.Provider[] = [
   "outgoing",
 ];
 
-const SUMMARY: Readonly<Record<api.Provider, string>> = {
-  discord: "People talk to one of your bots on Discord.",
-  slack: "People talk to one of your bots in Slack.",
-  incoming:
-    "Another service sends events, and a bot works on each one. Results are not shown in chat or posted back.",
-  outgoing: "Bots you allow send data to another service.",
-};
-
 /** What a new Discord or Slack bot is open to, and what it answers. */
 interface Access {
   readonly all_rooms: boolean;
@@ -566,101 +543,39 @@ const ACCESS = [
   },
 ] as const;
 
-/** What the unchecked boxes leave to do on the page of the channel. */
-function leftToDo(access: Access): string | null {
-  if (!access.mention && !access.dm) {
-    return "Nothing starts an answer yet. You can set that up next.";
-  }
-  if (!access.all_users) {
-    return access.all_rooms
-      ? "You add the people next."
-      : "You add the people and channels next.";
-  }
-  if (access.all_rooms) return null;
-  return access.dm
-    ? "Only direct messages until you add channels under Access."
-    : "You add the channels next.";
-}
-
 /** Who can use a new platform bot, and what it answers, as four boxes. */
 function AccessBoxes({
-  provider,
-  owner,
   value,
   disabled,
   onChange,
 }: {
-  readonly provider: "discord" | "slack";
-  /** The answering bot in words. */
-  readonly owner: string;
   readonly value: Access;
   readonly disabled: boolean;
   readonly onChange: (value: Access) => void;
 }) {
-  const audience = audienceText(provider, value, owner);
-  const left = leftToDo(value);
   return (
-    <div className="flex flex-col gap-2 rounded-xl bg-surface px-3 py-2">
-      <div className="grid grid-cols-2 gap-x-3">
-        {ACCESS.map(({ title, choices }) => (
-          <div
-            key={title}
-            role="group"
-            aria-label={title}
-            className="flex min-w-0 flex-col items-start"
-          >
-            <span className="text-sm font-medium text-foreground">{title}</span>
-            {choices.map(({ field, label }) => (
-              <Checkbox
-                key={field}
-                label={label}
-                checked={value[field]}
-                disabled={disabled}
-                onCheckedChange={(checked) => {
-                  onChange({ ...value, [field]: checked });
-                }}
-              />
-            ))}
-          </div>
-        ))}
-      </div>
-      {left === null ? null : (
-        <p role="status" className="text-xs text-foreground">
-          {left}
-        </p>
-      )}
-      {audience === null ? null : (
-        <p className="text-xs text-muted-foreground">{audience}</p>
-      )}
-    </div>
-  );
-}
-
-/** Whether answers of a new platform bot may look up older messages. */
-function HistoryBox({
-  provider,
-  checked,
-  disabled,
-  onChange,
-}: {
-  readonly provider: "discord" | "slack";
-  readonly checked: boolean;
-  readonly disabled: boolean;
-  readonly onChange: (checked: boolean) => void;
-}) {
-  const helpId = useId();
-  return (
-    <div className="flex flex-col items-start rounded-xl bg-surface px-3 py-2">
-      <Checkbox
-        label="Read platform history"
-        aria-describedby={helpId}
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={onChange}
-      />
-      <p id={helpId} className="text-xs text-muted-foreground">
-        {`When a person asks, the bot can read older messages of that conversation, even from before you connected ${api.PROVIDERS[provider]}. They are sent to its AI provider. For chats and schedules, “Read history” under “On its own” is a separate choice.`}
-      </p>
+    <div className="grid grid-cols-2 gap-x-3 rounded-xl bg-surface px-3 py-2">
+      {ACCESS.map(({ title, choices }) => (
+        <div
+          key={title}
+          role="group"
+          aria-label={title}
+          className="flex min-w-0 flex-col items-start"
+        >
+          <span className="text-sm font-medium text-foreground">{title}</span>
+          {choices.map(({ field, label }) => (
+            <Checkbox
+              key={field}
+              label={label}
+              checked={value[field]}
+              disabled={disabled}
+              onCheckedChange={(checked) => {
+                onChange({ ...value, [field]: checked });
+              }}
+            />
+          ))}
+        </div>
+      ))}
     </div>
   );
 }
@@ -704,16 +619,14 @@ interface AddChannelProps {
 export function AddChannel(props: AddChannelProps) {
   return (
     <DialogContent
+      aria-describedby={undefined}
       onKeyDown={(event) => {
         event.stopPropagation();
       }}
       className="mcp-dialog-width gap-4 overflow-clip p-4"
     >
-      <DialogHeader className="gap-0.5">
+      <DialogHeader>
         <DialogTitle>Add channel</DialogTitle>
-        <DialogDescription>
-          Connect a chat bot or a webhook to one of your bots.
-        </DialogDescription>
       </DialogHeader>
       <AddChannelForm {...props} />
     </DialogContent>
@@ -732,8 +645,6 @@ function AddChannelForm({
   onAdded,
 }: AddChannelProps) {
   const ownerId = useId();
-  const kindId = useId();
-  const grantId = useId();
   const nameField = useRef<HTMLInputElement>(null);
   /** The request this form waits for; null again once its kind is left. */
   const request = useRef<object | null>(null);
@@ -862,44 +773,34 @@ function AddChannelForm({
       onSubmit={submit}
       className="flex flex-col gap-4"
     >
-      <div className="flex flex-col gap-2">
-        <div
-          role="group"
-          aria-label="Kind"
-          aria-describedby={kindId}
-          className="grid grid-cols-2 gap-2"
-        >
-          {KINDS.map((kind) => {
-            const pressed = kind === provider;
-            return (
-              <Button
-                key={kind}
-                variant="ghost"
-                aria-pressed={pressed}
-                disabled={busy}
-                onClick={() => {
-                  if (!pressed) onProvider(kind);
-                }}
-                className="
-                  min-w-0 justify-start rounded-xl bg-surface px-3 py-2
-                  text-left whitespace-normal
-                  aria-pressed:bg-selected aria-pressed:text-foreground
-                  aria-pressed:hover:bg-selected
-                  aria-pressed:hover:text-foreground
-                  aria-pressed:active:bg-selected
-                "
-              >
-                <span className="min-w-0 flex-1">{api.PROVIDERS[kind]}</span>
-                {pressed ? (
-                  <Check aria-hidden="true" className="size-4 shrink-0" />
-                ) : null}
-              </Button>
-            );
-          })}
-        </div>
-        <p id={kindId} className="text-sm text-muted-foreground">
-          {SUMMARY[provider]}
-        </p>
+      <div role="group" aria-label="Kind" className="grid grid-cols-2 gap-2">
+        {KINDS.map((kind) => {
+          const pressed = kind === provider;
+          return (
+            <Button
+              key={kind}
+              variant="ghost"
+              aria-pressed={pressed}
+              disabled={busy}
+              onClick={() => {
+                if (!pressed) onProvider(kind);
+              }}
+              className="
+                min-w-0 justify-start rounded-xl bg-surface px-3 py-2 text-left
+                whitespace-normal
+                aria-pressed:bg-selected aria-pressed:text-foreground
+                aria-pressed:hover:bg-selected
+                aria-pressed:hover:text-foreground
+                aria-pressed:active:bg-selected
+              "
+            >
+              <span className="min-w-0 flex-1">{api.PROVIDERS[kind]}</span>
+              {pressed ? (
+                <Check aria-hidden="true" className="size-4 shrink-0" />
+              ) : null}
+            </Button>
+          );
+        })}
       </div>
       <Field
         ref={nameField}
@@ -939,11 +840,6 @@ function AddChannelForm({
             setOwner(Number(value));
           }}
         />
-        {provider === "outgoing" ? (
-          <p className="text-xs text-muted-foreground">
-            This can’t be changed later.
-          </p>
-        ) : null}
       </div>
       <Guide key={provider} provider={provider} />
       <SecretFields
@@ -960,33 +856,6 @@ function AddChannelForm({
       />
       {chat === null ? null : (
         <>
-          <aside
-            aria-label="Memory and profile privacy"
-            className="
-              rounded-xl border border-warning/40 bg-warning/10 px-3 py-2
-              text-sm text-foreground
-            "
-          >
-            Answers to anyone allowed to use this bot can use its memory and
-            your profile, which may reveal private details. The bot judges from
-            the conversation who is speaking.{" "}
-            {chat === "discord"
-              ? "While memory is on, it also takes notes from conversations, as set under Automatic learning for the bot. "
-              : null}
-            Turn either off below to opt out.
-          </aside>
-          <aside
-            aria-label="App tools privacy"
-            className="
-              rounded-xl border border-warning/40 bg-warning/10 px-3 py-2
-              text-sm text-foreground
-            "
-          >
-            By default, anyone allowed to use this bot can see your screen and
-            files, control your computer, and run commands, subject to the bot’s
-            existing tool permissions and approvals. Turn app tools off below to
-            opt out.
-          </aside>
           <div
             className="
               flex flex-col items-start rounded-xl bg-surface px-3 py-2
@@ -1010,20 +879,14 @@ function AddChannelForm({
               disabled={busy}
               onCheckedChange={setUserProfile}
             />
+            <Checkbox
+              label="Read platform history"
+              checked={platformHistory}
+              disabled={busy}
+              onCheckedChange={setPlatformHistory}
+            />
           </div>
-          <AccessBoxes
-            provider={chat}
-            owner={chosenName}
-            value={access}
-            disabled={busy}
-            onChange={setAccess}
-          />
-          <HistoryBox
-            provider={chat}
-            checked={platformHistory}
-            disabled={busy}
-            onChange={setPlatformHistory}
-          />
+          <AccessBoxes value={access} disabled={busy} onChange={setAccess} />
         </>
       )}
       {provider === "incoming" ? null : (
@@ -1038,25 +901,14 @@ function AddChannelForm({
             <div
               role="group"
               aria-label={`What ${chosenName} can do on its own`}
-              aria-describedby={grantId}
-              className="flex flex-col gap-1 px-3 py-1"
+              className="flex flex-wrap gap-x-6 px-3 py-1"
             >
-              <p id={grantId} className="text-xs text-muted-foreground">
-                {chat === null
-                  ? "When a chat or a schedule asks for it."
-                  : access.all_rooms
-                    ? "When a chat or a schedule asks for it, in every channel. Answering people needs no permission here."
-                    : "When a chat or a schedule asks for it. Answering people needs no permission here."}
-                {chat === null ? null : ` ${historyGrantHelp(chat)}`}
-              </p>
-              <div className="flex flex-wrap gap-x-6">
-                <GrantBoxes
-                  provider={provider}
-                  grant={grant}
-                  disabled={busy}
-                  onChange={setGrant}
-                />
-              </div>
+              <GrantBoxes
+                provider={provider}
+                grant={grant}
+                disabled={busy}
+                onChange={setGrant}
+              />
             </div>
           </Expander>
         </div>

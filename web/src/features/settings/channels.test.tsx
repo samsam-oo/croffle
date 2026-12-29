@@ -427,7 +427,7 @@ describe("Channels page", () => {
     await user.paste(secret);
   }
 
-  it("adds a bot open to all as it stands, and says who that lets in", async () => {
+  it("adds a bot open to all as it stands", async () => {
     const user = show();
     const form = await openAdd(user);
     for (const name of [
@@ -435,35 +435,16 @@ describe("Channels page", () => {
       "Everyone",
       "Mentions and replies",
       "Direct messages",
+      "Read platform history",
+      "Use memory",
+      "Use your profile",
+      "Use app tools",
     ]) {
       expect(form.getByRole("checkbox", { name })).toBeChecked();
     }
     expect(
-      form.getByRole("checkbox", { name: "Read platform history" }),
-    ).toHaveAccessibleDescription(/before you connected Discord.*AI provider/u);
-    expect(form.getByRole("checkbox", { name: "Use memory" })).toBeChecked();
-    expect(
-      form.getByRole("checkbox", { name: "Use your profile" }),
-    ).toBeChecked();
-    expect(form.getByLabelText("Memory and profile privacy")).toHaveTextContent(
-      /anyone allowed.*your profile.*private details.*takes notes from/u,
-    );
-    expect(form.getByRole("checkbox", { name: "Use app tools" })).toBeChecked();
-    expect(form.getByLabelText("App tools privacy")).toHaveTextContent(
-      /see your screen and files.*control your computer.*run commands/u,
-    );
-    expect(
       form.getByRole("button", { name: "On its own" }),
     ).toHaveAccessibleDescription("Read history");
-    expect(form.getByText(/can use Second’s AI account/u)).toHaveTextContent(
-      "turn off Public Bot",
-    );
-    await user.click(form.getByRole("button", { name: "Slack" }));
-    expect(form.getByText(/Slack Connect/u)).toBeVisible();
-    expect(
-      form.getByLabelText("Memory and profile privacy"),
-    ).not.toHaveTextContent("takes notes");
-    await user.click(form.getByRole("button", { name: "Discord" }));
 
     await user.type(form.getByRole("textbox", { name: "Name" }), "Team");
     await paste(user, form.getByLabelText("Bot token"), "fake-token");
@@ -505,7 +486,6 @@ describe("Channels page", () => {
     for (const name of ["All channels", "Everyone", "Mentions and replies"]) {
       await user.click(form.getByRole("checkbox", { name }));
     }
-    expect(form.queryByText(/AI account/u)).toBeNull();
     await user.click(form.getByRole("button", { name: "On its own" }));
     expect(form.queryByRole("checkbox", { name: "Read recent" })).toBeNull();
     const own = form.getByRole("group", {
@@ -664,9 +644,6 @@ describe("Channels page", () => {
     expect(await screen.findByLabelText("Webhook address")).toHaveTextContent(
       `${window.location.origin}/hooks/${connection(99).id}`,
     );
-    expect(
-      screen.getByText(/Results are not shown in chat or posted back/u),
-    ).toBeVisible();
     expect(engine.changes[0]?.secrets?.token).toBe(value);
     // The secret is gone from the page once it was sent.
     expect(document.body).not.toHaveTextContent(value);
@@ -799,7 +776,6 @@ describe("Channels page", () => {
     const blocked = screen.getByRole("button", { name: "Blocked people" });
     expect(blocked).toHaveAccessibleDescription("None");
     expect(screen.queryByRole("textbox", { name: "User IDs" })).toBeNull();
-    expect(screen.getByText(/can use Helper’s AI account/u)).toBeVisible();
 
     await user.click(blocked);
     await user.type(
@@ -1172,9 +1148,6 @@ describe("Channels page", () => {
       expect(allowed("Platform API")).not.toBeChecked();
       await user.click(allowed("Platform API"));
       expect(allowed("Platform API")).toBeChecked();
-      expect(
-        screen.getByText(/Except 2 rules below that block some/u),
-      ).toBeVisible();
       await waitFor(() => {
         expect(saved()?.permissions).toEqual({
           "2": { ...blocks, "api.*": true },
@@ -1334,11 +1307,7 @@ describe("Channels page", () => {
     await open(user, "Setup");
     expect(answeringBot().textContent).toBe("Helper");
     await pickOption(user, answeringBot(), "Second");
-    expect(
-      screen.getByText(
-        /does not see earlier conversations.*platform history is turned off.*Memory and profile settings stay.*Second’s own notes/u,
-      ),
-    ).toBeVisible();
+    expect(screen.getByText(/Earlier conversations.*dropped/u)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Keep" }));
     expect(answeringBot().textContent).toBe("Helper");
     expect(answeringBot()).toHaveFocus();
@@ -1390,7 +1359,7 @@ describe("Channels page", () => {
     await open(user, "Setup", "Open Team, Incoming webhook");
     await pickOption(user, answeringBot(), "Second");
     expect(
-      screen.getByText(/events still waiting are dropped/u),
+      screen.getByText(/Events still waiting are dropped/u),
     ).not.toHaveTextContent(/memory|profile/u);
     await user.click(screen.getByRole("button", { name: "Switch bot" }));
     await waitFor(() => {
@@ -1407,12 +1376,6 @@ describe("Channels page", () => {
   it("keeps the bot an outgoing webhook belongs to", async () => {
     engine.connections = [connection(1, { provider: "outgoing" })];
     const user = show();
-    const form = await openAdd(user);
-    expect(form.queryByText(/can’t be changed later/u)).toBeNull();
-    await user.click(form.getByRole("button", { name: "Outgoing webhook" }));
-    expect(form.getByText(/can’t be changed later/u)).toBeVisible();
-    await user.click(form.getByRole("button", { name: "Cancel" }));
-
     await open(user, "Setup", "Open Team, Outgoing webhook");
     expect(screen.getByText("Belongs to")).toBeVisible();
     expect(
@@ -1477,7 +1440,7 @@ describe("Channels page", () => {
     const { user, name, read } = await conflict();
     read.fail();
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "the newest settings could not be loaded",
+      "the channels changed on another device",
     );
     expect(name).toHaveValue("Mine");
     expect(screen.queryByText("Saving…")).toBeNull();

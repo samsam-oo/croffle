@@ -15,71 +15,37 @@ const USER_RATES: readonly number[] = [0, 2, 5, 10, 20];
 
 const ID_HELP: Readonly<Record<"discord" | "slack", string>> = {
   discord:
-    "Turn on Developer Mode in Discord's advanced settings, then right-click a channel, user, or role to copy its ID.",
+    "Turn on Developer Mode in Discord's advanced settings, then right-click a channel, user, or role.",
   slack:
-    "A channel's ID is at the bottom of its details, a member's in the ⋮ menu of their profile.",
+    "Channel: at the bottom of its details. Member: in the ⋮ menu of their profile.",
 };
 
 /** The words for the exceptions of a connection open to all. */
 function blockedText(text: IdText, title: string): IdText {
-  return { ...text, title, empty: "No one is blocked yet.", blocks: true };
+  return { ...text, title, blocks: true };
 }
 
 const BLOCKED_TEXTS: typeof ID_TEXTS = {
   discord: {
-    rooms: {
-      ...blockedText(ID_TEXTS.discord.rooms, "Blocked channel IDs"),
-      empty: "The bot does not read or write there.",
-    },
+    rooms: blockedText(ID_TEXTS.discord.rooms, "Blocked channel IDs"),
     users: blockedText(ID_TEXTS.discord.users, "Blocked user IDs"),
-    roles: {
-      ...blockedText(ID_TEXTS.discord.roles, "Blocked role IDs"),
-      empty: "Blocks their members, but not in direct messages.",
-    },
+    roles: blockedText(ID_TEXTS.discord.roles, "Blocked role IDs"),
   },
   slack: {
-    rooms: {
-      ...blockedText(ID_TEXTS.slack.rooms, "Blocked channel IDs"),
-      empty: "The bot does not read or write there.",
-    },
+    rooms: blockedText(ID_TEXTS.slack.rooms, "Blocked channel IDs"),
     users: blockedText(ID_TEXTS.slack.users, "Blocked member IDs"),
     roles: ID_TEXTS.slack.roles,
   },
 };
 
-/**
- * Who, beyond the people the user knows, can spend the bot's AI account; null
- * while only listed people can.
- */
-export function audienceText(
-  provider: "discord" | "slack",
-  access: {
-    readonly all_rooms: boolean;
-    readonly all_users: boolean;
-    readonly dm: boolean;
-  },
-  owner: string,
-): string | null {
-  if (!access.all_users) return null;
-  const uses = `can use ${owner}’s AI account`;
-  if (provider === "slack") {
-    return `Anyone who can reach this bot ${uses}, also people from other companies through Slack Connect.`;
-  }
-  return access.all_rooms || access.dm
-    ? `Anyone in any server with this bot ${uses}. To keep others from adding it to theirs, turn off Public Bot in the Discord Developer Portal.`
-    : `Anyone in the channels you add ${uses}.`;
-}
-
 /** How many messages a minute are handled, in all or of one person. */
 export function RateRow({
   label,
-  description,
   value,
   person = false,
   onChange,
 }: {
   readonly label: string;
-  readonly description?: string;
   readonly value: number;
   readonly person?: boolean;
   readonly onChange: (rate: number) => void;
@@ -87,7 +53,6 @@ export function RateRow({
   return (
     <ChoiceRow
       label={label}
-      description={description}
       value={value}
       choices={numberChoices(person ? USER_RATES : RATES, value, (rate) =>
         rate === 0 ? "No limit" : `${String(rate)} a minute`,
@@ -133,13 +98,6 @@ function RoomsGroup({ provider, config, onEdit }: AccessProps) {
     <SettingsGroup>
       <SettingsRow
         label="All channels"
-        description={
-          !config.all_rooms
-            ? "Only the channels below."
-            : provider === "slack"
-              ? "Every channel the bot is invited to, also later."
-              : "Every channel the bot can see, also new ones."
-        }
         control={
           <span
             ref={control}
@@ -247,23 +205,14 @@ function PeopleGroup({ provider, config, onEdit }: AccessProps) {
   );
   let direct: string | undefined;
   if (rules.dm && !everyone && users.length === 0) {
-    direct = discord
-      ? "Add people by their user ID first. Roles do not count here."
-      : "Add people first.";
+    direct = discord ? "Add people by user ID first." : "Add people first.";
   } else if (rules.dm && everyone && roles.length > 0) {
-    direct = "Blocked roles do not count here. Block people by their user ID.";
+    direct = "Blocked roles do not count here.";
   }
   return (
     <SettingsGroup>
       <SwitchRow
         label="Everyone"
-        description={
-          everyone
-            ? "Anyone who can write to the bot."
-            : discord
-              ? "Only the people and roles below."
-              : "Only the people below."
-        }
         checked={everyone}
         disabled={false}
         onChange={(checked) => {
@@ -297,39 +246,17 @@ function PeopleGroup({ provider, config, onEdit }: AccessProps) {
 }
 
 /** Where a platform bot is used, by whom, and how much. */
-export function AccessSections({
-  owner,
-  ...access
-}: AccessProps & {
-  /** The answering bot in words. */
-  readonly owner: string;
-}) {
+export function AccessSections(access: AccessProps) {
   const { provider, config, onEdit } = access;
   return (
     <>
-      <SettingsSection
-        title="Channels"
-        description={
-          config.all_rooms
-            ? "Bots allowed to send on the Bots tab can post in all of them, too."
-            : undefined
-        }
-      >
+      <SettingsSection title="Channels">
         <RoomsGroup {...access} />
       </SettingsSection>
-      <SettingsSection
-        title="People"
-        description={
-          audienceText(provider, { ...config, dm: config.rules.dm }, owner) ??
-          undefined
-        }
-      >
+      <SettingsSection title="People">
         <PeopleGroup {...access} />
       </SettingsSection>
-      <SettingsSection
-        title="Limits"
-        description="Messages over a limit get no answer."
-      >
+      <SettingsSection title="Limits">
         <SettingsGroup>
           <RateRow
             label="Per person"

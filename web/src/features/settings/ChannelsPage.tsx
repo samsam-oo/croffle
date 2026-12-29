@@ -44,7 +44,7 @@ const NEW = "new";
 function unavailable(channels: api.Channels): string | null {
   return channels.enabled
     ? null
-    : "The engine cannot keep credentials now. Ask its operator to check its encryption key.";
+    : "The engine cannot keep credentials now. Check its encryption key.";
 }
 
 /** One channel of the list; the whole row opens it. */
@@ -250,7 +250,7 @@ export function ChannelsPage({
   if (full) {
     hint = `All ${String(api.MAX_CONNECTIONS)} channels are in use. Remove one to add another.`;
   } else if (channels !== null && bots.length === 0) {
-    hint = "Create a bot first: a channel always belongs to one.";
+    hint = "Create a bot first.";
   }
   // The new channel may take the last place before its request is answered.
   const adding = openId === NEW && channels !== null && (held || hint === null);
@@ -317,15 +317,9 @@ export function ChannelsPage({
                 : "Loading the channels…"}
             </p>
           ) : connections.length === 0 ? (
-            <div className="flex flex-col items-center gap-1 p-6 text-center">
-              <span className="text-base font-medium text-foreground">
-                No channels yet.
-              </span>
-              <span className="text-sm text-muted-foreground">
-                Add a Discord or Slack bot, or a webhook. Rooms linked by the
-                engine’s environment variables are not listed here.
-              </span>
-            </div>
+            <p className="p-6 text-center text-base font-medium text-foreground">
+              No channels yet.
+            </p>
           ) : (
             <ul aria-label="Channels" className="flex flex-col gap-2">
               {connections.map((connection) => {
@@ -356,7 +350,7 @@ export function ChannelsPage({
           >
             {channels === null
               ? "Check the connection to the engine."
-              : "Could not refresh the channels. Showing the last loaded ones."}
+              : "Could not refresh the channels."}
           </Problem>
         ) : null}
       </SettingsSection>
