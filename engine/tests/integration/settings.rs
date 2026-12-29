@@ -134,9 +134,8 @@ async fn attempts(pool: &PgPool, bot: i64) -> Vec<(i64, data::Provider, String, 
 }
 
 async fn migrated() -> (TestDb, PgPool) {
-    let test_db = TestDb::create().await;
+    let test_db = TestDb::migrated().await;
     let pool = test_db.pool().await;
-    db::migrate(&pool).await.expect("apply migrations");
     (test_db, pool)
 }
 

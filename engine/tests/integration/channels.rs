@@ -268,9 +268,8 @@ struct Fixture {
 
 impl Fixture {
     async fn start() -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        db::migrate(&pool).await.expect("migrate test database");
         let mut fixture = Self {
             auth: Auth::new(pool.clone()),
             state: AppState::new(pool.clone()),

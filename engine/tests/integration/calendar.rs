@@ -5,7 +5,6 @@
 //! Instants go in and come out as UTC text, so no session time zone or
 //! wall clock is involved.
 
-use croffle_engine::db;
 use sqlx::PgPool;
 
 use crate::support::TestDb;
@@ -13,9 +12,8 @@ use crate::support::TestDb;
 const NEW_YORK: &str = "America/New_York";
 
 async fn migrated() -> (TestDb, PgPool) {
-    let test_db = TestDb::create().await;
+    let test_db = TestDb::migrated().await;
     let pool = test_db.pool().await;
-    db::migrate(&pool).await.expect("apply migrations");
     (test_db, pool)
 }
 

@@ -16,9 +16,8 @@ struct Engine {
 
 impl Engine {
     async fn start(name: &str) -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        db::migrate(&pool).await.expect("migrate");
         secrets::initialize(&pool).await.expect("engine key");
         let fakes = Fakes::new();
         fakes.install();

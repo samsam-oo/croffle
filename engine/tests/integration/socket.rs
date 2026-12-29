@@ -330,9 +330,8 @@ struct AiHarness {
 
 impl AiHarness {
     async fn start() -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        db::migrate(&pool).await.expect("migrate test database");
         let fakes = Fakes::new();
         fakes.install();
         let ai = Ai::new(fakes.home()).with_bins(fakes.codex(), fakes.claude());
@@ -1124,9 +1123,8 @@ fn unused_ai_root() -> std::path::PathBuf {
 /// each turn fails unanswered.
 #[tokio::test]
 async fn typed_channel_commands_are_chat_for_the_ai() {
-    let db = TestDb::create().await;
+    let db = TestDb::migrated().await;
     let pool = db.pool().await;
-    db::migrate(&pool).await.expect("migrate test database");
     let auth = Auth::new(pool.clone());
     let device = pair(&auth, Kind::Device, 1).await;
     let room = Linked::new("slack", "C-FIRST");

@@ -45,11 +45,8 @@ struct Setup {
 
 impl Setup {
     async fn start() -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        croffle_engine::db::migrate(&pool)
-            .await
-            .expect("migrate test database");
         let browser = BrowserHome::new();
         let hub = browser.hub();
         let ai = Ai::new(std::env::temp_dir().join("croffle-ai-unused"));

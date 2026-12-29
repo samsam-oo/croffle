@@ -45,6 +45,8 @@ pub mod server;
 pub mod settings;
 pub mod socket;
 pub mod telemetry;
+#[cfg(test)]
+mod test_database;
 pub mod user_agent;
 pub(crate) mod vault;
 pub mod viewer;

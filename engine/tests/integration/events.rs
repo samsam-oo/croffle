@@ -19,9 +19,8 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const BEFORE_EVENT_TIMES: i64 = 26;
 
 async fn setup() -> (TestDb, PgPool) {
-    let test_db = TestDb::create().await;
+    let test_db = TestDb::migrated().await;
     let pool = test_db.pool().await;
-    db::migrate(&pool).await.expect("apply migrations");
     (test_db, pool)
 }
 

@@ -22,9 +22,9 @@ use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::events::Events;
 use croffle_engine::http::{AppState, router};
 use croffle_engine::ingress::IngressPolicy;
+use croffle_engine::outbound;
 use croffle_engine::socket::PROTOCOL;
 use croffle_engine::telemetry::{MAX_REPORTS_PER_MINUTE, REPORT_URL, Telemetry};
-use croffle_engine::{db, outbound};
 use croffle_proto::v1::envelope::Payload;
 use croffle_proto::v1::{self, Envelope};
 use croffle_proto::{decode_envelope, encode_envelope};
@@ -139,9 +139,8 @@ struct Engine {
 
 impl Engine {
     async fn start(url: Option<&str>) -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        db::migrate(&pool).await.expect("migrate test database");
         let server = serve(&pool, url).await;
         Self { db, pool, server }
     }

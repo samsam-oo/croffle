@@ -21,7 +21,7 @@ use croffle_engine::chat::{self, Action, Bot, Chat};
 use croffle_engine::config::ApprovalMode;
 use croffle_engine::events::Events;
 use croffle_engine::nodes::Hub;
-use croffle_engine::{Fault, db, risk, settings};
+use croffle_engine::{Fault, risk, settings};
 use croffle_proto::v1;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -198,9 +198,8 @@ impl Fixture {
     }
 
     async fn with_ai(ai: Ai, fakes: Option<Fakes>) -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        db::migrate(&pool).await.expect("migrate test database");
         let events = Events::new(pool.clone());
         Self {
             auth: Auth::new(pool.clone()),

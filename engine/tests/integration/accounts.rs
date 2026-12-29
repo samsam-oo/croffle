@@ -33,9 +33,8 @@ pub(super) async fn serve(pool: &sqlx::PgPool, fakes: &Fakes) -> TestServer {
 }
 
 pub(super) async fn start() -> (Harness, Fakes) {
-    let db = TestDb::create().await;
+    let db = TestDb::migrated().await;
     let pool = db.pool().await;
-    db::migrate(&pool).await.expect("migrate control database");
     let fakes = Fakes::new();
     let server = serve(&pool, &fakes).await;
     (Harness { db, pool, server }, fakes)

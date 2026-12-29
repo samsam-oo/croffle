@@ -2,9 +2,10 @@
 //!
 //! Database-backed tests need `DATABASE_URL` pointing at an isolated,
 //! disposable cluster whose role may create databases. Each test creates and
-//! drops its own database. A missing `DATABASE_URL` fails those tests; they
-//! are never skipped. The ingress tests serve a probe router and the web UI
-//! tests a router whose database is never reached; neither needs one.
+//! drops its own database, usually a copy of a migrated template that stays
+//! in the cluster. A missing `DATABASE_URL` fails those tests; they are never
+//! skipped. The ingress tests serve a probe router and the web UI tests a
+//! router whose database is never reached; neither needs one.
 
 mod accounts;
 mod agent_channel;
@@ -48,6 +49,8 @@ mod settings;
 mod socket;
 mod support;
 mod telemetry;
+#[path = "../../src/test_database.rs"]
+mod test_database;
 mod titles;
 mod viewer;
 mod web;

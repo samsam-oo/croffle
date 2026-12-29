@@ -9,7 +9,7 @@ use croffle_engine::ai::{self, Ai};
 use croffle_engine::auth::Kind;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
-use croffle_engine::{db, people, secrets};
+use croffle_engine::{people, secrets};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 

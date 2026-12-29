@@ -22,6 +22,8 @@ use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+use crate::test_database;
+
 /// How far [`pass`] moves the clock at once in a view of a browser. The engine
 /// drops a viewer that said nothing for 20 s, so each has to hear from it, and
 /// answer, in between.
@@ -69,24 +71,37 @@ pub async fn pass(time: Duration) {
     tokio::time::resume();
 }
 
-/// A freshly created database, dropped by [`TestDb::drop_database`].
+/// A database of one test, dropped by [`TestDb::drop_database`].
 pub struct TestDb {
     name: String,
     url: url::Url,
 }
 
 impl TestDb {
+    /// An empty database, for tests of migrations and of engine startup.
     pub async fn create() -> Self {
-        let admin_url = admin_url();
-        let name = unique_name();
-        let mut admin = admin_connection(&admin_url).await;
-        sqlx::raw_sql(AssertSqlSafe(format!(r#"CREATE DATABASE "{name}""#)))
+        let db = Self::unmade();
+        let mut admin = admin_connection(&admin_url()).await;
+        sqlx::raw_sql(AssertSqlSafe(format!(r#"CREATE DATABASE "{}""#, db.name)))
             .execute(&mut admin)
             .await
             .expect("create test database");
         admin.close().await.expect("close admin connection");
+        db
+    }
 
-        let mut url = url::Url::parse(&admin_url).expect("DATABASE_URL is a URL");
+    /// A database with every migration applied.
+    pub async fn migrated() -> Self {
+        let db = Self::unmade();
+        let cluster = PgConnectOptions::from_str(&admin_url()).expect("DATABASE_URL parses");
+        test_database::create(&cluster, &db.name, db::migrator()).await;
+        db
+    }
+
+    /// The name and URL of a database that does not exist yet.
+    fn unmade() -> Self {
+        let name = unique_name();
+        let mut url = url::Url::parse(&admin_url()).expect("DATABASE_URL is a URL");
         let pairs: Vec<(String, String)> = url
             .query_pairs()
             .filter(|(key, _)| key != "dbname")
@@ -623,9 +638,8 @@ impl Harness {
     }
 
     async fn serving(state: impl FnOnce(PgPool) -> http::AppState) -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        db::migrate(&pool).await.expect("migrate test database");
         assert_migrated(&pool).await;
         let app = http::router(state(pool.clone()));
         let server = TestServer::serve(app, IngressPolicy::default()).await;
@@ -636,9 +650,8 @@ impl Harness {
     /// public clients, so requests can name documentation addresses with
     /// [`forwarded`].
     pub async fn behind_proxy() -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        db::migrate(&pool).await.expect("migrate test database");
         let policy = IngressPolicy::from_lookup(|name| {
             if name == PROXY_KEY {
                 Some(OsString::from(FAKE_PROXY_KEY))

@@ -408,6 +408,7 @@ async fn an_upgraded_engine_switches_only_without_an_earlier_sign_in() {
         .fetch_one(&pool)
         .await
         .expect("an account from before the upgrade");
+        db::migrate(&pool).await.expect("upgrade");
         let harness = Harness::serve(db, pool).await;
         let key = harness.pair(Kind::Device).await;
         let device = harness.device_id(&key).await;
@@ -506,6 +507,7 @@ async fn upgraded_echo_choices_keep_their_meaning_for_the_first_sign_in() {
             )
             .await;
         }
+        db::migrate(&pool).await.expect("upgrade");
         let harness = Harness::serve(db, pool).await;
         let key = harness.pair(Kind::Device).await;
         let device = harness.device_id(&key).await;

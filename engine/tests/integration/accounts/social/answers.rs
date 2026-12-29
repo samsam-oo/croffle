@@ -12,9 +12,8 @@ use crate::support::{TestDb, TestServer};
 const RECORD: &str = "review-codex-alpha";
 
 pub(super) async fn with_worker() -> (Harness, Fakes, AppState) {
-    let db = TestDb::create().await;
+    let db = TestDb::migrated().await;
     let pool = db.pool().await;
-    db::migrate(&pool).await.expect("migrate");
     let fakes = Fakes::new();
     fakes.install();
     let ai = Ai::new(fakes.home()).with_bins(fakes.codex(), fakes.claude());

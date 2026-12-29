@@ -20,10 +20,10 @@ use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::Chat;
+use croffle_engine::documents;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::nodes::Hub;
-use croffle_engine::{db, documents};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -119,9 +119,8 @@ struct Env {
 
 impl Env {
     async fn start() -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        db::migrate(&pool).await.expect("migrate test database");
         let fakes = Fakes::new();
         fakes.install();
         let ai = Ai::new(fakes.home())

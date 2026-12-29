@@ -39,11 +39,8 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// A migrated database served in-process, with the server's hub.
 async fn start() -> (Harness, Hub) {
-    let db = TestDb::create().await;
+    let db = TestDb::migrated().await;
     let pool = db.pool().await;
-    croffle_engine::db::migrate(&pool)
-        .await
-        .expect("migrate test database");
     let state = AppState::new(pool.clone());
     let hub = state.nodes().clone();
     let server = TestServer::serve(router(state), IngressPolicy::default()).await;

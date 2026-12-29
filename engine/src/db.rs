@@ -61,6 +61,7 @@ pub fn migrator() -> Migrator {
 
 /// Applies all pending migrations.
 pub async fn migrate(pool: &PgPool) -> Result<(), DbFailure> {
+    tracing::trace!("incremental probe");
     migrator()
         .run(pool)
         .await

@@ -136,11 +136,8 @@ impl Setup {
     }
 
     async fn start_with(mode: ApprovalMode, ai: Ai, ingress: IngressPolicy) -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        croffle_engine::db::migrate(&pool)
-            .await
-            .expect("migrate test database");
         let browser = BrowserHome::new();
         let hub = browser.hub();
         let state =

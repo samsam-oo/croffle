@@ -92,14 +92,14 @@ pub(crate) struct Env {
 
 impl Env {
     pub(crate) async fn start() -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
         Self::on(db, pool, Some("croffle")).await
     }
 
-    /// Upgrade tests use the first existing bot instead of adding one.
+    /// Serves the migrated `db` through `pool`. Upgrade tests use the first
+    /// existing bot instead of adding one.
     async fn on(db: TestDb, pool: PgPool, new_bot: Option<&str>) -> Self {
-        db::migrate(&pool).await.expect("migrate test database");
         let fakes = Fakes::new();
         fakes.install();
         let ai = Ai::new(fakes.home())
@@ -1666,6 +1666,7 @@ async fn the_upgrade_flattens_the_folders_of_bots_and_groups() {
     .await
     .expect("place two roots");
 
+    db::migrate(&pool).await.expect("upgrade");
     let env = Env::on(db, pool, None).await;
     assert_eq!((env.bot, env.session), (a, a_session));
     let after: Vec<(i64, String, i64)> = sqlx::query_as(history)
@@ -1824,6 +1825,7 @@ async fn the_upgrade_shows_group_folders_from_before_any_group() {
     .await
     .expect("insert a nested legacy group folder");
 
+    db::migrate(&pool).await.expect("upgrade");
     let env = Env::on(db, pool, None).await;
     assert_eq!(env.bot, bot);
     assert_eq!(

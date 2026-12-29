@@ -22,7 +22,7 @@ use crate::auth::{Auth, Kind};
 use crate::http::{self, AppState};
 use crate::ingress::IngressPolicy;
 use crate::node_wire::{self, Frame, SCREEN};
-use crate::{db, nodes, server};
+use crate::{db, nodes, server, test_database};
 
 /// A picture as a node may send it: start of image, a marker, bytes that are
 /// no text, end of image.
@@ -80,11 +80,10 @@ impl Database {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        administer(&cluster, format!(r#"CREATE DATABASE "{name}""#)).await;
+        test_database::create(&cluster, &name, db::migrator()).await;
         let pool = db::connect(cluster.clone().database(&name))
             .await
             .expect("connect to the test database");
-        db::migrate(&pool).await.expect("migrate the test database");
         Self {
             cluster,
             name,

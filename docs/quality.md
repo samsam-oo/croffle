@@ -81,7 +81,7 @@ prints a summary of the gates that passed. Gates, in order:
 | 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, the AI's screenshots for the open chat, images in chat in both directions, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, notification delivery, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
 | 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, sent messages before and after the engine confirms them, following a reply, which entries an event renders, phone pane slides and dialog exits, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, attaching, sending, and showing images in chat, and overlapping tool steps with outcomes in any order, across a page border, and beside older logs, background command labels, notes and approval, and bot work resumed after a restart, plus design rule tests) | `pnpm --dir web run test` |
 | 12 | Tests, image scripts and CLI installer (offline) | `bash image/tests/run.sh`, then `sh deploy/test-install-cli.sh` |
-| 13 | Build, Rust release | `cargo build --workspace --release --locked` |
+| 13 | Build, Rust release | `CARGO_INCREMENTAL=0 cargo build --workspace --release --locked` |
 | 14 | Build, web | `pnpm --dir web run build` |
 | 15 | End-to-end app demo (release engine and node, Chromium, mock VNC) | `node web/e2e/demo.mjs` (with the environment below) |
 
@@ -98,10 +98,16 @@ prints a summary of the gates that passed. Gates, in order:
   authentication, and `fsync` off, then sets `DATABASE_URL` to
   `postgres://croffle@localhost:5432/croffle_test?host=<tmp>/socket`. The
   cluster is stopped and deleted on exit; if it cannot be stopped, the
-  directory is kept and the run fails.
+  directory is kept and the run fails. The first engine test that needs a
+  migrated database applies all migrations to a template,
+  `croffle_test_template_<hash of the migrations>`
+  (`engine/src/test_database.rs`), and each test copies it into a database
+  of its own. In a cluster you keep for your own runs, the templates stay
+  for the next run. After migrations change, the old ones can be dropped.
 - **Engine integration tests.** Each area has its own file under
-  `engine/tests/integration/`. The test that covers the first migration
-  applies only `0001`; every other test applies all migrations. WebSocket
+  `engine/tests/integration/`. Tests that need a migrated database copy the
+  template above. Tests of migrations, upgrades and engine startup begin
+  with an empty database and still apply the migrations. WebSocket
   tests run a real server on loopback. Node link, screen relay, and browser
   tests (`nodes.rs`, `viewer.rs`, `browser_viewer.rs`, `browser_tools.rs`)
   use mock nodes on loopback and, for the default browser, a mock service

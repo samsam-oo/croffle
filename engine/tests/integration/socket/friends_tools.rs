@@ -115,9 +115,8 @@ fn decide(approval_id: i64, approve: bool) -> Payload {
 
 #[tokio::test]
 async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_returns() {
-    let db = TestDb::create().await;
+    let db = TestDb::migrated().await;
     let pool = db.pool().await;
-    db::migrate(&pool).await.expect("migrate");
     let fakes = Fakes::new();
     fakes.install();
     let ai = Ai::new(fakes.home()).with_bins(fakes.codex(), fakes.claude());

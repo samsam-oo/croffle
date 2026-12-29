@@ -199,13 +199,12 @@ impl Engine {
     /// An engine with a mock gateway that does not send anything before
     /// [`Engine::watch`].
     async fn start() -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
         Self::start_with(db, pool).await
     }
 
     async fn start_with(db: TestDb, pool: PgPool) -> Self {
-        db::migrate(&pool).await.expect("migrate test database");
         secrets::initialize(&pool).await.expect("engine keys");
         let (sender, calls) = mpsc::unbounded_channel();
         let answers = Arc::new(Mutex::default());
@@ -710,9 +709,8 @@ fn sealed() -> Vec<Vec<u8>> {
 
 #[tokio::test]
 async fn routes_need_an_active_device_and_strict_bodies() {
-    let db = TestDb::create().await;
+    let db = TestDb::migrated().await;
     let pool = db.pool().await;
-    db::migrate(&pool).await.expect("migrate test database");
     let engine = TestServer::start(pool.clone()).await;
     let device = pair(&pool, Kind::Device).await;
     let node = pair(&pool, Kind::Node).await;

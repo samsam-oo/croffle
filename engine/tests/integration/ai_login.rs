@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use croffle_engine::ai::{Ai, data};
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::events::Events;
+use croffle_engine::http;
 use croffle_engine::ingress::IngressPolicy;
-use croffle_engine::{db, http};
 use croffle_proto::v1;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -134,14 +134,13 @@ pub(crate) struct Harness {
 
 impl Harness {
     pub(crate) async fn start() -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
         Self::serve(db, pool).await
     }
 
-    /// Migrates `pool` of `db` the rest of the way and serves it.
+    /// Serves the migrated `db` through `pool`.
     pub(crate) async fn serve(db: TestDb, pool: PgPool) -> Self {
-        db::migrate(&pool).await.expect("migrate test database");
         let fakes = Fakes::new();
         fakes.write("codex", CODEX);
         fakes.write("claude", CLAUDE);

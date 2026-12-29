@@ -33,7 +33,7 @@ use croffle_engine::chat::{Action, Chat};
 use croffle_engine::config::ApprovalMode;
 use croffle_engine::events::Events;
 use croffle_engine::http::AppState;
-use croffle_engine::{db, settings};
+use croffle_engine::settings;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tracing::subscriber::DefaultGuard;
@@ -214,9 +214,8 @@ impl Setup {
     async fn start_in(provider: &'static str, mode: ApprovalMode) -> Self {
         let logs = Logs::default();
         let capture = logs.capture();
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        db::migrate(&pool).await.expect("migrate test database");
 
         let fakes = Fakes::new();
         fakes.install();

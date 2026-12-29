@@ -527,9 +527,8 @@ async fn chats_of_connected_apps_are_marked() {
 /// out of the chat of another connection.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connection_holds_only_a_chat_of_its_own() {
-    let db = TestDb::create().await;
+    let db = TestDb::migrated().await;
     let pool = db.pool().await;
-    db::migrate(&pool).await.expect("migrate");
     let owner = legacy_owner(&pool).await;
     let stranger = legacy_bot(&pool, owner.1, "Stranger").await;
     let scopes: &[&str] = &["questions:ask"];

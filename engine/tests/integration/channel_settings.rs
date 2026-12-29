@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use croffle_engine::auth::Auth;
 use croffle_engine::channels::Channels;
 use croffle_engine::settings::EVENT_KIND;
-use croffle_engine::{Fault, db, outbound};
+use croffle_engine::{Fault, outbound};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -86,9 +86,8 @@ struct Fixture {
 
 impl Fixture {
     async fn start() -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        db::migrate(&pool).await.expect("migrate test database");
         Self {
             db,
             pool,

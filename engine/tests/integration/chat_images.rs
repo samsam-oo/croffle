@@ -17,7 +17,6 @@ use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Credentials, Kind};
 use croffle_engine::chat::Chat;
 use croffle_engine::config::ApprovalMode;
-use croffle_engine::db;
 use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
@@ -126,9 +125,8 @@ impl Env {
     }
 
     async fn with(mode: ApprovalMode) -> Self {
-        let db = TestDb::create().await;
+        let db = TestDb::migrated().await;
         let pool = db.pool().await;
-        db::migrate(&pool).await.expect("migrate test database");
         let fakes = Fakes::new();
         fakes.install();
         let ai = Ai::new(fakes.home())
