@@ -31,6 +31,23 @@ impl Profile {
         .ok_or(Fault::Forbidden)
     }
 
+    /// Whether someone here still has a request, a friendship or an open chat
+    /// with this ID under another domain. The new domain gets none of them.
+    pub(super) async fn elsewhere(
+        &self,
+        db: &mut PgConnection,
+        domain: &str,
+    ) -> Result<bool, Fault> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM croffle.remote_people \
+             WHERE id = $1 AND domain <> $2 AND croffle.remote_bound(id))",
+        )
+        .bind(&self.id)
+        .bind(domain)
+        .fetch_one(db)
+        .await?)
+    }
+
     pub(super) async fn save(&self, db: &mut PgConnection, domain: &str) -> Result<(), Fault> {
         if !valid_id(&self.id)
             || directory::username(&self.username)? != self.username
@@ -45,7 +62,7 @@ impl Profile {
         accounts::api::check_avatar(&self.avatar).await?;
         // An account no longer connected to anyone here may have changed
         // its name without telling us. Retire only its old handle, never
-        // its pinned identity, block or historical room memberships.
+        // its identity, block or historical room memberships.
         sqlx::query(
             "UPDATE croffle.remote_people p SET current_handle = false \
              WHERE domain = $1 AND username = $2 AND id <> $3 AND current_handle \
@@ -59,8 +76,9 @@ impl Profile {
         let result = sqlx::query(
             "INSERT INTO croffle.remote_people AS p (id, domain, username, name, status, avatar) \
              VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO UPDATE \
-             SET username = EXCLUDED.username, name = EXCLUDED.name, status = EXCLUDED.status, \
-                 avatar = EXCLUDED.avatar, current_handle = true WHERE p.domain = EXCLUDED.domain",
+             SET domain = EXCLUDED.domain, username = EXCLUDED.username, name = EXCLUDED.name, \
+                 status = EXCLUDED.status, avatar = EXCLUDED.avatar, current_handle = true \
+             WHERE p.domain = EXCLUDED.domain OR NOT croffle.remote_bound(p.id)",
         )
         .bind(&self.id)
         .bind(domain)

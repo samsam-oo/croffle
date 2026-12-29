@@ -5,13 +5,14 @@ use axum::extract::{Extension, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sqlx::PgConnection;
 use url::Host;
 
-use crate::accounts::directory;
+use crate::accounts::{directory, social};
 use crate::http::{self, AppState};
 use crate::ingress::ClientAddr;
-use crate::{Fault, api, guard, mcp};
+use crate::{Fault, api, guard, mcp, people};
 
 pub(crate) const MAX_BYTES: usize = 64 * 1024;
 const LOOPBACK: &str = "127.0.0.1:";
@@ -23,6 +24,40 @@ struct Settings {
     domain: String,
     blocked: Vec<String>,
     allowed: Vec<String>,
+    /// The domain this editor last loaded. Without it a request can keep a
+    /// domain that was ever enabled, not change it.
+    #[serde(default, skip_serializing)]
+    #[sqlx(skip)]
+    from: Option<String>,
+    /// The editor knows what the change ends ([`Relations`]).
+    #[serde(default, skip_serializing)]
+    #[sqlx(skip)]
+    confirm: bool,
+}
+
+/// What another domain ends, across all accounts of this installation.
+#[derive(sqlx::FromRow)]
+struct Relations {
+    friends: i64,
+    requests: i64,
+    chats: i64,
+}
+
+enum Refusal {
+    Fault(Fault),
+    Unconfirmed(Relations),
+}
+
+impl From<Fault> for Refusal {
+    fn from(fault: Fault) -> Self {
+        Self::Fault(fault)
+    }
+}
+
+impl From<sqlx::Error> for Refusal {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Fault(error.into())
+    }
 }
 
 /// Require the exact name that HTTPS will use. In particular an IP literal,
@@ -124,8 +159,43 @@ pub(crate) async fn post(
     };
     match apply(&state, device, &settings, client).await {
         Ok(()) => api::respond(StatusCode::OK, &settings),
-        Err(fault) => http::fault(fault),
+        Err(Refusal::Fault(fault)) => http::fault(fault),
+        Err(Refusal::Unconfirmed(Relations {
+            friends,
+            requests,
+            chats,
+        })) => api::respond(
+            StatusCode::CONFLICT,
+            &json!({"error":"domain_in_use", "friends":friends, "requests":requests, "chats":chats}),
+        ),
     }
+}
+
+async fn relations(db: &mut PgConnection) -> Result<Relations, Fault> {
+    Ok(sqlx::query_as(
+        "SELECT f.friends, f.pending + (SELECT count(*) FROM croffle.social_requests WHERE expires > now()) AS requests, \
+                (SELECT count(*) FROM croffle.local_rooms r WHERE status = 'active' AND (origin IS NOT NULL OR EXISTS ( \
+                    SELECT FROM croffle.local_members m JOIN croffle.remote_people p ON p.id = m.user_id \
+                    WHERE m.room = r.id AND NOT m.departed))) AS chats \
+         FROM (SELECT count(*) FILTER (WHERE accepted) AS friends, count(*) FILTER (WHERE NOT accepted) AS pending \
+               FROM croffle.friends WHERE remote_ticket IS NOT NULL) f",
+    )
+    .fetch_one(db)
+    .await?)
+}
+
+/// Peers know our accounts by ID and domain, so under another name they are
+/// strangers. The caller's lock on the policy keeps out new relations and
+/// deliveries. Changes that need no policy (a removal, a departure, a closure)
+/// touch rows that the first two steps wait for: take what they queued last.
+/// The cursors stay, so that a name that comes back continues its order.
+async fn sever(db: &mut PgConnection) -> Result<(), Fault> {
+    social::sever(db).await?;
+    people::sever(db).await?;
+    sqlx::query("DELETE FROM croffle.federation_outbox")
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 async fn apply(
@@ -133,7 +203,7 @@ async fn apply(
     device: i64,
     settings: &Settings,
     client: ClientAddr,
-) -> Result<(), Fault> {
+) -> Result<(), Refusal> {
     let _pass = state.drain().interactive()?;
     let me = state.accounts.id().await?;
     let mut tx = directory::writer(state, device).await?;
@@ -150,18 +220,41 @@ async fn apply(
         validate(&settings.domain)?;
     }
     if settings.enabled && settings.domain.starts_with(LOOPBACK) && !client.ip().is_loopback() {
-        return Err(Fault::Forbidden);
+        return Err(Fault::Forbidden.into());
     }
     for peer in settings.blocked.iter().chain(&settings.allowed) {
         validate(peer)?;
     }
 
-    // First activation pins the identity in the same write. Concurrent
-    // editors cannot both activate different names or unpin by disabling.
-    let update = sqlx::query(
+    // First activation pins the identity in the same write. From then on only
+    // an editor that knows the current name can replace it. Repeating a change
+    // whose answer was lost is not a second one.
+    let (domain, pinned): (String, bool) =
+        sqlx::query_as("SELECT domain, pinned FROM croffle.federation_settings FOR UPDATE")
+            .fetch_one(&mut **tx.control())
+            .await?;
+    if settings.domain != domain {
+        if settings
+            .from
+            .as_ref()
+            .map_or(pinned, |from| *from != domain)
+        {
+            return Err(Fault::Conflict.into());
+        }
+        if pinned {
+            if settings.domain.is_empty() {
+                return Err(Fault::Invalid.into());
+            }
+            let ends = relations(tx.control()).await?;
+            if !settings.confirm && ends.friends + ends.requests + ends.chats > 0 {
+                return Err(Refusal::Unconfirmed(ends));
+            }
+            sever(tx.control()).await?;
+        }
+    }
+    sqlx::query(
         "UPDATE croffle.federation_settings \
-         SET enabled = $1, domain = $2, blocked = $3, allowed = $4, pinned = pinned OR $1 \
-         WHERE NOT pinned OR domain = $2",
+         SET enabled = $1, domain = $2, blocked = $3, allowed = $4, pinned = pinned OR $1",
     )
     .bind(settings.enabled)
     .bind(&settings.domain)
@@ -169,10 +262,7 @@ async fn apply(
     .bind(&settings.allowed)
     .execute(&mut **tx.control())
     .await?;
-    if update.rows_affected() == 0 {
-        return Err(Fault::Conflict);
-    }
-    tx.commit().await
+    Ok(tx.commit().await?)
 }
 
 #[cfg(test)]

@@ -305,6 +305,22 @@ pub(crate) async fn closures(db: &mut PgConnection) -> Result<(), Fault> {
     Ok(())
 }
 
+/// For another domain of ours. Ending the friendships already closed every
+/// chat with a remote member. A copy whose remote members have all left still
+/// needs its ordering engine, which knows only the old name.
+pub(crate) async fn sever(db: &mut PgConnection) -> Result<(), Fault> {
+    for sql in [
+        "UPDATE croffle.local_rooms SET timeline = jsonb_set(timeline, '{status}', '\"closed\"') \
+         WHERE origin IS NOT NULL AND status = 'active'",
+        "DELETE FROM croffle.room_approvals",
+        "DELETE FROM croffle.room_offers",
+        "DELETE FROM croffle.room_closures",
+    ] {
+        sqlx::query(sql).execute(&mut *db).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn end(db: &mut PgConnection, room: &str, domain: &str) -> Result<(), Fault> {
     let guest: Option<bool> = sqlx::query_scalar(
         "UPDATE croffle.local_rooms r SET timeline = jsonb_set(timeline, '{status}', '\"closed\"') \

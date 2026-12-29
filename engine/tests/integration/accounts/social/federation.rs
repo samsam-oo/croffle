@@ -7,6 +7,7 @@ use croffle_engine::people;
 use super::*;
 use crate::{fakes, support};
 
+mod domain;
 mod retry;
 mod upgrade;
 

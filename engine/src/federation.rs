@@ -286,11 +286,13 @@ async fn receive(pool: &PgPool, event: Delivery) -> Result<bool, Fault> {
     if settings::check(&mut tx, &event.from).await? != event.to {
         return Err(Fault::Forbidden);
     }
-    sqlx::query("INSERT INTO croffle.federation_received (domain, seq, accepted) VALUES ($1, 0, false) ON CONFLICT DO NOTHING")
-        .bind(&event.from).execute(&mut *tx).await?;
+    // The peer numbers its deliveries separately for each name we have had.
+    sqlx::query("INSERT INTO croffle.federation_received (own, domain, seq, accepted) VALUES ($1, $2, 0, false) ON CONFLICT DO NOTHING")
+        .bind(&event.to).bind(&event.from).execute(&mut *tx).await?;
     let (seq, accepted): (i64, bool) = sqlx::query_as(
-        "SELECT seq, accepted FROM croffle.federation_received WHERE domain = $1 FOR UPDATE",
+        "SELECT seq, accepted FROM croffle.federation_received WHERE own = $1 AND domain = $2 FOR UPDATE",
     )
+    .bind(&event.to)
     .bind(&event.from)
     .fetch_one(&mut *tx)
     .await?;
@@ -308,12 +310,15 @@ async fn receive(pool: &PgPool, event: Delivery) -> Result<bool, Fault> {
         Err(fault @ (Fault::Limited | Fault::Unavailable)) => return Err(fault),
         Err(_) => work.rollback().await?,
     }
-    sqlx::query("UPDATE croffle.federation_received SET seq = $2, accepted = $3 WHERE domain = $1")
-        .bind(event.from)
-        .bind(event.seq)
-        .bind(result.is_ok())
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE croffle.federation_received SET seq = $3, accepted = $4 WHERE own = $1 AND domain = $2",
+    )
+    .bind(event.to)
+    .bind(event.from)
+    .bind(event.seq)
+    .bind(result.is_ok())
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(result.is_ok())
 }

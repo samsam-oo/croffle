@@ -241,4 +241,4 @@ pub(crate) async fn receive(
 
 /// The wire worker runs these hooks inside the control transaction. A
 /// revoked room must not drain its old messages before its closure notice.
-pub(crate) use delivery::{closures, deliverable, rejected};
+pub(crate) use delivery::{closures, deliverable, rejected, sever};

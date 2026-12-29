@@ -6,7 +6,7 @@ mod peer;
 mod snapshot;
 
 pub(crate) use deletion::deletion;
-pub(crate) use peer::{deliverable, profiles, receive};
+pub(crate) use peer::{deliverable, profiles, receive, sever};
 
 use std::marker::PhantomData;
 

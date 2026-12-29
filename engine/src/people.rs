@@ -31,7 +31,7 @@ use crate::{Fault, api, guard};
 pub(crate) use policy::{label, valid_id};
 pub(crate) use transport::{
     ChatMode, chat, chat_bots, closures, deliverable, exchange, expand, normalize_roster,
-    post_question, receive, rejected, roster,
+    post_question, receive, rejected, roster, sever,
 };
 pub(crate) use transport::{close_invitations, refresh};
 

@@ -14,7 +14,7 @@ use super::super::{Local, RoomBot};
 use super::{AppState, Fault, MAX_ROOMS, Member, Message, Publication, Timeline, id, policy};
 
 pub(crate) use expand::{expand, roster};
-pub(crate) use federated::{closures, deliverable, receive, rejected};
+pub(crate) use federated::{closures, deliverable, receive, rejected, sever};
 
 #[derive(PartialEq, Eq)]
 pub(crate) enum ChatMode {

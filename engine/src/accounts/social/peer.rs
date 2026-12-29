@@ -1,4 +1,4 @@
-//! The authenticated server speaks only for IDs pinned to that domain. A
+//! The authenticated server speaks only for IDs bound to that domain. A
 //! request ticket binds replies, acceptance, removal and grants to one edge;
 //! neither a guessed ID nor an old conversation can establish a friendship.
 
@@ -224,7 +224,7 @@ async fn incoming(
     else {
         return Ok(None);
     };
-    if blocked(db, &me.id, &from.id).await? {
+    if blocked(db, &me.id, &from.id).await? || from.elsewhere(db, domain).await? {
         return Ok(None);
     }
     let crossed: Option<String> = sqlx::query_scalar(
@@ -242,10 +242,7 @@ async fn incoming(
         }
         forget(db, domain, &outgoing).await?;
     }
-    if let Some(existing) = link(db, &me.id, &from.id).await? {
-        if existing.domain != domain {
-            return Err(Fault::Forbidden);
-        }
+    if link(db, &me.id, &from.id).await?.is_some() {
         // The original acknowledgement may have missed its deadline. Let
         // the same sender refresh an unanswered request without a new alert.
         let updated = sqlx::query(
@@ -304,6 +301,7 @@ async fn resolved(
     if user.0
         || blocked(db, &target, &profile.id).await?
         || link(db, &target, &profile.id).await?.is_some()
+        || profile.elsewhere(db, domain).await?
     {
         return Event::End {
             ticket,
@@ -435,6 +433,20 @@ pub(crate) async fn receive(
         }
         Event::Profile { profile } => profile.update(db, domain).await,
     }
+}
+
+/// Under another domain of ours every peer has to be added again. Deleting an
+/// edge closes its chats and withdraws its bots, as any removal does, but no
+/// event tells the peer: the name its ticket belongs to is gone.
+pub(crate) async fn sever(db: &mut PgConnection) -> Result<(), Fault> {
+    for sql in [
+        "DELETE FROM croffle.friends WHERE remote_ticket IS NOT NULL",
+        "DELETE FROM croffle.social_requests",
+        "DELETE FROM croffle.social_updates",
+    ] {
+        sqlx::query(sql).execute(&mut *db).await?;
+    }
+    Ok(())
 }
 
 /// Revalidate queued disclosures, including after a policy hold. Ending an

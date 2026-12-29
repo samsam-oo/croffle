@@ -21,7 +21,7 @@ pub(super) use local::authorize_audience;
 pub(crate) use local::refresh;
 pub(crate) use local::{
     ChatMode, chat, chat_bots, closures, deliverable, expand, normalize_roster, post_question,
-    receive, rejected, roster,
+    receive, rejected, roster, sever,
 };
 
 const MAX_ROOMS: i64 = 32;
