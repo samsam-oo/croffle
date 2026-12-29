@@ -1047,8 +1047,8 @@ understand a screen stays unverified until people are tested with it.
   runs to its end. Since ADR 0140 it also means `mcp_setup` on Auto running
   only the [listed requests](documents.md#mcp-setup-without-a-card) and
   nothing without the permission, a switch to
-  Manual asking again, a channel turn getting only its two requests for the
-  answering bot alone, one notice
+  Manual asking again, a server added from a channel without naming bots going
+  to the answering bot alone, one notice
   without the request while it waits, and no sign-in
   link toward the bot or the channel. Since the proposed
   [ADR 0273](adr/0273-edit-mcp-servers.md) it also means that editing an MCP

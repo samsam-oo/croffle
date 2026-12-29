@@ -1857,6 +1857,11 @@ site gets your password.**
 - This needs a new engine and browser service image. The image pinned in the
   Dokploy template doesn't have it yet. Real Apple pages weren't tested.
 
+**In Discord or Slack** there is no form. With **Computer use** on Auto the
+bot can sign in there only if it may use exactly one login without asking.
+Otherwise it is refused; ask in your private chat with the bot
+([more](docs/channels.md#what-stays-different)).
+
 **Does a step need you?** For a CAPTCHA, a passkey or an approval on your
 phone the bot can show a question card with **Open browser**, only in your
 private direct chat. It opens the bot's default browser, not a node's: choose

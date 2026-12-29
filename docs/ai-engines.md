@@ -365,9 +365,13 @@ login, navigation or interaction, ask for `/browser` in plain language.
 There is no automatic switch between them.
 
 - Only a paired user's message in a direct chat or private group of
-  their own bots qualifies. Shared rooms, a friend's bot, channels,
+  their own bots qualifies, or a person's message in Discord or Slack on a
+  connection with app tools on (proposed
+  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)). Shared
+  rooms, a friend's bot, webhooks and other platform bots,
   connected apps, scheduled or other automatic work, isolated runs,
-  reviews, lookups, compaction and helper runs do not.
+  reviews, lookups, compaction and helper runs do not. The app shows no steps
+  of an answer in Discord or Slack.
 - Each acting bot needs **Computer use** on Auto (the default) at launch.
   Changing it does not reconfigure a running reply, even if you steer it.
   Manual leaves the provider tools off; it still asks before each

@@ -1,6 +1,7 @@
 # 0199 — Provider web search and source reading
 
 - Status: proposed
+- Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): also in Discord and Slack answers.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Superseded in part by
