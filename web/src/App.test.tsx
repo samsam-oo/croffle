@@ -978,8 +978,9 @@ describe("connection state", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
     update({ status: "online" });
-    await user.click(chatRow("Research", "General"));
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
     expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
+    expect(screen.getByRole("log")).toBeVisible();
     expect(screen.getByRole("alert")).toHaveTextContent(MESSAGES.limited);
 
     update({ error: null });
@@ -1251,7 +1252,7 @@ describe("Friends", () => {
     expect(phoneButton("Chats")).toHaveAttribute("aria-current", "page");
   });
 
-  it("returns to Inbox from a shared message without treating a room link as an Inbox visit", async () => {
+  it("returns to Inbox from a shared message also after a reload, but not from a link to the room", async () => {
     stubViewport(false);
     const user = userEvent.setup();
     const message = {
@@ -1276,6 +1277,10 @@ describe("Friends", () => {
       read: true,
       count: 1,
       at: 1000,
+      sender: { kind: "person", id: guest.id, name: "Bo" },
+      chat: "Lunch plans",
+      unread: 0,
+      action: null,
     };
     vi.stubGlobal("fetch", (path: string) => {
       if (path === "/api/inbox")
@@ -1283,7 +1288,7 @@ describe("Friends", () => {
       if (path === "/api/people") return Promise.resolve(friendChat([message]));
       return directory(path);
     });
-    const page = render(<App />);
+    let page = render(<App />);
     await user.click(phoneButton("Open Inbox"));
     await user.click(
       await screen.findByRole("button", { name: /Lunch plans/u }),
@@ -1296,6 +1301,11 @@ describe("Friends", () => {
     expectCurrentTab("Open Inbox");
     await user.click(screen.getByRole("button", { name: /Lunch plans/u }));
     page.unmount();
+    page = render(<App />);
+    await screen.findByRole("log", { name: "Room messages" });
+    expect(screen.getByRole("button", { name: "Back to Inbox" })).toBeVisible();
+    page.unmount();
+    window.history.replaceState(null, "", window.location.href);
     render(<App />);
     await screen.findByRole("log", { name: "Room messages" });
     await user.click(screen.getByRole("button", { name: "Back to chats" }));
@@ -1627,6 +1637,10 @@ describe("Friends", () => {
         read: true,
         count: 1,
         at: 1000,
+        sender: { kind: "person", id: null, name: "Bo" },
+        chat: "Inbox",
+        unread: 0,
+        action: null,
       };
       const review = {
         me: profile.id,
@@ -1689,8 +1703,12 @@ describe("Friends", () => {
         within(explorer()).queryByRole("button", { name: /^(?:Bo|Inbox),/u }),
       ).toBeNull();
       const page = within(screen.getByRole("main"));
+      const list =
+        origin === "people"
+          ? page
+          : within(screen.getByRole("region", { name: "Inbox" }));
       await user.click(
-        await page.findByRole("button", { name: /private request/iu }),
+        await list.findByRole("button", { name: /private request/iu }),
       );
       const reply = await page.findByRole("textbox", { name: "Bot reply" });
       expect(reply).toHaveValue("");
@@ -1710,7 +1728,10 @@ describe("Friends", () => {
           text: "Friday at noon.",
         },
       ]);
-      if (origin === "leave") await user.click(chatRow("Research", "General"));
+      if (origin === "leave") {
+        await user.click(screen.getByRole("button", { name: "Close Inbox" }));
+        await user.click(chatRow("Research", "General"));
+      }
       finish();
       await screen.findByRole("button", { name: "Friends" });
       await waitFor(() => {
@@ -4096,7 +4117,7 @@ describe("HTTP tab notifications", () => {
     expect(requests).toEqual(['{"cursor":"1"}']);
     expect(screen.queryByText(reply.body)).not.toBeInTheDocument();
 
-    await user.click(chatRow("Research", "Plans"));
+    await user.click(screen.getByRole("button", { name: "Close Inbox" }));
     await user.click(
       screen.getByRole("button", { name: "Chat notifications" }),
     );
@@ -4331,6 +4352,33 @@ describe("workspace shortcuts", () => {
 
     await user.keyboard("{ArrowDown}{Enter}");
     expect(openRows()).toEqual([chatRow("Research", "회의 기록")]);
+    expect(screen.queryByRole("region", { name: "Chat search" })).toBeNull();
+  });
+
+  it("opens a found message at its own page", async () => {
+    const user = userEvent.setup();
+    const hits = [
+      {
+        cursor: 8n,
+        sessionId: 21,
+        botId: 1,
+        role: "user",
+        createdAtMs: 0,
+        snippet: "the budget",
+      },
+    ] as const;
+    fake.set(
+      makeEngine({
+        searchMessages: () =>
+          Promise.resolve({ hits, next: null, partial: false }),
+      }),
+    );
+    render(<App />);
+    await user.type(chatSearch(), "budget");
+    await user.click(
+      await chatResults().findByRole("option", { name: /^Plans,\s*You/u }),
+    );
+    expect(window.location.pathname).toBe("/chats/21/messages/8");
     expect(screen.queryByRole("region", { name: "Chat search" })).toBeNull();
   });
 
@@ -4983,6 +5031,74 @@ describe("screen of a conversation", () => {
     expect(screenButton()).not.toBeInTheDocument();
   });
 
+  it.each([
+    { layout: "wide", wide: true },
+    { layout: "narrow", wide: false },
+  ])(
+    "opens a live browser again back in its chat on a $layout screen",
+    async ({ wide }) => {
+      const sockets: string[] = [];
+      vi.stubGlobal(
+        "WebSocket",
+        class {
+          onopen: (() => void) | null = null;
+          onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
+          readonly path: string;
+          constructor(url: string) {
+            this.path = new URL(url).pathname;
+            sockets.push(`+${this.path}`);
+            queueMicrotask(() => {
+              this.onopen?.();
+              const data = new ArrayBuffer(5);
+              new Uint8Array(data).set(new TextEncoder().encode("ready"));
+              this.onmessage?.({ data });
+            });
+          }
+          send() {
+            return undefined;
+          }
+          close() {
+            sockets.push(`-${this.path}`);
+          }
+        },
+      );
+      stubViewport(wide);
+      const user = userEvent.setup();
+      update({ defaultBrowser: true, nodes: [] });
+      render(<App />);
+      await user.click(chatRow("Research", "Plans"));
+      await user.click(screen.getByRole("button", { name: "Screen" }));
+      await user.click(screen.getByRole("button", { name: "Preview" }));
+      const view = () => screen.queryByLabelText("Screen preview");
+      expect(view()).toHaveTextContent("Default browser");
+      expect(window.location.pathname).toBe("/chats/21/browser/default");
+
+      if (!wide) {
+        await user.click(screen.getByRole("button", { name: "Back to chats" }));
+        expect(view()).toBeNull();
+      }
+      await user.click(chatRow("Research", "General"));
+      expect(view()).toBeNull();
+      if (!wide) {
+        await user.click(screen.getByRole("button", { name: "Back to chats" }));
+      }
+      const { length } = window.history;
+      await user.click(chatRow("Research", "Plans"));
+      expect(view()).toHaveTextContent("Default browser");
+      expect(sockets.filter((path) => path.includes("browser"))).toEqual([
+        "+/api/browser/1",
+        "-/api/browser/1",
+        "+/api/browser/1",
+      ]);
+      expect(window.location.pathname).toBe("/chats/21");
+      expect(window.history).toHaveLength(length + 1);
+      if (wide) {
+        // The press on the chat put the cursor in its field, as ever.
+        expect(messageField()).toHaveFocus();
+      }
+    },
+  );
+
   it("stays with its chat when a wide screen narrows, and closes with the list", async () => {
     const resize = stubViewport(true);
     const user = userEvent.setup();
@@ -5039,7 +5155,7 @@ describe("a swipe back in the iOS app", () => {
     expect(chat).not.toHaveAttribute("data-edge-back");
     expect(chat).toHaveClass("pane-away");
     const listPane = explorer().closest<HTMLElement>(
-      '[data-slot="workspace-list"] > [tabindex="-1"]',
+      '[data-slot="workspace-list"] [tabindex="-1"]',
     );
     expect(listPane).not.toHaveAttribute("aria-hidden");
     expect(listPane?.style.transform).toBe("");
@@ -5080,6 +5196,10 @@ describe("a swipe back in the iOS app", () => {
       cursor: "8",
       room: null,
       target: "c".repeat(32),
+      sender: { kind: "bot", id: "1", name: "Research" },
+      chat: "Pick a time",
+      unread: 0,
+      action: null,
     };
     vi.stubGlobal("fetch", (path: string) =>
       path === "/api/inbox"
@@ -5102,7 +5222,7 @@ describe("a swipe back in the iOS app", () => {
     const inbox = screen.getByRole("region", { name: "Inbox" });
     inbox.scrollTop = 120;
     await user.click(
-      screen.getByRole("button", { name: /Answer needed.*Pick a time/u }),
+      screen.getByRole("button", { name: /Question.*Pick a time/u }),
     );
     expect(window.location.pathname).toBe("/chats/21");
     const back = screen.getByRole("button", { name: "Back to Inbox" });
@@ -5169,10 +5289,15 @@ it.each(["Open Inbox", "Friends"])(
     render(<App />);
     await user.click(phoneButton(tab));
     screen.getByRole("main").focus();
-    for (const wide of [true, false]) {
-      resize(wide);
-      expect(screen.getByRole("main")).toHaveFocus();
-    }
+    resize(true);
+    // The Inbox is beside the pane then.
+    expect(
+      tab === "Friends"
+        ? screen.getByRole("main")
+        : screen.getByRole("region", { name: "Inbox" }),
+    ).toHaveFocus();
+    resize(false);
+    expect(screen.getByRole("main")).toHaveFocus();
   },
 );
 
@@ -5204,7 +5329,7 @@ describe("the slide between panes on a phone", () => {
 
   function listPane() {
     const pane = document.querySelector<HTMLElement>(
-      '[data-slot="workspace-list"] > [tabindex="-1"]',
+      '[data-slot="workspace-list"] [tabindex="-1"]',
     );
     if (pane === null) throw new Error("the list has no pane");
     return pane;
@@ -5367,6 +5492,10 @@ describe("the slide between panes on a phone", () => {
                   cursor: null,
                   room: null,
                   target: null,
+                  sender: { kind: "bot", id: "1", name: "Research" },
+                  chat: "Travel plans",
+                  unread: 0,
+                  action: null,
                 },
               ],
             }),
@@ -5762,7 +5891,7 @@ describe("the page in the address", () => {
   it("jumps to a recent chat and drops the forward pages on a new branch", async () => {
     const user = userEvent.setup();
     openAt("/chats/21");
-    await user.click(screen.getByRole("button", { name: "Open Inbox" }));
+    await user.click(screen.getByRole("button", { name: "Friends" }));
     await user.click(chatRow("Inbox", "General"));
     expect(screen.getByRole("log")).toHaveAccessibleName(
       "Conversation with Inbox",
@@ -5773,7 +5902,9 @@ describe("the page in the address", () => {
       await user.click(screen.getByRole("button", { name: "Recent places" }));
     };
     await showRecent();
-    expect(chatResults().getByRole("option", { name: "Inbox" })).toBeVisible();
+    expect(
+      chatResults().getByRole("option", { name: "Friends" }),
+    ).toBeVisible();
     await user.click(chatResults().getByRole("option", { name: /Plans/u }));
     await screen.findByRole("log", { name: "Conversation with Research" });
     expect(openRows()).toEqual([chatRow("Research", "Plans")]);
@@ -5786,7 +5917,7 @@ describe("the page in the address", () => {
     expect(address()).toBe("/chats/11");
     expect(forward).toBeDisabled();
     await showRecent();
-    expect(chatResults().queryByRole("option", { name: "Inbox" })).toBeNull();
+    expect(chatResults().queryByRole("option", { name: "Friends" })).toBeNull();
     expect(chatResults().getByRole("option", { name: /Plans/u })).toBeVisible();
 
     await user.keyboard("{Escape}");
@@ -5803,7 +5934,7 @@ describe("the page in the address", () => {
     const entry: Item = {
       id: "reply:21:8",
       kind: "reply",
-      title: "Travel plans",
+      title: "Travel plans · Research",
       body: "A reservation",
       at: 123,
       count: 2,
@@ -5813,6 +5944,10 @@ describe("the page in the address", () => {
       cursor: "8",
       room: null,
       target: null,
+      sender: { kind: "bot", id: "1", name: "Research" },
+      chat: "Travel plans",
+      unread: 2,
+      action: null,
     };
     const writes: unknown[] = [];
     vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
@@ -5823,7 +5958,11 @@ describe("the page in the address", () => {
         return Promise.resolve(Response.json({ ok: true }));
       }
       return Promise.resolve(
-        Response.json({ items: [{ ...entry, read: writes.length > 0 }] }),
+        Response.json({
+          items: [
+            writes.length > 0 ? { ...entry, read: true, unread: 0 } : entry,
+          ],
+        }),
       );
     });
     fake.set(
@@ -5843,10 +5982,12 @@ describe("the page in the address", () => {
     await user.click(screen.getByRole("button", { name: "Open Inbox" }));
     expect(address()).toBe("/chats/inbox");
     expect(screen.queryByRole("log")).toBeNull();
-    const item = await screen.findByRole("button", { name: /Travel plans/u });
+    const item = await screen.findByRole("button", {
+      name: /2 unread.*Travel plans/u,
+    });
     expect(phoneButton("Open Inbox")).toHaveAccessibleDescription("1 unread");
     await user.click(screen.getByRole("button", { name: "Replies" }));
-    await user.click(screen.getByRole("checkbox", { name: "Unread only" }));
+    await user.click(screen.getByRole("button", { name: "Unread only" }));
     expect(writes).toEqual([]);
     await user.click(item);
     expect(writes).toEqual([{ read: [entry.id] }]);
@@ -5866,7 +6007,10 @@ describe("the page in the address", () => {
       "aria-pressed",
       "true",
     );
-    expect(screen.getByRole("checkbox", { name: "Unread only" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Unread only" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(screen.getByText("No unread items")).toBeVisible();
     expect(screen.queryByRole("button", { name: /Travel plans/u })).toBeNull();
     expect(writes).toEqual([{ read: [entry.id] }]);
@@ -5899,6 +6043,10 @@ describe("the page in the address", () => {
         cursor,
         room: null,
         target: null,
+        sender: { kind: "bot", id: "1", name: "Research" },
+        chat: "Missing chat",
+        unread: 0,
+        action: null,
       };
       vi.stubGlobal("fetch", (path: string) =>
         path === "/api/inbox"
@@ -5921,6 +6069,190 @@ describe("the page in the address", () => {
     },
   );
 
+  describe("Inbox in the chat list's place on a wide screen", () => {
+    const REPLY: Item = {
+      id: "reply:8",
+      kind: "reply",
+      title: "Plans · Research",
+      body: "A reservation",
+      at: 2000,
+      count: 1,
+      read: false,
+      pending: false,
+      session: "21",
+      cursor: "8",
+      room: null,
+      target: null,
+      sender: { kind: "bot", id: "1", name: "Research" },
+      chat: "Plans",
+      unread: 1,
+      action: null,
+    };
+    const APPROVAL: Item = {
+      ...REPLY,
+      id: "approval:9",
+      kind: "approval",
+      title: "General · Research",
+      body: "Review the approval request.",
+      at: 1000,
+      pending: true,
+      session: "11",
+      cursor: "9",
+      target: "5",
+      chat: "General",
+      action: "/run date",
+    };
+
+    /** The engine's feed, which keeps what was read. */
+    function serve(items: readonly Item[]) {
+      const read = new Set<string>();
+      vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+        if (path !== "/api/inbox")
+          return Promise.reject(new TypeError("offline"));
+        if (typeof init.body === "string") {
+          const change = JSON.parse(init.body) as { read: string[] };
+          for (const id of change.read) read.add(id);
+          return Promise.resolve(Response.json({ ok: true }));
+        }
+        return Promise.resolve(
+          Response.json({
+            items: items.map((item) =>
+              read.has(item.id) ? { ...item, read: true, unread: 0 } : item,
+            ),
+          }),
+        );
+      });
+    }
+
+    const EVENTS = [
+      { cursor: 8n, sessionId: 21n, kind: "assistant", text: "A reservation" },
+      {
+        cursor: 9n,
+        sessionId: 11n,
+        kind: "approval_requested",
+        approvalId: 5n,
+        text: "/run date",
+      },
+    ].map((event) => create(EventSchema, { botId: 1n, ...event }));
+
+    const inbox = () => screen.getByRole("region", { name: "Inbox" });
+    const row = (name: RegExp) => within(inbox()).getByRole("button", { name });
+    const shownList = () => screen.queryByRole("navigation", { name: "Chats" });
+    const open = { name: "Open Inbox" };
+    const close = { name: "Close Inbox" };
+
+    it("keeps the list beside the chat of an item until the user goes back to the chats", async () => {
+      serve([REPLY, APPROVAL]);
+      fake.set(makeEngine({ events: EVENTS }));
+      const user = userEvent.setup();
+      const page = openAt("/chats/12");
+      await user.click(screen.getByRole("button", open));
+      expect(inbox()).toHaveFocus();
+      expect(shownList()).toBeNull();
+      expect(screen.queryByRole("log")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Unread only" }));
+
+      const list = inbox();
+      list.scrollTop = 40;
+      await within(list).findByText("A reservation");
+      const reply = row(/Plans/u);
+      await user.click(reply);
+      expect(address()).toBe("/chats/21/messages/8");
+      expect(screen.getByRole("log")).toHaveTextContent("A reservation");
+      expect(messageField()).toBeEnabled();
+      // Read now, yet still listed while it is open.
+      expect(inbox()).toBe(list);
+      expect(list.scrollTop).toBe(40);
+      expect(reply).toHaveAttribute("aria-current", "true");
+      expect(reply).toHaveFocus();
+      expect(document.title).toBe("Plans — Croffle");
+
+      page.unmount();
+      render(<App />);
+      expect(await within(inbox()).findByText("A reservation")).toBeVisible();
+      expect(row(/Plans/u)).toHaveAttribute("aria-current", "true");
+      expect(screen.getByRole("log")).toHaveTextContent("A reservation");
+
+      await user.click(screen.getByRole("button", close));
+      expect(shownList()).toBeVisible();
+      expect(address()).toBe("/chats/21/messages/8");
+      expect(openRows()).toEqual([chatRow("Research", "Plans")]);
+      expect(chatRow("Research", "Plans")).toHaveFocus();
+      await travel(-1);
+      expect(row(/Plans/u)).toHaveAttribute("aria-current", "true");
+      await travel(-1);
+      expect(address()).toBe("/chats/inbox");
+      expect(
+        within(inbox()).queryByRole("button", { current: true }),
+      ).toBeNull();
+      expect(screen.queryByRole("log")).toBeNull();
+    });
+
+    it("goes back to the chat from before when nothing was chosen, and searches the chats", async () => {
+      serve([REPLY]);
+      const user = userEvent.setup();
+      openAt("/chats/12");
+      await user.click(screen.getByRole("button", open));
+      await user.click(screen.getByRole("button", { name: "Back to chats" }));
+      expect(address()).toBe("/chats/12");
+      expect(chatRow("Inbox", "General")).toHaveFocus();
+
+      await user.click(screen.getByRole("button", open));
+      await user.keyboard("{Control>}k{/Control}");
+      expect(shownList()).toBeVisible();
+      expect(chatSearch()).toHaveFocus();
+    });
+
+    it("leaves deciding to the open chat's card, and lets other items be decided in the list", async () => {
+      serve([REPLY, APPROVAL]);
+      const engine = makeEngine({ events: EVENTS });
+      fake.set(engine);
+      const user = userEvent.setup();
+      openAt("/chats/inbox");
+      await within(
+        await screen.findByRole("region", { name: "Inbox" }),
+      ).findByText("Run command on any online node with the scope");
+      const approve = { name: "Approve" };
+      expect(within(inbox()).getByRole("button", approve)).toBeEnabled();
+      await user.click(row(/Approval/u));
+      expect(within(inbox()).queryByRole("button", approve)).toBeNull();
+      const chat = within(screen.getByRole("main"));
+      expect(chat.getByRole("button", approve)).toBeEnabled();
+      await user.click(row(/Plans/u));
+      await user.click(within(inbox()).getByRole("button", { name: "Deny" }));
+      expect(engine.decide).toHaveBeenCalledExactlyOnceWith(5n, false);
+      expect(within(inbox()).getByRole("button", approve)).toBeDisabled();
+      expect(address()).toBe("/chats/21/messages/8");
+    });
+
+    it("carries the open item and the filter across the layouts", async () => {
+      const resize = stubViewport(true);
+      serve([REPLY, APPROVAL]);
+      fake.set(makeEngine({ events: EVENTS }));
+      const user = userEvent.setup();
+      openAt("/chats/inbox");
+      await user.click(screen.getByRole("button", { name: "Replies" }));
+      await user.click(
+        await screen.findByRole("button", { name: /Research.*Plans/u }),
+      );
+      resize(false);
+      expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
+      expect(screen.getByRole("log")).toHaveTextContent("A reservation");
+      resize(true);
+      expect(row(/Plans/u)).toHaveAttribute("aria-current", "true");
+      resize(false);
+      await user.click(screen.getByRole("button", { name: "Back to Inbox" }));
+      expectCurrentTab("Open Inbox");
+      expect(screen.getByRole("button", { name: "Replies" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+      resize(true);
+      expect(inbox()).toBeVisible();
+      expect(shownList()).toBeNull();
+    });
+  });
+
   it("opens a blocking approval from Chats and keeps it there until resolved, not just read", async () => {
     const user = userEvent.setup();
     const approval: Item = {
@@ -5936,6 +6268,10 @@ describe("the page in the address", () => {
       count: 1,
       pending: true,
       read: false,
+      sender: null,
+      chat: null,
+      unread: 1,
+      action: null,
     };
     const reply: Item = {
       ...approval,
@@ -5960,7 +6296,15 @@ describe("the page in the address", () => {
       }
       return Promise.resolve(
         Response.json({
-          items: [reply, { ...approval, pending, read: writes.length > 0 }],
+          items: [
+            reply,
+            {
+              ...approval,
+              pending,
+              read: writes.length > 0,
+              unread: writes.length > 0 ? 0 : 1,
+            },
+          ],
         }),
       );
     });
@@ -6019,6 +6363,10 @@ describe("the page in the address", () => {
       count: 1,
       pending: true,
       read: true,
+      sender: null,
+      chat: null,
+      unread: 0,
+      action: null,
     };
     vi.stubGlobal("fetch", (path: string) =>
       path === "/api/inbox"
@@ -7514,5 +7862,62 @@ describe("theme", () => {
       screen.getByRole("button", { name: "Theme: Light. Switch to Dark" }),
     );
     expect(root).toHaveClass("dark");
+  });
+});
+
+describe("a newer client", () => {
+  it("warns that a reload clears what is unsent, for as long as anything is", async () => {
+    const built = document.createElement("script");
+    built.setAttribute("src", "/assets/index-a.js");
+    document.head.append(built);
+    onTestFinished(() => {
+      built.remove();
+    });
+    vi.stubGlobal("fetch", (path: string) =>
+      path === "/"
+        ? Promise.resolve(
+            new Response('<script src="/assets/index-b.js"></script>', {
+              headers: { "Content-Type": "text/html" },
+            }),
+          )
+        : Promise.reject(new TypeError("offline")),
+    );
+    const user = userEvent.setup();
+    const warning = () =>
+      screen.queryByText("Reloading clears unsent messages.");
+    render(<App />);
+    update({ status: "offline" });
+    update({ status: "online" });
+    expect(await screen.findByText("Croffle was updated")).toBeVisible();
+    expect(warning()).toBeNull();
+
+    await user.type(messageField(), "Hi");
+    expect(warning()).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Reload" }),
+    ).toHaveAccessibleDescription("Reloading clears unsent messages.");
+    // The draft stays with its chat.
+    await user.click(chatRow("Inbox", "General"));
+    expect(messageField()).toHaveValue("");
+    expect(warning()).toBeVisible();
+    await user.click(chatRow("Research", "General"));
+    await user.clear(messageField());
+    expect(warning()).toBeNull();
+
+    // A message that did not get through is on this page only, too.
+    const failed: PendingSend = {
+      id: 1n,
+      sessionId: 12n,
+      text: "Hello",
+      images: [],
+      imageCount: 0,
+      sentAtMs: 0,
+      state: "failed",
+      problem: null,
+    };
+    update({ pending: [failed] });
+    expect(warning()).toBeVisible();
+    update({ pending: [] });
+    expect(warning()).toBeNull();
   });
 });

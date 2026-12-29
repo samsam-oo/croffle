@@ -347,7 +347,7 @@ pub(super) async fn execute(path: &Path, config: &Config, edit: &Edit) -> Option
     };
     let mut template = {
         let (get, _scratch) = run("get")?;
-        let bytes = command::invoke(get, &[], false).await?;
+        let bytes = command::invoke(get, &[], false, MAX_OUTPUT).await.ok()?;
         Template(serde_json::from_slice(&bytes).ok()?)
     };
     prepare(&mut template.0, edit, token)?;
@@ -356,7 +356,9 @@ pub(super) async fn execute(path: &Path, config: &Config, edit: &Edit) -> Option
         return None;
     }
     let (save, _scratch) = run("edit")?;
-    let bytes = command::invoke(save, &input, false).await?;
+    let bytes = command::invoke(save, &input, false, MAX_OUTPUT)
+        .await
+        .ok()?;
     confirm(&bytes, &template.0, edit)
 }
 

@@ -53,6 +53,7 @@ export function ProfileHero({
         size="xl"
         photo={profile.photo}
         look={profile.look}
+        alive
       />
       <h3 className="mt-2 text-2xl font-semibold tracking-tight">
         <bdi>

@@ -1,6 +1,5 @@
 import {
   Archive,
-  ChevronRight,
   CircleAlert,
   CircleCheck,
   Cog,
@@ -25,6 +24,7 @@ import { createPortal } from "react-dom";
 import { Badge, Button, cn, type QuickAction } from "../../ui";
 import { chatTime, useToday } from "./chatTime";
 import type { Busy, ChatState, RowKey } from "./explorer";
+import { FolderEnd, FolderHead } from "./FolderHead";
 import { Depth, nestedRows } from "./nesting";
 import type { ChatSummary } from "./summary";
 import type { Mark, TreeDragProps } from "./useTreeDrag";
@@ -172,18 +172,20 @@ export type QuickEvent =
  * it. The unread count, the time, and the message are read as the row's
  * description.
  *
- * Chats and folders outside any folder stand in one tight list. An open
- * folder is a card a step off the rail, and one in it a second step
- * (`nest-card-*`), so what follows it never reads as its content.
+ * An open folder is a card a step off the rail, and one in it a second step
+ * (`nest-card-*`), so what follows it never reads as its content. Closed, it
+ * is only its head, without a fill at rest, like a chat's row; opening it adds
+ * its rows below and moves nothing else.
  *
  * A right click, the context-menu key, Shift+F10, or its "Actions for"
  * button opens its actions, that button also on a long press, while one on
  * the row drags it; F2 renames it, and a chat's archive button
  * archives it. The two buttons cover the row's end on hover and focus, but
- * for the icon of what a chat is doing. On touch, and where the list fills a
- * narrow screen, every row always shows its actions button in room of its
- * own, and no archive button: the actions archive too. A folder's chats
- * follow in a labelled group, only while expanded.
+ * for the icon of what a chat is doing, and the badge and chevron of a
+ * folder. On touch, and where the list fills a narrow screen, every row
+ * always shows its actions button in room of its own, and no archive button:
+ * the actions archive too. A folder's chats follow in a labelled group, only
+ * while expanded.
  */
 export function TreeRow({
   rowKey,
@@ -193,7 +195,9 @@ export function TreeRow({
   aside,
   state,
   icon,
+  compact = false,
   expanded,
+  holdsCurrent = false,
   current = false,
   selectedRef,
   description,
@@ -222,9 +226,14 @@ export function TreeRow({
   /** What stands dimmed after them. */
   readonly aside?: string | undefined;
   readonly state?: ChatState | undefined;
+  /** An avatar, or the faces of a closed folder. */
   readonly icon: ReactNode;
+  /** Whether a folder's head is as low as a one-line row. */
+  readonly compact?: boolean | undefined;
   /** Absent for a row without children. */
   readonly expanded?: boolean | undefined;
+  /** Whether it is closed over the open chat, whose fill it then takes. */
+  readonly holdsCurrent?: boolean | undefined;
   readonly current?: boolean | undefined;
   readonly selectedRef?: Ref<HTMLButtonElement> | undefined;
   readonly description?: string | undefined;
@@ -261,14 +270,13 @@ export function TreeRow({
     details === undefined ? null : chatTime(details.createdAtMs, today);
   const folder = expanded !== undefined;
   const depth = useContext(Depth);
-  /** A folder at the top is a quiet label, not a row with an icon. */
-  const section = folder && depth === 0;
-  /** An open folder, down to one in another; a third box would add nothing. */
-  const card = expanded === true && depth < 2;
+  /** Open, a card, down to one in another; a third box would add nothing. */
+  const nest = !folder || depth >= 2 ? undefined : expanded ? "card" : "closed";
   const childRows = nestedRows(depth + 1);
   const described = [
     unread > 0 ? `${String(unread)} unread` : null,
     time,
+    holdsCurrent ? "Holds the open chat" : null,
     description,
   ]
     .filter((part) => part !== null && part !== undefined)
@@ -290,12 +298,10 @@ export function TreeRow({
   );
   return (
     <li
-      data-folder={
-        !folder ? undefined : !expanded ? "shut" : card ? "card" : "open"
-      }
+      data-folder={nest}
       className={cn(
         "relative roster-item flex flex-col",
-        card && (depth === 0 ? "nest-card-1" : "nest-card-2"),
+        nest === "card" && (depth === 0 ? "nest-card-1" : "nest-card-2"),
         // Outside a card's inset, the last child shares its bottom edge with
         // its parent. Only the outermost folder at that edge owns the gap.
         folder && depth > 2 && "last:*:data-drop-after:hidden",
@@ -310,16 +316,15 @@ export function TreeRow({
             group relative flex min-w-0 items-center roster-line
             transition-colors duration-100 ease-standard
           `,
-          current || dropping
+          current || holdsCurrent || dropping
             ? "bg-selected cut-selected"
-            : section
-              ? null
-              : folder
-                ? "hover:bg-muted/70"
-                : `
-                  focus-within:bg-muted focus-within:cut-muted
-                  hover:bg-muted hover:cut-muted
-                `,
+            : cn(
+                "hover:bg-muted hover:cut-muted",
+                // A click that closes a folder leaves no fill behind.
+                folder
+                  ? "has-focus-visible:bg-muted has-focus-visible:cut-muted"
+                  : "focus-within:bg-muted focus-within:cut-muted",
+              ),
           dropping && "ring-2 ring-border ring-inset",
           lifted && "opacity-40",
         )}
@@ -381,13 +386,14 @@ export function TreeRow({
               max-lg:text-lg
             `,
             folder &&
-              `
-                roster-folder font-medium text-muted-foreground
-                hover:text-foreground
-                max-lg:self-stretch max-lg:py-3
-              `,
-            section && "text-xs",
-            !folder && "font-medium",
+              cn(
+                `
+                  roster-folder
+                  max-lg:self-stretch
+                `,
+                !compact && "roster-folder-roomy",
+              ),
+            "font-medium",
             details !== undefined &&
               `
                 py-2
@@ -398,44 +404,12 @@ export function TreeRow({
           )}
         >
           {folder ? (
-            <>
-              {section ? null : icon}
-              <span title={title} className="min-w-0 truncate">
-                {title}
-              </span>
-              {/* An open card already says so. */}
-              {expanded && !section ? null : (
-                <ChevronRight
-                  aria-hidden="true"
-                  className={cn(
-                    `
-                      size-4 shrink-0 roster-chevron duration-150
-                      motion-reduce:transition-none
-                    `,
-                    !section && "-ml-1",
-                    expanded &&
-                      `
-                        rotate-90
-                        lg:pointer-fine:opacity-0
-                        lg:pointer-fine:group-hover:opacity-100
-                        lg:pointer-fine:group-has-focus-visible:opacity-100
-                      `,
-                  )}
-                />
-              )}
-              {/* Seen through, not gone, or the name would change with it. */}
-              {unread === 0 && busy === undefined ? null : (
-                <span
-                  className="
-                    ml-auto flex shrink-0 items-center gap-2 pl-2
-                    lg:pointer-fine:group-hover:opacity-0
-                    lg:pointer-fine:group-has-focus-visible:opacity-0
-                  "
-                >
-                  {status}
-                </span>
-              )}
-            </>
+            <FolderHead
+              title={title}
+              faces={icon}
+              open={expanded}
+              status={status}
+            />
           ) : details === undefined ? (
             <>
               {icon}
@@ -537,23 +511,28 @@ export function TreeRow({
           )}
         </Button>
         {/* With a state shown, a chat's tools stop short of its icon, which
-            keeps its place and its hover title. */}
+            keeps its place and its hover title. A folder's are seen through
+            at rest, not gone, or the button would drop the focus as it moves
+            there from the row. */}
         <div
           className={cn(
-            `
-              absolute inset-y-0 right-1 hidden items-center
-              group-hover:flex
-              motion-safe:animate-fade-in
-              max-lg:static max-lg:flex max-lg:animate-none
-              max-lg:bg-transparent
-              pointer-coarse:static pointer-coarse:flex
-              pointer-coarse:animate-none pointer-coarse:bg-transparent
-            `,
             folder
-              ? "group-has-focus-visible:flex"
+              ? `
+                flex items-center
+                lg:pointer-fine:pointer-events-none lg:pointer-fine:absolute
+                lg:pointer-fine:inset-y-0 lg:pointer-fine:right-0
+                lg:pointer-fine:roster-folder-tools
+                lg:pointer-fine:not-group-hover:not-group-has-focus-visible:opacity-0
+              `
               : `
-                bg-inherit
+                absolute inset-y-0 right-1 hidden items-center bg-inherit
                 group-focus-within:flex
+                group-hover:flex
+                motion-safe:animate-fade-in
+                max-lg:static max-lg:flex max-lg:animate-none
+                max-lg:bg-transparent
+                pointer-coarse:static pointer-coarse:flex
+                pointer-coarse:animate-none pointer-coarse:bg-transparent
                 lg:pointer-fine:row-fade
               `,
             !folder && (shown !== null || busy !== undefined) && "right-8",
@@ -572,11 +551,29 @@ export function TreeRow({
             }}
             className={cn(
               "hover:bg-secondary",
-              folder && "lg:pointer-fine:short-control",
+              folder &&
+                `
+                  lg:pointer-fine:pointer-events-auto
+                  lg:pointer-fine:short-control
+                `,
             )}
           >
             <Ellipsis aria-hidden="true" className="size-4" />
           </Button>
+          {/* As wide as the end of the head below, however long its number,
+              so the button stands right before it. */}
+          {folder ? (
+            <span
+              aria-hidden="true"
+              className="
+                invisible flex
+                max-lg:hidden
+                pointer-coarse:hidden
+              "
+            >
+              <FolderEnd open={expanded} status={status} />
+            </span>
+          ) : null}
           {onClose === undefined ? null : (
             <Button
               variant="ghost"
@@ -605,7 +602,7 @@ export function TreeRow({
         <div
           role="group"
           aria-label={groupLabel}
-          className={cn("flex", childRows, card && "px-1 pb-1")}
+          className={cn("flex", childRows, nest === "card" && "px-1 pb-1")}
         >
           <Depth value={depth + 1}>
             <ul className="flex min-w-0 flex-1 flex-col">{children}</ul>
@@ -625,13 +622,10 @@ export function TreeRow({
         <span
           aria-hidden="true"
           data-edge={mark}
-          className={cn(
-            `
-              pointer-events-none absolute right-0 roster-insertion h-0.5
-              rounded-full bg-ring
-            `,
-            mark === "before" ? "top-0" : "bottom-0",
-          )}
+          className="
+            pointer-events-none absolute roster-insertion right-0 h-0.5
+            rounded-full bg-ring
+          "
         />
       )}
     </li>

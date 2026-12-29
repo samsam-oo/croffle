@@ -2,6 +2,9 @@ import type { ReactNode } from "react";
 
 import { cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import type { Mood } from "../bots/mood";
+
+const NO_MOODS: ReadonlyMap<number, Mood> = new Map();
 
 /**
  * Who a chat talks to, as a 24px mark, or 32px when `large`: its bot's
@@ -12,24 +15,38 @@ export function ChatAvatar({
   names,
   botIds,
   large = false,
+  mood = "idle",
+  moods = NO_MOODS,
+  alive = false,
 }: {
   /** The bots' names, the lead first. */
   readonly names: readonly string[];
   /** Local bot IDs in the same order; absent for other people's bots. */
   readonly botIds?: readonly (number | undefined)[] | undefined;
   readonly large?: boolean | undefined;
+  /** What the bots show that `moods` says nothing else of. */
+  readonly mood?: Mood;
+  /** By bot ID, so that of a group only the ones it is about show it. */
+  readonly moods?: ReadonlyMap<number, Mood>;
+  /** Moves, as in the header of the open chat; a list holds still. */
+  readonly alive?: boolean;
 }) {
   const [first = "", second] = names;
   const size = large && second === undefined ? "md" : "sm";
+  const avatar = (name: string, id: number | undefined) => (
+    <BotAvatar
+      name={name}
+      botId={id}
+      size={size}
+      mood={(id === undefined ? undefined : moods.get(id)) ?? mood}
+      alive={alive}
+    />
+  );
   return (
     <AvatarStack
       large={large}
-      first={<BotAvatar name={first} botId={botIds?.[0]} size={size} />}
-      second={
-        second === undefined ? undefined : (
-          <BotAvatar name={second} botId={botIds?.[1]} size={size} />
-        )
-      }
+      first={avatar(first, botIds?.[0])}
+      second={second === undefined ? undefined : avatar(second, botIds?.[1])}
     />
   );
 }

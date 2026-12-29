@@ -17,6 +17,8 @@
 - Proposed amendment: [0292](0292-the-bot-enters-emails-and-names-itself.md)
   amends items 1 and 6: the bot enters what is no secret itself and can read
   such fields of an item for automatic use.
+- Note (2026-12-29): proposed [0321](0321-enter-and-visible-usernames-in-the-secure-form.md)
+  lets Enter go on in the form and shows usernames and emails while typing.
 
 ## Context
 

@@ -273,7 +273,8 @@ function parseReply(text: string): Reply | null {
  * only the page's address or tabs changed. None come while the document is
  * hidden. Every change goes to `onState` until the view fails or `close` is
  * called; a view that ended is never resumed. `onIdle` is called instead when
- * the engine ended it because nobody used the browser.
+ * the engine ended it because nobody used the browser, and `onUse` each time
+ * that this view was use of it.
  */
 export function openBrowser({
   nodeId,
@@ -282,6 +283,7 @@ export function openBrowser({
   draw,
   onState,
   onIdle,
+  onUse,
   base = window.location.href,
 }: {
   readonly nodeId: number | null;
@@ -290,6 +292,7 @@ export function openBrowser({
   readonly draw: (picture: Blob | null, page: BrowserPage) => Promise<void>;
   readonly onState: (state: BrowserState) => void;
   readonly onIdle: () => void;
+  readonly onUse?: () => void;
   readonly base?: string;
 }): BrowserSession {
   let state = CONNECTING;
@@ -620,6 +623,7 @@ export function openBrowser({
           return;
         }
         answered();
+        onUse?.();
         accepted(request);
         pump();
     }
@@ -648,6 +652,7 @@ export function openBrowser({
     }
     if (new TextDecoder().decode(data.slice(0, 6)) === "ready") {
       window.clearTimeout(replyTimer);
+      onUse?.();
       update({ phase: "live" });
       heard();
       watch();

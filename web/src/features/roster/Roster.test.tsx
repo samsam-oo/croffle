@@ -208,6 +208,7 @@ function show(
         selectedRef={selectedRef}
         searchRef={createRef<HTMLInputElement>()}
         onSelect={onSelect}
+        onSelectMessage={vi.fn()}
         onNewChat={onNewChat}
         onCreateBot={vi.fn()}
         {...extra}
@@ -461,6 +462,22 @@ describe("Roster", () => {
     expect(notes()).toHaveFocus();
     await user.keyboard("{ArrowLeft}");
     expect(work()).toHaveFocus();
+  });
+
+  it("says which closed folder holds the open chat, down to the innermost shown", async () => {
+    const user = userEvent.setup();
+    const { update } = show(undefined, nested);
+    const holds = "Holds the open chat";
+    await user.click(row("Projects"));
+    expect(row("Projects")).not.toHaveAccessibleDescription();
+    update(nested, [], "online", 40);
+    expect(row("Projects")).toHaveAttribute("aria-expanded", "true");
+    expect(row("Projects")).not.toHaveAccessibleDescription();
+    await user.click(row("Projects"));
+    expect(row("Projects")).toHaveAccessibleDescription(holds);
+    expect(work()).not.toHaveAccessibleDescription();
+    await user.click(work());
+    expect(work()).toHaveAccessibleDescription(holds);
   });
 
   it("finds chats by recipient and names their folder", async () => {
@@ -1075,6 +1092,42 @@ describe("Roster organize", () => {
       expect(screen.queryByText("Organized chats")).toBeNull();
     });
 
+    it("shows an update beside Undo, and keeps it once Undo is gone", async () => {
+      const built = document.createElement("script");
+      built.setAttribute("src", "/assets/index-a.js");
+      document.head.append(built);
+      onTestFinished(() => {
+        built.remove();
+      });
+      vi.stubGlobal("fetch", () =>
+        Promise.resolve(
+          new Response('<script src="/assets/index-b.js"></script>', {
+            headers: { "Content-Type": "text/html" },
+          }),
+        ),
+      );
+      const { update } = show(vi.fn<ChangeTree>(() => Promise.resolve(30)));
+
+      await press(row("Archive Standup"));
+      update(tree, [], "offline");
+      update(tree);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(screen.getByText("Croffle was updated")).toBeInTheDocument();
+      expect(screen.getByText("Archived Standup")).toBeInTheDocument();
+      expect(row("Undo")).toBeEnabled();
+      expect(row("Reload")).toBeEnabled();
+
+      wait(6000);
+      expect(screen.queryByText("Archived Standup")).toBeNull();
+      wait(60_000);
+      expect(screen.getByText("Croffle was updated")).toBeInTheDocument();
+
+      await press(row("Archive Standup"));
+      await press(row("Undo"));
+      expect(screen.getByText("Restored Standup")).toBeInTheDocument();
+      expect(row("Reload")).toBeEnabled();
+    });
+
     it("does not pause when touched", async () => {
       show(vi.fn<ChangeTree>(() => Promise.resolve(7)));
 
@@ -1126,11 +1179,56 @@ describe("Roster organize", () => {
       wait(2000);
       await press(row("Archive Standup"));
       expect(noMatch()).toBeNull();
-      wait(5999);
+      wait(2499);
       expect(screen.getByText("Archived Standup")).toBeInTheDocument();
       expect(row("Undo")).toBeEnabled();
       wait(1);
       expect(screen.queryByText("Archived Standup")).toBeNull();
+    });
+
+    it("dismisses the archive notice after 2.5 seconds, none of them hovered", async () => {
+      show(vi.fn<ChangeTree>(() => Promise.resolve(30)));
+
+      await press(row("Archive Standup"));
+      wait(2000);
+      fireEvent.pointerEnter(row("Undo"), { pointerType: "mouse" });
+      wait(10_000);
+      expect(screen.getByText("Archived Standup")).toBeInTheDocument();
+      fireEvent.pointerLeave(row("Undo"), { pointerType: "mouse" });
+      wait(499);
+      expect(screen.getByText("Archived Standup")).toBeInTheDocument();
+      wait(1);
+      expect(screen.queryByText("Archived Standup")).toBeNull();
+    });
+
+    it("runs its strip for as long as the notice stays, and pauses both", async () => {
+      vi.stubGlobal("matchMedia", () => ({ matches: false }));
+      const strip = { play: vi.fn(), pause: vi.fn() };
+      const animate = vi.fn<(frames: unknown, timing: unknown) => typeof strip>(
+        () => strip,
+      );
+      Object.defineProperty(HTMLSpanElement.prototype, "animate", {
+        configurable: true,
+        value: animate,
+      });
+      onTestFinished(() => {
+        Reflect.deleteProperty(HTMLSpanElement.prototype, "animate");
+      });
+      show(vi.fn<ChangeTree>(() => Promise.resolve(30)));
+
+      await run();
+      expect(animate.mock.lastCall?.[1]).toEqual({ duration: 6000 });
+      await press(row("Archive Standup"));
+      expect(animate.mock.lastCall?.[1]).toEqual({ duration: 2500 });
+      expect(animate).toHaveBeenCalledTimes(2);
+
+      expect(strip.pause).not.toHaveBeenCalled();
+      fireEvent.focus(row("Undo"));
+      expect(strip.pause).toHaveBeenCalledOnce();
+      strip.play.mockClear();
+      fireEvent.blur(row("Undo"));
+      expect(strip.play).toHaveBeenCalledOnce();
+      expect(animate).toHaveBeenCalledTimes(2);
     });
 
     it("dismisses the notice of an undone archive after three seconds", async () => {
@@ -2239,7 +2337,7 @@ describe("Roster pinned divider", () => {
       (each) => each.dataset["treeRow"] ?? each.dataset["pinTarget"],
     );
 
-  it("parts the pinned chats from the rest only while some are pinned", () => {
+  it("parts the pinned chats from the rest only while there are both", () => {
     const { update } = show();
     expect(divider()).toBeInTheDocument();
     expect(layout().join(" ")).toBe(
@@ -2248,7 +2346,7 @@ describe("Roster pinned divider", () => {
 
     update({ ...pinning(20, 30, 31, 40, 41), folders: [] });
     expect(screen.queryByRole("list", { name: "Open chats" })).toBeNull();
-    expect(divider()).toBeInTheDocument();
+    expect(divider()).toBeNull();
 
     update(pinning());
     expect(divider()).toBeNull();
@@ -2322,6 +2420,7 @@ describe("Roster pinned divider", () => {
       });
       for (const area of areas(false)) {
         const drag = lift(trip());
+        expect(divider()).toBeInTheDocument();
         drag.over(area);
         drag.drop();
       }

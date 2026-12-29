@@ -6,6 +6,8 @@
 - Extends [0182](0182-workspace-navigation.md).
 - Amended in part by [0300](0300-calm-floating-chat-layout.md) (proposed): the
   field is in the chat list, and the panel is wider than it, over the chat.
+- Amended in part on 2026-12-29 by [0317](0317-search-message-contents.md)
+  (proposed): both layouts also search messages.
 
 ## Context
 

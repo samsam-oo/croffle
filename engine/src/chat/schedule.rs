@@ -129,7 +129,6 @@
 //! Failures are logged with the schedule or work ID and fault code only,
 //! never text.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use croffle_proto::v1;
@@ -137,7 +136,9 @@ use sqlx::{Postgres, Transaction};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
 
-use super::{Chat, Lease, Running, close_open, event, handoff, job, notice, start_turn, tree};
+use super::{
+    Attached, Chat, Lease, Running, close_open, event, handoff, job, notice, start_turn, tree,
+};
 use crate::Fault;
 use crate::ai::ledger::Kind;
 use crate::channels::Channels;
@@ -629,14 +630,14 @@ async fn launch(
     };
     turns.spawn(async move {
         let _pass = pass;
-        let images = Arc::default();
+        let attached = Attached::default();
         let running = Running {
             device: start.device,
             session: lease.session,
             bot: start.bot,
             turn,
             prompt: &start.prompt,
-            images: Ok(&images),
+            attached: Ok(&attached),
             app_chat: false,
             kind,
             model: None,

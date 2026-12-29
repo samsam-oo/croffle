@@ -30,7 +30,8 @@
 //!   "archived":bool}],"chats":[{"id":n,"bot_id":n,"members":[n],
 //!   "title":"…","folder_id":n|null,"pinned":bool,"archived":bool,
 //!   "activity":n,"last_message":{"cursor":n,"kind":"user"|"assistant",
-//!   "bot_id":n,"actor_id":n,"created_at_ms":n,"text":"…","image_count":n}}],
+//!   "bot_id":n,"actor_id":n,"created_at_ms":n,"text":"…","image_count":n,
+//!   "file_count":n}}],
 //!   "rooms":[{"id":n,"room_id":"…","folder_id":n}],
 //!   "order":[{"kind":"chat"|"folder"|"room","id":n}]}`, folders
 //!   and chats oldest first. `rooms` maps local order IDs to the room IDs
@@ -42,8 +43,9 @@
 //!   `last_message` is the newest message of the user or a bot, its `text`
 //!   the start of it on one line, at most 120 characters, of a reply that
 //!   steps split the start of its last message (module `latest`);
-//!   it is absent in a chat without one. `image_count` is there only for a
-//!   message with images, whose `text` may be empty.
+//!   it is absent in a chat without one. `image_count` and
+//!   `file_count` are there only for a message with images or files, whose
+//!   `text` may be empty.
 //!   A chat still titled [`NEW_CHAT`] shows the start of its first `user`
 //!   message with text instead, so the title follows that message without a
 //!   write. Imported titles are always literal, even [`NEW_CHAT`].
@@ -403,8 +405,8 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
 }
 
 /// Folders, chats with their latest messages, room IDs and the order from
-/// one snapshot.
-async fn load(state: &AppState) -> Result<Tree, Fault> {
+/// one snapshot, as [`get`] answers them.
+pub(crate) async fn load(state: &AppState) -> Result<impl Serialize, Fault> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)

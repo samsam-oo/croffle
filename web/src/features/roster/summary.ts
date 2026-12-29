@@ -13,7 +13,7 @@ import {
 import {
   actionLabels,
   channelLabels,
-  imagesLabel,
+  attachmentsLabel,
   parseAction,
   parseChannelCommand,
   reveal,
@@ -25,6 +25,8 @@ import {
   type Activity,
   type Item,
 } from "../chat/timeline";
+import type { Mood } from "../bots/mood";
+import { moodsIn } from "../chat/moods";
 import type { ChatState } from "./explorer";
 
 /** Longest preview kept, in UTF-16 code units; the row truncates it visually. */
@@ -39,6 +41,11 @@ const busyStates: Readonly<Record<Exclude<Activity, "idle">, ChatState>> = {
 /** What the explorer tells about one chat besides its title. */
 export interface ChatSummary {
   readonly state: ChatState;
+  /**
+   * What the bot of a direct chat shows where that is not `state`: it was
+   * stopped, or `state` is of a guest.
+   */
+  readonly mood?: Mood;
   /** One line about the chat's latest message, or null before there is one. */
   readonly preview: string | null;
   /**
@@ -143,6 +150,29 @@ function commandLabel(
     : null;
 }
 
+/**
+ * What the avatar of a chat's row shows: the state of a direct chat's bot. The
+ * bots of a group stay idle, as the row does not tell which one it is about.
+ */
+export function rowMood(
+  { members }: Pick<ChatRoom, "members">,
+  state: ChatState | undefined,
+  own: Mood | undefined,
+  offline: boolean,
+): Mood {
+  if (offline) {
+    return "offline";
+  }
+  if (members.length > 0) {
+    return "idle";
+  }
+  // A question comes from the list of those, not the log. One of a guest at
+  // work is not the bot's own.
+  return state === "asking" && own !== "idle"
+    ? state
+    : (own ?? state ?? "idle");
+}
+
 function stateOf(items: readonly Item[]): ChatState {
   const activity = activityOf(items);
   if (activity !== "idle") {
@@ -184,19 +214,15 @@ interface Speakers {
   readonly participants: readonly Participant[];
 }
 
-/** `line`, or how many images there are where it is empty but some are. */
-function orImages(line: string, images: number): string {
-  return line === "" && images > 0 ? imagesLabel(images) : line;
-}
-
 /**
- * A device's message to `botId` with `images` on one line, led by who sent
- * it, or null when nothing of it shows; a mention by ID shows the bot's name. `partial`
- * when `text` may be only the start of the message.
+ * A device's message to `botId` on one line, led by who sent it, or what it
+ * has `attached` where it has no words, or null when nothing of it shows; a
+ * mention by ID shows the bot's name. `partial` when `text` may be only the
+ * start of the message.
  */
 function messageLine(
   text: string,
-  images: number,
+  attached: string,
   actorId: bigint,
   botId: bigint,
   { who, participants }: Speakers,
@@ -206,11 +232,10 @@ function messageLine(
   // In a one-to-one chat only what went to a guest surely starts with one.
   const mention =
     !oneToOne(participants) || participants[0]?.id !== Number(botId);
-  const line = orImages(
+  const words =
     commandLabel(text, readers, mention, partial) ??
-      oneLine(shownMentions(text, readers)),
-    images,
-  );
+    oneLine(shownMentions(text, readers));
+  const line = words === "" ? attached : words;
   if (line === "") {
     return null;
   }
@@ -228,7 +253,8 @@ function replyLine(
   botId: bigint,
   { participants }: Speakers,
 ): string | null {
-  const line = orImages(oneLine(plainPreview(text)), images);
+  const words = oneLine(plainPreview(text));
+  const line = words === "" ? attachmentsLabel(images, 0) : words;
   if (line === "") {
     return null;
   }
@@ -257,7 +283,7 @@ function listed(message: ChatRoom["lastMessage"], speakers: Speakers): Latest {
     message.kind === "user"
       ? messageLine(
           message.text,
-          images,
+          attachmentsLabel(images, message.fileCount ?? 0),
           message.actorId,
           message.botId,
           speakers,
@@ -333,7 +359,7 @@ function latestOf(
             item.type === "import_user"
               ? messageLine(
                   item.text,
-                  item.images,
+                  attachmentsLabel(item.images, 0),
                   item.actorId,
                   item.botId,
                   speakers,
@@ -345,7 +371,7 @@ function latestOf(
       case "user": {
         const preview = messageLine(
           item.text,
-          item.images,
+          attachmentsLabel(item.images, item.files),
           item.actorId,
           item.botId,
           speakers,
@@ -512,7 +538,15 @@ export function summarize(
       const { preview, createdAtMs } =
         latestOf(own, items, lastMessage, speakers) ??
         listed(lastMessage, speakers);
-      return { state: stateOf(items), preview, createdAtMs };
+      const state = stateOf(items);
+      const summary = { state, preview, createdAtMs };
+      if (members.length > 0) {
+        return summary;
+      }
+      const last = moodsIn(items, own, botId).get(botId) ?? "idle";
+      // A reply that ended leaves the chat idle, and so the bot.
+      const mood = last === "done" && state !== "done" ? "idle" : last;
+      return mood === state ? summary : { ...summary, mood };
     },
   );
 }

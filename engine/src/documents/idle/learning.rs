@@ -35,7 +35,7 @@
 //! start of the user's message ([`MAX_REQUEST_BYTES`]) and of the reply
 //! ([`MAX_REPLY_BYTES`]), and the steps as bare names such as `/shell tests`
 //! or `/browser click` ([`classify`]). Commands, paths, arguments, typed
-//! text, tool output, and images are never sent. The bot's own skills go
+//! text, tool output, images, and files are never sent. The bot's own skills go
 //! along so that the model improves one instead of repeating it.
 //!
 //! The model answers [`NO_CHANGE`](super::NO_CHANGE) or one skill as strict
@@ -874,7 +874,7 @@ fn classify(action: &str) -> Kind {
         ("/run" | "/read" | "/write", _) => Kind::Work(verb.to_owned()),
         (
             "/shell" | "/job" | "/computer" | "/browser" | "/mcp" | "/task" | "/schedule"
-            | "/nodes" | "/say" | "/react" | "/discord" | "/slack" | "/webhook",
+            | "/nodes" | "/files" | "/say" | "/react" | "/discord" | "/slack" | "/webhook",
             operation,
         ) => Kind::Work(operation.map_or_else(
             || verb.to_owned(),
@@ -1183,6 +1183,7 @@ mod tests {
             ("/doc read", Kind::Own),
             (r#"/memory edit {"scope":"user"}"#, Kind::Own),
             ("/thread write", Kind::Own),
+            ("/files read", work("/files read")),
             ("/skill enable: skill 3", Kind::Own),
             ("/future private", Kind::Own),
             ("/recent slack", Kind::Foreign),

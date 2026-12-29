@@ -31,4 +31,9 @@ export class RoomDrafts {
     else this.#drafts.set(room, draft);
     for (const listener of this.#listeners) listener();
   }
+
+  /** Whether any room has one. */
+  holdsAny(): boolean {
+    return this.#drafts.size > 0;
+  }
 }

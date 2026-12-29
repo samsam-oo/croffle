@@ -12,6 +12,8 @@
 - Note (2026-12-22, later): the owner directed that on mobile, in both
   views, a chat is archived only from its actions menu, without an archive
   button on any row, the open chat's included (item 8).
+- Note (2026-12-29): with proposed [0318](0318-files-in-chat.md)
+  `last_message` can carry `file_count`, and then its text can be empty.
 - Drafted for this change and not approved by the owner: everything else
   below, namely where the choice is stored, what the line may show, the
   new tree field, and what counts as unread and for how long.

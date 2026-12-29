@@ -31,9 +31,9 @@ const HOVER_OPEN_MS = 600;
 /** A drag this close to the list's top or bottom edge scrolls it. */
 const EDGE_PX = 48;
 /** How far the areas by the line under the pins reach over the rows there. */
-const STRIP_REACH_PX = 7;
-/** The widest gap around a card (`roster-item`), which counts as its edges. */
-const GAP_PX = 8;
+const STRIP_REACH_PX = 4;
+/** The gap around a folder (`roster-item`), which counts as its edges. */
+const GAP_PX = 4;
 /** Pixels scrolled each frame while a drag rests at an edge. */
 const EDGE_STEP_PX = 8;
 

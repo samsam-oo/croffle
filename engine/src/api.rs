@@ -69,13 +69,14 @@
 //!   which a fresh `/ws` replay leaves out beyond its newest ones. It
 //!   answers `{"events":[{"cursor":n,"actor_id":n,"kind":"…","bot_id":n,
 //!   "session_id":n,"approval_id":n,"text":"…","created_at_ms":ms,
-//!   "image_count":n,"call_id":n}],"more":bool}` with up to 40 of the
+//!   "image_count":n,"call_id":n,"file_count":n}],"more":bool}` with up to 40 of the
 //!   session's events with a cursor below `before` (positive) or above `after` (not
 //!   negative), the ones closest to it, oldest first;
 //!   `more` tells whether the session has further events in that
 //!   direction. `created_at_ms` is when the engine stored the event or
 //!   the source time of an imported message, in Unix milliseconds, or 0
-//!   when unknown. `image_count` is how many images the event has. `call_id`
+//!   when unknown. `image_count` and
+//!   `file_count` are how many images and files the event has. `call_id`
 //!   is the cursor of the `ai_tool` event a `result` or `error` answers, or 0
 //!   where it names none. Exactly one of `before` and `after` is given; an unknown session is `invalid`.
 //!
@@ -103,6 +104,7 @@ use croffle_proto::v1;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use tokio::sync::Semaphore;
 
 use crate::Fault;
@@ -244,6 +246,7 @@ struct HistoryEvent {
     created_at_ms: i64,
     image_count: u32,
     call_id: i64,
+    file_count: u32,
 }
 
 impl From<v1::Event> for HistoryEvent {
@@ -259,6 +262,7 @@ impl From<v1::Event> for HistoryEvent {
             created_at_ms: event.created_at_ms,
             image_count: event.image_count,
             call_id: event.call_id,
+            file_count: event.file_count,
         }
     }
 }
@@ -511,15 +515,18 @@ pub(crate) async fn import_bot(State(state): State<AppState>, request: Request) 
 pub(crate) async fn devices(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let listed = async {
         device(&state, &headers).await?;
-        state.auth.devices().await
+        listed_devices(&state).await
     };
     match listed.await {
-        Ok(devices) => respond(
-            StatusCode::OK,
-            &devices.into_iter().map(Listed::from).collect::<Vec<_>>(),
-        ),
+        Ok(devices) => respond(StatusCode::OK, &devices),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// The devices as [`devices`] answers them.
+pub(crate) async fn listed_devices(state: &AppState) -> Result<impl Serialize, Fault> {
+    let devices = state.auth.devices().await?;
+    Ok(devices.into_iter().map(Listed::from).collect::<Vec<_>>())
 }
 
 /// `POST /api/devices/{id}/revoke`.
@@ -549,23 +556,32 @@ pub(crate) async fn chat_history(State(state): State<AppState>, request: Request
     if let Err(fault) = device(&state, request.headers()).await {
         return http::fault(fault);
     }
-    let (session_id, bound) = match read_json(request).await {
-        Ok(HistoryRequest::Before(Older { session_id, before })) => {
-            (session_id, Bound::Before(before))
-        }
-        Ok(HistoryRequest::After(Newer { session_id, after })) => (session_id, Bound::After(after)),
+    let asked = match read_json(request).await {
+        Ok(asked) => asked,
         Err(response) => return response,
     };
-    match state.events.history(session_id, bound).await {
-        Ok((events, more)) => respond(
-            StatusCode::OK,
-            &History {
-                events: events.into_iter().map(HistoryEvent::from).collect(),
-                more,
-            },
-        ),
+    match events_of(&state, asked).await {
+        Ok(history) => respond(StatusCode::OK, &history),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// The events `body` asks for as [`chat_history`] answers them.
+pub(crate) async fn history(state: &AppState, body: Value) -> Result<impl Serialize, Fault> {
+    let asked = serde_json::from_value(body).map_err(|_| Fault::Invalid)?;
+    events_of(state, asked).await
+}
+
+async fn events_of(state: &AppState, asked: HistoryRequest) -> Result<History, Fault> {
+    let (session_id, bound) = match asked {
+        HistoryRequest::Before(Older { session_id, before }) => (session_id, Bound::Before(before)),
+        HistoryRequest::After(Newer { session_id, after }) => (session_id, Bound::After(after)),
+    };
+    let (events, more) = state.events.history(session_id, bound).await?;
+    Ok(History {
+        events: events.into_iter().map(HistoryEvent::from).collect(),
+        more,
+    })
 }
 
 /// The active device named by exactly one `Authorization: Bearer <key>`.

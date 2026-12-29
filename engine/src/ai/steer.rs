@@ -36,6 +36,9 @@ pub(crate) struct Stream {
     pub inbox: Option<Inbox>,
     /// The pictures of the user's message, in order.
     pub images: Arc<[Picture]>,
+    /// The block on the files of the user's message, put right before its
+    /// text ([`crate::files::block`]); empty without any.
+    pub files: Arc<str>,
     /// Only for a paired user's own app chat: the fallback when the bot
     /// has no stored approvals. Only these turns may also return pictures.
     pub app_fallback: Option<ApprovalMode>,
@@ -48,8 +51,8 @@ pub(crate) struct Stream {
 /// A user message offered to a running turn. Dropped without an answer, it
 /// is uncertain once [`Input::dispatched`], else simply not delivered.
 pub(crate) struct Input {
-    /// The message as the user wrote it, passed to the CLI as is; may be
-    /// empty with `images`.
+    /// The message as the user wrote it, after the block on its files if it
+    /// has any, passed to the CLI as is; may be empty with `images`.
     pub text: String,
     /// The pictures of the message, in order.
     pub images: Arc<[Picture]>,

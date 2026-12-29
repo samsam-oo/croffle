@@ -31,6 +31,9 @@
 //!   schedule, or sending work to bots instead shows the exact
 //!   instructions for approval. Bot, history and
 //!   node replies are untrusted.
+//! - `/files` with a JSON request, the text of files the user attached in the
+//!   turn's chat (see [`files`]), logged like a `/history` request. Its
+//!   answers alone are not checked for credentials.
 //! - `/notify` with a JSON request, one fact for another private chat of the
 //!   user (see [`notify`]). `list` is logged like a `/history` request; a sent
 //!   notice only as its own `notice_sent` event, and a refused one as
@@ -86,10 +89,11 @@
 //! - `/manage` with a JSON request, the app's own API (see [`manage`]), only
 //!   for a bot with the permission enabled and only in a turn that answers
 //!   the user's message in the app; else `Forbidden`, with nothing logged.
-//!   Requests, reads included, wait for an active device's approval and run
-//!   for that device. With MCP setup on [`ApprovalMode::Auto`], the bot can
-//!   also set up MCP servers, read the integrations overview, and rename a
-//!   connected account without waiting for approval. Only
+//!   Requests wait for an active device's approval and run
+//!   for that device. With every category on [`ApprovalMode::Auto`], those
+//!   that only read run at once for the turn's device. With MCP setup on it,
+//!   the bot can also set up MCP servers, read the integrations overview, and
+//!   rename a connected account without waiting for approval. Only
 //!   `/manage <op>` and `ok` or a fault code are logged; the device sees the
 //!   exact request on its own. [`execute`] refuses it in a channel
 //!   conversation, whose answer has [`manage::execute_channel`] instead.
@@ -117,10 +121,10 @@
 //!
 //! A turn of a group chat session (`members` not empty) has the same
 //! actions, gates, and approval policy as a direct one, all as the bot that
-//! runs the turn (the lead or an addressed member); only `/history` reads
-//! the whole group, every speaker named. Members addressed together run
-//! concurrent turns of one batch; each acts only as itself, and its
-//! approvals stay bound to its own turn.
+//! runs the turn (the lead or an addressed member); only `/history` and
+//! `/files` read the whole group, `/history` with every speaker named.
+//! Members addressed together run concurrent turns of one batch; each acts
+//! only as itself, and its approvals stay bound to its own turn.
 //!
 //! The caller keeps one [`Focus`] for all calls of a turn: what the turn
 //! last saw of each screen and browser, and the MCP tools it searched. A
@@ -241,8 +245,8 @@
 //!
 //! Every write and every dispatch first checks that the turn is still one
 //! of the session's running turns, not cancelled, with a live lease (`Conflict`
-//! otherwise), and that the turn's device is active. Every answer is
-//! checked by [`guard::check`] before it is stored or answered;
+//! otherwise), and that the turn's device is active. Every answer but those
+//! of `/files` is checked by [`guard::check`] before it is stored or answered;
 //! credential-shaped output is logged and answered only as a fault code. A
 //! failure answers the CLI with a [`Fault`] code and nothing else.
 //!
@@ -277,6 +281,7 @@ pub(crate) mod asking;
 mod bots;
 pub(super) mod browser;
 mod channel;
+mod files;
 mod focus;
 mod friends;
 mod history;
@@ -426,9 +431,9 @@ pub async fn execute(
     action: &str,
 ) -> Result<ToolOutput, Fault> {
     if let Some((
-        verb @ ("/doc" | "/thread" | "/history" | "/task" | "/schedule" | "/skill" | "/nodes"
-        | "/job" | "/bots" | "/notify" | "/friends" | "/mcp" | "/discord" | "/slack"
-        | "/webhook" | "/manage"),
+        verb @ ("/doc" | "/thread" | "/history" | "/files" | "/task" | "/schedule" | "/skill"
+        | "/nodes" | "/job" | "/bots" | "/notify" | "/friends" | "/mcp" | "/discord"
+        | "/slack" | "/webhook" | "/manage"),
         body,
     )) = action.split_once(char::is_whitespace)
     {
@@ -825,6 +830,7 @@ async fn structured(
         "/doc" => &DOC_OPS,
         "/thread" => &["read", "write", "clear"],
         "/history" => &["search", "read", "recall"],
+        "/files" => &["list", "read"],
         "/task" => &["create", "list", "read", "update", "complete"],
         "/schedule" => &["now", "create", "list", "cancel", "upgrade"],
         "/bots" => &["list", "send", "delegate", "status", "cancel"],
@@ -937,6 +943,7 @@ async fn structured(
     let outcome = match verb {
         "/thread" => thread::execute(context, op, request).await,
         "/history" => history::execute(context, op, request).await,
+        "/files" => files::execute(context, op, request).await,
         "/task" => task::execute(context, op, request).await,
         "/schedule" => schedule::execute(context, op, request).await,
         "/skill" => skill::execute(context, op, request).await,
@@ -962,6 +969,9 @@ async fn structured(
                 .map(Ok)
                 .unwrap_or_else(|| answer(value).map(Into::into))
         }
+        // Sent on purpose by the user: a line that looks like a key must not
+        // keep a page of the file back.
+        Ok(value) if verb == "/files" => serialized(&value).map(Into::into),
         Ok(value) => answer(value).map(Into::into),
         Err(fault) => Err(fault),
     };
@@ -983,11 +993,17 @@ fn parse<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, Fault> {
 }
 
 fn answer(value: Value) -> Result<String, Fault> {
-    let text = serde_json::to_string(&value).map_err(|_| Fault::Invalid)?;
+    let text = serialized(&value)?;
+    guard::check(&text)?;
+    Ok(text)
+}
+
+/// `value` as compact JSON, `Limited` over [`MAX_DOC_ANSWER`].
+fn serialized(value: &Value) -> Result<String, Fault> {
+    let text = serde_json::to_string(value).map_err(|_| Fault::Invalid)?;
     if text.len() > MAX_DOC_ANSWER {
         return Err(Fault::Limited);
     }
-    guard::check(&text)?;
     Ok(text)
 }
 

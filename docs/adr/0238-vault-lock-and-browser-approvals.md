@@ -11,6 +11,9 @@
 - Proposed amendment: [0261](0261-browser-answers-that-show-the-page.md)
   lets one call act several times in a protected profile, with the lock
   checked before each step.
+- Note, 2026-12-29: [0322](0322-no-alerts-for-sent-private-values.md)
+  (proposed) amends item 6. A dispatch shows only in Inbox and Vault
+  activity and raises no alert.
 
 ## Context
 

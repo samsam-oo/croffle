@@ -293,6 +293,70 @@ export function explore(
   };
 }
 
+/** Who is in a folder: a bot, or with `avatar` a person. */
+export interface Face {
+  readonly key: string;
+  readonly name: string;
+  /** Only the user's own bot, never one of another person. */
+  readonly botId?: number | undefined;
+  readonly avatar?: string | undefined;
+}
+
+/** How many faces a closed folder shows. */
+const FACES = 3;
+
+function* facesIn(
+  explorer: Explorer,
+  names: ReadonlyMap<number, string>,
+  folderId: number,
+): Iterable<Face> {
+  const bot = (name: string, botId: number | undefined): Face => ({
+    key: botId === undefined ? `n:${name}` : `b:${String(botId)}`,
+    name,
+    botId,
+  });
+  for (const item of explorer.items(folderId)) {
+    if (item.kind === "folder") {
+      yield* facesIn(explorer, names, item.id);
+      continue;
+    }
+    if (item.kind === "chat") {
+      const chat = explorer.chats.get(item.id);
+      if (chat === undefined) continue;
+      const to = recipients(chat, names);
+      for (const [at, name] of to.names.entries())
+        yield bot(name, to.botIds[at]);
+      continue;
+    }
+    const thread = explorer.rooms.get(item.id);
+    const bots = thread?.bots ?? [];
+    for (const [at, name] of bots.entries())
+      yield bot(name, thread?.botIds?.[at]);
+    const person = bots.length === 0 ? thread?.peers?.[0] : undefined;
+    if (person !== undefined) {
+      const { id, name, avatar } = person;
+      yield { key: `p:${id}`, name, avatar };
+    }
+  }
+}
+
+/**
+ * The first few bots in a folder and those below it, each once, in the order
+ * of its chats. A shared room without a bot shows its first person.
+ */
+export function folderFaces(
+  explorer: Explorer,
+  names: ReadonlyMap<number, string>,
+  folderId: number,
+): readonly Face[] {
+  const found = new Map<string, Face>();
+  for (const face of facesIn(explorer, names, folderId)) {
+    found.set(face.key, face);
+    if (found.size === FACES) break;
+  }
+  return Array.from(found.values());
+}
+
 /** Whether `a` and `b` show the same items in the same places. */
 export function sameArrangement(a: Explorer, b: Explorer): boolean {
   const same = (section: Section) => {

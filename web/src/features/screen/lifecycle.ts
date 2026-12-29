@@ -34,6 +34,20 @@ export function sameTarget(one: Target, other: Target): boolean {
   return one.nodeId === other.nodeId && one.botId === other.botId;
 }
 
+/** The screen the bot of `event` acted on and in which turn, or null. */
+export function screenUse({ kind, text, botId }: ChatEvent): Use | null {
+  const match = kind === "ai_screen" ? SCREEN_USE.exec(text) : null;
+  return match === null
+    ? null
+    : {
+        turn: BigInt(match[1] ?? ""),
+        target: {
+          nodeId: match[2] === undefined ? null : Number(match[2]),
+          botId: match[3] === undefined ? null : Number(botId),
+        },
+      };
+}
+
 /** An open AI turn of the chat. */
 interface Turn {
   readonly botId: bigint;
@@ -64,6 +78,11 @@ export interface Viewing {
   readonly expanded: boolean;
   /** Cursor at which a turn that used it last ended; 0 before one did. */
   readonly endedAt: bigint;
+  /**
+   * When the time to close by itself began, by this device's clock in ms, if
+   * that was before the user came back to the chat; else null.
+   */
+  readonly closingSince: number | null;
 }
 
 export interface ScreenState {
@@ -134,6 +153,7 @@ export function opened(target: Target, picked: Target | null = null): Viewing {
     inactive: false,
     expanded: false,
     endedAt: 0n,
+    closingSince: null,
   };
 }
 
@@ -266,7 +286,7 @@ export function advance(
           viewing !== null &&
           turnsOn({ uses }, viewing.target).includes(ended)
         ) {
-          viewing = { ...viewing, endedAt: event.cursor };
+          viewing = { ...viewing, endedAt: event.cursor, closingSince: null };
         }
         turns = turns.filter(({ turn }) => turn !== ended);
         uses = uses.filter(({ turn }) => turn !== ended);
@@ -276,16 +296,11 @@ export function advance(
       }
       continue;
     }
-    const match =
-      event.kind === "ai_screen" ? SCREEN_USE.exec(event.text) : null;
-    if (match === null) {
+    const action = screenUse(event);
+    if (action === null) {
       continue;
     }
-    const id = BigInt(match[1] ?? "");
-    const target: Target = {
-      nodeId: match[2] === undefined ? null : Number(match[2]),
-      botId: match[3] === undefined ? null : Number(botId),
-    };
+    const { turn: id, target } = action;
     // An action of a turn that already ended would never close its screen.
     if (!turns.some((turn) => turn.botId === botId && turn.turn === id)) {
       continue;
@@ -294,7 +309,7 @@ export function advance(
       ...uses.filter(
         (use) => use.turn !== id || !sameTarget(use.target, target),
       ),
-      { turn: id, target },
+      action,
     ];
     if (
       live &&

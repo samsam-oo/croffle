@@ -26,6 +26,9 @@ use super::screenshot_socket::Shots;
 use super::*;
 use crate::support::{BrowserCall, BrowserService, MARGIN, STEP, VIEWER_ALIVE, pass};
 
+#[path = "browser_tools/script.rs"]
+mod script;
+
 /// Actions in the default browser; [`on`] names a node's instead.
 const SNAPSHOT: &str = r#"/browser {"type":"snapshot"}"#;
 const CLICK: &str = r#"/browser {"type":"click","ref":"@e1"}"#;

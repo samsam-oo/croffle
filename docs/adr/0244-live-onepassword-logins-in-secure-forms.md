@@ -10,6 +10,9 @@
 - Proposed amendment: [0270](0270-one-approval-per-sign-in-and-cached-login-names.md)
   keeps login names in the engine's memory, reuses them for 5 minutes and
   lets one approval cover the next steps of the same sign-in.
+- Proposed amendment, 2026-12-29: [0320](0320-one-list-of-1password-names-kept-up-to-date.md)
+  keeps one list per connection for up to a day. A form can show it while the
+  rest is still being looked up.
 
 ## Context
 

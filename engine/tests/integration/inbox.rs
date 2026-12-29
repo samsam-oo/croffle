@@ -165,28 +165,30 @@ async fn vault_dispatches_are_private_to_the_workspace_and_age_out_without_chat_
             "id":format!("vault:{position}"), "kind":"vault", "at":at, "count":1,
             "title":"A bot used a secure form automatically",
             "body":"Sent to the browser. Review Vault activity for details.",
-            "pending":false, "read":false, "cursor":null, "session":null, "room":null, "target":null
+            "pending":false, "read":false, "cursor":null, "session":null, "room":null, "target":null,
+            "sender":null, "chat":null, "unread":1, "action":null
         })
     );
     member.read(INBOX).await.assert_json(200, r#"{"items":[]}"#);
     let preview = json!({"item":dispatch["id"]});
-    let path = "/api/notifications/preview";
-    assert_eq!(owner.post(path, &preview).await["session_id"], "inbox");
-    let denied = support::request_with_body(
-        member.addr,
-        "POST",
-        path,
-        &[
-            "Content-Type: application/json",
-            &format!("Authorization: Bearer {}", member.key),
-        ],
-        &preview.to_string(),
-    )
-    .await;
-    assert_eq!(denied.status, 400);
+    for device in [&owner, &member] {
+        let denied = support::request_with_body(
+            device.addr,
+            "POST",
+            "/api/notifications/preview",
+            &[
+                "Content-Type: application/json",
+                &format!("Authorization: Bearer {}", device.key),
+            ],
+            &preview.to_string(),
+        )
+        .await;
+        assert_eq!(denied.status, 400);
+    }
     owner.post(INBOX, &json!({"read":[dispatch["id"]]})).await;
     let read = owner.read(INBOX).await;
     assert_eq!(only(&read)["read"], true);
+    assert_eq!(only(&read)["unread"], 0);
     let tag = read.header("etag").expect("etag");
     sqlx::query(
         "UPDATE croffle.vault_activity SET dispatched_at_ms = dispatched_at_ms - 604800001 \
@@ -221,7 +223,14 @@ async fn a_late_device_cannot_read_a_newer_reply_or_another_accounts_inbox() {
     assert_eq!(first["kind"], "reply");
     assert_eq!(first["session"], chat.0.to_string());
     assert_eq!(first["read"], false);
+    assert_eq!(first["unread"], 1);
     assert_eq!(first["pending"], false);
+    assert_eq!(first["title"], "General · Scout");
+    assert_eq!(first["chat"], "General");
+    assert_eq!(
+        first["sender"],
+        json!({"kind":"bot", "id":chat.1.to_string(), "name":"Scout"})
+    );
     let cursor = turn(&harness, &owner, chat, "assistant", "Second").await;
     let next = poll(&second, tag).await;
     let latest = only(&next);
@@ -229,6 +238,7 @@ async fn a_late_device_cannot_read_a_newer_reply_or_another_accounts_inbox() {
     assert_ne!(tag, next_tag);
     assert_ne!(first["id"], latest["id"]);
     assert_eq!(latest["count"], 2);
+    assert_eq!(latest["unread"], 2);
     assert_eq!(latest["cursor"], cursor.to_string());
     assert!(latest["body"].as_str().expect("preview").contains("Second"));
     poll(&member, next_tag)
@@ -237,11 +247,21 @@ async fn a_late_device_cannot_read_a_newer_reply_or_another_accounts_inbox() {
     let read = json!({"read":[latest["id"]]});
     member.post(INBOX, &read).await;
     owner.post(INBOX, &json!({"read":[first["id"]]})).await;
-    assert_eq!(only(&second.read(INBOX).await)["read"], false);
+    let late = only(&second.read(INBOX).await);
+    assert_eq!(late["read"], false);
+    assert_eq!(late["unread"], 2);
     assert_eq!(second.post(INBOX, &read).await, json!({"ok":true}));
-    assert_eq!(only(&poll(&owner, next_tag).await)["read"], true);
-    turn(&harness, &owner, chat, "assistant", "Third").await;
-    assert_eq!(only(&second.read(INBOX).await)["read"], false);
+    let seen = only(&poll(&owner, next_tag).await);
+    assert_eq!(seen["read"], true);
+    assert_eq!(seen["unread"], 0);
+    // Reading the second one covers the first, which was never read itself.
+    for (text, count, unread) in [("Third", 3, 1), ("Fourth", 4, 2)] {
+        turn(&harness, &owner, chat, "assistant", text).await;
+        let item = only(&second.read(INBOX).await);
+        assert_eq!(item["read"], false);
+        assert_eq!(item["count"], count);
+        assert_eq!(item["unread"], unread);
+    }
     finish(harness).await;
 }
 

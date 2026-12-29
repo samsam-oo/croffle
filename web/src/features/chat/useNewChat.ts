@@ -3,13 +3,15 @@ import { useRef, useState } from "react";
 import { haptic } from "../../ios";
 import type { ChatModels } from "../ai/ChatAiModel";
 import {
+  type Attachments,
   NEW_CHAT_TITLE,
   type Engine,
   type ModelOverride,
+  type SentFile,
   type SentImage,
 } from "../connection";
 import { RequestError } from "../connection/http";
-import { attachmentsOf, uploadImages, uploadProblem } from "./attachments";
+import { attachmentsOf, uploadAll, uploadProblem } from "./attachments";
 import type { Recipients } from "./recipients";
 
 /** Stands for the chat not created yet; no engine session has this ID. */
@@ -34,6 +36,7 @@ function createProblem(error: unknown): string {
 export interface FirstMessage {
   readonly text: string;
   readonly images: readonly SentImage[];
+  readonly files: readonly SentFile[];
   readonly sentAtMs: number;
 }
 
@@ -51,7 +54,7 @@ export interface NewChatDraft {
   readonly choose: (to: Recipients) => void;
   /**
    * Creates the chat, then sends `text` as its first message, with the
-   * images attached to the draft, which are uploaded before.
+   * images and files attached to the draft, which are uploaded before.
    */
   readonly send: (
     to: Recipients,
@@ -71,14 +74,14 @@ const BLANK = { to: null, message: null, problem: null };
 
 /**
  * The new chat before its first message: who it is to, kept in memory with
- * its text and images (`drafts` under `NEW_SESSION`) and model picks. While
+ * its text, images and files (`drafts` under `NEW_SESSION`) and model picks. While
  * its page is open the address names who it is to, which the workspace
  * chooses here. The chat is created only when its first message is sent, one
  * at a time; both go on while the user looks at another chat. A failure to
- * create keeps everything. Once created, the text, images, and picks belong
- * to the new chat: `onCreated` gets its ID and whether the engine took the
- * message; if it did not, the text and images wait there, so trying again
- * never creates a second chat.
+ * create keeps everything. Once created, the text, attachments, and picks
+ * belong to the new chat: `onCreated` gets its ID and whether the engine took
+ * the message; if it did not, the text and attachments wait there, so trying
+ * again never creates a second chat.
  */
 export function useNewChat({
   engine,
@@ -122,23 +125,18 @@ export function useNewChat({
     problem: held.problem,
     choose,
     send(to, text, override) {
-      const { changeTree, uploadImage } = engine;
+      const { changeTree } = engine;
       const lead = to[0];
       const attachments = attachmentsOf(drafts);
-      const { images } = attachments.get(NEW_SESSION);
-      const attached = images.length > 0;
-      if (
-        running.current ||
-        lead === undefined ||
-        changeTree === undefined ||
-        (attached && uploadImage === undefined)
-      ) {
+      const { images, files } = attachments.get(NEW_SESSION);
+      const attached = images.length + files.length > 0;
+      if (running.current || lead === undefined || changeTree === undefined) {
         return;
       }
       running.current = true;
       change({
         to,
-        message: { text, images, sentAtMs: Date.now() },
+        message: { text, images, files, sentAtMs: Date.now() },
         problem: null,
       });
       // Always a chat of its own, also to bots another chat is with.
@@ -150,14 +148,14 @@ export function useNewChat({
           title: NEW_CHAT_TITLE,
           folder_id: null,
         });
-      let imageIds: readonly string[] = [];
+      let uploaded: Attachments | undefined;
       let describe = createProblem;
       let created: Promise<number>;
-      if (attached && uploadImage !== undefined) {
-        // First, so an image that fails leaves no empty chat behind.
+      if (attached) {
+        // First, so an upload that fails leaves no empty chat behind.
         describe = uploadProblem;
-        created = uploadImages(images, uploadImage).then((ids) => {
-          imageIds = ids;
+        created = uploadAll({ images, files }, engine).then((done) => {
+          uploaded = done;
           describe = createProblem;
           return create();
         });
@@ -168,11 +166,12 @@ export function useNewChat({
         (id) => {
           running.current = false;
           const sessionId = BigInt(id);
-          const sent = attached
-            ? engine.send(sessionId, text, override, imageIds, images)
-            : override === undefined
-              ? engine.send(sessionId, text)
-              : engine.send(sessionId, text, override);
+          const sent =
+            uploaded !== undefined
+              ? engine.send(sessionId, text, override, uploaded)
+              : override === undefined
+                ? engine.send(sessionId, text)
+                : engine.send(sessionId, text, override);
           for (const bot of engine.bots) {
             const draft = { ...bot, sessionId: NEW_SESSION };
             const pick = models.get(draft);

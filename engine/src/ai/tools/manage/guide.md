@@ -13,10 +13,15 @@ what you ask for, and what was approved runs once.
   Croffle app, group chats included, or one on Discord or Slack that you answer
   with app tools (see "From Discord or Slack"). Not for webhooks, connected
   apps, schedules, check-backs, or work from another bot.
-- With the permission, `bots` always runs at once. Each other request, reads
-  included, waits for approval except where **MCP setup** (`mcp_setup`) is on
-  Auto. Then `mcp`,
-  `mcp_oauth`, and `integrations` run at once, as do `change_mcp` to add a
+- With the permission, `bots` always runs at once. In the app, while **Approval
+  mode** is Auto (all nine categories, the default), so does every lookup: all
+  under "Reading", `history`, `models`, `schedules` `list`, `connected_apps`
+  `get`, `change_integrations` `apps` and `existing`, and `change_channels`
+  `test`. Never announce an approval for one or ask the user to give it: if it
+  does need one, the card shows by itself.
+- Each other request waits for approval, and lookups too on Manual, Custom,
+  Discord, or Slack, except where **MCP setup** (`mcp_setup`) is on Auto. Then
+  `mcp`, `mcp_oauth`, and `integrations` run at once, as do `change_mcp` to add a
   server by address without `node_id` or `assign` one that Croffle calls, and
   `change_integrations` to `rename` an account. Editing a server, assigning an
   app account, removing anything, actions on a node, and every sign-in still
@@ -56,10 +61,10 @@ included, and `[]` none.
 Everything here works there too, with the same permission and approvals. Do what
 the current message asks for, with these differences:
 
-- What waits is shown in the Croffle app under "Channel approvals", on the
-  user's paired devices, never in the channel. Croffle itself posts that it
-  waits: do not announce it. Your request just waits, a sign-in's start until
-  that sign-in ended.
+- What waits, most lookups included, is shown in the Croffle app under "Channel
+  approvals", on the user's paired devices, never in the channel. Croffle itself
+  posts that it waits: do not announce it. Your request just waits, a sign-in's
+  start until that sign-in ended.
 - You never get a sign-in link, code, or pairing token: offer and make none.
   Never ask for or accept a password, token, key, or code in the channel. The
   user enters it on the card.
@@ -467,8 +472,10 @@ its tools. For those, use only the IDs in `/mcp list`, one account per call.
 `connected_apps` manages other AI apps that talk to a bot, always with
 `"bot_id":n` beside its `op`:
 
-- `get` answers the bot's `url`, which the user adds in the other app and
-  allows there; you cannot connect one yourself.
+- `get` answers its connected apps and, only when it was approved on a card, the
+  bot's `url`, which the user adds in the other app and allows there. Else send
+  them to Settings > Bots > the bot > Apps for it. You cannot connect one
+  yourself.
 - `permissions` with `id` and `scopes`, the whole list, from the
   `allowed_scopes` of `get`, plus `"enable_knowledge":true` to turn
   `knowledge:read` on and `"enable_chat":true` for `questions:ask`;

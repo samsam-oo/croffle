@@ -16,7 +16,7 @@ export function sentEvents(
   bot: Bot,
   participants: readonly Participant[] | undefined,
 ): readonly ChatEvent[] {
-  return sent.map(({ id, sessionId, text, imageCount, sentAtMs }) =>
+  return sent.map(({ id, sessionId, text, imageCount, files, sentAtMs }) =>
     create(EventSchema, {
       cursor: id,
       kind: "user",
@@ -28,6 +28,7 @@ export function sentEvents(
       ),
       text,
       imageCount,
+      fileCount: files?.length ?? 0,
       createdAtMs: BigInt(sentAtMs),
     }),
   );

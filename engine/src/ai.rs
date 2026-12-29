@@ -113,8 +113,9 @@
 //!
 //! The user's message may carry pictures, and so may steering: every
 //! attempt of the turn gives them to its CLI as image input before the
-//! text. In a turn a paired app device started in a chat of the app
-//! ([`steer::Stream`]), pictures the model itself produces are handed on
+//! text. The block on its files (module `files`) stands right before the
+//! text and is never taken for the user's words. In a turn a paired app
+//! device started in a chat of the app ([`steer::Stream`]), pictures the model itself produces are handed on
 //! with [`Piece::Images`]: images Codex generated and image blocks of
 //! Claude Code's own messages, never what the CLI echoes of the user's
 //! pictures or of tool results. An attempt hands on at most
@@ -252,7 +253,7 @@ a one-time sign-in code is fine. Use /secrets only in app chats: \
 catalog lists live 1Password or Dashlane metadata. For other secure fills or forms read the \
 browser guide. Emails, names and other values that are no secrets you enter yourself with \
 /browser, also those saved in Vault. \
-JSON with op: /doc, /thread, /history, /task, /schedule, /bots, /notify, /friends, /skill, \
+JSON with op: /doc, /thread, /history, /files, /task, /schedule, /bots, /notify, /friends, /skill, \
 /nodes, /job, \
 /mcp, /discord, /slack, /webhook, /manage. Never add bot_id or session_id beside op. JSON with \
 type: /computer, /browser; neither: /images. Also /run # <purpose> (a short sentence in the user's \
@@ -515,7 +516,8 @@ struct AttemptRun<'a> {
     bot: i64,
     session: i64,
     prompt: Cow<'a, str>,
-    /// User text alone, never asking preferences or an image-only placeholder.
+    /// User text alone, never asking preferences, files, or the placeholder of a
+    /// message without text.
     query: &'a str,
     attempts: Vec<data::Attempt>,
     /// One-message tuning only applies to this provider in step zero.
@@ -630,6 +632,7 @@ impl Ai {
             tx,
             inbox: None,
             images: Arc::default(),
+            files: Arc::default(),
             app_fallback: None,
             kind: Kind::Chat,
             turn: None,
@@ -658,6 +661,7 @@ impl Ai {
             tx,
             inbox: None,
             images: Arc::default(),
+            files: Arc::default(),
             app_fallback: None,
             kind: Kind::Channel,
             turn: None,
@@ -684,8 +688,8 @@ impl Ai {
     /// CLI the inputs of `stream.inbox`, if any, as steering of the running
     /// turn (module `steer`). Inputs still in the inbox when the turn ends
     /// are dropped undelivered. Every attempt gets `stream.images` with the
-    /// prompt. Only a private app turn returns a completion to commit with
-    /// its `assistant` event; standalone callers store no such association.
+    /// prompt and `stream.files` right before it. Only a private app turn
+    /// returns a completion to commit with its `assistant` event; standalone callers store no such association.
     pub(crate) async fn run_interactive(
         &self,
         pool: &PgPool,
@@ -731,15 +735,16 @@ impl Ai {
         } else {
             String::new()
         };
-        let query = if !stream.images.is_empty() && prompt == crate::chat::IMAGES_ONLY {
+        let attached = !stream.images.is_empty() || !stream.files.is_empty();
+        let query = if attached && crate::chat::wordless(prompt) {
             ""
         } else {
             prompt
         };
-        let prompt: Cow<'_, str> = if asking.is_empty() {
+        let prompt: Cow<'_, str> = if asking.is_empty() && stream.files.is_empty() {
             prompt.into()
         } else {
-            (asking + prompt).into()
+            (asking + &stream.files + prompt).into()
         };
         let attempts = match model.and_then(ModelOverride::pinned) {
             // A named account runs alone, never another account or step,

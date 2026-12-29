@@ -28,7 +28,9 @@ interface ValueProps {
   readonly required?: boolean;
   readonly placeholder?: string | undefined;
   readonly disabled?: boolean;
+  /** A bot asked for it, so it may be sensitive whatever its kind says. */
   readonly requested?: boolean;
+  readonly enterKeyHint?: "next" | "go";
   readonly maxLength?: number;
 }
 
@@ -70,6 +72,7 @@ export function SecretValueInput({
   disabled = false,
   placeholder,
   requested = false,
+  enterKeyHint,
   maxLength = 128 * 1024,
 }: ValueProps) {
   const id = useId();
@@ -77,7 +80,8 @@ export function SecretValueInput({
   const { kind, label } = field;
   const multiline = kind === "ssh_key";
   const textarea = multiline && (show || !value);
-  // A requesting bot can choose a text field even for a sensitive value.
+  // A requesting bot can choose a text field even for a sensitive value. The
+  // form leaves `requested` out for an email or username.
   const masked =
     kind !== "file" && (requested || !["text", "url", "email"].includes(kind));
   const control = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
@@ -162,10 +166,12 @@ export function SecretValueInput({
                 `,
             )}
             type={masked && !show ? "password" : "text"}
+            enterKeyHint={enterKeyHint}
             inputMode={
               kind === "url"
                 ? "url"
-                : kind === "email"
+                : kind === "email" ||
+                    (kind === "text" && field.id.toLowerCase() === "email")
                   ? "email"
                   : kind === "otp" && requested
                     ? "numeric"

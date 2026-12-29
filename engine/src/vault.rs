@@ -35,7 +35,7 @@ pub(crate) use access::{
 pub(crate) use catalog::{Catalog, catalog};
 pub(crate) use control::{require_unlocked, unlocked};
 pub(crate) use inventory::{Inventory, Names};
-pub(crate) use logins::{Login, Logins, Role, Search, logins, other_logins};
+pub(crate) use logins::{Login, Logins, Role, Search, logins, other_logins, warm_up};
 pub(crate) use store::check_files;
 use store::{Entry, Writer};
 pub(crate) use values::{MAX_TOTAL, Values};
@@ -337,6 +337,12 @@ async fn overview(state: &AppState, device: i64) -> Result<Overview, Fault> {
     })
 }
 
+/// After what `device` did opened the way to more login names.
+fn warm_up_soon(state: &AppState, device: i64) {
+    let (pool, nodes) = (state.pool.clone(), state.nodes.clone());
+    tokio::spawn(warm_up(pool, nodes, Some(device)));
+}
+
 async fn writable(pool: &PgPool, device: i64, epoch: i64) -> Result<Writer, Fault> {
     let mut writer = Writer::begin(pool, device).await?;
     require_unlocked(&mut writer.tx, epoch).await?;
@@ -375,9 +381,8 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
             if !provider.fields.is_empty() {
                 validate_fields(&provider.fields)?;
             }
-            let (id, old) = writer
-                .prepare("provider", &provider.id, MAX_PROVIDERS)
-                .await?;
+            let replaced = std::mem::take(&mut provider.id);
+            let (id, old) = writer.prepare("provider", &replaced, MAX_PROVIDERS).await?;
             let previous: Option<StoredProvider> = old.as_ref().map(Entry::parse).transpose()?;
             let expands = match &previous {
                 Some(previous) => provider_expands(&previous.provider, &provider)?,
@@ -409,7 +414,10 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
             }
             writer
                 .save("provider", &stored.provider.id, &stored, &config.0, old)
-                .await
+                .await?;
+            state.nodes.login_names().forget(&replaced);
+            warm_up_soon(state, device);
+            Ok(())
         }
         Op::SaveItem {
             epoch,
@@ -471,7 +479,9 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Option<Listing>,
             Writer::begin(&state.pool, device)
                 .await?
                 .delete("provider", &id)
-                .await
+                .await?;
+            state.nodes.login_names().forget(&id);
+            Ok(())
         }
         Op::DeleteItem { id } => {
             Writer::begin(&state.pool, device)
@@ -635,7 +645,7 @@ pub(crate) async fn audit(
 }
 
 /// The authorization transaction records dispatch before waiting on the
-/// browser. Cancellation or an ambiguous result must not erase the alert.
+/// browser. Cancellation or an ambiguous result must not erase the notice.
 pub(crate) async fn dispatch(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
@@ -646,7 +656,7 @@ pub(crate) async fn dispatch(
 }
 
 /// Records values without secrets that a bot gets to read itself. Nothing is
-/// dispatched, so it raises no alert.
+/// dispatched, so it is not in the Inbox.
 pub(crate) async fn record_read(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,

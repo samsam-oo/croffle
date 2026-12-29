@@ -523,22 +523,14 @@ struct SetName {
 
 /// `GET /api/nodes`.
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    if let Err(fault) = api::device(&state, &headers).await {
-        return http::fault(fault);
-    }
-    let (nodes, browser) = tokio::join!(
-        state.nodes.nodes(&state.pool),
-        state.nodes.default_browser()
-    );
-    let nodes = match nodes {
-        Ok(nodes) => nodes,
+    let read = async {
+        api::device(&state, &headers).await?;
+        listed(&state, knows_mcp(&headers)).await
+    };
+    let (nodes, browser) = match read.await {
+        Ok(read) => read,
         Err(fault) => return http::fault(fault),
     };
-    let knows_mcp = knows_mcp(&headers);
-    let nodes: Vec<Shown> = nodes
-        .into_iter()
-        .map(|node| Shown::new(node, knows_mcp))
-        .collect();
     let mut response = api::respond(StatusCode::OK, &nodes);
     if browser {
         response
@@ -546,6 +538,23 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response
             .insert(BROWSER_HEADER, HeaderValue::from_static("1"));
     }
     response
+}
+
+/// The nodes as [`list`] answers them, and whether there is a default
+/// browser.
+pub(crate) async fn listed(
+    state: &AppState,
+    knows_mcp: bool,
+) -> Result<(impl Serialize, bool), Fault> {
+    let (nodes, browser) = tokio::join!(
+        state.nodes.nodes(&state.pool),
+        state.nodes.default_browser()
+    );
+    let nodes: Vec<Shown> = nodes?
+        .into_iter()
+        .map(|node| Shown::new(node, knows_mcp))
+        .collect();
+    Ok((nodes, browser))
 }
 
 /// `POST /api/nodes/{id}/scopes`.
@@ -2116,6 +2125,7 @@ impl Connection {
                     let frame = frame?;
                     if frame.kind == "vault_catalog" {
                         hub.register_providers(pool, node, attached.conn, self.address.https(), &frame.data)?;
+                        tokio::spawn(crate::vault::warm_up(pool.clone(), hub.clone(), None));
                     } else if let Some(reply) = hub.inbound(node, attached.conn, frame).await? {
                         self.send(reply).await?;
                     }

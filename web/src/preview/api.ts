@@ -21,6 +21,7 @@ import type {
   VaultOverview,
 } from "../features/vault/api";
 import { aiState, saveBotAi } from "./ai";
+import { inbox } from "./inbox";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
 import { schedules } from "./schedules";
 
@@ -31,12 +32,15 @@ import { schedules } from "./schedules";
  * model orders (see ai.ts), what they learn and may do, the helper model, the
  * MCP servers with their changes, and the Composio For You profiles (see
  * `USER_KEYS`) and existing app accounts added stay until the frame reloads,
- * as do the schedules (see schedules.ts) and the changes the AI asked for (see
- * manage.ts) once approved; every
- * other request is refused with `503 {"error":"unavailable"}`. Never calls
- * the real `fetch`.
+ * as do the schedules (see schedules.ts), the changes the AI asked for (see
+ * manage.ts) once approved, and the Inbox with the people in it (see inbox.ts);
+ * every other request is refused with `503 {"error":"unavailable"}`. Never
+ * calls the real `fetch`.
  * The model names are synthetic: real ones only ever come from the CLI.
  */
+
+/** Ideas last a day. */
+const IDEAS_END = Date.now() + 20 * 60 * 60_000;
 
 /** What each signed-in account's CLI reports; others are unavailable. */
 const MODELS: Readonly<Record<number, unknown>> = {
@@ -934,7 +938,18 @@ function ai(
     case "POST /api/ai/asking":
       return saveAsking(body);
     case "GET /api/ai/dreams":
-      return { bots: [] };
+      return {
+        bots: [
+          {
+            bot_id: 1,
+            ideas: [
+              "Check every Friday whether the old snapshots can go, and list what would be deleted.",
+              "Send the backup report before the Monday standup.",
+            ],
+            expires_at_ms: IDEAS_END,
+          },
+        ],
+      };
     case "GET /api/ai/learning":
       return learningChoices();
     case "POST /api/ai/learning":
@@ -1365,6 +1380,11 @@ export function installFixtureApi(): void {
       url.pathname === "/api/vault/requests"
     )
       return lookUp(init?.body);
+    // The list asks for it while the preview is still mounting.
+    if (url.origin === window.location.origin && url.pathname === "/api/inbox")
+      return Promise.resolve().then(() =>
+        Response.json(inbox(method, url.pathname, init)),
+      );
     const found =
       url.origin !== window.location.origin
         ? undefined
@@ -1386,7 +1406,7 @@ export function installFixtureApi(): void {
                         ? schedules(method, init?.body)
                         : method === "POST" && url.pathname === "/api/manage"
                           ? manage(init?.body)
-                          : undefined;
+                          : inbox(method, url.pathname, init);
     return Promise.resolve(
       found === undefined
         ? refusal(503, "unavailable")

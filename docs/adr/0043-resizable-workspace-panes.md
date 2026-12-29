@@ -17,6 +17,8 @@
   implementation status only where the inline `style` allowlist is
   empty (item 6). The rest of each stands; their text is unchanged and
   keeps the empty allowlist as history.
+- Amended in part by [0327](0327-the-inbox-beside-the-chat.md) (proposed): with
+  the Inbox in the bot list's place the rail is at least 22rem wide.
 - Builds on: [0027](0027-conversation-first-workspace.md) items 2, 3,
   and 8 (three wide columns, one pane at a time on narrow screens, the
   `workspace-columns` token) and

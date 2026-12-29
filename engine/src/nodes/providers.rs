@@ -8,7 +8,7 @@ use croffle_provider::Schema;
 use sqlx::PgPool;
 use zeroize::Zeroizing;
 
-use super::{Expected, Hub, Link, Shared, TASK_TIMEOUT};
+use super::{Expected, Hub, Link, Shared};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::node_wire::{Frame, MAX_VAULT_REQUEST, MCP};
@@ -245,6 +245,7 @@ impl Hub {
                 .try_into()
                 .map_err(|_| Fault::Invalid)?,
         };
+        let limit = request.limit();
         let mut data = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| Fault::Invalid)?);
         if data.len() > MAX_VAULT_REQUEST {
             return Err(Fault::Invalid);
@@ -258,7 +259,7 @@ impl Hub {
         let (sent, _) = self
             .queue(node, Some(conn), MCP, Expected::Vault(dispatch), frame)
             .await?;
-        let mut data = Zeroizing::new(sent.answer(TASK_TIMEOUT).await?.data);
+        let mut data = Zeroizing::new(sent.answer(limit).await?.data);
         if data.is_empty() || data.contains(&0) {
             return Err(Fault::Unavailable);
         }

@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import type { Item } from "../inbox/api";
 import {
   currentRoute,
   navigate,
@@ -459,6 +460,10 @@ describe("an item opened from Inbox", () => {
           cursor: null,
           room: null,
           target: null,
+          sender: null,
+          chat: null,
+          unread: 1,
+          action: null,
         },
         "inbox",
       );
@@ -489,6 +494,10 @@ describe("an item opened from Inbox", () => {
           cursor: null,
           room,
           target,
+          sender: { kind: "person", id: null, name: "Ada" },
+          chat: "Ada and Scout",
+          unread: 1,
+          action: null,
         },
         "inbox",
       );
@@ -501,25 +510,22 @@ describe("an item opened from Inbox", () => {
     );
     const details = renderHook(useChatDetailsHistory);
     act(details.result.current.history.show);
-    expect(first.result.current.destination).toMatchObject({
-      target,
-      source: "inbox",
-    });
+    expect(first.result.current.destination).toMatchObject({ target });
+    expect(first.result.current.fromInbox).toBe(true);
     act(() => {
       navigate("chat", "21");
     });
     expect(details.result.current.open).toBe(false);
+    expect(first.result.current.fromInbox).toBe(false);
     await travel(result.current.recent[0]?.go);
     expect(details.result.current.open).toBe(false);
-    expect(first.result.current.destination).toMatchObject({
-      target,
-      source: "inbox",
-    });
+    expect(first.result.current.destination).toMatchObject({ target });
     act(() => {
       window.history.replaceState(window.history.state, "", "/chats/21");
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
     expect(first.result.current.destination).toBeNull();
+    expect(first.result.current.fromInbox).toBe(false);
     act(() => {
       window.history.replaceState(
         window.history.state,
@@ -530,9 +536,73 @@ describe("an item opened from Inbox", () => {
     });
     expect(first.result.current.destination?.target).toBe(target);
     first.unmount();
-    expect(
-      renderHook(useInboxNavigation).result.current.destination,
-    ).toBeNull();
+    // Where it came from names no request, so a reload keeps that.
+    const again = renderHook(useInboxNavigation).result.current;
+    expect(again.destination).toBeNull();
+    expect(again.fromInbox).toBe(true);
+  });
+
+  it("stays with Inbox through steps in its chat, until another chat or leaving it", async () => {
+    const page = openAt("/chats/inbox");
+    const { result } = renderHook(useInboxNavigation);
+    const from = () => result.current.fromInbox;
+    const item: Item = {
+      id: "reply:5",
+      kind: "reply",
+      title: "Plans · Scout",
+      body: "Done.",
+      at: 123,
+      count: 1,
+      read: true,
+      pending: false,
+      session: "21",
+      cursor: "5",
+      room: null,
+      target: null,
+      sender: { kind: "bot", id: "1", name: "Scout" },
+      chat: "Plans",
+      unread: 0,
+      action: null,
+    };
+    act(() => {
+      result.current.open(item, "inbox");
+    });
+    expect(address()).toBe("/chats/21/messages/5");
+    expect(from()).toBe(true);
+    act(() => {
+      navigate("chat", "21/screen/3");
+      navigate("settings", "general");
+    });
+    expect(from()).toBe(true);
+    act(() => {
+      navigate("settings", null);
+      navigate("chat", "21");
+    });
+    expect(from()).toBe(true);
+
+    // The same page beside the chat list is a step of its own.
+    const { length } = window.history;
+    act(() => {
+      result.current.leave();
+    });
+    expect(address()).toBe("/chats/21");
+    expect(from()).toBe(false);
+    expect(window.history.length).toBe(length + 1);
+    await travel(() => {
+      window.history.back();
+    });
+    expect(from()).toBe(true);
+    act(() => {
+      navigate("chat", "22");
+    });
+    expect(from()).toBe(false);
+
+    // The chat list's preview opens the same item without Inbox.
+    act(() => {
+      result.current.open(item, "chats");
+    });
+    expect(page.current.chat).toBe("21");
+    expect(from()).toBe(false);
   });
 });
 

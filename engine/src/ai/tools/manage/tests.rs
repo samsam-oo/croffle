@@ -331,16 +331,13 @@ impl Engine {
             .expect("the wait ends in time")
     }
 
-    /// Sends the channel request `body` in the turn, under automatic
-    /// approval; answers once it waits.
-    async fn ask(&self, body: &Value, credentials: bool) -> Asked {
-        let mut request = json!({ "op": "change_channels", "body": body });
-        if credentials {
-            request["credentials"] = true.into();
-        }
+    /// Sends `request` in the turn as an app chat does, under automatic
+    /// approval.
+    fn app_call(&self, request: &Value) -> JoinHandle<Result<String, Fault>> {
         let state = self.state.clone();
         let (device, session, bot, turn) = (self.device, self.session, self.bot, self.turn);
-        let call = tokio::spawn(async move {
+        let action = format!("/manage {request}");
+        tokio::spawn(async move {
             let context = Context {
                 pool: &state.pool,
                 events: &state.events,
@@ -354,13 +351,71 @@ impl Engine {
                 calls: None,
                 call: None,
             };
-            let action = format!("/manage {request}");
             tools::execute(&context, &Focus::default(), &action)
                 .await
                 .map(|output| output.text)
-        });
+        })
+    }
+
+    /// Sends the channel request `body` in the turn, under automatic
+    /// approval; answers once it waits.
+    async fn ask(&self, body: &Value, credentials: bool) -> Asked {
+        let mut request = json!({ "op": "change_channels", "body": body });
+        if credentials {
+            request["credentials"] = true.into();
+        }
+        let call = self.app_call(&request);
         let approval = self.pending("/manage change_channels").await;
         Asked { call, approval }
+    }
+
+    /// Saves the bot's approvals with `skills` in this mode and the rest on
+    /// Auto.
+    async fn set_skills(&self, mode: &str) {
+        let approvals = json!({ "bot_id": self.bot, "approvals": {
+            "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
+            "skills": mode, "schedules": "auto", "bots": "auto", "mcp": "auto",
+            "mcp_setup": "auto",
+        } });
+        let (status, saved) = self.post("/api/ai/approvals", &approvals).await;
+        assert_eq!(status, 200, "{saved}");
+    }
+
+    /// Asks for the AI accounts in an app turn and, once the engine has
+    /// checked the bot and reads them, does `meanwhile` before they are read.
+    async fn accounts_during(
+        &self,
+        meanwhile: impl Future<Output = ()>,
+    ) -> JoinHandle<Result<String, Fault>> {
+        let mut held = self.database.pool.begin().await.expect("begin");
+        sqlx::query("LOCK TABLE croffle.ai_accounts IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await
+            .expect("hold the accounts");
+        let call = self.app_call(&json!({ "op": "ai" }));
+        let reading = async {
+            loop {
+                let waits: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted \
+                     AND relation = 'croffle.ai_accounts'::regclass \
+                     AND database = (SELECT oid FROM pg_database \
+                         WHERE datname = current_database()))",
+                )
+                .fetch_one(&self.database.pool)
+                .await
+                .expect("read the locks");
+                if waits {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(WAIT, reading)
+            .await
+            .expect("it reads in time");
+        meanwhile.await;
+        held.rollback().await.expect("let go of the accounts");
+        call
     }
 
     /// The approval the turn waits for once it asked for `expected`.
@@ -582,11 +637,54 @@ fn only_what_can_change_something_counts_as_a_change() {
 }
 
 #[tokio::test]
+async fn a_lookup_goes_on_only_if_it_still_needs_no_approval_once_read() {
+    let engine = Engine::start().await;
+    // Its two events, in the transaction that hands the answer over.
+    let logged = async || engine.stored_rows().await.0;
+
+    let before = logged().await;
+    let call = engine.accounts_during(async {}).await;
+    let answer = call.await.expect("the call does not panic");
+    assert_eq!(answer.map(|text| text.contains("accounts")), Ok(true));
+    assert_eq!(logged().await, before + 2);
+
+    let call = engine.accounts_during(engine.set_skills("manual")).await;
+    let approval = engine.pending("/manage ai").await;
+    let steps: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.events WHERE kind = 'ai_tool' AND text = '/manage ai'",
+    )
+    .fetch_one(&engine.database.pool)
+    .await
+    .expect("count the steps");
+    assert_eq!(steps, 1, "only the first one ran without an approval");
+    assert!(!call.is_finished());
+    let (status, heard) = engine.approve(Asked { call, approval }, json!({})).await;
+    assert_eq!((status, heard.is_ok()), (200, true));
+
+    engine.set_skills("auto").await;
+    let approvals = engine.stored_rows().await.1;
+    let permissions = json!({ "bot_id": engine.bot, "permissions": { "manage": false } });
+    let revoke = async {
+        let (status, saved) = engine.post("/api/ai/permissions", &permissions).await;
+        assert_eq!(status, 200, "{saved}");
+    };
+    let call = engine.accounts_during(revoke).await;
+    let ended = call.await.expect("the call does not panic");
+    assert_eq!(ended, Err(Fault::Forbidden));
+    assert_eq!(engine.stored_rows().await.1, approvals);
+    engine.finish().await;
+}
+
+#[tokio::test]
 async fn a_channel_answer_manages_croffle_by_the_rules_of_the_app() {
     let mut engine = Engine::start().await;
     engine.in_channel().await;
     let bots = engine.channel_unasked(&json!({ "op": "bots" })).await;
     assert_eq!(bots.expect("the bot list")["bots"][0]["id"], engine.bot);
+    // Other lookups ask even on Auto: everyone there may see the answer.
+    let accounts = engine.channel_asks(&json!({ "op": "ai" })).await;
+    let (status, heard) = engine.approve(accounts, json!({})).await;
+    assert_eq!((status, heard.is_ok()), (200, true));
 
     let add =
         |name: &str| json!({ "op": "add", "name": name, "url": "https://mcp.example.com/mcp" });

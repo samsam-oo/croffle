@@ -1,17 +1,28 @@
 import materials from "./accessories.json";
-import type { Detail } from "./botFigure";
+import type { Detail } from "./body";
 import type { Slot } from "./look";
+import {
+  blurs,
+  contact,
+  seam,
+  shaded,
+  text,
+  tone,
+  type Box,
+  type Point,
+} from "./material";
+import type { Shape } from "./shapes";
 
 /**
- * How the accessories look: small solids shaded the way the pastries are,
- * light from the upper left. As in the pastries' pictures there is no token
- * to read, so their colors are in accessories.json.
+ * How the accessories look: small solids shaded the way the pastries are. As
+ * in the pastries' pictures there is no token to read, so their colors are in
+ * accessories.json.
  */
 
 /** One accessory of a look. */
 export interface Accessory {
   readonly id: string;
-  readonly slot: Exclude<Slot, "shape" | "glaze">;
+  readonly slot: Exclude<Slot, "shape" | "glaze" | "temper">;
 }
 
 type Material = keyof typeof materials;
@@ -38,42 +49,6 @@ export interface Fit {
   readonly room: Box;
 }
 
-/** Left, top, right and bottom. */
-type Box = readonly [number, number, number, number];
-
-type Steps = readonly (readonly [width: number, opacity: number])[];
-
-const BEVEL: Steps = [
-  [9, 0.16],
-  [6.6, 0.18],
-  [4.4, 0.2],
-  [2.4, 0.24],
-];
-const RIM: Steps = [
-  [2.6, 0.2],
-  [1.2, 0.45],
-];
-const GLOSS: Steps = [
-  [2.6, 0.24],
-  [1.3, 0.62],
-];
-const SHADOW: Steps = [
-  [6, 0.07],
-  [4, 0.09],
-  [2, 0.12],
-];
-
-/** A template whose numbers are as short as the eye needs. */
-function text(
-  { raw }: TemplateStringsArray,
-  ...values: readonly (string | number)[]
-): string {
-  const short = values.map((value) =>
-    typeof value === "number" ? Math.round(value * 100) / 100 : value,
-  );
-  return String.raw({ raw }, ...short);
-}
-
 /** Paths here have absolute points only, so a pair of numbers is a point. */
 const POINT = /(-?[\d.]+) (-?[\d.]+)/g;
 
@@ -98,10 +73,16 @@ const HEART =
 const oval = (x: number, y: number, rx: number, ry = rx) =>
   at(CIRCLE, x, y, rx, ry);
 
-function bounds(d: string): Box {
-  const points = [...d.matchAll(POINT)];
-  const xs = points.map((point) => Number(point[1]));
-  const ys = points.map((point) => Number(point[2]));
+/** The points a path is drawn by. No part of it is outside of them. */
+export const pointsOf = (d: string): readonly Point[] =>
+  Array.from(d.matchAll(POINT), (point) => [
+    Number(point[1]),
+    Number(point[2]),
+  ]);
+
+export function bounds(points: readonly Point[]): Box {
+  const xs = points.map((point) => point[0]);
+  const ys = points.map((point) => point[1]);
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 
@@ -112,16 +93,20 @@ class Easel {
   beneath = "";
   /** Like `beneath`, but over the face and only on the pastry. */
   strap = "";
+  /** Leads every id. */
+  readonly #ids: string;
   readonly #glaze: string;
   readonly #mixed = new Set<Material>();
-  #defs = "";
+  #defs: string;
   #count = 0;
   /** The solids of the accessory being drawn, for its shadow and size. */
-  #solids: { readonly id: string; readonly box: Box }[] = [];
+  #solids: { readonly id: string; readonly points: readonly Point[] }[] = [];
 
-  constructor(glaze: string, detail: Detail) {
+  constructor(ids: string, glaze: string, detail: Detail) {
+    this.#ids = ids;
     this.#glaze = glaze;
     this.detail = detail;
+    this.#defs = detail === "low" ? "" : blurs(ids);
   }
 
   get defs(): string {
@@ -138,66 +123,40 @@ class Easel {
     );
   }
 
-  #mix(name: Material) {
-    if (this.#mixed.has(name)) return;
-    this.#mixed.add(name);
-    const { top, upper, lower, bottom, lit, deep, rim } = materials[name];
-    this.#defs +=
-      `<linearGradient id="${name}" x1=".3" y1="0" x2=".62" y2="1"><stop offset=".02" stop-color="${top}"/><stop offset=".32" stop-color="${upper}"/><stop offset=".7" stop-color="${lower}"/><stop offset="1" stop-color="${bottom}"/></linearGradient>` +
-      `<linearGradient id="${name}-bevel" x1=".2" y1="0" x2=".7" y2="1"><stop stop-color="${lit}"/><stop offset=".4" stop-color="${lit}" stop-opacity="0"/><stop offset=".5" stop-color="${deep}" stop-opacity="0"/><stop offset="1" stop-color="${deep}"/></linearGradient>` +
-      `<radialGradient id="${name}-rim" cx=".78" cy=".95" r=".6"><stop stop-color="${rim}"/><stop offset="1" stop-color="${rim}" stop-opacity="0"/></radialGradient>`;
+  /** The paint of a material. */
+  #mix(name: Material): string {
+    const id = this.#ids + name;
+    if (!this.#mixed.has(name)) {
+      this.#mixed.add(name);
+      this.#defs += tone(id, materials[name]);
+    }
+    return id;
   }
 
-  /**
-   * A rounded solid. `depth` is how far its edges bend, `print` what is on it
-   * and follows its shading.
-   */
-  solid(d: string, material: Material, depth = 1, print = ""): string {
-    this.#mix(material);
-    const id = text`wear${this.#count++}`;
-    const box = bounds(d);
-    this.#solids.push({ id, box });
+  /** A rounded solid; `print` is on it and follows its shading. */
+  solid(d: string, material: Material, print = ""): string {
+    const paint = this.#mix(material);
+    const id = text`${this.#ids}wear${this.#count++}`;
+    const points = pointsOf(d);
+    this.#solids.push({ id, points });
     this.#defs += `<path id="${id}" d="${d}"/><clipPath id="${id}-in"><use href="#${id}"/></clipPath>`;
-    const strokes = (paint: string, steps: Steps) =>
-      `<g stroke="url(#${paint})">` +
-      steps
-        .map(
-          ([width, opacity]) =>
-            text`<use href="#${id}" stroke-width="${width * depth}" stroke-opacity="${opacity}"/>`,
-        )
-        .join("") +
-      "</g>";
-    const [left, top, right, bottom] = box;
-    const low = this.detail === "low";
-    const plain = low || Math.max(right - left, bottom - top) < 7;
-    return (
-      `<use href="#${id}" fill="url(#${material})"/>` +
-      `<g clip-path="url(#${id}-in)" fill="none">${print}` +
-      strokes(`${material}-bevel`, plain ? BEVEL.slice(2) : BEVEL) +
-      `<use href="#${id}" stroke="${materials[material].deep}" stroke-width="${low ? "1.6" : "1"}" stroke-opacity=".45"/>` +
-      (plain ? "" : strokes(`${material}-rim`, RIM)) +
-      (low
-        ? ""
-        : text`<g transform="translate(${(left + right) * 0.1} ${(top + bottom) * 0.1}) scale(.8)">` +
-          strokes("gloss", GLOSS) +
-          "</g>") +
-      "</g>"
-    );
+    return shaded({
+      ids: this.#ids,
+      shape: id,
+      d,
+      box: bounds(points),
+      paint,
+      colors: materials[material],
+      print,
+      low: this.detail === "low",
+    });
   }
 
   /** A soft fold or seam. */
   fold(d: string, material: Material, width = 1): string {
-    if (this.detail === "low") return "";
-    const { deep, lit } = materials[material];
-    const stroke = (paint: string, by: number, opacity: number, y = 0) =>
-      text`<path d="${at(d, 0, y)}" stroke="${paint}" stroke-width="${width * by}" stroke-opacity="${opacity}"/>`;
-    return (
-      '<g fill="none" stroke-linecap="round">' +
-      stroke(lit, 0.8, 0.45, width * 0.7) +
-      stroke(deep, 2, 0.14) +
-      stroke(deep, 1, 0.32) +
-      "</g>"
-    );
+    return this.detail === "low"
+      ? ""
+      : seam(this.#ids, d, materials[material].deep, width);
   }
 
   /** A flat mark, for prints. */
@@ -210,25 +169,17 @@ class Easel {
     return text`<path d="${d}" stroke="${materials[material].upper}" stroke-width="${width}"/>`;
   }
 
-  /** Ends an accessory: its shadow, and the room it takes. */
-  finish(shade: string): { readonly shadow: string; readonly box: Box } {
+  /** Ends an accessory: its shadow, and the points it is drawn by. */
+  finish(shade: string): {
+    readonly shadow: string;
+    readonly points: readonly Point[];
+  } {
     const solids = this.#solids;
     this.#solids = [];
     const uses = solids.map(({ id }) => `<use href="#${id}"/>`).join("");
     return {
-      shadow:
-        `<g fill="none" stroke="${shade}" stroke-linejoin="round" transform="translate(.5 1.3)">` +
-        SHADOW.map(
-          ([width, opacity]) =>
-            text`<g stroke-width="${width}" stroke-opacity="${opacity}">${uses}</g>`,
-        ).join("") +
-        "</g>",
-      box: [
-        Math.min(...solids.map(({ box }) => box[0])),
-        Math.min(...solids.map(({ box }) => box[1])),
-        Math.max(...solids.map(({ box }) => box[2])),
-        Math.max(...solids.map(({ box }) => box[3])),
-      ],
+      shadow: contact(this.#ids, uses, shade, this.detail === "low"),
+      points: solids.flatMap(({ points }) => points),
     };
   }
 }
@@ -254,21 +205,15 @@ function glasses(
   easel.beneath += easel.mark(
     pane + flip(pane),
     lens === HEART ? "pink" : "white",
-    low ? 0.85 : lens === HEART ? 0.55 : 0.34,
+    low ? 0.7 : lens === HEART ? 0.36 : 0.14,
   );
   const end = x + w;
   const arm = text`M${end - 1} -3.8C${end + 1} -4 ${end + 2} -3.7 ${end + 2.6} -2.9C${end + 2.8} -2.2 ${end + 2.2} -1.8 ${end + 1.2} -1.8L${end - 1} -1.4Z`;
   const bridge =
     "M-2.4 -2.8C-1.2 -4.1 1.2 -4.1 2.4 -2.8L2.4 -0.9C1 -2 -1 -2 -2.4 -0.9Z";
-  const glint = text`M${x - w * 0.6} ${y - h * 0.12}L${x - w * 0.12} ${y - h * 0.58}`;
-  return (
-    [...(low ? [] : [arm, flip(arm)]), bridge, right, flip(right)]
-      .map((d) => easel.solid(d, material, 0.3))
-      .join("") +
-    (low
-      ? ""
-      : `<path d="${glint}${at(glint, -2 * x, 0)}" stroke="white" stroke-width="1.2" stroke-opacity=".6" stroke-linecap="round"/>`)
-  );
+  return [...(low ? [] : [arm, flip(arm)]), bridge, right, flip(right)]
+    .map((d) => easel.solid(d, material))
+    .join("");
 }
 
 const arts: Readonly<Record<string, Art>> = {
@@ -283,44 +228,31 @@ const arts: Readonly<Record<string, Art>> = {
       "M14 -5.6C16.5 -5.8 18.2 -5.6 18.8 -5C19.3 -4.2 18.9 -3.2 17.8 -3L14 -2.2Z";
     const bridge =
       "M-2.6 -5.4C-1 -6.2 1 -6.2 2.6 -5.4L2.6 -2.8C1.2 -3.8 -1.2 -3.8 -2.6 -2.8Z";
-    return (
-      [arm, flip(arm), bridge]
-        .map((d) => easel.solid(d, "black", 0.35))
-        .join("") +
-      [lens, flip(lens)].map((d) => easel.solid(d, "black", 0.4)).join("") +
-      '<g fill="white">' +
-      [0, -16.4]
-        .map(
-          (x) =>
-            `<path d="${at("M4.2 -4.9L7.6 -5.1L4.6 1.6C3.6 0.4 3 -1.4 2.9 -3.4C2.9 -4.4 3.3 -4.8 4.2 -4.9Z", x, 0)}" fill-opacity=".42"/>` +
-            `<path d="${at("M9 -5.2L10.2 -5.2L6.4 3.2L5.7 2.7Z", x, 0)}" fill-opacity=".26"/>`,
-        )
-        .join("") +
-      "</g>"
-    );
+    return [arm, flip(arm), bridge, lens, flip(lens)]
+      .map((d) => easel.solid(d, "black"))
+      .join("");
   },
   eyepatch: (easel) => {
     const strap =
       "M-36 -17.8C-22 -12.4 -4 -7.4 7 -4.6C16 -2.4 27 0.6 36 3.4L36 5.8C27 3 16 0.2 7 -2C-4 -4.8 -22 -9.8 -36 -15.2Z";
     const patch =
       "M0.6 -5.6C0.8 -6.8 1.8 -7.2 3.2 -7.1C6.6 -6.8 10 -6 13 -4.8C14.3 -4.2 14.7 -3.4 14.5 -2C13.7 3.4 11 7 7.2 6.9C2.8 6.8 0.2 1.6 0.6 -5.6Z";
-    easel.strap += easel.solid(strap, "black", 0.3);
-    return easel.solid(patch, "black", 0.8);
+    easel.strap += easel.solid(strap, "black");
+    return easel.solid(patch, "black");
   },
   "chef-hat": (easel) => {
     const band =
       "M-11 -9C-11 -10 -10.4 -10.4 -9.4 -10C-4 -8 4 -8 9.4 -10C10.4 -10.4 11 -10 11 -9L10.6 -1.2C10.5 0 10 0.7 8.8 1.1C3.4 2.9 -3.4 2.9 -8.8 1.1C-10 0.7 -10.5 0 -10.6 -1.2Z";
     return (
-      easel.solid(oval(-9.6, -14.4, 8, 7.2), "white", 0.9) +
-      easel.solid(oval(9.6, -14.4, 8, 7.2), "white", 0.9) +
+      easel.solid(oval(-9.6, -14.4, 8, 7.2), "white") +
+      easel.solid(oval(9.6, -14.4, 8, 7.2), "white") +
       easel.solid(
         "M0 -26C6.4 -26 11 -22 11 -16.4C11 -11.6 8 -7 0 -7C-8 -7 -11 -11.6 -11 -16.4C-11 -22 -6.4 -26 0 -26Z",
         "white",
-        1,
       ) +
       easel.fold("M-4.2 -9.4C-4.8 -11.6 -5 -13 -4.8 -14.6", "white", 0.9) +
       easel.fold("M4.2 -9.4C4.8 -11.6 5 -13 4.8 -14.6", "white", 0.9) +
-      easel.solid(band, "white", 0.7)
+      easel.solid(band, "white")
     );
   },
   beret: (easel) => {
@@ -329,33 +261,28 @@ const arts: Readonly<Record<string, Art>> = {
       easel.solid(
         "M3.4 -15C2.6 -16.8 2.8 -18.8 4.2 -20C5.2 -20.6 6.6 -19.8 6 -18.6C5.4 -17.4 5.6 -16.4 6.2 -15Z",
         material,
-        0.3,
       ) +
       easel.solid(
         "M-10.2 -5L10.8 -6.6C11.6 -5 11.6 -3.6 10.2 -2.9C5 -0.8 -3.6 0.9 -8.8 0.7C-10.4 0.5 -10.6 -2.4 -10.2 -5Z",
         material,
-        0.4,
       ) +
       easel.solid(
         "M-19.4 -2.4C-21.6 -8 -13 -14.6 -0.6 -16.2C10.6 -17.6 18.8 -13.6 18 -8C17.4 -4 10.4 -4 1.6 -2.8C-6.6 -1.6 -17.6 2.4 -19.4 -2.4Z",
         material,
-        1.1,
       )
     );
   },
   beanie: (easel) => {
     const material = easel.pick("green", "red");
     return (
-      easel.solid(oval(0, -19.6, 5.2), "cream", 0.8) +
+      easel.solid(oval(0, -19.6, 5.2), "cream") +
       easel.solid(
         "M-13.6 -3C-14.4 -12.4 -9 -18.2 0 -18.2C9 -18.2 14.4 -12.4 13.6 -3Z",
         material,
-        1.1,
       ) +
       easel.solid(
         "M-15.4 -5.6C-15.4 -7.6 -14.2 -8 -12.6 -7.6C-5 -5.6 5 -5.6 12.6 -7.6C14.2 -8 15.4 -7.6 15.4 -5.6L15.2 -1.4C15.1 0 14.4 0.7 13 1.1C5 3.3 -5 3.3 -13 1.1C-14.4 0.7 -15.1 0 -15.2 -1.4Z",
         material,
-        0.7,
       ) +
       [-10.4, -5.3, 0, 5.3, 10.4]
         .map((x) => {
@@ -373,18 +300,16 @@ const arts: Readonly<Record<string, Art>> = {
     const material = easel.pick("navy", "red");
     const front = "M0.6 -17C-4.6 -12.4 -6 -5.6 -5 4L16 4L16 -17Z";
     return (
-      easel.solid(oval(-0.4, -16, 2.2, 1.5), material, 0.3) +
+      easel.solid(oval(-0.4, -16, 2.2, 1.5), material) +
       easel.solid(
         "M-14.8 -1.6C-15.6 -10.6 -9.8 -16 -0.6 -16C8.8 -16 14.4 -10.4 13.4 -1.6C13.2 0 12.4 0.8 10.6 1.2C3.8 2.6 -5 2.6 -11.8 1.2C-13.6 0.8 -14.6 0 -14.8 -1.6Z",
         material,
-        1.1,
         easel.mark(front, "white"),
       ) +
       easel.fold("M-0.4 -15.4C-5 -11.4 -6.2 -5.8 -5.4 0.4", material, 0.7) +
       easel.solid(
         "M-5.4 -1.6C2 -4.8 14.6 -6 21.6 -2.8C25.2 -1.2 26.6 1.6 25 2.6C23.8 3.2 22 2 19 1.6C12 0.8 4.6 1.6 -2.8 3.4C-5.8 4 -7.6 -0.6 -5.4 -1.6Z",
         material,
-        0.6,
       )
     );
   },
@@ -394,16 +319,16 @@ const arts: Readonly<Record<string, Art>> = {
     const front =
       "M-15.4 -14.4C-15.6 -15.6 -14.4 -16 -13.6 -15.2L-7.4 -9L-1.2 -18.2C-0.6 -19.2 0.6 -19.2 1.2 -18.2L7.4 -9L13.6 -15.2C14.4 -16 15.6 -15.6 15.4 -14.4L12.8 -1C12.6 0 12 0.5 11 0.8C4 2.8 -4 2.8 -11 0.8C-12 0.5 -12.6 0 -12.8 -1Z";
     return (
-      easel.solid(back, "gold", 0.4) +
-      easel.solid(front, "gold", 0.8) +
-      easel.solid(oval(-14.8, -16.2, 2.3), "gold", 0.35) +
-      easel.solid(oval(14.8, -16.2, 2.3), "gold", 0.35) +
-      easel.solid(oval(0, -19.8, 2.6), "gold", 0.35) +
-      easel.solid(oval(0, -3.6, 2.7, 2.9), "red", 0.35) +
+      easel.solid(back, "gold") +
+      easel.solid(front, "gold") +
+      easel.solid(oval(-14.8, -16.2, 2.3), "gold") +
+      easel.solid(oval(14.8, -16.2, 2.3), "gold") +
+      easel.solid(oval(0, -19.8, 2.6), "gold") +
+      easel.solid(oval(0, -3.6, 2.7, 2.9), "red") +
       (easel.detail === "low"
         ? ""
-        : easel.solid(oval(-7.6, -4.2, 1.9, 2.1), "navy", 0.3) +
-          easel.solid(oval(7.6, -4.2, 1.9, 2.1), "navy", 0.3))
+        : easel.solid(oval(-7.6, -4.2, 1.9, 2.1), "navy") +
+          easel.solid(oval(7.6, -4.2, 1.9, 2.1), "navy"))
     );
   },
   headphones: (easel, { ears: [, y], band: { away, top: edge } }) => {
@@ -415,11 +340,9 @@ const arts: Readonly<Record<string, Art>> = {
     const cushion = at(SQUARE, away - 3, 0, 3.4, 7);
     const cup = at(SQUARE, away + 0.6, 0, 4.2, 8.2);
     return (
-      easel.solid(band, "white", 0.4) +
-      [cushion, flip(cushion)]
-        .map((d) => easel.solid(d, "black", 0.5))
-        .join("") +
-      [cup, flip(cup)].map((d) => easel.solid(d, "white", 0.7)).join("")
+      easel.solid(band, "white") +
+      [cushion, flip(cushion)].map((d) => easel.solid(d, "black")).join("") +
+      [cup, flip(cup)].map((d) => easel.solid(d, "white")).join("")
     );
   },
   "graduation-cap": (easel) => {
@@ -427,23 +350,19 @@ const arts: Readonly<Record<string, Art>> = {
       easel.solid(
         "M-11.4 -9L11.4 -9L11 -1.4C10.9 -0.2 10.4 0.4 9.2 0.8C3.4 2.6 -3.4 2.6 -9.2 0.8C-10.4 0.4 -10.9 -0.2 -11 -1.4Z",
         "night",
-        0.8,
       ) +
       easel.solid(
         "M-1.8 -17.6C-0.6 -18 0.6 -18 1.8 -17.6L20 -11.4C21.6 -10.8 21.6 -9 20 -8.4L1.8 -2.2C0.6 -1.8 -0.6 -1.8 -1.8 -2.2L-20 -8.4C-21.6 -9 -21.6 -10.8 -20 -11.4Z",
         "night",
-        0.5,
       ) +
       easel.solid(
         "M0 -11C5 -10.8 12 -9.4 15.6 -7.8C16.4 -7.4 16.6 -6.8 16.6 -6L16.6 -2L14.8 -2L14.8 -6.2C11 -7.8 5 -9 0 -9.2Z",
         "gold",
-        0.3,
       ) +
-      easel.solid(oval(0, -10.2, 2, 1.4), "gold", 0.3) +
+      easel.solid(oval(0, -10.2, 2, 1.4), "gold") +
       easel.solid(
         "M14.6 -2.6C14.8 -3.6 16.6 -3.6 16.8 -2.6L18.2 4C18.4 5 17.6 5.4 15.7 5.4C13.8 5.4 13 5 13.2 4Z",
         "gold",
-        0.4,
       )
     );
   },
@@ -453,7 +372,6 @@ const arts: Readonly<Record<string, Art>> = {
       easel.solid(
         "M-1.6 -22.6C-0.8 -24 0.8 -24 1.6 -22.6L11.4 -2C12 -0.6 11.4 0.2 10 0.6C4 2.4 -4 2.4 -10 0.6C-11.4 0.2 -12 -0.6 -11.4 -2Z",
         material,
-        0.8,
         (easel.detail === "low"
           ? [oval(-3, -4.4, 3), oval(3.4, -10.4, 3)]
           : [
@@ -469,11 +387,9 @@ const arts: Readonly<Record<string, Art>> = {
           .join(""),
       ) +
       [-9.4, 9.4, -4.8, 4.8, 0]
-        .map((x) =>
-          easel.solid(oval(x, 1.6 - (x * x) / 60, 3, 2.6), "cream", 0.4),
-        )
+        .map((x) => easel.solid(oval(x, 1.6 - (x * x) / 60, 3, 2.6), "cream"))
         .join("") +
-      easel.solid(oval(0, -23.4, 4), "gold", 0.6)
+      easel.solid(oval(0, -23.4, 4), "gold")
     );
   },
   ribbon: (easel) => {
@@ -484,7 +400,7 @@ const arts: Readonly<Record<string, Art>> = {
       "M0.4 -5.6C4 -3 7 0.4 9.4 4.6C9.8 5.4 9.2 5.8 8.4 5.6L6 5L4.6 7C4 7.8 3.4 7.6 3.2 6.8C2.4 2.8 1.2 -1 -0.6 -4.4Z";
     return (
       [tail, flip(tail), loop, flip(loop)]
-        .map((d, index) => easel.solid(d, material, index < 2 ? 0.5 : 0.9))
+        .map((d) => easel.solid(d, material))
         .join("") +
       [1, -1]
         .map((side) =>
@@ -495,7 +411,7 @@ const arts: Readonly<Record<string, Art>> = {
           ),
         )
         .join("") +
-      easel.solid(at(SQUARE, 0, -6.3, 3, 3.6), material, 0.5)
+      easel.solid(at(SQUARE, 0, -6.3, 3, 3.6), material)
     );
   },
   flower: (easel) => {
@@ -507,10 +423,9 @@ const arts: Readonly<Record<string, Art>> = {
       easel.solid(
         "M4 -4C8 -7 13 -6.4 15.4 -2.6C12.6 1 7 1.2 3.4 -1.4Z",
         "green",
-        0.5,
       ) +
-      petals.map((d) => easel.solid(d, "white", 0.5)).join("") +
-      easel.solid(oval(0, -6, 3.6), "gold", 0.5)
+      petals.map((d) => easel.solid(d, "white")).join("") +
+      easel.solid(oval(0, -6, 3.6), "gold")
     );
   },
   "bow-tie": (easel) => {
@@ -518,7 +433,7 @@ const arts: Readonly<Record<string, Art>> = {
     const wing =
       "M1.4 -1.8C4 -3.8 8 -5.8 10.8 -6.2C12.2 -6.4 12.8 -5.8 13 -4.6C13.4 -1.6 13.4 1.6 13 4.6C12.8 5.8 12.2 6.4 10.8 6.2C8 5.8 4 3.8 1.4 1.8Z";
     return (
-      [wing, flip(wing)].map((d) => easel.solid(d, material, 0.7)).join("") +
+      [wing, flip(wing)].map((d) => easel.solid(d, material)).join("") +
       [1, -1]
         .map((side) =>
           easel.fold(
@@ -528,7 +443,7 @@ const arts: Readonly<Record<string, Art>> = {
           ),
         )
         .join("") +
-      easel.solid(at(SQUARE, 0, 0, 2.9, 3.4), material, 0.5)
+      easel.solid(at(SQUARE, 0, 0, 2.9, 3.4), material)
     );
   },
   necktie: (easel) => {
@@ -539,16 +454,14 @@ const arts: Readonly<Record<string, Art>> = {
       easel.solid(
         "M-2.6 -1L2.6 -1L4.9 6.4C5.2 7.4 5 8 4.3 8.6L1 11.2C0.3 11.7 -0.3 11.7 -1 11.2L-4.3 8.6C-5 8 -5.2 7.4 -4.9 6.4Z",
         material,
-        0.6,
         (easel.detail === "low" ? [] : [3, 7.2, 11.4])
           .map((y) => easel.line(text`M-7 ${y}L7 ${y - 6}`, "cream", 1.3))
           .join(""),
       ) +
-      [collar, flip(collar)].map((d) => easel.solid(d, "white", 0.4)).join("") +
+      [collar, flip(collar)].map((d) => easel.solid(d, "white")).join("") +
       easel.solid(
         "M-3 -5C-3.2 -5.8 -2.8 -6 -2 -6L2 -6C2.8 -6 3.2 -5.8 3 -5L2.2 -1C2 -0.2 1.6 0 1 0L-1 0C-1.6 0 -2 -0.2 -2.2 -1Z",
         material,
-        0.4,
       )
     );
   },
@@ -573,19 +486,13 @@ const arts: Readonly<Record<string, Art>> = {
         text`M${-w} ${edge}C${-inner} ${y} ${inner} ${y} ${w} ${edge}C${outer} ${edge + 0.4} ${outer} ${end - 0.4} ${w} ${end}` +
           text`C${inner} ${end + 4.6} ${-inner} ${end + 4.6} ${-w} ${end}C${-outer} ${end - 0.4} ${-outer} ${edge + 0.4} ${-w} ${edge}Z`,
         material,
-        0.7,
         stripes,
       );
     };
     const end = (d: string, y: number) =>
-      easel.solid(
-        d,
-        material,
-        0.6,
-        easel.line(text`M0 ${y}L20 ${y}`, "cream", 1.9),
-      );
+      easel.solid(d, material, easel.line(text`M0 ${y}L20 ${y}`, "cream", 1.9));
     const fringe = (low ? [] : [5.6, 7.7, 9.8, 11.9])
-      .map((x) => easel.solid(oval(x, 13.2, 1.15, 2), "cream", 0.25))
+      .map((x) => easel.solid(oval(x, 13.2, 1.15, 2), "cream"))
       .join("");
     return (
       roll(-3, 5.4) +
@@ -599,7 +506,7 @@ const arts: Readonly<Record<string, Art>> = {
         "M5.2 0L12.4 0L13.2 11.4C13.2 12.6 12.6 13 11.4 13L6 13C4.8 13 4.2 12.6 4.3 11.4Z",
         8.6,
       ) +
-      easel.solid(at(SQUARE, 8.8, 0.4, 5, 5.4), material, 0.7)
+      easel.solid(at(SQUARE, 8.8, 0.4, 5, 5.4), material)
     );
   },
 };
@@ -616,8 +523,15 @@ const GRID: Box = [0.8, 0.8, 63.2, 63.2];
 const clamp = (value: number, least: number, most: number) =>
   Math.max(least, Math.min(most, value));
 
-/** How to move and shrink what fills `box` so that nothing is cut off. */
-function framed([left, top, right, bottom]: Box): string {
+/** How the whole picture is moved and shrunk so that nothing is cut off. */
+export interface Frame {
+  readonly x: number;
+  readonly y: number;
+  readonly scale: number;
+}
+
+/** The frame in which what fills `box` has room. */
+function framed([left, top, right, bottom]: Box): Frame {
   const [x0, y0, x1, y1] = GRID;
   const scale = Math.min(
     1,
@@ -625,26 +539,32 @@ function framed([left, top, right, bottom]: Box): string {
     (y1 - y0) / (bottom - top),
   );
   const middle = 32 * (1 - scale);
-  const x = clamp(middle, x0 - left * scale, x1 - right * scale);
-  const y = clamp(middle, y0 - top * scale, y1 - bottom * scale);
-  if (scale === 1 && x === 0 && y === 0) return "";
-  return text`translate(${x} ${y}) scale(${scale.toFixed(3)})`;
+  return {
+    x: clamp(middle, x0 - left * scale, x1 - right * scale),
+    y: clamp(middle, y0 - top * scale, y1 - bottom * scale),
+    scale,
+  };
 }
 
-/** The box around `box` once it is moved to `anchor`. */
-function placed([left, top, right, bottom]: Box, anchor: Anchor): Box {
-  const [x, y, turn = 0, size = 1] = anchor;
-  const [cos, sin] = [turn, turn - 90].map(
-    (angle) => Math.cos((angle * Math.PI) / 180) * size,
-  ) as [number, number];
-  const corners = [left, right].flatMap((px) =>
-    [top, bottom].map(
-      (py) => [x + px * cos - py * sin, y + px * sin + py * cos] as const,
-    ),
-  );
-  const [xs, ys] = [corners.map((c) => c[0]), corners.map((c) => c[1])];
-  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+/** Where `points` are once they are moved to `anchor`. */
+function placed(
+  points: readonly Point[],
+  [x, y, turn = 0, size = 1]: Anchor,
+): readonly Point[] {
+  const angle = (turn * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(angle) * size, Math.sin(angle) * size];
+  return points.map(([px, py]) => [
+    x + px * cos - py * sin,
+    y + px * sin + py * cos,
+  ]);
 }
+
+const corners = ([left, top, right, bottom]: Box): readonly Point[] => [
+  [left, top],
+  [right, top],
+  [right, bottom],
+  [left, bottom],
+];
 
 function union([a, b, c, d]: Box, [e, f, g, h]: Box): Box {
   return [Math.min(a, e), Math.min(b, f), Math.max(c, g), Math.max(d, h)];
@@ -669,70 +589,83 @@ const SPOTS: Readonly<Record<string, "side" | "ears" | "scarf">> = {
 
 export interface Dress {
   readonly defs: string;
-  /** Between the pastry and its face. */
-  readonly below: string;
-  /** Over both. */
-  readonly above: string;
+  /** On the pastry, below its face. */
+  readonly neck: string;
+  /** Clear lenses, below the eyes. */
+  readonly lenses: string;
+  readonly eyewear: string;
+  readonly hat: string;
   /** Eyes not to draw, 0 on the left and 1 on the right. */
   readonly covered: readonly number[];
-  /** The transform of the whole picture, empty for none. */
-  readonly frame: string;
+  readonly frame: Frame;
+  /** The points that hats and collars are drawn by. */
+  readonly points: readonly Point[];
   /** How much higher the face is. */
   readonly lift: number;
-  /** How much lower its mouth is, below glasses. */
-  readonly mouth: number;
 }
 
 /** What the accessories `worn` add to the picture of a pastry. */
 export function dress({
+  ids,
   worn,
-  lobes,
-  face,
-  fit,
+  shape: { lobes, face, fit, feet },
   glaze,
+  shade,
   detail,
 }: {
+  /** Leads the ids in it. */
+  readonly ids: string;
   readonly worn: readonly Accessory[];
-  readonly lobes: readonly string[];
-  readonly face: Anchor;
-  readonly fit: Fit;
-  readonly glaze: { readonly name: string; readonly deep: string };
+  readonly shape: Shape;
+  /** The name of the glaze, and its color in a shadow. */
+  readonly glaze: string;
+  readonly shade: string;
   readonly detail: Detail;
 }): Dress {
-  const easel = new Easel(glaze.name, detail);
+  const easel = new Easel(ids, glaze, detail);
   const layers = { eyes: "", head: "", neck: "" };
-  let [box, tint, mouth]: [Box, string, number] = [fit.room, "", 0];
+  const [left, top, right, bottom] = fit.room;
+  // With what can be seen of its shadow on the ground.
+  let box: Box = [left, top, right, Math.max(bottom, feet[1] + 3)];
+  let lenses = "";
   let covered: readonly number[] = [];
+  const points: Point[] = [];
   const lift = worn.some(({ slot }) => slot === "neck") ? 2.6 : 0;
   for (const { slot, id } of worn) {
     const art = arts[id];
     if (!art) continue;
     const spot = SPOTS[id] ?? slot;
     const [x, y, turn = 0, size = 1]: Anchor =
-      spot === "eyes" ? [face[0], face[1] - lift, face[2] ?? 0] : fit[spot];
+      spot === "eyes" ? [face[0], face[1] - lift, face[2]] : fit[spot];
     const scale =
       size * (spot === "ears" || spot === "scarf" ? 1 : SIZES[slot][detail]);
     const place = text`<g transform="translate(${x} ${y}) rotate(${turn}) scale(${scale})">`;
     const drawn = art(easel, fit);
-    const { shadow, box: own } = easel.finish(glaze.deep);
+    const { shadow, points: own } = easel.finish(shade);
     layers[slot] =
-      `<g clip-path="url(#skin)">${place}${shadow}${slot === "eyes" ? easel.strap : ""}</g></g>` +
+      `<g clip-path="url(#${ids}skin)">${place}${shadow}${slot === "eyes" ? easel.strap : ""}</g></g>` +
       `${place}${drawn}</g>`;
     if (slot === "eyes") {
-      if (easel.beneath) tint = `${place}${easel.beneath}</g>`;
+      if (easel.beneath) lenses = `${place}${easel.beneath}</g>`;
       covered = COVERED[id] ?? [];
-      mouth = id === "eyepatch" ? 0 : 1.9;
     } else {
-      box = union(box, placed(own, [x, y, turn, scale]));
+      const anchor: Anchor = [x, y, turn, scale];
+      points.push(...placed(own, anchor));
+      box = union(box, bounds(placed(corners(bounds(own)), anchor)));
     }
   }
   return {
-    defs: `<clipPath id="skin">${lobes.map((d) => `<path d="${d}"/>`).join("")}</clipPath>${easel.defs}`,
-    below: layers.neck + tint,
-    above: layers.eyes + layers.head,
+    defs:
+      worn.length > 0
+        ? `<defs><clipPath id="${ids}skin">${lobes.map((d) => `<path d="${d}"/>`).join("")}</clipPath>${easel.defs}</defs>`
+        : "",
+    neck: layers.neck,
+    lenses,
+    eyewear: layers.eyes,
+    hat: layers.head,
     covered,
     frame: framed(box),
+    points,
     lift,
-    mouth,
   };
 }

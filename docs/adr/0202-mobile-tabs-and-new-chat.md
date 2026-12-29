@@ -6,6 +6,8 @@
 - Owner direction: give Settings its own tab, add light feedback to each
   tab tap, improve the placement of Unread only and put New chat at the
   bottom on mobile.
+- Item 3 amended in part by [0327](0327-the-inbox-beside-the-chat.md)
+  (proposed): **Unread only** is an icon button at the same place.
 - Amends [0200](0200-mobile-messenger-navigation.md) and
   [0026](0026-settings-window-and-autosave.md) for narrow Settings, and
   [0074](0074-flat-chats-folders-and-a-helper-model.md) item 4 for the draft.

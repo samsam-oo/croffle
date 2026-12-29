@@ -15,6 +15,7 @@ import {
   ErrorSchema,
 } from "../../generated/croffle/v1/envelope_pb";
 import { Input } from "../../ui";
+import type { Place } from "../screen/useCorner";
 import { ViewerFrame } from "../screen/ViewerFrame";
 import { BrowserViewer } from "./BrowserViewer";
 import {
@@ -132,6 +133,7 @@ function Host({
 }) {
   const [expanded, setExpanded] = useState(large);
   const [previewWidth, setPreviewWidth] = useState<number | null>(null);
+  const [previewPlace, setPreviewPlace] = useState<Place | null>(null);
   const [attempt, setAttempt] = useState(0);
   const box = useRef<HTMLDivElement>(null);
   const picture = useRef<HTMLButtonElement>(null);
@@ -151,6 +153,8 @@ function Host({
       onClose={() => undefined}
       previewWidth={previewWidth}
       onPreviewWidth={setPreviewWidth}
+      previewPlace={previewPlace}
+      onPreviewPlace={setPreviewPlace}
       controls={null}
     >
       <BrowserViewer

@@ -22,7 +22,7 @@ import { createPortal } from "react-dom";
 
 import { Button, WindowDragStrip, cn } from "../../ui";
 import { useLocalAction } from "../chat/manageLocal";
-import { type Place, useCorner } from "./useCorner";
+import { FIRST, type Place, useCorner } from "./useCorner";
 import { usePreviewWidth } from "./usePreviewWidth";
 import { useScreenZoom } from "./useScreenZoom";
 
@@ -333,6 +333,8 @@ export function ViewerFrame({
   onClose,
   previewWidth,
   onPreviewWidth,
+  previewPlace,
+  onPreviewPlace,
   picker,
   controls,
   targets,
@@ -354,6 +356,9 @@ export function ViewerFrame({
   /** The small view's width the user chose, in CSS px; null for the default. */
   readonly previewWidth: number | null;
   readonly onPreviewWidth: (width: number | null) => void;
+  /** Where the user put the small view; null for where it first rests. */
+  readonly previewPlace: Place | null;
+  readonly onPreviewPlace: (place: Place) => void;
   /**
    * Puts the button for other `choices` or `targets` around the `status` of a
    * live view, which it renders as it is and always. While small, only what
@@ -384,9 +389,12 @@ export function ViewerFrame({
     [expanded, status, toolbar, footer],
   );
 
-  const { place, move, endsDrag, onKeyDown, handle } = useCorner(
+  const place = previewPlace ?? FIRST;
+  const { move, endsDrag, onKeyDown, handle } = useCorner(
     box,
     media,
+    place,
+    onPreviewPlace,
     expanded,
   );
   const { corner, x, y } = place;

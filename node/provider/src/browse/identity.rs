@@ -10,8 +10,11 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use super::{Browse, Choice, Id, Listing, Object, Website, present, username};
-use crate::{Config, command, edit};
+use super::{
+    Browse, Choice, Id, Listing, Object, UNTITLED, Website, label, locator, object_id, present,
+    username,
+};
+use crate::{Config, Failure, command, edit};
 
 // An ID or a purpose alone can only disqualify a conflicting second field.
 #[derive(Deserialize)]
@@ -96,6 +99,22 @@ struct Item<'a> {
     fields: Option<&'a RawValue>,
 }
 
+/// A row of the whole list that can be told apart from the others: with its
+/// IDs, version, category and websites.
+fn login(row: &RawValue) -> Option<(Item<'_>, NonZeroU64, Vec<Object<Website>>)> {
+    let Object(item): Object<Item> = serde_json::from_str(row.get()).ok()?;
+    let version = item.version?;
+    item.category?;
+    if !object_id(&item.id) || !object_id(&item.vault.0.id) {
+        return None;
+    }
+    let sites = match item.urls {
+        Some(urls) => serde_json::from_str(urls.get()).ok()?,
+        None => Vec::new(),
+    };
+    Some((item, version, sites))
+}
+
 // `op item get -` accepts a JSON array of selectors. Include the vault ID
 // for service accounts, not a whole list response or arbitrary CLI properties.
 #[derive(Serialize)]
@@ -121,75 +140,27 @@ impl Pending {
         self.0.is_empty()
     }
 
-    pub(super) fn inventory(&mut self, browse: &Browse, bytes: &[u8]) -> Option<Vec<Choice>> {
+    pub(super) fn items(&mut self, vault: &str, bytes: &[u8]) -> Option<Vec<Choice>> {
         let items: Vec<Object<Item>> = serde_json::from_slice(bytes).ok()?;
-        let origin = match browse {
-            Browse::Items { vault } => {
-                if items.iter().any(|Object(i)| i.vault.0.id != *vault) {
-                    return None;
-                }
-                None
-            }
-            Browse::Logins { origin } | Browse::OtherLogins { origin, .. } => {
-                // A second, unrelated origin must not hide a duplicate identity.
-                let mut seen = HashSet::new();
-                if items.iter().any(|Object(i)| {
-                    i.version.is_none()
-                        || i.category.is_none()
-                        || !seen.insert((&i.vault.0.id, &i.id))
-                }) {
-                    return None;
-                }
-                Some(reqwest::Url::parse(origin).ok()?)
-            }
-            _ => return None,
-        };
-        let query = match browse {
-            Browse::OtherLogins { query, .. } => query.as_ref().map(|q| q.trim().to_lowercase()),
-            _ => None,
-        };
-        let mut entries = Vec::new();
+        if items.iter().any(|Object(item)| item.vault.0.id != vault) {
+            return None;
+        }
+        let mut entries = Vec::with_capacity(items.len());
         for Object(item) in items {
+            let mut row = Choice::named(item.id, item.title);
             let active = matches!(item.state, None | Some("ACTIVE"));
-            let login = active && item.category == Some("LOGIN");
-            let (mut row, login_id) = if let Some(origin) = &origin {
-                if !login {
-                    continue;
-                }
-                // Classify the whole Login, not individual URLs. A secondary
-                // match excludes the item from the other-site picker too.
-                let exact = if let Some(urls) = item.urls {
-                    let sites: Vec<Object<Website>> = serde_json::from_str(urls.get()).ok()?;
-                    sites.iter().any(|Object(site)| site.matches(origin))
-                } else {
-                    false
-                };
-                if exact != matches!(browse, Browse::Logins { .. }) {
-                    continue;
-                }
-                let id = format!("{}/{}/{}", item.vault.0.id, item.id, item.version?);
-                (Choice::named(id, item.title), Some(item.id))
-            } else {
-                let mut row = Choice::named(item.id, item.title);
-                if active && let Some(category) = item.category.filter(|c| edit::supported(c)) {
-                    row.version = item.version.map(NonZeroU64::get);
-                    row.website_editable =
-                        (row.version.is_some() && edit::supports_website(category)).then_some(true);
-                }
-                (row, None)
-            };
-            if login {
+            if active && let Some(category) = item.category.filter(|c| edit::supported(c)) {
+                row.version = item.version.map(NonZeroU64::get);
+                row.website_editable =
+                    (row.version.is_some() && edit::supports_website(category)).then_some(true);
+            }
+            if active && item.category == Some("LOGIN") {
                 row.username = item.fields.and_then(canonical);
-                if query.as_ref().is_some_and(|query| {
-                    !candidate(query, &row.label, row.username.as_deref(), item.summary)
-                }) {
-                    continue;
-                }
                 if item.fields.is_none()
                     && let Some(version) = item.version
                 {
                     self.0.push(Target {
-                        id: login_id.unwrap_or_else(|| row.id.clone()),
+                        id: row.id.clone(),
                         vault: item.vault.0,
                         version,
                         index: entries.len(),
@@ -199,6 +170,80 @@ impl Pending {
             entries.push(row);
         }
         Some(entries)
+    }
+
+    /// The logins that `browse` asks for, and whether any were left out that
+    /// it may have asked for. A row that can't be read never hides the rest.
+    pub(super) fn logins(&mut self, browse: &Browse, bytes: &[u8]) -> Option<(Vec<Choice>, bool)> {
+        let rows: Vec<&RawValue> = serde_json::from_slice(bytes).ok()?;
+        let (origin, query) = match browse {
+            Browse::Logins { origin } => (Some(origin), None),
+            Browse::OtherLogins { origin, query } => (Some(origin), query.as_ref()),
+            Browse::AllLogins => (None, None),
+            _ => return None,
+        };
+        let origin = match origin {
+            Some(origin) => Some(reqwest::Url::parse(origin).ok()?),
+            None => None,
+        };
+        let query = query.map(|query| query.trim().to_lowercase());
+        let total = rows.len();
+        let items: Vec<_> = rows.into_iter().filter_map(login).collect();
+        let mut partial = items.len() < total;
+        // A second, unrelated origin must not hide a duplicate identity.
+        let mut seen = HashSet::with_capacity(items.len());
+        let first: Vec<_> = items
+            .iter()
+            .map(|(item, ..)| seen.insert((&item.vault.0.id, &item.id)))
+            .collect();
+        drop(seen);
+        let mut entries = Vec::new();
+        for ((item, version, sites), first) in items.into_iter().zip(first) {
+            if !first {
+                partial = true;
+                continue;
+            }
+            if !matches!(item.state, None | Some("ACTIVE")) || item.category != Some("LOGIN") {
+                continue;
+            }
+            // Classify the whole Login, not individual URLs. A secondary
+            // match excludes the item from the other-site picker too.
+            if let Some(origin) = &origin
+                && sites.iter().any(|Object(site)| site.matches(origin))
+                    != matches!(browse, Browse::Logins { .. })
+            {
+                continue;
+            }
+            let id = format!("{}/{}/{version}", item.vault.0.id, item.id);
+            let title = if label(&item.title) && !item.title.contains("://") {
+                item.title
+            } else {
+                UNTITLED.into()
+            };
+            let mut row = Choice::named(id, title);
+            row.username = item.fields.and_then(canonical);
+            if query.as_ref().is_some_and(|query| {
+                !candidate(query, &row.label, row.username.as_deref(), item.summary)
+            }) {
+                continue;
+            }
+            if origin.is_none() {
+                for origin in sites.iter().filter_map(|Object(site)| site.origin()) {
+                    if !row.sites.contains(&origin) {
+                        row.sites.push(origin);
+                    }
+                }
+            } else if item.fields.is_none() {
+                self.0.push(Target {
+                    id: item.id,
+                    vault: item.vault.0,
+                    version,
+                    index: entries.len(),
+                });
+            }
+            entries.push(row);
+        }
+        Some((entries, partial))
     }
 
     pub(super) async fn enrich(
@@ -215,7 +260,7 @@ impl Pending {
             let selectors = serde_json::to_vec(batch).ok()?;
             // Commit each completed batch separately. Cancellation or failure
             // on the next one cannot erase earlier names or any titles.
-            if let Some(bytes) = command::invoke(cli, &selectors, false).await {
+            if let Ok(bytes) = command::invoke(cli, &selectors, false, crate::MAX_OUTPUT).await {
                 let _ = Self::apply(batch, listing, &bytes);
             }
         }
@@ -223,8 +268,13 @@ impl Pending {
     }
 
     // Match by the original snapshot, not response order. Never commit a
-    // partial parse of a duplicate, stale or misdirected response.
-    fn apply<'a>(batch: &'a [Target], listing: &mut Listing, bytes: &'a [u8]) -> Option<()> {
+    // partial parse of a duplicate, stale or misdirected response. Answers
+    // which rows it told about, also those without a username.
+    fn apply<'a>(
+        batch: &'a [Target],
+        listing: &mut Listing,
+        bytes: &'a [u8],
+    ) -> Option<Vec<usize>> {
         let mut requested: HashMap<_, _> = batch
             .iter()
             .map(|target| {
@@ -233,11 +283,13 @@ impl Pending {
             })
             .collect();
         let mut updates = Vec::new();
+        let mut told = Vec::with_capacity(batch.len());
         let mut receive = |Object(item): Object<Details<'a>>| {
             if item.category != "LOGIN" || !matches!(item.state, None | Some("ACTIVE")) {
                 return None;
             }
             let index = requested.remove(&(item.vault.0.id, item.id, item.version))?;
+            told.push(index);
             if let Some(name) = item.fields.and_then(canonical) {
                 updates.push((index, name));
             }
@@ -255,8 +307,44 @@ impl Pending {
         for (index, name) in updates {
             listing.entries[index].username = Some(name);
         }
-        Some(())
+        Some(told)
     }
+}
+
+/// Usernames of logins that an earlier list named. The answer has those that
+/// were read, and one without a username has none.
+pub(super) async fn usernames(
+    path: &Path,
+    config: &Config,
+    logins: &[String],
+) -> Result<Listing, Failure> {
+    let mut batch = Vec::with_capacity(logins.len());
+    let mut listing = Listing::whole(Vec::with_capacity(logins.len()));
+    for (index, id) in logins.iter().enumerate() {
+        let (vault, item, version) = locator("op", id).ok_or(Failure::Refused)?;
+        batch.push(Target {
+            id: item.into(),
+            vault: Id { id: vault.into() },
+            version,
+            index,
+        });
+        listing
+            .entries
+            .push(Choice::named(id.clone(), "Username".into()));
+    }
+    let (mut cli, scratch) = command::isolated(path).ok_or(Failure::Exit)?;
+    let token = config.get("token").ok_or(Failure::Refused)?;
+    command::op(&mut cli, scratch.path(), token);
+    cli.args(["item", "get", "-", "--format=json"]);
+    let selectors = serde_json::to_vec(&batch).map_err(|_| Failure::Refused)?;
+    let bytes = command::invoke(cli, &selectors, false, crate::MAX_OUTPUT).await?;
+    let told = Pending::apply(&batch, &mut listing, &bytes).ok_or(Failure::Unreadable)?;
+    let mut index = 0;
+    listing.entries.retain(|_| {
+        index += 1;
+        told.contains(&(index - 1))
+    });
+    Ok(listing)
 }
 
 #[derive(Deserialize)]

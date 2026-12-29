@@ -2,24 +2,60 @@ import { X } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { Button, cn } from "../../ui";
-import type { Attachment } from "./attachments";
+import type { AttachedFile, Attachment } from "./attachments";
 import { ImageViewer } from "./ImageViewer";
+import { FileLabel } from "./MessageFiles";
+import { fileSize } from "./text";
+
+/** `keyboard`: by a key, so the focus was on the button that goes. */
+type OnRemove = (id: number, keyboard: boolean) => void;
+
+function RemoveButton({
+  id,
+  label,
+  disabled,
+  onRemove,
+}: {
+  readonly id: number;
+  readonly label: string;
+  readonly disabled: boolean;
+  readonly onRemove: OnRemove;
+}) {
+  return (
+    <Button
+      size="icon"
+      variant="ghost"
+      aria-label={label}
+      disabled={disabled}
+      onMouseDown={(event) => {
+        // Keep focus, and the on-screen keyboard, where it was.
+        event.preventDefault();
+      }}
+      onClick={(event) => {
+        onRemove(id, event.detail === 0);
+      }}
+    >
+      <X aria-hidden="true" className="size-4" />
+    </Button>
+  );
+}
 
 /**
- * The images that go with the message being written, in the order they are
- * sent, in one row that scrolls. Each opens over the dimmed page, with the way
- * to the others. While `sending` they stay, dimmed.
+ * The images and files that go with the message being written, in the order
+ * they are sent, in one row that scrolls. Each image opens over the dimmed
+ * page, with the way to the others. While `sending` they stay, dimmed.
  */
 export function AttachmentStrip({
   images,
+  files,
   sending,
   onRemove,
   className,
 }: {
   readonly images: readonly Attachment[];
+  readonly files: readonly AttachedFile[];
   readonly sending: boolean;
-  /** `keyboard`: by a key, so the focus was on the button that goes. */
-  readonly onRemove: (id: number, keyboard: boolean) => void;
+  readonly onRemove: OnRemove;
   readonly className?: string;
 }) {
   const previews = useRef<(HTMLButtonElement | null)[]>([]);
@@ -35,7 +71,7 @@ export function AttachmentStrip({
   return (
     <>
       <ul
-        aria-label="Images to send"
+        aria-label="Attachments to send"
         aria-busy={sending}
         className={cn("flex gap-2 overflow-x-auto p-1", className)}
       >
@@ -64,21 +100,37 @@ export function AttachmentStrip({
                 className="h-12 w-12 rounded-lg object-cover"
               />
             </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={`Remove image ${(index + 1).toString()}`}
+            <RemoveButton
+              id={id}
+              label={`Remove image ${(index + 1).toString()}`}
               disabled={sending}
-              onMouseDown={(event) => {
-                // Keep focus, and the on-screen keyboard, where it was.
-                event.preventDefault();
-              }}
-              onClick={(event) => {
-                onRemove(id, event.detail === 0);
-              }}
-            >
-              <X aria-hidden="true" className="size-4" />
-            </Button>
+              onRemove={onRemove}
+            />
+          </li>
+        ))}
+        {files.map(({ id, name, data, reading }) => (
+          <li
+            key={id}
+            title={name}
+            className={cn(
+              `
+                flex min-h-12 max-w-2/3 shrink-0 items-center gap-2 rounded-lg
+                bg-surface-raised pl-3
+              `,
+              sending && "opacity-50",
+            )}
+          >
+            <FileLabel
+              name={name}
+              note={reading ? "Reading…" : fileSize(data.size)}
+              busy={reading}
+            />
+            <RemoveButton
+              id={id}
+              label={`Remove ${name}`}
+              disabled={sending}
+              onRemove={onRemove}
+            />
           </li>
         ))}
       </ul>

@@ -56,8 +56,12 @@ regex = "1.13.2"
 # `rustls` here is reqwest's rustls backend with the AWS-LC provider; no
 # system proxy, HTTP/2, or decompression.
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "multipart", "query", "rustls", "stream"] }
-# Safe, nonblocking, no-follow opens of sealed files and the engine key.
-rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
+# QuickJS, for the programs bots write for their browser. Each runs in a
+# confined process of its own (`script`), never in the engine's.
+rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
+# Safe, nonblocking, no-follow opens of sealed files and the engine key, and
+# the limits of the process that runs a program.
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std"] }
 # Pins the only crypto provider (AWS-LC), as in the node, so no TLS client
 # depends on an ambiguous process default.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

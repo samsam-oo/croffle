@@ -561,6 +561,16 @@ impl Focus {
             .leave();
     }
 
+    /// Notes that what the turn has of the page is no longer good: it may be
+    /// another page, or a program looked at it and the turn did not see that.
+    pub(super) fn left(&self, target: Target) {
+        let mut state = self.state();
+        if target == Target::Default {
+            state.form = None;
+        }
+        state.browsers.entry(target).or_default().leave();
+    }
+
     /// [`Focus::settle`] for the action `kind` in the browser `target`.
     pub(super) fn settle_browser(
         &self,

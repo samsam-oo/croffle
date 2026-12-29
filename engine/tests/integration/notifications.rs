@@ -1234,59 +1234,88 @@ async fn inbox_alerts_are_open_only_and_do_not_replay_or_retry_resolved_items() 
 }
 
 #[tokio::test]
-async fn vault_dispatches_alert_opted_in_devices_once_without_site_or_bot_details() {
+async fn sent_private_values_are_in_the_inbox_and_never_alert() {
     isolated(
-        "vault_dispatches_alert_opted_in_devices_once_without_site_or_bot_details",
+        "sent_private_values_are_in_the_inbox_and_never_alert",
         async {
             let mut fx = Fixture::start().await;
-            let phone = pair(&fx.pool, Kind::Device).await;
+            let phone = fx.phone(&token('a')).await;
             let tab = pair(&fx.pool, Kind::Device).await;
-            let muted = fx.register(&token('b')).await;
-            fx.alerts(&muted, json!({"important":false})).await;
-            fx.post(&phone, &json!({"send_token":token('a'),"preview_key":hex::encode(PREVIEW_KEY)}))
-                .await
-                .assert_json(200, &fx.status(true));
-            fx.watch().await;
-            let expected = json!({
-                "kind":"answer_needed", "binding":fx.binding(&phone).await,
-                "session_id":"inbox", "title":"Croffle",
-                "body":"A bot sent a private value. Review Vault activity."
-            });
-            let mut live = expected.clone();
-            live["binding"] = json!(fx.binding(&tab).await);
-            let mut previous = None;
-            for automatic in [true, false] {
+            let (pool, bot) = (fx.pool.clone(), fx.bot);
+            let sent = async |origin: &str, automatic: bool| -> String {
                 let position: i64 = sqlx::query_scalar(
                     "INSERT INTO croffle.vault_activity (bot, origin, outcome, automatic, dispatched_at_ms) \
                      VALUES ($1, $2, 'dispatched', $3, floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) \
                      RETURNING position",
                 )
-                .bind(fx.bot)
-                .bind("https://private.example.com")
+                .bind(bot)
+                .bind(origin)
                 .bind(automatic)
-                .fetch_one(&fx.pool)
+                .fetch_one(&pool)
                 .await
-                .expect("secure form reached the browser queue");
-                let call = fx.call().await;
-                assert_eq!(call.token, token('a'));
-                assert_eq!(call.decrypt(&PREVIEW_KEY), expected);
-                assert_ne!(previous.as_ref(), Some(&call.id));
-                previous = Some(call.id);
-                let item = json!({"item":format!("vault:{position}")});
-                assert_eq!(live_alert(fx.post_to(&tab, PREVIEW, &item).await), live);
-                fx.alerts(&tab, json!({"tab":"here","view":"inbox"})).await;
-                assert_eq!(fx.post_to(&tab, PREVIEW, &item).await.status, 400);
-                fx.alerts(&tab, json!({"tab":"here","view":null})).await;
-                // A timeout is still a dispatch; a later acknowledgment
-                // must not send a second alert for the same occurrence.
-                sqlx::query("UPDATE croffle.vault_activity SET outcome = $2 WHERE position = $1")
-                    .bind(position)
-                    .bind(if automatic { "failed" } else { "submitted" })
-                    .execute(&fx.pool)
-                    .await
-                    .expect("browser outcome");
-                assert_eq!(live_alert(fx.post_to(&tab, PREVIEW, &item).await), live);
+                .expect("a sent value");
+                format!("vault:{position}")
+            };
+            let site = "https://private.example.com";
+
+            // What an earlier engine withheld for the phone before the upgrade.
+            let mut values = vec![sent(site, true).await];
+            fx.event("ai_started", "").await;
+            let failed = fx.event("ai_failed", "limited").await;
+            for item in [&values[0], &format!("failure:{failed}")] {
+                let held = sqlx::query(
+                    "INSERT INTO croffle.phone_alert_holds \
+                         (device_id, web_push, generation, slot, item, category, at_ms) \
+                     SELECT device_id, web_push, generation, 'item:' || $2, $2, 'important', \
+                         floor(extract(epoch FROM now()) * 1000)::bigint \
+                     FROM croffle.notifications WHERE device_id = $1",
+                )
+                .bind(phone.id)
+                .bind(item)
+                .execute(&fx.pool)
+                .await
+                .expect("a withheld alert");
+                assert_eq!(held.rows_affected(), 1);
             }
+            let generic = json!({
+                "kind":"answer_needed", "binding":fx.binding(&phone).await,
+                "session_id":"inbox", "title":"Croffle", "body":"Open your Inbox to see what’s new."
+            });
+            fx.watch().await;
+            assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY), generic);
+            fx.no_call(QUIET).await;
+            fx.held(0).await;
+
+            for (origin, automatic) in [(site, true), (site, false), ("desktop", true)] {
+                values.push(sent(origin, automatic).await);
+            }
+            fx.no_call(QUIET).await;
+            let feed = support::request(
+                fx.engine.addr(),
+                "GET",
+                "/api/inbox",
+                &[&bearer(&tab.key)],
+            )
+            .await;
+            let feed: Value = serde_json::from_str(&feed.body).expect("the Inbox");
+            for value in &values {
+                let mut items = feed["items"].as_array().expect("items").iter();
+                assert!(items.any(|item| item["id"] == *value), "{value}");
+                let live = fx.post_to(&tab, PREVIEW, &json!({"item":value})).await;
+                assert_eq!(live.status, 400, "a live notice for {value}");
+            }
+
+            // Whatever waits for the user still alerts, also right after one.
+            fx.event("user", "a question").await;
+            fx.event("ai_started", "").await;
+            sent(site, true).await;
+            fx.event("ai_failed", "limited").await;
+            assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY), generic);
+            fx.ask('1', "pending", 15).await;
+            let chat = fx.session.to_string();
+            assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY)["session_id"], chat);
+            fx.approval(fx.session, None).await;
+            assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY)["approval"], true);
             fx.no_call(QUIET).await;
             fx.finish().await;
         },

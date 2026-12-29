@@ -6,6 +6,7 @@
  */
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
 import type {
+  Attachments,
   Bot,
   BotModel,
   ChatHistory,
@@ -19,11 +20,12 @@ import type {
   LastMessage,
   LinkNeed,
   LinkRetry,
+  MessagePage,
   ModelOverride,
   NodeInfo,
   PendingSend,
   ReadMark,
-  SentImage,
+  SentFile,
   TreeChange,
 } from "./types";
 
@@ -47,8 +49,8 @@ import {
   authenticateFrame,
   decideFrame,
   decode,
+  areUploadIds,
   isChatText,
-  isImageIds,
   isKey,
   isModelOverride,
   pairingToken,
@@ -186,7 +188,7 @@ export const MESSAGES = {
   requestFailed: "Cannot reach the engine. Check the connection and try again.",
   notConnected: "Not connected to the engine. Try again once it is online.",
   unconfirmed: "The connection was lost before the engine confirmed it.",
-  imagesNotSent: "Its images could not be sent.",
+  attachmentsNotSent: "Its attachments could not be sent.",
   forbidden: "This device may not do that.",
   conflict: "Another device already handled this.",
   limited: "Too many requests. Wait a moment and try again.",
@@ -199,6 +201,13 @@ export const MESSAGES = {
   stranded:
     "Could not undo the pairing. On a paired device, revoke the one that never connected.",
 } as const;
+
+const NOTHING_ATTACHED: Attachments = {
+  imageIds: [],
+  images: [],
+  fileIds: [],
+  files: [],
+};
 
 export interface Snapshot {
   status: EngineStatus;
@@ -220,6 +229,8 @@ export interface Snapshot {
   log: number;
   /** Whether the engine, as last connected, takes images with a message. */
   chatImages: boolean;
+  /** Whether it takes files. */
+  chatFiles: boolean;
   /** Null until the first tree loads after pairing. */
   tree: ChatTree | null;
   roomReads: ReadonlyMap<string, number>;
@@ -408,6 +419,8 @@ export class EngineClient {
   #accountOverride = false;
   /** Whether the last `Ready` announced that the engine takes images. */
   #chatImages = false;
+  /** Whether it announced that it takes files. */
+  #chatFiles = false;
   /** Connection attempts that failed since the last `Ready`. */
   #failures = 0;
   /** The log is stale (engine `conflict` on resume); replay from zero. */
@@ -513,13 +526,20 @@ export class EngineClient {
     sessionId: bigint,
     text: string,
     modelOverride?: ModelOverride,
-    imageIds: readonly string[] = [],
-    images: readonly SentImage[] = [],
+    attached: Attachments = NOTHING_ATTACHED,
   ): boolean => {
-    if (!this.#sendChat(sessionId, text, modelOverride, imageIds)) {
+    const { imageIds, images, fileIds, files } = attached;
+    if (!this.#sendChat(sessionId, text, modelOverride, imageIds, fileIds)) {
       return false;
     }
-    this.#outbox.add(sessionId, text, modelOverride, images, imageIds.length);
+    this.#outbox.add(
+      sessionId,
+      text,
+      modelOverride,
+      images,
+      imageIds.length,
+      files,
+    );
     this.#emit();
     return true;
   };
@@ -530,23 +550,28 @@ export class EngineClient {
     text: string,
     modelOverride: ModelOverride | undefined,
     imageIds: readonly string[],
+    fileIds: readonly string[],
   ): boolean {
     const images = imageIds.length > 0;
+    const files = fileIds.length > 0;
     const socket = this.#socket;
     if (
       socket === null ||
       !this.#ready ||
       sessionId <= 0n ||
-      !(isChatText(text) || (images && text === "")) ||
-      !isImageIds(imageIds) ||
+      !(isChatText(text) || ((images || files) && text === "")) ||
+      !areUploadIds(imageIds, fileIds) ||
       (images && !this.#chatImages) ||
+      (files && !this.#chatFiles) ||
       (modelOverride !== undefined &&
         (!isModelOverride(modelOverride) ||
           (modelOverride.accountId !== undefined && !this.#accountOverride)))
     ) {
       return false;
     }
-    socket.send(sendChatFrame(sessionId, text, modelOverride, imageIds));
+    socket.send(
+      sendChatFrame(sessionId, text, modelOverride, imageIds, fileIds),
+    );
     return true;
   }
 
@@ -555,19 +580,21 @@ export class EngineClient {
     if (sent === null) {
       return false;
     }
-    let imageIds: readonly string[] = [];
-    if (sent.imageCount > 0) {
+    const imageIds: string[] = [];
+    const fileIds: string[] = [];
+    if (sent.imageCount > 0 || sent.files.length > 0) {
       this.#emit();
       try {
         // Uploads serve one message each, for a few minutes only.
-        const uploaded: string[] = [];
         for (const { image } of sent.images) {
-          uploaded.push(await this.uploadImage(image));
+          imageIds.push(await this.uploadImage(image));
         }
-        imageIds = uploaded;
+        for (const file of sent.files) {
+          fileIds.push(await this.uploadFile(file));
+        }
       } catch {
         if (this.#outbox.waits(sent)) {
-          this.#outbox.fail(sent, MESSAGES.imagesNotSent);
+          this.#outbox.fail(sent, MESSAGES.attachmentsNotSent);
           this.#emit();
         }
         return false;
@@ -582,6 +609,7 @@ export class EngineClient {
       sent.text,
       sent.override,
       imageIds,
+      fileIds,
     );
     if (taken) {
       this.#outbox.resent(sent);
@@ -600,7 +628,13 @@ export class EngineClient {
     this.#emit();
   };
 
-  readonly uploadImage = async (image: Blob): Promise<string> => {
+  readonly uploadImage = (image: Blob): Promise<string> =>
+    this.#upload((key) => api.uploadImage(key, image));
+
+  readonly uploadFile = (file: SentFile): Promise<string> =>
+    this.#upload((key) => api.uploadFile(key, file));
+
+  async #upload(upload: (key: string) => Promise<string>): Promise<string> {
     const key = this.#key;
     const stale = () => new api.RequestError(0, "stale");
     if (key === "") {
@@ -608,7 +642,7 @@ export class EngineClient {
     }
     let uploaded: string;
     try {
-      uploaded = await api.uploadImage(key, image);
+      uploaded = await upload(key);
     } catch (error) {
       if (key !== this.#key) {
         throw stale();
@@ -622,7 +656,7 @@ export class EngineClient {
       throw stale();
     }
     return uploaded;
-  };
+  }
 
   readonly markRead = (mark: ReadMark): void => {
     if (this.#key !== "") this.#reads.add(mark);
@@ -1072,6 +1106,35 @@ export class EngineClient {
     }
   };
 
+  readonly searchMessages = async (
+    query: string,
+    before: bigint | null,
+    signal: AbortSignal,
+  ): Promise<MessagePage> => {
+    const key = this.#key;
+    const log = this.#log;
+    const fresh = () => key !== "" && key === this.#key && log === this.#log;
+    let page: MessagePage | null = null;
+    let failure: unknown = null;
+    if (fresh()) {
+      try {
+        page = await api.searchMessages(key, query, before, signal);
+      } catch (error) {
+        failure = error;
+      }
+    }
+    if (!fresh()) {
+      throw new api.RequestError(0, "stale");
+    }
+    if (page === null) {
+      if (failure instanceof api.RequestError && failure.status === 401) {
+        this.#forget(MESSAGES.unauthorized);
+      }
+      throw failure;
+    }
+    return page;
+  };
+
   #build(): Snapshot {
     const status = this.#status();
     return {
@@ -1100,6 +1163,7 @@ export class EngineClient {
             : this.#cut,
       log: this.#log,
       chatImages: this.#chatImages,
+      chatFiles: this.#chatFiles,
       roomReads: this.#roomReads,
     };
   }
@@ -1549,6 +1613,7 @@ export class EngineClient {
   #clearData(): void {
     this.#deviceId = 0n;
     this.#chatImages = false;
+    this.#chatFiles = false;
     this.#bots = [];
     this.#botsRead = false;
     this.#nodes = [];
@@ -1758,6 +1823,7 @@ export class EngineClient {
         this.#ready = true;
         this.#accountOverride = payload.value.chatAccountOverride;
         this.#chatImages = payload.value.chatImages;
+        this.#chatFiles = payload.value.chatFiles;
         this.#failures = 0;
         this.#error = null;
         this.#deviceId = payload.value.deviceId;
@@ -1941,7 +2007,7 @@ export class EngineClient {
    * message of the reply it ends.
    */
   #remember(room: number, event: Event): void {
-    const { kind, imageCount } = event;
+    const { kind, imageCount, fileCount } = event;
     if (
       room <= 0 ||
       (kind !== "user" && kind !== "assistant" && kind !== "assistant_images")
@@ -1952,7 +2018,7 @@ export class EngineClient {
       kind === "assistant"
         ? replyTail(this.#events, this.#events.length, event).text
         : event.text;
-    if (text.trim() === "" && imageCount === 0) {
+    if (text.trim() === "" && imageCount === 0 && fileCount === 0) {
       return;
     }
     this.#messages.set(room, {
@@ -1963,6 +2029,7 @@ export class EngineClient {
       createdAtMs: event.createdAtMs,
       text: api.messageHead(text.trimStart()),
       ...(imageCount === 0 ? {} : { imageCount }),
+      ...(fileCount === 0 ? {} : { fileCount }),
     });
   }
 

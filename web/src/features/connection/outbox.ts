@@ -8,11 +8,11 @@
  * actor, and one session's messages in the order they arrived, except a node
  * command, which it stores only once the replies before it ended. So the
  * oldest message on its way with the same session, text and number of images
- * is the one a `user` event is about. A refusal is attributed only when no
- * other message or decision could have caused it.
+ * and files is the one a `user` event is about. A refusal is attributed only
+ * when no other message or decision could have caused it.
  */
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
-import type { ModelOverride, PendingSend, SentImage } from "./types";
+import type { ModelOverride, PendingSend, SentFile, SentImage } from "./types";
 
 /**
  * Where the IDs of pending messages start. They stand in for the cursor of a
@@ -45,9 +45,10 @@ export interface Outgoing {
   readonly override: ModelOverride | undefined;
   readonly images: readonly SentImage[];
   readonly imageCount: number;
+  readonly files: readonly SentFile[];
   sentAtMs: number;
   /**
-   * `uploading`: the images of a retry are on their way. `failed`: the engine
+   * `uploading`: the images and files of a retry are on their way. `failed`: the engine
    * refused it, or the connection broke before the engine told of it.
    */
   state: "uploading" | "sending" | "failed";
@@ -105,6 +106,7 @@ export class Outbox {
       text: sent.text,
       images: sent.images,
       imageCount: sent.imageCount,
+      files: sent.files,
       sentAtMs: sent.sentAtMs,
       state: sent.state === "failed" ? "failed" : "sending",
       problem: sent.problem,
@@ -123,6 +125,7 @@ export class Outbox {
     override: ModelOverride | undefined,
     images: readonly SentImage[],
     imageCount: number,
+    files: readonly SentFile[],
   ): void {
     this.#lastId += 1n;
     this.#sends.push({
@@ -133,6 +136,7 @@ export class Outbox {
       override,
       images,
       imageCount,
+      files,
       sentAtMs: Date.now(),
       state: "sending",
       problem: null,
@@ -157,7 +161,7 @@ export class Outbox {
     return sent;
   }
 
-  /** Whether `sent` still waits for its images, to be sent with them. */
+  /** Whether `sent` still waits for its uploads, to be sent with them. */
   waits(sent: Outgoing): boolean {
     return (
       sent.state === "uploading" &&
@@ -192,12 +196,13 @@ export class Outbox {
 
   /** Matches a `user` event of this device with the message it stores. */
   store(event: Event): void {
-    const { sessionId, text, imageCount, cursor } = event;
+    const { sessionId, text, imageCount, fileCount, cursor } = event;
     const same = this.#sends.filter(
       (sent) =>
         sent.cursor === null &&
         sent.sessionId === sessionId &&
         sent.imageCount === imageCount &&
+        sent.files.length === fileCount &&
         sent.text === text,
     );
     // One given up on may turn up late, but never instead of one on its way.

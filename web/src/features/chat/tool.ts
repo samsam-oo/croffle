@@ -205,6 +205,11 @@ const BROWSER: Readonly<Record<string, Phrase>> = {
     "Worked on the web page",
     "Work on the web page",
   ),
+  script: phrase(
+    "Running a browser script",
+    "Ran a browser script",
+    "Run a browser script",
+  ),
   fill: phrase(
     "Filling in a field on the web page",
     "Filled in a field on the web page",
@@ -449,6 +454,10 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
   },
   images: {
     send: phrase("Sending images", "Sent images", "Send images"),
+  },
+  files: {
+    list: phrase("Looking up files", "Looked up files", "Look up files"),
+    read: phrase("Reading a file", "Read a file", "Read a file"),
   },
   history: {
     search: phrase(

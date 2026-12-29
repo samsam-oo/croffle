@@ -8,6 +8,9 @@
   else below is a drafted detail, not approved individually.
 - Amends [0237](0237-vault-and-secure-forms.md) (proposed) items 2 and 5
   for desktop typing only. The website rules don't change.
+- Note, 2026-12-29: [0322](0322-no-alerts-for-sent-private-values.md)
+  (proposed) amends item 6. A use shows only in Inbox and Vault activity
+  and raises no alert.
 
 ## Context
 

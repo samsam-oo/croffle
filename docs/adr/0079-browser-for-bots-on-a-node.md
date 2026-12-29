@@ -85,6 +85,9 @@
 - Amended in part by: [0310](0310-end-unused-live-browser-views.md)
   (proposed), items 7 and 8: the view, and control with it, ends after 10
   minutes without activity.
+- Amended in part by: [0325](0325-browser-scripts-in-one-call.md) (proposed,
+  2026-12-29), item 4: the action `script`, a program that asks the engine for
+  the other actions and never runs in a page.
 - Builds on: [0001](0001-product-scope-and-architecture.md) (nodes
   provide the browser and per-bot sessions),
   [0008](0008-screen-control-and-viewing.md) and

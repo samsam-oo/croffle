@@ -97,6 +97,11 @@
 - Amended in part by [0310](0310-end-unused-live-browser-views.md)
   (proposed), only for a browser: a view that nobody uses for 10 minutes ends,
   also when pinned or large.
+- Amended in part (2026-12-29) by
+  [0324](0324-the-live-browser-view-comes-back-with-its-chat.md) (proposed),
+  only for a browser: items 6, 7 and 9, where leaving the chat resets the pin,
+  the width and the place. The view still ends, but comes back with the chat
+  unless it was closed.
 - Revised a seventh time on 2026-12-22, still a draft that is not accepted,
   after the owner found that the large view looks odd and squeezed on a
   phone, and suggested showing something pretty while the browser is at an

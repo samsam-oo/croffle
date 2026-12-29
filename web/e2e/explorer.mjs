@@ -1173,6 +1173,8 @@ export async function checkChatExplorer(page, kit) {
   const archive = async () => {
     await rowTool(page, "Packing list", "Archive Packing list");
     await visible(nav.getByText("Archived Packing list", { exact: true }));
+    // Its 2.5 seconds do not count while the mouse is on it.
+    await nav.getByRole("button", { name: "Undo", exact: true }).hover();
     await none("an archived chat in the list", row(nav, "Packing"));
     await none(
       "the archived chat still open",

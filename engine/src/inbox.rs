@@ -42,6 +42,19 @@ pub(crate) struct Item {
     pub(crate) cursor: Option<String>,
     pub(crate) room: Option<String>,
     pub(crate) target: Option<String>,
+    // Only for the feed. Notifications also read items, but these fields
+    // are out of their reach: no alert may name or quote them.
+    sender: Option<Sender>,
+    chat: Option<String>,
+    unread: i64,
+    action: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Sender {
+    kind: &'static str,
+    id: Option<String>,
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -79,18 +92,19 @@ async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
 }
 
 // A dispatch is visible before the browser answers. Its position is
-// immutable; a later outcome change must not produce another alert. Include
-// the whole bounded set so both pruning and expiry invalidate the snapshot.
+// immutable, so a later outcome changes nothing here. Include the whole
+// bounded set so both pruning and expiry invalidate the snapshot.
 async fn stamp(state: &AppState, extra: bool) -> Result<(Sha256, i64), Fault> {
     let (revision, head, cutoff, dispatches): (i64, i64, i64, Vec<u8>) = sqlx::query_as(concat!(
         "SELECT revision, coalesce(CASE WHEN $1 THEN \
              (SELECT max(cursor) FROM croffle.events WHERE kind IN ('assistant', 'ai_failed')) \
              ELSE (SELECT max(cursor) FROM croffle.events) END, 0), ",
         cutoff!(),
-        ", (SELECT coalesce(sha256(string_agg(int8send(position), ''::bytea ORDER BY position)), ''::bytea) \
-            FROM croffle.vault_activity WHERE dispatched_at_ms >= ",
+        ", coalesce(CASE WHEN NOT $1 THEN \
+             (SELECT sha256(string_agg(int8send(position), ''::bytea ORDER BY position)) \
+              FROM croffle.vault_activity WHERE dispatched_at_ms >= ",
         cutoff!(),
-        ") FROM croffle.inbox_version"
+        ") END, ''::bytea) FROM croffle.inbox_version"
     ))
     .bind(extra)
     .fetch_one(&state.pool)
@@ -106,7 +120,8 @@ async fn stamp(state: &AppState, extra: bool) -> Result<(Sha256, i64), Fault> {
 
 /// The notification worker watches the sources without regular event-based
 /// delivery. Only a failure or a successful retry can change that chat set;
-/// streaming and tool events must not keep rebuilding it.
+/// streaming and tool events must not keep rebuilding it. Vault dispatches
+/// need nobody and raise no notification, so they are left out.
 pub(crate) async fn extra_stamp(state: &AppState) -> Result<[u8; 32], Fault> {
     let (stamp, _) = stamp(state, true).await?;
     Ok(stamp.finalize().into())
@@ -114,7 +129,7 @@ pub(crate) async fn extra_stamp(state: &AppState) -> Result<[u8; 32], Fault> {
 
 pub(crate) async fn extra(state: &AppState) -> Result<Vec<Item>, Fault> {
     let mut items = chats::failures(state).await?;
-    other_activity(state, &mut items).await?;
+    items.extend(social::items(state).await?);
     apply_reads(state, &mut items).await?;
     items.retain(|item| item.kind != "failure" || item.pending);
     Ok(items)
@@ -122,12 +137,12 @@ pub(crate) async fn extra(state: &AppState) -> Result<Vec<Item>, Fault> {
 
 async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
     let mut items = chats::items(state).await?;
-    other_activity(state, &mut items).await?;
+    items.extend(social::items(state).await?);
+    dispatches(state, &mut items).await?;
     Ok(items)
 }
 
-async fn other_activity(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
-    items.extend(social::items(state).await?);
+async fn dispatches(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
     // No conversation, bot, site, account or credential identifiers. Only
     // the secure Vault endpoint can supply the details behind these rows.
     let mut rows = sqlx::query_as::<_, (i64, i64, bool, bool)>(concat!(
@@ -165,6 +180,10 @@ async fn other_activity(state: &AppState, items: &mut Vec<Item>) -> Result<(), F
             cursor: None,
             room: None,
             target: None,
+            sender: None,
+            chat: None,
+            unread: 1,
+            action: None,
         });
     }
     Ok(())
@@ -186,6 +205,7 @@ async fn apply_reads(state: &AppState, items: &mut [Item]) -> Result<(), Fault> 
     for (item, read) in items.iter_mut().zip(reads) {
         if let Some(resolved) = read {
             item.read = true;
+            item.unread = 0;
             item.pending &= !resolved;
         }
     }

@@ -3,7 +3,6 @@ import {
   BotPlus,
   CircleAlert,
   Folder,
-  FolderOpen,
   FolderPlus,
   MessageSquare,
   MessageSquarePlus,
@@ -38,11 +37,13 @@ import {
   type ChatRoot,
   type ChatTree,
   type Engine,
+  type MessageHit,
   type TreeChange,
 } from "../connection";
 import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
 import { newChatPage } from "../shell/navigation";
+import type { Unsent } from "../shell/unsent";
 import {
   Button,
   cn,
@@ -57,6 +58,14 @@ import {
 } from "../../ui";
 import { ChatAvatar } from "./ChatAvatar";
 import { ChatListOptions, ListOption } from "./ChatListOptions";
+import { FolderFaces } from "./FolderHead";
+import { MessageRows } from "./MessageResults";
+import {
+  queryWords,
+  searchNote,
+  useMessageSearch,
+  type FoundMessage,
+} from "./messageSearch";
 import { OrganizeButton, OrganizeOption } from "./OrganizeButton";
 import { RowGlide } from "./RowGlide";
 import {
@@ -64,6 +73,7 @@ import {
   chatTitle,
   explore,
   folderChain,
+  folderFaces,
   folderKey,
   itemKey,
   keyItem,
@@ -75,6 +85,7 @@ import {
 } from "./explorer";
 import {
   plainPreview,
+  rowMood,
   summarize,
   Summaries,
   type ChatSummary,
@@ -88,6 +99,7 @@ import {
 import { TreeDialogs, type TreeDialog } from "./TreeDialogs";
 import { LiftedRow, TreeRow, type QuickEvent } from "./TreeRow";
 import { useCompactChats } from "./useCompactChats";
+import { UpdateNotice } from "./UpdateNotice";
 import { useTreeDrag, type Mark, type TreeDragProps } from "./useTreeDrag";
 import { useUnread, useUnreadBadge } from "./useUnread";
 import { WorkspaceHistory } from "./WorkspaceHistory";
@@ -95,8 +107,24 @@ import type { SearchPlace } from "./WorkspaceSearch";
 
 /** How long a notice stays that leaves nothing to do. */
 const BRIEF_MS = 3000;
-/** How long one with "Undo" stays; matches its strip in tokens.css. */
-const UNDO_MS = 6000;
+/** How long the one of Organize stays, with "Undo". */
+const ORGANIZED_MS = 6000;
+/** How long the one of an archived chat or folder stays, with "Undo". */
+const ARCHIVED_MS = 2500;
+
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+
+/** Runs the strip of a notice down in `duration` ms; null without motion. */
+function runDown(strip: HTMLElement | null, duration: number) {
+  if (
+    strip === null ||
+    typeof strip.animate !== "function" ||
+    window.matchMedia(REDUCED_MOTION).matches
+  ) {
+    return null;
+  }
+  return strip.animate({ transform: ["scaleX(1)", "scaleX(0)"] }, { duration });
+}
 
 const NO_CHATS: ReadonlySet<number> = new Set();
 
@@ -156,6 +184,8 @@ interface Outcome {
   readonly text: string;
   readonly undo?: {
     readonly change: TreeChange;
+    /** How long it is offered, in ms, not counting pauses. */
+    readonly shownMs: number;
     /** What to say once it is undone. */
     readonly done: string;
     readonly problem: (error: unknown) => string;
@@ -255,7 +285,11 @@ interface RosterProps {
     readonly has: (id: number) => boolean;
     readonly newChat: () => Recipients | null;
   };
+  /** Whether a reload would lose something written here; by default not. */
+  readonly unsent?: Unsent | undefined;
   readonly onSelect: (id: number, focusComposer?: boolean) => void;
+  /** Opens a chat at one of its messages. */
+  readonly onSelectMessage: (id: number, cursor: bigint) => void;
   /** Opens the draft of a new chat. */
   readonly onNewChat: () => void;
   /** Opens the New bot page. */
@@ -271,7 +305,10 @@ interface RosterProps {
 }
 
 /** The parts of the engine the list shows, none of which an event changes. */
-type ListEngine = Pick<Engine, "status" | "bots" | "changeTree" | "refresh"> & {
+type ListEngine = Pick<
+  Engine,
+  "status" | "bots" | "changeTree" | "refresh" | "searchMessages"
+> & {
   /** The chat tree has loaded. */
   readonly hasTree: boolean;
 };
@@ -279,7 +316,7 @@ type ListEngine = Pick<Engine, "status" | "bots" | "changeTree" | "refresh"> & {
 /** What the list shows of the log, and nothing else that comes with it. */
 interface ListProps extends Omit<
   RosterProps,
-  "engine" | "readingId" | "asking" | "above" | "critical" | "below"
+  "engine" | "readingId" | "asking" | "unsent" | "above" | "critical" | "below"
 > {
   readonly engine: ListEngine;
   readonly unread: ReadonlyMap<number, number>;
@@ -288,7 +325,10 @@ interface ListProps extends Omit<
 }
 
 /** What the caller scrolls along with the list, new with each event. */
-type Slots = Pick<RosterProps, "above" | "critical" | "below">;
+interface Slots extends Pick<RosterProps, "above" | "critical" | "below"> {
+  /** Stays at the bottom, among the list's own notices. */
+  readonly update?: ReactNode;
+}
 
 const SlotsContext = createContext<Slots>({});
 
@@ -339,7 +379,9 @@ export function Roster({
   readingId = selectedId,
   asking = NO_CHATS,
   drafts,
+  unsent,
   onSelect,
+  onSelectMessage,
   onNewChat,
   onCreateBot,
   onReveal,
@@ -349,6 +391,7 @@ export function Roster({
   ...rest
 }: RosterProps) {
   const { status, bots, events, deviceId, changeTree, refresh } = engine;
+  const { searchMessages } = engine;
   const hasTree = engine.tree !== undefined;
   const unread = useUnread(engine, readingId);
   const [last] = useState(() => ({
@@ -373,6 +416,7 @@ export function Roster({
     drafts,
     open: shared?.open,
     onSelect,
+    onSelectMessage,
     onNewChat,
     onCreateBot,
     onReveal,
@@ -382,6 +426,7 @@ export function Roster({
       drafts,
       open: shared?.open,
       onSelect,
+      onSelectMessage,
       onNewChat,
       onCreateBot,
       onReveal,
@@ -397,6 +442,9 @@ export function Roster({
       latest.current.open?.(...to),
     onSelect: (...to: Parameters<RosterProps["onSelect"]>) => {
       latest.current.onSelect(...to);
+    },
+    onSelectMessage: (id: number, cursor: bigint) => {
+      latest.current.onSelectMessage(id, cursor);
     },
     onNewChat: () => {
       latest.current.onNewChat();
@@ -423,11 +471,25 @@ export function Roster({
       refresh,
       hasTree,
       ...(changeTree === undefined ? {} : { changeTree }),
+      ...(searchMessages === undefined ? {} : { searchMessages }),
     }),
-    [status, bots, refresh, hasTree, changeTree],
+    [status, bots, refresh, hasTree, changeTree, searchMessages],
   );
   return (
-    <SlotsContext value={{ above, critical, below }}>
+    <SlotsContext
+      value={{
+        above,
+        critical,
+        below,
+        update: (
+          <UpdateNotice
+            online={status === "online"}
+            unsent={unsent}
+            sending={(engine.pending?.length ?? 0) > 0}
+          />
+        ),
+      }}
+    >
       <RosterList
         {...rest}
         {...actions}
@@ -472,6 +534,7 @@ const ChatRow = memo(function ChatRow({
   names,
   compact,
   canChange,
+  offline,
   summary,
   state,
   unread,
@@ -489,6 +552,7 @@ const ChatRow = memo(function ChatRow({
   readonly names: ReadonlyMap<number, string>;
   readonly compact: boolean;
   readonly canChange: boolean;
+  readonly offline: boolean;
   readonly summary: ChatSummary | undefined;
   readonly state: ChatState | undefined;
   readonly unread: number | undefined;
@@ -511,7 +575,13 @@ const ChatRow = memo(function ChatRow({
       state={state}
       details={compact ? undefined : summary}
       unread={unread}
-      icon={<ChatAvatar {...recipients(chat, names)} large={!compact} />}
+      icon={
+        <ChatAvatar
+          {...recipients(chat, names)}
+          large={!compact}
+          mood={rowMood(chat, state, summary?.mood, offline)}
+        />
+      }
       current={current}
       selectedRef={selectedRef}
       description={[
@@ -577,6 +647,7 @@ const RosterList = memo(function RosterList({
   optionsBar,
   drafts,
   onSelect,
+  onSelectMessage,
   onNewChat,
   onCreateBot,
   onReveal,
@@ -597,6 +668,8 @@ const RosterList = memo(function RosterList({
   // The two search surfaces do not inherit one another's query on resize.
   if (!wide && request !== undefined) setRequest(undefined);
   if (wide && query !== "") setQuery("");
+  const searchMessages = online ? engine.searchMessages : undefined;
+  const messages = useMessageSearch(wide ? undefined : searchMessages, query);
   const scroller = useRef<HTMLDivElement>(null);
   const firstPin = useRef<HTMLHeadingElement>(null);
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
@@ -606,9 +679,11 @@ const RosterList = memo(function RosterList({
   const [noticeId, setNoticeId] = useState(0);
   const noticeClock = useRef<{
     readonly outcome: Outcome;
+    readonly strip: Animation | null;
     remaining: number;
     startedAt: number;
   } | null>(null);
+  const noticeStrip = useRef<HTMLSpanElement>(null);
   const [hoveredNotice, setHoveredNotice] = useState<Outcome | null>(null);
   const [focusedNotice, setFocusedNotice] = useState<Outcome | null>(null);
   const [organizing, setOrganizing] = useState(false);
@@ -627,11 +702,16 @@ const RosterList = memo(function RosterList({
     if (outcome === null) return;
     let clock = noticeClock.current;
     if (clock?.outcome !== outcome) {
-      const remaining = outcome.undo === undefined ? BRIEF_MS : UNDO_MS;
-      clock = { outcome, remaining, startedAt: 0 };
+      const remaining = outcome.undo?.shownMs ?? BRIEF_MS;
+      const strip = runDown(noticeStrip.current, remaining);
+      clock = { outcome, strip, remaining, startedAt: 0 };
       noticeClock.current = clock;
     }
-    if (noticePaused) return;
+    if (noticePaused) {
+      clock.strip?.pause();
+      return;
+    }
+    clock.strip?.play();
     clock.startedAt = Date.now();
     const timer = setTimeout(() => {
       setOutcome((now) => (now === outcome ? null : now));
@@ -717,6 +797,14 @@ const RosterList = memo(function RosterList({
     onReveal?.();
   });
 
+  const faces = useMemo(
+    () =>
+      new Map(
+        Array.from(closed, (id) => [id, folderFaces(explorer, names, id)]),
+      ),
+    [closed, explorer, names],
+  );
+
   const roomFolder = (id: string) => {
     const folderId = byThread.get(id)?.folderId;
     return folderId === undefined ? undefined : explorer.folders.get(folderId);
@@ -731,6 +819,10 @@ const RosterList = memo(function RosterList({
       : selected === null
         ? null
         : explorer.sectionOf({ kind: "chat", id: selected });
+  /** The folders the open chat lies in. */
+  const around = new Set<number>();
+  if (typeof section === "number")
+    for (const { id } of folderChain(explorer.folders, section)) around.add(id);
   const [revealed, setRevealed] = useState({ selected, section });
   if (revealed.selected !== selected || revealed.section !== section) {
     setRevealed({ selected, section });
@@ -807,6 +899,7 @@ const RosterList = memo(function RosterList({
                 text: "Organized chats",
                 undo: {
                   change: { op: "undo_organize", id },
+                  shownMs: ORGANIZED_MS,
                   done: "Organizing undone",
                   problem: undoProblem,
                 },
@@ -860,6 +953,7 @@ const RosterList = memo(function RosterList({
       text: `Archived ${title}`,
       undo: {
         change: { ...change, archived: false },
+        shownMs: ARCHIVED_MS,
         done: `Restored ${title}`,
         problem: changeProblem,
       },
@@ -1016,6 +1110,7 @@ const RosterList = memo(function RosterList({
         names={names}
         compact={compact}
         canChange={canChange}
+        offline={engine.status === "offline"}
         summary={summaries.get(chat.id)}
         state={states.get(chat.id)}
         unread={unread.get(chat.id)}
@@ -1079,24 +1174,6 @@ const RosterList = memo(function RosterList({
     );
   };
 
-  /** In its row the icon starts where avatars do, right by the name. */
-  const folderIcon = (folder: ChatFolder, inRow = false) => {
-    const FolderIcon = closed.has(folder.id) ? Folder : FolderOpen;
-    return (
-      <span
-        className={cn(
-          "flex h-6 shrink-0 items-center justify-center",
-          inRow ? "w-4" : "w-6",
-        )}
-      >
-        <FolderIcon
-          aria-hidden="true"
-          className="size-4 shrink-0 text-muted-foreground"
-        />
-      </span>
-    );
-  };
-
   /** The copy of an item's row that follows the pointer or finger. */
   const liftedRow = (item: ChatRoot) => {
     if (item.kind === "folder") {
@@ -1104,7 +1181,14 @@ const RosterList = memo(function RosterList({
       return folder === undefined ? null : (
         <LiftedRow
           ref={drag.cardRef}
-          icon={folderIcon(folder)}
+          icon={
+            <span className="flex h-6 w-6 items-center justify-center">
+              <Folder
+                aria-hidden="true"
+                className="size-4 text-muted-foreground"
+              />
+            </span>
+          }
           title={folder.title}
         />
       );
@@ -1148,8 +1232,10 @@ const RosterList = memo(function RosterList({
           folder.parentId === undefined ? undefined : folderKey(folder.parentId)
         }
         title={folder.title}
-        icon={folderIcon(folder, true)}
+        icon={open ? null : <FolderFaces faces={faces.get(folder.id) ?? []} />}
+        compact={compact}
         expanded={open}
+        holdsCurrent={!open && around.has(folder.id)}
         unread={folderUnread.get(folder.id)}
         busy={open ? undefined : explorer.busy.get(folder.id)}
         {...dragOf({ kind: "folder", id: folder.id })}
@@ -1293,15 +1379,35 @@ const RosterList = memo(function RosterList({
     return places;
   };
 
+  /** A found message, or null when its chat is not in this list. */
+  const messageOf = (hit: MessageHit): FoundMessage | null => {
+    const chat = explorer.chats.get(hit.sessionId);
+    if (chat === undefined) return null;
+    return {
+      key: `message:${String(hit.cursor)}`,
+      title: chatTitle(chat, names),
+      speaker:
+        hit.role === "user" ? "You" : (names.get(hit.botId) ?? "Unknown bot"),
+      createdAtMs: hit.createdAtMs,
+      snippet: hit.snippet,
+      open: () => {
+        onSelectMessage(chat.id, hit.cursor);
+      },
+    };
+  };
+  const foundMessages = messages.hits.flatMap((hit) => messageOf(hit) ?? []);
+
   const sharedResults = results === null ? NO_THREADS : matchingThreads(query);
+  const titleHits = sharedResults.length > 0 || (results?.length ?? 0) > 0;
+  const note = searchNote(messages, titleHits, foundMessages.length);
   const pinned = results === null ? rowsOf("pinned") : [];
   const roots = explorer.items("loose");
   const loose = results === null ? looseRows(roots) : [];
   const pinning = drag.pinTarget === true;
   const unpinning = drag.pinTarget === false;
   /**
-   * Ends the pinned chats, which a gap does at rest: it shows only while a
-   * chat is dragged. Drags pass through to the area it lies in.
+   * Ends the pinned chats, from edge to edge of what the rows hold; stronger
+   * while a chat is dragged. Drags pass through to the area it lies in.
    */
   const pinDivider = (
     <div
@@ -1309,14 +1415,14 @@ const RosterList = memo(function RosterList({
       aria-label="Pinned chats"
       className={cn(
         `
-          pointer-events-none absolute inset-x-2 bottom-0 border-t
+          pointer-events-none absolute pin-divider bottom-0 border-t
           transition-colors duration-100 ease-standard
         `,
         drag.pinTarget !== null
           ? "border-ring"
           : drag.draggingChat
-            ? "border-border"
-            : "border-transparent",
+            ? "border-ring/50"
+            : "border-border",
       )}
     />
   );
@@ -1478,6 +1584,8 @@ const RosterList = memo(function RosterList({
             names={names}
             searchRef={searchRef}
             find={find}
+            searchMessages={searchMessages}
+            messageOf={messageOf}
             request={request}
           >
             <div
@@ -1595,7 +1703,7 @@ const RosterList = memo(function RosterList({
           !wide
             ? "box-content scroll-pb-20 pb-20"
             : outcome === null
-              ? "scroll-pb-1"
+              ? "rail-fade"
               : "scroll-pb-16 pb-16",
         )}
       >
@@ -1612,21 +1720,30 @@ const RosterList = memo(function RosterList({
           }}
         >
           {results !== null ? (
-            results.length === 0 && sharedResults.length === 0 ? (
-              <p
-                className="
-                  px-3 py-2 text-sm text-muted-foreground
-                  max-lg:text-lg
-                "
-              >
-                No matching chats
-              </p>
-            ) : (
-              <ul aria-label="Search results" className="flex flex-col">
-                {sharedResults.map((thread) => roomRow(thread))}
-                {results.map((chat) => chatRow(chat, null))}
-              </ul>
-            )
+            <>
+              {titleHits ? (
+                <ul aria-label="Search results" className="flex flex-col">
+                  {sharedResults.map((thread) => roomRow(thread))}
+                  {results.map((chat) => chatRow(chat, null))}
+                </ul>
+              ) : null}
+              <MessageRows
+                search={messages}
+                messages={foundMessages}
+                words={queryWords(query)}
+              />
+              {note === null ? null : (
+                <p
+                  role="status"
+                  className="
+                    px-3 py-2 text-sm text-muted-foreground
+                    max-lg:text-lg
+                  "
+                >
+                  {note}
+                </p>
+              )}
+            </>
           ) : (
             <>
               {/* Each side of the line lights up as a whole. The areas that
@@ -1658,13 +1775,14 @@ const RosterList = memo(function RosterList({
                       {pinned}
                     </ul>
                   </section>
-                  {/* This half and the next make the gap a section ends in. */}
+                  {/* This half and the next make the gap around the line.
+                      With nothing below, only a drag needs it. */}
                   <div
                     {...drag.bindPin(true)}
                     data-pin-strip=""
                     className="relative pin-strip"
                   >
-                    {pinDivider}
+                    {loose.length > 0 || drag.draggingChat ? pinDivider : null}
                   </div>
                 </div>
               )}
@@ -1715,99 +1833,108 @@ const RosterList = memo(function RosterList({
         </div>
         <Slot name="below" />
       </div>
-      {/* Always mounted so its next text is announced. Only the desktop
-          notice floats over rows; a dragged row passes through it. */}
       <div
-        onPointerEnter={(event) => {
-          if (event.pointerType !== "touch") setHoveredNotice(outcome);
-        }}
-        onPointerLeave={(event) => {
-          if (event.pointerType !== "touch") setHoveredNotice(null);
-        }}
-        onFocus={(event) => {
-          if (
-            !(event.relatedTarget instanceof Node) ||
-            !event.currentTarget.contains(event.relatedTarget)
-          ) {
-            setFocusedNotice(outcome);
-          }
-        }}
-        onBlur={(event) => {
-          if (
-            !(event.relatedTarget instanceof Node) ||
-            !event.currentTarget.contains(event.relatedTarget)
-          ) {
-            setFocusedNotice(null);
-          }
-        }}
-        className={cn(
-          outcome === null
-            ? "sr-only"
-            : `
-              z-sticky flex items-center gap-1 overflow-hidden rounded-full
-              bg-popover py-0.5 pr-0.5 pl-3 text-xs text-foreground shadow-md
-              motion-safe:animate-rise-in
-              max-lg:relative max-lg:order-2 max-lg:mx-3 max-lg:mb-2
-              max-lg:shrink-0 max-lg:text-base
-              lg:absolute lg:inset-x-3 lg:bottom-2
-            `,
-          drag.dragging && "pointer-events-none",
-        )}
+        className="
+          relative shrink-0
+          max-lg:order-2
+        "
       >
-        <p
-          role="status"
-          className="
-            min-w-0 flex-1
-            max-lg:line-clamp-2 max-lg:wrap-anywhere
-            lg:truncate
-          "
-        >
-          {outcome === null ? null : (
-            <span title={outcome.text}>{outcome.text}</span>
+        {/* Always mounted so its next text is announced. Only the desktop
+            notice floats over rows, above the one for an update; a dragged
+            row passes through it. */}
+        <div
+          onPointerEnter={(event) => {
+            if (event.pointerType !== "touch") setHoveredNotice(outcome);
+          }}
+          onPointerLeave={(event) => {
+            if (event.pointerType !== "touch") setHoveredNotice(null);
+          }}
+          onFocus={(event) => {
+            if (
+              !(event.relatedTarget instanceof Node) ||
+              !event.currentTarget.contains(event.relatedTarget)
+            ) {
+              setFocusedNotice(outcome);
+            }
+          }}
+          onBlur={(event) => {
+            if (
+              !(event.relatedTarget instanceof Node) ||
+              !event.currentTarget.contains(event.relatedTarget)
+            ) {
+              setFocusedNotice(null);
+            }
+          }}
+          className={cn(
+            outcome === null
+              ? "sr-only"
+              : `
+                z-sticky flex items-center gap-1 overflow-hidden rounded-full
+                bg-popover py-0.5 pr-0.5 pl-3 text-xs text-foreground shadow-md
+                motion-safe:animate-rise-in
+                max-lg:relative max-lg:mx-3 max-lg:mb-2 max-lg:text-base
+                lg:absolute lg:inset-x-3 lg:bottom-2
+              `,
+            drag.dragging && "pointer-events-none",
           )}
-        </p>
-        {outcome?.undo === undefined ? null : (
-          <span
-            key={noticeId}
-            aria-hidden="true"
-            data-paused={noticePaused || undefined}
+        >
+          <p
+            role="status"
             className="
-              absolute inset-x-0 bottom-0 h-0.5 undo-notice-progress bg-primary
+              min-w-0 flex-1
+              max-lg:line-clamp-2 max-lg:wrap-anywhere
+              lg:truncate
             "
-          />
-        )}
-        {outcome === null ? null : (
-          <>
-            {outcome.undo === undefined ? null : (
+          >
+            {outcome === null ? null : (
+              <span title={outcome.text}>{outcome.text}</span>
+            )}
+          </p>
+          {outcome?.undo === undefined ? null : (
+            <span
+              key={noticeId}
+              ref={noticeStrip}
+              aria-hidden="true"
+              className="
+                absolute inset-x-0 bottom-0 h-0.5 undo-notice-progress
+                bg-primary
+              "
+            />
+          )}
+          {outcome === null ? null : (
+            <>
+              {outcome.undo === undefined ? null : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!canChange || undoing}
+                  onClick={() => {
+                    if (outcome.undo !== undefined) undo(outcome.undo);
+                  }}
+                  className="
+                    rounded-full px-2 text-foreground
+                    max-lg:text-base
+                  "
+                >
+                  Undo
+                </Button>
+              )}
               <Button
                 variant="ghost"
-                size="sm"
-                disabled={!canChange || undoing}
+                size="icon"
+                aria-label="Dismiss"
+                title="Dismiss"
                 onClick={() => {
-                  if (outcome.undo !== undefined) undo(outcome.undo);
+                  setOutcome(null);
                 }}
-                className="
-                  rounded-full px-2 text-foreground
-                  max-lg:text-base
-                "
               >
-                Undo
+                <X aria-hidden="true" className="size-4" />
               </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Dismiss"
-              title="Dismiss"
-              onClick={() => {
-                setOutcome(null);
-              }}
-            >
-              <X aria-hidden="true" className="size-4" />
-            </Button>
-          </>
-        )}
+            </>
+          )}
+        </div>
       </div>
+      <Slot name="update" />
       <p role="status" className="sr-only">
         {drag.announcement}
       </p>

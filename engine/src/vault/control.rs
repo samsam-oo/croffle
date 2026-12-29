@@ -77,6 +77,7 @@ pub(super) async fn change(
         }
     }
     state.nodes.login_names().clear();
+    super::warm_up_soon(state, device);
     Ok(())
 }
 

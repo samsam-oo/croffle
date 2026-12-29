@@ -126,6 +126,13 @@ async fn sole_dashlane_login_requires_complete_discovery_for_auto() {
             let pending = device(setup, REQUESTS, None).await;
             let card = &pending["requests"][0];
             assert_eq!(card["live_logins_unavailable"], true);
+            // Meanwhile the names for a search on this card are looked up.
+            metadata(
+                &mut dcli,
+                &json!({"action":"all_logins"}),
+                &on_site(&logins),
+            )
+            .await;
             let [choice] = card["items"].as_array().expect("items").as_slice() else {
                 panic!("expected just the Dashlane login");
             };

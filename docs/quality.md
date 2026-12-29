@@ -560,10 +560,11 @@ prints a summary of the gates that passed. Gates, in order:
   chats of any bot by mouse, touch, and keyboard (Ctrl+X and Ctrl+V
   included), archiving with Undo and restoring from Settings → Other →
   Archived chats, and search; Settings → General → Helper model naming a
-  chat on a chosen account and model and set back to Automatic; a color and
-  a hat chosen in the bot's "Edit profile", shown in the chat header once
-  saved, and taken off again (`web/e2e/look.mjs`,
-  [ADR 0307](adr/0307-customize-a-bots-picture.md), proposed); the
+  chat on a chosen account and model and set back to Automatic; a color, a
+  personality and a hat chosen in the bot's "Edit profile", shown in the chat
+  header once saved, and taken off again (`web/e2e/look.mjs`,
+  [ADR 0307](adr/0307-customize-a-bots-picture.md) and
+  [ADR 0328](adr/0328-bots-show-how-they-feel.md), proposed); the
   button "Sign in to AI in Settings", in the pill of the chat header on a
   wide screen and under the message field on a phone
   ([ADR 0300](adr/0300-calm-floating-chat-layout.md), proposed), opening
@@ -947,6 +948,16 @@ understand a screen stays unverified until people are tested with it.
   result must be marked as incomplete, one with a match not for that
   reason. Check an older reader too. A fake
   can't show how long a real account takes.
+- For [kept login names](adr/0320-one-list-of-1password-names-kept-up-to-date.md), use
+  a fake `op` that is slow, prints over 512 KiB and fails for one login, and
+  never a real account. A lookup longer than the form waits must fill the list
+  once, however many forms wait, and answer another site and search text
+  without a reader. Check the use of old names, a refresh that asks only for
+  changed logins, a day's limit, pauses after failures, and that a repeat
+  while `loading` is held and a failure ends it. Lock, unlock, rotate, edit
+  and remove the connection during a lookup: what it brings must reach no one.
+  Kept names must never lead to a fill without a card. No log may have a name.
+  Try an older node.
 - For [browser answers and steps](adr/0261-browser-answers-that-show-the-page.md),
   use a disposable page. Cover the whole page, changes and no change after an
   action, a slow page, a dialog and a text of several pages. Stop a run of
@@ -955,6 +966,13 @@ understand a screen stays unverified until people are tested with it.
   reads nothing by itself, that a look after an action never offers secure
   targets and that filled passwords are masked in it. Run the new
   engine against an older service too.
+- For [browser scripts](adr/0325-browser-scripts-in-one-call.md),
+  `engine/tests/integration/browser_tools/script.rs` runs the engine's own
+  executable against a mock service. Cover a form and a list over pages, `find`
+  with none and several matches, caught and uncaught failures, endless loops,
+  too much memory and recursion, Stop, the time limit, takeover, Manual, a lock
+  and a revoked device in the middle, and a log without the source. Also run one
+  against a real Chromium with a page that takes a second to load after a click.
 - For the [live browser view](adr/0305-real-time-live-browser-view.md), use a
   real Chromium. Cover an animated page, one that does not change, one that
   loads for seconds, scrolling, two viewers of which one is slow, a hidden app
@@ -1067,9 +1085,12 @@ understand a screen stays unverified until people are tested with it.
   permission, also with every approval on Auto, and in turns of connected
   apps, other bots, and schedules with it; one bot's permission never
   counting for another in a group; permitted requests still waiting for
-  approval outside the exceptions below and the bot list, which needs the
+  approval outside the exceptions below, the bot list, which needs the
   permission alone
-  ([ADR 0274](adr/0274-read-the-bot-list-without-a-card.md), proposed);
+  ([ADR 0274](adr/0274-read-the-bot-list-without-a-card.md), proposed), and
+  lookups in the app with every category on Auto, which ask on Manual, on
+  Custom, in Discord and Slack, and after a switch away from Auto while they
+  read ([ADR 0323](adr/0323-lookups-without-a-card-on-auto.md), proposed);
   and a waiting request that cannot be opened or approved after
   the permission was turned off, or off and on again, while an approved one
   runs to its end. Since ADR 0140 it also means `mcp_setup` on Auto running
@@ -1584,6 +1605,11 @@ a group, pins, chats between folders and folders three levels deep.
    and a page without Korean loads none of its files.
 6. **Theme.** Switch it while a reply is being written and a dialog is open. The
    page fades as a whole, without a flash or a jump.
+7. **Moving faces** ([ADR 0328](adr/0328-bots-show-how-they-feel.md), proposed).
+   In Safari and on a real phone, let a bot without a photo work, ask, wait for an
+   approval, fail and be stopped. Its picture in the header and beside the reply
+   moves smoothly and is not cut off, and scrolling stays smooth. With reduced
+   motion only the face changes.
 
 ### Shared room checks
 

@@ -755,18 +755,22 @@ pub(crate) async fn set_helper(State(state): State<AppState>, request: Request) 
 pub(crate) async fn approvals(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let listed = async {
         device(&state, &headers).await?;
-        settings::every_approvals(&state.pool, state.chat.approval_default()).await
+        approval_listing(&state).await
     };
     match listed.await {
-        Ok(rows) => {
-            let bots = rows
-                .into_iter()
-                .map(|(bot_id, approvals)| BotApprovals { bot_id, approvals })
-                .collect();
-            respond(StatusCode::OK, &ApprovalListing { bots })
-        }
+        Ok(listing) => respond(StatusCode::OK, &listing),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// Every bot's approvals as [`approvals`] answers them.
+pub(crate) async fn approval_listing(state: &AppState) -> Result<impl Serialize, Fault> {
+    let bots = settings::every_approvals(&state.pool, state.chat.approval_default())
+        .await?
+        .into_iter()
+        .map(|(bot_id, approvals)| BotApprovals { bot_id, approvals })
+        .collect();
+    Ok(ApprovalListing { bots })
 }
 
 /// `POST /api/ai/approvals`.
@@ -793,18 +797,22 @@ pub(crate) async fn set_approvals(State(state): State<AppState>, request: Reques
 pub(crate) async fn learning(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let listed = async {
         device(&state, &headers).await?;
-        settings::every_learning(&state.pool).await
+        learning_listing(&state.pool).await
     };
     match listed.await {
-        Ok(rows) => {
-            let bots = rows
-                .into_iter()
-                .map(|(bot_id, learning)| BotLearning { bot_id, learning })
-                .collect();
-            respond(StatusCode::OK, &LearningListing { bots })
-        }
+        Ok(listing) => respond(StatusCode::OK, &listing),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// What every bot learns as [`learning`] answers it.
+pub(crate) async fn learning_listing(pool: &PgPool) -> Result<impl Serialize, Fault> {
+    let bots = settings::every_learning(pool)
+        .await?
+        .into_iter()
+        .map(|(bot_id, learning)| BotLearning { bot_id, learning })
+        .collect();
+    Ok(LearningListing { bots })
 }
 
 /// `POST /api/ai/learning`.
@@ -927,7 +935,8 @@ pub(crate) async fn remove(State(state): State<AppState>, request: Request) -> R
     }
 }
 
-async fn listing(pool: &PgPool) -> Result<Listing, Fault> {
+/// The accounts and every bot's steps as [`list`] answers them.
+pub(crate) async fn listing(pool: &PgPool) -> Result<impl Serialize, Fault> {
     type Row = (i64, String, String, String, Option<i64>, Option<String>);
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, provider, label, status, \

@@ -406,7 +406,8 @@ of a direct chat, or choose **Profile** in a new chat with just that bot.
 In Settings → Bots → the bot → General, choose **Open profile**.
 Choose **Edit profile** to change its name, picture, bio,
 role or personality. A bot without a photo is a small drawn pastry. Choose
-its shape and color, and accessories such as glasses, a hat or a bow tie.
+its shape, color and personality, and accessories such as glasses, a hat or a bow
+tie. Its face shows when it works, waits for you or is stopped.
 In **Memories**, search, browse by topic or follow
 links on the memory map. Open a note to check its history, visit a linked
 conversation when available, or correct the text. **About you** is shared
@@ -509,7 +510,9 @@ research", or "switch to dark", and it does that itself. It can do so in
 reply to your own messages in the app and to
 [people it answers in Discord or Slack](docs/channels.md#what-people-can-have-the-bot-do),
 not for a connected app, another bot, or a schedule.
-Most requests ask first, even lookups; reading the bot list never does.
+Changes ask first. [Lookups](docs/documents.md#lookups-without-a-card), such as
+your AI accounts, nodes or chats, run at once in the app while **Approval
+mode** is **Auto** (the default); reading the bot list never asks.
 By default **MCP setup** is on
 **Auto**, which lets it check MCP servers and sign-in
 status, add a server by URL and choose bots for servers the engine calls.
@@ -932,6 +935,12 @@ operator and the people you invite: separate workspaces do **not** isolate
 operating-system users or protect against a compromised engine or AI CLI.
 See [security limits](docs/security.md#local-accounts).
 
+**Open pages keep the old web client** until they reload. After the engine
+restarts with a new one, "Croffle was updated" appears at the bottom of the
+chat list. Choose **Reload** when it suits you: the open chat stays open and
+replies go on. If you have unsent messages, the notice says that reloading
+clears them.
+
 **Imported chats on upgrade:** migration `0122` archives all previously
 imported conversations once, even ones you continued in croffle. Nothing
 is deleted. In **Settings → Other → Archived chats**, choose **Restore**
@@ -1267,10 +1276,10 @@ like tabs, in an order you set and your devices share (proposed
   (⌘X and ⌘V) move a chat or folder into or out
   of another folder. "New folder" creates a top-level folder. Folders
   can nest up to eight levels deep and hold chats with different bots.
-  While you drag a private bot chat, a line ends the "Pinned" chats:
-  drop just above it to pin the chat or just below to unpin it. With
-  nothing pinned yet, "Pinned" appears only then. Pinning preserves
-  the chat's folder: it returns there when you unpin it.
+  A line ends the "Pinned" chats. Drop a private bot chat just above it
+  to pin the chat or just below to unpin it. With nothing pinned yet,
+  "Pinned" appears while you drag one. Pinning preserves the chat's
+  folder: it returns there when you unpin it.
 - **Organize** puts folders above chats in the main list and inside
   every folder, even when no chats need filing. "Pinned" stays first.
   At each level, folders keep their relative order. So do shared rooms
@@ -1285,10 +1294,10 @@ like tabs, in an order you set and your devices share (proposed
   pinned or archived chats, channel-only chats and chats you moved yourself.
   "Undo" reverses both filing and ordering,
   even if only the order changed. Use it before the notice disappears.
-- **Archive** removes a private bot chat from the list and search
-  without deleting it. Use the archive icon on its row or, on a phone
-  or touch screen, "Archive" in "Actions for <title>". "Undo" in the
-  notice, shown for six seconds, or Settings → Other → Archived chats brings
+- **Archive** removes a private bot chat and its messages from the list
+  and search without deleting them. Use the archive icon on its row or, on a
+  phone or touch screen, "Archive" in "Actions for <title>". "Undo" in the
+  notice, shown for 2.5 seconds, or Settings → Other → Archived chats brings
   it back; until then it cannot be opened.
   Archiving a folder hides its whole branch, including shared rooms,
   until you restore the folder. It doesn't close those rooms or hide
@@ -1302,8 +1311,11 @@ On wide screens, the list starts with **Search chats** and round buttons
 for **New chat** and **New bot**. **Organize**, **New folder** and
 **Compact Mode** are in **Chat list options** (the three dots) at its foot.
 Each chat goes by its bot's name, followed by the chat's own title if it
-has one. An open folder is a card around its contents; chats outside
-folders sit between the folders, in your order.
+has one. A closed folder shows its title and up to three small faces of the
+bots inside, and is highlighted only while it holds the open chat. An open
+one is a card around its contents (proposed
+[ADR 0326](docs/adr/0326-folder-heads-and-a-line-under-pinned.md)).
+Chats outside folders sit between the folders, in your order.
 
 **Back** and **Forward** are at the top left beside the list, in the Mac
 app next to the window's own buttons. They retrace your steps within the
@@ -1317,7 +1329,20 @@ pick up a draft, open an unread chat, or revisit a recent place.
 inside the panel, **Recent places**, lets you search recent pages by
 title. Use Up and Down to highlight a result, Enter to open it, or Esc
 to close the panel. On narrow screens, typing filters the chat list
-itself. Neither search looks inside messages.
+itself.
+
+**Both searches also look inside messages** from two characters on, and show
+them below the chats, newest first (proposed
+[ADR 0317](docs/adr/0317-search-message-contents.md)). Choose one to open its
+chat there.
+
+- A message must contain every word you type, in any letter case. Parts of
+  words count: "회의" finds "주간회의".
+- Your messages, bots' replies and imported messages are searched. Archived
+  chats and shared rooms are not, nor are tool steps, the captions of images a
+  bot shows, and what a bot had written of a reply that was stopped or failed.
+- Words with two characters can take longer in a long history. If older
+  messages are left, choose **Search older messages**.
 
 By default each chat shows a second line with the start of its latest
 message, and on a phone also its time. When a bot worked in steps, that is
@@ -1419,12 +1444,23 @@ the middle or at the very bottom over the message field, and always wholly
 inside the window and above an open keyboard. Or focus it and press an
 arrow key to move it to that edge. Before a preview, drag any empty part of
 it, or focus "Move screen preview". It keeps its place until you close it or
-open another chat.
+open another chat; a live browser keeps it [for your
+return](#a-live-browser-comes-back).
 
 "Stop preview" ends the connection and goes back to the "Preview" button,
 in the same place and size. The `×`, "Close screen", closes the view. After
 either, it does not open by itself for the rest of that reply. Opening
-another chat closes it too.
+another chat ends the view too.
+
+<a id="a-live-browser-comes-back"></a>
+**A live browser comes back.** If a bot's browser was live when you left the
+chat, it opens again when you return: the same browser, size, place and pin,
+always view-only. It stays closed if you closed or stopped it, if nobody used
+the browser for 10 minutes, if the bot finished more than 30 seconds ago and
+the view was small and not pinned, or if the browser is no longer available.
+Reloading the page forgets it. A computer's screen does not come back by itself
+(proposed
+[ADR 0324](docs/adr/0324-the-live-browser-view-comes-back-with-its-chat.md)).
 
 The view first opens at the upper right, close to the edge of the window.
 While it covers "Screen" in the chat's header, that button is hidden; the
@@ -1446,7 +1482,8 @@ narrower where the window is short, such as on a phone held sideways, to
 leave room for the controls. Your width stays while this chat is open, also
 when you switch between "Computer" and "Browser", expand and minimize,
 stop the preview, or close the view and open it again; opening another chat
-or reloading the page restores the default.
+or reloading the page restores the default, except for a live browser that
+comes back.
 
 Click or tap the live picture (or focus it and press Enter) to make it
 large, full screen on a phone. It grows from where the small picture is and
@@ -1602,10 +1639,13 @@ reply" quick actions (right-click a message, or touch and hold it) keep
 its source Markdown, with hidden characters spelled out. "Copy message
 link" in the same menu copies a link to that message, described after the
 address table below.
-To send images, press "Attach images", paste them, or drop them on the
-message field: up to 6 PNG or JPEG files in one message, each at most
-4 MiB and together at most 8 MiB, with or without text. They are uploaded
-only when you send. A bot can show images in the chat too, also several at
+To send images or files, press "Attach files", or paste or drop them
+anywhere in the chat: up to 6 in one message, with or without text. They are
+uploaded only when you send. Images can have 8 MiB together. PNG and JPEG
+images of up to 4 MiB go as they are; larger ones and other formats your
+browser can open, such as WebP and, on Apple devices, HEIC, become JPEG on
+your device first. More on [files](#files-in-a-message) below. A bot can show
+images in the chat too, also several at
 once; ask it to. Click any image, before or after sending, to enlarge it over
 the dimmed app, at its own size or smaller to fit. Pinch, use the wheel or
 trackpad, or press "Zoom in" and "Zoom out" to zoom, and drag to move a zoomed
@@ -1621,6 +1661,30 @@ taken, and there is no way yet to delete one. This works in the
 app only, not in Discord or Slack, and has not been tried with a real AI CLI
 (proposed
 [ADR 0113](docs/adr/0113-images-in-chat-in-both-directions.md)).
+
+#### Files in a message
+
+Besides images you can attach text and code, CSV, Excel (`.xlsx`) and PDF
+files (proposed [ADR 0318](docs/adr/0318-files-in-chat.md)). Text and CSV
+files must be UTF-8 and at most 1 MiB, Excel and PDF files at most 10 MiB.
+Save other documents as PDF.
+
+- **Bots get only text.** For Excel and PDF files your device reads it before
+  sending. Layout, charts, formulas and scanned pages are not in it. Of a very
+  long file only the start goes along, and the message says so. Bots read long
+  files in parts, so ask about the part you need.
+- **Anything in a file goes to the AI vendor** of each bot that answers, and
+  is not checked for passwords or keys. Remove them first.
+- **Files stay.** They are stored in the engine's database, and there is no
+  way yet to delete one. Every paired device can download the original from the
+  message, but only in a browser: the desktop and phone apps can't save files.
+- **Behind your own proxy,** allow request bodies of 20 MiB and up to
+  3 minutes for `/api/chat/files`. The Caddy setup of this repository already
+  does.
+
+Files work in chats with your bots in the app, not in shared rooms, Discord or
+Slack. They have not been tried with a real AI CLI, a real phone, Safari or
+Firefox.
 
 #### Questions from a bot
 
@@ -1766,6 +1830,14 @@ permission for automatic use or a request to choose, the form asks you:
    and origin, set to ask each time. Fields marked as one-time codes
    aren't saved. Don't save a code under another label.
 
+**Enter goes on** (proposed
+[ADR 0321](docs/adr/0321-enter-and-visible-usernames-in-the-secure-form.md)):
+to the next field, and from the last one it does what the main button does.
+It also answers **Use this account**, searches, and submits a login you
+chose. It never checks a box: confirm a login of another site with a click or
+Space. Usernames and emails show while you type, unless the page hides them.
+Everything else is masked.
+
 The tool returns an outcome, not your entries. Neither outcome proves
 sign-in. Even a failed request may have reached the site. Don't repeat
 the request to check.
@@ -1789,9 +1861,11 @@ Nothing is filled before you answer, even with Computer use on Auto, unless
 you already [trust that login](#trusted-sites) for this site or approved it
 at an [earlier step](#next-sign-in-steps). If the form
 says some logins may be missing, search by title or enter the values.
-croffle reuses the login names it found for 5 minutes, but never keeps
-passwords or codes for this. If you just added or changed a login, search
-again.
+croffle remembers the login names it found for up to a day and refreshes them
+as you use them, but never keeps passwords or codes for this. If you just
+changed a login, search again. While it says that logins are still loading,
+you can already choose one it shows. A large account can take a few minutes
+the first time, also after you closed the form.
 Dashlane logins are found by title or connection name, not by login email.
 You can also ask for an account, for example: “Sign in with
 alex@example.com.”
@@ -1823,9 +1897,9 @@ stays the actual HTTPS page. Don't change a saved website just to make
 it match.
 
 On your paired device, select **Choose from other sites**, type part of a
-name or email and search. An empty search lists everything, but can run out
-of time on a large 1Password account. If an email finds nothing, try the
-title. If a node reads your vault, update it along with the engine. You
+name or email and search. An empty search lists up to 256 logins. If an email
+finds nothing, try the title. If a node reads your vault, **update it along
+with the engine**: searches find nothing through an older one. You
 can choose a 1Password or Dashlane login with a different or missing
 website, or a compatible Vault item saved for another HTTPS origin. The
 bot must already have access. Check the account and exact
@@ -1988,8 +2062,8 @@ You can't read back or export saved values. Keep a separate recovery copy.
 3. Review **Vault activity** for recent outcomes. A completed fill also
    counts as submitted here. **Read** means the bot read emails, texts or
    URLs of an item. A private Inbox notice means a request
-   was sent to the browser, not that sign-in worked. Turn on
-   [Important activity](#notifications-optional) for alerts.
+   was sent to the browser, not that sign-in worked. It sends no
+   [alert](#notifications-optional).
 4. To edit, leave unchanged values blank. Re-enter all values when
    changing the origin or source,
    or the affected value when changing a field's ID, kind or label.
@@ -2179,8 +2253,14 @@ field, not the value. Both the provider and item must allow the bot.
 
 A node reader must be online and allow the bot too. croffle encrypts
 connection credentials and saved references. It doesn't import or sync
-provider entries. Only login names found for a form stay in the engine's
-memory and are reused for 5 minutes. It resolves saved references at use time
+provider entries. Only login names for secure forms and the sites of those
+logins stay in the engine's memory, for up to a day of use. **It lists
+1Password ahead** when you save a connection or unlock Vault, when a node with
+the reader connects and at each start, so 1Password's own log can show reads
+without a sign-in. A personal or Families account allows
+[1,000 requests a day](https://www.1password.dev/service-accounts/rate-limits):
+a list takes one plus one per vault, each username one. If lookups fail, the
+engine's log names a reason such as `timeout` or `output too large`. It resolves saved references at use time
 with no offline fallback. **Last check OK** reflects a recent success,
 not a background check or a guarantee that a credential is still valid.
 
@@ -3197,8 +3277,9 @@ stored, and no chat.
 
 Choose **Inbox** on the bottom bar or the bell beside Friends on wide
 screens to see what needs you, even with
-[notifications](#notifications-optional) off. On a phone, **Unread only**
-sits beside the **Inbox** title. It works with any of these views:
+[notifications](#notifications-optional) off. Each row shows who wrote, in
+which chat, and how many messages are unread. **Unread only**, beside the
+**Inbox** title, works with any of these views:
 
 - **All** includes activity you've read and notices when a bot sends a
   [secure form](#vault-and-secure-forms), even automatically. Look in
@@ -3208,6 +3289,12 @@ sits beside the **Inbox** title. It works with any of these views:
 - **Replies** includes scheduled results, direct messages and mentions.
 - **Requests** includes approvals, friend requests and [shared bot
   offers and private requests](#questions-and-private-requests).
+
+On a wide screen, Inbox takes the place of the chat list. Choose an item to
+open its chat beside it and write there right away; Inbox stays, so you can go
+on to the next one. The arrow beside the title, the bell or the search shortcut
+bring the chat list back as you left it. A reload and the browser's Back and
+Forward keep what you see.
 
 On a phone, open a conversation from Inbox and tap **Back** to return
 to the same view with **Unread only** as you left it. If you're showing
@@ -3227,10 +3314,18 @@ is pending, it counts unread Inbox items instead. A group of replies
 counts once. The badge disappears at zero and shows **99+** for 99 or more.
 
 Open an item to go to the conversation or review
-the request. You can answer a simple question right in Inbox. **Mark all
+the request. Right in Inbox you can answer a simple question or a friend
+request and approve or deny an action. **Approve** and **Deny** show only
+below the complete action, exactly as in its chat; a long one scrolls.
+Changes to croffle itself, very long actions, ones that seem to hold a
+password or key, and requests from Discord or Slack have to be opened. While
+an item's chat is open beside Inbox, answer it there. **Mark all
 read** applies to the whole Inbox, even when filtered. It doesn't answer
 a question, grant permission or clear a failure. Choose **Mark resolved**
 when you've handled a failure; that doesn't retry the work.
+
+This needs a current engine. With an older one, rows show only a title, and
+approvals have to be opened.
 
 Inbox groups replies by conversation and shows the latest with a count.
 Ordinary activity covers the last seven days. Pending items stay at the
@@ -3246,9 +3341,10 @@ notifications if asked. Opening croffle or Settings does not ask, and
 the AI cannot turn them on for you.
 
 - **Important activity** starts on when you first opt in: questions,
-  approvals, [secure form dispatches](#vault-and-secure-forms),
-  failures that need attention, mentions,
-  friend requests and shared bot requests or offers.
+  approvals, failures that need attention, mentions,
+  friend requests and shared bot requests or offers. A value that a bot
+  sent from [Vault or a secure form](#vault-and-secure-forms) only shows
+  in Inbox.
 - Turn on **Replies** for ordinary replies and direct messages, or
   **Scheduled replies** for scheduled results. Devices already opted in
   keep getting both on upgrade.
@@ -5645,6 +5741,15 @@ stops early, the steps before stay done, and the last one may have gone
 through. On Manual the bot sees a page only after you approve a look, and
 sends one action at a time (proposed
 [ADR 0261](docs/adr/0261-browser-answers-that-show-the-page.md)).
+
+**Scripts.** For longer work, such as a list over many pages, a bot on Auto can
+send one short program that does up to 100 actions, reads in between and
+decides by itself. Every bot has this; there is no setting. The chat shows it
+as "Ran a browser script". It stops when you take control or press Stop, on
+Manual, and after about a minute. What it did until then stays done. To approve
+each action instead, set "Computer use" to Manual (proposed
+[ADR 0325](docs/adr/0325-browser-scripts-in-one-call.md)).
+
 croffle doesn't filter page text: **an API key or token on a page the bot
 reads goes to your AI provider too** (proposed
 [ADR 0272](docs/adr/0272-masked-secrets-and-one-time-codes-in-chat.md)). Only

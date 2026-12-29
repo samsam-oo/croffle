@@ -194,6 +194,21 @@ async fn invalid_events_are_rejected_before_storage() {
         };
         assert_eq!(events.append(actor, event).await, Err(Fault::Invalid));
     }
+    // Only a user's message has files, at most 6 together with its images.
+    for (kind, image_count, file_count) in [
+        ("user", 0, 7),
+        ("user", 3, 4),
+        ("import_user", 0, 1),
+        ("assistant_images", 1, 1),
+    ] {
+        let event = v1::Event {
+            kind: kind.to_owned(),
+            image_count,
+            file_count,
+            ..user("x")
+        };
+        assert_eq!(events.append(actor, event).await, Err(Fault::Invalid));
+    }
     // Credential-shaped text never reaches the log, whatever the kind.
     let bearer = format!("Authorization: Bearer {}", "Ab1".repeat(8));
     for kind in ["user", "assistant", "ai_delta", "result", "channel"] {

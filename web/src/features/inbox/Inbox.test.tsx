@@ -1,13 +1,15 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { AskRequest, Question } from "../chat/asking/types";
 import type { AskingView } from "../chat/asking/useAsking";
 import type { Engine } from "../connection";
+import type { PeopleApi } from "../people/types";
 import { MobileNavigation } from "../shell/MobileNavigation";
 import type { Item } from "./api";
-import { Inbox, InboxButton } from "./Inbox";
+import { ALL_ACTIVITY, Inbox, InboxButton } from "./Inbox";
 import type { InboxState } from "./useInbox";
 
 function item(
@@ -15,19 +17,24 @@ function item(
   title: string,
   changes: Partial<Item> = {},
 ): Item {
+  const { count = 1, read = false } = changes;
   return {
     id: kind,
     kind,
     title,
     body: "",
-    count: 1,
-    read: false,
+    count,
+    read,
     pending: false,
     at: Date.now(),
     session: "10",
     cursor: "20",
     room: null,
     target: null,
+    sender: { kind: "bot", id: "1", name: "Scout" },
+    chat: title,
+    unread: read ? 0 : count,
+    action: null,
     ...changes,
   };
 }
@@ -54,10 +61,19 @@ function inboxState(items: Item[]): InboxState {
   };
 }
 
+type Shown = Omit<Partial<Parameters<typeof Inbox>[0]>, "state">;
+
+/** The list with a view of its own, as the workspace keeps it. */
+function List(props: Omit<Parameters<typeof Inbox>[0], "view" | "onView">) {
+  const [view, setView] = useState(ALL_ACTIVITY);
+  return <Inbox {...props} view={view} onView={setView} />;
+}
+
 function show(
   items: Item[],
   requests: AskRequest[] = [],
   bots: Engine["bots"] = [],
+  shown: Shown = {},
 ) {
   const engine: Engine = {
     status: "online",
@@ -88,16 +104,25 @@ function show(
   const state = inboxState(items);
   const user = userEvent.setup();
   const onOpen = vi.fn();
-  const openInbox = vi.fn();
-  const view = (current: InboxState) => (
+  const listRef = createRef<HTMLElement>();
+  const placeRef = { current: 0 };
+  const view = (current: InboxState, changes: Shown = shown) => (
     <>
-      <InboxButton active state={current} onOpen={openInbox} />
-      <Inbox
+      <InboxButton
+        active={false}
+        state={current}
+        onOpen={vi.fn()}
+        onClose={vi.fn()}
+      />
+      <List
         state={current}
         engine={engine}
-        back={null}
         asking={asking}
+        people={null}
+        listRef={listRef}
+        placeRef={placeRef}
         onOpen={onOpen}
+        {...changes}
       />
     </>
   );
@@ -109,8 +134,8 @@ function show(
     submit: vi.mocked(asking.submit),
     user,
     onOpen,
-    update: (changes: Partial<InboxState>) => {
-      rerender(view({ ...state, ...changes }));
+    update: (changes: Partial<InboxState>, next?: Shown) => {
+      rerender(view({ ...state, ...changes }, next));
     },
     click: (name: string | RegExp) =>
       user.click(screen.getByRole("button", { name })),
@@ -148,7 +173,12 @@ describe.each(["wide", "mobile"])("%s Inbox bell", (layout) => {
       ]);
       render(
         <MobileNavigation value={layout === "mobile"}>
-          <InboxButton active={false} state={state} onOpen={vi.fn()} />
+          <InboxButton
+            active={false}
+            state={state}
+            onOpen={vi.fn()}
+            onClose={vi.fn()}
+          />
         </MobileNavigation>,
       );
 
@@ -179,7 +209,7 @@ describe("personal Inbox", () => {
     vi.stubGlobal("fetch", () =>
       Promise.resolve(Response.json({ bots: [batch] })),
     );
-    const { click, user, state } = show(
+    const { click, state } = show(
       [
         item("approval", "Photos", { pending: true, read: true }),
         item("reply", "Plans", { at: 1 }),
@@ -201,7 +231,7 @@ describe("personal Inbox", () => {
     }
     await click("All");
     await screen.findByText(/Plan a trip/);
-    await user.click(screen.getByRole("checkbox", { name: "Unread only" }));
+    await click("Unread only");
     expect(screen.queryByText("Ideas")).toBeNull();
     expect(screen.queryByText(/Plan a trip/)).toBeNull();
     expect(state.markRead).not.toHaveBeenCalled();
@@ -213,14 +243,14 @@ describe("personal Inbox", () => {
     vi.stubGlobal("fetch", () =>
       Promise.resolve(Response.json({ bots: available ? [batch] : [] })),
     );
-    const { unmount, user, click } = show([], [], bots);
+    const { unmount, click } = show([], [], bots);
     expect(await screen.findByText(/Plan a trip/)).toBeVisible();
     expect(screen.queryByText("No activity yet")).toBeNull();
     expect(bell()).toHaveAccessibleDescription("0 unread");
     expect(
       screen.getByRole("button", { name: "Mark all read" }),
     ).toBeDisabled();
-    await user.click(screen.getByRole("checkbox", { name: "Unread only" }));
+    await click("Unread only");
     expect(screen.getByText("No unread items")).toBeVisible();
     await click("Show all activity");
     expect(await screen.findByText(/Plan a trip/)).toBeVisible();
@@ -244,7 +274,9 @@ describe("personal Inbox", () => {
       "Needs attention",
     );
     expect(section("Needs attention").getByText("Photos")).toBeVisible();
-    expect(screen.getByText("12 replies")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /^12 unread\. Scout Plans/u }),
+    ).toHaveTextContent("12");
     expect(state.markRead).not.toHaveBeenCalled();
 
     await click("Replies");
@@ -255,7 +287,7 @@ describe("personal Inbox", () => {
       failure.id,
     ]);
     expect(state.resolve).not.toHaveBeenCalled();
-    update({ items: items.map((row) => ({ ...row, read: true })) });
+    update({ items: items.map((row) => ({ ...row, read: true, unread: 0 })) });
     expect(bell()).toHaveAccessibleDescription("2 pending, 0 unread");
     await click(/^Needs attention/);
     expect(screen.getByText("Photos")).toBeVisible();
@@ -273,7 +305,7 @@ describe("personal Inbox", () => {
     expect(screen.getByText("Standup")).toBeVisible();
     expect(screen.getByText("Digest")).toBeVisible();
     expect(screen.queryByText("Library")).not.toBeInTheDocument();
-    const unread = screen.getByRole("checkbox", { name: "Unread only" });
+    const unread = screen.getByRole("button", { name: "Unread only" });
     await user.click(unread);
     expect(screen.queryByText("Digest")).not.toBeInTheDocument();
     await user.tab();
@@ -281,7 +313,7 @@ describe("personal Inbox", () => {
     await user.tab();
     expect(screen.getByRole("button", { name: "All" })).toHaveFocus();
     await click("Requests");
-    expect(unread).toBeChecked();
+    expect(unread).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText("Library")).toBeVisible();
     expect(screen.queryByText("Standup")).not.toBeInTheDocument();
     expect(screen.queryByText("Reports")).not.toBeInTheDocument();
@@ -289,20 +321,20 @@ describe("personal Inbox", () => {
     expect(screen.getByText("No unread items")).toBeVisible();
     expect(bell()).toHaveAccessibleDescription("1 unread");
     await click("Show all activity");
-    expect(unread).not.toBeChecked();
+    expect(unread).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByText("Reports")).toBeVisible();
   });
 
   it("gives mobile feedback only when a filter changes, including a single reset", async () => {
     const vibrate = vi.fn();
     vi.stubGlobal("navigator", { maxTouchPoints: 1, vibrate });
-    const { click, user } = show([item("reply", "Done", { read: true })]);
+    const { click } = show([item("reply", "Done", { read: true })]);
     await click("All");
     expect(vibrate).not.toHaveBeenCalled();
     await click("Replies");
     await click("Replies");
     expect(vibrate).toHaveBeenCalledOnce();
-    await user.click(screen.getByRole("checkbox", { name: "Unread only" }));
+    await click("Unread only");
     expect(vibrate).toHaveBeenCalledTimes(2);
     await click("Show all activity");
     expect(vibrate).toHaveBeenCalledTimes(3);
@@ -445,18 +477,188 @@ describe("personal Inbox", () => {
     const approval = item("approval", "Channel", {
       pending: true,
       session: "0",
-      target,
+      target: "9",
+      sender: null,
+      chat: null,
     });
     const question = item("question", "Review", { pending: true, target });
     const { click, engine, submit, onOpen } = show([approval, question], [ask]);
     expect(
       screen.queryByRole("button", { name: "Yes" }),
     ).not.toBeInTheDocument();
-    await click(/Review channel approval/);
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    await click(/Approval\.\s*Channel/);
     expect(onOpen).toHaveBeenCalledWith(approval);
-    await click(/Answer needed/);
+    await click(/Question\.\s*Scout/);
     expect(onOpen).toHaveBeenCalledWith(question);
     expect(engine.decide).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("goes by who wrote and where, leaving out a chat without a name of its own", () => {
+    const sent = (id: string, changes: Partial<Item>) =>
+      item("reply", "Old title", { id, read: true, ...changes });
+    const room = { session: null, cursor: null, room: "c".repeat(32) };
+    show(
+      [
+        sent("1", { chat: "General", body: "From a renamed bot" }),
+        sent("2", {
+          ...room,
+          chat: "General",
+          sender: { kind: "person", id: "a".repeat(32), name: "Jo" },
+        }),
+        sent("3", { sender: null, chat: null }),
+        sent("4", {
+          kind: "vault",
+          title: "A bot used a secure form",
+          body: "Sent to the browser.",
+          session: null,
+          sender: null,
+          chat: null,
+        }),
+      ],
+      [],
+      [{ id: 1, name: "Ranger", sessionId: 10n }],
+    );
+    const names = section("Today")
+      .getAllByRole("button")
+      .map((row) => row.textContent.replace(/\s+/gu, " ").trim());
+    expect(names[0]).toMatch(/^Ranger \d.*From a renamed bot$/u);
+    expect(names[0]).not.toContain("General");
+    expect(names[1]).toMatch(/^J Jo General/u);
+    // An older engine names nobody but in the title.
+    expect(names[2]).toMatch(/^Old title/u);
+    expect(names[3]).toMatch(/^Vault.*A bot used a secure form$/u);
+  });
+
+  it("decides only on the whole action shown, once, and again after a reconnect", async () => {
+    const action = `/run printf '${"x".repeat(1900)}'`;
+    const approval = item("approval", "Photos", {
+      pending: true,
+      target: "9",
+      body: "Review the approval request.",
+      action,
+    });
+    const { click, engine, state, update } = show([approval]);
+    expect(
+      screen.getByRole("region", { name: "Exact request" }),
+    ).toHaveTextContent(action.slice("/run ".length));
+    await click("Approve");
+    expect(engine.decide).toHaveBeenCalledExactlyOnceWith(9n, true);
+    expect(state.markRead).toHaveBeenCalledExactlyOnceWith([approval.id]);
+    expect(screen.getByRole("button", { name: "Deny" })).toBeDisabled();
+    // The first decision wins, also one of another device.
+    update({}, { engine: { ...engine, status: "connecting" } });
+    update({}, { engine });
+    expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
+    update({ items: [{ ...approval, pending: false, action: null }] });
+    expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Exact request" })).toBeNull();
+  });
+
+  it("leaves an action it was not told, and a change of croffle itself, to the chat", () => {
+    show([
+      item("approval", "Long", {
+        id: "long",
+        pending: true,
+        target: "8",
+        body: "Review the approval request.",
+      }),
+      item("approval", "Setup", {
+        id: "setup",
+        pending: true,
+        target: "9",
+        action: "/manage create_bot",
+      }),
+    ]);
+    expect(screen.getByText("Review the approval request.")).toBeVisible();
+    expect(screen.getByText("Create a bot")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Deny" })).toBeNull();
+  });
+
+  it("answers a friend request as Friends does and says why it could not", async () => {
+    const user = "a".repeat(32);
+    const social = vi
+      .fn<PeopleApi["social"]>()
+      .mockImplementationOnce((_action, report) => {
+        report?.("Could not save.");
+        return Promise.reject(new Error("offline"));
+      })
+      .mockResolvedValueOnce(undefined);
+    const people: PeopleApi = {
+      accounts: {
+        me: {
+          id: "b".repeat(32),
+          name: "Me",
+          username: "me",
+          avatar: "",
+          status: "",
+          role: "owner",
+          suspended: false,
+        },
+        members: [],
+        can_invite: false,
+      },
+      contacts: [],
+      busy: false,
+      account: vi.fn(),
+      roster: vi.fn(),
+      social,
+    };
+    const { click, state } = show(
+      [
+        item("friend", "Jo", {
+          pending: true,
+          session: null,
+          cursor: null,
+          target: user,
+          sender: { kind: "person", id: user, name: "Jo" },
+          chat: null,
+        }),
+      ],
+      [],
+      [],
+      { people },
+    );
+    await click("Accept");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not save.",
+    );
+    await click("Decline");
+    expect(social.mock.calls.map(([action]) => action)).toEqual([
+      { op: "accept", user },
+      { op: "reject", user },
+    ]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(state.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("folds only the answers that the open chat has as well", () => {
+    const ask = request({ id: "next", title: "Continue?", type: "boolean" });
+    const question = item("question", "Build", {
+      id: "question",
+      pending: true,
+      target: ask.request_id,
+    });
+    const items = [
+      question,
+      item("failure", "Import", { id: "failure", pending: true }),
+      item("approval", "Photos", {
+        id: "approval",
+        pending: true,
+        session: "11",
+        target: "9",
+        action: "/run date",
+      }),
+    ];
+    show(items, [ask], [], { chosen: question, openChat: "10" });
+    expect(screen.getByRole("button", { name: /Question/u })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    expect(screen.queryByRole("button", { name: "Yes" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Mark resolved" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeVisible();
   });
 });

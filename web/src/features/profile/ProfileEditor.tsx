@@ -169,6 +169,7 @@ export function ProfileEditor({
             photo={photo}
             look={look}
             size="xl"
+            alive
           />
           <div className="flex min-w-0 flex-col items-start gap-1">
             <Input

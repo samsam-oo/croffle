@@ -46,7 +46,7 @@ async fn listed(setup: &Setup) -> Value {
         .clone()
 }
 
-/// The outcomes of dispatched uses, which raise an alert, and of all.
+/// The outcomes of dispatched uses, which the Inbox shows, and of all.
 async fn activity(setup: &Setup) -> (Vec<String>, Vec<String>) {
     let rows: Vec<(String, String, bool, bool)> = sqlx::query_as(
         "SELECT origin, outcome, automatic, dispatched_at_ms IS NOT NULL \
@@ -169,9 +169,9 @@ async fn a_typed_value_reaches_only_the_node() {
             assert_eq!(overview["activity"][0]["origin"], "desktop");
             assert_eq!(overview["protected_bots"], json!([]));
             let inbox = device(setup, "/api/inbox", None).await;
-            let alerts = inbox["items"].as_array().expect("inbox").iter();
+            let notices = inbox["items"].as_array().expect("inbox").iter();
             assert_eq!(
-                alerts
+                notices
                     .filter(|item| {
                         item["title"] == "A bot typed a saved value on a node's desktop"
                     })

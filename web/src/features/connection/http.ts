@@ -10,6 +10,7 @@ import type {
   Bot,
   BotModel,
   ChatEvent,
+  ChatFile,
   ChatFolder,
   ChatHistory,
   ChatRoom,
@@ -19,19 +20,25 @@ import type {
   HistoryPage,
   JoinProfile,
   LastMessage,
+  MessagePage,
   NodeInfo,
   ReadMark,
+  SentFile,
   TreeChange,
 } from "./types";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { dataUrl } from "./dataUrl";
 import {
+  MAX_FILE_BYTES,
+  MAX_FILE_NAME,
   MAX_IMAGES,
   MAX_TEXT_BYTES,
   MAX_TIME_MS,
+  isFileCount,
   isImageCount,
-  isImageId,
   isKey,
+  isUploadId,
 } from "./protocol";
 import { isPlacement, validFolders } from "./tree";
 
@@ -52,6 +59,10 @@ const DELETE_BOT_LIMIT_MS = 15_000;
 const MAX_HISTORY_BYTES = 4 * 1024 * 1024;
 /** Most events in one chat history page; the engine sends at most this. */
 const HISTORY_PAGE = 40;
+/** Most messages in one page of a search; the engine sends at most this. */
+const SEARCH_PAGE = 20;
+/** Longest wait for a page of a search, which the engine ends much sooner. */
+const SEARCH_LIMIT_MS = 15_000;
 /** Largest value of an engine id or cursor (int64). */
 const MAX_INT64 = 2n ** 63n - 1n;
 /** Engine error codes and event kinds. */
@@ -116,6 +127,10 @@ const JOIN_LIMIT_MS = 125_000;
 const READ_LIMIT_MS = 15_000;
 /** Longest wait for an image upload, which the engine ends after a minute. */
 const UPLOAD_LIMIT_MS = 65_000;
+/** Longest wait for a file upload, which it ends after three. */
+const FILE_UPLOAD_LIMIT_MS = 185_000;
+/** Longest wait for the list of a message's files. */
+const FILE_LIST_LIMIT_MS = 15_000;
 /** Most participants of a group chat. */
 const MAX_MEMBERS = 64;
 /** Most characters (code points) of a message's text in the chat tree. */
@@ -297,12 +312,13 @@ function lastMessage(value: Json): LastMessage {
   const fields = record(value);
   const kind = fields["kind"];
   const head = text(fields["text"]);
-  // Absent without images.
+  // Absent without images or files.
   const imageCount = count(fields["image_count"] ?? 0n);
+  const fileCount = count(fields["file_count"] ?? 0n);
   if (
     (kind !== "user" && kind !== "assistant") ||
     messageHead(head) !== head ||
-    imageCount > MAX_IMAGES
+    imageCount + fileCount > MAX_IMAGES
   ) {
     throw invalid();
   }
@@ -314,6 +330,7 @@ function lastMessage(value: Json): LastMessage {
     createdAtMs: unixMs(fields["created_at_ms"]),
     text: head,
     ...(imageCount === 0 ? {} : { imageCount }),
+    ...(fileCount === 0 ? {} : { fileCount }),
   };
 }
 
@@ -920,8 +937,9 @@ function int64(value: Json | undefined, min: bigint): bigint {
 /**
  * One logged event of `sessionId`, held to the same rules as on `/ws`. An
  * absent `created_at_ms`, from an engine before event times, is unknown (0),
- * an absent `image_count`, from one before images, is none, and an absent
- * `call_id`, from one that did not name the call an outcome answers, is 0.
+ * an absent `image_count` or `file_count`, from one before images or files,
+ * is none, and an absent `call_id`, from one that did not name the call an
+ * outcome answers, is 0.
  */
 function chatEvent(value: Json, sessionId: bigint): ChatEvent {
   const fields = record(value);
@@ -929,9 +947,11 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
   const body = text(fields["text"]);
   const createdAtMs = fields["created_at_ms"];
   const imageCount = count(fields["image_count"] ?? 0n);
+  const fileCount = count(fields["file_count"] ?? 0n);
   if (
     !CODE.test(kind) ||
     !isImageCount(kind, imageCount) ||
+    !isFileCount(kind, imageCount, fileCount) ||
     int64(fields["session_id"], 1n) !== sessionId ||
     encoder.encode(body).length > MAX_TEXT_BYTES
   ) {
@@ -948,6 +968,7 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
     actorId: int64(fields["actor_id"], 1n),
     createdAtMs: createdAtMs === undefined ? 0n : unixMs(createdAtMs),
     imageCount,
+    fileCount,
   });
 }
 
@@ -955,23 +976,116 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
  * `POST /api/chat/images`: uploads one JPEG or PNG for a message this device
  * sends next; resolves to its ID.
  */
-export async function uploadImage(key: string, image: Blob): Promise<string> {
-  const uploaded = text(
-    record(
-      await request(
-        "POST",
-        "/api/chat/images",
-        key,
-        image,
-        MAX_BODY_BYTES,
-        UPLOAD_LIMIT_MS,
-      ),
-    )["id"],
+export function uploadImage(key: string, image: Blob): Promise<string> {
+  return upload("/api/chat/images", key, image, UPLOAD_LIMIT_MS);
+}
+
+/**
+ * `POST /api/chat/files`: uploads one file for a message this device sends
+ * next, with the text read from it unless it is text; resolves to its ID.
+ */
+export async function uploadFile(key: string, file: SentFile): Promise<string> {
+  const { name, type, data, text: read, truncated } = file;
+  const url = await dataUrl(data);
+  return upload(
+    "/api/chat/files",
+    key,
+    {
+      name,
+      type,
+      data: url.slice(url.indexOf(",") + 1),
+      ...(read === undefined ? {} : { text: read }),
+      ...(truncated === undefined ? {} : { truncated }),
+    },
+    FILE_UPLOAD_LIMIT_MS,
   );
-  if (!isImageId(uploaded)) {
+}
+
+async function upload(
+  path: string,
+  key: string,
+  body: Readonly<Record<string, Body>> | Blob,
+  limitMs: number,
+): Promise<string> {
+  const uploaded = text(
+    record(await request("POST", path, key, body, MAX_BODY_BYTES, limitMs))[
+      "id"
+    ],
+  );
+  if (!isUploadId(uploaded)) {
     throw invalid();
   }
   return uploaded;
+}
+
+/** `GET /api/chat/files/{cursor}`: the files of the message at `cursor`. */
+export async function chatFiles(
+  key: string,
+  cursor: bigint,
+): Promise<readonly ChatFile[]> {
+  const fields = record(
+    await request(
+      "GET",
+      `/api/chat/files/${String(cursor)}`,
+      key,
+      undefined,
+      undefined,
+      FILE_LIST_LIMIT_MS,
+    ),
+  );
+  return list(fields["files"] ?? null, MAX_IMAGES).map((value) => {
+    const file = record(value);
+    const name = text(file["name"]);
+    const type = file["type"];
+    const length = Array.from(name).length;
+    if (
+      length === 0 ||
+      length > MAX_FILE_NAME ||
+      (type !== "text" && type !== "csv" && type !== "xlsx" && type !== "pdf")
+    ) {
+      throw invalid();
+    }
+    return {
+      name,
+      type,
+      bytes: count(file["bytes"]),
+      truncated: flag(file["truncated"]),
+    };
+  });
+}
+
+/**
+ * `GET /api/chat/files/{cursor}/{index}`: the original of a file, for the
+ * user to save.
+ */
+export async function chatFile(
+  key: string,
+  cursor: bigint,
+  index: number,
+): Promise<Blob> {
+  const response = await fetch(
+    `/api/chat/files/${String(cursor)}/${String(index)}`,
+    {
+      method: "GET",
+      headers: new Headers({
+        Accept: "application/octet-stream",
+        Authorization: `Bearer ${key}`,
+      }),
+      cache: "no-store",
+      credentials: "same-origin",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+    },
+  );
+  const length = Number(response.headers.get("Content-Length") ?? "0");
+  if (!response.ok || length > MAX_FILE_BYTES) {
+    await response.body?.cancel();
+    throw new RequestError(response.status, "unavailable");
+  }
+  // Never a type of the engine's or the file's own that a browser would open.
+  return new Blob([await response.arrayBuffer()], {
+    type: "application/octet-stream",
+  });
 }
 
 /** `POST /api/chat/read`: tells how far a chat or shared room was read. */
@@ -1038,4 +1152,49 @@ export async function loadHistory(
     return event;
   });
   return { events, more };
+}
+
+/**
+ * `POST /api/chat/search`: up to `SEARCH_PAGE` messages with every word of
+ * `query`, newest first, on from `before` if any. An imported message may
+ * have a later cursor than the text that was found. A reply that would not
+ * get further is refused.
+ */
+export async function searchMessages(
+  key: string,
+  query: string,
+  before: bigint | null,
+  signal: AbortSignal,
+): Promise<MessagePage> {
+  const fields = record(
+    await request(
+      "POST",
+      "/api/chat/search",
+      key,
+      before === null ? { q: query } : { q: query, before },
+      undefined,
+      SEARCH_LIMIT_MS,
+      signal,
+    ),
+  );
+  const hits = list(fields["results"] ?? null, SEARCH_PAGE).map((item) => {
+    const hit = record(item);
+    const role = hit["role"];
+    if (role !== "user" && role !== "assistant") {
+      throw invalid();
+    }
+    return {
+      cursor: int64(hit["cursor"], 1n),
+      sessionId: id(hit["session_id"]),
+      botId: count(hit["bot_id"]),
+      role,
+      createdAtMs: time(hit["created_at_ms"]),
+      snippet: text(hit["snippet"]),
+    } as const;
+  });
+  const next = optional(fields["next"], (value) => int64(value, 1n));
+  if (next !== null && before !== null && next >= before) {
+    throw invalid();
+  }
+  return { hits, next, partial: flag(fields["partial"]) };
 }

@@ -344,6 +344,42 @@ export function imagesLabel(count: number): string {
   return `${String(count)} ${count === 1 ? "image" : "images"}`;
 }
 
+/** How many files a message has: "1 file", "3 files". */
+export function filesLabel(count: number): string {
+  return `${String(count)} ${count === 1 ? "file" : "files"}`;
+}
+
+/** What a message has besides text: "2 images, 1 file"; empty for nothing. */
+export function attachmentsLabel(images: number, files: number): string {
+  return [
+    ...(images > 0 ? [imagesLabel(images)] : []),
+    ...(files > 0 ? [filesLabel(files)] : []),
+  ].join(", ");
+}
+
+/** The size of a file, rounded up: "12 KB", "3.4 MB". */
+export function fileSize(bytes: number): string {
+  if (bytes < 1024) return `${String(bytes)} bytes`;
+  const kilobytes = Math.ceil(bytes / 1024);
+  return kilobytes < 1024
+    ? `${String(kilobytes)} KB`
+    : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Which of a message's files the AI gets only in part; null for none. */
+export function truncatedNote(
+  files: readonly { readonly name: string; readonly truncated?: boolean }[],
+): string | null {
+  const cut = files.filter(({ truncated }) => truncated === true);
+  const [first] = cut;
+  if (first === undefined) return null;
+  return `Only the first part of the text ${
+    files.length === 1
+      ? ""
+      : `of ${cut.length === 1 ? first.name : filesLabel(cut.length)} `
+  }goes to the AI.`;
+}
+
 /** Images from the web to show in the chat, which waits for approval. */
 const IMAGES_SEND = /^\/images send(?=\s|$)/u;
 

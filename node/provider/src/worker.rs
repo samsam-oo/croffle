@@ -12,8 +12,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
-    Browse, Choice, Config, Edit, Entry, Field, Listing, MAX_VALUE, Reader, Registry, Setting,
-    browse, builtin, checked, command,
+    Browse, Choice, Config, Edit, Entry, Failure, Field, Listing, MAX_OUTPUT, Reader, Registry,
+    Setting, browse, builtin, checked, command,
 };
 
 pub const WORKER: &str = "--croffle-vault-reader";
@@ -146,60 +146,71 @@ async fn exchange(
     entry: &Entry,
     config: &Config,
     action: Action<'_>,
-) -> Option<Zeroizing<Vec<u8>>> {
+    max_reply: usize,
+) -> Result<Zeroizing<Vec<u8>>, Failure> {
     // Linux can execute this exact inode even while the installed binary is
     // being replaced. Elsewhere trust the installation path, never PATH.
     #[cfg(target_os = "linux")]
     let exe = Path::new("/proc/self/exe");
     #[cfg(not(target_os = "linux"))]
-    let exe = &std::env::current_exe().ok()?;
-    let (mut child, _scratch) = command::isolated(exe)?;
-    child
-        .arg(WORKER)
-        .env(PROFILE, serde_json::to_string(&Profile::from(entry)).ok()?);
+    let exe = &std::env::current_exe().map_err(|_| Failure::Exit)?;
+    let (mut child, _scratch) = command::isolated(exe).ok_or(Failure::Exit)?;
+    let profile = serde_json::to_string(&Profile::from(entry)).map_err(|_| Failure::Refused)?;
+    child.arg(WORKER).env(PROFILE, profile);
     let request = Zeroizing::new(
         serde_json::to_vec(&Input {
             kind: &entry.schema.kind,
             config,
             action,
         })
-        .ok()?,
+        .map_err(|_| Failure::Refused)?,
     );
     if request.len() > MAX_REQUEST {
-        return None;
+        return Err(Failure::Refused);
     }
-    command::invoke(child, &request, true).await
+    command::invoke(child, &request, true, max_reply).await
 }
 
 pub(super) async fn lookup(entry: &Entry, config: &Config, reference: &str) -> Option<String> {
-    let response = exchange(entry, config, Action::Reference(reference)).await?;
+    let response = exchange(entry, config, Action::Reference(reference), MAX_OUTPUT)
+        .await
+        .ok()?;
     checked(command::value(&response)?)
 }
 
-pub(super) async fn browse(entry: &Entry, config: &Config, browse: &Browse) -> Option<Listing> {
-    let response = exchange(entry, config, Action::Browse(browse)).await?;
-    if response.len() > MAX_VALUE {
-        return None;
-    }
-    let listing: Listing = serde_json::from_slice(&response).ok()?;
-    (listing.valid_for(&entry.schema.kind, browse) && !listing.contains(config.get("token")?))
-        .then_some(listing)
+pub(super) async fn browse(
+    entry: &Entry,
+    config: &Config,
+    browse: &Browse,
+) -> Result<Listing, Failure> {
+    let response = exchange(entry, config, Action::Browse(browse), browse.max_reply()).await?;
+    let token = config.get("token").ok_or(Failure::Refused)?;
+    serde_json::from_slice(&response)
+        .ok()
+        .filter(|listing: &Listing| {
+            listing.valid_for(&entry.schema.kind, browse) && !listing.contains(token)
+        })
+        .ok_or(Failure::Unreadable)
 }
 
 pub(super) async fn edit(entry: &Entry, config: &Config, edit: &Edit) -> Option<()> {
-    let response = exchange(entry, config, Action::Edit(edit)).await?;
+    let response = exchange(entry, config, Action::Edit(edit), MAX_OUTPUT)
+        .await
+        .ok()?;
     (response.as_slice() == EDITED.as_bytes()).then_some(())
 }
 
 // Losing a row can turn an ambiguous login into an apparent unique match.
 // On overflow only, measure the exact savings (including JSON escapes) in
 // the existing buffer. Each row is visited at most once per metadata tier.
-fn encode_listing(mut listing: Listing) -> Option<Zeroizing<Vec<u8>>> {
+// Only a list of all logins may lose rows: it says so and selects nothing.
+fn encode_listing(mut listing: Listing, browse: &Browse) -> Option<Zeroizing<Vec<u8>>> {
+    let max = browse.max_reply();
     let mut bytes = Zeroizing::new(serde_json::to_vec(&listing).ok()?);
-    if bytes.len() <= MAX_VALUE {
+    if bytes.len() <= max {
         return Some(bytes);
     }
-    let mut excess = bytes.len() - MAX_VALUE;
+    let mut excess = bytes.len() - max;
     let mut size = |row: &Choice| {
         bytes.clear();
         serde_json::to_writer(&mut *bytes, row).ok()?;
@@ -221,11 +232,22 @@ fn encode_listing(mut listing: Listing) -> Option<Zeroizing<Vec<u8>>> {
             if excess == 0 {
                 bytes.clear();
                 serde_json::to_writer(&mut *bytes, &listing).ok()?;
-                return (bytes.len() <= MAX_VALUE).then_some(bytes);
+                return (bytes.len() <= max).then_some(bytes);
             }
         }
     }
-    None
+    if !matches!(browse, Browse::AllLogins) {
+        return None;
+    }
+    listing.partial = true;
+    excess += r#""partial":true,"#.len();
+    while excess > 0 {
+        let row = listing.entries.pop()?;
+        excess = excess.saturating_sub(size(&row)? + 1);
+    }
+    bytes.clear();
+    serde_json::to_writer(&mut *bytes, &listing).ok()?;
+    (bytes.len() <= max).then_some(bytes)
 }
 
 #[derive(Serialize)]
@@ -233,61 +255,72 @@ struct Reply<'a> {
     value: &'a str,
 }
 
-fn serve(node: bool) -> Option<()> {
+fn profile(node: bool) -> Option<Registry> {
+    let setting: Setting = serde_json::from_str(&std::env::var(PROFILE).ok()?).ok()?;
+    Some(Registry(vec![setting.open(node)?]))
+}
+
+fn serve(node: bool) -> Result<(), Failure> {
     let stdout = std::io::stdout();
     if stdout.is_terminal() {
-        return None;
+        return Err(Failure::Refused);
     }
-    let setting: Setting = serde_json::from_str(&std::env::var(PROFILE).ok()?).ok()?;
-    let registry = Registry(vec![setting.open(node)?]);
-    let request = read()?;
+    let registry = profile(node).ok_or(Failure::Refused)?;
+    let request = read().ok_or(Failure::Refused)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .ok()?;
+        .map_err(|_| Failure::Exit)?;
     let bytes;
     let reply: &[u8] = if let Some(edit) = &request.edit {
-        let entry = registry.editable(&request.kind, &request.config, edit)?;
+        let entry = registry
+            .editable(&request.kind, &request.config, edit)
+            .ok_or(Failure::Refused)?;
         let Reader::Program { path, .. } = &entry.reader else {
-            return None;
+            return Err(Failure::Refused);
         };
-        runtime.block_on(super::edit::execute(path, &request.config, edit))?;
+        runtime
+            .block_on(super::edit::execute(path, &request.config, edit))
+            .ok_or(Failure::Exit)?;
         EDITED.as_bytes()
     } else if let Some(browse) = &request.browse {
-        let entry = registry.discoverable(&request.kind, &request.config, browse)?;
+        let entry = registry
+            .discoverable(&request.kind, &request.config, browse)
+            .ok_or(Failure::Refused)?;
         let Reader::Program { path, .. } = &entry.reader else {
-            return None;
+            return Err(Failure::Refused);
         };
         let listing = match request.kind.as_str() {
             "op" => runtime.block_on(browse::discover_op(path, &request.config, browse)),
             "dcli" => runtime.block_on(browse::dashlane::discover(path, &request.config, browse)),
-            _ => None,
+            _ => Err(Failure::Refused),
         }?;
-        if listing.contains(request.config.get("token")?) {
-            return None;
+        let token = request.config.get("token").ok_or(Failure::Refused)?;
+        if listing.contains(token) {
+            return Err(Failure::Unreadable);
         }
-        bytes = encode_listing(listing)?;
+        bytes = encode_listing(listing, browse).ok_or(Failure::TooLarge)?;
         &bytes
     } else {
-        let value = Zeroizing::new(runtime.block_on(registry.execute(
-            &request.kind,
-            &request.config,
-            request.reference.as_deref()?,
-        ))?);
-        bytes = Zeroizing::new(serde_json::to_vec(&Reply { value: &value }).ok()?);
+        let reference = request.reference.as_deref().ok_or(Failure::Refused)?;
+        let read = registry.execute(&request.kind, &request.config, reference);
+        let value = Zeroizing::new(runtime.block_on(read).ok_or(Failure::Exit)?);
+        let reply = serde_json::to_vec(&Reply { value: &value });
+        bytes = Zeroizing::new(reply.map_err(|_| Failure::Unreadable)?);
         &bytes
     };
     let mut output = stdout.lock();
-    output.write_all(reply).ok()?;
-    output.flush().ok()
+    output
+        .write_all(reply)
+        .and_then(|()| output.flush())
+        .map_err(|_| Failure::Exit)
 }
 
 /// Internal entry point only. Never initialize tracing, a node or the engine.
 pub fn run_worker(node: bool) -> ExitCode {
-    if serve(node).is_some() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    match serve(node) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => ExitCode::from(failure.code()),
     }
 }
 
@@ -318,6 +351,7 @@ pub async fn smoke() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{MAX_LOGINS, MAX_VALUE};
 
     #[test]
     fn oversized_catalog_keeps_every_match_and_prefers_usernames_to_edit_controls() {
@@ -343,15 +377,14 @@ mod tests {
                         editable: None,
                         kind: None,
                         reference: None,
+                        sites: Vec::new(),
                     }
                 })
                 .collect(),
+            partial: false,
         };
         for logins in [false, true] {
             let input = listing(logins, 100);
-            let bytes = encode_listing(input).expect("legacy rows fit");
-            assert!(bytes.len() <= MAX_VALUE);
-            let output: Listing = serde_json::from_slice(&bytes).expect("listing");
             let browse = if logins {
                 Browse::Logins {
                     origin: "https://example.com".into(),
@@ -361,6 +394,9 @@ mod tests {
                     vault: vault.into(),
                 }
             };
+            let bytes = encode_listing(input, &browse).expect("legacy rows fit");
+            assert!(bytes.len() <= MAX_VALUE);
+            let output: Listing = serde_json::from_slice(&bytes).expect("listing");
             assert!(output.valid_for("op", &browse));
             assert_eq!(output.entries.len(), 100);
             let first = &output.entries[0];
@@ -372,7 +408,20 @@ mod tests {
                 assert!(first.version.is_some() && last.version.is_none());
             }
         }
-        assert!(encode_listing(listing(true, 130)).is_none());
+        let one_site = Browse::Logins {
+            origin: "https://example.com".into(),
+        };
+        assert!(encode_listing(listing(true, 130), &one_site).is_none());
+        // All logins have more room, and past it a list that says it is cut.
+        for (count, cut) in [(130, false), (3000, true)] {
+            let bytes = encode_listing(listing(true, count), &Browse::AllLogins).expect("fits");
+            assert!(bytes.len() <= MAX_LOGINS);
+            let output: Listing = serde_json::from_slice(&bytes).expect("listing");
+            assert!(output.valid_for("op", &Browse::AllLogins));
+            assert_eq!(output.partial, cut);
+            assert_eq!(output.entries.len() < count, cut);
+            assert!(output.entries.len() > 100);
+        }
     }
 
     #[test]

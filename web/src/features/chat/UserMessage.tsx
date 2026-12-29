@@ -1,10 +1,11 @@
 import type { ReactNode, Ref } from "react";
 
 import { cn } from "../../ui";
-import type { Engine, SentImage } from "../connection";
+import type { Engine, SentFile, SentImage } from "../connection";
 import { bubble } from "./bubble";
 import { ImageGallery } from "./ImageGallery";
 import type { Participant } from "./mention";
+import { MessageFiles } from "./MessageFiles";
 import { MessageRow, Sender } from "./MessageRow";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
 
@@ -20,6 +21,8 @@ export function UserMessage({
   text,
   images,
   previews,
+  files,
+  sentFiles,
   from,
   to,
   start,
@@ -36,11 +39,14 @@ export function UserMessage({
   readonly engine: Pick<Engine, "key" | "log">;
   /** Its event, or its ID while it has none. */
   readonly cursor: bigint;
-  /** Null for images alone. */
+  /** Null for images and files alone. */
   readonly text: string | null;
   readonly images: number;
   /** This page's own copies of the images. */
   readonly previews?: readonly SentImage[] | undefined;
+  readonly files: number;
+  /** This page's own copies of the files. */
+  readonly sentFiles?: readonly SentFile[] | undefined;
   readonly from: string | null;
   /** Who it is to; null for the bot of a direct chat alone. */
   readonly to: string | null;
@@ -79,6 +85,16 @@ export function UserMessage({
           count={images}
           previews={previews}
           linked={linked && text === null}
+        />
+      )}
+      {files === 0 ? null : (
+        <MessageFiles
+          engine={engine}
+          cursor={cursor}
+          count={files}
+          sent={sentFiles}
+          linked={linked && text === null && images === 0}
+          onQuickActions={text === null ? onQuickActions : undefined}
         />
       )}
       {text === null ? null : (

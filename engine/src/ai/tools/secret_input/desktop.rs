@@ -236,7 +236,7 @@ impl<'a> Target<'a> {
             .nodes
             .type_secret(node, action.clone(), text, written);
         // The call outlives a cancelled turn, and so must its authorization
-        // and alert. Never wait for the node's answer with a DB lock.
+        // and notice. Never wait for the node's answer with a DB lock.
         let carried = tokio::spawn(async move {
             sent.await.map_err(|_| Fault::Unavailable)?;
             tx.commit().await.map_err(Fault::from)

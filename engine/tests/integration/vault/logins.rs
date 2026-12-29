@@ -15,19 +15,24 @@ async fn offer(
     service: &BrowserService,
     link: &mut Node,
     provider: &Value,
+    first: bool,
 ) -> (Form, Value) {
     setup.store_approvals(setup.bot, &[]).await;
     snapshot(setup, service, BINDING).await;
     setup.store_approvals(setup.bot, &["computer"]).await;
-    let action = json!({"action":"logins","origin":SITE});
-    let accounts = listing(1);
+    let action = json!({"action":"all_logins"});
+    let accounts = on_site(&listing(1));
     let before_reply = async {
         assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
     };
-    let (form, ()) = tokio::join!(
-        Form::request(setup, true, None),
-        reply(link, &action, &accounts, before_reply)
-    );
+    let (form, ()) = tokio::join!(Form::request(setup, true, None), async {
+        reply(link, &action, &accounts, before_reply).await;
+        // Later the engine knows that this version of it has none.
+        if first {
+            let id = format!("{TEAM}/{LOGIN}/1");
+            usernames(link, &[(&id, Value::Null)]).await;
+        }
+    });
     let pending = device(setup, REQUESTS, None).await;
     let text = pending.to_string();
     assert!(!text.contains(TEAM) && !text.contains(LOGIN));
@@ -43,7 +48,7 @@ async fn offer(
             .is_some_and(|id| id.starts_with("op:"))
     );
     assert_eq!(account["provider"], provider["id"]);
-    // Older nodes supply only the title, never a connection-derived username.
+    // Without a username only the title, never one made of the connection.
     assert_eq!(account["name"], "Fixture Login");
     assert_eq!(account["approval"], "ask");
     assert_eq!(account["origin"], SITE);
@@ -178,7 +183,7 @@ async fn private_form_offers_a_live_login_without_search_or_saving() {
         async |setup| {
             let service = setup.browser.serve();
             let (_, mut link, provider) = reader(setup, &[setup.bot]).await;
-            let (form, body) = offer(setup, &service, &mut link, &provider).await;
+            let (form, body) = offer(setup, &service, &mut link, &provider, true).await;
             for (field, value) in [
                 ("once", json!(false)),
                 ("save", json!(true)),
@@ -222,7 +227,7 @@ async fn live_choice_fails_closed_on_site_revision_or_grant_change() {
             let service = setup.browser.serve();
             let (_, mut link, mut provider) = reader(setup, &[setup.bot]).await;
             for removed in [true, false] {
-                let (form, body) = offer(setup, &service, &mut link, &provider).await;
+                let (form, body) = offer(setup, &service, &mut link, &provider, removed).await;
                 device(setup, REQUESTS, Some(&body)).await;
                 if removed {
                     // The selected account no longer lists the bound site.
@@ -244,7 +249,7 @@ async fn live_choice_fails_closed_on_site_revision_or_grant_change() {
                     json!({"status":"failed"})
                 );
             }
-            let (form, body) = offer(setup, &service, &mut link, &provider).await;
+            let (form, body) = offer(setup, &service, &mut link, &provider, false).await;
             provider["bots"] = json!([]);
             let edit = json!({"op":"save_provider","epoch":0,"provider":provider,"values":{}});
             device(setup, VAULT, Some(&edit)).await;
@@ -259,6 +264,51 @@ async fn live_choice_fails_closed_on_site_revision_or_grant_change() {
             .await;
             let text = finished(form.call).await.expect("cancelled");
             private_free(&text);
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_kept_name_shows_on_the_card_but_never_signs_in_by_itself() {
+    isolated(
+        "catalog::logins::a_kept_name_shows_on_the_card_but_never_signs_in_by_itself",
+        async |setup| {
+            let service = setup.browser.serve();
+            let (_, mut link, provider) = reader(setup, &[setup.bot]).await;
+            // On Manual the card opens with this site's only login.
+            let (form, _) = offer(setup, &service, &mut link, &provider, true).await;
+            let cancel = json!({"action":"cancel","id":form.id});
+            device(setup, REQUESTS, Some(&cancel)).await;
+            assert_outcome(setup, form.call, "cancelled").await;
+
+            // On Auto it would be used without asking, but the reader fails.
+            setup.store_approvals(setup.bot, &[]).await;
+            let action = json!({"action":"logins","origin":SITE});
+            let (form, ()) = tokio::join!(
+                Form::open(setup, &service, false, None),
+                answer(
+                    &mut link,
+                    json!({"kind":"op","config":{"token":TOKEN},"browse":action}),
+                    Vec::new(),
+                    async {}
+                )
+            );
+            let pending = device(setup, REQUESTS, None).await;
+            let card = &pending["requests"][0];
+            assert_eq!(card["live_logins_unavailable"], true);
+            assert_eq!(card["items"][0]["name"], "Fixture Login");
+            assert!(flow::uses(setup).await.is_empty());
+
+            // The user can choose it, and it is still read before and after.
+            let body = json!({"id":form.id,"action":"submit",
+                "item_id":card["items"][0]["id"],"once":true});
+            tokio::join!(
+                form.submit(setup, &service, &body, ONCE),
+                resolve(&mut link, 1, &[("password", ONCE)], async {})
+            );
+            assert_eq!(flow::uses(setup).await, [(false, "submitted".to_owned())]);
             service.idle().await;
         },
     )

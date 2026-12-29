@@ -56,7 +56,7 @@ use croffle_engine::notifications::Notifications;
 use croffle_engine::telemetry::Telemetry;
 use croffle_engine::{
     accounts, ai, chat, db, federation, healthcheck, http, logging, node_wire, nodes, outbound,
-    secrets, server, web,
+    script, secrets, server, web,
 };
 use sqlx::PgPool;
 use tokio::net::TcpListener;
@@ -104,6 +104,9 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if matches!(args.as_slice(), [arg] if arg == croffle_provider::WORKER) {
         return croffle_provider::run_worker(false);
+    }
+    if matches!(args.as_slice(), [arg] if arg == script::WORKER) {
+        return script::run_worker();
     }
     start(&args)
 }
