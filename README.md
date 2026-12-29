@@ -2716,8 +2716,18 @@ Browsers and Linux are unchanged.
   unpackaged apps and builds without an update feed and key need a manual
   upgrade.
 
-**Preparing a phone release.** Bump the app version in
-`native/Cargo.toml` and the store build number or Android `versionCode`.
+**Preparing a phone release.** Bump the app version, keeping it the same
+on both platforms:
+
+- **iPhone:** Set `version` in `native/tauri.ios.conf.json`. The iOS build
+  ignores the version in `native/Cargo.toml`. Give every App Store Connect
+  upload of the same version a higher `bundle.iOS.bundleVersion` in that
+  file; it defaults to `version`. Bump before `cargo tauri ios init` and
+  [`setup-push.rb`](native/ios/setup-push.rb), which copies the version
+  into the notification extension. After a later bump regenerate the
+  project or make sure the extension's version matches the app's.
+- **Android:** Set `version` in `native/Cargo.toml` and raise `versionCode`.
+
 The check compares the installed Tauri package version as a semantic
 version, not the store build number or the engine version.
 
