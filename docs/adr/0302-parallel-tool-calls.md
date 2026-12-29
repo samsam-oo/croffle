@@ -15,6 +15,8 @@
     waited beside other calls;
   - [0158](0158-tool-call-bursts-and-chat-rendering.md) item 2: ending a reply
     drops every running call, not just one.
+- Extended by [0315](0315-bounded-mcp-results-with-queries.md) (proposed),
+  only in item 2: `/mcp query` only reads, as `/mcp list` does.
 - Unchanged: which event counts after an `ai_boundary`
   ([0048](0048-replies-split-at-tool-calls-and-compact-tool-steps.md) item 2,
   proposed). An outcome that names its call or approval never did.

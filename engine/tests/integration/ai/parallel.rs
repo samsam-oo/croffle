@@ -7,7 +7,8 @@
 use std::time::Duration;
 
 use croffle_engine::auth::Kind;
-use croffle_engine::chat::Chat;
+use croffle_engine::channels::Channels;
+use croffle_engine::chat::{Chat, schedule};
 use croffle_engine::config::ApprovalMode;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
@@ -379,6 +380,75 @@ async fn stop_ends_every_running_call_and_none_logs_an_outcome_after() {
         assert!(log.texts("error").is_empty(), "{:?}", log.kinds());
         assert_eq!(log.texts("ai_cancelled"), [""], "{provider}");
         assert!(answers(env, provider).is_empty(), "{provider}");
+        setup.finish().await;
+    }
+}
+
+/// The same command sent several times at once, which fails the same way
+/// each time, ends only a turn that nobody watches, and only once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_command_failure_ends_only_an_unwatched_turn() {
+    const FAILED: &str = "gone\n[exit status 2]";
+    for provider in ["codex", "claude"] {
+        let same = |nodes: &[i64]| vec![format!("/run@{} ls missing", nodes[0]); 8];
+        let mut setup = Setup::start(provider, ApprovalMode::Auto, 1, same).await;
+        setup.env.chat = setup.env.chat.clone().with_repeat_stop(Some(6));
+
+        let turn = setup.env.spawn("list it");
+        for _ in 0..8 {
+            let (id, _) = task(&mut setup.nodes[0].1).await;
+            setup.nodes[0].1.answer(id, FAILED, false).await;
+        }
+        done(turn).await;
+        let watched = answers(&setup.env, provider);
+        assert_eq!(watched.len(), 8, "{provider}");
+        assert!(watched.iter().all(|(_, text)| text == FAILED), "{provider}");
+
+        let env = &setup.env;
+        sqlx::query(
+            "WITH a AS (INSERT INTO croffle.approvals \
+                 (session_id, requested_by, action, state, decided_by, decided_at) \
+                 VALUES ($1, $2, '/schedule', 'approved', $2, now()) RETURNING id) \
+             INSERT INTO croffle.schedules (session_id, device_id, approval_id, kind, body, \
+                 due_at, zone, recurrence) \
+             SELECT $1, $2, id, 'prompt', 'list it', \
+                 date_trunc('second', now()) - interval '1 second', 'UTC', 'once' FROM a",
+        )
+        .bind(env.session)
+        .bind(env.device)
+        .execute(&env.pool)
+        .await
+        .expect("add a due prompt");
+        let before = env.events.latest().await.expect("latest cursor");
+        let chat = env.chat.clone();
+        let pass = tokio::spawn(async move { schedule::pass(&chat, &Channels::default()).await });
+        for failure in 1..=6 {
+            if failure == 6 {
+                // The CLI has all it gets before the turn ends.
+                wait_until(|| answers(&setup.env, provider).len() == 8 + 5).await;
+            }
+            let (id, _) = task(&mut setup.nodes[0].1).await;
+            setup.nodes[0].1.answer(id, FAILED, false).await;
+        }
+        let passed = tokio::time::timeout(WAIT, pass).await.expect("in time");
+        assert_eq!(passed.expect("pass joined"), Ok(1), "{provider}");
+
+        let env = &setup.env;
+        env.fakes.assert_stopped(provider, "alpha").await;
+        let turn = Turn::after(&env.events, before, env.session).await;
+        turn.assert_failed("runaway");
+        assert_eq!(turn.texts("ai_failed"), ["runaway"], "{provider}");
+        assert_eq!(turn.texts("result"), ["Command failed"; 6], "{provider}");
+        assert!(turn.fallbacks().is_empty(), "{provider}");
+        let answers = answers(env, provider);
+        let noted: Vec<_> = answers.iter().filter(|(_, text)| text != FAILED).collect();
+        assert_eq!((answers.len(), noted.len()), (13, 1), "{provider}");
+        assert!(noted[0].1.starts_with(FAILED), "{provider}: {noted:?}");
+        assert_eq!(env.ai_turn().await, None, "{provider}");
+
+        env.fakes.plan(provider, TOKEN_A, "reply");
+        let next = env.say("still there?").await;
+        assert_eq!(next.terminal().0, "assistant", "{provider}");
         setup.finish().await;
     }
 }

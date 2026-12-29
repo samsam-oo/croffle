@@ -50,7 +50,9 @@ the sign-in prompt is unverified until the
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (a
   [Fast mode](#models-effort-and-fast-mode) run instead turns off
   telemetry, error reporting, feedback, and feature flags one by one, so
-  the CLI can ask its vendor whether Fast mode is available); its
+  the CLI can ask its vendor whether Fast mode is available). A Claude Code
+  run that gets a prompt also has `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+  ([when it compacts](#when-a-turn-is-compacted)). Its
   working directory is
   an empty, read-only `work` directory outside every profile. A chat run
   (never a login or status check) also gets the
@@ -474,6 +476,16 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   tool carries `readOnlyHint`, which is only a scheduling hint; Codex does
   so by itself. Replies in Discord and Slack still run one call at a time
   ([0302](adr/0302-parallel-tool-calls.md), proposed).
+- **Large MCP results.** The model gets at most 8,000 characters of the answer
+  to one `/mcp call`: whole records from the start of each list and the start
+  of long texts, with how much there is in all. The engine keeps the whole
+  result in memory for an hour, only for that bot in that chat, and the bot
+  reads the rest with `/mcp query` without calling the server again. A
+  restart of the engine drops what is kept. `CROFFLE_MCP_RESULT_BUDGET`
+  changes the 8,000, from 3,000 to 32,768; `0` leaves only the 32 KiB limit
+  of every answer, and anything else means 8,000
+  ([reference](documents.md#results-that-are-cut),
+  [ADR 0315](adr/0315-bounded-mcp-results-with-queries.md), proposed).
 - **Too many tool calls.** A reply starts with room for 8 `croffle` calls
   across all tools and regains one every 2 seconds, up to 8.
   An excess `croffle` call does not run or leave a tool event; the CLI
@@ -498,6 +510,21 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   then post nothing
   ([ADR 0156](adr/0156-stop-replies-that-run-away-with-tool-calls.md)
   and [ADR 0158](adr/0158-tool-call-bursts-and-chat-rendering.md), proposed).
+- **The same command failing again and again.** Only in replies nobody waits
+  for: scheduled prompts, check-backs, work for another bot and its report,
+  notices, and the automatic turn after a background command. When the same
+  `/run` or `/job start` command fails on the same node with the same output
+  5 times in a row, the CLI is told to change its approach or stop. At 20 the
+  reply ends like one with too many tool calls, with the same code and
+  message. A success, another command or another failure starts the count
+  again, and so does a run that proves nothing: a time limit, a cut output, a
+  node that is lost or an output that is withheld. Other actions in between
+  change nothing. Replies to a message of yours, in the app, Discord, Slack
+  or a connected app, are not counted.
+  `CROFFLE_UNATTENDED_REPEAT_STOP` changes the 20, from 2 to 1000, or turns
+  the note and the stop off with `off`; anything else means 20
+  ([ADR 0313](adr/0313-repeated-command-failures-in-unattended-turns.md),
+  proposed).
 - If the engine itself hits an internal error (a panic) while handling a
   reply, it stops that reply's CLI and ends the turn with `ai_failed`
   `unavailable`, or `ai_cancelled` if a cancel was already requested.
@@ -598,11 +625,16 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md),
   proposed). Active skills
   of the bot travel separately, as a `<croffle-skills>` block before
-  the user's message on every chat turn while one is active. After it, a
+  the user's message. After it, a
   `<croffle-services>` block names the services the bot can reach with
   `/mcp`, so that it looks there before it opens a browser
   ([ADR 0111](adr/0111-find-service-tools-by-query-before-the-browser.md),
-  proposed; [documents.md](documents.md#service-names-in-a-turn)).
+  proposed; [documents.md](documents.md#service-names-in-a-turn)). A new CLI
+  session gets both, a resumed one only a list that changed or that a
+  compaction may have dropped, so that they do not add up over a long chat
+  ([ADR 0312](adr/0312-skill-and-service-lists-only-when-they-change.md),
+  proposed). In the rest of a turn during which the CLI compacted, the bot
+  may lack them until the next message.
 - **Automatic reviews.** Two minutes after a bot's newest reply in a direct
   chat or in Discord, or once
   six turns wait, the engine runs a separate one-shot review, **Capture**,
@@ -753,12 +785,38 @@ Recall makes no model call of its own, but adds up to 6 KiB of text to a
 message that has matches. Those tokens count like the rest of your message
 and stay in the AI session.
 
+#### When a turn is compacted
+
+A turn with many tool calls sends its whole context with each of them, and
+only the CLI can shorten it before the turn ends. The engine tells Claude
+Code at what size to do so, for every run that gets a prompt, prepared
+processes and `/compact` forks included
+([ADR 0316](adr/0316-compact-claude-turns-at-a-set-size.md), proposed):
+
+| Model | Size |
+| --- | --- |
+| `claude-opus-5-6`, `claude-opus-5-5[1m]`, `claude-sonnet-5-5[1m]` | 1,000,000 tokens |
+| Any other, and the CLI's default | 200,000 tokens |
+
+A model name with brackets can't be chosen in croffle yet.
+
+`CROFFLE_CLAUDE_AUTOCOMPACT` in the engine's environment sets one size for
+all models: a plain token count, raised or lowered to between 100000 and
+1000000. `auto` or `off` leaves the size to the CLI; neither turns its
+compaction off. Anything else is ignored with a warning in the log. A size
+above the model's own window has no effect.
+
+Codex gets no size and compacts by its own rules.
+
 #### When the engine prepares context
 
 The engine uses the latest usage the CLI reports for the turn, not the
 session's cumulative usage. Claude Code input can include tokens read
-from or written to its cache. Percentages below need a reported context
-window. The shortest applicable idle delay wins:
+from or written to its cache. For Claude Code the window below is the one
+it reports or the [size set for the turn](#when-a-turn-is-compacted),
+whichever is smaller: with 200,000 tokens set, 10 seconds from 140,000 and
+1 second from 160,000, even on a model with a million. Codex needs a
+reported window. The shortest applicable idle delay wins:
 
 | CLI | Last reading | Idle delay and action |
 | --- | --- | --- |
@@ -815,6 +873,51 @@ and check the state of a task before asking the bot to continue it.
 See [security and storage](security.md#direct-chat-context) and proposed
 [ADR 0191](adr/0191-context-compaction-in-direct-chats.md). Real provider
 behavior, cache reuse, latency and charges are unverified.
+
+### Token use
+
+The engine keeps one row in `croffle.ai_usage` for every CLI run that was
+handed its prompt or reported usage: each account tried in a turn, reviews,
+helper runs and compactions too
+([ADR 0314](adr/0314-token-use-of-every-ai-run.md), proposed). There is no
+view in the app and no API; read it with SQL.
+
+| Column | Meaning |
+| --- | --- |
+| `started_at`, `ended_at` | When the run started and ended |
+| `kind` | `chat`, `group`, `guest`, `connected` (an app), `scheduled`, `automatic` (work and messages between bots, notices, ended background commands), `channel`, `people`, `capture`, `learning`, `dream`, `helper` or `compaction` |
+| `outcome` | `ok`, `failed` (also at the run's time limit), or `cancelled` for one stopped from outside |
+| `bot_id`, `session_id`, `turn_id`, `account_id` | Where it belongs; empty where it belongs to none, and `account_id` also once the account is removed. `turn_id` is the cursor of `ai_started` |
+| `provider`, `model`, `effort` | As chosen; for the CLI's default the model it named and no effort |
+| `calls` | Model calls the engine saw |
+| `input_tokens` | Input neither read from nor written to the cache |
+| `cache_write_tokens`, `cache_read_tokens` | Input written to and read from the cache |
+| `output_tokens` | Output, reasoning included |
+| `reasoning_tokens` | Reasoning alone |
+| `context_tokens`, `window_tokens` | Context after the last call, and the window |
+| `tool_calls` | `croffle` calls and web operations |
+
+Counts are sums over the run's calls. An empty count was not reported; it is
+never 0 or an estimate. Not included, because the CLI doesn't report them per
+run, are Claude Code's side calls: the summary of a compaction during a turn
+and the model that reads web pages. The rows hold no text, commands or
+credentials, and they are not deleted automatically.
+
+Tokens by day, bot, kind and model over the last two weeks:
+
+```sql
+SELECT date_trunc('day', u.started_at)::date AS day,
+       COALESCE(b.name, '-') AS bot, u.kind, u.provider, u.model,
+       count(*) AS runs, sum(u.calls) AS calls,
+       sum(u.input_tokens) AS input, sum(u.cache_write_tokens) AS cache_write,
+       sum(u.cache_read_tokens) AS cache_read, sum(u.output_tokens) AS output,
+       count(*) FILTER (WHERE u.input_tokens IS NULL) AS runs_without_counts
+FROM croffle.ai_usage u
+LEFT JOIN croffle.bot_records b ON b.id = u.bot_id
+WHERE u.started_at >= now() - interval '14 days'
+GROUP BY 1, b.id, b.name, u.kind, u.provider, u.model
+ORDER BY 1 DESC, sum(u.cache_read_tokens) DESC NULLS LAST;
+```
 
 ### Without Docker
 
@@ -1658,7 +1761,8 @@ proposed; bot work then starts once more in a new turn),
 order, or the device was
 revoked), `limited` (every account rate limited or out of quota, or the
 4 MiB reply budget was reached), `runaway` (it made
-[too many tool calls](#limits)); `invalid`, `forbidden`, and `conflict`
+[too many tool calls](#limits), or repeated one failing command with nobody
+waiting); `invalid`, `forbidden`, and `conflict`
 are rare.
 
 A chat message sent while an earlier one of the same conversation is
@@ -1818,6 +1922,7 @@ proposed):
 | `/shell <op>` | `purpose`, `programs`, `more`, in this order; see [below](#purpose-of-a-command) ([0285](adr/0285-purpose-and-programs-of-shell-commands.md), proposed) |
 | `/mcp tools` | `service`, `page` (from 1), or `continued` (`true`) instead of a page the engine cannot tell; with a `query` only `service` ([0111](adr/0111-find-service-tools-by-query-before-the-browser.md), proposed) |
 | `/mcp call` | `service`, `tool` |
+| `/mcp query` | `service`: whose held result is read; never the handle or the query ([0315](adr/0315-bounded-mcp-results-with-queries.md), proposed) |
 | `/memory read`, `edit`, `link` | `scope`: `soul`, `user`, `memory`, or `thread` |
 | `/doc context` | `scope`: always `context`; it marks a call whose success is logged as `ok`, which older ones without it are not |
 | `/browser open`, `new_tab`, also `/browser@<node>` | `host`: a public name such as `example.com` or `www.example.com`; one with another subdomain is left out |

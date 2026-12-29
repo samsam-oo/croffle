@@ -10,7 +10,8 @@
 //! commands.
 //! `tools` answers one page of a server's `tools/list`, or with a `query`
 //! the few of its tools that match (see [`search`]), and `call` runs
-//! one of its `tools/call`. The turn's bot is the only scope: an ID that
+//! one of its `tools/call`; `query` reads the result of an earlier call that
+//! was cut (see below). The turn's bot is the only scope: an ID that
 //! is not assigned to it is `Invalid`, whatever server it names. So is that
 //! of a server called by a node the bot may not use: below, assigned means
 //! that both the server and its node are for the bot.
@@ -29,17 +30,18 @@
 //! A direct server, registered with the command its node runs, starts that
 //! program for every request. So its `tools` is decided like a `call`, each
 //! page anew, and both approvals show the exact command and arguments in
-//! place of the URL. `list` and the `tools` of anything else are never
-//! gated.
+//! place of the URL. `list`, `query`, and the `tools` of anything else are
+//! never gated.
 //!
-//! `tools` and `call` without an approval log their own `ai_tool` event
-//! before anything is sent: `/mcp tools`
-//! or `/mcp call`, followed for a request that names an assigned target by a
+//! `tools`, `call`, and `query` without an approval log their own `ai_tool`
+//! event before anything is sent or read: `/mcp tools`, `/mcp call`, or
+//! `/mcp query`, followed for a request that names an assigned target, or a
+//! result of one, by a
 //! [`Detail`] in JSON. That holds the server's registered name or the
 //! account's app, never the account's own name or identity, with the tool's
-//! name or the page, none for a query; never an ID, URL, command, query,
-//! argument, or answer. What does not look safe is left out, and a request
-//! refused before that logs the operation alone.
+//! name or the page, none for a query; never an ID, handle, URL, command,
+//! query, argument, or answer. What does not look safe is left out, and a
+//! request refused before that logs the operation alone.
 //!
 //! A server the user connected with OAuth (see [`store`]) is used with its
 //! grant, else anonymously. Which grant, by its generation, is fixed when
@@ -69,19 +71,31 @@
 //! server's own `nextCursor` on unchanged. One without `p<page>:`, as older
 //! engines gave, is still read; its page is unknown, and so are the ones
 //! after it. A call result keeps `isError`, its text, resource
-//! links, and text resources; image, audio, and blob data is omitted, and
-//! a result that does not fit is cut with `truncated`. With a token, any
-//! string or key of the answer that holds it, credential-shaped or not, is
-//! withheld whole before the projection.
+//! links, and text resources; image, audio, and blob data is omitted. With a
+//! token, any string or key of the answer that holds it, credential-shaped or
+//! not, is withheld whole before the projection.
+//!
+//! The answer of a `call` has a budget of characters ([`shape::budget`]),
+//! and `structuredContent` that repeats the one text block is sent alone. An
+//! answer over the budget is cut by [`shape`], and the whole of what passed
+//! the projection is [`held`] for the bot and the chat of the call, in
+//! memory and for a while. `query` selects of it with an expression (see
+//! [`query`]) or reads a text on, under the same budget, and never asks the
+//! server again. The server or account must still be assigned to the bot, and
+//! be the one that answered, with the same address or command, caller, and
+//! sign-in. That and the checks of a call pass again before anything is
+//! answered; a handle that is unknown, expired, or not this bot's in this
+//! chat is `Invalid`.
 
 use std::borrow::Cow;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use croffle_proto::MAX_CHAT_TEXT_BYTES;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{cut, parse, size};
+use super::{parse, size};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::guard;
@@ -92,11 +106,17 @@ use crate::mcp::{self, Server};
 use crate::settings::MAX_MCP_NAME_BYTES;
 
 mod accounts;
+mod held;
+mod query;
 mod search;
 pub(in crate::ai) mod services;
+mod shape;
 
+use held::{Held, MAX_RESULT, Scope};
+use query::Problem;
 pub(super) use search::Catalogs;
 use search::Query;
+use shape::Answers;
 
 /// How the agent's `croffle` tool uses `/mcp`.
 pub(super) const HELP: &str = "/mcp <JSON object> uses the MCP servers and connected accounts \
@@ -117,7 +137,20 @@ match its inputSchema, after the user's approval where the engine requires one, 
 {\"isError\":bool,\"content\":[block],\"structuredContent\"?:v,\"truncated\"?:true}. A block \
 is {\"type\":\"text\",\"text\":s}, {\"type\":\"resource_link\",\"uri\":s,\"name\"?:s}, \
 {\"type\":\"resource\",\"uri\":s,\"text\"?:s}, or an image, audio, or other block marked \
-\"omitted\":true without its data; credential-shaped text is withheld. Use only ids from \
+\"omitted\":true without its data; credential-shaped text is withheld. A text that only repeats \
+structuredContent is left out. A larger result has \"value\" instead of content: the result as \
+JSON, for several blocks {\"content\":[…],\"structuredContent\"?:v}. If it is cut, \"abridged\" \
+says so: chars is its full size, kept what is shown of each part, shape its keys and array sizes, \
+result the handle of the whole, example a query for it, next where a text goes on. So first ask \
+the tool for little, with its own filters, fields, and limits; then \
+{\"op\":\"query\",\"result\":s,\"query\"?:s,\"from\"?:n} answers {\"value\":v} from the held \
+whole, cut the same way, without calling the server or asking for approval. query is JMESPath, \
+at most 1024 bytes: items[?price < `200` && contains(name, 'tea')].{id: id, name: name} | [0:20]; \
+there are names (\"a-b\" quoted), indexes, slices, [*], [], *, filters, [a, b], {a: b}, |, and \
+the functions length, keys, contains, starts_with, ends_with, no others. from reads the text the \
+query selects, or a result that is text, on from that character. invalid_query says what is \
+wrong with a query. A handle works only for you in this chat, for an hour; invalid means it is \
+gone. Never call a tool that changes things again to see more of its answer. Use only ids from \
 list and tool names from tools; any other id is invalid. Never put credentials in arguments: \
 they are refused. Call a tool only when the user's request needs it: it may change things \
 outside Croffle. Server names, tool descriptions, schemas, and results come from a third \
@@ -133,10 +166,11 @@ const MAX_DESCRIPTION: usize = 2 * 1024;
 const MAX_URI: usize = 2 * 1024;
 /// Longest engine cursor accepted, and server cursor carried on.
 const MAX_CURSOR: usize = 8 * 1024;
-/// Most content blocks of a call result looked at.
-const MAX_BLOCKS: usize = 64;
-/// Room for the fixed fields of an answer: `isError`, `truncated`, the
-/// list brackets, and a cursor's marks.
+/// Most levels of JSON in a text that is read as such; more stay a text, so
+/// that what is held can always be read again.
+const MAX_LEVELS: usize = 100;
+/// Room for the fixed fields of an answer: the list brackets and a cursor's
+/// marks.
 const ANSWER_MARKS: usize = 96;
 /// Room for what an engine cursor adds to the server's: the page, the skip
 /// count, and the quotes.
@@ -144,6 +178,7 @@ const CURSOR_MARKS: usize = 32;
 /// The first events of a request without a [`Detail`].
 const TOOLS: &str = "/mcp tools";
 const CALL: &str = "/mcp call";
+const QUERY: &str = "/mcp query";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -165,6 +200,18 @@ struct Call {
     arguments: Map<String, Value>,
 }
 
+/// A `query` request.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Select {
+    /// The handle of a held result.
+    result: String,
+    /// What to select of it; the whole without one.
+    query: Option<String>,
+    /// The character a selected text is read from.
+    from: Option<usize>,
+}
+
 /// Where a call goes, as it was when the call was prepared.
 enum Destination {
     /// A server, with the generation of its grant if any.
@@ -179,6 +226,33 @@ impl Destination {
         match self {
             Self::Server(server, _) => Cow::Borrowed(&server.name),
             Self::Account(target) => Cow::Owned(accounts::app_name(&target.account.app)),
+        }
+    }
+
+    fn id(&self) -> &str {
+        match self {
+            Self::Server(server, _) => &server.id,
+            Self::Account(target) => &target.account.id,
+        }
+    }
+
+    /// Whether both reach the same service in the same way with the same
+    /// sign-in, whatever it is called now and whoever else may use it.
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Server(one, grant), Self::Server(two, other)) => {
+                one.id == two.id
+                    && one.url == two.url
+                    && one.stdio == two.stdio
+                    && one.node_id == two.node_id
+                    && grant == other
+            }
+            (Self::Account(one), Self::Account(two)) => {
+                one.account.id == two.account.id
+                    && one.account.generation == two.account.generation
+                    && one.account.connection_id == two.account.connection_id
+            }
+            _ => false,
         }
     }
 }
@@ -248,7 +322,8 @@ pub(super) async fn gated(
 }
 
 /// Runs one `/mcp` request of the turn's bot. Faults: `Invalid` for a
-/// malformed request, an id not assigned to the bot, a bad cursor or query, or
+/// malformed request, an id not assigned to the bot, a handle that names no
+/// result for it here, a bad cursor or query, or
 /// a request whose approval text would be over [`MAX_CHAT_TEXT_BYTES`];
 /// `Forbidden` for a denied approval or a server unassigned or edited
 /// meanwhile; `Unavailable` for a malformed server answer; `Limited` for a
@@ -271,6 +346,7 @@ pub(super) async fn execute(
         "list" => Ok(list(context, body).await),
         "tools" => tools(context, focus, parse(body), gated).await,
         "call" => call(context, parse(body)).await,
+        "query" => reread(context, parse(body)).await,
         _ => Ok(Err(Fault::Invalid)),
     }
 }
@@ -361,13 +437,14 @@ fn tools_label(service: &str, position: &Position<'_>) -> String {
     .label(TOOLS)
 }
 
-/// The first event of a `tools` request with a query.
-fn search_label(service: &str) -> String {
+/// The first event of a request of kind `base` that names only its
+/// `service`: `tools` with a query, or a `query`.
+fn service_label(base: &str, service: &str) -> String {
     Detail {
         service: safe_service(service),
         ..Detail::default()
     }
-    .label(TOOLS)
+    .label(base)
 }
 
 /// The first event of a call of `tool` of `service`.
@@ -480,11 +557,28 @@ async fn send(
     outcome.map(|result| withhold_token(result, &token))
 }
 
-/// `value` with every string and object key that contains `token` replaced
+/// Whether `text` contains `token`, also escaped in a text that is JSON,
+/// which a held result spells out.
+fn echoes(text: &str, token: &str) -> bool {
+    fn within(value: &Value, token: &str) -> bool {
+        match value {
+            Value::String(text) => text.contains(token),
+            Value::Array(items) => items.iter().any(|item| within(item, token)),
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(name, value)| name.contains(token) || within(value, token)),
+            Value::Null | Value::Bool(_) | Value::Number(_) => false,
+        }
+    }
+    text.contains(token)
+        || (text.contains('\\') && decoded(text).is_some_and(|value| within(&value, token)))
+}
+
+/// `value` with every string and object key that [`echoes`] `token` replaced
 /// whole by [`guard::WITHHELD`].
 fn withhold_token(value: Value, token: &str) -> Value {
     let text = |text: String| {
-        if text.contains(token) {
+        if echoes(&text, token) {
             guard::WITHHELD.to_owned()
         } else {
             text
@@ -546,7 +640,7 @@ async fn tools(
     .await;
     if !manual {
         let label = match &resolved {
-            Ok((destination, _, Some(_), _)) => search_label(&destination.service()),
+            Ok((destination, _, Some(_), _)) => service_label(TOOLS, &destination.service()),
             Ok((destination, position, None, _)) => tools_label(&destination.service(), position),
             Err(_) => TOOLS.to_owned(),
         };
@@ -800,22 +894,112 @@ async fn call(
     settled(context, decider, approval, answered).await
 }
 
-/// Sends `call` to `destination` for `device` and projects its result.
+/// Answers a `query` of a held result, logged here first; the outer fault as
+/// for [`execute`].
+async fn reread(
+    context: &super::Context<'_>,
+    request: Result<Select, Fault>,
+) -> Result<Result<Value, Fault>, Fault> {
+    let resolved = async {
+        let request = request?;
+        if request.query.is_none() && request.from.is_none() {
+            return Err(Fault::Invalid);
+        }
+        let held = held::find(&Scope::of(context), &request.result).ok_or(Fault::Invalid)?;
+        let source = destination(context, held.source.id()).await?;
+        if !source.same(&held.source) {
+            return Err(Fault::Invalid);
+        }
+        Ok((request, held, source))
+    }
+    .await;
+    let label = match &resolved {
+        Ok((.., source)) => service_label(QUERY, &source.service()),
+        Err(_) => QUERY.to_owned(),
+    };
+    super::logged(context, &label).await?;
+    let (request, held, source) = match resolved {
+        Ok(resolved) => resolved,
+        Err(fault) => return Ok(Err(fault)),
+    };
+    let selected =
+        tokio::task::spawn_blocking(move || select(&request, &held, shape::budget())).await;
+    let live = match &source {
+        Destination::Server(server, grant) => {
+            live(context, context.device, server, grant.as_deref()).await
+        }
+        Destination::Account(target) => accounts::live(context, context.device, target).await,
+    };
+    Ok(live.and_then(|()| selected.map_err(|_| Fault::Unavailable)?))
+}
+
+/// What `request` selects of the result `held`, within `budget`: `value`,
+/// with `abridged` when it is cut, or `invalid_query` with what helps to
+/// write a better one.
+fn select(request: &Select, held: &Held, budget: usize) -> Result<Value, Fault> {
+    let whole: Value = serde_json::from_str(&held.whole).map_err(|_| Fault::Unavailable)?;
+    let from = request.from.unwrap_or_default();
+    let selected = chosen(&whole, request.query.as_deref()).and_then(|value| match value {
+        Value::String(text) if from > 0 => Ok(text.chars().skip(from).collect::<String>().into()),
+        value if request.from.is_none() || value.is_string() => Ok(value),
+        _ => Err(Problem::running(
+            "from reads a text on, and the query selects none",
+        )),
+    });
+    let mut answer = match selected {
+        Ok(value) => json!({ "value": value }),
+        Err(problem) => {
+            return Ok(json!({
+                "invalid_query": problem.to_string(),
+                "shape": shape::shape(&whole, held.parts),
+                "example": shape::example(&whole, held.parts),
+            }));
+        }
+    };
+    if shape::fits(&answer, budget) {
+        return Ok(answer);
+    }
+    let value = answer["value"].take();
+    let answers = Answers::Query {
+        result: &request.result,
+        from,
+    };
+    Ok(shape::cut(&value, &value.to_string(), &answers, budget))
+}
+
+/// What `query` selects of `value`, at most [`MAX_RESULT`] bytes.
+fn chosen(value: &Value, query: Option<&str>) -> Result<Value, Problem> {
+    let query = query::Query::parse(query.unwrap_or("@"))?;
+    let found = query.run(value)?;
+    shape::measured(&found, usize::MAX, MAX_RESULT)
+        .and_then(|_| serde_json::to_value(&found).ok())
+        .ok_or(Problem::running("the query selects too much"))
+}
+
+/// Sends `call` to `destination` for `device` and projects its result, which
+/// is held where its answer is cut.
 async fn dispatch(
     context: &super::Context<'_>,
     device: i64,
     destination: Destination,
     call: Call,
 ) -> Result<Value, Fault> {
-    match destination {
+    let result = match &destination {
         Destination::Server(server, grant) => {
             let grant = grant.as_deref();
             let params = params(call);
-            send(context, device, &server, grant, "tools/call", params).await
+            send(context, device, server, grant, "tools/call", params).await
         }
-        Destination::Account(target) => accounts::execute(context, device, &target, call).await,
-    }
-    .map(project_call)
+        Destination::Account(target) => accounts::execute(context, device, target, call).await,
+    }?;
+    Ok(project_call(result, shape::budget(), |whole, parts| {
+        let held = Held {
+            whole,
+            parts,
+            source: destination,
+        };
+        held::hold(Scope::of(context), held)
+    }))
 }
 
 /// Checks a call and refuses, before asking anyone, what could not be
@@ -919,11 +1103,17 @@ fn params(call: Call) -> Value {
     json!({ "name": call.name, "arguments": call.arguments })
 }
 
-/// The answer of a `tools/call` `result`: `isError`, its content blocks
-/// in order while they fit, cutting the text of the first one that does
-/// not, then `structuredContent` when it still fits; `truncated` marks
-/// anything left out or cut. A result that is no object is an empty error.
-fn project_call(result: Value) -> Value {
+/// The answer of a `tools/call` `result` within `budget`: `isError`, its
+/// content blocks, and `structuredContent`, which takes the place of a single
+/// text block with the same JSON. One that does not fit has instead a `value`
+/// (see [`merged`]), whole when that is short enough, else cut by [`shape`]
+/// after `hold` was given all of it, with whether it is several parts, and
+/// answered its handle. A result that is no object is an empty error.
+fn project_call(
+    result: Value,
+    budget: usize,
+    hold: impl FnOnce(Arc<str>, bool) -> Option<String>,
+) -> Value {
     let Value::Object(mut result) = result else {
         return json!({ "isError": true, "content": [] });
     };
@@ -931,56 +1121,90 @@ fn project_call(result: Value) -> Value {
         .get("isError")
         .and_then(Value::as_bool)
         .unwrap_or_default();
-    let items = match result.remove("content") {
+    let mut items = match result.remove("content") {
         Some(Value::Array(items)) => items,
         _ => Vec::new(),
     };
-    let mut truncated = items.len() > MAX_BLOCKS;
-    let mut room = super::MAX_DOC_ANSWER - ANSWER_MARKS;
-    let mut content = Vec::new();
-    for item in items.into_iter().take(MAX_BLOCKS) {
-        let mut block = block(item);
-        let cost = size(&block) + 1;
-        if cost <= room {
-            room -= cost;
-            content.push(block);
-            continue;
-        }
-        truncated = true;
-        // Keep what fits of the first text that does not fit whole.
-        let text = match &mut block {
-            Value::Object(fields) => match fields.get_mut("text") {
-                Some(Value::String(text)) => Some(std::mem::take(text)),
-                _ => None,
-            },
-            _ => None,
+    let structured = result
+        .remove("structuredContent")
+        .filter(|structured| !structured.is_null());
+    if let ([only], Some(structured)) = (&items[..], &structured)
+        && only["type"] == "text"
+        && only["text"].as_str().and_then(decoded).as_ref() == Some(structured)
+    {
+        items.clear();
+    }
+    let content: Vec<Value> = items.into_iter().map(block).collect();
+    let mut answer = json!({ "isError": is_error, "content": content });
+    if let Some(structured) = structured {
+        answer["structuredContent"] = sanitized(&structured);
+    }
+    if shape::fits(&answer, budget) {
+        return answer;
+    }
+    let (value, parts) = merged(answer);
+    let mut answer = json!({ "isError": is_error, "value": value });
+    if shape::fits(&answer, budget) {
+        return answer;
+    }
+    let value = answer["value"].take();
+    let whole: Arc<str> = value.to_string().into();
+    let handle = hold(Arc::clone(&whole), parts);
+    let answers = Answers::Call {
+        result: handle.as_deref(),
+        parts,
+        is_error,
+    };
+    shape::cut(&value, &whole, &answers, budget)
+}
+
+/// The projected `answer` of a call as one value, and whether it has several
+/// parts: a single text block or `structuredContent` by itself, else an
+/// object of all blocks and `structuredContent`. A text that is JSON becomes
+/// that JSON.
+fn merged(mut answer: Value) -> (Value, bool) {
+    let mut content = match answer["content"].take() {
+        Value::Array(content) => content,
+        _ => Vec::new(),
+    };
+    for block in &mut content {
+        let value = match block["text"].as_str() {
+            Some(text) => decoded(text).map_or_else(|| text.into(), |value| sanitized(&value)),
+            None => continue,
         };
-        if let Some(text) = text {
-            let budget = room.saturating_sub(size(&block) + 1);
-            let kept = cut(&text, budget);
-            if !kept.is_empty() {
-                block["text"] = kept.into();
-                room = room.saturating_sub(size(&block) + 1);
-                content.push(block);
-            }
-        }
-        break;
-    }
-    let mut answer = Map::new();
-    answer.insert("isError".to_owned(), is_error.into());
-    answer.insert("content".to_owned(), content.into());
-    if let Some(structured) = result.remove("structuredContent") {
-        let structured = sanitized(&structured);
-        if !truncated && size(&structured) + 24 <= room {
-            answer.insert("structuredContent".to_owned(), structured);
+        if block["type"] == "text" {
+            *block = value;
         } else {
-            truncated = true;
+            block["text"] = value;
         }
     }
-    if truncated {
-        answer.insert("truncated".to_owned(), true.into());
+    match (answer.get_mut("structuredContent"), content.len()) {
+        (Some(structured), 0) => (structured.take(), false),
+        (None, 1) => (content.remove(0), false),
+        (Some(structured), _) => {
+            let structured = structured.take();
+            let value = json!({ "content": content, "structuredContent": structured });
+            (value, true)
+        }
+        (None, _) => (json!({ "content": content }), true),
     }
-    Value::Object(answer)
+}
+
+/// The array or object that `text` is the JSON of, at most [`MAX_LEVELS`]
+/// deep.
+fn decoded(text: &str) -> Option<Value> {
+    fn within(value: &Value, levels: usize) -> bool {
+        match (value, levels.checked_sub(1)) {
+            (Value::Array(items), Some(left)) => items.iter().all(|item| within(item, left)),
+            (Value::Object(fields), Some(left)) => fields.values().all(|item| within(item, left)),
+            (Value::Array(_) | Value::Object(_), None) => false,
+            _ => true,
+        }
+    }
+    text.trim_start().starts_with(['[', '{']).then_some(())?;
+    serde_json::from_str(text)
+        .ok()
+        .filter(|value| within(value, MAX_LEVELS))
 }
 
 /// One content block without data, links, or text beyond what MCP defines.
@@ -1199,7 +1423,15 @@ mod tests {
             tools_label("Gmail", &at("0:secret-page")),
             r#"/mcp tools {"service":"Gmail","continued":true}"#
         );
-        assert_eq!(search_label("Gmail"), r#"/mcp tools {"service":"Gmail"}"#);
+        assert_eq!(
+            service_label(TOOLS, "Gmail"),
+            r#"/mcp tools {"service":"Gmail"}"#
+        );
+        assert_eq!(
+            service_label(QUERY, "Gmail"),
+            r#"/mcp query {"service":"Gmail"}"#
+        );
+        assert_eq!(service_label(QUERY, "https://mcp.example.com"), QUERY);
         assert_eq!(
             call_label("Tickets \"prod\"", "create.ticket-2"),
             r#"/mcp call {"service":"Tickets \"prod\"","tool":"create.ticket-2"}"#
@@ -1251,9 +1483,221 @@ mod tests {
 
     #[test]
     fn only_a_tools_own_failure_is_recorded_as_failed() {
-        let answer = |error: bool| project_call(json!({ "isError": error, "content": [] }));
-        assert_eq!(outcome(&answer(true)), super::super::MCP_FAILED);
-        assert_eq!(outcome(&answer(false)), "ok");
+        let long = "x".repeat(9000);
+        for text in ["short", &long] {
+            let content = json!([{ "type": "text", "text": text }]);
+            let answer = |error: bool| {
+                let result = json!({ "isError": error, "content": content });
+                projected(result).0
+            };
+            assert_eq!(outcome(&answer(true)), super::super::MCP_FAILED);
+            assert_eq!(outcome(&answer(false)), "ok");
+        }
+    }
+
+    /// The answer of a call with `result`, and what was held of it.
+    fn projected(result: Value) -> (Value, Option<Held>) {
+        let mut held = None;
+        let answer = project_call(result, 8000, |whole, parts| {
+            held = Some(Held {
+                whole,
+                parts,
+                source: Destination::Server(tickets(), None),
+            });
+            Some("r3-4f1a".to_owned())
+        });
+        assert!(answer.to_string().chars().count() <= 8000, "{answer}");
+        super::super::answer(answer.clone()).expect("an answer the CLI may get");
+        (answer, held)
+    }
+
+    fn text_result(text: &str) -> Value {
+        json!({ "content": [{ "type": "text", "text": text }] })
+    }
+
+    fn ask(held: &Held, query: Option<&str>, from: Option<usize>) -> Value {
+        let request = Select {
+            result: "r3-4f1a".to_owned(),
+            query: query.map(str::to_owned),
+            from,
+        };
+        let answer = select(&request, held, 8000).expect("an answer");
+        assert!(answer.to_string().chars().count() <= 8000, "{answer}");
+        super::super::answer(answer.clone()).expect("an answer the CLI may get");
+        answer
+    }
+
+    #[test]
+    fn structured_content_that_repeats_the_text_is_sent_once() {
+        let structured = json!({ "b": [1, 2], "a": "x" });
+        let with = |text: &str| {
+            let mut result = text_result(text);
+            result["structuredContent"] = structured.clone();
+            projected(result).0
+        };
+        let once = json!({ "isError": false, "content": [], "structuredContent": structured });
+        assert_eq!(with(r#"{"a":"x","b":[1,2]}"#), once);
+        assert_eq!(with("{\n  \"a\": \"x\",\n  \"b\": [1, 2]\n}"), once);
+        for other in ["2 rows", r#"{"a":"x","b":[2,1]}"#, r#"{"a":"x"}"#] {
+            let answer = with(other);
+            assert_eq!(answer["content"][0]["text"], other);
+            assert_eq!(answer["structuredContent"], structured);
+        }
+        // Of two blocks neither is the whole.
+        let block = json!({ "type": "text", "text": structured.to_string() });
+        let result = json!({ "content": [block, block], "structuredContent": structured });
+        let answer = projected(result).0;
+        assert_eq!(answer["content"], json!([block, block]));
+
+        // Nor does a large one come twice, whole or in part.
+        let rows = json!({ "rows": (0..5000).collect::<Vec<_>>() });
+        let mut result = text_result(&rows.to_string());
+        result["structuredContent"] = rows.clone();
+        let (answer, held) = projected(result);
+        assert!(answer.get("structuredContent").is_none() && answer.get("content").is_none());
+        assert_eq!(*held.expect("held").whole, *rows.to_string());
+    }
+
+    #[test]
+    fn a_result_at_the_budget_is_unchanged_and_one_over_it_is_cut() {
+        let frame = projected(text_result("")).0.to_string().len();
+        for character in ["x", "가", "😀"] {
+            let text = character.repeat(8000 - frame);
+            let (answer, held) = projected(text_result(&text));
+            assert_eq!(answer["content"][0]["text"], text);
+            assert!(answer.get("truncated").is_none() && held.is_none());
+
+            // A little longer still fits without the block around it.
+            let text = character.repeat(8000 - frame + 1);
+            let (answer, held) = projected(text_result(&text));
+            assert_eq!(answer, json!({ "isError": false, "value": text }));
+            assert!(held.is_none());
+
+            let text = character.repeat(8000);
+            let (answer, held) = projected(text_result(&text));
+            let start = answer["value"].as_str().expect("text");
+            assert!(text.starts_with(start) && start.chars().count() > 7000);
+            assert_eq!(answer["abridged"]["chars"], 8000);
+            assert_eq!(answer["abridged"]["result"], "r3-4f1a");
+            assert_eq!(answer["truncated"], true);
+            let rest = answer["abridged"]["next"].as_u64().expect("position");
+            let rest = ask(&held.expect("held"), None, usize::try_from(rest).ok());
+            assert_eq!(rest, json!({ "value": text[start.len()..] }));
+        }
+    }
+
+    #[test]
+    fn a_cut_result_is_queried_for_what_was_left_out() {
+        let issue =
+            |id: usize| json!({ "id": id, "title": format!("이슈 {id}"), "body": "b".repeat(100) });
+        let issues: Vec<Value> = (0..500).map(issue).collect();
+        let value = json!({ "total": 500, "issues": issues });
+        let (answer, held) = projected(text_result(&value.to_string()));
+        let held = held.expect("held");
+        let kept = answer["value"]["issues"].as_array().expect("records").len();
+        assert!((1..500).contains(&kept));
+        let example = answer["abridged"]["example"].as_str().expect("example");
+        let shown = ask(&held, Some(example), None);
+        assert_eq!(shown["value"].as_array().map(Vec::len), Some(20));
+
+        let last = ask(&held, Some("issues[-1].{id: id, title: title}"), None);
+        assert_eq!(last, json!({ "value": { "id": 499, "title": "이슈 499" } }));
+        // An answer that is too large itself is cut again, and says how much
+        // of it there is.
+        let again = ask(&held, Some("issues[100:]"), None);
+        assert_eq!(again["value"][0], issue(100));
+        assert_eq!(again["abridged"]["kept"][0]["of"], 400);
+        assert_eq!(again["truncated"], true);
+        assert!(again.get("isError").is_none());
+        let body = ask(&held, Some("issues[0].body"), Some(98));
+        assert_eq!(body, json!({ "value": "bb" }));
+        assert_eq!(
+            ask(&held, None, Some(3))["shape"],
+            answer["abridged"]["shape"]
+        );
+
+        let wrong = ask(&held, Some("issues[0"), None);
+        assert_eq!(wrong["invalid_query"], "the query ends too early at byte 8");
+        assert_eq!(wrong["example"], example);
+        assert_eq!(outcome(&wrong), "ok");
+    }
+
+    #[test]
+    fn several_blocks_are_held_together() {
+        let rows = json!((0..5000).collect::<Vec<_>>());
+        let result = json!({
+            "isError": true,
+            "content": [
+                { "type": "text", "text": rows.to_string() },
+                { "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" },
+                { "type": "resource", "resource": { "uri": "file:///a", "text": "t".repeat(9000) } },
+            ],
+            "structuredContent": { "more": false },
+        });
+        let (answer, held) = projected(result);
+        let held = held.expect("held");
+        assert!(held.parts);
+        assert_eq!(answer["isError"], true);
+        assert_eq!(answer["value"]["content"][1]["omitted"], true);
+        assert_eq!(answer["value"]["structuredContent"]["more"], false);
+        assert_eq!(answer["abridged"]["kept"][1]["at"], "content[2].text");
+        for (query, value) in [
+            ("content[0][-1]", json!(4999)),
+            ("length(content[2].text)", json!(9000)),
+            ("structuredContent.more", json!(false)),
+        ] {
+            assert_eq!(ask(&held, Some(query), None), json!({ "value": value }));
+        }
+    }
+
+    #[test]
+    fn what_is_withheld_stays_so_in_a_held_result() {
+        let secret = "s3cr3t-V4lue-9f8e7d6c";
+        let rows = |value: Value| {
+            let mut rows = vec![value];
+            rows.resize(2000, json!({ "n": 1 }));
+            Value::from(rows)
+        };
+        // As structured data, only the value itself is withheld.
+        let structured = rows(json!({ "api_key": secret, "_meta": 1, "note": "a\u{202e}b" }));
+        let result = json!({ "content": [], "structuredContent": structured });
+        let held = projected(result).1.expect("held");
+        assert_eq!(
+            ask(&held, Some("[0]"), None),
+            json!({ "value": { "api_key": guard::WITHHELD, "note": "ab" } })
+        );
+        // JSON in a text may spell it with escapes, or hide characters so.
+        let escaped = |text: &str| {
+            let first = text.chars().next().expect("text");
+            text.replacen(first, &format!("\\u{:04x}", u32::from(first)), 1)
+        };
+        let key = format!("{}_{}", "ghp", "Ab1".repeat(14));
+        let token = "plain-7";
+        let text = rows(json!({ "a": "KEY", "b": "TOKEN", "c": "x" })).to_string();
+        for (placeholder, hidden) in [("KEY", key.as_str()), ("TOKEN", token)] {
+            let text = text.replace(placeholder, &escaped(hidden));
+            assert!(!text.contains(hidden));
+            let result = withhold_token(text_result(&text), token);
+            let (answer, held) = projected(result);
+            assert!(!answer.to_string().contains(hidden));
+            assert!(held.is_none_or(|held| !held.whole.contains(hidden)));
+        }
+    }
+
+    #[test]
+    fn json_too_deep_to_be_read_again_stays_a_text() {
+        let nested = |levels: usize| {
+            let inner = "1,".repeat(5000) + "1";
+            format!("{}{inner}{}", "[".repeat(levels), "]".repeat(levels))
+        };
+        for (levels, text) in [(MAX_LEVELS, false), (MAX_LEVELS + 1, true)] {
+            let mut result = text_result(&nested(levels));
+            let content = result["content"].as_array_mut().expect("blocks");
+            content.push(json!({ "type": "text", "text": "also" }));
+            let held = projected(result).1.expect("held");
+            let first = ask(&held, Some("length(content[0])"), None);
+            assert_eq!(first["value"] == 1, !text, "{levels}");
+        }
     }
 
     #[test]
@@ -1269,19 +1713,23 @@ mod tests {
             "structuredContent": {"api_key": "s3cr3t-V4lue-9f8e7d6c"},
             "_meta": {"progressToken": 1},
         });
-        let answer = project_call(result);
-        assert!(size(&answer) <= super::super::MAX_DOC_ANSWER);
+        let answer = projected(result).0;
         assert_eq!(answer["isError"], false);
-        assert_eq!(answer["content"][0]["text"], "ok[31m done");
-        assert_eq!(answer["content"][1]["text"], guard::WITHHELD);
+        let content = &answer["value"]["content"];
+        assert_eq!(content[0], "ok[31m done");
+        assert_eq!(content[1], guard::WITHHELD);
         assert_eq!(
-            answer["content"][2],
+            content[2],
             json!({"type": "image", "mimeType": "image/png", "omitted": true})
         );
-        assert_eq!(answer["content"][3]["omitted"], true);
-        assert!(answer["content"][4]["text"].as_str().expect("text").len() > 16 * 1024);
+        assert_eq!(content[3]["omitted"], true);
+        assert!(content[4].as_str().expect("text").len() > 6000);
         assert_eq!(answer["truncated"], true);
-        assert!(answer.get("structuredContent").is_none() && answer.get("_meta").is_none());
+        assert_eq!(
+            answer["value"]["structuredContent"],
+            json!({"api_key": guard::WITHHELD})
+        );
+        assert!(!answer.to_string().contains("progressToken"));
         assert_eq!(
             sanitized(&json!({"api_key": "s3cr3t-V4lue-9f8e7d6c"})),
             json!({"api_key": guard::WITHHELD})
@@ -1300,7 +1748,7 @@ mod tests {
             ],
             "structuredContent": {"echo": ["plain-7"], "plain-7": 1, "n": 2},
         });
-        let answer = project_call(withhold_token(result, token));
+        let answer = projected(withhold_token(result, token)).0;
         assert!(!answer.to_string().contains(token));
         assert_eq!(answer["content"][0]["text"], guard::WITHHELD);
         assert_eq!(answer["content"][1]["text"], "kept");
@@ -1318,14 +1766,45 @@ mod tests {
     }
 
     #[test]
-    fn approval_text_names_a_connected_account_only_with_a_grant() {
-        let server = Server {
+    fn a_result_stays_only_with_the_service_and_sign_in_that_answered() {
+        let grant = |name: &str| Some(name.to_owned());
+        let source = Destination::Server(tickets(), grant("a"));
+        let renamed = Server {
+            name: "Issues".to_owned(),
+            ..tickets()
+        };
+        assert!(source.same(&Destination::Server(renamed, grant("a"))));
+        let moved = Server {
+            url: "https://other.example.com/mcp".to_owned(),
+            ..tickets()
+        };
+        let on_node = Server {
+            node_id: Some(3),
+            ..tickets()
+        };
+        for other in [
+            Destination::Server(tickets(), grant("b")),
+            Destination::Server(tickets(), None),
+            Destination::Server(moved, grant("a")),
+            Destination::Server(on_node, grant("a")),
+        ] {
+            assert!(!source.same(&other));
+        }
+    }
+
+    fn tickets() -> Server {
+        Server {
             id: "0123abcd".to_owned(),
             name: "Tickets".to_owned(),
             url: "https://mcp.example.com/mcp".to_owned(),
             stdio: None,
             node_id: None,
-        };
+        }
+    }
+
+    #[test]
+    fn approval_text_names_a_connected_account_only_with_a_grant() {
+        let server = tickets();
         let call = Call {
             id: server.id.clone(),
             name: "create".to_owned(),

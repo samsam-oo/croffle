@@ -6,7 +6,9 @@ use std::borrow::Cow;
 use std::sync::{Mutex, PoisonError};
 
 use sqlx::{PgPool, Postgres, Transaction};
+use tokio::sync::Notify;
 
+use super::ledger::Bill;
 use super::{Ai, Hold, Profile, Turn, context, data, web};
 use crate::Fault;
 use crate::config::ApprovalMode;
@@ -122,7 +124,12 @@ pub(super) struct Reading {
 /// The latest observation in one attempt, not a sum of billable work. A
 /// compact boundary invalidates the old count, not the model's capacity.
 #[derive(Default)]
-pub(super) struct Meter(Mutex<Reading>);
+pub(super) struct Meter {
+    /// The sum of billable work, kept apart for the usage records.
+    pub(super) bill: Bill,
+    reading: Mutex<Reading>,
+    boundary: Notify,
+}
 
 fn tokens(value: i64) -> Option<i64> {
     (1..=i64::from(i32::MAX)).contains(&value).then_some(value)
@@ -130,7 +137,7 @@ fn tokens(value: i64) -> Option<i64> {
 
 impl Meter {
     fn reading(&self) -> std::sync::MutexGuard<'_, Reading> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.reading.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn usage(&self, used: i64, window: Option<i64>) {
@@ -155,6 +162,12 @@ impl Meter {
         if let Some(before) = reading.used.take() {
             reading.before = Some(before);
         }
+        self.boundary.notify_one();
+    }
+
+    /// Waits for a compaction, also one reported before this call.
+    pub(super) async fn boundary(&self) {
+        self.boundary.notified().await;
     }
 
     pub(super) fn overflow(&self) {
@@ -233,6 +246,21 @@ impl Resume {
         recovering: bool,
     ) -> Result<Cow<'a, str>, Fault> {
         let received = self.remote(recovering).map(|_| self.context.as_deref());
+        if let Some(Some(stamp)) = received
+            && let Some(unsettled) = context.unsettled(stamp)
+        {
+            sqlx::query(
+                "UPDATE croffle.ai_sessions SET context = $5 \
+                 WHERE session_id = $1 AND account_id = $2 AND remote = $3 AND context = $4",
+            )
+            .bind(ids.1)
+            .bind(ids.2)
+            .bind(self.remote.as_deref())
+            .bind(stamp)
+            .bind(unsettled)
+            .execute(pool)
+            .await?;
+        }
         let budget = REPLAY_BYTES.saturating_sub(input.len());
         if !self.app || budget == 0 {
             return Ok(context.prompt(input, received));
@@ -318,6 +346,25 @@ impl Resume {
     }
 }
 
+/// Forgets what the provider session `remote`, if any, had received, since a
+/// compaction may have dropped it. For a turn still running or one that ends
+/// without a reply: a completed one stores its own stamp, so a failed write
+/// is left alone.
+pub(super) async fn unstamp(pool: &PgPool, session: i64, account: i64, remote: Option<&str>) {
+    let Some(remote) = remote else {
+        return;
+    };
+    let _ = sqlx::query(
+        "UPDATE croffle.ai_sessions SET context = NULL \
+         WHERE session_id = $1 AND account_id = $2 AND remote = $3 AND context IS NOT NULL",
+    )
+    .bind(session)
+    .bind(account)
+    .bind(remote)
+    .execute(pool)
+    .await;
+}
+
 /// Hand the winning account to the chat, keeping it held until the ending
 /// transaction commits. A failed, cancelled or revoked turn just drops it.
 pub(crate) struct Completion {
@@ -326,6 +373,9 @@ pub(crate) struct Completion {
     pub(super) attempt: data::Attempt,
     pub(super) overridden: bool,
     pub(super) remote: String,
+    /// `None` after a native compaction during the turn, which may have
+    /// dropped what the session had received: the next message brings the
+    /// documents, notes and both lists again.
     pub(super) stamp: Option<Vec<i64>>,
     pub(super) reading: Reading,
     pub(super) recovered: bool,

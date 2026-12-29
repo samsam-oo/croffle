@@ -98,7 +98,8 @@ impl Jobs {
         reading: (i64, i64, Option<i64>),
     ) -> bool {
         let (turn, used, window) = reading;
-        let Some(delay) = delay(attempt.provider, used, window) else {
+        let set = ai.settings.autocompact.tokens(&attempt.model);
+        let Some(delay) = delay(attempt.provider, used, window, set) else {
             return false;
         };
         let work = work::Work::new(ai, pool, session, attempt.account_id);
@@ -224,8 +225,14 @@ impl Drop for Running<'_> {
     }
 }
 
-fn delay(provider: Provider, used: i64, window: Option<i64>) -> Option<Duration> {
-    let window = window.filter(|&size| size > 0);
+/// `window` is what the CLI reported, and `set` where the engine has Claude
+/// Code compact during a turn, if it does: a context close to the smaller of
+/// the two is about to be compacted in the next turn, on the user's time.
+fn delay(provider: Provider, used: i64, window: Option<i64>, set: Option<i64>) -> Option<Duration> {
+    let mut window = window.filter(|&size| size > 0);
+    if provider == Provider::Claude {
+        window = window.into_iter().chain(set).min();
+    }
     // Codex maintains its own thread. Intervene only at the measured
     // backstop, and never mutate a thread in place from an idle task.
     let seconds = match provider {

@@ -274,7 +274,7 @@ use crate::Fault;
 use crate::ai::compact::Completion;
 use crate::ai::data::{self, BotModel};
 use crate::ai::tools::{self, Access, Context, asking};
-use crate::ai::{Ai, ModelOverride, Piece, Steered, steer};
+use crate::ai::{Ai, ModelOverride, Piece, Steered, ledger, steer};
 use crate::api;
 use crate::auth::{Auth, Kind};
 use crate::channels::Channels;
@@ -441,6 +441,9 @@ pub struct Chat {
     drain: Drain,
     /// Mode of every category for a bot without a stored approval policy.
     approval_mode: ApprovalMode,
+    /// Identical command failures in a row that end a turn nobody watches;
+    /// `None` for no such guard.
+    repeat_stop: Option<u32>,
 }
 
 impl Chat {
@@ -456,6 +459,7 @@ impl Chat {
             queue: Queue::default(),
             drain: Drain::default(),
             approval_mode: ApprovalMode::default(),
+            repeat_stop: tools::repeat_stop(),
         }
     }
 
@@ -482,6 +486,17 @@ impl Chat {
     pub fn with_approval_mode(self, mode: ApprovalMode) -> Self {
         Self {
             approval_mode: mode,
+            ..self
+        }
+    }
+
+    /// The same chat, ending a turn nobody watches after `stop` identical
+    /// command failures in a row instead of what the environment sets;
+    /// `None` for never.
+    #[must_use]
+    pub fn with_repeat_stop(self, stop: Option<u32>) -> Self {
+        Self {
+            repeat_stop: stop,
             ..self
         }
     }
@@ -951,6 +966,7 @@ impl Chat {
                     prompt: prompt(text),
                     images: images.as_ref().map_err(|fault| *fault),
                     app_chat: connection.is_none(),
+                    kind: connection.map_or(ledger::Kind::Chat, |_| ledger::Kind::Connected),
                     model,
                     channels,
                     calls: calls.as_ref(),
@@ -1155,6 +1171,8 @@ impl Chat {
                 inbox,
                 images,
                 app_fallback: running.app_chat.then_some(self.approval_mode),
+                kind: running.kind,
+                turn: Some(running.turn),
             },
         );
         tokio::pin!(run);
@@ -1187,7 +1205,7 @@ impl Chat {
         // Each step with the reply offset at which it came.
         let mut steps: VecDeque<(Step, usize)> = VecDeque::new();
         // What the turn's calls saw; it ends with the turn.
-        let focus = tools::Focus::default();
+        let focus = tools::Focus::guarding(self.repeat_stop.filter(|_| running.unattended()));
         let mut limits = Limits::new(Instant::now());
         // Everything the turn awaits below while they run goes on beside them.
         let mut calls = Calls::default();
@@ -1350,7 +1368,7 @@ impl Chat {
                     {
                         return end;
                     }
-                    if limits.finished(&done) {
+                    if limits.finished(&done) || limits.repeated(focus.repeated()) {
                         calls.clear();
                         return End::Failed(self.overrun(running, reply, &limits).await);
                     }
@@ -2217,6 +2235,8 @@ struct Running<'a> {
     /// answer with images and use `/manage`: not an automatic turn or one for
     /// a connected app.
     app_chat: bool,
+    /// What started it, for the usage records.
+    kind: ledger::Kind,
     /// Model, effort, or Fast mode for this message instead of its first
     /// step's saved ones.
     model: Option<&'a ModelOverride>,
@@ -2231,6 +2251,13 @@ struct Running<'a> {
 }
 
 impl Running<'_> {
+    /// Whether no person's message started it: a scheduled prompt, a
+    /// check-back, work of another bot or its report, a notice, or the end of
+    /// a background command.
+    fn unattended(&self) -> bool {
+        !self.app_chat && self.connection.is_none()
+    }
+
     fn event(&self, kind: &str, text: &str) -> v1::Event {
         event(kind, self.bot, self.session, 0, text)
     }

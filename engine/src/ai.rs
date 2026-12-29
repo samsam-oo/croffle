@@ -12,8 +12,9 @@
 //!   `HOME` and `TMPDIR` inside its own profile, the provider's config
 //!   directory variable pointing at that profile, `BROWSER=true` (no browser
 //!   launch), `NO_COLOR`, and for Claude Code the switches that turn off its
-//!   nonessential traffic ([`claude_env`]); accounts never see each other's
-//!   directories;
+//!   nonessential traffic ([`claude_env`]) and, when it gets a prompt, the
+//!   size at which it compacts during a turn; accounts never see each
+//!   other's directories;
 //! - the AI home, each profile, and its `tmp` must be real directories (not
 //!   links) closed to group and others; the working directory `work` sits
 //!   outside every profile, is read-only (`0500`), and must stay empty;
@@ -80,11 +81,12 @@
 //! [`Fault::Unauthorized`] (a failed status check with its own fault)
 //! without running any CLI for it. It never gives a bot without AI (only
 //! the unbound step) a reply: such a turn fails as [`Fault::Unauthorized`]
-//! before any account is touched. An override is never stored.
+//! before any account is touched. An override is never stored; only the
+//! usage record of a run it chose names the model and effort.
 //!
-//! Each chat turn carries the bot's active skill index, the names of the
-//! services assigned to it for `/mcp`, and, when the provider session
-//! lacks their current revision, its SOUL and MEMORY, the
+//! Each chat turn brings what the provider session lacks in its current
+//! form: the bot's active skill index, the names of the services assigned
+//! to it for `/mcp`, its SOUL and MEMORY, the
 //! engine's one USER profile, and the notes kept for that direct chat only
 //! (module `context`). A turn of an app chat ([`steer::Stream`]) also says
 //! how often the bot asks the user, unless that is the default, and in a
@@ -146,6 +148,9 @@
 //! notes in its earlier messages. That one stays as it was, for the next
 //! turn of the chat itself.
 //!
+//! Each attempt that hands a CLI its prompt, one-shot runs included, leaves
+//! one row with the tokens it used (module `ledger`).
+//!
 //! Errors carry only a [`Fault`], never CLI output, prompts, or paths.
 
 use std::borrow::Cow;
@@ -174,6 +179,7 @@ use tokio::time::Instant;
 
 use crate::Fault;
 use crate::ai::data::{Profile, Provider};
+use crate::ai::ledger::{Kind, Origin, Record};
 use crate::ai::lookup::Lookup;
 use crate::chat::notice;
 use crate::config::ApprovalMode;
@@ -190,6 +196,7 @@ mod context;
 pub mod data;
 mod group;
 pub mod helper;
+pub(crate) mod ledger;
 pub mod login;
 pub(crate) mod lookup;
 mod review;
@@ -483,6 +490,8 @@ struct Settings {
     bins: Option<(PathBuf, PathBuf)>,
     idle: Duration,
     max: Duration,
+    /// Where Claude Code compacts a session during a turn.
+    autocompact: claude::AutoCompact,
 }
 
 /// What a chat turn tells the model besides the user's message.
@@ -511,6 +520,8 @@ struct AttemptRun<'a> {
     /// One-message tuning only applies to this provider in step zero.
     overridden: Option<Provider>,
     source: Source,
+    /// What started the run, for the usage records.
+    kind: Kind,
     stream: steer::Stream,
 }
 
@@ -528,6 +539,7 @@ impl Ai {
             bins: None,
             idle: IDLE,
             max: MAX,
+            autocompact: claude::AutoCompact::default(),
         })
     }
 
@@ -541,6 +553,7 @@ impl Ai {
             bins: settings.bins.clone(),
             idle: settings.idle,
             max: settings.max,
+            autocompact: settings.autocompact,
         }))
     }
 
@@ -559,8 +572,29 @@ impl Ai {
     /// Uses [`HOME`] when set (absolute, else [`Fault::Invalid`]), otherwise
     /// `croffle/ai` in the user's data directory (`XDG_DATA_HOME` or
     /// `~/.local/share`), otherwise `.croffle-ai` in the working directory.
+    /// `CROFFLE_CLAUDE_AUTOCOMPACT` is read as in [`Ai::with_autocompact`].
     pub fn from_env() -> Result<Self, Fault> {
-        root_from(|name| std::env::var_os(name)).map(Self::new)
+        let ai = root_from(|name| std::env::var_os(name)).map(Self::new)?;
+        Ok(match std::env::var_os(claude::AUTOCOMPACT) {
+            Some(value) => ai.with_autocompact(&value.to_string_lossy()),
+            None => ai,
+        })
+    }
+
+    /// Sets the context size at which Claude Code compacts a session during
+    /// a turn: a token count, clamped to 100000 through 1000000, or `auto`
+    /// or `off` to leave it to the CLI. Anything else, like no call at all,
+    /// is the engine's size for the model.
+    pub fn with_autocompact(mut self, value: &str) -> Self {
+        let set = claude::AutoCompact::parse(value);
+        if set.is_none() && !value.trim().is_empty() {
+            tracing::warn!(
+                config.variable = claude::AUTOCOMPACT,
+                "not a token count, auto, or off; using the default for each model"
+            );
+        }
+        Arc::make_mut(&mut self.settings).autocompact = set.unwrap_or_default();
+        self
     }
 
     /// Runs these executables instead of searching `PATH`; both must be
@@ -596,6 +630,8 @@ impl Ai {
             inbox: None,
             images: Arc::default(),
             app_fallback: None,
+            kind: Kind::Chat,
+            turn: None,
         };
         self.run_interactive(pool, bot, session, prompt, model, stream)
             .await
@@ -622,6 +658,8 @@ impl Ai {
             inbox: None,
             images: Arc::default(),
             app_fallback: None,
+            kind: Kind::Channel,
+            turn: None,
         };
         self.run_attempts(
             pool,
@@ -633,6 +671,7 @@ impl Ai {
                 attempts: data::choices(pool, bot).await?,
                 overridden: None,
                 source: Source::Channel(approvals),
+                kind: Kind::Channel,
                 stream,
             },
         )
@@ -662,8 +701,16 @@ impl Ai {
         // A group turn answers as one of its participants and a guest's as
         // none, in a provider session of its own. Read once, so every attempt
         // of the turn gets the same revision.
+        let mut kind = stream.kind;
         let source = match group::Chat::load(pool, session).await? {
             Some(chat) if chat.group || !chat.bots.contains(&bot) => {
+                if kind == Kind::Chat {
+                    kind = if chat.bots.contains(&bot) {
+                        Kind::Group
+                    } else {
+                        Kind::Guest
+                    };
+                }
                 Source::Group(group::Room::load(pool, bot, session, &chat, prompt).await?)
             }
             // The checks of an unknown session stay with the caller.
@@ -714,6 +761,7 @@ impl Ai {
                 attempts,
                 overridden: model.map(|chosen| chosen.provider),
                 source,
+                kind,
                 stream,
             },
         )
@@ -734,6 +782,7 @@ impl Ai {
             attempts,
             overridden,
             source,
+            kind,
             stream,
         } = run;
         let steer::Stream {
@@ -741,7 +790,15 @@ impl Ai {
             inbox,
             images,
             app_fallback,
+            turn: started,
+            ..
         } = stream;
+        let origin = Origin {
+            kind,
+            bot: Some(bot),
+            session: Some(session),
+            turn: started,
+        };
         let app_chat = app_fallback.is_some();
         let query = compact::recall::Query::new(query);
         // Claimed once, and only when a model is about to get them.
@@ -858,7 +915,24 @@ impl Ai {
                         self.attempt(&profile, bot, session, &turn).await
                     }
                 };
-                let outcome = tokio::time::timeout(self.settings.max, run).await;
+                let unstamp = || compact::unstamp(pool, session, profile.id, turn.resume);
+                // Stopping the reply drops this future, so forget what the
+                // session had received as soon as the CLI compacts it.
+                let compacted = async {
+                    turn.meter.boundary().await;
+                    unstamp().await;
+                    std::future::pending::<std::convert::Infallible>().await
+                };
+                let account = (profile.id, profile.provider);
+                let record = Record::start(pool, origin, account, (model, effort), &turn.meter);
+                let outcome = tokio::select! {
+                    outcome = tokio::time::timeout(self.settings.max, run) => outcome,
+                    never = compacted => match never {},
+                };
+                record.ended(matches!(outcome, Ok(Ok(_))));
+                if turn.meter.snapshot().compacted && !matches!(outcome, Ok(Ok(_))) {
+                    unstamp().await;
+                }
                 if let Some(label) = turn.label.get() {
                     // Metadata only: a failed write leaves the turn alone.
                     let _ = data::checked(pool, profile.id, true, Some(label)).await;
@@ -869,7 +943,8 @@ impl Ai {
                             return Err(Fault::Invalid);
                         }
                         let reading = turn.meter.snapshot();
-                        // Native compaction can drop the documents or chat notes.
+                        // Native compaction can drop the documents, chat
+                        // notes and lists.
                         let stamp = (!reading.compacted).then(|| context.stamp().to_vec());
                         return Ok(Some(compact::Completion {
                             _hold: hold,
@@ -883,8 +958,9 @@ impl Ai {
                         }));
                     }
                     (Ok(Ok(remote)), Source::Direct(context)) if !turn.detached => {
-                        data::remember(pool, session, profile.id, &remote, Some(context.stamp()))
-                            .await?;
+                        let compacted = turn.meter.snapshot().compacted;
+                        let stamp = (!compacted).then(|| context.stamp());
+                        data::remember(pool, session, profile.id, &remote, stamp).await?;
                         return Ok(None);
                     }
                     // Neither a group's nor a detached turn's provider
@@ -933,7 +1009,7 @@ impl Ai {
         turn: &Turn<'_>,
     ) -> Result<String, Fault> {
         let helper = helper::Helper::start(bot, session)?;
-        let command = self.build(profile, Some(&helper), turn.fast)?;
+        let command = self.build(profile, Some(&helper), Some((turn.model, turn.fast)))?;
         let run = async {
             match profile.provider {
                 Provider::Codex => codex::run(command, turn).await,
@@ -952,18 +1028,20 @@ impl Ai {
     /// every call. A missing CLI is [`Fault::Unavailable`] and creates
     /// nothing.
     pub fn command(&self, profile: &Profile) -> Result<Command, Fault> {
-        self.build(profile, None, false)
+        self.build(profile, None, None)
     }
 
     /// [`Ai::command`], plus the channel helper of a protocol run: its
-    /// directory first in `PATH` and its connection variables. A `fast`
+    /// directory first in `PATH` and its connection variables. `run` is the
+    /// model of a run that gets a prompt, and whether it is `fast`: a fast
     /// Claude run lets the CLI check that Fast mode is available to the
-    /// account's organization (see [`claude_env`]).
+    /// account's organization (see [`claude_env`]), and every one gets the
+    /// size at which it compacts during a turn.
     fn build(
         &self,
         profile: &Profile,
         helper: Option<&helper::Helper>,
-        fast: bool,
+        run: Option<(&str, bool)>,
     ) -> Result<Command, Fault> {
         let program = self.program(profile.provider)?;
         let home = self.profile_dir(&profile.dir)?;
@@ -1007,9 +1085,15 @@ impl Ai {
                 command.env("CODEX_HOME", &home);
             }
             Provider::Claude => {
+                let fast = run.is_some_and(|(_, fast)| fast);
                 command
                     .env("CLAUDE_CONFIG_DIR", &home)
                     .envs(claude_env(fast).iter().copied());
+                if let Some((model, _)) = run
+                    && let Some(tokens) = self.settings.autocompact.tokens(model)
+                {
+                    command.env(claude::AUTOCOMPACT_VAR, tokens.to_string());
+                }
             }
         }
         if let Some(helper) = helper {
@@ -1327,7 +1411,8 @@ struct Turn<'a> {
     fast: bool,
     /// Provider session to resume, from an earlier turn on this account.
     resume: Option<&'a str>,
-    meter: compact::Meter,
+    /// Shared with the run's [`Record`], which outlives a dropped turn.
+    meter: Arc<compact::Meter>,
     /// A one-shot run ([`Ai::one_shot`]): no tool but `lookup`, no stored
     /// provider session.
     isolated: bool,
@@ -1394,7 +1479,7 @@ impl<'a> Turn<'a> {
             effort: None,
             fast: false,
             resume,
-            meter: compact::Meter::default(),
+            meter: Arc::default(),
             isolated: false,
             lookup: None,
             group: false,
@@ -1594,6 +1679,7 @@ impl<'a> Turn<'a> {
             return Err(Fault::Forbidden);
         }
         self.acted.store(true, Ordering::Relaxed);
+        self.meter.bill.tool();
         if let Some(lookup) = &self.lookup {
             let _waiting = self.waiting();
             return lookup.read(action).await.map(ToolOutput::from);

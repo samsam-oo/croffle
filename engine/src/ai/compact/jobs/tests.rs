@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn claude_uses_the_measured_window_even_below_one_hundred_thousand() {
-    let wait = |used, window| delay(Provider::Claude, used, window).map(|time| time.as_secs());
+    let wait = |used, window| wait(used, window, Some(200_000));
     assert_eq!(wait(99_999, None), None);
     assert_eq!(wait(100_000, None), Some(180));
     assert_eq!(wait(15_999, Some(32_000)), None);
@@ -14,9 +14,44 @@ fn claude_uses_the_measured_window_even_below_one_hundred_thousand() {
     assert_eq!(wait(25_600, Some(32_000)), Some(1));
 }
 
+fn wait(used: i64, window: Option<i64>, set: Option<i64>) -> Option<u64> {
+    delay(Provider::Claude, used, window, set).map(|time| time.as_secs())
+}
+
+#[test]
+fn claude_waits_by_the_smaller_of_its_window_and_the_size_it_compacts_at() {
+    const K: i64 = 1000;
+    for (used, delay) in [
+        (99, None),
+        (100, Some(180)),
+        (139, Some(180)),
+        (140, Some(10)),
+        (159, Some(10)),
+        (160, Some(1)),
+    ] {
+        for window in [Some(1000 * K), Some(200 * K), None] {
+            assert_eq!(wait(used * K, window, Some(200 * K)), delay, "{used}k");
+        }
+    }
+    // The whole window of a million, whether set or left to the CLI.
+    for set in [Some(1000 * K), None] {
+        for (used, delay) in [
+            (99, None),
+            (100, Some(180)),
+            (699, Some(180)),
+            (700, Some(10)),
+            (800, Some(1)),
+        ] {
+            assert_eq!(wait(used * K, Some(1000 * K), set), delay, "{used}k");
+        }
+    }
+    assert_eq!(wait(400 * K, None, None), Some(180));
+}
+
 #[test]
 fn codex_has_no_absolute_trigger_and_respects_both_backstop_limits() {
-    let due = |used, window| delay(Provider::Codex, used, window).is_some();
+    // Whatever is set for Claude Code does not matter here.
+    let due = |used, window| delay(Provider::Codex, used, window, Some(100_000)).is_some();
     assert!(!due(400_000, None));
     assert!(!due(94_999, Some(100_000)));
     assert!(due(95_000, Some(100_000)));

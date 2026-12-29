@@ -132,7 +132,7 @@ async fn signed_in<T>(
 
 /// `Ok` while the turn runs, its device and `device` are active, and
 /// `target` is still assigned, connected and unchanged.
-async fn live(context: &Context<'_>, device: i64, target: &Target) -> Result<(), Fault> {
+pub(super) async fn live(context: &Context<'_>, device: i64, target: &Target) -> Result<(), Fault> {
     running(context.pool, context).await?;
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;

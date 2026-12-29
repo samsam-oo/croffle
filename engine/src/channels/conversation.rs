@@ -65,6 +65,7 @@ use super::policy::{self, Incoming, Rules};
 use super::registry::{self, Connection};
 use super::slack::stop;
 use super::{MAX_RECENT_TEXT_BYTES, UNTRUSTED, fit, valid_id};
+use crate::ai::ledger::Kind;
 use crate::ai::lookup::Requests;
 use crate::ai::tools::MAX_DOC_ANSWER;
 use crate::chat::tree::{MAX_CHATS, MAX_TITLE_CHARS};
@@ -930,7 +931,13 @@ async fn answer(state: &AppState, source: &Source<'_>, typing: &Typing) -> Resul
         }
         let (sender, mut asked) = mpsc::channel(1);
         let requests = lookups.requests(sender);
-        let mut run = pin!(ask(state, c.config.owner, &prompt, requests));
+        let mut run = pin!(ask(
+            state,
+            c.config.owner,
+            source.turn.place.session_id,
+            &prompt,
+            requests
+        ));
         known = loop {
             tokio::select! {
                 text = &mut run => {
@@ -991,7 +998,7 @@ async fn hook(
     drop(claim);
     let data = json!({ "bot": turn.bot, "event": clean(&m.text, MAX_MESSAGE) });
     let prompt = prompt(HOOK_GUIDE, &c.config.instructions, &data);
-    match ask(state, c.config.owner, &prompt, None).await {
+    match ask(state, c.config.owner, turn.place.session_id, &prompt, None).await {
         Ok(text) => {
             let mut tx = registry::pin(&state.pool, c).await?;
             show(&mut tx, c, turn.place, &m.id, "out", &turn.bot, &text).await?;
@@ -1070,18 +1077,23 @@ async fn note(
     Ok(())
 }
 
-/// The checked answer of `bot`'s AI, which can look up only what `requests`
-/// takes.
+/// The checked answer of `bot`'s AI for the chat `session` of a channel,
+/// which can look up only what `requests` takes.
 async fn ask(
     state: &AppState,
     bot: i64,
+    session: i64,
     prompt: &str,
     requests: Option<Requests>,
 ) -> Result<String, Fault> {
     let AppState { ai, pool, .. } = state;
+    let about = (Kind::Channel, Some(session));
     let answer = match requests {
-        Some(requests) => ai.answer_with_context(pool, bot, prompt, requests).await?,
-        None => ai.answer(pool, bot, prompt).await?,
+        Some(requests) => {
+            ai.answer_with_context(pool, bot, about, prompt, requests)
+                .await?
+        }
+        None => ai.answer(pool, bot, about, prompt).await?,
     };
     let text = answer.trim();
     if text.is_empty() {

@@ -22,6 +22,7 @@ use sqlx::PgPool;
 use tokio::sync::mpsc;
 
 use super::data::{self, Attempt, Provider};
+use super::ledger::{Kind, Origin, Record};
 use super::lookup::{Lookup, Requests};
 use super::{Ai, MAX_PROMPT, Piece, Turn, claude, codex, login};
 use crate::Fault;
@@ -59,13 +60,14 @@ impl Ai {
         &self,
         pool: &PgPool,
         bot: i64,
+        kind: Kind,
         prompt: &str,
     ) -> Result<String, Fault> {
         if foreground(pool, bot).await? {
             return Err(Fault::Conflict);
         }
         tokio::select! {
-            reply = self.answer(pool, bot, prompt) => reply,
+            reply = self.answer(pool, bot, (kind, None), prompt) => reply,
             fault = yielded(pool, bot) => Err(fault),
         }
     }
@@ -74,14 +76,17 @@ impl Ai {
     /// returns the reply text, not yet checked by the guard. A prompt over
     /// [`MAX_PROMPT`] or a reply over [`MAX_REPLY`] is [`Fault::Invalid`];
     /// no usable account is [`Fault::Unauthorized`]. Dropping the future
-    /// stops the CLI.
+    /// stops the CLI. The usage records name the run's kind and the chat it
+    /// belongs to, if any.
     pub(crate) async fn answer(
         &self,
         pool: &PgPool,
         bot: i64,
+        (kind, session): (Kind, Option<i64>),
         prompt: &str,
     ) -> Result<String, Fault> {
-        self.by_steps(pool, bot, prompt, None).await
+        self.by_steps(pool, bot, (kind, session), prompt, None)
+            .await
     }
 
     /// A friend's direct question still uses the bot's model choices and
@@ -92,7 +97,8 @@ impl Ai {
         bot: i64,
         prompt: &str,
     ) -> Result<String, Fault> {
-        self.by_steps(pool, bot, prompt, Some(Mode::Private)).await
+        self.by_steps(pool, bot, (Kind::People, None), prompt, Some(Mode::Private))
+            .await
     }
 
     /// [`Ai::answer`] with one tool, which asks `requests` for the
@@ -105,10 +111,11 @@ impl Ai {
         &self,
         pool: &PgPool,
         bot: i64,
+        about: (Kind, Option<i64>),
         prompt: &str,
         requests: Requests,
     ) -> Result<String, Fault> {
-        self.by_steps(pool, bot, prompt, Some(Mode::Lookup(&requests)))
+        self.by_steps(pool, bot, about, prompt, Some(Mode::Lookup(&requests)))
             .await
     }
 
@@ -119,9 +126,16 @@ impl Ai {
         &self,
         pool: &PgPool,
         bot: i64,
+        (kind, session): (Kind, Option<i64>),
         prompt: &str,
         mode: Option<Mode<'_>>,
     ) -> Result<String, Fault> {
+        let origin = Origin {
+            kind,
+            bot: Some(bot),
+            session,
+            turn: None,
+        };
         if prompt.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
         }
@@ -134,7 +148,7 @@ impl Ai {
                 last = Fault::Unauthorized;
                 continue;
             }
-            let run = self.one_shot(pool, attempt, prompt, limit, mode);
+            let run = self.one_shot(pool, attempt, prompt, limit, mode, origin);
             match run.await {
                 Ok(reply) => return Ok(reply),
                 Err(Stop::Final(fault)) => return Err(fault),
@@ -160,6 +174,7 @@ impl Ai {
         prompt: &str,
         limit: Duration,
         mode: Option<Mode<'_>>,
+        origin: Origin,
     ) -> Result<String, Stop> {
         let _hold = self.hold(attempt.account_id).await;
         let profile = match data::profile(pool, attempt.account_id).await {
@@ -185,7 +200,9 @@ impl Ai {
         }
         let model = attempt.model.as_str();
         let fast = attempt.fast && self.supports_fast(&profile, model).await;
-        let command = self.build(&profile, None, fast).map_err(Stop::Next)?;
+        let command = self
+            .build(&profile, None, Some((model, fast)))
+            .map_err(Stop::Next)?;
         let (tx, mut rx) = mpsc::channel(16);
         let mut turn = Turn::new(prompt, model, None, &tx, self.settings.idle);
         turn.effort = attempt.effort.as_deref();
@@ -194,6 +211,13 @@ impl Ai {
         if let Some(Mode::Lookup(requests)) = mode {
             turn.lookup = Some(Lookup::new(requests));
         }
+        let record = Record::start(
+            pool,
+            origin,
+            (profile.id, profile.provider),
+            (model, turn.effort),
+            &turn.meter,
+        );
         let run = tokio::time::timeout(limit, async {
             match profile.provider {
                 Provider::Codex => codex::run(command, &turn).await,
@@ -202,16 +226,22 @@ impl Ai {
         });
         let mut run = std::pin::pin!(run);
         let mut reply = String::new();
-        let outcome = loop {
-            tokio::select! {
-                outcome = &mut run => break outcome,
-                Some(piece) = rx.recv() => add(&mut reply, piece).map_err(Stop::Final)?,
+        // Fails only on a reply that is too long, which ends the run.
+        let outcome = async {
+            let outcome = loop {
+                tokio::select! {
+                    outcome = &mut run => break outcome,
+                    Some(piece) = rx.recv() => add(&mut reply, piece)?,
+                }
+            };
+            while let Ok(piece) = rx.try_recv() {
+                add(&mut reply, piece)?;
             }
-        };
-        while let Ok(piece) = rx.try_recv() {
-            add(&mut reply, piece).map_err(Stop::Final)?;
+            Ok(outcome)
         }
-        let fault = match outcome {
+        .await;
+        record.ended(matches!(outcome, Ok(Ok(Ok(_)))));
+        let fault = match outcome.map_err(Stop::Final)? {
             Ok(Ok(_)) => return Ok(reply),
             Ok(Err(fault)) => fault,
             Err(_) => return Err(Stop::Final(Fault::Unavailable)),

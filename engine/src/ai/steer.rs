@@ -23,6 +23,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::Piece;
+use super::ledger::Kind;
 use crate::Fault;
 use crate::config::ApprovalMode;
 use crate::images::Picture;
@@ -38,6 +39,10 @@ pub(crate) struct Stream {
     /// Only for a paired user's own app chat: the fallback when the bot
     /// has no stored approvals. Only these turns may also return pictures.
     pub app_fallback: Option<ApprovalMode>,
+    /// What started the turn, for the usage records.
+    pub kind: Kind,
+    /// Cursor of the turn's `ai_started`, if it is one of a chat.
+    pub turn: Option<i64>,
 }
 
 /// A user message offered to a running turn. Dropped without an answer, it

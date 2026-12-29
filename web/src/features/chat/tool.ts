@@ -503,6 +503,7 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
       ...phrase("Calling MCP tool", "Called MCP tool", "Call MCP tool"),
       failed: "MCP tool failed",
     },
+    query: phrase("Reading MCP result", "Read MCP result", "Read MCP result"),
   },
   // Only what runs without an approval; the others are approval cards.
   manage: {

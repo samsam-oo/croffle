@@ -21,6 +21,7 @@ use sqlx::PgPool;
 use tokio::sync::Semaphore;
 
 use super::data::{self, Attempt, Profile, Provider};
+use super::ledger::{Kind, Origin};
 use super::review::Stop;
 use super::{Ai, MAX_PROMPT};
 use crate::{Fault, guard};
@@ -86,9 +87,16 @@ impl Ai {
             None => self.automatic(pool).await?,
         };
         let limit = self.settings.max.min(DEADLINE);
+        let origin = Origin {
+            kind: Kind::Helper,
+            bot: None,
+            session: None,
+            turn: None,
+        };
         let mut last = Fault::Unauthorized;
         for attempt in &attempts {
-            match self.one_shot(pool, attempt, prompt, limit, None).await {
+            let run = self.one_shot(pool, attempt, prompt, limit, None, origin);
+            match run.await {
                 Ok(reply) => return Ok(reply),
                 Err(Stop::Final(fault)) => return Err(fault),
                 Err(Stop::SignedOut) => last = Fault::Unauthorized,

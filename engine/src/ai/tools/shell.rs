@@ -669,9 +669,40 @@ pub(super) fn outcome(output: &str) -> &'static str {
     }
 }
 
+/// Whether `output`, the node's answer to a command, shows a failure that the
+/// same text again would repeat: the command or the node's tool failed, and
+/// nothing is left out. A command that met the time limit was only stopped,
+/// and a cut output may differ in the rest.
+pub(super) fn proves_failure(output: &str) -> bool {
+    let (printed, last) = output.rsplit_once('\n').unwrap_or(("", output));
+    let timed_out = printed.is_empty() && last.starts_with("error: command timed out");
+    let cut = printed.rsplit('\n').next() == Some("[output truncated]");
+    outcome(output) == COMMAND_FAILED && !timed_out && !cut
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_whole_failure_proves_one() {
+        for (output, proven) in [
+            ("[exit status 1]", true),
+            ("gone\n[exit status 127]", true),
+            ("[terminated by signal 9]", true),
+            ("error: command could not start", true),
+            // Printed by the command itself, which ended on its own.
+            ("error: command timed out\n[exit status 1]", true),
+            ("[output truncated]\nmore\n[exit status 1]", true),
+            ("[exit status 0]", false),
+            ("gone", false),
+            ("error: command timed out after 10 s", false),
+            ("gone\n[output truncated]\n[exit status 1]", false),
+            (r#"{"id":1,"state":"running"}"#, false),
+        ] {
+            assert_eq!(proves_failure(output), proven, "{output:?}");
+        }
+    }
 
     #[test]
     fn simple_known_commands_get_their_operation() {

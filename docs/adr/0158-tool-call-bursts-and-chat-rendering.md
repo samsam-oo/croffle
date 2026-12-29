@@ -13,6 +13,9 @@
 - Superseded in part by
   [0283](0283-native-web-operations-outside-the-burst-limit.md) (proposed):
   native web operations count only toward the total of 200.
+- Extended by
+  [0313](0313-repeated-command-failures-in-unattended-turns.md) (proposed):
+  one more reason to end a turn nobody watches, in the way of item 2.
 
 ## Context
 

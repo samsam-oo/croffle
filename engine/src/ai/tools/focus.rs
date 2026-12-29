@@ -9,7 +9,8 @@
 //! title, action URL or typed text; of a page's address only a hash that
 //! tells another one. Nothing of it is logged or stored.
 //! Beside that it holds the MCP tools the turn already searched
-//! ([`Catalogs`]).
+//! ([`Catalogs`]) and, in a turn nobody watches, the count of commands that
+//! keep failing the same way ([`Streak`]).
 //!
 //! The image is known by the cursor of the call that captured it, which the
 //! turn is told with it ([`Focus::screenshot`]). The next image it gets
@@ -55,6 +56,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::mcp::Catalogs;
+use super::streak::Streak;
 use crate::Fault;
 use crate::nodes::ToolOutput;
 use crate::nodes::browser::Target;
@@ -77,6 +79,7 @@ pub(super) const SNAPSHOT_REST: &str = "snapshot rest";
 pub struct Focus {
     state: Mutex<State>,
     pub(super) catalogs: Catalogs,
+    pub(super) streak: Streak,
     /// At most one external question for review, even on denial or a lost reply.
     pub(super) friend_question: OnceLock<()>,
 }
@@ -384,6 +387,21 @@ enum Source {
 }
 
 impl Focus {
+    /// That of a turn nobody watches, which ends after `stop` identical
+    /// command failures in a row; `None` guards nothing, like the default.
+    pub fn guarding(stop: Option<u32>) -> Self {
+        Self {
+            streak: Streak::new(stop),
+            ..Self::default()
+        }
+    }
+
+    /// How many identical command failures in a row end the turn, or 0 while
+    /// it may go on.
+    pub(crate) fn repeated(&self) -> u32 {
+        self.streak.ended()
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

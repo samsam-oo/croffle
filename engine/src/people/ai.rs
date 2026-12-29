@@ -10,6 +10,7 @@ use tokio::time::timeout;
 
 use super::{AI_TIMEOUT, Local, MAX_TEXT, Member, Message, check_text, transport};
 use crate::ai::MAX_PROMPT;
+use crate::ai::ledger::Kind;
 use crate::http::AppState;
 use crate::{Fault, documents, guard};
 
@@ -291,7 +292,10 @@ async fn run(
         if local.room.direct {
             state.ai.answer_privately(&state.pool, bot, &prompt).await
         } else {
-            state.ai.answer(&state.pool, bot, &prompt).await
+            state
+                .ai
+                .answer(&state.pool, bot, (Kind::People, None), &prompt)
+                .await
         }
         .map_err(|_| Fault::Unavailable)
     })

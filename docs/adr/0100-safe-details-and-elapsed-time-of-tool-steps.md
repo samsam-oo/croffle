@@ -38,6 +38,8 @@
   [0111](0111-find-service-tools-by-query-before-the-browser.md)
   (proposed), only in item 1: `/mcp tools` with a `query` names the service
   and no page, and never the query.
+- Extended by [0315](0315-bounded-mcp-results-with-queries.md) (proposed),
+  only in item 1: the new label `/mcp query` names the service alone.
 - Builds on: [0052](0052-date-dividers-and-event-times.md) (event times)
   and [0088](0088-shell-commands-kept-out-of-the-shared-log.md) (shell
   labels, unchanged).

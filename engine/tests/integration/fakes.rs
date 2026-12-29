@@ -442,12 +442,36 @@ searches)
   done
   delta m1 'searches done'
   finish ;;
-measured|auto-native)
+measured|auto-native|native-broken|native-hang)
   say "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"tokenUsage\":{\"last\":{\"totalTokens\":12345},\"total\":{\"totalTokens\":987654},\"modelContextWindow\":200000}}}"
-  if [ "$plan" = auto-native ]; then
+  if [ "$plan" != measured ]; then
     say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"c\"}}}"
   fi
-  delta m1 'measured reply'
+  case "$plan" in
+  native-broken) fail '"internalServerError"' ;;
+  native-hang)
+    # A finished word: the chat holds back an unfinished one.
+    delta m1 'partial '
+    exec sleep 30 ;;
+  *)
+    delta m1 'measured reply'
+    finish ;;
+  esac ;;
+metered)
+  # Two calls, the first reported twice. A resumed thread first repeats
+  # where its earlier turn left the running total.
+  usage() {
+    say "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"$1\",\"tokenUsage\":{\"last\":{\"totalTokens\":$2,\"inputTokens\":$3,\"cachedInputTokens\":$4,\"outputTokens\":$5,\"reasoningOutputTokens\":$6},\"total\":{\"totalTokens\":$7,\"inputTokens\":$8,\"cachedInputTokens\":$9,\"outputTokens\":${10},\"reasoningOutputTokens\":${11}},\"modelContextWindow\":200000}}}"
+  }
+  if [ -n "${asked:-}" ]; then
+    usage old 330 300 200 30 6 440 400 260 40 10
+    usage u1 880 800 700 80 8 1320 1200 960 120 18
+  else
+    usage u1 110 100 60 10 4 110 100 60 10 4
+    usage u1 110 100 60 10 4 110 100 60 10 4
+    usage u1 330 300 200 30 6 440 400 260 40 10
+  fi
+  delta m1 'metered reply'
   finish ;;
 overflow-resume) fail '"contextWindowExceeded"' ;;
 overflow) delta m1 'recovered'; finish ;;
@@ -760,6 +784,7 @@ fi
 case "$line" in *'"type":"user"'*) ;; *) exit 3 ;; esac
 if [ -n "$fork" ]; then
   case "$line" in *'"content":"/compact '[!\"[:space:]]*) ;; *) exit 3 ;; esac
+  noted fork
   printf '%s\n' "$resume" >> "$REC/fork-claude-$tag"
   # Keep the original reading observable even on a slow test worker.
   while [ ! -f "$REC/gate" ]; do sleep 0.05; done
@@ -845,6 +870,25 @@ hot)
   delta 'answer seven'
   say "{\"type\":\"assistant\",\"message\":{\"model\":\"fake\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer seven\"}],\"usage\":{\"input_tokens\":5000,\"cache_creation_input_tokens\":400,\"cache_read_input_tokens\":160000,\"output_tokens\":32}},\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
   say "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"result\":\"answer seven\",\"session_id\":\"$session\",\"modelUsage\":{\"fake\":{\"contextWindow\":200000,\"inputTokens\":320000,\"outputTokens\":12000}}}" ;;
+metered|metered-hang)
+  # Two calls, each with its counts in the stream, a copy per content
+  # block, and the result's sum; or the first alone, and then nothing.
+  call() {
+    usage="{\"input_tokens\":$2,\"cache_creation_input_tokens\":$3,\"cache_read_input_tokens\":$4,\"output_tokens\":1}"
+    event null "{\"type\":\"message_start\",\"message\":{\"id\":\"$1\",\"model\":\"fake\",\"role\":\"assistant\",\"content\":[],\"usage\":$usage}}"
+    for _ in 1 2; do
+      say "{\"type\":\"assistant\",\"message\":{\"id\":\"$1\",\"model\":\"fake\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"x\"}],\"usage\":$usage},\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
+    done
+  }
+  spent() { event null "{\"type\":\"message_delta\",\"usage\":{\"output_tokens\":$1}}"; }
+  call m1 10 100 1000
+  delta 'metered '
+  [ "$plan" = metered ] || exec sleep 30
+  spent 40
+  call m2 20 200 2000
+  delta 'reply'
+  spent 60
+  say "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":2,\"result\":\"metered reply\",\"session_id\":\"$session\",\"usage\":{\"input_tokens\":30,\"cache_creation_input_tokens\":300,\"cache_read_input_tokens\":3000,\"output_tokens\":100},\"modelUsage\":{\"fake\":{\"contextWindow\":200000,\"inputTokens\":70000,\"outputTokens\":9000}}}" ;;
 overflow-resume)
   say "{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Prompt is too long\"}]},\"error\":\"invalid_request\",\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
   fail 400 ;;
@@ -1154,8 +1198,11 @@ impl Fakes {
     /// (Claude only, streams [`Fakes::deltas`]), `leak`, or `lost`
     /// (forgets the resumed session). `overflow` exceeds a resumed
     /// context only. Codex `measured` supports manual compaction,
-    /// `auto-native` reports one mid-turn, `reject-compact` refuses
-    /// it, and `tooloverflow` overflows after a tool call. Claude `hot`
+    /// `auto-native` reports one mid-turn, `native-broken` fails and
+    /// `native-hang` hangs after one, `reject-compact` refuses
+    /// it, and `tooloverflow` overflows after a tool call. `metered` reports
+    /// the tokens of two calls, and Claude `metered-hang` those of one before
+    /// it hangs. Claude `hot`
     /// reports heavy cache use and holds a `/compact` fork until
     /// [`Fakes::open_gate`].
     /// A one-shot review (a Codex
@@ -1602,6 +1649,29 @@ pub async fn tables(pool: &PgPool) -> Vec<String> {
     .expect("list tables")
 }
 
+async fn rows(pool: &PgPool, table: &str) -> Vec<String> {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT t::text FROM {table} t"
+    )))
+    .fetch_all(pool)
+    .await
+    .expect("read table rows")
+}
+
+/// Fails if a model picked for one message is kept anywhere but in the
+/// usage records of the runs it chose.
+pub async fn assert_not_saved(pool: &PgPool, models: &[&str]) {
+    let tables = tables(pool).await;
+    assert!(tables.iter().any(|table| table == "croffle.settings"));
+    for table in tables.iter().filter(|table| *table != "croffle.ai_usage") {
+        for row in &rows(pool, table).await {
+            for model in models {
+                assert!(!row.contains(model), "{model} saved in {table}");
+            }
+        }
+    }
+}
+
 /// Fails if any of `needles` (or its hex encoding, as `bytea` renders)
 /// appears in any row of any table, or in any of `logs`. The AI account
 /// and settings tables must exist so the scan is never vacuous.
@@ -1621,13 +1691,7 @@ pub async fn assert_no_secret(pool: &PgPool, logs: &[String], needles: &[&str]) 
         })
         .collect();
     for table in &tables {
-        let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT t::text FROM {table} t"
-        )))
-        .fetch_all(pool)
-        .await
-        .expect("read table rows");
-        for row in &rows {
+        for row in &rows(pool, table).await {
             for (form, needle) in &forms {
                 assert!(!row.contains(form), "{needle} stored in {table}");
             }

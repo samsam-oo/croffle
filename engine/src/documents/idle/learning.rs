@@ -68,7 +68,7 @@ use super::super::{Actor, Unique, authorize, review_write};
 use super::{CLAIM, MAX_ATTEMPTS, NO_CHANGE, QUIET, RETRY, clip};
 use crate::ai::tools::skill::{self, Origin};
 use crate::ai::tools::{BROWSE_FAILED, COMMAND_FAILED, MCP_FAILED, OBSERVATION_FAILED};
-use crate::ai::{self, Ai};
+use crate::ai::{self, Ai, ledger};
 use crate::channels::history;
 use crate::events::Events;
 use crate::settings::{self, Learning};
@@ -392,7 +392,10 @@ async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &Claim) -> Outcome 
     if claim.attempts > MAX_ATTEMPTS {
         return Outcome::Failed(batch.end, Fault::Unavailable);
     }
-    let answer = match ai.review(pool, claim.bot, &batch.prompt).await {
+    let answer = match ai
+        .review(pool, claim.bot, ledger::Kind::Learning, &batch.prompt)
+        .await
+    {
         Ok(answer) => answer,
         Err(fault @ (Fault::Conflict | Fault::Unauthorized | Fault::Limited)) => {
             return Outcome::Retry(fault);

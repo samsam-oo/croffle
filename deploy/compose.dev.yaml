@@ -148,8 +148,12 @@ services:
       CROFFLE_MANAGED_VAULT_CLI: ${CROFFLE_MANAGED_VAULT_CLI:-1}
       # Passed on only when set in the shell that runs Compose.
       # CROFFLE_AI: AI provider for a fresh database (codex or claude).
+      # CROFFLE_CLAUDE_AUTOCOMPACT: context size at which Claude Code
+      # compacts during a turn; by model while unset.
       # CROFFLE_MCP_ENDPOINTS: exact comma-separated MCP server URLs that
       # may be on a loopback or private address; none while unset.
+      # CROFFLE_MCP_RESULT_BUDGET: characters of one MCP tool result the AI
+      # gets at once; 8000 while unset.
       # CROFFLE_SECRET_KEY: 64-hex key that encrypts the OAuth sign-ins to
       # MCP servers, integration API keys, channel secrets, and push
       # credentials under ai/mcp-oauth, ai/integrations, ai/channels, and
@@ -159,8 +163,10 @@ services:
       # read) needs that same value here, on every start. Never put it in
       # .env.hot or the repository.
       CROFFLE_AI:
+      CROFFLE_CLAUDE_AUTOCOMPACT:
       CROFFLE_VAULT_PROVIDERS:
       CROFFLE_MCP_ENDPOINTS:
+      CROFFLE_MCP_RESULT_BUDGET:
       CROFFLE_SECRET_KEY:
       CROFFLE_WEB_PUSH_SUBJECT:
       RUST_LOG:

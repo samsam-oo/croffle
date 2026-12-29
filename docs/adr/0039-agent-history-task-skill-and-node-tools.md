@@ -27,6 +27,10 @@
   [0275](0275-learned-and-imported-skills-on-by-default.md) (proposed), only
   item 5: a bot import and Skill Learning also enable skills, without
   `/skill enable`.
+- Amended in part by:
+  [0312](0312-skill-and-service-lists-only-when-they-change.md) (proposed),
+  only item 6: a resumed session gets the skill index only after a change or
+  a compaction, not with every message.
 - Amended in part by: [0047](0047-chat-explorer-and-group-chats.md)
   (proposed), only for group chats: a group turn may use `/history`
   alone (items 1 and 2), over that group chat, with each message naming

@@ -120,7 +120,8 @@ prints a summary of the gates that passed. Gates, in order:
   both fake CLIs against mock nodes that answer only when told: overlapping
   reads, a write between reads, writes on two nodes, more reads than a node
   takes, an approval beside a read, Stop, and the runaway limit, with the
-  `call_id` of the outcomes.
+  `call_id` of the outcomes. It also covers one command that keeps failing
+  the same way in a watched and in a scheduled turn.
 - **M6 AI tests.** `ai.rs` runs the engine against fake `codex` and
   `claude` executables (`fakes.rs`) in temporary directories that speak
   the app-server and stream-json formats of the pinned versions:

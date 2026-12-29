@@ -108,6 +108,7 @@ use tokio::time::{self, MissedTickBehavior};
 
 use super::{Chat, Lease, Running, close_open, event, handoff, job, notice, start_turn, tree};
 use crate::Fault;
+use crate::ai::ledger::Kind;
 use crate::channels::Channels;
 use crate::events;
 use crate::http::AppState;
@@ -527,6 +528,10 @@ async fn launch(
     chat.commit(tx).await?;
     drop(recorded);
     let (chat, channels, label) = (chat.clone(), channels.clone(), job.label());
+    let kind = match job {
+        Job::Schedule { .. } => Kind::Scheduled,
+        _ => Kind::Automatic,
+    };
     turns.spawn(async move {
         let _pass = pass;
         let images = Arc::default();
@@ -538,6 +543,7 @@ async fn launch(
             prompt: &prompt,
             images: Ok(&images),
             app_chat: false,
+            kind,
             model: None,
             channels: &channels,
             calls: None,

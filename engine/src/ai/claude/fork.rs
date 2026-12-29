@@ -2,12 +2,18 @@
 //! no helper, no tools and no output path into chat. The caller bounds the
 //! whole job; a cancellation drops the process group, not the source session.
 
+use std::sync::Arc;
+
 use tokio::io::BufReader;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use super::{ARGS, EXIT_GRACE, INIT, Turn, canonical, control, initialize, options, prompt, uuid};
+use super::spend::Spend;
+use super::{
+    ARGS, EXIT_GRACE, INIT, Turn, canonical, control, initialize, model, options, prompt, uuid,
+};
 use crate::Fault;
+use crate::ai::compact::Meter;
 use crate::ai::{IDLE, spawn};
 
 // Claude Code accepts focus instructions after the command. This entire
@@ -23,6 +29,7 @@ pub(in crate::ai) async fn compact(
     model: &str,
     effort: Option<&str>,
     fast: bool,
+    meter: &Arc<Meter>,
 ) -> Result<String, Fault> {
     if !canonical(remote) {
         return Err(Fault::Invalid);
@@ -33,6 +40,7 @@ pub(in crate::ai) async fn compact(
     let mut turn = Turn::new(COMPACT, model, Some(remote), &tx, IDLE);
     turn.isolated = true;
     turn.effort = effort;
+    turn.meter = Arc::clone(meter);
     // Slash commands are enabled ONLY for this fixed input. Settings files,
     // hooks, shell expansion, built-in tools and MCP servers stay disabled.
     command.args(
@@ -54,8 +62,11 @@ pub(in crate::ai) async fn compact(
     let mut sent = false;
     let mut session: Option<String> = None;
     let mut compacted = false;
+    let mut spend = Spend::default();
     loop {
         let message = turn.line(&mut reader).await?;
+        spend.observe(&message, &meter.bill);
+        self::model(&message, meter);
         match message["type"].as_str() {
             Some("control_response") if message["response"]["request_id"] == INIT => {
                 if sent || message["response"]["subtype"] != "success" {
@@ -63,6 +74,7 @@ pub(in crate::ai) async fn compact(
                 }
                 sent = true;
                 turn.send(&mut stdin, &prompt(&turn)).await?;
+                meter.bill.sent();
             }
             Some("control_request") => {
                 turn.send(&mut stdin, &control(&message, &turn).await)
@@ -166,7 +178,7 @@ exit @EXIT@
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        compact(command, ORIGINAL, "", None, false).await
+        compact(command, ORIGINAL, "", None, false, &Arc::default()).await
     }
 
     #[tokio::test]

@@ -95,7 +95,7 @@ use tokio::time::{self, MissedTickBehavior};
 use self::consolidate::{Fact, Move};
 use super::{Actor, Unique, authorize, execute, guarded, search};
 use crate::Fault;
-use crate::ai::{self, Ai};
+use crate::ai::{self, Ai, ledger};
 use crate::events::Events;
 use crate::settings;
 
@@ -491,7 +491,10 @@ async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &Claim) -> Outcome 
         Ok(false) => return Outcome::Retry(Fault::Conflict),
         Err(fault) => return Outcome::Retry(fault),
     }
-    let answer = match ai.review(pool, claim.bot, &batch.prompt).await {
+    let answer = match ai
+        .review(pool, claim.bot, ledger::Kind::Capture, &batch.prompt)
+        .await
+    {
         Ok(answer) => answer,
         Err(fault @ (Fault::Conflict | Fault::Unauthorized | Fault::Limited)) => {
             return Outcome::Retry(fault);

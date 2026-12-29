@@ -18,6 +18,10 @@
 //! hears of it, so refusing it is impossible. [`Limits::web_ran`] counts it
 //! toward [`MAX_CALLS`] and nothing else
 //! ([ADR 0283](../../../docs/adr/0283-native-web-operations-outside-the-burst-limit.md)).
+//!
+//! A turn nobody watches ends the same way once one command keeps failing
+//! alike ([`Limits::repeated`],
+//! [ADR 0313](../../../docs/adr/0313-repeated-command-failures-in-unattended-turns.md)).
 
 use std::time::Duration;
 
@@ -55,6 +59,8 @@ pub(crate) struct Limits {
     refused: u32,
     /// Failed calls since the last one that was answered.
     failed: u32,
+    /// The identical command failures in a row that end the turn, or 0.
+    repeated: u32,
 }
 
 impl Limits {
@@ -65,6 +71,7 @@ impl Limits {
             calls: 0,
             refused: 0,
             failed: 0,
+            repeated: 0,
         }
     }
 
@@ -117,6 +124,13 @@ impl Limits {
         self.failed >= MAX_FAILED
     }
 
+    /// Notes the identical command failures in a row that end the turn, 0
+    /// while it may go on; `true` when it has to end.
+    pub(crate) fn repeated(&mut self, times: u32) -> bool {
+        self.repeated = times;
+        times > 0
+    }
+
     /// Logs why `turn` of `session` ends, in counts only.
     pub(crate) fn warn(&self, session: i64, turn: i64) {
         tracing::warn!(
@@ -125,6 +139,7 @@ impl Limits {
             calls = self.calls,
             refused = self.refused,
             failed_in_a_row = self.failed,
+            same_failure_in_a_row = self.repeated,
             "ai turn stopped for too many tool calls"
         );
     }

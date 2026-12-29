@@ -9,6 +9,10 @@
 - Superseded in part by
   [0283](0283-native-web-operations-outside-the-burst-limit.md) (proposed):
   native web operations count only toward the total of 200.
+- Extended by
+  [0313](0313-repeated-command-failures-in-unattended-turns.md) (proposed):
+  in turns nobody watches, one command that keeps failing the same way also
+  ends the reply, which item 3 leaves out.
 - User direction, 2026-12-24 (summarized from Korean): after one bot reply
   made 138 `/run` calls in 24 seconds and the app stuttered, the user
   approved the proposed fixes. One of them is a hard stop for such replies

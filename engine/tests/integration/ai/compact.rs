@@ -1,10 +1,13 @@
 //! Private app chats, including their real event log, provider session,
 //! account selection, background compaction and the next CLI prompt.
 
+use croffle_engine::channels::Channels;
+use croffle_engine::chat::schedule;
 use serde_json::{Value, json};
 
 use super::{Env, POLL, WAIT, last_line, wait_until};
 use crate::fakes::{CLAUDE_ALPHA, CODEX_ALPHA, TOKEN_A, TOKEN_B, escaped};
+use crate::mcp::add;
 
 const CONTEXT: &str = "/api/chat/context";
 const COMPACT: &str = "/api/chat/compact";
@@ -53,6 +56,49 @@ fn prompt(env: &Env, provider: &str) -> String {
 
 fn once(text: &str, fragment: &str) {
     assert_eq!(text.matches(fragment).count(), 1, "{fragment:?} in {text}");
+}
+
+/// Gives the bot one active skill and one service.
+async fn give_lists(env: &Env) {
+    let skill = json!({
+        "bot_id": env.bot, "op": "create", "title": "Weekly report", "content": "Step one",
+        "metadata": {"kind": "skill"},
+    });
+    let skill = post(env, "/api/documents", skill).await;
+    sqlx::query(
+        "WITH approved AS (INSERT INTO croffle.approvals \
+             (session_id, requested_by, action, state, decided_by, decided_at) \
+             VALUES ($1, $2, 'Enable', 'approved', $2, now()) RETURNING id) \
+         INSERT INTO croffle.skill_activations \
+             (bot_id, document_id, version, approval_id, approved_by) \
+         SELECT $3, $4, $5, id, $2 FROM approved",
+    )
+    .bind(env.session)
+    .bind(env.device)
+    .bind(env.bot)
+    .bind(skill["id"].as_i64().expect("skill ID"))
+    .bind(skill["version"].as_i64().expect("skill version"))
+    .execute(&env.pool)
+    .await
+    .expect("activate the skill");
+    let service = add("Mail", "https://mcp.example.com/mcp", json!([env.bot]));
+    post(env, "/api/mcp", service).await;
+}
+
+/// Asserts that `text` carries both lists once, or neither.
+fn lists(text: &str, sent: bool) {
+    for block in [
+        "<croffle-skills>\n",
+        "<croffle-services>\n",
+        "Weekly report",
+        r#"["Mail"]"#,
+    ] {
+        assert_eq!(
+            text.matches(block).count(),
+            usize::from(sent),
+            "{block:?} in {text}"
+        );
+    }
 }
 
 fn message(role: &str, text: &str) -> Value {
@@ -452,11 +498,134 @@ async fn codex_measures_the_latest_request_warms_without_a_turn_and_compacts_in_
     env.finish(&[]).await;
 }
 
+/// However the CLI came to compact the session, and however that turn ended,
+/// the next message brings both lists again, and the one after it neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_return_once_after_every_native_compaction() {
+    let env = Env::start().await;
+    let (account, _) = env.signed_in("codex", "Codex", TOKEN_A).await;
+    env.choose(env.bot, &[("codex", account, "")]).await;
+    give_lists(&env).await;
+    // A process kept warm would run the plan it was started with.
+    let cold = json!({"session_id":env.session,"auto_compact":true,"keep_warm":false});
+    post(&env, SETTINGS, cold).await;
+    // Checks the message after a compaction and an ordinary one.
+    let returned = async |after: &str| {
+        for sent in [true, false] {
+            env.fakes.plan("codex", TOKEN_A, "measured");
+            env.say(after).await.assert_reply("measured reply");
+            assert_eq!(
+                last_line(&env, "threads-codex").contains("resume"),
+                after != "new session" || !sent,
+                "{after}"
+            );
+            lists(&prompt(&env, "codex"), sent);
+        }
+    };
+    returned("new session").await;
+
+    manual(&env).await;
+    completed(&env, "native").await;
+    returned("compacted on request").await;
+
+    env.fakes.plan("codex", TOKEN_A, "auto-native");
+    env.say("long work").await.assert_reply("measured reply");
+    lists(&prompt(&env, "codex"), false);
+    returned("compacted in a turn").await;
+
+    env.fakes.plan("codex", TOKEN_A, "native-broken");
+    let turn = env.say("fails").await;
+    assert_eq!(turn.terminal().0, "ai_failed");
+    returned("compacted in a failed turn").await;
+
+    env.fakes.plan("codex", TOKEN_A, "native-hang");
+    let before = env.events.latest().await.expect("latest cursor");
+    let running = env.spawn("is stopped");
+    env.wait_for(before, "ai_delta").await;
+    let turn = env.wait_for(before, "ai_started").await.cursor;
+    let stamped = async || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT context IS NOT NULL FROM croffle.ai_sessions WHERE session_id = $1",
+        )
+        .bind(env.session)
+        .fetch_one(&env.pool)
+        .await
+        .expect("read stamp")
+    };
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while stamped().await {
+        assert!(tokio::time::Instant::now() < deadline, "stamp kept");
+        tokio::time::sleep(POLL).await;
+    }
+    env.chat
+        .cancel(env.device, env.session, turn)
+        .await
+        .expect("stop the reply");
+    running.await.expect("join turn").expect("stopped turn");
+    returned("compacted in a stopped turn").await;
+
+    // A scheduled turn stores its session on another path.
+    sqlx::query(
+        "WITH a AS (INSERT INTO croffle.approvals \
+             (session_id, requested_by, action, state, decided_by, decided_at) \
+             VALUES ($1, $2, '/schedule', 'approved', $2, now()) RETURNING id) \
+         INSERT INTO croffle.schedules (session_id, device_id, approval_id, kind, body, \
+             due_at, zone, recurrence) \
+         SELECT $1, $2, id, 'prompt', 'on time', \
+             date_trunc('second', now()) - interval '1 second', 'UTC', 'once' FROM a",
+    )
+    .bind(env.session)
+    .bind(env.device)
+    .execute(&env.pool)
+    .await
+    .expect("add a due prompt");
+    env.fakes.plan("codex", TOKEN_A, "auto-native");
+    assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
+    let text = prompt(&env, "codex");
+    assert!(text.contains("on time"), "{text}");
+    lists(&text, false);
+    returned("compacted in a scheduled turn").await;
+    env.finish(&[]).await;
+}
+
+/// A turn that got a changed list and then failed leaves it unclear which
+/// one the session has last, so changing it back brings the old one again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_a_failed_turn_received_is_replaced() {
+    let env = Env::start().await;
+    let (account, _) = env.signed_in("codex", "Codex", TOKEN_A).await;
+    env.choose(env.bot, &[("codex", account, "")]).await;
+    give_lists(&env).await;
+    env.say("first")
+        .await
+        .assert_reply("Hello from alpha\n\nBye.");
+    let registry = |name: &'static str| {
+        sqlx::query("UPDATE croffle.settings SET value = replace(value::text, $1, $2)::jsonb WHERE key = 'mcp'")
+            .bind(if name == "Mail" { "Post" } else { "Mail" })
+            .bind(name)
+            .execute(&env.pool)
+    };
+    registry("Post").await.expect("rename the service");
+    env.fakes.plan("codex", TOKEN_A, "broken");
+    let turn = env.say("fails").await;
+    assert_eq!(turn.terminal().0, "ai_failed");
+    let text = prompt(&env, "codex");
+    once(&text, r#"["Post"]"#);
+    assert!(!text.contains("<croffle-skills>"), "{text}");
+    registry("Mail").await.expect("name it as before");
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    for sent in [true, false] {
+        lists(&ask(&env, env.session, "again").await, sent);
+    }
+    env.finish(&[]).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn idle_claude_forks_then_replays_only_six_completed_exchanges_once() {
     let env = Env::start().await;
     let (account, _) = env.signed_in("claude", "Claude", TOKEN_A).await;
     env.choose(env.bot, &[("claude", account, "")]).await;
+    give_lists(&env).await;
     env.fakes.plan("claude", TOKEN_A, "deltas");
     for n in 1..=6 {
         let answer = format!("답변 {n} — preserve  spacing");
@@ -467,6 +636,7 @@ async fn idle_claude_forks_then_replays_only_six_completed_exchanges_once() {
     }
     env.fakes.plan("claude", TOKEN_A, "hot");
     env.say("질문 7 — 원문").await.assert_reply("answer seven");
+    lists(&prompt(&env, "claude"), false);
     let info = context(&env, env.session).await;
     assert_eq!(
         info["used_tokens"], 165432,
@@ -492,6 +662,7 @@ async fn idle_claude_forks_then_replays_only_six_completed_exchanges_once() {
     );
     assert_eq!(context(&env, env.session).await["can_compact"], true);
     let text = prompt(&env, "claude");
+    lists(&text, true);
     assert!(!text.contains("질문 1") && !text.contains("답변 1"));
     for n in 2..=7 {
         once(&text, &format!("질문 {n} — 원문"));
@@ -504,7 +675,9 @@ async fn idle_claude_forks_then_replays_only_six_completed_exchanges_once() {
     env.say("ordinary resume")
         .await
         .assert_reply("Hello from alpha");
-    assert!(!prompt(&env, "claude").contains("질문"));
+    let text = prompt(&env, "claude");
+    assert!(!text.contains("질문"));
+    lists(&text, false);
     env.finish(&[]).await;
 }
 
@@ -514,6 +687,7 @@ async fn rejected_native_request_folds_only_this_accounts_older_turns() {
     let (alpha, _) = env.signed_in("codex", "Alpha", TOKEN_A).await;
     let (bravo, _) = env.signed_in("codex", "Bravo", TOKEN_B).await;
     env.choose(env.bot, &[("codex", alpha, "")]).await;
+    give_lists(&env).await;
     env.say_pinned("private bravo detail", ("codex", bravo), "", None, None)
         .await
         .assert_reply("Hello from bravo\n\nBye.");
@@ -551,6 +725,7 @@ async fn rejected_native_request_folds_only_this_accounts_older_turns() {
         format!("alpha start {CODEX_ALPHA} -")
     );
     let text = prompt(&env, "codex");
+    lists(&text, true);
     once(&text, "checkpoint oak");
     once(&text, "new detail");
     for n in 1..=6 {
@@ -562,6 +737,7 @@ async fn rejected_native_request_folds_only_this_accounts_older_turns() {
         .await
         .assert_reply("Hello from alpha\n\nBye.");
     let text = prompt(&env, "codex");
+    lists(&text, false);
     assert!(!text.contains("checkpoint oak") && !text.contains("keep detail"));
     assert!(!text.contains("old alpha detail"));
     env.finish(&[]).await;

@@ -1,7 +1,8 @@
-//! The names of a bot's services in its chat turns end to end: every
-//! message, of new and resumed provider sessions, of direct and group chats,
-//! and of a turn another bot started, names the MCP servers and connected
-//! apps assigned to the answering bot at that moment, without the servers of
+//! The names of a bot's services in its chat turns end to end: each new
+//! provider session, of direct and group chats and of a turn another bot
+//! started, and each resumed one after a change, gets the names of the MCP
+//! servers and connected apps assigned to the answering bot at that moment,
+//! without the servers of
 //! a node it may not use, and nothing else about them. No server is
 //! contacted, and the idle review gets none.
 
@@ -18,7 +19,8 @@ use super::{Env, ending, replayed};
 use crate::fakes::TOKEN_A;
 use crate::mcp::{add, add_on, assign, id_of};
 
-/// The names `prompt` lists; `None` without a block.
+/// The names `prompt` lists, null for a notice that none are listed; `None`
+/// without a block.
 fn named(prompt: &str) -> Option<Value> {
     let (_, rest) = prompt.split_once("<croffle-services>\n")?;
     let (block, _) = rest
@@ -26,7 +28,11 @@ fn named(prompt: &str) -> Option<Value> {
         .expect("closed block");
     assert!(!block.contains('<'), "escaped: {block}");
     let line = block.rsplit('\n').next().expect("names line");
-    Some(serde_json::from_str(line).expect("names JSON"))
+    Some(if line.starts_with('[') {
+        serde_json::from_str(line).expect("names JSON")
+    } else {
+        Value::Null
+    })
 }
 
 /// Sends `text` to `session`; answers what the CLI got.
@@ -121,6 +127,8 @@ async fn service_names_follow_the_answering_bot(provider: &str) {
         assert!(!argv.contains("Issue "), "{argv}");
     }
     env.fakes.plan(provider, TOKEN_A, "reply");
+    let prompt = said(&env, provider, env.session, "same as before").await;
+    assert_eq!(prompt, "same as before", "the session has them already");
 
     // Another bot has its own, also as a member of the first one's group.
     let others = json!(["Bravo desk", "gmail", "Notion"]);
@@ -139,31 +147,8 @@ async fn service_names_follow_the_answering_bot(provider: &str) {
     assert!(prompt.starts_with("<croffle-group>\n"), "{prompt}");
     assert_eq!(named(&prompt), Some(others), "{prompt}");
 
-    // A turn another bot started has those of the bot that runs it.
-    env.fakes.plan(provider, TOKEN_A, "tools");
-    let send = json!({"op": "send", "target": env.bot, "text": "Brief-6a0c"});
-    env.fakes.actions(&[format!("/bots {send}")]);
-    env.say(bravo_session, "ask croffle").await;
-    let answers = env.answers(provider);
-    assert!(answers[0].0, "{answers:?}");
-    env.fakes.plan(provider, TOKEN_A, "reply");
-    assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
-    let prompt = env.prompt(provider);
-    assert!(prompt.contains("Brief-6a0c"), "{prompt}");
-    assert_eq!(named(&prompt), Some(own), "{prompt}");
-
-    // The isolated idle review gets none.
-    idle::pass(&env.pool, &env.events, &env.ai, Duration::ZERO)
-        .await
-        .expect("idle review");
-    let reviews = env.reviews(provider);
-    assert!(!reviews.is_empty());
-    assert!(
-        reviews.iter().all(|review| named(review).is_none()),
-        "{reviews:?}"
-    );
-
-    // A withdrawn assignment is gone from the very next message.
+    // A withdrawn assignment is gone from the very next turn, here one
+    // another bot started: it has the names of the bot that runs it.
     let registry = change(
         &env,
         &add("Docs", "https://mcp.example.com/docs", json!([])),
@@ -174,11 +159,33 @@ async fn service_names_follow_the_answering_bot(provider: &str) {
         &assign(&id_of(&registry, "Issue  <Tracker>"), json!([bravo])),
     )
     .await;
-    let prompt = said(&env, provider, env.session, "and now?").await;
+    env.fakes.plan(provider, TOKEN_A, "tools");
+    let send = json!({"op": "send", "target": env.bot, "text": "Brief-6a0c"});
+    env.fakes.actions(&[format!("/bots {send}")]);
+    env.say(bravo_session, "ask croffle").await;
+    let answers = env.answers(provider);
+    assert!(answers[0].0, "{answers:?}");
+    env.fakes.plan(provider, TOKEN_A, "reply");
+    assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
+    let prompt = env.prompt(provider);
+    assert!(prompt.contains("Brief-6a0c"), "{prompt}");
     assert_eq!(
         named(&prompt),
         Some(json!(["gmail", "Google Calendar"])),
         "{prompt}"
+    );
+    let prompt = said(&env, provider, env.session, "and now?").await;
+    assert_eq!(prompt, "and now?");
+
+    // The isolated idle review gets none.
+    idle::pass(&env.pool, &env.events, &env.ai, Duration::ZERO)
+        .await
+        .expect("idle review");
+    let reviews = env.reviews(provider);
+    assert!(!reviews.is_empty());
+    assert!(
+        reviews.iter().all(|review| named(review).is_none()),
+        "{reviews:?}"
     );
 
     // A server on a node is named only while the node is for the bot too.
@@ -203,22 +210,24 @@ async fn service_names_follow_the_answering_bot(provider: &str) {
         assert_eq!(named(&prompt), Some(names), "{prompt}");
     }
 
-    // A registry that cannot be read costs the hint, not the reply.
+    // A registry that cannot be read costs the hint, not the reply, and only
+    // the next message says so.
     sqlx::query("UPDATE croffle.settings SET value = '{\"servers\": 1}' WHERE key = 'mcp'")
         .execute(&env.pool)
         .await
         .expect("damage the registry");
     let prompt = said(&env, provider, env.session, "still there?").await;
-    assert_eq!(named(&prompt), None, "{prompt}");
+    assert_eq!(named(&prompt), Some(Value::Null), "{prompt}");
+    assert_eq!(said(&env, provider, env.session, "bye").await, "bye");
     env.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn service_names_reach_every_codex_turn() {
+async fn service_names_reach_every_codex_session() {
     service_names_follow_the_answering_bot("codex").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn service_names_reach_every_claude_turn() {
+async fn service_names_reach_every_claude_session() {
     service_names_follow_the_answering_bot("claude").await;
 }

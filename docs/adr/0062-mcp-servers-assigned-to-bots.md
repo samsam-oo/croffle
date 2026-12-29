@@ -56,6 +56,10 @@
   [0111](0111-find-service-tools-by-query-before-the-browser.md)
   (proposed): item 8. `tools` also takes a `query` for one server, which
   may read several of its pages, and normal turns name the bot's services.
+- Amended in part by:
+  [0315](0315-bounded-mcp-results-with-queries.md) (proposed): item 8. The
+  answer of a `call` is cut at 8,000 characters instead of 32 KiB, and a new
+  `query` reads the rest from the engine's memory.
 - Superseded in part by:
   [0100](0100-safe-details-and-elapsed-time-of-tool-steps.md) (proposed;
   the owner asked on 2026-12-22 for tool steps that name their target):

@@ -17,6 +17,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use super::{Actor, CLAIM, MAX_ATTEMPTS, RETRY, authorize, consolidate, newest, topics};
 use crate::Fault;
 use crate::ai::Ai;
+use crate::ai::ledger::Kind;
 use crate::events::Events;
 use crate::settings;
 
@@ -321,7 +322,7 @@ async fn ask(pool: &PgPool, ai: &Ai, claim: &mut Claim) -> Result<String, Fault>
     };
     let prompt = fit(&mut claim.memory, &claim.titles, &related, &mut claim.turns)?;
     guarded(pool, claim).await?.commit().await?;
-    ai.review(pool, claim.bot, &prompt).await
+    ai.review(pool, claim.bot, Kind::Dream, &prompt).await
 }
 
 async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &mut Claim) -> Result<(), Fault> {

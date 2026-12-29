@@ -42,6 +42,7 @@ impl<'a> Turn<'a> {
         failed: bool,
     ) -> impl Future<Output = Result<(), Fault>> + Send + use<'a, I> {
         self.web_started();
+        self.meter.bill.tool();
         let base = match op {
             _ if !self.web => Err(Fault::Forbidden),
             "search" => Ok("/web search"),

@@ -687,6 +687,19 @@ describe("ToolCall with what the engine logs about it", () => {
     expect(body(details)).not.toHaveTextContent("Output");
   });
 
+  it("says that a query reads a result of the service again", () => {
+    const details = show([
+      ["ai_tool", '/mcp query {"service":"Gmail"}'],
+      ["result", "ok"],
+    ]);
+    expect(summary(details).textContent).toBe("Read MCP result Gmail");
+    expect(facts(details)).toEqual([
+      "Action: Read MCP result",
+      "Service: Gmail",
+      "Status: Done",
+    ]);
+  });
+
   it("reads an MCP tool's own failure as one also without its name", () => {
     expectPlain(
       show([

@@ -4,7 +4,7 @@
 //! in manual mode and apply at once for the turn's device in auto mode,
 //! SOUL and MEMORY reach the next message of resumed and new provider
 //! sessions (and of no other bot) while USER reaches every bot's, the
-//! active skill index reaches every message as reference data until a
+//! active skill index reaches each session once as reference data until a
 //! change or disable says no skill is left, and the idle review adds facts
 //! to MEMORY from successful turns only, never reading or writing USER, in
 //! a separate one-shot run that never touches a chat's provider session and
@@ -1304,8 +1304,16 @@ async fn edited_memory_reaches_later_sessions_of_its_bot_only() {
     assert_eq!(legacy.rows_affected(), 1);
     env.say(env.session, "still there?").await;
     let prompt = env.prompt("codex");
+    // Such a stamp says nothing of services either: earlier ones are void.
+    let (documents, notice) = prompt
+        .split_once("<croffle-services>\n")
+        .expect("services notice");
     assert!(
-        carries(&prompt, "", "", "Favourite colour: navy", "still there?"),
+        carries(documents, "", "", "Favourite colour: navy", ""),
+        "{prompt}"
+    );
+    assert!(
+        notice.ends_with("\n</croffle-services>\n\nstill there?") && !notice.contains('['),
         "{prompt}"
     );
     env.say(env.session, "good").await;
@@ -1726,6 +1734,36 @@ async fn idle_review_falls_back_through_the_ordered_steps() {
         env.document(memory).await.3,
         format!("- Harbor stays on v2. (#{reply})")
     );
+    // Each attempt left its own usage record, written beside the review.
+    type Run = (String, String, String, Option<String>, Option<i64>);
+    let mut runs: Vec<Run> = Vec::new();
+    for _ in 0..200 {
+        runs = sqlx::query_as(
+            "SELECT outcome, provider, model, effort, input_tokens FROM croffle.ai_usage \
+             WHERE kind = 'capture' AND bot_id = $1 AND session_id IS NULL AND turn_id IS NULL \
+             ORDER BY started_at",
+        )
+        .bind(env.bot)
+        .fetch_all(&env.pool)
+        .await
+        .expect("read usage records");
+        if runs.len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let run = |outcome: &str, provider: &str, model: &str, effort: Option<&str>| {
+        let effort = effort.map(str::to_owned);
+        (outcome.into(), provider.into(), model.into(), effort, None)
+    };
+    assert_eq!(
+        runs,
+        [
+            run("failed", "codex", "gpt-fake-1", Some("xhigh")),
+            run("failed", "claude", "claude-fake-1", Some("high")),
+            run("ok", "codex", "gpt-fake-2", None),
+        ]
+    );
     env.finish().await;
 }
 
@@ -1774,13 +1812,13 @@ async fn enable(env: &Env, provider: &str, id: i64, version: i64) {
     env.fakes.plan(provider, TOKEN_A, "reply");
 }
 
-/// The bot's active skill index reaches every chat message, of resumed and
-/// new provider sessions, as reference data in the message only: never a
+/// The bot's active skill index reaches each provider session, resumed or
+/// new, once, as reference data in a message only: never a
 /// body, never in the system prompt, arguments, or the idle review, and
 /// never for another bot. A draft is not listed; once the skill is changed
 /// or disabled, the next message of a session that saw it says that no
 /// skill is active, and later messages go unchanged.
-async fn active_skills_reach_every_turn(provider: &str) {
+async fn active_skills_reach_every_session_once(provider: &str) {
     let env = Env::start(provider).await;
     let (_, bravo_session) = env.bot("Bravo", provider).await;
     let title = "Weekly report";
@@ -1803,13 +1841,17 @@ async fn active_skills_reach_every_turn(provider: &str) {
 
     enable(&env, provider, id, version).await;
     let index = json!([{"id": id, "version": version, "title": title, "summary": summary}]);
-    for text in ["write the report", "and again"] {
+    for (text, sent) in [("write the report", true), ("and again", false)] {
         env.forget_runs(provider);
         env.say(env.session, text).await;
         let prompt = env.prompt(provider);
-        assert_eq!(listed(&prompt, text), Some(index.clone()), "{prompt}");
-        assert_eq!(prompt.matches('<').count(), 2, "escaped: {prompt}");
-        assert!(!prompt.contains("SKILL-BODY"), "{prompt}");
+        if sent {
+            assert_eq!(listed(&prompt, text), Some(index.clone()), "{prompt}");
+            assert_eq!(prompt.matches('<').count(), 2, "escaped: {prompt}");
+            assert!(!prompt.contains("SKILL-BODY"), "{prompt}");
+        } else {
+            assert_eq!(prompt, text, "the session has it already");
+        }
         assert_eq!(
             env.fakes
                 .lines(&format!("threads-{provider}"))
@@ -1915,11 +1957,11 @@ async fn active_skills_reach_every_turn(provider: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn active_skills_reach_every_codex_turn() {
-    active_skills_reach_every_turn("codex").await;
+async fn active_skills_reach_every_codex_session_once() {
+    active_skills_reach_every_session_once("codex").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn active_skills_reach_every_claude_turn() {
-    active_skills_reach_every_turn("claude").await;
+async fn active_skills_reach_every_claude_session_once() {
+    active_skills_reach_every_session_once("claude").await;
 }

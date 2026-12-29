@@ -35,6 +35,9 @@
 //! prose, tool payloads, and raw frames are never logged or returned;
 //! failures become a coarse [`Fault`].
 //!
+//! The size at which the CLI compacts a session during a turn comes with
+//! the environment of every run ([`AutoCompact`]).
+//!
 //! A prepared process receives nothing until [`run_child`]. Only the
 //! separate, tool-free [`compact`] process may run a slash command: one
 //! literal `/compact`, on a fork, never on the stored session itself.
@@ -79,15 +82,19 @@ use serde_json::{Value, json};
 use tokio::io::BufReader;
 use tokio::process::Command;
 
+use super::compact::Meter;
 use super::{Turn, object, steer, told};
 use crate::Fault;
 use crate::images::Picture;
 
 mod fork;
+mod spend;
 mod usage;
 mod web;
+mod window;
 
 pub(super) use fork::compact;
+pub(super) use window::{AutoCompact, SETTING as AUTOCOMPACT, VAR as AUTOCOMPACT_VAR};
 
 /// Name of the SDK-type MCP server and of its only tool.
 const SERVER: &str = "croffle";
@@ -246,6 +253,7 @@ pub(super) async fn run_child(
                 input.reject();
             }
         }
+        model(&message, &turn.meter);
         usage.observe(&message, &turn.meter)?;
         if awaiting_failure {
             // The synthetic assistant error can be generic; the result
@@ -267,6 +275,7 @@ pub(super) async fn run_child(
                 }
                 started = true;
                 turn.send(&mut stdin, &prompt(turn)).await?;
+                turn.meter.bill.sent();
             }
             Some("control_request") => answering.push(answer(message, turn)),
             Some("system") if message["subtype"] == "init" => {
@@ -357,6 +366,16 @@ pub(super) async fn run_child(
         return Ok(session.unwrap_or_default());
     }
     session.ok_or(Fault::Unavailable)
+}
+
+/// Notes the model the CLI says it runs, for the usage record.
+fn model(message: &Value, meter: &Meter) {
+    if message["type"] == "system"
+        && message["subtype"] == "init"
+        && let Some(name) = message["model"].as_str()
+    {
+        meter.bill.model(name);
+    }
 }
 
 /// Answers one control request from the CLI, owning it while it waits.

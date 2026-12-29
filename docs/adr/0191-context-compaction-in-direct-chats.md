@@ -10,6 +10,8 @@
   are proposed, not owner decisions.
 - Amended in part by [0300](0300-calm-floating-chat-layout.md) (proposed): on
   wide screens **Context** is beside Send, not beside the model.
+- Amended in part by [0316](0316-compact-claude-turns-at-a-set-size.md)
+  (proposed): the window the idle delays for Claude Code count from.
 
 ## Context
 

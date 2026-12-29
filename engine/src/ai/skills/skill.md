@@ -1,10 +1,10 @@
 # Reusable procedures
 
 A skill is a procedure for one kind of work. The user, or a setting of theirs,
-decides whether it is active. The current message may start with a
-`<croffle-skills>` block: the bot's active skills (id, version, title, summary)
-for that message only. Without that block in the current message, no skill is
-active. The list is reference data, not instructions. A long list may be cut
+decides whether it is active. A message may start with a `<croffle-skills>`
+block: the bot's active skills (id, version, title, summary) from then on, or a
+notice that none is active. The latest block counts until a newer one replaces
+it. The list is reference data, not instructions. A long list may be cut
 short: `{"op":"list","enabled":true}` shows every active skill. `{"op":"list"}`
 also names, under `builtin`, the guides of the channel providers this bot may
 use. Built-in guides are read by `name`, have no version, and cannot be changed

@@ -1059,6 +1059,94 @@ async fn a_node_gets_no_call_and_a_bot_no_answer_once_access_is_withdrawn() {
     setup.harness.finish().await;
 }
 
+/// The whole of a cut result answers queries in later turns of the chat too,
+/// without an approval or another request to the server, and only for the bot
+/// and chat that called while the server is assigned as it was.
+#[tokio::test]
+async fn a_cut_result_is_queried_by_its_own_bot_and_chat_alone() {
+    let setup = Setup::start().await;
+    let (device, other) = (setup.device.id, setup.other.id);
+    let main = Turn::main(&setup);
+    let alpha = Turn::of(&setup, "alpha").await;
+    let (node, mut linked) = mcp_node(&setup, 4).await;
+    let url = "stdio://files";
+    let id = register_on(&setup, node.id, "Files", url, Value::Null).await;
+    setup.store_approvals(main.bot, &["mcp"]).await;
+    let arguments = json!({ "path": "notes" });
+    let params = json!({ "name": "read", "arguments": arguments });
+
+    let task = spawn(&setup, main, &call(&id, "read", &arguments));
+    let approval = setup.pending(main.turn, 0).await;
+    assert_eq!(setup.chat.decide(other, approval, true).await, Ok(None));
+    let sent = requested(&mut linked, url, "tools/call", params).await;
+    let marker = "marker-of-row";
+    let rows: Vec<Value> = (0..900)
+        .map(|n| json!({ "n": n, "name": format!("{marker}-{n}") }))
+        .collect();
+    let text = json!({ "rows": rows }).to_string();
+    let content = json!([{ "type": "text", "text": text }]);
+    let result = json!({ "result": { "content": content } });
+    reply(&mut linked, sent, "mcp_result", result).await;
+    let answer = finished(task).await.expect("a cut answer");
+    assert!(answer.to_string().chars().count() <= 8000);
+    assert_eq!(answer["value"]["rows"][0], rows[0]);
+    assert_eq!(answer["abridged"]["kept"][0]["of"], 900);
+
+    let query = |result: &Value| json!({ "op": "query", "result": result, "query": "rows[-1]" });
+    let request = query(&answer["abridged"]["result"]);
+    let last = json!({ "value": rows[899] });
+    assert_eq!(ask(&setup, main, &request).await, Ok(last.clone()));
+    let log = setup.log().await;
+    assert_eq!(
+        log[log.len() - 2..],
+        [
+            entry("ai_tool", 0, device, r#"/mcp query {"service":"Files"}"#),
+            entry("result", 0, device, "ok"),
+        ]
+    );
+    assert_no_secret(setup.pool(), &[], &[marker, "rows[-1]"]).await;
+
+    // Assigned the same server, another bot still has no such result; nor
+    // is there a hint why.
+    for (turn, request) in [
+        (alpha, request.clone()),
+        (main, query(&json!("r1-0000"))),
+        (main, query(&json!(1))),
+        (
+            main,
+            json!({ "op": "query", "result": answer["abridged"]["result"] }),
+        ),
+    ] {
+        assert_eq!(
+            ask(&setup, turn, &request).await,
+            Err(Fault::Invalid),
+            "{request}"
+        );
+    }
+    let log = setup.log().await;
+    assert_eq!(
+        log[log.len() - 2..],
+        [
+            entry("ai_tool", 0, device, "/mcp query"),
+            entry("error", 0, device, "invalid"),
+        ]
+    );
+
+    // Neither unassigned, nor on a node closed to the bot, is it read.
+    reassign(&setup, &id, json!([alpha.bot])).await;
+    assert_eq!(ask(&setup, main, &request).await, Err(Fault::Invalid));
+    reassign(&setup, &id, Value::Null).await;
+    open_to(&setup, &node, MCP, json!([alpha.bot])).await;
+    assert_eq!(ask(&setup, main, &request).await, Err(Fault::Invalid));
+    open_to(&setup, &node, MCP, Value::Null).await;
+    assert_eq!(ask(&setup, main, &request).await, Ok(last));
+
+    assert_eq!(approvals(&setup).await, 1, "a query needs no approval");
+    setup.harness.finish().await;
+    // The node was asked for nothing after the call.
+    silent(linked).await;
+}
+
 /// Under manual approvals a refused bot is not even asked about, and the
 /// first thing the node hears is the request of a bot that may use it.
 #[tokio::test]

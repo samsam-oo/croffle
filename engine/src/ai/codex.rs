@@ -18,7 +18,8 @@
 //! until `turn/completed`; the thread id is returned for the next resume.
 //!
 //! `thread/tokenUsage/updated` reports the last response's context size
-//! separately from accumulated usage. Only this turn's readings count,
+//! separately from accumulated usage, which module [`spend`] turns into
+//! what this run used. Only this turn's readings count,
 //! and completed context compactions invalidate earlier readings. Manual
 //! compaction resumes the thread under the same restrictions, without a
 //! user prompt or tool access; `thread/compact/start` acknowledges only
@@ -101,6 +102,7 @@
 //! resumed threads get it too.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -111,10 +113,15 @@ use serde_json::{Map, Value, json};
 use tokio::io::BufReader;
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
+use super::compact::Meter;
 use super::{Process, Turn, object, steer, told};
 use crate::Fault;
 use crate::images::Picture;
 use crate::nodes::Image;
+
+mod spend;
+
+use spend::Spend;
 
 /// Name of the dynamic tool.
 const TOOL: &str = "croffle";
@@ -123,6 +130,8 @@ const TOOL: &str = "croffle";
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 /// One deadline for the whole manual exchange, plus `EXIT_GRACE` to flush.
 const COMPACT_LIMIT: Duration = Duration::from_secs(25);
+/// The notification with the usage of a thread and its last call.
+const USAGE: &str = "thread/tokenUsage/updated";
 /// JSON-RPC error code for server requests this client does not serve.
 const UNSUPPORTED: i64 = -32601;
 /// Most `model/list` pages read to find a model's default effort.
@@ -235,10 +244,12 @@ pub(super) async fn compact(
     model: &str,
     _effort: Option<&str>,
     _fast: bool,
+    meter: &Arc<Meter>,
 ) -> Result<String, Fault> {
     let (tx, _) = tokio::sync::mpsc::channel(1);
     let mut turn = Turn::new("", model, Some(remote), &tx, COMPACT_LIMIT);
     turn.isolated = true;
+    turn.meter = Arc::clone(meter);
     let mut child = launch(command, &turn)?;
     let (rpc, thread) = tokio::time::timeout(COMPACT_LIMIT, async {
         let mut rpc = Rpc::open(&mut child, &turn).await?;
@@ -258,6 +269,7 @@ struct Rpc<'t, 'a> {
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     next: u64,
+    spend: Spend,
 }
 
 impl<'t, 'a> Rpc<'t, 'a> {
@@ -267,6 +279,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
             stdin: child.stdin().take().ok_or(Fault::Unavailable)?,
             reader: BufReader::new(child.stdout().take().ok_or(Fault::Unavailable)?),
             next: 0,
+            spend: Spend::new(turn.resume.is_some()),
         };
         accepted(
             rpc.call(
@@ -312,8 +325,18 @@ impl<'t, 'a> Rpc<'t, 'a> {
             .await?
             .map_err(|_| Fault::Conflict)?;
         match uuid(&reply["thread"]["id"]) {
-            Some(thread) if thread == id => Ok((thread, reply)),
+            Some(thread) if thread == id => {
+                self.model(&reply);
+                Ok((thread, reply))
+            }
             _ => Err(Fault::Unavailable),
+        }
+    }
+
+    /// Notes the model Codex says the thread runs, for the usage record.
+    fn model(&self, reply: &Value) {
+        if let Some(name) = reply["model"].as_str() {
+            self.turn.meter.bill.model(name);
         }
     }
 
@@ -323,6 +346,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
         let id = self
             .request("thread/compact/start", json!({"threadId": thread}))
             .await?;
+        self.turn.meter.bill.sent();
         let mut acknowledged = false;
         let mut running = None;
         let mut compacted = false;
@@ -344,6 +368,11 @@ impl<'t, 'a> Rpc<'t, 'a> {
             }
             let params = &message["params"];
             if params["threadId"] != thread {
+                continue;
+            }
+            if method == USAGE {
+                let current = running.as_deref().is_some_and(|id| params["turnId"] == id);
+                self.used(&params["tokenUsage"], current);
                 continue;
             }
             if method == "turn/started" && running.is_none() {
@@ -404,6 +433,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
             params.insert("dynamicTools".into(), vec![tool].into());
         }
         let reply = accepted(self.call("thread/start", params.into()).await?)?;
+        self.model(&reply);
         Ok((
             uuid(&reply["thread"]["id"]).ok_or(Fault::Unavailable)?,
             None,
@@ -502,6 +532,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
             }
         }
         let id = self.request("turn/start", params).await?;
+        turn.meter.bill.sent();
         let mut steer = Steer::default();
         let mut item: Option<String> = None;
         let mut final_text = String::new();
@@ -566,8 +597,11 @@ impl<'t, 'a> Rpc<'t, 'a> {
             // Never let those overwrite this turn's usage or trigger recovery.
             let running = steer.running.as_deref();
             let current = running.is_some_and(|id| params["turnId"] == id);
+            if method == USAGE {
+                self.used(&params["tokenUsage"], current);
+            }
             match method {
-                "thread/tokenUsage/updated" if current => {
+                USAGE if current => {
                     let usage = &params["tokenUsage"];
                     // `total` adds up all calls. `last.totalTokens` is the
                     // context, already including cached input and output.
@@ -708,6 +742,16 @@ impl<'t, 'a> Rpc<'t, 'a> {
         }
     }
 
+    /// Adds up what the thread's `tokenUsage` says of the `current` turn, or
+    /// notes where an earlier one left it.
+    fn used(&mut self, usage: &Value, current: bool) {
+        if current {
+            self.spend.observe(usage, &self.turn.meter.bill);
+        } else {
+            self.spend.carried(usage);
+        }
+    }
+
     /// Sends a request and returns its id.
     async fn request(&mut self, method: &str, params: Value) -> Result<u64, Fault> {
         request(self.turn, &mut self.stdin, &mut self.next, method, params).await
@@ -715,12 +759,19 @@ impl<'t, 'a> Rpc<'t, 'a> {
 
     /// Sends a request and waits for its reply: `Ok(result)` or `Err(error)`
     /// for a JSON-RPC error. Server requests that arrive meanwhile are
-    /// answered; notifications are skipped.
+    /// answered; notifications are skipped, but for where the resumed
+    /// thread's usage stands.
     async fn call(&mut self, method: &str, params: Value) -> Result<Result<Value, Value>, Fault> {
         let id = self.request(method, params).await?;
         loop {
             let mut message = self.turn.line(&mut self.reader).await?;
             if message.get("method").is_some() {
+                let params = &message["params"];
+                if message["method"] == USAGE
+                    && self.turn.resume.is_some_and(|id| params["threadId"] == id)
+                {
+                    self.used(&params["tokenUsage"], false);
+                }
                 self.serve(&message, None).await?;
             } else if message["id"] == id {
                 return Ok(match message.get_mut("result") {
@@ -2077,7 +2128,9 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"@THREAD@","turn"
 printf '%s\n' '{"id":4,"result":{}}'
 "#;
         let script = format!("{HANDSHAKE}{}", resume.replace("@THREAD@", THREAD));
-        let run_compact = |script: &str| compact(fake(script), THREAD, "gpt-x", None, false);
+        let meter = Arc::default();
+        let run_compact =
+            |script: &str| compact(fake(script), THREAD, "gpt-x", None, false, &meter);
         assert_eq!(run_compact(&script).await, Ok(THREAD.to_owned()));
         for invalid in [
             script.replace(r#""turnId":"tc","item""#, r#""turnId":"old","item""#),

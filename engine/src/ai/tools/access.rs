@@ -241,7 +241,8 @@ fn structured(verb: &str, body: &str, focus: &Focus) -> Option<Vec<Use>> {
             ],
         ),
         "/webhook" => (Lane::Platform("webhook"), &["connections"]),
-        "/mcp" if op == "list" => (Lane::Verb("/mcp"), &["list"]),
+        // A query reads what the engine holds, not the service.
+        "/mcp" if matches!(op, "list" | "query") => (Lane::Verb("/mcp"), &["list", "query"]),
         "/mcp" => {
             let id = request.id.as_str()?;
             let reads = match op {
@@ -289,7 +290,7 @@ mod tests {
         assert!(of(two).conflicts(&of(one)), "{two:?} then {one:?}");
     }
 
-    const READS: [&str; 17] = [
+    const READS: [&str; 18] = [
         "/read@3 a.txt",
         "/read a.txt",
         "/run@3 git status --short",
@@ -305,6 +306,7 @@ mod tests {
         r#"/nodes {"op":"capabilities","id":3}"#,
         r#"/slack {"op":"history","channel":"C1"}"#,
         r#"/mcp {"op":"tools","id":"a","query":"list issues"}"#,
+        r#"/mcp {"op":"query","result":"r3-4f1a","query":"items[0:20]"}"#,
         r#"/job {"op":"list"}"#,
         r#"/job {"op":"read","id":7}"#,
     ];
@@ -382,6 +384,11 @@ mod tests {
                 overlap(one, two);
             }
         }
+        // A held result is read without the service that a call may change.
+        overlap(
+            r#"/mcp {"op":"query","result":"r3-4f1a","query":"@"}"#,
+            r#"/mcp {"op":"call","id":"a","name":"x","arguments":{}}"#,
+        );
     }
 
     #[test]

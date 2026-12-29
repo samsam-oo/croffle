@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::Serialize;
 use sqlx::PgPool;
 
+use crate::ai::ledger::Origin;
 use crate::ai::{Ai, MAX_PROMPT, data};
 use crate::{Fault, guard};
 
@@ -175,7 +176,8 @@ pub(super) async fn checkpoint(
         });
     };
     let prompt = prompt(previous, messages, opening);
-    let run = ai.one_shot(pool, attempt, &prompt, LIMIT, None);
+    let origin = Origin::compaction(session);
+    let run = ai.one_shot(pool, attempt, &prompt, LIMIT, None, origin);
     let (summary, kind) = match tokio::time::timeout(LIMIT, run).await {
         Ok(Ok(text)) if usable(&text) => (attributed(text, opening, messages), "summary"),
         _ => (

@@ -1,13 +1,16 @@
 //! Context is the last main-thread API call, not the sum of the calls in a
 //! CLI turn (`result.usage`), much less the session's billing (`modelUsage`).
+//! Module [`spend`](super::spend) adds up the calls.
 
 use serde_json::Value;
 
+use super::spend::Spend;
 use crate::Fault;
 use crate::ai::compact::Meter;
 
 #[derive(Default)]
 pub(super) struct Usage {
+    spend: Spend,
     model: String,
     counts: Option<[i64; 4]>,
     streaming: bool,
@@ -16,6 +19,8 @@ pub(super) struct Usage {
 
 impl Usage {
     pub(super) fn observe(&mut self, frame: &Value, meter: &Meter) -> Result<(), Fault> {
+        // First, as a run that ends here has used something too.
+        self.spend.observe(frame, &meter.bill);
         if !frame["parent_tool_use_id"].is_null() || !frame["agent_id"].is_null() {
             return Ok(());
         }

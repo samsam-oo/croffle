@@ -169,7 +169,8 @@ impl Ai {
         let Ok(helper) = Helper::prepare(bot, session) else {
             return;
         };
-        let Ok(command) = self.build(profile, Some(&helper), attempt.fast) else {
+        let run = Some((attempt.model.as_str(), attempt.fast));
+        let Ok(command) = self.build(profile, Some(&helper), run) else {
             return;
         };
         // Only launch flags are used here. In particular --resume must

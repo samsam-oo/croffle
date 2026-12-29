@@ -2,6 +2,7 @@
 //! successful app turn and remote at publication, under the session lock
 //! that serializes foreground lease acquisition.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::PgPool;
@@ -11,6 +12,7 @@ use tokio::time::timeout;
 use super::super::history::{self, Checkpoint};
 use crate::Fault;
 use crate::ai::data::{self, Attempt, Profile, Provider};
+use crate::ai::ledger::{Origin, Record};
 use crate::ai::{Ai, claude, codex, login};
 use crate::chat::Chat;
 
@@ -217,17 +219,26 @@ impl Work {
         let model = attempt.model.as_str();
         let effort = attempt.effort.as_deref();
         let fast = attempt.fast && self.ai.supports_fast(profile, model).await;
-        let command = self.ai.build(profile, None, fast)?;
-        match profile.provider {
-            Provider::Claude => {
-                let fork = claude::compact(command, remote, model, effort, fast).await?;
-                Ok(Publication::Fork(fork))
-            }
-            Provider::Codex => {
-                codex::compact(command, remote, model, effort, fast).await?;
-                Ok(Publication::Native)
-            }
-        }
+        let command = self.ai.build(profile, None, Some((model, fast)))?;
+        let meter = Arc::default();
+        let account = (profile.id, profile.provider);
+        let record = Record::start(
+            &self.pool,
+            Origin::compaction(self.session),
+            account,
+            (model, effort),
+            &meter,
+        );
+        let outcome = match profile.provider {
+            Provider::Claude => claude::compact(command, remote, model, effort, fast, &meter)
+                .await
+                .map(Publication::Fork),
+            Provider::Codex => codex::compact(command, remote, model, effort, fast, &meter)
+                .await
+                .map(|_| Publication::Native),
+        };
+        record.ended(outcome.is_ok());
+        outcome
     }
 
     async fn publish(
@@ -250,6 +261,7 @@ impl Work {
         };
         // Leave updated_at (the ordering of accounts by last app usage)
         // alone. Even a fold retains the old remote until replacement wins.
+        // No stamp: the compacted session may lack the documents and lists.
         let changed = sqlx::query(concat!(
             "WITH eligible AS (",
             eligible!(),

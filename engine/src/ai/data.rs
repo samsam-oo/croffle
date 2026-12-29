@@ -484,7 +484,7 @@ pub async fn resume(
 /// Stores `remote`, a lowercase hyphenated UUID, as the provider session of
 /// `session` with `account`, replacing the previous one, with `context` as
 /// the stamp of the SOUL, MEMORY, and USER revision, the chat's own notes,
-/// and whether a skill index was included (`None` when unknown). This is
+/// the skill index and the service names (`None` when unknown). This is
 /// not a completed app message: it invalidates the last measurement, and
 /// may never replace a pending app continuation.
 pub async fn remember(

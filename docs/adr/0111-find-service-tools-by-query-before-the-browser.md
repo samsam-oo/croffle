@@ -3,6 +3,10 @@
 - Status: proposed
 - Account choice superseded by [0235](0235-use-assigned-app-accounts-by-id.md)
   (proposed); search still targets one assigned account.
+- Item 1 amended in part by
+  [0312](0312-skill-and-service-lists-only-when-they-change.md) (proposed): a
+  resumed session gets the names only after a change or a compaction, and the
+  latest block counts.
 - Date: 2026-12-22
 - Deciders: project owner
 - Note: on 2026-12-22 the user reported (summarized from Korean) that a

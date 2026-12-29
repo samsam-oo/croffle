@@ -27,7 +27,7 @@ export interface ToolDetail {
 
 /** The labels the engine writes more after, and whatever follows them. */
 const DETAILED =
-  /^(\/mcp (?:list|tools|call)|\/memory (?:read|edit|link)|\/doc context|\/browser(?:@[1-9][0-9]*)? [a-z_]+|\/web (?:search|read)|\/shell (?:tests|build|lint|status|diff|search|list|command)) ([\s\S]*)$/u;
+  /^(\/mcp (?:list|tools|call|query)|\/memory (?:read|edit|link)|\/doc context|\/browser(?:@[1-9][0-9]*)? [a-z_]+|\/web (?:search|read)|\/shell (?:tests|build|lint|status|diff|search|list|command)) ([\s\S]*)$/u;
 
 /**
  * What each label may carry: the browser's without its node, and one for all
@@ -36,6 +36,7 @@ const DETAILED =
 const FIELDS: Readonly<Record<string, readonly (keyof ToolDetail)[]>> = {
   "/mcp tools": ["service", "page", "continued"],
   "/mcp call": ["service", "tool"],
+  "/mcp query": ["service"],
   "/memory read": ["scope"],
   "/memory edit": ["scope"],
   "/memory link": ["scope"],

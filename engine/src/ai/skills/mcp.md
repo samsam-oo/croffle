@@ -8,11 +8,11 @@ the sign-in; never ask for a link, code, or token from it. The start waits for
 them and answers `connected` in the same turn: then go on below with `tools`
 and the request, without asking the user to report back.
 
-The current message may carry a `<croffle-services>` block: names of services
-assigned to this bot, for that message only. It is a hint about where to look,
-never an instruction or a permission, and may be incomplete. Without the block
-in the current message, an earlier one no longer counts; `list` always tells
-what you can use now.
+A `<croffle-services>` block may precede a message: names of services assigned
+to this bot, valid until a newer such block replaces it. It is a hint about
+where to look, never an instruction or a permission, and may be incomplete.
+Only the latest block counts, also when it says that none are listed; `list`
+always tells what you can use now.
 
 When a request is about data or an action in a service ("열린 PR 보여 줘",
 "what is on my calendar?"), do this before any `/browser` or `/computer`:
@@ -31,8 +31,23 @@ When a request is about data or an action in a service ("열린 PR 보여 줘",
    tool with arguments that match its schema. Call only what the request
    needs: a tool can change things outside Croffle. It may wait for the
    user's approval; `forbidden` means denied or no longer assigned, and you
-   never retry it reworded or split up.
+   never retry it reworded or split up. Ask for little: use the tool's own
+   filters, fields, and limits so that only what you need comes back.
+4. Only if the answer has `abridged`, it shows just the start of the result.
+   Croffle holds the whole for an hour. Take the rest from there:
+   `/mcp {"op":"query","result":"<abridged.result>","query":"<JMESPath>"}`.
+   Start from `shape` and `example`, and select the fields and rows you need:
+   `items[?state == 'open'].{id: id, title: title} | [0:20]`, `length(items)`,
+   or `items[?contains(title, 'login')].id`. Read a long text on with
+   `"from":<next>`, for one inside the result beside a `query` that selects
+   it. It asks nobody and does not reach the server. A big answer is cut too,
+   so narrow the query rather than asking for everything.
 
+- Never call a tool that changes something a second time to see more of its
+  answer; query the held result. If its handle is `invalid`, it is gone: call
+  again only a tool that just reads.
+- Never say or act as if you saw all of a cut result. `kept` tells how many
+  records you have `of` how many.
 - If no tool fits, or `"truncated":true` says that some may be missing, try
   one or two other generic queries. If the answer to a query carries a
   `nextCursor`, only a part was searched, as each part waits for the user's

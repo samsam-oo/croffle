@@ -63,7 +63,8 @@
 //!   fault code.
 //! - `/mcp` with a JSON request, the MCP servers assigned to the turn's bot
 //!   (see [`mcp`]). `list` is logged like a `/history` request. [`mcp`] itself
-//!   logs `tools`, with the service and, without a query, the page, and
+//!   logs `tools`, with the service and, without a query, the page, `query`,
+//!   which reads a held result, with the service that answered it, and
 //!   `call`, with the service and the tool, such as
 //!   `/mcp call {"service":"Gmail","tool":"GMAIL_FETCH_EMAILS"}`, each only
 //!   where it is known and safe to show; never an ID, URL, account, query,
@@ -127,6 +128,11 @@
 //! has not seen, or not lately, is not asked for or sent: it is logged with
 //! the outcome `conflict`, and the CLI is told what to look at first. An
 //! image the CLI just received is not sent to it again.
+//!
+//! In a turn nobody watches it also counts commands of `/run` and
+//! `/job start` that fail the same way in a row (see [`streak`]). The answer
+//! of the fifth ends with a note for the CLI, never logged, and the turn ends
+//! at the stop.
 //!
 //! Calls of one turn may run at the same time. The turn decides which, by
 //! what each of them uses ([`Access`]): two that could affect each other run
@@ -260,7 +266,7 @@ use crate::config::ApprovalMode;
 use crate::documents::{self, Actor, Unique};
 use crate::events::{self, Events};
 use crate::guard;
-use crate::node_wire::SCREEN;
+use crate::node_wire::{SCREEN, SHELL};
 use crate::nodes::observe::{self, Action};
 use crate::nodes::{Hub, ToolOutput};
 use crate::risk::{self, Op};
@@ -285,6 +291,7 @@ pub(crate) mod schedule;
 pub(crate) mod secret_input;
 mod shell;
 pub(crate) mod skill;
+mod streak;
 mod task;
 pub(crate) mod thread;
 
@@ -295,6 +302,7 @@ pub use browser::{BROWSE_FAILED, BROWSED};
 pub use focus::Focus;
 pub use room::Calls;
 pub use shell::{COMMAND_FAILED, COMMAND_FINISHED, COMMAND_SUCCEEDED};
+pub(crate) use streak::stop_from_env as repeat_stop;
 
 /// Database poll while waiting for a decision, for decisions made on other
 /// engine instances and for cancellation of the turn.
@@ -536,6 +544,22 @@ pub async fn execute(
     } else {
         ungated(context, shell.as_deref().unwrap_or(action)).await?
     };
+    let counted = if let Op::Run { command } = request.op
+        && focus.streak.guards()
+    {
+        let node = match request.node {
+            Some(node) => Some(node),
+            // The one the dispatch picks, looked up before it so that
+            // commands count in the order they finish.
+            None => {
+                let only = context.nodes.only(context.pool, SHELL, context.bot);
+                only.await.ok()
+            }
+        };
+        Some((node, command))
+    } else {
+        None
+    };
     let mut outcome = dispatch(
         context,
         allowed,
@@ -548,6 +572,15 @@ pub async fn execute(
     if let Some(aimed) = &aimed {
         focus.settle(aimed.node, &aimed.action, allowed.cursor, &mut outcome);
         context.show(allowed, false, &outcome);
+    }
+    if let Some((node, command)) = counted {
+        let answer = outcome.as_ref().map(|output| output.text.as_str());
+        let note = focus
+            .streak
+            .finished(node, command, answer.map_err(|fault| *fault));
+        if let (Some(note), Ok(output)) = (note, &mut outcome) {
+            output.text.push_str(note);
+        }
     }
     outcome
 }
@@ -800,7 +833,7 @@ async fn structured(
         "/skill" => &["create", "list", "read", "update", "enable", "disable"],
         "/nodes" => &["list", "capabilities"],
         "/job" => &["start", "list", "read", "stop"],
-        "/mcp" => &["list", "tools", "call"],
+        "/mcp" => &["list", "tools", "call", "query"],
         "/discord" | "/slack" => &[
             "connections",
             "channels",
@@ -864,7 +897,7 @@ async fn structured(
     let request = Value::Object(request);
     documents::guarded(&request)?;
     if verb == "/job" {
-        return Box::pin(job::execute(context, &auth, op, request))
+        return Box::pin(job::execute(context, focus, &auth, op, request))
             .await
             .map(Into::into);
     }

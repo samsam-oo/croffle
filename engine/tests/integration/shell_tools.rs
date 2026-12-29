@@ -164,6 +164,47 @@ async fn automatic_commands_log_only_a_label_and_outcome() {
 }
 
 #[tokio::test]
+async fn the_fifth_same_failure_in_a_row_is_noted_only_where_nobody_watches() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let node = setup.node.id;
+    let command = format!("cat {ARGUMENT}");
+    let output = format!("{OUTPUT}\n[exit status 1]");
+    // The same command, however the call names the node and its purpose.
+    let actions = [
+        format!("/run {command}"),
+        format!("/run@{node} {command}"),
+        format!("/run # Read it\n{command}"),
+        format!("/run@{node} # Try again\n{command}"),
+        format!("/run {command}"),
+        format!("/run {command}"),
+    ];
+    for guarded in [true, false] {
+        setup.focus = Arc::new(Focus::guarding(guarded.then_some(20)));
+        for (index, action) in actions.iter().enumerate() {
+            let answer = setup
+                .ran(action, &command, &output, false)
+                .await
+                .expect("an answer");
+            let note = answer.strip_prefix(&output).expect("the exact output");
+            let noted = guarded && index == 4;
+            assert_eq!(note.contains("5 times"), noted, "{guarded}, {index}");
+            assert_eq!(note.is_empty(), !noted, "{guarded}, {index}");
+            // Leaves the row alone.
+            setup
+                .execute(r#"/nodes {"op":"list"}"#)
+                .await
+                .expect("the nodes");
+        }
+    }
+    for event in setup.stored().await {
+        for private in [ARGUMENT, OUTPUT, "Engine note"] {
+            assert!(!event.contains(private), "{private}: {event}");
+        }
+    }
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
 async fn the_purpose_is_logged_and_never_sent_to_the_node() {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
     let (device, node) = (setup.device.id, setup.node.id);

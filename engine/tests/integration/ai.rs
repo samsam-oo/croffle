@@ -52,6 +52,7 @@ mod compact;
 mod parallel;
 mod runaway;
 mod steering;
+mod usage;
 
 /// Longest wait for a turn, a login, or a fake to react.
 const WAIT: Duration = Duration::from_secs(30);
@@ -587,6 +588,8 @@ fn assert_isolated(env: &Env, provider: &str, account: &str, dir: &str, other: &
     } else {
         assert!(same(&var(&vars, "CLAUDE_CONFIG_DIR"), &profile));
         allowed.push("CLAUDE_CONFIG_DIR");
+        assert_eq!(var(&vars, "CLAUDE_CODE_AUTO_COMPACT_WINDOW"), "200000");
+        allowed.push("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
         // Fast mode needs Claude Code's availability check, so a Fast run
         // switches off each kind of nonessential traffic on its own instead
         // of all of it at once.
@@ -1809,7 +1812,8 @@ async fn chat_account_picks_run_that_account_alone() {
     turn.assert_reply(alpha_reply);
     assert_eq!(last(&env, "codex"), "alpha gpt-5.5 high fast");
     assert_eq!(env.saved(env.bot).await, steps, "nothing saved");
-    env.finish(&[CODEX_PICK, CLAUDE_PICK]).await;
+    fakes::assert_not_saved(&env.pool, &[CODEX_PICK, CLAUDE_PICK]).await;
+    env.finish(&[]).await;
 }
 
 /// A remote session the CLI no longer knows is started afresh on the same
@@ -2668,7 +2672,7 @@ fn fallbacks(events: &[v1::Event]) -> Vec<&str> {
 /// saved steps untouched. Explicit Auto runs the CLI's default; a stale
 /// choice for another provider runs the saved model; a malformed one is
 /// refused before anything is stored. The chosen model is never stored, in
-/// settings or events.
+/// settings or events; only the usage record of its run names it.
 #[tokio::test(flavor = "multi_thread")]
 async fn socket_model_override_applies_to_one_message() {
     const CODEX_PICK: &str = "gpt-fake-2";
@@ -2989,8 +2993,8 @@ async fn socket_model_override_applies_to_one_message() {
             .expect("bot listed");
         assert_eq!(entry["steps"], steps, "{overview}");
     }
-    env.finish(&[CODEX_PICK, CLAUDE_PICK, secret.as_str()])
-        .await;
+    fakes::assert_not_saved(&env.pool, &[CODEX_PICK, CLAUDE_PICK]).await;
+    env.finish(&[secret.as_str()]).await;
 }
 
 /// A conversation's account pick rides on each `SendChat` over the real
@@ -3052,7 +3056,8 @@ async fn socket_account_picks_apply_to_one_message() {
         steps_json(&saved),
         "nothing saved"
     );
-    env.finish(&[CLAUDE_PICK]).await;
+    fakes::assert_not_saved(&env.pool, &[CLAUDE_PICK]).await;
+    env.finish(&[]).await;
 }
 
 /// Pairs another device and returns its ID and key.
@@ -3515,7 +3520,9 @@ async fn login_chat_fallback_and_removal_never_leak() {
         for chat in ["hello there", "Hello from"] {
             assert!(!line.contains(chat), "chat text logged: {line}");
         }
+        assert!(!line.contains(PICKED), "picked model logged: {line}");
     }
+    fakes::assert_not_saved(&pool, &[PICKED]).await;
     fakes::assert_no_secret(
         &pool,
         &log,
@@ -3531,7 +3538,6 @@ async fn login_chat_fallback_and_removal_never_leak() {
             CLAUDE_CODE,
             "auth.openai.com",
             "claude.com/cai",
-            PICKED,
         ],
     )
     .await;

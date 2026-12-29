@@ -16,7 +16,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Allowed, Context, parse, thread};
+use super::{Allowed, Context, Focus, parse, thread};
 use crate::auth::Auth;
 use crate::chat::job::{self, Request};
 use crate::node_wire::SHELL;
@@ -80,12 +80,13 @@ struct Job {
 /// cannot be reached. A node's own refusal is a text with `error: `.
 pub(super) async fn execute(
     context: &Context<'_>,
+    focus: &Focus,
     auth: &Auth,
     op: &str,
     request: Value,
 ) -> Result<String, Fault> {
     if op == "start" {
-        return start(context, auth, request).await;
+        return start(context, focus, auth, request).await;
     }
     super::logged(context, &format!("/job {op}")).await?;
     let (pool, nodes) = (context.pool, context.nodes);
@@ -121,8 +122,14 @@ fn approval_text(node: i64, command: &str) -> String {
     format!(r#"/job {{"op":"start","node":{node},"command":{command}}}"#)
 }
 
-/// Starts a command, after an approval where a `/run` of it needs one.
-async fn start(context: &Context<'_>, auth: &Auth, request: Value) -> Result<String, Fault> {
+/// Starts a command, after an approval where a `/run` of it needs one, and
+/// counts a start that failed like a `/run` that did.
+async fn start(
+    context: &Context<'_>,
+    focus: &Focus,
+    auth: &Auth,
+    request: Value,
+) -> Result<String, Fault> {
     let Start { node, command } = parse(request)?;
     // From here on it is what the same `/run` would be.
     let action = match node {
@@ -143,6 +150,7 @@ async fn start(context: &Context<'_>, auth: &Auth, request: Value) -> Result<Str
     let node = match reachable(context, request.node).await {
         Ok(node) => node,
         Err(fault) => {
+            focus.streak.finished(None, command, Err(fault));
             super::refused(context, "/job start", fault).await?;
             return Err(fault);
         }
@@ -159,7 +167,7 @@ async fn start(context: &Context<'_>, auth: &Auth, request: Value) -> Result<Str
     } else {
         super::ungated(context, "/job start").await?
     };
-    let (recorded, answer) = match run(context, allowed, node, command).await {
+    let (recorded, mut answer) = match run(context, allowed, node, command).await {
         Ok(id) => (
             Ok("ok"),
             Ok(json!({"id": id, "state": "running"}).to_string()),
@@ -174,6 +182,11 @@ async fn start(context: &Context<'_>, auth: &Auth, request: Value) -> Result<Str
         ),
     };
     super::record(context, allowed.device, allowed.approval, recorded).await?;
+    let told = answer.as_deref().map_err(|fault| *fault);
+    let note = focus.streak.finished(Some(node), command, told);
+    if let (Some(note), Ok(answer)) = (note, &mut answer) {
+        answer.push_str(note);
+    }
     answer
 }
 

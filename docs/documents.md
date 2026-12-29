@@ -1647,20 +1647,26 @@ paged `content` and `updated_at`.
 
 #### Active skill index
 
-When the bot has an active skill, every chat turn, new or resumed, puts
+When the bot has an active skill, a new CLI session gets
 a `<croffle-skills>` block before the user's message (after any
 `<croffle-context>` block): a line saying it is reference data, not
-instructions, that replaces any earlier list, then one line of JSON
+instructions, that replaces any earlier list and counts until a newer one
+replaces it, then one line of JSON
 `[{"id","version","title","summary"}]` of the active skills by ID, at
 most 32 entries and 8 KiB (later entries are dropped, `<` is escaped),
 never bodies. The agent reads a skill whose summary matches the request
 with `/skill read` and follows it only as the built-in guidance allows;
-a skill grants no permission. A resumed session that got a list last
-time and now has no active skill gets once a block saying that no skill
-is active any more; a new session without active skills gets nothing.
-Whether a session last got a list is stored with its SOUL and MEMORY
-stamp (`croffle.ai_sessions.context`), without a migration. Capture and Dream get
-no list; what [Skill Learning](#skill-learning) sees is described there.
+a skill grants no permission.
+
+A resumed session gets the block again only when the list changed since the
+one it last got, or when a compaction or a failed turn left that unclear
+([ADR 0312](adr/0312-skill-and-service-lists-only-when-they-change.md),
+proposed). If no skill is active any more, it gets once a block saying
+so; a new session without active skills gets nothing. Group turns always start
+a new session. A hash of the list last sent is stored with the session's SOUL
+and MEMORY stamp (`croffle.ai_sessions.context`), without a migration. Capture
+and Dream get no list; what [Skill Learning](#skill-learning) sees is described
+there.
 
 ### Agent tool `/nodes`
 
@@ -2910,7 +2916,8 @@ the same action; what differs for them is under
 | `list` | none | `{"servers":[{"id","name"}]}`, only assigned servers, without URLs or commands; no server is contacted |
 | `tools` | `id`, optional `cursor` | `{"tools":[{"name","title"?,"description"?,"inputSchema"}],"nextCursor"}`; `nextCursor` `null` at the end |
 | `tools` | `id`, `query` | the same with the up to 5 best matches, `nextCursor` `null`, and `"truncated":true` when some may be missing ([Finding a tool](#finding-a-tool)) |
-| `call` | `id`, `name` (the tool), `arguments` (an object) | `{"isError","content","structuredContent"?,"truncated"?}` |
+| `call` | `id`, `name` (the tool), `arguments` (an object) | `{"isError","content","structuredContent"?}`, or for a larger result `{"isError","value","abridged"?,"truncated"?}` ([Results that are cut](#results-that-are-cut)) |
+| `query` | `result` (a handle), and `query`, `from`, or both | `{"value","abridged"?,"truncated"?}` from the held result, or `{"invalid_query","shape","example"}` |
 
 - **Assignment and checks.** An unknown or unassigned `id` is
   `invalid`. After connecting and right before sending `tools/list` or
@@ -2924,7 +2931,7 @@ the same action; what differs for them is under
   `invalid`); pass back the `nextCursor` it gave.
   `/mcp` is offered wherever the agent's other `croffle` tools are,
   automatic turns included.
-- **Approval.** `list` and `tools` never ask, except `tools` of a server
+- **Approval.** `list`, `query`, and `tools` never ask, except `tools` of a server
   entered as a command ([Through a node](#through-a-node)). Every `call`
   follows the bot's "MCP tools" approval (`mcp`,
   [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
@@ -2942,7 +2949,8 @@ the same action; what differs for them is under
   keep text with control and bidirectional characters removed and
   credential-shaped strings replaced by
   `[withheld: credential-shaped text]`; images, audio, and blobs keep
-  only their type, and an answer cut to 32 KiB says `"truncated":true`.
+  only their type. The answer of a `call` has at most 8,000 characters
+  ([Results that are cut](#results-that-are-cut)).
   A tool's own failure is a normal answer with `"isError":true`.
   Any text or key in an answer that contains the server's exact access
   token is replaced whole by `[withheld: credential-shaped text]`.
@@ -2958,9 +2966,10 @@ the same action; what differs for them is under
   unknown-method, or invalid-params error `invalid`, and an unreachable,
   slow, or malformed server `unavailable`. `tools/list` may take 60 s
   and `tools/call` 300 s.
-- **Events.** `ai_tool` `/mcp list`, `/mcp tools`, or `/mcp call`, then
+- **Events.** `ai_tool` `/mcp list`, `/mcp tools`, `/mcp call`, or
+  `/mcp query`, then
   `result` `ok`, `result` `MCP tool failed` when the tool's own answer has
-  `"isError":true`, or `error` with the fault code. `tools` and `call` also
+  `"isError":true`, or `error` with the fault code. All but `list` also
   name the service, `tools` the page, and `call` the tool, for example
   `/mcp call {"service":"Gmail","tool":"GMAIL_FETCH_EMAILS"}`
   ([ADR 0100](adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
@@ -2970,10 +2979,81 @@ the same action; what differs for them is under
   text is the only place URL, command, and arguments appear; answers never
   enter events or logs.
 
+#### Results that are cut
+
+The answer of one `call` or `query` has at most 8,000 characters, counted over
+all of its JSON, notes included
+([ADR 0315](adr/0315-bounded-mcp-results-with-queries.md), proposed). A result
+within that is answered as it came, except that `structuredContent` which is
+the same JSON as the only text block is sent without that text. The operator
+can set `CROFFLE_MCP_RESULT_BUDGET` to 3,000 to 32,768 characters; a smaller or
+larger number counts as the nearest of these, `0` leaves only the 32 KiB limit
+of every answer, and anything else means 8,000.
+
+A larger result has `value` in place of `content` and `structuredContent`: the
+JSON of the only text block, that text itself, or `structuredContent`. With
+several parts it is `{"content":[…],"structuredContent"?}`, where a text block
+is just its text or JSON. If that fits, it is complete. Otherwise it is cut:
+
+```json
+{
+  "abridged": {
+    "chars": 61240,
+    "example": "issues[0:20].{id: id, title: title}",
+    "kept": [{ "at": "issues", "kept": 41, "of": 500 }],
+    "note": "Cut to fit: …",
+    "result": "r3-4f1a",
+    "shape": "object {issues, total}; issues: array of 500 {body, id, title}"
+  },
+  "isError": false,
+  "truncated": true,
+  "value": { "issues": ["…41 whole records…"], "total": 500 }
+}
+```
+
+- **What is kept.** The first records of each array, each whole, and the start
+  of each long text, all with the same room. `kept` names at most 6 of these;
+  `more_cut` counts the others. If not even one record fits, `value_text` has
+  the start of the JSON as text instead of `value`.
+- **The rest.** `result` is the handle of the whole result, which the engine
+  holds in memory for an hour. It belongs to that bot in that chat, over later
+  turns too. At most 4 MiB are held of one result and 64 MiB together, the
+  oldest dropped first; a restart of the engine drops all. A larger result is
+  cut without a handle.
+- **`query`** selects from the whole, never calls the server, and asks for no
+  approval. Its answer is cut in the same way, with the handle but no
+  `example`.
+- **`from`** reads a text on from that character: the one `query` selects, or
+  without a `query` the result itself when that is a text. `abridged.next` is
+  where a cut one goes on.
+- **Checks.** Beside those of a call, the server or account must still be
+  assigned to the bot and be the one that answered, with the same address or
+  command, caller, and sign-in; a new name does not matter. An unknown,
+  expired, or dropped handle, and one of another bot or chat, is `invalid`. A
+  query that cannot be used is no fault: the answer says what is wrong and
+  where, and is logged as `ok`.
+
+A query is a small part of [JMESPath](https://jmespath.org):
+
+| Part | Examples |
+|---|---|
+| Names, the current value | `total`, `data.items`, `"odd-name"`, `@` |
+| Index, slice, all, all values, flatten | `items[0]`, `items[-1]`, `items[20:40]`, `items[*].id`, `map.*`, `pages[].items[]` |
+| Filter | `items[?price < 200 && (open \|\| !hidden)]`, `items[?name == 'Tea']` |
+| Choose fields | `items[*].[id, name]`, `items[*].{id: id, who: user.name}` |
+| Go on with the result | `items[?open] \| [0:20]`, `items[?open] \| length(@)` |
+| Literals | `'text'`, `200`, `` `true` ``, `` `["a"]` `` |
+| Functions | `length`, `keys`, `contains`, `starts_with`, `ends_with` |
+
+Other functions and `&expressions`, so `sort_by` too, are not supported. Unlike
+JMESPath, numbers need no backquotes, and these functions answer `null` or
+`false` for `null`. An expression has at most 1,024 bytes, 200 parts, and 32
+levels, and one that would take too much work is refused.
+
 #### Service names in a turn
 
 So that a bot asked for "my open pull requests" thinks of its GitHub tools
-and not of a website, every normal turn of a bot with services names them
+and not of a website, each chat session of a bot with services names them
 ([ADR 0111](adr/0111-find-service-tools-by-query-before-the-browser.md),
 proposed). The block comes last before the message, after `<croffle-skills>`:
 
@@ -2992,15 +3072,16 @@ proposed). The block comes last before the message, after `<croffle-skills>`:
   address. "Node.js" is taken for a host name too; `/mcp list` still
   shows it.
 - **When.** Read anew for direct, group, scheduled, check-back, and
-  bot-to-bot turns and those after a background command, in new and resumed
-  sessions, without contacting any
-  server. A message that joins a running reply does not refresh it.
+  bot-to-bot turns and those after a background command, without contacting any
+  server. A new CLI session gets the block, a resumed one only by the same
+  rule as the [skill index](#active-skill-index). If no names are left, a
+  notice says so once. A message that joins a running reply does not refresh it.
   Automatic learning, helper runs, and isolated channel answers get none.
 - **What it means.** A hint, not a permission: only `list` says what the bot
-  can use now, and a block from an earlier message no longer counts.
+  can use now. The latest block counts until a newer one replaces it.
 
 The guidance then has the bot use `list`, `tools` with a `query`, and
-`call`. It goes to the browser or screen first only when the user asks for
+`call`, with `query` only for a result that was cut. It goes to the browser or screen first only when the user asks for
 that or for the site itself, when the task is visual, or when no assigned
 service has a suitable tool; never to get around a denial, a missing
 sign-in, or a failed call. A model may still not follow this.
