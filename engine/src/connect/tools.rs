@@ -90,7 +90,7 @@ const TOOLS: &[Tool] = &[
         name: "get_profile",
         scope: None,
         read_only: true,
-        description: "Get the name of the connected croffle bot.",
+        description: "Get the name of the connected Croffle bot.",
     },
     Tool {
         op: Op::SendMessage,
@@ -113,7 +113,7 @@ const TOOLS: &[Tool] = &[
                       the chat. A reply can take many minutes; if you stop waiting, the bot \
                       still finishes, so do not send the same request again. Returns the \
                       message ID, the whole answer, and the chat's session_id. With status \
-                      approval_pending, a command waits for the owner's approval in croffle and \
+                      approval_pending, a command waits for the owner's approval in Croffle and \
                       has not run.",
     },
     Tool {

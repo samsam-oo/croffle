@@ -149,12 +149,12 @@ const COOKIE_PREFIX: &str = "croffle_mcp_oauth_";
 const SECRET_BYTES: usize = 32;
 
 const CONNECTED_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width\"><title>croffle</title></head>\
-<body><p>The MCP server is connected. You can close this tab and return to croffle.</p>\
+<meta name=\"viewport\" content=\"width=device-width\"><title>Croffle</title></head>\
+<body><p>The MCP server is connected. You can close this tab and return to Croffle.</p>\
 </body></html>";
 const FAILED_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width\"><title>croffle</title></head>\
-<body><p>Sign-in did not finish. Close this tab and try again from croffle's \
+<meta name=\"viewport\" content=\"width=device-width\"><title>Croffle</title></head>\
+<body><p>Sign-in did not finish. Close this tab and try again from Croffle's \
 Settings.</p></body></html>";
 
 /// The OAuth flows of this process, shared by every request.

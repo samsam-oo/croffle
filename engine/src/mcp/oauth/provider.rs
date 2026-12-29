@@ -71,7 +71,7 @@ const VERIFIER_BYTES: usize = 32;
 /// Longest lifetime taken from `expires_in`.
 const MAX_EXPIRES_IN: u64 = 365 * 24 * 60 * 60;
 /// Client name sent with a dynamic registration.
-const CLIENT_NAME: &str = "croffle";
+const CLIENT_NAME: &str = "Croffle";
 /// Token endpoint errors that mean the code, refresh token, or client is
 /// no longer usable, so the user has to authorize again.
 const REJECTIONS: [&str; 4] = [

@@ -76,7 +76,7 @@ const VERSION_HEADER: HeaderName = HeaderName::from_static("mcp-protocol-version
 /// Most messages in one batch.
 const MAX_BATCH: usize = 16;
 
-const INSTRUCTIONS: &str = "Talks to one croffle bot, chosen by its owner. \
+const INSTRUCTIONS: &str = "Talks to one Croffle bot, chosen by its owner. \
     get_profile names it. When the owner allowed it, ask is a full, \
     ongoing chat with the bot, which knows its projects and may carry out \
     what it is asked, so ask it instead of guessing, and ask only for what \
@@ -203,7 +203,7 @@ async fn resource_metadata(
                 authorization_servers: [&origin],
                 scopes_supported: SCOPES,
                 bearer_methods_supported: ["header"],
-                resource_name: "croffle",
+                resource_name: "Croffle",
             },
         ),
         Err(fault) => http::fault(fault),
@@ -448,7 +448,11 @@ fn initialize(params: &Map<String, Value>) -> Option<Value> {
     Some(json!({
         "protocolVersion": version,
         "capabilities": { "tools": {} },
-        "serverInfo": { "name": "croffle", "version": env!("CARGO_PKG_VERSION") },
+        "serverInfo": {
+            "name": "croffle",
+            "title": "Croffle",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
         "instructions": INSTRUCTIONS,
     }))
 }
