@@ -6,7 +6,8 @@ google-services.json
 # Tauri's Swift API, copied by build.rs for the package in ios/.
 /.tauri/
 /ios/.build/
-# croffle-node and its license notices, staged by scripts/stage-node.mjs.
+# croffle-node, Cua Driver and their license notices, staged by
+# scripts/stage-node.mjs.
 /binaries/
 # Offline pairing scanner staged by build.rs.
 /launcher/scan.js

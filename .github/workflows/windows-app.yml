@@ -55,6 +55,8 @@ jobs:
         run: ./native/windows/package.ps1
 
       - name: Check the MSI image and install NSIS on the disposable runner
+        env:
+          DO_NOT_TRACK: '1' # Cua Driver
         run: |
           $bundle = 'target/x86_64-pc-windows-msvc/release/bundle'
           $msi = Get-Item "$bundle/msi/*.msi"
@@ -68,6 +70,8 @@ jobs:
             }
           }
           $noticeHash = (Get-FileHash -LiteralPath $staged).Hash
+          $driverHash = (Get-FileHash -LiteralPath native/binaries/cua-driver.exe).Hash
+          $driverVersion = (Select-String -LiteralPath node/install-macos.sh -Pattern '^VERSION=(.+)$').Matches.Groups[1].Value
           $image = "$env:RUNNER_TEMP\msi"
           $install = "$env:RUNNER_TEMP\nsis"
           $extract = Start-Process msiexec.exe -ArgumentList "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$image`"" -Wait -PassThru
@@ -88,6 +92,19 @@ jobs:
             $version = & "$dir/croffle-node.exe" --version
             if ($LASTEXITCODE -ne 0 -or $version -cnotmatch '^croffle [0-9][0-9A-Za-z.+-]*$') {
               throw "Bundled node failed in $dir"
+            }
+            foreach ($name in 'LICENSE', 'THIRD_PARTY_NOTICES.md') {
+              $file = Get-Item "$dir/licenses/cua-driver/$name"
+              if (!$file.Length) { throw "Empty notice: $file" }
+            }
+            $driver = "$dir/cua-driver.exe"
+            ./native/windows/check-driver.ps1 -Path $driver
+            if ((Get-FileHash -LiteralPath $driver).Hash -ne $driverHash) {
+              throw "Bundled Cua Driver differs from the staged one in $dir"
+            }
+            $version = & $driver --version
+            if ($LASTEXITCODE -ne 0 -or $version -cne "cua-driver $driverVersion") {
+              throw "Bundled Cua Driver failed in ${dir}: $version"
             }
           }
 

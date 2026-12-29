@@ -40,6 +40,12 @@
   permission command or install line for that folder. The pinned release,
   the installer for a checkout, `--computer-use`, and the licence reading
   stand.
+- Amended in part, for the desktop app only, by
+  [0280](0280-cua-driver-inside-the-desktop-app.md) (proposed; direction
+  owner-directed 2026-12-29): the Mac and Windows apps include the unmodified
+  `cua-driver` of the same release, so item 1 no longer leaves out Windows
+  there. The installer, `--computer-use`, Linux, and the command line node on
+  Windows are unchanged.
 
 ## Context
 

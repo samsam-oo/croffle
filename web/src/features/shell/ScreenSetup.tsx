@@ -10,6 +10,7 @@ import { useId, type ReactNode, type Ref } from "react";
 import { Button, cn } from "../../ui";
 import { Problem } from "../settings/Problem";
 import {
+  lacksAccess,
   unsettled,
   type DriverState,
   type ScreenSetupControl,
@@ -92,7 +93,22 @@ const DRIVER_ROWS: Readonly<Record<DriverState, DriverRow>> = {
     tone: "ready",
     detail: "Ready · Screen Recording and Accessibility for Cua Driver",
   },
+  included: {
+    tone: "ready",
+    detail: "Ready · Screen Recording and Accessibility for croffle",
+  },
+  damaged: {
+    tone: "missing",
+    detail: "Off · Part of croffle is damaged",
+    hint: "Reinstall croffle.",
+  },
   unknown: { tone: "open", detail: "Cua Driver could not be checked" },
+};
+
+/** The driver inside croffle, until croffle has both permissions. */
+const LACKS_ACCESS: DriverRow = {
+  tone: "missing",
+  detail: "Off · Needs both permissions above",
 };
 
 /** One thing the screen is for: whether it works, and what it needs. */
@@ -229,7 +245,9 @@ function Rows({
     );
   };
 
-  const driver = DRIVER_ROWS[status.driver];
+  const driver = lacksAccess(status)
+    ? LACKS_ACCESS
+    : DRIVER_ROWS[status.driver];
   const step = driver.button;
   let hint = driver.hint ?? null;
   if (step?.action === "install") {

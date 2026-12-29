@@ -154,6 +154,10 @@ pub(crate) enum Driver {
     /// Both permissions are on, but no successful test capture was reported.
     Granted,
     Ready,
+    /// The one inside this app, checked. It uses the app's own permissions.
+    Included,
+    /// The one inside this app fails the check; croffle has to be reinstalled.
+    Damaged,
     /// Could not be checked.
     Unknown,
 }

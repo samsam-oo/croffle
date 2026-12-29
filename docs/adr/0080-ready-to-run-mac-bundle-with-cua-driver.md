@@ -28,6 +28,11 @@
   tools, image rules, scopes, grants, and approvals of 0058 stand.
 - Amends, in part: [0022](0022-node-onboarding.md) item 2 on macOS: with
   "Let AI see and control this Mac" there is no install step.
+- Amended in part, for the desktop app only, by
+  [0280](0280-cua-driver-inside-the-desktop-app.md) (proposed; direction
+  owner-directed 2026-12-29): there an unmodified `cua-driver` inside the app
+  runs embedded and uses croffle's own macOS permissions, which this ADR had
+  rejected. The Mac bundle and the command line node are unchanged.
 
 ## Context
 

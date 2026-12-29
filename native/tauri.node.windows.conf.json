@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "binaries/cua-driver.exe": "cua-driver.exe",
+      "binaries/licenses/cua-driver/LICENSE": "licenses/cua-driver/LICENSE",
+      "binaries/licenses/cua-driver/THIRD_PARTY_NOTICES.md": "licenses/cua-driver/THIRD_PARTY_NOTICES.md"
+    }
+  }
+}

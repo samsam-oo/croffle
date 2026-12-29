@@ -4,7 +4,7 @@
 //! newline-delimited JSON-RPC over a driver process's stdio: `initialize`,
 //! `notifications/initialized`, then its `tools/call`s on that one
 //! connection. Every request starts a fresh process, except inputs through
-//! the signed app (below). Closing stdin ends the session; the child is
+//! the signed driver (below). Closing stdin ends the session; the child is
 //! killed on timeout or drop.
 //!
 //! - Inputs ([`Driver::call`]) run `<driver> mcp --text-only`, so the driver
@@ -36,21 +36,21 @@
 //!   the size the driver is set to; its pointer inputs use that same frame.
 //!   A zoom of such a picture would show another region, so it also answers
 //!   [`OUTDATED`]. Nothing is tried again without the cap.
-//! - The signed app also shows Cua's agent cursor, a pointer of its own drawn
+//! - The signed driver also shows Cua's agent cursor, a pointer of its own drawn
 //!   over the screen, where the AI acts. The driver removes that cursor the
-//!   moment its session closes, so inputs through the signed app share one
+//!   moment its session closes, so inputs through the signed driver share one
 //!   session that closes [`HOLD`] after the last input (see
 //!   [`CursorSession`]). Desktop clicks and keyboard inputs place the cursor
 //!   themselves, and so do pointer inputs to a window; after a successful
 //!   desktop move or scroll the node places it with one overlay-only
 //!   `move_cursor`. An input is never sent twice.
 //!
-//! The driver is either the operator's [`DRIVER_ENV`] or, with
-//! `croffle run --computer-use` on macOS, the Cua-signed app beside
-//! `croffle` or in `/Applications` (see the `driver` module and
-//! [`Computer::signed_app`]). The signed app runs with
-//! `DO_NOT_TRACK=1`, so starting it through croffle never opts its user into
-//! upstream telemetry.
+//! The driver is the operator's [`DRIVER_ENV`] or one signed by Cua: with
+//! `croffle run --computer-use` on macOS the app beside `croffle` or in
+//! `/Applications` (see [`Computer::signed_app`]), and in the desktop app the
+//! executable included in it (see [`Computer::available`] and the `driver`
+//! module). A signed driver runs with `DO_NOT_TRACK=1`, so starting it
+//! through croffle never opts its user into upstream telemetry.
 //!
 //! cua-driver is a separate program. Nothing from it is linked into the node.
 
@@ -71,7 +71,7 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 use super::PROTOCOL_VERSION;
-use super::driver::{App, NEEDS_PERMISSIONS};
+use super::driver::{self, App, Found, NEEDS_PERMISSIONS};
 use crate::wire::{MAX_IMAGE, SCREEN, image_mime};
 
 /// Operator setting: absolute path of the cua-driver executable. Unset,
@@ -95,7 +95,7 @@ const MAX_EDGE: u32 = 8000;
 /// ignores [`MAX_DIMENSION`] for a window delivers by default.
 const MAX_PIXELS: u64 = 1568 * 1568;
 
-/// Time a request waits for the bundled app's daemon. With [`LIMIT`] and
+/// Time a request waits for the daemon that the node runs. With [`LIMIT`] and
 /// [`SHOW`] or [`REAP`] it stays below the 30 s after which the engine gives
 /// a task up, so a late daemon never runs an input reported as timed out.
 const READY: Duration = Duration::from_secs(10);
@@ -103,7 +103,7 @@ const READY: Duration = Duration::from_secs(10);
 const LIMIT: Duration = Duration::from_secs(15);
 /// Time allowed for the driver to exit after stdin closes.
 const REAP: Duration = Duration::from_secs(2);
-/// How long the signed app's input session stays open after an input. The
+/// How long the signed driver's input session stays open after an input. The
 /// driver fades an idle agent cursor after 15 s by default; closing the
 /// session removes it whatever the user configured.
 const HOLD: Duration = Duration::from_secs(20);
@@ -142,6 +142,16 @@ const CONSENT_UNKNOWN: &str = "Cua Driver could not find out whether macOS lets 
                                screen directly; try again later";
 const DISPLAY_OFF: &str = "the display is off, so there is nothing to capture; wake the Mac, \
                            then try again";
+/// What to check when the screen could not be captured, by whose permission
+/// counts. Windows asks for none.
+const CHECK_CUA_DRIVER: &str = "; on the Mac, check that Screen Recording is on for CuaDriver in \
+                                System Settings";
+const CHECK_CROFFLE: &str = if cfg!(windows) {
+    ""
+} else {
+    "; tell the user to check that croffle is on under Screen & System Audio Recording in System \
+     Settings, then to quit and reopen croffle if it still fails"
+};
 
 /// One desktop has one pointer and keyboard: requests run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
@@ -158,10 +168,10 @@ pub(super) struct Reply {
 pub(super) struct Driver {
     program: PathBuf,
     limit: Duration,
-    /// The verified Cua-signed app rather than [`DRIVER_ENV`].
+    /// A verified Cua-signed driver rather than [`DRIVER_ENV`].
     signed: bool,
-    /// The app beside croffle, whose own daemon is used instead of the
-    /// driver's default one.
+    /// The driver that comes with croffle, whose own daemon is used instead
+    /// of the driver's default one.
     app: Option<Arc<App>>,
     /// The shared input session that shows the agent cursor.
     cursor: Option<CursorSession>,
@@ -193,6 +203,8 @@ enum Off {
     NotExecutable(PathBuf),
     /// The path cannot be inspected by this user.
     Denied(PathBuf),
+    /// The driver included in the desktop app must not be used, and why.
+    Included(&'static str),
 }
 
 impl Computer {
@@ -225,21 +237,38 @@ impl Computer {
     }
 
     /// Computer Use for the desktop app's node: [`DRIVER_ENV`], or, when that
-    /// is unset on macOS, the signed app if it is there and passes its
-    /// checks. Without either it is off and the node works without it.
+    /// is unset, the driver included in the desktop app, or, in a macOS build
+    /// without one, the signed app if it is there and passes its checks.
+    /// Without any it is off and the node works without it.
     pub(crate) fn available(scopes: u32) -> Self {
-        let computer = Self::from_env(scopes);
-        if cfg!(target_os = "macos")
-            && matches!(computer.0, Err(Off::Unset))
-            && let Ok(signed) = Self::signed_app(scopes)
-        {
-            return signed;
-        }
-        computer
+        Self::from_env(scopes).or_signed(driver::included, || {
+            if cfg!(target_os = "macos") {
+                Self::signed_app(scopes)
+            } else {
+                Err(NOT_MACOS)
+            }
+        })
     }
 
-    /// The app beside `croffle`, when it is the driver: its service
-    /// must be stopped when the node stops.
+    /// Fills in for an unset [`DRIVER_ENV`]: with what is `included`, even if
+    /// it is unfit, and only without that with the signed `app`.
+    pub(super) fn or_signed(
+        self,
+        included: impl FnOnce() -> Option<Result<Found, &'static str>>,
+        app: impl FnOnce() -> Result<Self, &'static str>,
+    ) -> Self {
+        if !matches!(self.0, Err(Off::Unset)) {
+            return self;
+        }
+        match included() {
+            Some(Ok((program, app))) => Self(Ok(Driver::signed(program, app))),
+            Some(Err(problem)) => Self(Err(Off::Included(problem))),
+            None => app().unwrap_or(self),
+        }
+    }
+
+    /// The driver that comes with croffle, when it is the one used: its
+    /// service must be stopped when the node stops.
     pub fn app(&self) -> Option<Arc<App>> {
         self.driver()?.app.clone()
     }
@@ -254,6 +283,14 @@ impl fmt::Display for Computer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const SET: &str = "set it to the absolute path of the cua-driver executable";
         let (path, problem) = match &self.0 {
+            Ok(driver) if driver.is_included() => {
+                return write!(
+                    f,
+                    "computer use on: the Cua Driver included in croffle {:?}; the AI gets the \
+                     computer tools only while the app grants this node screen",
+                    driver.program
+                );
+            }
             Ok(driver) if driver.signed => {
                 return write!(
                     f,
@@ -286,6 +323,7 @@ impl fmt::Display for Computer {
                     "computer use off: {DRIVER_ENV} is not an absolute path; {SET}"
                 );
             }
+            Err(Off::Included(problem)) => return write!(f, "computer use off: {problem}"),
             Err(Off::Missing(path)) => (path, "does not exist"),
             Err(Off::NotFile(path)) => (path, "is not a file"),
             #[cfg(unix)]
@@ -390,6 +428,11 @@ impl Driver {
         }
     }
 
+    /// Whether this is the driver included in the desktop app.
+    fn is_included(&self) -> bool {
+        self.app.as_ref().is_some_and(|app| app.is_included())
+    }
+
     /// The verified Cua-signed driver at `program`. With `app`, every call
     /// uses that app's daemon; without it the driver finds or starts its
     /// default daemon.
@@ -404,7 +447,7 @@ impl Driver {
     }
 
     /// Runs one cua-driver input tool call in a text-only session: the
-    /// shared one of the signed app, a fresh one otherwise.
+    /// shared one of a signed driver, a fresh one otherwise.
     pub(super) async fn call(&self, tool: &str, arguments: Value) -> Result<Reply, &'static str> {
         let pixels = arguments.get("x").is_some();
         let window = arguments.get("window_id").is_some();
@@ -537,8 +580,8 @@ impl Driver {
         Ok(outcome.reply)
     }
 
-    /// Makes sure the daemon of the app beside `croffle` runs. One that
-    /// takes longer than [`READY`] keeps starting for the next request.
+    /// Makes sure the daemon of a driver that comes with croffle runs. One
+    /// that takes longer than [`READY`] keeps starting for the next request.
     async fn ready(&self) -> Result<(), &'static str> {
         match &self.app {
             Some(app) => timeout(READY, app.ready()).await.unwrap_or(Err(STARTING)),
@@ -574,6 +617,11 @@ impl Driver {
         if self.signed {
             command.env("DO_NOT_TRACK", "1");
         }
+        if let Some(app) = &self.app {
+            command.envs(app.environment().iter().copied());
+            #[cfg(windows)]
+            command.creation_flags(driver::NO_WINDOW);
+        }
         let mut child = command
             .spawn()
             .map_err(|_| "computer use backend could not start")?;
@@ -585,12 +633,17 @@ impl Driver {
             stdin,
             stdout: BufReader::new(stdout),
             images,
+            capture_hint: if self.is_included() {
+                CHECK_CROFFLE
+            } else {
+                CHECK_CUA_DRIVER
+            },
             id: 0,
         })
     }
 }
 
-/// The signed app's input session while it is open between inputs. The
+/// The signed driver's input session while it is open between inputs. The
 /// driver ties the agent cursor to it: the cursor glides on from the last
 /// input's place, and disappears with the session.
 #[derive(Debug)]
@@ -661,6 +714,8 @@ struct Connection {
     stdout: BufReader<ChildStdout>,
     /// Whether the session captures and sends images.
     images: bool,
+    /// Ends the answer to a desktop capture that failed.
+    capture_hint: &'static str,
     /// The last request id used.
     id: u64,
 }
@@ -715,7 +770,7 @@ impl Connection {
             None if plan.window => (window_reply(&response)?, Vec::new()),
             None => (reply(&response)?, Vec::new()),
             Some(image) => {
-                let (mut reply, bytes) = observation(&response, image)?;
+                let (mut reply, bytes) = observation(&response, image, self.capture_hint)?;
                 if plan.tool == "get_window_state" {
                     drop_token_hint(&mut reply.text);
                 }
@@ -771,7 +826,12 @@ impl Connection {
 fn screen_point(desktop: &Value, arguments: &Value) -> Option<(f64, f64)> {
     let state = &desktop["result"]["structuredContent"];
     let size = |name: &str| state[name].as_f64().filter(|size| *size > 0.0);
-    let scale = size("scale_factor")?;
+    // The overlay on Windows takes captured pixels, whatever the scale.
+    let scale = if state["platform"] == "windows" {
+        1.0
+    } else {
+        size("scale_factor")?
+    };
     let axis = |at: &str, delivered: &str, original: &str| {
         let delivered = size(delivered)?;
         // Reported only for a capture that was scaled down.
@@ -1032,8 +1092,13 @@ fn drop_token_hint(text: &mut String) {
 /// Extracts the text and the checked image of an observation response.
 /// A failed observation and one that needs none never carry an image. A
 /// window read whose capture failed is a failure, although the driver
-/// answers it as a success with the tree alone.
-fn observation(response: &Value, image: Image) -> Result<(Reply, Vec<u8>), &'static str> {
+/// answers it as a success with the tree alone. `hint` ends the answer to a
+/// desktop capture that failed for no known reason.
+fn observation(
+    response: &Value,
+    image: Image,
+    hint: &str,
+) -> Result<(Reply, Vec<u8>), &'static str> {
     let (content, error) = content(response)?;
     let state = &response["result"]["structuredContent"];
     let text = joined(content);
@@ -1042,8 +1107,7 @@ fn observation(response: &Value, image: Image) -> Result<(Reply, Vec<u8>), &'sta
             Some(obstacle) => obstacle.to_owned(),
             None if image == Image::Desktop => {
                 format!(
-                    "Cua Driver could not capture the screen ({}); on the Mac, check that Screen \
-                     Recording is on for CuaDriver in System Settings",
+                    "Cua Driver could not capture the screen ({}){hint}",
                     error_code(state)
                 )
             }
@@ -1141,6 +1205,11 @@ fn dimensions(image: &[u8]) -> Option<(u32, u32)> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    /// An observation through a driver that is not the included one.
+    fn observation(response: &Value, image: Image) -> Result<(Reply, Vec<u8>), &'static str> {
+        super::observation(response, image, CHECK_CUA_DRIVER)
+    }
 
     /// A PNG of exactly `len` bytes (at least 45) that [`image_mime`] accepts.
     fn png(len: usize) -> Vec<u8> {
@@ -1626,6 +1695,30 @@ pub(super) mod tests {
             )
         );
         assert!(!on.contains('\n'), "{on}");
+    }
+
+    /// The desktop app's node takes the first driver that is there at all.
+    #[test]
+    fn the_included_driver_comes_after_the_operators_and_before_the_app() {
+        let program = |computer: &Computer| computer.driver().map(|driver| driver.program.clone());
+        let signed = |program: &str| Computer(Ok(Driver::signed(program.into(), None)));
+        let unused = || panic!("not looked for");
+        let custom = std::env::temp_dir().join("croffle-no-such-cua-driver");
+        let custom = Computer::new(SCREEN, Some(custom.into_os_string()));
+        let custom = custom.or_signed(|| panic!("not looked for"), unused);
+        assert!(matches!(custom.0, Err(Off::Missing(_))));
+        let unscoped = Computer::new(0, None).or_signed(|| panic!("not looked for"), unused);
+        assert_eq!(unscoped.0.err(), Some(Off::Screen));
+
+        let unset = || Computer::new(SCREEN, None);
+        let included = unset().or_signed(|| Some(Ok(("/included".into(), None))), unused);
+        assert_eq!(program(&included), Some("/included".into()));
+        let damaged = unset().or_signed(|| Some(Err("damaged")), unused);
+        assert_eq!(damaged.0.err(), Some(Off::Included("damaged")));
+        let app = unset().or_signed(|| None, || Ok(signed("/app")));
+        assert_eq!(program(&app), Some("/app".into()));
+        let none = unset().or_signed(|| None, || Err("no app"));
+        assert_eq!(none.0.err(), Some(Off::Unset));
     }
 
     #[test]
@@ -2204,6 +2297,13 @@ printf 'x' >> "$dir/ends""#;
                 "screenshot_width": 1200, "screenshot_height": 800, "scale_factor": 1.0,
             }));
             assert_eq!(screen_point(&full, &at(30, 40)), Some((30.0, 40.0)));
+            // A 3840x2400 screen at 200 %: Windows draws the cursor in pixels.
+            let windows = state(json!({
+                "platform": "windows", "scale_factor": 2.0,
+                "screenshot_width": 1280, "screenshot_height": 800,
+                "screenshot_original_width": 3840, "screenshot_original_height": 2400,
+            }));
+            assert_eq!(screen_point(&windows, &at(30, 40)), Some((90.0, 120.0)));
             for missing in [
                 json!({"screenshot_width": 1200, "screenshot_height": 800}),
                 json!({"screenshot_width": 0, "screenshot_height": 800, "scale_factor": 1.0}),

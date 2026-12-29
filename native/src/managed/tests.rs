@@ -467,6 +467,21 @@ cat >/dev/null
         assert_eq!(json!(found), "granted");
         let outdated = r#"echo '{"driver":"outdated"}'; cat >/dev/null"#;
         assert_eq!(check(DriverStep::Status, outdated), Driver::Outdated);
+        for (state, answer) in [
+            (
+                Driver::Included,
+                r#"echo '{"driver":"included"}'; cat >/dev/null"#,
+            ),
+            (
+                Driver::Damaged,
+                r#"echo '{"driver":"damaged"}'; cat >/dev/null"#,
+            ),
+        ] {
+            let found = check(DriverStep::Status, answer);
+            assert_eq!(found, state);
+            // The page gets the child's own word for it.
+            assert!(answer.contains(&json!({ "driver": found }).to_string()));
+        }
         for other in [
             "exit 69",
             r#"echo '{"driver":"allowed"}'"#,

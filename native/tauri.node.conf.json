@@ -11,6 +11,13 @@
       "../node/LICENSE": "licenses/croffle-node/LICENSE",
       "binaries/licenses/third-party.txt": "licenses/croffle-node/third-party.txt",
       "binaries/licenses/rust-standard-library.html": "licenses/croffle-node/rust-standard-library.html"
+    },
+    "macOS": {
+      "files": {
+        "Helpers/cua-driver": "binaries/cua-driver",
+        "Resources/licenses/cua-driver/LICENSE": "binaries/licenses/cua-driver/LICENSE",
+        "Resources/licenses/cua-driver/THIRD_PARTY_NOTICES.md": "binaries/licenses/cua-driver/THIRD_PARTY_NOTICES.md"
+      }
     }
   }
 }

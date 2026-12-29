@@ -188,7 +188,11 @@ folder with a compiled `croffle` and the signed Cua Driver app:
 nothing to install, `./croffle pair --computer-use` turns AI control
 on, and Cua's own AI cursor shows where the AI acts (proposed
 [ADR 0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md);
-none is published, and it has not been built or run on a real Mac). An
+none is published, and it has not been built or run on a real Mac). The
+[desktop app](#share-this-computer-from-the-desktop-app) for Mac and Windows
+includes the driver, on a Mac with croffle's own permissions (proposed
+[ADR 0280](docs/adr/0280-cua-driver-inside-the-desktop-app.md); not tried in
+the app). An
 optional Compose service, started by `pnpm dev` as well, gives each bot its
 own persistent browser without any node or device, used by the AI
 through page elements and watched or taken over by you in the app
@@ -2293,7 +2297,15 @@ cargo tauri build --bundles app --config tauri.node.conf.json
 `tauri.node.conf.json` builds `croffle` from the `croffle-node` package
 and bundles it with its licence notices. The app's private copy is named
 `croffle-node` to avoid a conflict with the app itself. The app starts
-that copy with `croffle managed`, not a program from your `PATH`. Without
+that copy with `croffle managed`, not a program from your `PATH`. On a Mac the
+same option includes Cua Driver for
+[Computer Use](#ai-control-and-vision-with-cua-driver), with its licence
+notices. The first build downloads the pinned release from GitHub and keeps it
+in Cargo's target directory. To build without that download, set
+`CROFFLE_CUA_DRIVER_ARCHIVE` to your own copy of the official archive.
+Every build checks the SHA-256 and stops if it differs.
+The driver keeps Cua's own signature: don't sign it again,
+or croffle refuses it on a Mac. Without
 that option, or with `cargo build` alone, the app has no node inside and cannot
 [share the computer](#share-this-computer-from-the-desktop-app). Cargo may
 download crates. The build stops if the notices cannot be made, for example
@@ -2328,6 +2340,10 @@ cargo build -p croffle-node -p croffle-native
 cp target/debug/croffle target/debug/croffle-node
 CROFFLE_ENGINE_ORIGIN=http://127.0.0.1:8080 target/debug/croffle-native
 ```
+
+This has no Cua Driver inside. For Computer Use on a Mac see
+[Builds without Cua Driver](#mac-app-without-cua-driver), on Windows set
+`CROFFLE_CUA_DRIVER` to your own.
 
 **Menu bar and tray (Mac and Windows).** The app has an icon in the Mac's menu
 bar or in the Windows notification area. Closing the window hides the app and
@@ -2613,6 +2629,13 @@ start with it**, without asking again. **Turn off Start at login** removes
 the startup entry, not the node's saved choice. To leave the node off
 choose **Stop node**, not just **Quit croffle**.
 
+**Computer Use comes with the app.** Bots can see and control the screen
+once Screen is allowed for the node. You don't install a driver or set
+`CROFFLE_CUA_DRIVER` (proposed
+[ADR 0280](docs/adr/0280-cua-driver-inside-the-desktop-app.md); not tried on
+Windows). Windows doesn't ask first, and neither does croffle unless the
+bot's "Computer use" is on Manual.
+
 ##### Windows installers
 
 **Get an installer.** In GitHub Actions select
@@ -2640,7 +2663,11 @@ pwsh -NoProfile -File windows/package.ps1
 ```
 
 Find the installers under `target\x86_64-pc-windows-msvc\release\bundle`
-at the repository root, in `msi` and `nsis`.
+at the repository root, in `msi` and `nsis`. `package.ps1` also downloads the
+pinned Cua Driver from GitHub, checks its SHA-256 and signature and includes
+it. `CROFFLE_CUA_DRIVER_ARCHIVE` works as on a Mac. Running
+`cargo tauri build --config tauri.node.conf.json` yourself on Windows leaves
+the driver out, and Arm builds have none.
 
 For a development run without installing, from the repository root:
 
@@ -2680,7 +2707,8 @@ pwsh -NoProfile -File windows/package.ps1 -Version 1.2.3 -Thumbprint $thumbprint
 ```
 
 This signs the app, bundled node and both installers with SHA-256
-Authenticode and a DigiCert timestamp. To check an installer separately,
+Authenticode and a DigiCert timestamp. The included `cua-driver.exe` keeps
+the signature of Cua AI. To check an installer separately,
 use the expected thumbprint from a trusted source:
 
 ```powershell
@@ -4449,9 +4477,9 @@ Allowed does not always mean available. For Screen on a Mac, "This computer" sho
 | | Works when |
 |---|---|
 | Shell, Files | Always |
-| Screen on a Mac | You [allow croffle](#allow-the-screen-on-a-mac) Screen Recording and, to control it, Accessibility |
+| Watching and taking over the screen on a Mac | You [allow croffle](#allow-the-screen-on-a-mac) Screen Recording and, to control it, Accessibility |
 | Screen on Windows | Someone at the PC [allows the viewer](#screen-on-windows) or you provide your own loopback VNC server |
-| AI seeing and controlling the screen | [Cua Driver](#ai-control-and-vision-with-cua-driver) is installed; it does not come with the app. On a Mac the signed app in `/Applications` is found by itself, else `CROFFLE_CUA_DRIVER` names the program. It needs [permissions of its own](#allow-the-screen-on-a-mac) there. |
+| Bots seeing and controlling the screen (Computer Use) | Screen is allowed. On a Mac you also [allow croffle](#allow-the-screen-on-a-mac) both Screen Recording and Accessibility. [Cua Driver](#ai-control-and-vision-with-cua-driver) comes with the app. `CROFFLE_CUA_DRIVER` replaces it with your own. |
 | Browser on a Mac | You set it up as for [a browser on a node](#browser-for-bots), without `CROFFLE_NODE_SCOPES`. Not available on Windows. |
 | MCP | You add a server that [this node calls](#mcp-servers-on-your-own-computer-figma-and-stdio); one entered as a command also needs Shell. `CROFFLE_NODE_MCP_STDIO` and `CROFFLE_NODE_MCP_ENDPOINTS` do not count here. |
 
@@ -4541,49 +4569,68 @@ can run on one computer. What to watch out for is in
 ##### Allow the screen on a Mac
 
 While Screen is ticked, "This computer" shows "Screen on this Mac" (proposed
-[ADR 0153](docs/adr/0153-set-up-the-screen-with-the-node-on-a-mac.md); not
-verified on a real Mac). macOS allows two apps separately, and allowing one
-does nothing for the other:
+[ADR 0153](docs/adr/0153-set-up-the-screen-with-the-node-on-a-mac.md) and
+[ADR 0280](docs/adr/0280-cua-driver-inside-the-desktop-app.md); not
+verified in the app on a real Mac). Two switches for croffle cover all of it:
 
 | Row | For | Needs in System Settings → Privacy & Security |
 |---|---|---|
 | Live view | Watching this screen from croffle | Screen & System Audio Recording for croffle |
 | Take over | Your own mouse and keyboard from another device | Accessibility for croffle |
-| Computer Use | Bots seeing and controlling the screen | Both, for CuaDriver |
+| Computer Use | Bots seeing and controlling the screen | Both, for croffle |
 
-1. For Live view or Take over, choose "Allow" and review the request in
+1. For Live view and Take over, choose "Allow" and review the request in
    croffle's separate window. This does not grant macOS access. Respond to
    any macOS prompt and turn the switch on in System Settings.
-2. For Computer Use, first choose "Get Cua Driver" if it is missing. It opens
-   [Cua's installation page](https://cua.ai/docs/cua-driver/quickstart)
-   directly in your browser, without a review. croffle installs nothing.
-   The app has to be in `/Applications`, unmodified,
-   and at version 0.78.0 or later. "Update Cua Driver" means that yours is
-   older. Read Cua's install script before you run it: it may also connect the
-   driver to other AI apps on this Mac.
-   Once installed, starting the driver to set up its permissions requires
-   a separate confirmation in croffle.
-3. Come back to croffle. The rows are checked again by themselves.
+2. Come back to croffle. The rows are checked again by themselves. Computer
+   Use needs no step of its own.
 
 You can start the node before any of this is done, and set it up later with
 "Set up screen" or "Change access". "Check again" reads the current state
-without prompting, starting Cua Driver or taking a picture. Cua Driver can
-take a test picture during setup. croffle does not get that picture.
+without prompting or taking a picture, so "Ready" doesn't prove that a
+picture works.
+
+**Used CuaDriver with an earlier version?** croffle now uses the Cua Driver
+inside the app. Allow croffle both switches. You can turn off CuaDriver's if
+no other program needs them.
 
 | What you see | What to do |
 |---|---|
 | croffle still shows access as off after "Allow" opened System Settings | Check the switch for croffle, then choose "Check again". If the switch is on but access still shows as off, quit croffle and open it again. |
 | Access is off again after every update although the switches are on | The installed build is signed ad hoc. [Sign Mac builds](#native-app-shell-largely-unverified) with your Apple team, then remove croffle from the lists once and allow it again. |
-| Both CuaDriver permissions are on but direct capture is unverified | No need to grant them again. Computer Use is not ready until the driver reports a successful direct capture. |
-| Cua Driver was just installed or updated | Restart the node: "Stop node", then "Start node" |
-| Computer Use is installed, but its access is not known | Normal while Cua Driver is not running. "Check access" opens it. |
-| Cua Driver could not be verified | Replace the app in `/Applications` with the official one |
-| "Your own driver" | `CROFFLE_CUA_DRIVER` is set. Check that program's permissions yourself. |
+| Both switches are on, but a bot still can't see or control the screen | Quit croffle and open it again |
+| Part of croffle is damaged | Reinstall croffle. Computer Use stays off until then. |
+| "Custom driver" | `CROFFLE_CUA_DRIVER` is set. Check that program's permissions yourself, or unset it to use the included driver. |
 | You chose "Cancel" or "Deny" | Nothing was changed. Choose "Allow" again, or turn the switch on in System Settings. |
 | Only written steps, no buttons | The app is older than this. Follow the steps, or update the app. |
 
-What you allow croffle also counts for commands that bots run through Shell.
-To take a permission back, turn its switch off in System Settings.
+**What you allow croffle counts for everything it runs**: the live view and
+taking over, bots' Computer Use, and commands that bots run through Shell.
+By default bots don't ask first. To take a permission back, turn its switch
+off in System Settings.
+
+<a id="mac-app-without-cua-driver"></a>
+
+**Builds without Cua Driver.** An earlier version, or an app run from a
+checkout, uses a separate `CuaDriver.app` with two switches of its own.
+Allowing croffle does nothing for it, and the other way round.
+
+1. Choose "Get Cua Driver". It opens
+   [Cua's installation page](https://cua.ai/docs/cua-driver/quickstart)
+   in your browser; croffle installs nothing. Read Cua's install script before
+   you run it: it may also connect the driver to other AI apps on this Mac.
+   The app has to be in `/Applications`, unmodified, and at version 0.78.0 or
+   later.
+2. Restart the node: "Stop node", then "Start node".
+3. Choose "Check access" or "Allow" and confirm in croffle. Turn on CuaDriver
+   under both Accessibility and Screen & System Audio Recording. Cua Driver
+   can take a test picture then, which croffle does not get.
+
+| What you see | What to do |
+|---|---|
+| Permissions granted, but screen capture not verified | No need to grant them again. Computer Use is not ready until the driver reports a successful capture. |
+| Permissions not checked | Normal while Cua Driver is not running. "Check access" opens it. |
+| Cua Driver is out of date or couldn't be verified | Replace the app in `/Applications` with the current official one, then restart the node |
 
 #### Which bots may use a node
 
@@ -4768,9 +4815,20 @@ What this opens on the node is under
 
 Unverified against a real Cua Driver, desktop, or model (proposed
 [ADR 0058](docs/adr/0058-ai-screen-observation-through-cua-driver.md)).
-It is off unless you choose it when you start the node, and the node
-sends no screenshot by itself; the AI gets one only when it calls
+The node sends no screenshot by itself; the AI gets one only when it calls
 `computer_observe`.
+
+**In the desktop app.** Nothing to install: the Mac and Windows app includes
+Cua Driver (proposed
+[ADR 0280](docs/adr/0280-cua-driver-inside-the-desktop-app.md); not tried in
+the app). Allow Screen for
+[this computer](#share-this-computer-from-the-desktop-app) and, on a Mac,
+[both switches for croffle](#allow-the-screen-on-a-mac). The driver starts
+and stops with the app's node and is updated only with the app.
+
+The rest of this section, up to "If the AI cannot see or act", is for a node
+you run yourself with `croffle`. There AI control is off unless you choose it
+when you start the node.
 
 **On a Mac with the bundle.** Nothing to install or build (proposed
 [ADR 0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md);
@@ -4846,7 +4904,7 @@ not yet run on a real Mac):
    macOS pairing line empties it.
 4. Grant the node Screen in the app, as above.
 
-**On Linux and Windows (your own driver).**
+**On Linux and Windows without the desktop app (your own driver).**
 
 1. Install [Cua Driver](https://cua.ai/docs/cua-driver/quickstart)
    (MIT) yourself as the node's user, inside its desktop session;
@@ -4876,6 +4934,11 @@ not yet run on a real Mac):
 
 **If the AI cannot see or act.**
 
+- In the desktop app: see
+  [Allow the screen on a Mac](#allow-the-screen-on-a-mac). The bot is told
+  which switches croffle needs. The points below about `CuaDriver` are for
+  nodes you run yourself and for
+  [builds without Cua Driver](#mac-app-without-cua-driver).
 - `croffle run --computer-use` stops at start with a message (with the
   background service it is in the [log](#background-service)): it
   names the next step. The `CuaDriver.app` beside `croffle` is
@@ -4901,8 +4964,8 @@ not yet run on a real Mac):
   reason where the driver names it. Cua Driver before 0.78.0: update it,
   quit and reopen it, and restart the node. A permission is missing, or
   macOS does not yet let the driver capture the screen directly, which can
-  happen with both switches on: in the desktop app choose "Allow" or "Check
-  access" beside [Computer Use](#allow-the-screen-on-a-mac), elsewhere on a
+  happen with both switches on: in the desktop app follow
+  [these steps](#allow-the-screen-on-a-mac), elsewhere on a
   Mac run the `permissions grant` command above, and allow what macOS asks.
   The display is off: wake it. Then ask the AI again; croffle does not
   repeat a failed step by itself.
@@ -5083,7 +5146,8 @@ keyboard from the app, posted by the node itself. The AI agent and
 `/computer` never use that path; they need Cua Driver
 (`croffle pair --computer-use` with the app from the Mac bundle or
 `node/install-macos.sh`, or your own `CROFFLE_CUA_DRIVER`), which
-macOS asks to allow separately, and by
+macOS asks to allow separately except in the
+[desktop app](#allow-the-screen-on-a-mac), and by
 default they act without asking, unless the bot's "Computer use"
 approval is Manual. The AI sees the screen only through Cua Driver's
 screenshots (see "AI control and vision with Cua Driver"), never
@@ -5109,7 +5173,7 @@ to the built-in one.
 | "This node does not allow screen viewing." | The node's scopes in the app lack Screen (step 4). |
 | "The node is offline or does not offer its screen." | The node is not running, `CROFFLE_NODE_SCOPES` lacks `screen`, the binary predates this change, `CROFFLE_VNC_PORT` is set (wrong port or invalid), Screen Recording is not allowed yet (the node's log or terminal says so) or the node was not restarted after allowing it, macOS is older than 14, or the node was started outside your desktop session. |
 | The screen closes on your first click or key in "Take over" | Accessibility is not allowed for `croffle` (background service) or the terminal app that started the node. |
-| The AI cannot see or click | See "If the AI cannot see or act" above; the macOS grants of the live screen do not cover Cua Driver. |
+| The AI cannot see or click | See "If the AI cannot see or act" above. For a node you run yourself, the macOS grants of the live screen do not cover Cua Driver; in the desktop app they do. |
 | "Another device is viewing this screen." | One viewer per node: stop the other preview. |
 | The preview ends while the Mac's display sleeps or is blanked | Expected: wake the display and open Screen again. |
 | Swift bridge errors while building | Install or update Xcode; check the Swift and SDK versions above. |
@@ -5303,8 +5367,10 @@ channel client in `node/channel/`. The `node/` and `image/` directories
 carry their own Apache-2.0 licenses
 ([node/LICENSE](node/LICENSE), [image/LICENSE](image/LICENSE)). Cua Driver
 is a separate MIT program (Copyright (c) 2025 Cua AI, Inc.) that the node
-runs as its own process and never links. On Linux and Windows croffle
-does not ship it. On macOS the Mac bundle built by
+runs as its own process and never links. On Linux croffle does not ship it.
+The desktop app for Mac and Windows x64 includes the unmodified `cua-driver`
+program of the release below, with its two notice files in the app's
+`licenses/cua-driver/`. On macOS the Mac bundle built by
 `image/package-macos.sh` contains the unmodified `CuaDriver.app` of the
 official
 [`cua-driver-rs-v0.78.0`](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.78.0)
@@ -5317,5 +5383,6 @@ MPL-2.0 crates linked into it, with links to their source. "Cua Driver"
 is Cua AI's trademark, used here only to name their app. See
 [ADR 0010](docs/adr/0010-licensing-and-contributions.md),
 [ADR 0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md),
-[ADR 0069](docs/adr/0069-cua-driver-bundled-with-the-macos-node.md), and
-[ADR 0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md).
+[ADR 0069](docs/adr/0069-cua-driver-bundled-with-the-macos-node.md),
+[ADR 0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md), and
+[ADR 0280](docs/adr/0280-cua-driver-inside-the-desktop-app.md).

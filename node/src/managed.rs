@@ -19,7 +19,8 @@
 //! In every case the node ends as soon as stdin does, or anything more
 //! arrives on it, so it does not outlive the app. That takes at most half a
 //! second, even while it connects or the engine is silent, or two and a half
-//! while bots' browsers may have to save their profiles.
+//! while bots' browsers may have to save their profiles. The service of a
+//! Cua Driver that comes with croffle ends with it, also when it is killed.
 //!
 //! `scopes` are the bits of [`crate::wire`] that the user chose, at least
 //! one: the node offers exactly those, and a wider grant changes nothing.
@@ -28,8 +29,10 @@
 //! programs and settings: a browser needs `CROFFLE_AGENT_BROWSER` and
 //! `CROFFLE_BROWSER_PROFILES`; without `CROFFLE_VNC_PORT`, screen sharing
 //! is built in on macOS and Windows (local permission required).
-//! The AI's Computer Use needs `CROFFLE_CUA_DRIVER` or,
-//! on macOS, the Cua-signed app, which is used without being asked for.
+//! The AI's Computer Use uses `CROFFLE_CUA_DRIVER` or else the Cua Driver
+//! included in the app, which starts with the first tool call and on macOS
+//! acts with croffle's own permissions. A macOS build without one uses the
+//! Cua-signed app, also without being asked for.
 //! Whatever is missing never keeps the rest from working. MCP reaches
 //! servers on loopback and, together with `shell`, programs entered in the
 //! app; the aliases in `CROFFLE_NODE_MCP_STDIO` do not count, and the app
@@ -336,11 +339,22 @@ fn serve(
             state: Status::Error,
         });
     })?;
+    // Its service starts with the first tool call.
+    let driver = config.computer().app();
     let link = async {
         let ended = client::run(config, stopped).await;
-        if browsers {
-            mcp::close_browsers().await;
-        }
+        tokio::join!(
+            async {
+                if browsers {
+                    mcp::close_browsers().await;
+                }
+            },
+            async {
+                if let Some(driver) = driver {
+                    driver.stop().await;
+                }
+            },
+        );
         ended
     };
     let (ended, ()) = runtime.block_on(async { tokio::join!(link, report(states, stop)) });

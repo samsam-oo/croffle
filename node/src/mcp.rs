@@ -23,6 +23,7 @@
 //! configure cua-driver through [`DRIVER_ENV`], or on macOS to start with
 //! `croffle run --computer-use` for the Cua-signed app beside
 //! `croffle`, or else at [`SIGNED_APP`]; they are disabled by default.
+//! The desktop app's node uses the driver included in the app by itself.
 //! [`Computer`] checks the driver once when the node starts, and only a
 //! driver it accepted is advertised and run.
 //! Their `action` objects are described in the `computer` module.

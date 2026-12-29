@@ -10,6 +10,10 @@
 // built for a later macOS than the app, and for Windows with the static C
 // runtime, like the app.
 //
+// It also stages Cua Driver (stage-driver.mjs) for macOS and Windows x64. On
+// Windows, tauri.node.windows.conf.json bundles it: windows/package.ps1 adds
+// that configuration.
+//
 // Cargo fetches locked dependencies that are missing. The notices of the Rust
 // standard library come from the active toolchain, as in
 // image/package-macos.sh.
@@ -26,6 +30,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
+import { DRIVER_FILES, stageDriver } from "./stage-driver.mjs";
 
 const MIN_MACOS = "14.0";
 const UNIVERSAL = "universal-apple-darwin";
@@ -170,7 +175,8 @@ const rustFile = join(out, "licenses/rust-standard-library.html");
 // Only the files written below; anything else there is not this script's.
 for (const file of [...new Set([...targets, wanted])]
   .map(stagedNode)
-  .concat(crateFile, rustFile)) {
+  .concat(crateFile, rustFile)
+  .concat(DRIVER_FILES.map((name) => join(out, name)))) {
   rmSync(file, { force: true });
 }
 const notices = rustNotices(rustField("release"));
@@ -185,6 +191,13 @@ const metadata = JSON.parse(
 const crates = crateNotices(targets, metadata.packages);
 
 const targetDir = join(metadata.target_directory, "desktop-node");
+if (mac || wanted === "x86_64-pc-windows-msvc") {
+  try {
+    stageDriver(mac, join(targetDir, "cua-driver"), out);
+  } catch (error) {
+    die(`cannot include Cua Driver: ${error.message}`);
+  }
+}
 const cargoHome = process.env.CARGO_HOME || join(homedir(), ".cargo");
 // The remaps keep this machine's paths out of panic messages.
 const flags = [

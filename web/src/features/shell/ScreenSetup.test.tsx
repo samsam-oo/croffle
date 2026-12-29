@@ -390,6 +390,81 @@ it("does not speak of a restart before the node ever ran", async () => {
   expect(panel.queryByText(/restart the node/iu)).not.toBeInTheDocument();
 });
 
+it("needs only croffle's own access for the driver inside it", async () => {
+  mac.status.mockResolvedValue({
+    recording: false,
+    accessibility: false,
+    driver: "included",
+  });
+  const panel = await openSetup();
+  const driver = await row("Computer Use");
+  for (const [recording, accessibility] of [
+    [true, false],
+    [false, true],
+  ] as const) {
+    expect(driver).toHaveTextContent("Off · Needs both permissions above");
+    expect(within(driver).queryByRole("button")).not.toBeInTheDocument();
+    mac.status.mockResolvedValue({
+      recording,
+      accessibility,
+      driver: "included",
+    });
+    comeBack();
+    await waitFor(() => {
+      expect(panel.getAllByRole("button", { name: /^Allow: / })).toHaveLength(
+        1,
+      );
+    });
+  }
+  expect(driver).toHaveTextContent("Off · Needs both permissions above");
+
+  mac.status.mockResolvedValue({ ...READY, driver: "included" });
+  comeBack();
+  await waitFor(() => {
+    expect(driver).toHaveTextContent(
+      "Ready · Screen Recording and Accessibility for croffle",
+    );
+  });
+  expect(within(driver).queryByRole("button")).not.toBeInTheDocument();
+  expect(panel.queryByText(/Cua ?Driver/u)).not.toBeInTheDocument();
+});
+
+it("has a damaged croffle reinstalled, not Cua Driver", async () => {
+  mac.status.mockResolvedValue({ ...READY, driver: "damaged" });
+  const panel = await openSetup();
+  const driver = await row("Computer Use");
+  expect(driver).toHaveTextContent("Off");
+  expect(driver).toHaveTextContent("Reinstall croffle.");
+  expect(within(driver).queryByRole("button")).not.toBeInTheDocument();
+  expect(panel.queryByText(/Cua ?Driver/u)).not.toBeInTheDocument();
+});
+
+it.each([
+  [
+    { recording: false, accessibility: false, driver: "included" },
+    "Live view, Take over, and Computer Use",
+  ],
+  [
+    { recording: true, accessibility: false, driver: "included" },
+    "Take over and Computer Use",
+  ],
+  [{ ...READY, driver: "damaged" }, "Computer Use"],
+] as const)("sums up %o for a running node", async (status, names) => {
+  mac.status.mockResolvedValue(status);
+  const panel = open(RUNNING);
+  expect(
+    await panel.findByText(`Check the screen setup: ${names}.`),
+  ).toBeVisible();
+
+  mac.status.mockResolvedValue({ ...READY, driver: "included" });
+  comeBack();
+  await waitFor(() => {
+    expect(
+      panel.queryByRole("button", { name: "Set up screen" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
 it("does not guess about a driver it cannot tell about", async () => {
   mac.status.mockResolvedValue({ ...READY, driver: "unknown" });
   const user = userEvent.setup();

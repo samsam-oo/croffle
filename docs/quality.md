@@ -376,7 +376,8 @@ prints a summary of the gates that passed. Gates, in order:
   runs a tray, a real credential store, the Nodes page inside the desktop
   app, `native/scripts/stage-node.mjs` or a package. Check those by hand
   on a Mac and on Windows, with the *Done when* lists of the ADR and the
-  [first-view review](#first-view-review).
+  [first-view review](#first-view-review), and Computer Use as under
+  [Included Cua Driver](#included-cua-driver).
   Check that closing a review leaves access unchanged, that the engine
   page cannot answer it, and that dismissing the still-open notice grants
   nothing. On Mac, distinguish the local review from macOS privacy prompts.
@@ -1274,6 +1275,59 @@ profiles and data, with no debugger attached:
    mismatched thumbprint and altered file are refused. Test a real
    upgrade separately as below. A checksum or a runner installing an
    unsigned artifact says nothing about certificate trust or SmartScreen.
+
+### Included Cua Driver
+
+For proposed [ADR 0280](adr/0280-cua-driver-inside-the-desktop-app.md), check
+the packaged desktop app on a real Mac and on Windows. No gate starts a real
+Cua Driver, so none of this is shown by passing tests. Record the OS, the
+app's version and signing team, and the results, never screen contents. Use a
+throwaway bot and nothing private on screen.
+
+On a Mac with macOS 14 or later, with a build
+[signed for your team](../README.md#native-app-shell-largely-unverified) and no
+`CROFFLE_CUA_DRIVER`:
+
+1. Check the package: `codesign --verify --strict` accepts
+   `Contents/Helpers/cua-driver`, still with identifier `cua-driver` and team
+   `YCK386LBJ7`, and both notices are in the resources under
+   `licenses/cua-driver/`. The app itself still verifies.
+2. Start with croffle in neither list of System Settings and without
+   `/Applications/CuaDriver.app`. "Screen on this Mac" shows all three rows as
+   off. Ask a bot for a picture: it names croffle and both switches. No
+   prompt of macOS and no entry names `cua-driver` or CuaDriver.
+3. Allow both switches through the dialog. Ask the bot for a picture of the
+   desktop, a list of windows, a click, and text in a test window. Watch for
+   Cua's own cursor. Note whether croffle had to be reopened.
+4. Turn off each switch in turn while the node runs and note whether it takes
+   effect at once or only after a restart of the node or croffle. From then on
+   pictures or input fail with the same advice and nothing is sent. Turn it on
+   again and repeat step 3.
+5. Install a newer build signed by the same team over it. Both permissions
+   still work for the live view, taking over, and Computer Use.
+6. Stop the node, quit croffle, and force-quit it, each while the driver runs.
+   No `cua-driver` process is left. Then kill only `croffle-node`, with the
+   same result.
+7. In a copy of the app, change one byte of the driver, then put a link in its
+   place. The dialog says that part of croffle is damaged and Computer Use is
+   off, also with a valid `/Applications/CuaDriver.app`. With the intact app
+   and that `CuaDriver.app` present, the included driver is the one that runs.
+
+On Windows, with each installer and no `CROFFLE_CUA_DRIVER`:
+
+1. `cua-driver.exe` is beside `croffle-node.exe` with a valid signature of
+   Cua AI, also after croffle's own files were signed, and both notices are
+   installed.
+2. Allow Screen and start the node. No console window appears then, at the
+   first action, or later.
+3. Ask a bot for a picture, a click, and text in a test window. Try a second
+   display scale.
+4. Stop the node, quit from the tray, and end `croffle-node.exe` in Task
+   Manager, each while the driver runs. No `cua-driver.exe` is left. An
+   upgrade and uninstalling are not blocked by the driver's file.
+
+On both, a node set up with `croffle pair` on the same computer behaves as
+before.
 
 ### Native app updates
 

@@ -1,15 +1,17 @@
 //! What macOS has to allow before this computer's screen can be used, and the
 //! ways for the user to allow it.
 //!
-//! There are two separate holders. The app itself needs Screen Recording for
-//! the live view and Accessibility for taking over; the node is its child, so
-//! macOS asks for and lists croffle. Bots use Cua Driver instead, an app of
-//! its own with its own permissions, which only the node looks at.
+//! There is one holder, croffle. The live view needs Screen Recording, taking
+//! over needs Accessibility, and bots need both: the node is the app's child
+//! and runs the Cua Driver inside the app as its own child, so macOS asks for
+//! and lists croffle for all of them. Only in a build without that driver do
+//! bots use Cua Driver as an app of its own with its own permissions, which
+//! only the node looks at.
 //!
 //! The page can look at any time, and nothing appears then. macOS asks, and
-//! Cua Driver starts, only after the user agreed in a dialog of this app. The
-//! page names one of a few fixed actions, never an address or a program. The
-//! user alone turns a permission on, in System Settings.
+//! that separate app opens, only after the user agreed in a dialog of this
+//! app. The page names one of a few fixed actions, never an address or a
+//! program. The user alone turns a permission on, in System Settings.
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -48,6 +50,7 @@ pub(crate) struct ScreenSetup {
     recording: bool,
     /// Whether macOS lets this app control the computer.
     accessibility: bool,
+    /// [`Driver::Included`] works only with both of the above.
     driver: Driver,
 }
 
@@ -78,6 +81,7 @@ pub(crate) async fn computer_screen_setup(
         Action::Driver => {
             let epoch = desktop.consent.epoch();
             let mut state = desktop.manager.driver(DriverStep::Status).await;
+            // The driver inside this app has nothing of its own to open.
             if matches!(state, Driver::Available | Driver::NeedsPermissions) {
                 let question = driver_question(caller.0.engine().origin.as_str());
                 desktop.ask(&app, &caller, epoch, question).await?;
@@ -167,6 +171,8 @@ fn recording_question(origin: &str) -> Question {
             "While the node runs, whoever may use Screen can then watch this screen live, and \
              commands that bots run through Shell can capture it."
                 .into(),
+            "Bots that may use Screen can see it too. Their Computer Use also needs Accessibility."
+                .into(),
         ],
     }
 }
@@ -180,6 +186,9 @@ fn accessibility_question(origin: &str) -> Question {
             "System Settings opens. Turn on croffle under Accessibility.".into(),
             "While the node runs, whoever may use Screen can then take over the pointer and \
              keyboard, and commands that bots run through Shell can control other apps."
+                .into(),
+            "Bots that may use Screen can control this computer too. Their Computer Use also \
+             needs Screen Recording."
                 .into(),
         ],
     }

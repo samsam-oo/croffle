@@ -2,6 +2,10 @@
 
 - Status: proposed
 - Amended in part by [0231](0231-mac-screen-permission-checks.md) (proposed): items 2–4, silent rechecks and Cua Driver capture status.
+- Amended in part by [0280](0280-cua-driver-inside-the-desktop-app.md)
+  (proposed): the desktop app includes Cua Driver, which uses croffle's own
+  permissions, with two more states. This answers the open question below. What
+  items 1–4 say about `CuaDriver.app` stays for builds without it.
 - Date: 2026-12-24
 - Deciders: project owner
 - User direction, 2026-12-24 (summarized from Korean), after a bot could list

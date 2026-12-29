@@ -19,6 +19,8 @@ const DRIVER_STATES = [
   "needs_permissions",
   "granted",
   "ready",
+  "included",
+  "damaged",
   "unknown",
 ] as const;
 
@@ -26,6 +28,8 @@ const DRIVER_STATES = [
  * `available` is a verified app that does not run now, as after a restart of
  * the Mac, so its own access is not known. Nothing is wrong with it.
  * `granted` confirms both permissions but, unlike `ready`, not capture.
+ * `included` is the one inside croffle, which uses croffle's own access;
+ * `damaged` is that one when it fails its check.
  */
 export type DriverState = (typeof DRIVER_STATES)[number];
 
@@ -39,11 +43,11 @@ const USABLE: readonly DriverState[] = [
 ];
 
 export interface ScreenStatus {
-  /** Whether croffle has Screen Recording, for the live view. */
+  /** Whether croffle has Screen Recording, for the live view and bots. */
   readonly recording: boolean;
-  /** Whether croffle has Accessibility, for taking over. */
+  /** Whether croffle has Accessibility, for taking over and bots. */
   readonly accessibility: boolean;
-  /** Cua Driver, which bots use, with access of its own. */
+  /** Cua Driver, which bots use. Unless `included`, its access is its own. */
   readonly driver: DriverState;
 }
 
@@ -82,17 +86,25 @@ async function ask(action: "status" | SetupAction): Promise<ScreenStatus> {
   };
 }
 
-/** The parts that need the user, as the rows of the setup call them. */
-export function unsettled({
+/** Whether the driver inside croffle still lacks some of croffle's access. */
+export function lacksAccess({
   recording,
   accessibility,
   driver,
-}: ScreenStatus): string[] {
+}: ScreenStatus): boolean {
+  return driver === "included" && !(recording && accessibility);
+}
+
+/** The parts that need the user, as the rows of the setup call them. */
+export function unsettled(status: ScreenStatus): string[] {
+  const { recording, accessibility, driver } = status;
   // A driver of the user's own is theirs to check.
   const needsDriver =
     UNUSABLE.includes(driver) ||
     driver === "needs_permissions" ||
-    driver === "unknown";
+    driver === "damaged" ||
+    driver === "unknown" ||
+    lacksAccess(status);
   return [
     ...(recording ? [] : ["Live view"]),
     ...(accessibility ? [] : ["Take over"]),

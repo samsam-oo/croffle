@@ -8,7 +8,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $target = 'x86_64-pc-windows-msvc'
-$options = @('--target', $target, '--config', 'tauri.node.conf.json', '--bundles', 'msi,nsis')
+$options = @('--target', $target, '--config', 'tauri.node.conf.json',
+    '--config', 'tauri.node.windows.conf.json', '--bundles', 'msi,nsis')
 $overlay = @{}
 if ($Version) { $overlay.version = $Version }
 $receipt = $null
@@ -32,6 +33,8 @@ try {
     if ($overlay.Count) { $options += @('--config', ($overlay | ConvertTo-Json -Depth 6 -Compress)) }
     & cargo tauri build @options -- --locked
     if ($LASTEXITCODE -ne 0) { throw 'Tauri packaging failed.' }
+    # Tauri signs a resource in place when it finds no valid signature on it.
+    & "$PSScriptRoot/check-driver.ps1" -Path 'binaries/cua-driver.exe'
 
     if ($receipt) {
         $verified = Get-Content -LiteralPath $receipt.FullName
