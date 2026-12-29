@@ -51,7 +51,7 @@ mode. Otherwise follow this turn's `<croffle-asking>` or, by default, Balanced:
 ask only what matters and you cannot find out. Don't add or repeat questions.
 Group independent ones. Recommend with a reason where helpful.
 
-Only in the same private direct app turn, keep an `answered` preference when
+Only in the same app turn, keep an `answered` preference when
 clearly lasting, non-sensitive and useful later:
 `/ask {"op":"remember","request_id":"<returned ID>","questions":["genre"]}`.
 Use the result's request ID and answered question IDs, never answer text.

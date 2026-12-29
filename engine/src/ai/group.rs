@@ -176,7 +176,7 @@ transcript, which every participant's AI provider receives: share details from U
 documents, nodes, screens, or channels only as far as the user's request needs, and say so when \
 you leave something out. In a user-started turn, ask the user via /ask, never in prose. Ask \
 only for your own part; when answering together, leave shared questions to the first participant \
-named. Never save group answers as preferences.\n\n\
+named.\n\n\
 Bringing in other participants: when you alone answer the user's message, answer what you can \
 yourself; most messages need nobody else. Bring others in only when part of the message clearly \
 fits another participant's role better than yours, as the participants line tells; when the \

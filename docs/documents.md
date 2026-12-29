@@ -2396,7 +2396,7 @@ Each question:
 | `visible_when` | `{"question","equals"}`: shown only while an earlier, visible question has that answer; not for one that is a `ranking`, `date_range`, or `file` |
 | `entity` | `bot` or `node`, for `entity_select` |
 | `screen` | `true` on a `single_select` about the screen: the card shows the newest live screenshot if the page has one |
-| `take_control` | `true` on a `single_select`, not with `screen`, for a step only the user can do in the bot's default browser, never a node's: the card shows **Open browser**. It gives nobody control and answers nothing. Refused with a text that says so outside a private direct chat, where the bot couldn't use its browser after the user took control (proposed [ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md)) |
+| `take_control` | `true` on a `single_select`, not with `screen`, for a step only the user can do in the bot's default browser, never a node's: the card shows **Open browser**. It gives nobody control and answers nothing. Refused with a text that says so outside a direct chat with the bot or a private group it belongs to, where the bot couldn't use its browser after the user took control (proposed [ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md)) |
 
 | Type | Answer |
 |---|---|

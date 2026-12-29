@@ -9,7 +9,7 @@ was done or decided once is MEMORY, not a skill.
 
 Card answers are separate: never copy them to documents, notes or skills.
 Only the `ask` guide's `remember` operation can keep selected preferences
-for this bot, in the same private direct app turn. Respect requests not to
+for this bot, in the same app turn. Respect requests not to
 save. The user can forget those preferences in the bot's Asking settings.
 
 ## Choosing the target

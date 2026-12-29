@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 
 use crate::Fault;
+use crate::ai::compact::private_chat;
 use crate::api::{device, read_json, respond};
 use crate::http::{self, AppState};
 use crate::settings::{self, Asking, present};
@@ -139,14 +140,23 @@ async fn forget(pool: &PgPool, bot: i64) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Whether answers given in `session` may be remembered.
-pub(super) async fn eligible(db: impl PgExecutor<'_>, session: i64) -> Result<bool, Fault> {
+/// Whether `bot` may remember answers given to it in `session`: only in a
+/// chat of its own or a group it belongs to, not as a guest.
+pub(super) async fn eligible(
+    db: impl PgExecutor<'_>,
+    bot: i64,
+    session: i64,
+) -> Result<bool, Fault> {
     Ok(sqlx::query_scalar(concat!(
-        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s WHERE s.id = $1 AND ",
+        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s \
+         WHERE s.id = $1 AND (s.bot_id = $2 AND ",
         private!(),
-        ")"
+        " OR ",
+        private_chat!(group "$2"),
+        "))"
     ))
     .bind(session)
+    .bind(bot)
     .fetch_one(db)
     .await?)
 }

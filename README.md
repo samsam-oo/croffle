@@ -1590,7 +1590,7 @@ for a card: "Ask me before you choose the colors."
   bot gets" to see exactly what goes out. Old `.xls` files and files with a
   password do not work. To show a picture, attach it to a message.
 - **After you answer**, the chat keeps a summary that can include what you
-  typed, but not file contents. In a private direct chat, the bot may also
+  typed, but not file contents. In a direct chat or a private group, the bot may also
   remember a lasting preference for later direct chats with it, without asking
   you to confirm. It is told not to save sensitive or one-time answers.
   "Forget remembered answers" in the bot's "Asking" settings clears all its

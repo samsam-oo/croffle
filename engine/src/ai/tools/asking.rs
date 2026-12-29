@@ -7,7 +7,7 @@
 //! ([`UNATTENDED`]) and stores nothing. An answer is data for the AI, never
 //! an approval, and it reaches only the call that asked.
 //! A card that opens the bot's browser for the user to take control needs a
-//! private direct chat too ([`SHARED`]).
+//! direct chat of that bot or a group it belongs to ([`SHARED`]).
 //!
 //! A card is a row of `croffle.asking`, at most one open per turn. It is
 //! stored together with an `ask_requested` event, whose text is the request
@@ -88,13 +88,13 @@ pub(super) const INTERRUPTED: &str = "interrupted";
 pub(crate) const UNATTENDED: &str = "error: forbidden. Nobody can answer a card in this turn. Do \
 not use /ask here again: go on with what you know, or say in your reply exactly which \
 information is missing.";
-/// What the AI is told when it asks with `take_control` outside a private
-/// direct chat: control protects the browser's profile, which no other chat
-/// may use from then on.
-const SHARED: &str = "error: forbidden. No card was shown: take_control works only in your private \
-direct chat with the user. Once they take control, you can no longer use your default browser in \
-this chat. Say in your reply which step is needed, and ask them to write to you in your direct \
-chat for it.";
+/// What the AI is told when it asks with `take_control` in a chat it does not
+/// belong to: control protects the browser's profile, which such a chat may
+/// not use from then on.
+const SHARED: &str = "error: forbidden. No card was shown: take_control works only in your direct \
+chat with the user and in groups you belong to. Once they take control, you can no longer use your \
+default browser in this chat. Say in your reply which step is needed, and ask them to write to you \
+in your direct chat for it.";
 /// What the AI is told while another card of its turn is open.
 const OCCUPIED: &str = "error: conflict. Another card of yours is still open. Wait for its \
 result, and put questions that do not depend on each other into one /ask.";
@@ -196,14 +196,16 @@ async fn attended(context: &Context<'_>) -> Result<bool, Fault> {
     }
 }
 
-/// Whether the turn's chat may use a protected browser, as `/browser` checks.
+/// Whether the turn may use a protected browser, as `/browser` checks: only
+/// that of the chat's own bot or of a group's member.
 async fn private(context: &Context<'_>) -> Result<bool, Fault> {
     Ok(sqlx::query_scalar(concat!(
-        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s WHERE ",
-        private_chat!(),
+        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s WHERE s.id = $1 AND ",
+        private_chat!(member "$2"),
         ")"
     ))
     .bind(context.session)
+    .bind(context.bot)
     .fetch_one(context.pool)
     .await?)
 }
@@ -214,7 +216,7 @@ async fn remember(context: &Context<'_>, request: &str, questions: &[String]) ->
     let mut tx = context.pool.begin().await?;
     schedule::lock_devices(&mut tx, &[context.device]).await?;
     running(&mut *tx, context).await?;
-    if !preferences::eligible(&mut *tx, context.session).await? {
+    if !preferences::eligible(&mut *tx, context.bot, context.session).await? {
         return Err(Fault::Forbidden);
     }
     // Serialize saves for this bot so concurrent chats respect the same cap.
