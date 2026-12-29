@@ -976,6 +976,13 @@ understand a screen stays unverified until people are tested with it.
   and never the page's, that a login for the parent domain waits for the user,
   that a frame that vanishes isn't `moved`, and that a separate POST is never
   offered on a page with frames.
+- For [readable Vault fields](adr/0292-the-bot-enters-emails-and-names-itself.md),
+  save an item with every kind of field. Only `email`, `text` and `url` may
+  be answered, a credential-shaped text only as `withheld`. Refuse an item set
+  to ask, expired, of another bot or another origin, Manual and a locked
+  Vault. For a linked item no other reference may reach the provider, and a
+  lock during its answer must release nothing. No value may be in the
+  database, events or logs.
 - For [automatic secure login](adr/0248-automatic-secure-login.md), cover
   each provider alone, a sole saved Auto item, mixed choices with one
   approval, incomplete discovery, Ask, Manual and incompatible targets.

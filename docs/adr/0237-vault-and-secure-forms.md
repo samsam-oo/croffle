@@ -14,6 +14,9 @@
   fill alongside the form-bound POST in items 5–6.
 - Proposed amendment: [0266](0266-typing-vault-values-on-a-nodes-desktop.md)
   amends items 2 and 5 for desktop typing only.
+- Proposed amendment: [0292](0292-the-bot-enters-emails-and-names-itself.md)
+  amends items 1 and 6: the bot enters what is no secret itself and can read
+  such fields of an item for automatic use.
 
 ## Context
 

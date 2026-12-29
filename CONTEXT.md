@@ -206,6 +206,18 @@ tied to a single bot: one node holds separate sessions for several bots.
   tested that way: one-time codes, the approval card, live 1Password and
   Dashlane logins, real sites, Google included, a real AI model and arm64.
 
+- **Emails and names entered by the bot** (owner direction in chat,
+  2026-12-29: the AI may type values that are not passwords, such as an
+  email, even when Vault manages them; details drafted in proposed
+  [0292](docs/adr/0292-the-bot-enters-emails-and-names-itself.md)): the bot
+  fills an email, name, address or URL with `/browser`, without a form or
+  card, and uses `/secrets` for the password. With Computer use on Auto
+  `/secrets` `read` gives it the email, text and URL fields of a saved item
+  it may use automatically on that exact site, never other kinds, live logins
+  or items set to ask. These values reach the AI provider and can end up in
+  the chat history. Items granted before the upgrade are readable too. Not
+  tried with a real AI model, site or 1Password account.
+
 - **Masked secrets and one-time codes in chat** (owner direction in chat,
   2026-12-29: treat a page after a secure fill as OpenMausBot does,
   methodology reference only, let one-time codes typed in chat work, and
@@ -3896,6 +3908,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | One-call sign-in and no automation flag | proposed | Owner direction, 2026-12-29: hide the automation flag and add sign-in behavior like OpenMausBot (methodology reference only). [0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md) drafts `/secrets` `login`, what submitting may send, sign-in notices and a take-control card. Consent per step is amended by 0270 (next row). Supersedes 0262 item 4 in part; amends 0258 and 0261 in part; extends 0116. Open: whether Google accepts a sign-in at all, and using the user's own Chrome. |
 | One approval per sign-in and cached login names | proposed | Owner direction, 2026-12-29: look up and cache login names ahead of time, and don't ask again at the password or code step after an account was approved. [0270](docs/adr/0270-one-approval-per-sign-in-and-cached-login-names.md) drafts names in memory reused for 5 minutes, a lookup that starts with the card, and an approval for the same chat, bot and exact site for 10 minutes. Not tried with a real 1Password account or site. Amends 0243, 0244, 0265 and 0269 in part; trusted sites (0260) unchanged. Open: whether both times suit real use. |
 | The default browser says Linux everywhere | proposed | The owner reported on 2026-12-29 that Cloudflare's check failed even when they did it themselves in a bot's browser. [0299](docs/adr/0299-the-default-browser-says-linux-everywhere.md) drafts `linux` as the default on Dokploy too, since a false Windows alone made the check fail, sans-serif fonts and a screen larger than the window in the browser image, and what a bot offers when a check still fails. No way around checks. The default needs only the setting; fonts and screen need a new browser image, the bot's wording a new engine. Supersedes 0262 item 2 in part. Open: whether `windows` and `macos` should go. |
+| Emails and names entered by the bot | proposed | Owner direction, 2026-12-29: values that are not passwords, such as an email, may be typed by the AI directly even when they are managed in Vault. [0292](docs/adr/0292-the-bot-enters-emails-and-names-itself.md) drafts `/secrets` `read` for email, text and URL fields of items for automatic use, its conditions and when a bot proposes an account. Amends 0237 and 0265 in part. Open: an Inbox notice for reads, and reading in Discord and Slack. |
 | Bots in the Settings sidebar | proposed | Owner correction on 2026-12-20 after a screenshot showed the bots as full cards in the right pane ([0056](docs/adr/0056-bots-in-the-settings-sidebar.md)): the bots of "Bot settings" are a branch under it in the left Settings sidebar, not an intermediate list on the right. Drafted, not owner-approved: the collapsed disclosure that opens no page, compact avatar-and-name entries with visible ID and description for duplicate names (numbered instead per the proposed [0083](docs/adr/0083-names-instead-of-internal-ids.md)), choosing a bot showing its page directly with no "Back to bots", the phone's "Back to settings" returning to the expanded list, and search expanding the branch. Amends 0053 item 7 and 0026 item 1 only there; the branch's "Group chats" entry and each bot's "Archived chats" section added by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md) and removed by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted as drafted. |
 | M4 app | proposed | Defaults used by the M4 code ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): the engine serves the web UI on one origin; the web client pairs, chats, approves, grants node scopes, views screens, and manages devices; the Tauri shell opens one configured engine origin. Directed by the owner on 2026-12-19: persistent device key storage as recorded in [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys). The rest is drafted; the ADR is not accepted. |
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |
@@ -4358,6 +4371,9 @@ These items are not decided. Do not treat any of them as a requirement.
   fallback mode, set to manual, except for actions that always ask.
 - **Vault**: A workspace's saved values or explicit references to external
   fields, with rules for which bots may use them and where.
+- **readable field**: A Vault field of kind Email, Text or URL. A bot with
+  automatic use of the item can read it, unless it looks like a credential
+  (proposed 0292). Every other kind stays out of the bot's sight.
 - **secure form**: A `/secrets` request to fill fields in a page or send a
   separate POST without returning the values to the bot. Independent of
   saving in Vault.

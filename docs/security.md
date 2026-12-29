@@ -643,8 +643,9 @@ rules are in the [implementation table](#implementation-boundaries).
 [ADR 0259](adr/0259-one-time-login-for-another-site.md),
 [ADR 0260](adr/0260-trusted-sites-for-secure-input.md),
 [ADR 0265](adr/0265-ask-for-the-account-first.md),
-[ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md) and
-[ADR 0270](adr/0270-one-approval-per-sign-in-and-cached-login-names.md)
+[ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md),
+[ADR 0270](adr/0270-one-approval-per-sign-in-and-cached-login-names.md) and
+[ADR 0292](adr/0292-the-bot-enters-emails-and-names-itself.md)
 (all proposed)
 
 - **Device transport.** Prefer HTTPS. HTTP is allowed only for a local
@@ -668,7 +669,8 @@ rules are in the [implementation table](#implementation-boundaries).
   The usual `Host` and `Origin` checks apply. No URL queries; responses use
   `no-store`. `GET` and `POST /api/vault` list or change items and
   providers. They don't return provider credentials, references or field
-  values except [1Password Login usernames](#browsing-1password).
+  values except [1Password Login usernames](#browsing-1password). What a bot
+  can see is [listed below](#readable-fields).
   `GET` and `POST /api/vault/requests` list pending forms
   and allow a separate lookup or decision by ID. Both POST limits are
   256 KiB. None of these routes is a bot tool.
@@ -910,6 +912,33 @@ rules are in the [implementation table](#implementation-boundaries).
   there is no form, so the request is `forbidden` and nothing waits. A page can
   steer a bot into exercising a grant. Restrict bots, sites and lifetimes.
   Revocation can't recall values already sent or end a site session.
+- <a id="readable-fields"></a>**Fields a bot can read**
+  ([ADR 0292](adr/0292-the-bot-enters-emails-and-names-itself.md), proposed).
+  With `/secrets` `read` a bot gets the values of the `email`, `text` and
+  `url` fields of one saved item and can type them itself. **They reach the
+  AI provider**, stay in the AI command line's session files on the engine,
+  not redacted, and enter the chat history if the bot repeats them.
+  - It needs the same turn as a search, an unlocked Vault, Computer use on
+    Auto, the exact HTTPS origin and an unexpired item granted to this bot
+    with automatic approval. No card is shown. Items set to ask each time and
+    live 1Password or Dashlane logins can't be read. All of this is checked
+    again after a provider answered.
+  - **Upgrading makes these fields readable** for every bot that already has
+    automatic use, existing 1Password links with a website included. Review
+    items and their bots first.
+  - **The kind decides, not the content.** Save anything secret as Password,
+    Concealed text or another secret kind. A text the secret guard recognizes,
+    alone or after the field's ID or label, or over 1 KiB, is only marked
+    `withheld`. The guard misses short or unusual secrets and names that
+    aren't English.
+  - Values of other kinds aren't returned or named, and their references
+    aren't sent to the provider. The engine still opens an item's sealed file
+    as a whole.
+  - People the bot answers [in Discord or Slack](#people-in-channels) can make
+    it read and repeat these values.
+  - The engine doesn't store the call or its answer in the event log, the
+    database or its logs. Vault activity records the site with `read`, or
+    `denied` or `failed`, without an Inbox notice.
 - **Storage.** The [engine key](#engine-secret-key) protects saved local
   values (including OTP seeds), provider configuration and item references
   in the workspace's `vault/` directory. The authenticated data binds

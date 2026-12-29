@@ -1678,6 +1678,17 @@ itself (proposed [ADR 0269](docs/adr/0269-one-call-sign-in-and-no-automation-fla
 A step that isn't allowed in advance asks you on a form, without saving.
 One approval can [cover the next steps](#next-sign-in-steps) too.
 Never put secrets in chat or an ordinary question card.
+
+**Emails and names aren't treated as secrets** (proposed
+[ADR 0292](docs/adr/0292-the-bot-enters-emails-and-names-itself.md)). The bot
+types an email, name, address or URL itself, without a form, even if it's in
+Vault. With Computer use on Auto it can read the **Email**, **Text** and
+**URL** fields of an item it may use automatically on that site. These values
+go to your AI provider and can appear in the chat. Passwords, codes and all
+other kinds of field stay hidden from it. **Don't save a secret in a Text
+field**: use **Password** or **Concealed text**. To keep a bot from reading an
+item, choose **Ask each time**. This also applies to items you saved before.
+
 Every workspace has a Vault, but only the **original workspace** has the
 default browser needed for secure forms. A node's browser can't replace it.
 
@@ -1934,6 +1945,8 @@ Leave **Item type** on **Login** for a username and password. For other
 credentials, choose API key, SSH key, File, Secure note, One-time password
 or **Custom**. The type sets the starting fields for this item. Use
 nonsecret names, field IDs and labels: eligible item metadata can reach the AI.
+So can the values of **Email**, **Text** and **URL** fields if you allow
+automatic use.
 For a built-in one-time password enter the Base32 setup secret, not
 today's code (six digits, SHA-1, 30 seconds). Files are for storage only.
 You can't read back or export saved values. Keep a separate recovery copy.
@@ -1952,7 +1965,8 @@ You can't read back or export saved values. Keep a separate recovery copy.
    saved item explicitly. The engine and browser service can run with your
    PC off. A reader on your PC cannot.
 3. Review **Vault activity** for recent outcomes. A completed fill also
-   counts as submitted here. A private Inbox notice means a request
+   counts as submitted here. **Read** means the bot read emails, texts or
+   URLs of an item. A private Inbox notice means a request
    was sent to the browser, not that sign-in worked. Turn on
    [Important activity](#notifications-optional) for alerts.
 4. To edit, leave unchanged values blank. Re-enter all values when

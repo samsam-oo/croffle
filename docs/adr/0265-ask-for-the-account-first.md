@@ -19,6 +19,8 @@
 - Proposed amendment: [0270](0270-one-approval-per-sign-in-and-cached-login-names.md)
   starts the lookup when the card opens, keeps login names in memory for a
   short time and lets one approval cover the next steps (items 2, 5 and 6).
+- Proposed amendment: [0292](0292-the-bot-enters-emails-and-names-itself.md)
+  narrows when the bot proposes an account: not just because it knows one.
 - [0260](0260-trusted-sites-for-secure-input.md) (proposed) stands: the
   user already agreed to a trusted login, so item 3 below keeps using it.
 

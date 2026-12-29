@@ -44,7 +44,8 @@
   [ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md),
   [ADR 0258](adr/0258-direct-secure-fill.md),
   [ADR 0259](adr/0259-one-time-login-for-another-site.md),
-  [ADR 0270](adr/0270-one-approval-per-sign-in-and-cached-login-names.md),
+  [ADR 0270](adr/0270-one-approval-per-sign-in-and-cached-login-names.md) and
+  [ADR 0292](adr/0292-the-bot-enters-emails-and-names-itself.md),
   and for `/manage` in
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), with its
   permission per bot in
@@ -2336,6 +2337,30 @@ references or example values. For example:
   request. Search may trim live names further to fit the tool response.
   A reader failure or omitted results set `live_logins_unavailable:true`:
   the list may be incomplete even if it contains no matches.
+- <a id="read-saved-values"></a>**Values that are no secrets** (proposed
+  [ADR 0292](adr/0292-the-bot-enters-emails-and-names-itself.md)). The bot
+  enters an email, user name, name, address or URL itself with `/browser`
+  `fill` or `type`, without `/secrets`. If only a saved item has it, `read`
+  gives the item's `email`, `text` and `url` fields:
+
+  ```text
+  /secrets {"op":"read","origin":"https://login.example.com","item_id":"<ITEM_ID>"}
+  ```
+
+  ```json
+  {"fields":[{"id":"email","label":"Email","kind":"email","value":"alex@example.com"},{"id":"note","label":"Note","kind":"text","withheld":true}]}
+  ```
+
+  - Both arguments are required: the exact HTTPS origin and an `id` from the
+    `items` of `search`. An item without such a field answers
+    `{"fields":[]}`. Fields of other kinds aren't listed.
+  - `withheld:true` replaces a `value` that looks like a credential or is over
+    1 KiB. Use a `request` for that field.
+  - It works in the same turns as `search`, with Computer use on Auto, for an
+    unexpired item with `approval` `auto` granted to this bot. Anything else
+    is `forbidden`, a `catalog` ID and a live login included. An offline
+    provider is `unavailable`. No card is ever shown.
+  - See the [limits](security.md#readable-fields).
 - For each `request`, take a fresh default-browser snapshot in this
   turn with `{"type":"snapshot"}`, without `offset`. The page that a
   browser action answers with never lists targets. Check the site and
@@ -2383,7 +2408,9 @@ references or example values. For example:
 - <a id="propose-an-account"></a>If the user wants a particular or
   different account, or `search` shows none, several or was incomplete,
   add `"account"` to `request`: the email or username already known from
-  this chat, the USER profile, MEMORY or a name in `search`. For example:
+  this chat, the USER profile, MEMORY or a name in `search`. Not just because
+  the bot filled that email on an earlier page: a sole match would then need
+  a card. For example:
 
   ```text
   /secrets {"op":"request","origin":"https://example.com","title":"Sign in","account":"alex@example.com","fields":[{"id":"password","label":"Password","kind":"password","target":"@fill:1"}]}
