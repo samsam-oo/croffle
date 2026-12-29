@@ -282,6 +282,11 @@ async fn a_guest_answers_in_a_group_without_joining_it() {
     let turn = env.say(room, "@all hi").await;
     let answering: Vec<i64> = starts(&turn).into_iter().map(|(bot, _)| bot).collect();
     assert_eq!(answering, [lead, cy]);
+    // Beside every member there are more turns than members.
+    let turn = env.say(room, "@Bea @all hi").await;
+    let answering: Vec<i64> = starts(&turn).into_iter().map(|(bot, _)| bot).collect();
+    assert_eq!(answering, [guest, lead, cy]);
+    assert_eq!(count(&turn, "assistant"), 3, "{turn:?}");
 
     let before = env.latest().await;
     for text in ["@Nobody hi", "@Bea @Nobody hi", "@Bea @croffle /run ls"] {
@@ -393,14 +398,17 @@ async fn a_guest_uses_its_tools_but_leaves_nothing_behind() {
     calls.push(escaped(&search("apple")));
     let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
     env.fakes.plan("claude", TOKEN_B, "deltas");
-    env.fakes
-        .deltas_for(TOKEN_B, &[calls.as_slice(), &["done"]].concat());
-    let before = env.latest().await;
-    let sent = env.asking(chat, "@Bea try").await.expect("answered");
-    assert_eq!(sent, Ok(None));
-    let turn = env.after(before).await;
-    assert_eq!(count(&turn, "approval_requested"), 0, "{turn:?}");
-    let answers = env.answers("bravo");
+    let mut answers = Vec::new();
+    // One turn may make eight calls at once.
+    for calls in calls.chunks(8) {
+        env.fakes.deltas_for(TOKEN_B, &[calls, &["done"]].concat());
+        let before = env.latest().await;
+        let sent = env.asking(chat, "@Bea try").await.expect("answered");
+        assert_eq!(sent, Ok(None));
+        let turn = env.after(before).await;
+        assert_eq!(count(&turn, "approval_requested"), 0, "{turn:?}");
+        answers.extend(env.answers("bravo"));
+    }
     assert_eq!(answers.len(), refused.len() + 3, "{answers:?}");
     for ((verb, request), answer) in refused.iter().zip(&answers) {
         assert_eq!(*answer, fault("forbidden"), "{verb} {request}");
