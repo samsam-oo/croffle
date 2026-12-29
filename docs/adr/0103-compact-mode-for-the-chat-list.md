@@ -38,6 +38,10 @@
   above it. Item 1's former right-of-search placement is superseded.
   socket gets the latest 100 events) and
   [0052](0052-date-dividers-and-event-times.md) (event times).
+- Amended in part (2026-12-29; proposed
+  [0309](0309-previews-show-the-last-message.md)): in item 6, `text` and the
+  app's own line are the start of a reply's last message, not of the whole
+  reply.
 - Note (2026-12-24): the proposed
   [0150](0150-mac-app-without-the-keychain-and-saved-view-settings.md) amends
   item 4 in the Mac and Windows apps, which keep the choice themselves instead

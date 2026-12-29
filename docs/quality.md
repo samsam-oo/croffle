@@ -257,6 +257,9 @@ prints a summary of the gates that passed. Gates, in order:
     enabling delivery on a device that was off. Check that the read-only
     binding survives the upgrade. Cover direct, group, scheduled, image-only
     and question text, Markdown, hidden characters and the 120-scalar limit.
+    Of a reply split by steps or a steering message, alerts, Inbox and the
+    chat list show the same last message
+    ([ADR 0309](adr/0309-previews-show-the-last-message.md), proposed).
     Check that a local alert, HTTP notice and Web Push click can open the
     right chat, never a supplied URL or a chat from a stale pairing.
   - For quick actions, check that `scheduled` and `question` appear only

@@ -1320,8 +1320,11 @@ to close the panel. On narrow screens, typing filters the chat list
 itself. Neither search looks inside messages.
 
 By default each chat shows a second line with the start of its latest
-message, and on a phone also its time. For one-line rows without a preview,
-switch on **Chat list options → Compact Mode**. Your choice applies at any
+message, and on a phone also its time. When a bot worked in steps, that is
+its last message, not the first words of the whole reply (proposed
+[ADR 0309](docs/adr/0309-previews-show-the-last-message.md)).
+For one-line rows without a preview, switch on
+**Chat list options → Compact Mode**. Your choice applies at any
 width on this browser or device only (proposed
 [ADR 0103](docs/adr/0103-compact-mode-for-the-chat-list.md)
 and [ADR 0300](docs/adr/0300-calm-floating-chat-layout.md)).
@@ -3174,9 +3177,10 @@ that a bot wants to know which connected account to use.
 [approval](docs/security.md#approval-mode).
 On a Mac and in an HTTP tab this label has its own line above the name;
 elsewhere it follows the name, as in “Bot · Answer needed”.
-The preview is the start of the actual reply or first question, in plain text
-without Markdown formatting, up to 120 Unicode characters. No AI summarizes
-it. An image-only reply can show a caption or “Image”, not the image.
+The preview is the start of the bot's last message or of the first question,
+in plain text without Markdown formatting, up to 120 Unicode characters. No
+AI summarizes it. An image-only reply can show a caption or “Image”, not the
+image.
 No alerts for reminders themselves, stopped replies,
 bot-to-bot work, or channel conversations, unless an approval waits there.
 

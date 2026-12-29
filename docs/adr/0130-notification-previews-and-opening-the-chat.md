@@ -32,6 +32,8 @@
   [0150](0150-mac-app-without-the-keychain-and-saved-view-settings.md)
   supersedes item 5 on the Mac only in how the app and extension share the key:
   through a file in an App Group, not the Keychain. The text below is unchanged.
+- Note (2026-12-29): the proposed [0309](0309-previews-show-the-last-message.md)
+  spells out which message is “the final visible reply text” of item 2.
 
 ## Context
 
