@@ -1051,13 +1051,9 @@
     --picker-list: 13rem;
   }
 
-  /* Share bots has a fixed disclosure instead of optional actions. */
-  &[data-rows][data-disclosure] {
-    height: 30rem;
-
-    &:is([data-rows="1"], [data-rows="2"]) {
-      height: 24rem;
-    }
+  /* Share bots never offers an existing chat to open. */
+  &[data-share] {
+    --picker-option: 0rem;
   }
 
   @media (width >= 64rem) {
