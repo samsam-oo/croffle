@@ -12,6 +12,7 @@
 //! | `read_file`  | `{path}`                  | [`FILES`]       |
 //! | `read_file_chunk` | `{path, offset, length}` | [`FILES`]   |
 //! | `discover_bot_import` | `{}`             | [`FILES`]      |
+//! | `discover_openmausbot` | `{}`            | [`FILES`]      |
 //! | `list_bot_import` | `{folder, history}`   | [`FILES`]      |
 //! | `read_bot_import_chunk` | `{folder, path, history, snapshot?, offset, length}` | [`FILES`] |
 //! | `write_file` | `{path, content}`         | [`FILES`]       |
@@ -364,6 +365,11 @@ fn tools(scopes: u32, computer_configured: bool, browser_configured: bool) -> Ve
             "inputSchema": object(json!({}), &[]),
         }));
         tools.push(json!({
+            "name": "discover_openmausbot",
+            "description": "Find OpenMausBot bots to import, with their names.",
+            "inputSchema": object(json!({}), &[]),
+        }));
+        tools.push(json!({
             "name": "list_bot_import",
             "description": "List recognized bot import sources in a relative directory.",
             "inputSchema": object(json!({
@@ -509,7 +515,8 @@ async fn call(
         | "read_file_chunk"
         | "write_file"
         | "list_bot_import"
-        | "discover_bot_import" => (FILES, "files scope is not granted on this node"),
+        | "discover_bot_import"
+        | "discover_openmausbot" => (FILES, "files scope is not granted on this node"),
         "computer" | "computer_observe" => (SCREEN, "screen scope is not granted on this node"),
         "browser" => (BROWSER, "browser scope is not granted on this node"),
         _ => return Err(UNKNOWN_TOOL),
@@ -531,6 +538,12 @@ async fn call(
                 return Err(Fault::Params("invalid bot import arguments"));
             }
             Ok(Answer::File(crate::ops::discover_bot_import(root).await))
+        }
+        "discover_openmausbot" => {
+            if !arguments.is_empty() {
+                return Err(Fault::Params("invalid bot import arguments"));
+            }
+            Ok(Answer::File(crate::ops::discover_openmausbot(root).await))
         }
         "list_bot_import" => {
             if arguments
@@ -928,6 +941,7 @@ mod tests {
             names(&ask(FILES, list.clone(), None).await),
             [
                 "discover_bot_import",
+                "discover_openmausbot",
                 "list_bot_import",
                 "read_bot_import_chunk",
                 "read_file_chunk",
@@ -943,6 +957,7 @@ mod tests {
             [
                 "shell",
                 "discover_bot_import",
+                "discover_openmausbot",
                 "list_bot_import",
                 "read_bot_import_chunk",
                 "read_file_chunk",
@@ -956,6 +971,7 @@ mod tests {
             [
                 "shell",
                 "discover_bot_import",
+                "discover_openmausbot",
                 "list_bot_import",
                 "read_bot_import_chunk",
                 "read_file_chunk",
@@ -969,6 +985,7 @@ mod tests {
             names(&ask(SCREEN | FILES, list.clone(), Some(&driver)).await),
             [
                 "discover_bot_import",
+                "discover_openmausbot",
                 "list_bot_import",
                 "read_bot_import_chunk",
                 "read_file_chunk",
@@ -983,6 +1000,7 @@ mod tests {
             [
                 "shell",
                 "discover_bot_import",
+                "discover_openmausbot",
                 "list_bot_import",
                 "read_bot_import_chunk",
                 "read_file_chunk",
@@ -998,6 +1016,7 @@ mod tests {
         let files = [
             "shell",
             "discover_bot_import",
+            "discover_openmausbot",
             "list_bot_import",
             "read_bot_import_chunk",
             "read_file_chunk",
@@ -1131,10 +1150,12 @@ mod tests {
             json!({"history": true}),
             json!({"path": "history.json"}),
         ] {
-            let request = tools_call("discover_bot_import", args);
-            let failed = respond(&root, FILES, 7, &request.to_string(), None).await;
-            assert!(failed.image.is_empty());
-            assert_eq!(parse(&failed.text)["error"]["code"], -32602);
+            for tool in ["discover_bot_import", "discover_openmausbot"] {
+                let request = tools_call(tool, args.clone());
+                let failed = respond(&root, FILES, 7, &request.to_string(), None).await;
+                assert!(failed.image.is_empty());
+                assert_eq!(parse(&failed.text)["error"]["code"], -32602);
+            }
         }
     }
 
@@ -1255,6 +1276,12 @@ mod tests {
             ),
             (
                 "discover_bot_import",
+                json!({}),
+                FILES,
+                "files scope is not granted on this node",
+            ),
+            (
+                "discover_openmausbot",
                 json!({}),
                 FILES,
                 "files scope is not granted on this node",

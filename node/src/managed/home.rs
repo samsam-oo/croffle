@@ -2,7 +2,7 @@
 //!
 //! Unlike an ordinary folder, it also holds keys, settings, and programs.
 //! [`Home::check`] keeps the file tools away from those. Bot import alone
-//! may inspect recognized sources in three hidden folders. Both checks
+//! may inspect recognized sources in a few hidden folders. Both checks
 //! consider what the path really leads to: another letter
 //! case, a short Windows name, or a link does not get around it. Links and
 //! hard links are refused on top, as in every root (see [`crate::ops`]).
@@ -89,6 +89,10 @@ impl Home {
 
     pub(crate) const BOT_FOLDERS: [&str; 3] = [".hermes", ".openclaw", ".openmanus"];
 
+    /// Data folders of OpenMausBot. They hold keys and every bot, so only
+    /// the exact places of a bot's sources are open, not the whole folder.
+    const OPENMAUSBOT: [&str; 2] = [".openmausbot", ".openmausbot-server/data"];
+
     /// Snapshot protected identities and settings links once per discovery,
     /// manifest or chunk, not once per directory entry. The caller must
     /// restrict paths below the installation to the bot import layout.
@@ -105,8 +109,13 @@ impl Home {
     fn checked_path(&self, path: &str, bot_import: bool) -> Result<PathBuf, &'static str> {
         let (folder, rest) = path.split_once('/').unwrap_or((path, ""));
         let installation = bot_import && Self::BOT_FOLDERS.contains(&folder);
+        let openmausbot = bot_import
+            && Self::OPENMAUSBOT.iter().any(|data| {
+                path.strip_prefix(data)
+                    .is_some_and(|rest| rest.is_empty() || is_openmausbot_source(rest))
+            });
         // First as it was asked for, which tells nothing about the disk.
-        if is_private(Path::new(if installation { rest } else { path })) {
+        if !openmausbot && is_private(Path::new(if installation { rest } else { path })) {
             return Err(PROTECTED);
         }
         let real = resolve(&self.path.join(path)).map_err(|error| match error.kind() {
@@ -118,7 +127,12 @@ impl Home {
         let inside = real.strip_prefix(&self.path).map_err(|_| PROTECTED)?;
         // A short name or link must never turn a layout match into a
         // different file in a hidden installation.
-        if installation && inside != Path::new(path) || !installation && is_private(inside) {
+        let refused = if installation || openmausbot {
+            inside != Path::new(path)
+        } else {
+            is_private(inside)
+        };
+        if refused {
             return Err(PROTECTED);
         }
         Ok(real)
@@ -243,6 +257,52 @@ fn is_private(path: &Path) -> bool {
     })
 }
 
+/// Whether `rest`, the part of a path after an OpenMausBot data folder, is a
+/// place where a bot's memory, note or skill is kept. Which of them are
+/// that bot's and turned on is for the bot import to decide.
+fn is_openmausbot_source(rest: &str) -> bool {
+    let word = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    };
+    let Some((id, file)) = rest
+        .strip_prefix("/workspaces/")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    if !word(id) {
+        return false;
+    }
+    if let Some(skill) = file
+        .strip_prefix("skills/")
+        .and_then(|file| file.strip_suffix("/SKILL.md"))
+    {
+        return match skill.strip_prefix(".revisions/") {
+            Some(hash) => hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+            None => word(skill),
+        };
+    }
+    if let Some(note) = file
+        .strip_prefix("memory/")
+        .and_then(|file| file.strip_suffix(".md"))
+    {
+        return match note.strip_prefix("log/") {
+            Some(day) => {
+                day.len() == 10
+                    && day.bytes().enumerate().all(|(i, b)| match i {
+                        4 | 7 => b == b'-',
+                        _ => b.is_ascii_digit(),
+                    })
+            }
+            None => !note.is_empty() && !note.starts_with('.') && !note.contains('/'),
+        };
+    }
+    file == "MEMORY.md"
+}
+
 /// Characters that HFS+ leaves out when it compares names.
 fn is_ignored(c: char) -> bool {
     matches!(
@@ -255,7 +315,8 @@ fn is_ignored(c: char) -> bool {
 mod tests {
     use super::{Home, PROTECTED, UNSAFE};
     use crate::ops::{
-        Root, discover_bot_import, list_bot_import, read, read_bot_import_chunk, read_bytes, write,
+        Root, discover_bot_import, discover_openmausbot, list_bot_import, read,
+        read_bot_import_chunk, read_bytes, write,
     };
     use serde_json::{Value, json};
     use std::fs;
@@ -467,6 +528,171 @@ mod tests {
             serde_json::from_slice::<Value>(&bytes).expect("discovery"),
             json!({"folders": [], "truncated": false})
         );
+    }
+
+    /// A fake bot `bot_a` with a personality, two notes and a reviewed skill
+    /// in both data folders.
+    fn openmausbots(home: &Path) -> [(&'static str, PathBuf); 2] {
+        [
+            (".openmausbot/bot_a", ".openmausbot"),
+            (".openmausbot-server/bot_a", ".openmausbot-server/data"),
+        ]
+        .map(|(folder, data)| {
+            let data = home.join(data);
+            for path in [
+                "bots.json",
+                "config.json",
+                "messages.db",
+                "skill-state/bot_a/skills.json",
+                "workspaces/bot_a/MEMORY.md",
+                "workspaces/bot_a/memory/topic.md",
+                "workspaces/bot_a/memory/threads/x.md",
+                REVISION,
+            ] {
+                put(data.join(path));
+            }
+            let bots = json!([{"id": "bot_a", "name": "Fake Bird", "soul": "Sing"}]);
+            fs::write(data.join("bots.json"), bots.to_string()).expect("bots");
+            let hash = REVISION.split('/').nth(4);
+            let skills = json!({"tool": {"enabled": true, "storageRevision": hash}});
+            fs::write(
+                data.join("skill-state/bot_a/skills.json"),
+                skills.to_string(),
+            )
+            .expect("skills");
+            (folder, data)
+        })
+    }
+
+    const REVISION: &str = "workspaces/bot_a/skills/.revisions/\
+                            0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/SKILL.md";
+
+    async fn paths(root: &Root, folder: &str) -> Result<Vec<String>, &'static str> {
+        let (bytes, _) = list_bot_import(root, folder, false).await?;
+        let manifest: Value = serde_json::from_slice(&bytes).expect("manifest");
+        let files = manifest["files"].as_array().expect("files");
+        Ok(files
+            .iter()
+            .map(|file| file["path"].as_str().expect("path").to_owned())
+            .collect())
+    }
+
+    #[tokio::test]
+    async fn only_the_bot_import_reaches_openmausbot_and_only_its_sources() {
+        let (_around, home) = home();
+        let policy = Home::new(home.clone(), Vec::new(), []).expect("home folder");
+        let check = policy.bot_import_check().expect("check");
+        let root = root(&home, &[]);
+        let installations = openmausbots(&home);
+        let (bytes, _) = discover_openmausbot(&root).await.expect("discover");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).expect("bots"),
+            json!({
+                "bots": [
+                    {"folder": ".openmausbot/bot_a", "name": "Fake Bird"},
+                    {"folder": ".openmausbot-server/bot_a", "name": "Fake Bird"}
+                ],
+                "truncated": false
+            })
+        );
+        for (folder, data) in installations {
+            assert_eq!(
+                paths(&root, folder).await.expect("list"),
+                [
+                    "MEMORY.md",
+                    "SOUL.md",
+                    "memory/topic.md",
+                    "skills/tool/SKILL.md"
+                ]
+            );
+            assert_eq!(
+                read_bot_import_chunk(&root, folder, "skills/tool/SKILL.md", false, None, 1, 2)
+                    .await,
+                Ok((b"ec".to_vec(), 6))
+            );
+            let data = data.strip_prefix(&home).expect("inside").to_str();
+            let data = data.expect("name");
+            let files = [
+                "bots.json",
+                "config.json",
+                "messages.db",
+                "skill-state/bot_a/skills.json",
+                "workspaces/bot_a/MEMORY.md",
+                "workspaces/bot_a/memory/topic.md",
+                REVISION,
+            ];
+            for path in files {
+                refused(&root, &format!("{data}/{path}")).await;
+            }
+            for path in ["MEMORY.md", "SOUL.md"] {
+                refused(&root, &format!("{folder}/{path}")).await;
+            }
+            for path in &files[4..] {
+                assert_eq!(check(&format!("{data}/{path}")), Ok(()), "{path}");
+            }
+            for path in files[..4].iter().chain(&[
+                "workspaces",
+                "workspaces/bot_a",
+                "workspaces/bot_a/memory/threads/x.md",
+                "workspaces/bot_a/skills/.revisions",
+                "workspaces/.hidden/MEMORY.md",
+            ]) {
+                assert_eq!(check(&format!("{data}/{path}")), Err(PROTECTED), "{path}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn openmausbot_sources_that_are_links_or_protected_are_refused() {
+        use std::os::unix::fs::symlink;
+        let (_around, home) = home();
+        let root = root(&home, &[home.join(".openmausbot-server")]);
+        let [(folder, data), (server, _)] = openmausbots(&home);
+        assert_eq!(paths(&root, server).await, Err(PROTECTED));
+        let workspace = data.join("workspaces/bot_a");
+        let chunk =
+            async |path: &str| read_bot_import_chunk(&root, folder, path, false, None, 0, 1).await;
+        let secret = put(home.join("keys"));
+        symlink(&secret, workspace.join("memory/link.md")).expect("file link");
+        fs::hard_link(&secret, workspace.join("memory/hard.md")).expect("hard link");
+        assert_eq!(
+            paths(&root, folder).await.expect("list"),
+            [
+                "MEMORY.md",
+                "SOUL.md",
+                "memory/topic.md",
+                "skills/tool/SKILL.md"
+            ]
+        );
+        assert_eq!(
+            chunk("memory/link.md").await,
+            Err("invalid bot import source")
+        );
+        assert_eq!(
+            chunk("memory/hard.md").await,
+            Err("files with several hard links are not allowed")
+        );
+        // A settings link protects its target from the next chunk on.
+        assert_eq!(chunk("MEMORY.md").await, Ok((b"s".to_vec(), 6)));
+        symlink(workspace.join("MEMORY.md"), home.join(".profile")).expect("settings link");
+        assert_eq!(chunk("MEMORY.md").await, Err(PROTECTED));
+        fs::remove_file(home.join(".profile")).expect("remove link");
+        // A link in any folder on the way, up to the installation itself.
+        for (link, path) in [
+            (workspace.join("skills/.revisions"), "skills/tool/SKILL.md"),
+            (workspace.join("memory"), "memory/topic.md"),
+            (workspace, "MEMORY.md"),
+            (data, "SOUL.md"),
+        ] {
+            chunk(path).await.expect("before the link");
+            let moved = home.join("moved");
+            fs::rename(&link, &moved).expect("move");
+            symlink(&moved, &link).expect("folder link");
+            assert!(chunk(path).await.is_err(), "{path}");
+            fs::remove_file(&link).expect("remove link");
+            fs::rename(&moved, &link).expect("move back");
+        }
     }
 
     #[tokio::test]

@@ -349,6 +349,7 @@ async fn only_files_are_served_whatever_the_engine_and_environment_say() {
         names,
         [
             "discover_bot_import",
+            "discover_openmausbot",
             "list_bot_import",
             "read_bot_import_chunk",
             "read_file_chunk",
@@ -416,6 +417,7 @@ async fn every_scope_is_served_in_the_home_folder() {
         [
             "shell",
             "discover_bot_import",
+            "discover_openmausbot",
             "list_bot_import",
             "read_bot_import_chunk",
             "read_file_chunk",
@@ -467,6 +469,10 @@ async fn bot_import_discovers_agent_homes_but_not_other_protected_folders() {
         std::fs::create_dir_all(&path).expect("folder");
         std::fs::write(path.join("SOUL.md"), "private").expect("soul");
     }
+    let maus = root.join(".openmausbot");
+    std::fs::create_dir(&maus).expect("folder");
+    let bots = json!([{"id": "bot_a", "name": "Fake Bird", "soul": "Sing"}]);
+    std::fs::write(maus.join("bots.json"), bots.to_string()).expect("bots");
     let (listener, origin) = bind().await;
     let mut command = command(&home);
     command.env("XDG_CONFIG_HOME", root.join("Private"));
@@ -483,6 +489,16 @@ async fn bot_import_discovers_agent_homes_but_not_other_protected_folders() {
         serde_json::from_slice::<Value>(&frame.data).expect("folders"),
         json!({
             "folders": [".hermes", ".openclaw", ".openmanus", "Documents/Bell", "OpenManus"],
+            "truncated": false
+        })
+    );
+    let params = json!({"name": "discover_openmausbot", "arguments": {}});
+    let frame = task(&mut socket, 2, "tools/call", params).await;
+    assert_eq!((frame.kind.as_str(), frame.id), ("file_result", 2));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&frame.data).expect("bots"),
+        json!({
+            "bots": [{"folder": ".openmausbot/bot_a", "name": "Fake Bird"}],
             "truncated": false
         })
     );

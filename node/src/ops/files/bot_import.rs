@@ -2,6 +2,8 @@
 
 #[path = "bot_layout.rs"]
 mod bot_layout;
+#[path = "openmausbot.rs"]
+mod openmausbot;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -18,6 +20,7 @@ use super::{
 };
 use crate::managed::Home;
 use bot_layout::{Section, excluded};
+use openmausbot::Origin;
 
 const MAX_ENTRIES: usize = 16_384;
 const MAX_DIRECTORIES: usize = 512;
@@ -230,6 +233,148 @@ fn import_folder(folder: &str) -> bool {
     Home::BOT_FOLDERS.contains(&folder) || folder.split('/').all(allowed_folder)
 }
 
+#[derive(Default, Serialize)]
+struct OpenMausBots {
+    bots: Vec<OpenMausBot>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct OpenMausBot {
+    folder: String,
+    name: String,
+}
+
+/// Kept apart from [`discover`]: older engines reject its whole answer when
+/// it names a folder they don't know.
+pub(in crate::ops) fn discover_openmausbot(root: &Root) -> Result<(Vec<u8>, u64), &'static str> {
+    directory(root, "")?;
+    let check = checker(root)?;
+    let mut result = OpenMausBots::default();
+    for (installation, data) in openmausbot::INSTALLATIONS {
+        // A missing or broken installation or bot must not hide the others.
+        let Ok(dir) = openmausbot_data(root, &check, data) else {
+            continue;
+        };
+        for mut bot in openmausbot::bots(&dir).unwrap_or_default() {
+            let folder = relative(installation, &bot.id);
+            let name = std::mem::take(&mut bot.name);
+            if validate(&folder).is_err()
+                || !openmausbot_sources(&dir, bot).is_ok_and(|sources| {
+                    sources.iter().any(|source| {
+                        matches!(origin_size(root, &check, data, &source.origin), Ok(Some(_)))
+                    })
+                })
+            {
+                continue;
+            }
+            if result.bots.len() == MAX_FOLDERS {
+                result.truncated = true;
+                return encode(&result);
+            }
+            result.bots.push(OpenMausBot { folder, name });
+        }
+    }
+    encode(&result)
+}
+
+fn openmausbot_data(root: &Root, check: &Check, data: &str) -> Result<Dir, &'static str> {
+    check(data)?;
+    directory(root, data)
+}
+
+/// A name the engine can't accept would make it reject the whole manifest.
+fn openmausbot_sources(
+    data: &Dir,
+    bot: openmausbot::Bot,
+) -> Result<Vec<openmausbot::Source>, &'static str> {
+    let mut sources = openmausbot::sources(data, bot)?;
+    sources.retain(|source| validate(&source.path).is_ok());
+    Ok(sources)
+}
+
+fn openmausbot_bot(
+    root: &Root,
+    check: &Check,
+    data: &str,
+    id: &str,
+) -> Result<Vec<openmausbot::Source>, &'static str> {
+    let dir = openmausbot_data(root, check, data)?;
+    let bot = openmausbot::bots(&dir)?
+        .into_iter()
+        .find(|bot| bot.id == id)
+        .ok_or("not found")?;
+    openmausbot_sources(&dir, bot)
+}
+
+/// `None` for a file with several hard links, as in [`source`].
+fn origin_size(
+    root: &Root,
+    check: &Check,
+    data: &str,
+    origin: &Origin,
+) -> Result<Option<u64>, &'static str> {
+    match origin {
+        Origin::Text(text) => {
+            let size = text.len() as u64;
+            check_size("SOUL.md", size)?;
+            Ok(Some(size))
+        }
+        Origin::File(file) => {
+            let path = relative(data, file);
+            check(&path)?;
+            let (parent, name) = path.rsplit_once('/').ok_or("invalid bot import source")?;
+            Ok(source(&directory(root, parent)?, name)?.map(|(_, meta)| meta.len()))
+        }
+    }
+}
+
+fn list_openmausbot(root: &Root, data: &str, id: &str) -> Result<(Vec<u8>, u64), &'static str> {
+    let check = checker(root)?;
+    let mut manifest = Manifest::default();
+    for source in openmausbot_bot(root, &check, data, id)? {
+        let Some(size) = origin_size(root, &check, data, &source.origin)? else {
+            continue;
+        };
+        if manifest.files.len() == 4096 {
+            return Err("bot import exceeds 4096 files");
+        }
+        manifest.files.push(Source {
+            path: source.path,
+            size,
+            snapshot: None,
+        });
+    }
+    manifest.encode()
+}
+
+fn read_openmausbot(
+    root: &Root,
+    data: &str,
+    id: &str,
+    path: &str,
+    offset: u64,
+    length: usize,
+) -> Result<(Vec<u8>, u64), &'static str> {
+    let check = checker(root)?;
+    let source = openmausbot_bot(root, &check, data, id)?
+        .into_iter()
+        .find(|source| source.path == path)
+        .ok_or("invalid bot import source")?;
+    match source.origin {
+        Origin::Text(text) => {
+            let size = text.len() as u64;
+            check_size("SOUL.md", size)?;
+            if offset > size {
+                return Err("invalid file offset");
+            }
+            let rest = &text.as_bytes()[offset as usize..];
+            Ok((rest[..length.min(rest.len())].to_vec(), size))
+        }
+        Origin::File(file) => read_source(root, &check, &relative(data, &file), offset, length),
+    }
+}
+
 #[derive(Serialize)]
 struct Source {
     path: String,
@@ -256,6 +401,9 @@ pub(in crate::ops) fn list(
     folder: &str,
     history: bool,
 ) -> Result<(Vec<u8>, u64), &'static str> {
+    if let Some((data, id)) = openmausbot::split(folder) {
+        return list_openmausbot(root, data, id);
+    }
     if !import_folder(folder) {
         return Err("invalid bot import folder");
     }
@@ -440,6 +588,15 @@ pub(in crate::ops) async fn read_chunk(
         })
         .await;
     }
+    if let Some((data, id)) = openmausbot::split(folder) {
+        let root = root.clone();
+        let id = id.to_owned();
+        let path = path.to_owned();
+        return crate::ops::blocking_bytes(move || {
+            read_openmausbot(&root, data, &id, &path, offset, length)
+        })
+        .await;
+    }
     if !Home::BOT_FOLDERS.contains(&folder) {
         return Err("invalid bot import folder");
     }
@@ -451,19 +608,22 @@ pub(in crate::ops) async fn read_chunk(
     }
     let full = relative(folder, path);
     let root = root.clone();
-    crate::ops::blocking_bytes(move || {
-        let check = checker(&root)?;
-        check(&full)?;
-        let (parent, name) = full.rsplit_once('/').ok_or("invalid bot import source")?;
-        chunk(
-            &directory(&root, parent)?,
-            name,
-            offset,
-            length,
-            |journal| check(&relative(parent, journal)),
-        )
+    crate::ops::blocking_bytes(move || read_source(&root, &checker(&root)?, &full, offset, length))
+        .await
+}
+
+fn read_source(
+    root: &Root,
+    check: &Check,
+    path: &str,
+    offset: u64,
+    length: usize,
+) -> Result<(Vec<u8>, u64), &'static str> {
+    check(path)?;
+    let (parent, name) = path.rsplit_once('/').ok_or("invalid bot import source")?;
+    chunk(&directory(root, parent)?, name, offset, length, |journal| {
+        check(&relative(parent, journal))
     })
-    .await
 }
 
 fn encode(result: &impl Serialize) -> Result<(Vec<u8>, u64), &'static str> {
@@ -568,7 +728,8 @@ impl Scan<'_> {
 #[cfg(test)]
 mod tests {
     use crate::ops::{
-        Root, discover_bot_import, list_bot_import, read_bot_import_chunk, read_bytes,
+        Root, discover_bot_import, discover_openmausbot, list_bot_import, read_bot_import_chunk,
+        read_bytes,
     };
     use rusqlite::Connection;
     use serde_json::{Value, json};
@@ -806,6 +967,306 @@ mod tests {
         assert_eq!(
             discovery(&root).await,
             json!({"folders": [], "truncated": false})
+        );
+    }
+
+    fn write(root: &Root, path: &str, content: impl AsRef<[u8]>) {
+        put(root, path);
+        fs::write(root.join(path), content).expect("content");
+    }
+
+    async fn openmausbots(root: &Root) -> Value {
+        let (bytes, size) = discover_openmausbot(root).await.expect("discover");
+        assert_eq!(size, bytes.len() as u64);
+        serde_json::from_slice(&bytes).expect("bots")
+    }
+
+    #[tokio::test]
+    async fn openmausbots_are_offered_by_name_without_changing_the_old_discovery() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        put(&root, ".openclaw/workspace/SOUL.md");
+        put(&root, "Exports/Bird/SOUL.md");
+        let before = discover_bot_import(&root).await.expect("discover");
+        assert_eq!(
+            openmausbots(&root).await,
+            json!({"bots": [], "truncated": false})
+        );
+        let desktop = json!([
+            {"id": "bot_a", "name": "Fake\nBird", "soul": "Sing", "threads": [{"secret": 1}]},
+            {"id": "empty", "name": "Fake Empty", "soul": " \n"},
+            {"id": "../escape", "name": "Fake Escape", "soul": "x"},
+            {"id": "NUL", "name": "Fake Device", "soul": "x"},
+            {"id": "broken", "name": "Fake Broken", "soul": "x"},
+            {"id": "linked", "name": "Fake Linked"},
+            {"id": "notes", "name": ""}
+        ]);
+        write(&root, ".openmausbot/bots.json", desktop.to_string());
+        put(&root, ".openmausbot/bots/empty/SOUL.md");
+        put(&root, ".openmausbot/workspaces/empty/memory/threads/x.md");
+        write(
+            &root,
+            ".openmausbot/skill-state/broken/skills.json",
+            "not JSON",
+        );
+        put(&root, ".openmausbot/workspaces/broken/MEMORY.md");
+        put(&root, ".openmausbot/workspaces/linked/other");
+        fs::hard_link(
+            root.join(".openmausbot/workspaces/linked/other"),
+            root.join(".openmausbot/workspaces/linked/MEMORY.md"),
+        )
+        .expect("hard link");
+        put(
+            &root,
+            ".openmausbot/workspaces/notes/memory/log/2026-01-02.md",
+        );
+        let server = json!([{"id": "bot_a", "name": "Fake Server", "soul": "Serve"}]);
+        write(
+            &root,
+            ".openmausbot-server/data/bots.json",
+            server.to_string(),
+        );
+        let served = json!({"folder": ".openmausbot-server/bot_a", "name": "Fake Server"});
+        assert_eq!(
+            openmausbots(&root).await,
+            json!({
+                "bots": [
+                    {"folder": ".openmausbot/bot_a", "name": "FakeBird"},
+                    {"folder": ".openmausbot/notes", "name": "notes"},
+                    served
+                ],
+                "truncated": false
+            })
+        );
+        assert_eq!(discover_bot_import(&root).await, Ok(before));
+
+        write(&root, ".openmausbot/bots.json", "[{");
+        assert_eq!(
+            openmausbots(&root).await,
+            json!({"bots": [served], "truncated": false})
+        );
+        let many: Vec<_> = (0..128)
+            .map(|index| json!({"id": format!("bot{index}"), "soul": "x"}))
+            .collect();
+        write(&root, ".openmausbot/bots.json", json!(many).to_string());
+        let result = openmausbots(&root).await;
+        assert_eq!(result["bots"].as_array().map(Vec::len), Some(128));
+        assert_eq!(result["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn an_openmausbot_folder_reaches_only_the_sources_of_that_bot() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        let revision = "0a".repeat(32);
+        let unused = "0b".repeat(32);
+        for (folder, data) in [
+            (".openmausbot/bot_a", ".openmausbot"),
+            (".openmausbot-server/bot_a", ".openmausbot-server/data"),
+        ] {
+            let bots = json!([
+                {"id": "bot_b", "name": "Fake Other", "soul": "Other"},
+                {"id": "bot_a", "name": "Fake Bird", "soul": "Sing é"}
+            ]);
+            write(&root, &format!("{data}/bots.json"), bots.to_string());
+            write(
+                &root,
+                &format!("{data}/skill-state/bot_a/skills.json"),
+                json!({
+                    "reviewed": {"enabled": true, "storageRevision": revision},
+                    "plain": {"enabled": true},
+                    "off": {"enabled": false},
+                    "off-reviewed": {"enabled": false, "storageRevision": unused},
+                    "config": {"enabled": true},
+                    "escape": {"enabled": true, "storageRevision": "../../../bot_b"}
+                })
+                .to_string(),
+            );
+            for path in [
+                "bots/bot_a/SOUL.md",
+                "config.json",
+                "messages.db",
+                "workspaces/bot_a/MEMORY.md",
+                "workspaces/bot_a/USER.md",
+                "workspaces/bot_a/memory/projects.md",
+                "workspaces/bot_a/memory/.draft.md",
+                "workspaces/bot_a/memory/data.json",
+                "workspaces/bot_a/memory/log/2026-01-02.md",
+                "workspaces/bot_a/memory/log/today.md",
+                "workspaces/bot_a/memory/threads/x.md",
+                "workspaces/bot_a/skills/plain/SKILL.md",
+                "workspaces/bot_a/skills/plain/scripts/run.md",
+                "workspaces/bot_a/skills/off/SKILL.md",
+                "workspaces/bot_a/skills/unlisted/SKILL.md",
+                "workspaces/bot_a/skills/config/SKILL.md",
+                "workspaces/bot_b/MEMORY.md",
+                "workspaces/bot_b/memory/other.md",
+                "workspaces/bot_b/SKILL.md",
+            ] {
+                put(&root, &format!("{data}/{path}"));
+            }
+            for (hash, text) in [(&revision, "reviewed"), (&unused, "off")] {
+                write(
+                    &root,
+                    &format!("{data}/workspaces/bot_a/skills/.revisions/{hash}/SKILL.md"),
+                    text,
+                );
+            }
+            #[cfg(unix)]
+            for name in ["not:portable.md", "aux.md"] {
+                put(&root, &format!("{data}/workspaces/bot_a/memory/{name}"));
+            }
+            for history in [false, true] {
+                assert_eq!(
+                    manifest(&root, folder, history).await,
+                    json!({"files": [
+                        {"path": "MEMORY.md", "size": 3},
+                        {"path": "SOUL.md", "size": 7},
+                        {"path": "memory/log/2026-01-02.md", "size": 3},
+                        {"path": "memory/projects.md", "size": 3},
+                        {"path": "skills/plain/SKILL.md", "size": 3},
+                        {"path": "skills/reviewed/SKILL.md", "size": 8}
+                    ]})
+                );
+            }
+            let read = async |path: &str, offset, length| {
+                read_bot_import_chunk(&root, folder, path, false, None, offset, length).await
+            };
+            // Any byte range, also within a character and at the end.
+            for (offset, length, expected) in
+                [(0, 6, &b"Sing \xc3"[..]), (6, 9, b"\xa9"), (7, 1, b"")]
+            {
+                assert_eq!(
+                    read("SOUL.md", offset, length).await,
+                    Ok((expected.to_vec(), 7))
+                );
+            }
+            assert_eq!(read("SOUL.md", 8, 1).await, Err("invalid file offset"));
+            assert_eq!(
+                read("skills/reviewed/SKILL.md", 2, 3).await,
+                Ok((b"vie".to_vec(), 8))
+            );
+            assert_eq!(
+                read("memory/log/2026-01-02.md", 0, 9).await,
+                Ok((b"one".to_vec(), 3))
+            );
+            for path in [
+                "",
+                "bots.json",
+                "config.json",
+                "messages.db",
+                "state.db",
+                "USER.md",
+                "soul.md",
+                "memory",
+                "memory/.draft.md",
+                "memory/data.json",
+                "memory/not:portable.md",
+                "memory/aux.md",
+                "memory/log/today.md",
+                "memory/threads/x.md",
+                "memory/../MEMORY.md",
+                "skills/off/SKILL.md",
+                "skills/off-reviewed/SKILL.md",
+                "skills/unlisted/SKILL.md",
+                "skills/config/SKILL.md",
+                "skills/escape/SKILL.md",
+                "skills/plain/scripts/run.md",
+                "../bot_b/MEMORY.md",
+                "../../bots.json",
+                "workspaces/bot_b/MEMORY.md",
+                &format!("skills/.revisions/{revision}/SKILL.md"),
+            ] {
+                assert_eq!(
+                    read(path, 0, 1).await,
+                    Err("invalid bot import source"),
+                    "{path}"
+                );
+            }
+        }
+        for folder in [
+            ".openmausbot",
+            ".openmausbot/",
+            ".openmausbot/missing",
+            ".openmausbot/bot.a",
+            ".openmausbot/bot_a/memory",
+            ".openmausbot/workspaces/bot_a",
+            ".openmausbot-server",
+            ".openmausbot-server/data",
+            ".openmausbot-server/data/bot_a",
+            ".OpenMausBot/bot_a",
+            "Exports/.openmausbot/bot_a",
+        ] {
+            assert!(
+                list_bot_import(&root, folder, false).await.is_err(),
+                "{folder}"
+            );
+            let read = read_bot_import_chunk(&root, folder, "MEMORY.md", false, None, 0, 1);
+            assert!(read.await.is_err(), "{folder}");
+        }
+
+        let memory = root.join(".openmausbot/workspaces/bot_a/MEMORY.md");
+        fs::File::create(memory)
+            .expect("file")
+            .set_len(10 * 1024 * 1024 + 1)
+            .expect("resize");
+        let large = Err("file is larger than 10 MiB");
+        let folder = ".openmausbot/bot_a";
+        assert_eq!(list_bot_import(&root, folder, false).await, large);
+        assert_eq!(
+            read_bot_import_chunk(&root, folder, "MEMORY.md", false, None, 0, 1).await,
+            large
+        );
+    }
+
+    #[tokio::test]
+    async fn a_legacy_openmausbot_skill_index_only_says_which_skills_are_on() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        let folder = ".openmausbot/bot_a";
+        let skills = ".openmausbot/workspaces/bot_a/skills";
+        let bots = json!([{"id": "bot_a", "name": "Fake Bird"}]);
+        write(&root, ".openmausbot/bots.json", bots.to_string());
+        let revision = "0a".repeat(32);
+        put(&root, &format!("{skills}/on/SKILL.md"));
+        put(&root, &format!("{skills}/off/SKILL.md"));
+        write(
+            &root,
+            &format!("{skills}/.revisions/{revision}/SKILL.md"),
+            "revision",
+        );
+        let index = |on: bool| {
+            json!({
+                "on": {"enabled": on, "storageRevision": revision},
+                "off": {"enabled": !on}
+            })
+            .to_string()
+        };
+        let read =
+            async |path: &str| read_bot_import_chunk(&root, folder, path, false, None, 0, 9).await;
+        let secure = ".openmausbot/skill-state/bot_a/skills.json";
+        for (path, on, listed, unlisted) in [
+            (&*format!("{skills}/skills.json"), true, "on", "off"),
+            // The index out of the bot's reach wins once it exists.
+            (secure, false, "off", "on"),
+        ] {
+            write(&root, path, index(on));
+            let listed = format!("skills/{listed}/SKILL.md");
+            assert_eq!(
+                manifest(&root, folder, false).await,
+                json!({"files": [{"path": listed, "size": 3}]})
+            );
+            assert_eq!(read(&listed).await, Ok((b"one".to_vec(), 3)));
+            assert_eq!(
+                read(&format!("skills/{unlisted}/SKILL.md")).await,
+                Err("invalid bot import source")
+            );
+        }
+        // Only there does a revision count.
+        write(&root, secure, index(true));
+        assert_eq!(
+            read("skills/on/SKILL.md").await,
+            Ok((b"revision".to_vec(), 8))
         );
     }
 

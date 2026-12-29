@@ -116,6 +116,11 @@ pub(crate) async fn discover_bot_import(root: &Root) -> Result<(Vec<u8>, u64), &
     blocking_bytes(move || files::bot_import::discover(&root)).await
 }
 
+pub(crate) async fn discover_openmausbot(root: &Root) -> Result<(Vec<u8>, u64), &'static str> {
+    let root = root.clone();
+    blocking_bytes(move || files::bot_import::discover_openmausbot(&root)).await
+}
+
 pub(crate) async fn list_bot_import(
     root: &Root,
     folder: &str,
