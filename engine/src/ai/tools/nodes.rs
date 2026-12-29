@@ -22,7 +22,7 @@ never runs anything. op is one of: \
 \"granted\":[scope],\"effective\":[scope]}],\"next\":n|null,\"default_browser\"?:true}, \
 approved nodes by id, limit 1 to \
 100 (default 50), next is the offset for the rest; default_browser, there only while it is \
-available, is your browser in croffle itself, not a node: use it as /browser without an id; \
+available, is your browser in Croffle itself, not a node: use it as /browser without an id; \
 {\"op\":\"capabilities\",\"id\":n} asks the node which tools it offers and answers \
 {\"id\":n,\"online\":bool,\"granted\":[scope],\"effective\":[scope],\"tools\":[tool]}. \
 A scope is shell, files, screen, browser, or mcp. granted is what the user approved; effective is \

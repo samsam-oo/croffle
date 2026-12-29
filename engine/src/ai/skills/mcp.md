@@ -29,7 +29,7 @@ When a request is about data or an action in a service ("열린 PR 보여 줘",
    or secret in it.
 3. `/mcp {"op":"call","id":"<id>","name":"<tool>","arguments":{…}}` calls one
    tool with arguments that match its schema. Call only what the request
-   needs: a tool can change things outside croffle. It may wait for the
+   needs: a tool can change things outside Croffle. It may wait for the
    user's approval; `forbidden` means denied or no longer assigned, and you
    never retry it reworded or split up.
 

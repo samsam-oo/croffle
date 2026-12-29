@@ -260,7 +260,7 @@ async fn run(
             guard::check(text)?;
         }
         let mut prompt =
-            format!("croffle People: {role}\n{scope}\n{GUIDE}\n{guide}\n<croffle-people>\n");
+            format!("Croffle People: {role}\n{scope}\n{GUIDE}\n{guide}\n<croffle-people>\n");
         let context = Context {
             owner: &local.me,
             active_bot,

@@ -33,7 +33,7 @@ A skill is for steps that will be used again, not for one finished job, a
 fact, or a preference. Before you draft one, look for a skill of the same
 kind of work and offer to improve that instead of adding another.
 
-croffle may also write skills by itself from work that went well. A new one
+Croffle may also write skills by itself from work that went well. A new one
 is active at once when this bot's learning settings turn on learned skills and
 its approval for skills is automatic; use it like any other active skill.
 Otherwise it stays a disabled draft. A skill the user saves from a Dream

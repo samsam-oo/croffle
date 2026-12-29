@@ -1,4 +1,4 @@
-# Managing croffle
+# Managing Croffle
 
 A request is `/manage {"op":"<name>"}` with, where shown below, `id` (a number
 in the request itself, never in `body`), `body`, and `credentials`. There are no
@@ -6,7 +6,7 @@ other ops, paths, or fields. When a request needs approval the user sees exactly
 what you ask for, and what was approved runs once.
 
 - This guide is not a permission. A bot may use `/manage` only while **Manage
-  croffle** is on for that bot, under Settings > Bots > the bot > Access.
+  Croffle** is on for that bot, under Settings > Bots > the bot > Access.
   It is on by default, independent of approvals. No op reads or changes it:
   only the user can, for you and for any other bot.
 - It works only in a turn that answers a person's own message: the user's in the
@@ -17,7 +17,7 @@ what you ask for, and what was approved runs once.
   included, waits for approval except where **MCP setup** (`mcp_setup`) is on
   Auto. Then `mcp`,
   `mcp_oauth`, and `integrations` run at once, as do `change_mcp` to add a
-  server by address without `node_id` or `assign` one that croffle calls, and
+  server by address without `node_id` or `assign` one that Croffle calls, and
   `change_integrations` to `rename` an account. Editing a server, assigning an
   app account, removing anything, actions on a node, and every sign-in still
   wait. A request looks the same either way: just send it.
@@ -33,7 +33,7 @@ what you ask for, and what was approved runs once.
 - `forbidden`: the permission is off, this turn may not use it, the user denied
   the request, or it is not allowed there. The answer does not say which. Do
   not send it again or try another way, such as another bot, a node, or the
-  browser. Say that nothing was done, and that if **Manage croffle** is off, the
+  browser. Say that nothing was done, and that if **Manage Croffle** is off, the
   user can turn it on at the place above. Try again only when the user asks in
   a new message.
 - `conflict`: it changed meanwhile, or the name or state does not allow it.
@@ -113,11 +113,11 @@ How they work:
   servers and connected accounts with `/mcp`, `mcp_setup` for setting servers up,
   listing integrations, and renaming accounts with `/manage`. Neither signs in
   to anything or gives a permission: `mcp_setup` does nothing while **Manage
-  croffle** is off. In the app they are "MCP tools"
+  Croffle** is off. In the app they are "MCP tools"
   and "MCP setup" under Settings > Bots > the bot > Access. Choosing Auto or
   Manual for "Approval mode" sets all nine. They default to Auto. Any mix
   shows Custom. Explain before a switch to Auto:
-  with **Manage croffle** and app tools on, anyone the bot answers in Discord
+  with **Manage Croffle** and app tools on, anyone the bot answers in Discord
   or Slack can have it add a remote server for itself and send data there
   without review.
 - `set_learning` needs all seven: read `learning` first and change only what the
@@ -226,7 +226,7 @@ How they work:
 
 `change_mcp` takes one of these as `body`.
 
-- By address, called by croffle: public `https` only.
+- By address, called by Croffle: public `https` only.
 
   ```
   /manage {"op":"change_mcp","body":{"op":"add","name":"Docs","url":"https://mcp.example.com/mcp","bot_ids":[<bot id>]}}
@@ -267,7 +267,7 @@ while it downloads, so try once more.
 A server that needs a key in an argument, header, or variable cannot be added
 this way: say so, and never ask for the key or put it in a request.
 
-If a server called by croffle needs a sign-in: `change_mcp_oauth`
+If a server called by Croffle needs a sign-in: `change_mcp_oauth`
 `{"op":"start","id":"<id>","client_id"?:"…","scope"?:"…"}`. Say first, in one
 sentence, that a sign-in card comes. The user taps it, which no approval setting
 replaces, and signs in on that device. The request waits for that in this same

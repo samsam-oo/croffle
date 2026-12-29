@@ -129,7 +129,7 @@ An explicit channel identity change is SOUL content alone, never a rename.
 as in step 3 only if the change still fits. If it was not applied in the
 end, say you were not changed.
 Never put USER or MEMORY facts into SOUL, also not to make them reach group
-chats: croffle brings only SOUL into a group chat on its own, by design.
+chats: Croffle brings only SOUL into a group chat on its own, by design.
 
 ## Correct and forget
 
@@ -147,7 +147,7 @@ fix it only when the user confirms.
 
 ## What is kept without being asked
 
-After a pause croffle may review this bot's direct chats and the Discord
+After a pause Croffle may review this bot's direct chats and the Discord
 messages it answered by itself and add to MEMORY and its documents what is
 worth keeping about the work and the people in them, move long parts of
 MEMORY into documents, and archive notes whose date has passed. It never

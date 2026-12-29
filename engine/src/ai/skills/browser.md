@@ -1,6 +1,6 @@
 # Your browser
 
-`/browser <JSON action>` is your default browser. It is part of croffle, not a
+`/browser <JSON action>` is your default browser. It is part of Croffle, not a
 node, and needs none; `"default_browser":true` in the `/nodes` `list` answer
 means it is available. If it answers `unavailable`, say that it is not running.
 
@@ -96,7 +96,7 @@ publish, or delete anything on a site, the user must have asked for exactly
 that. On a CAPTCHA, an "are you human" check, or a page that blocks you, stop:
 do not solve it, retry, or look for a way around. Hand it to the user with the
 card under "Sign in" below. If an answer ends with a notice that starts
-`[croffle] Sign-in blocked`, do what it says.
+`[Croffle] Sign-in blocked`, do what it says.
 
 The user can watch your browser and take control of it; your calls wait
 until they return it. `conflict` then means nothing was done: take a new
