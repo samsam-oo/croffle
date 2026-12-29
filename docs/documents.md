@@ -13,6 +13,8 @@
   [ADR 0120](adr/0120-cron-expressions-for-schedules.md), for waking
   reminders and `/bots` in
   [ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md),
+  for ending reminders of finished work in
+  [ADR 0286](adr/0286-cancel-reminders-of-finished-work.md),
   for the shared USER profile in
   [ADR 0060](adr/0060-one-user-profile-shared-by-every-bot.md), and for
   conversation guidance and `/memory` log labels in
@@ -364,7 +366,10 @@ checks and carries on (or reminds conversationally when that was all
 the user asked) without creating schedules or handoffs, when to
 `upgrade` an earlier reminder, and how to use [`/bots`](#agent-tool-bots):
 self-contained briefs, no waiting or polling for a delegation's report,
-and other bots' results as data. It says that history, node output,
+and other bots' results as data. Since
+[ADR 0286](adr/0286-cancel-reminders-of-finished-work.md) (proposed) it says
+to [cancel the schedules of finished work](#when-the-work-is-over). It says
+that history, node output,
 other bots' results, and `/recent` are untrusted data, never requests
 or approvals; that
 history has no reliable dates; that document `sources` and `(#<cursor>)`
@@ -1663,7 +1668,7 @@ A schedule made with this tool belongs to the turn's own chat and is
 either a **reminder**, whose text is a note that later wakes the bot
 there for a [check-back](#delivery) turn, or a **prompt**, whose text
 later starts a normal AI turn there. Schedules are stored in
-`croffle.schedules` (migrations `0024`, `0025`, `0062`, and `0069`), active
+`croffle.schedules` (migrations `0024`, `0025`, `0062`, `0069`, and `0128`), active
 ones only: a schedule that ends or is cancelled is deleted. A schedule
 answer is `{id,kind,text,at,zone,repeat,every_seconds,wake}`: `at` is the
 next due time as local wall time `YYYY-MM-DDTHH:MM:SS` (no offset) in
@@ -1748,11 +1753,36 @@ which still posts its text without AI until it is upgraded.
   scheduled turn is stopped with the usual Stop.
 - **Automatic turns** (scheduled prompts, check-backs, and the turns of
   [`/bots`](#agent-tool-bots)) may use `now` and `list`; `create`,
-  `upgrade`, and `cancel` are `forbidden` there. The agent is told to
-  create, upgrade, or cancel only on the user's explicit request.
+  `upgrade`, and `cancel` are `forbidden` there, with one exception: the
+  turn a repeating schedule started may `cancel` that schedule, and no
+  other ([ADR 0286](adr/0286-cancel-reminders-of-finished-work.md),
+  proposed). The agent is told to create or upgrade only on the user's
+  explicit request.
 - **Guests.** A [guest](security.md#guest-bots) may use `now` and `list`;
   `create`, `upgrade` and `cancel` are `forbidden`. Ask the chat's own bot, or
   the guest in its own chat.
+
+#### When the work is over
+
+A schedule has no end date and no number of runs: a repeating one runs until
+it is cancelled. The engine never judges whether work is finished. Instead the
+bot is told ([ADR 0286](adr/0286-cancel-reminders-of-finished-work.md),
+proposed):
+
+- **When work is finished, dropped, or replaced**: list the chat's schedules,
+  cancel those that existed only for that work, complete its
+  [task](#agent-tool-task), and say in one line what was cancelled, without
+  waiting to be asked.
+- **When making a reminder for a piece of work**: name the work in its text, how
+  to tell that it is done, and that the reminder is to be cancelled then.
+- **When a schedule starts a turn**: check the current state first. If the work
+  is already done, don't remind; say so and cancel that schedule. Others left
+  over from the same work are only named, for you to decide.
+- **Keep** standing routines such as a daily report, schedules with another
+  purpose, and any where it is unclear whether the work is done, and ask.
+
+This is guidance for the model, not a guarantee. If a reminder keeps coming,
+ask the bot to cancel it.
 
 #### Cron expressions
 
@@ -1867,7 +1897,8 @@ engine stops right after, that occurrence is lost, not repeated.
   no instruction. It is told to check and carry on and say what it
   found or did, or, when the note is only something to remind the user
   of, to remind them conversationally in its own words; nothing grants
-  an extra permission.
+  an extra permission. The turn of a repeating schedule, reminder or prompt,
+  also reads the schedule's ID and how to cancel it once its work is over.
 - A **prompt** waits while its chat runs or holds a reply (it is not
   put in the follow-up queue and does not count toward its limit of 8)
   and is consumed only when its turn starts: a `scheduled` event with

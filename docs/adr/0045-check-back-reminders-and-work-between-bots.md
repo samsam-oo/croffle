@@ -36,6 +36,10 @@
   where the target's primary chat ever had notes of its own, the turn of a
   message or job runs in a separate AI session, without the notes and
   without `/history`.
+- Superseded in part by:
+  [0286](0286-cancel-reminders-of-finished-work.md) (proposed), only item 7:
+  a scheduled prompt or check-back of a repeating schedule may cancel that
+  schedule.
 
 ## Context
 

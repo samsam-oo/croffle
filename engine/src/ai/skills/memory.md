@@ -96,7 +96,8 @@ a document on that subject exists, read all of it and `edit` it instead of
 adding a second one. Only when none exists, make one
 (`{"op":"create","title":"<title>","content":"<Markdown>"}`) and link it:
 `{"op":"link","id":<memory.id>,"version":<latest>,"target_id":<new id>}`.
-Use `/task` or `/schedule` for future work, not a memory entry.
+Use `/task` or `/schedule` for future work, not a memory entry. When you note
+that work is finished, also end its task and reminders (guide `schedule`).
 
 USER: other bots of this engine read and write it too, so always merge into
 the latest text and never drop their lines. Only `content` ever changes;

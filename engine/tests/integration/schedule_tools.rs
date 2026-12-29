@@ -1135,6 +1135,17 @@ async fn automatic_turns_cannot_create_or_cancel() {
             "{request}"
         );
     }
+    // Nor does an earlier turn of a schedule let this one cancel it.
+    sqlx::query("UPDATE croffle.schedules SET last_turn = $2 WHERE id = $1")
+        .bind(id)
+        .bind(automatic.turn)
+        .execute(setup.pool())
+        .await
+        .expect("link the earlier turn");
+    assert_eq!(
+        unasked(&setup, woken_turn, &json!({"op": "cancel", "id": id})).await,
+        Err(Fault::Forbidden)
+    );
     assert_eq!(approvals(&setup).await, asked);
     assert_eq!(schedules(&setup).await, 2);
     assert_eq!(woken(&setup, plain).await, Some((false, None)));

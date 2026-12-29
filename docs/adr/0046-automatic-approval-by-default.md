@@ -25,6 +25,9 @@
   [0044](0044-scheduled-reminders-and-prompts.md) items 4 and 7. Each
   of them describes the manual mode below, which keeps that behavior
   unchanged; their texts are not rewritten.
+- Superseded in part by:
+  [0286](0286-cancel-reminders-of-finished-work.md) (proposed), only item 4:
+  the turn of a repeating schedule may cancel that schedule.
 - Amended in part by: [0053](0053-approval-settings-per-bot.md)
   (proposed; the owner's 2026-12-20 correction that the approval mode
   must be configurable per bot): each bot has its own stored approval

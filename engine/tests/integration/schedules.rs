@@ -15,8 +15,9 @@
 //! the next future occurrence, counted from the original due time or, for
 //! cron, the next match of the expression. Inside a
 //! scheduled turn of manual mode, risky actions still wait for a device,
-//! and in either mode schedules cannot be changed. In auto mode a user's
-//! reminder is bound to the requesting device without a pending request.
+//! and in either mode it changes no schedule, but may cancel the repeating
+//! one that started it. In auto mode a user's reminder is bound to the
+//! requesting device without a pending request.
 //! The fixtures insert approved rows, legacy reminders unless marked
 //! waking, and move due times into the past instead of sleeping until
 //! they are due.
@@ -714,19 +715,25 @@ async fn busy_sessions_get_reminders_now_and_prompts_later() {
 
 /// A scheduled turn has no permissions beyond those of an ordinary turn.
 /// Its risky action waits for a device's decision like any other, and a
-/// denial refuses it. It can neither create nor cancel schedules.
+/// denial refuses it. It can neither create nor cancel schedules, except
+/// the repeating one that started it, whose ID it reads.
 #[tokio::test(flavor = "multi_thread")]
 async fn scheduled_turns_bypass_no_approval() {
     let env = Env::start().await;
-    let (id, due_at) = env
+    let (id, _) = env
         .add("prompt", "Clean the build directory", -1, "daily", None)
         .await;
+    let (other, other_due) = env
+        .add("prompt", "Write the daily report", DAY, "daily", None)
+        .await;
     let create = json!({"op": "create", "kind": "reminder", "text": "sneaky", "after_seconds": 60});
+    let own = format!(r#"/schedule {{"op":"cancel","id":{id}}}"#);
     env.fakes.plan("codex", TOKEN_A, "tools");
     env.fakes.actions(&[
         "/run rm -rf build".to_owned(),
         format!("/schedule {create}"),
-        format!("/schedule {}", json!({"op": "cancel", "id": id})),
+        format!("/schedule {}", json!({"op": "cancel", "id": other})),
+        own.clone(),
     ]);
     let before = env.latest().await;
     let pass = Env::spawn_pass(&env.chat);
@@ -753,15 +760,23 @@ async fn scheduled_turns_bypass_no_approval() {
     let events = env.after(before).await;
     assert_eq!(kinds(&events).last(), Some(&"assistant"), "{events:?}");
     let answers = env.answers();
-    assert_eq!(answers.len(), 3, "{answers:?}");
+    assert_eq!(answers.len(), 4, "{answers:?}");
     assert_eq!(answers[0], (false, "forbidden".to_owned()));
     assert_eq!(
-        answers[1..],
+        answers[1..3],
         [
             (false, "forbidden".to_owned()),
             (false, "forbidden".to_owned())
         ],
-        "a scheduled turn neither creates nor cancels schedules"
+        "a scheduled turn neither creates nor cancels other schedules"
+    );
+    assert!(answers[3].0, "it ends its own: {answers:?}");
+    let prompt = env.prompt();
+    assert!(prompt.starts_with(schedule::PROMPT_PREFIX), "{prompt}");
+    assert!(prompt.contains(&own), "{prompt}");
+    assert!(
+        prompt.ends_with("\n\nClean the build directory"),
+        "{prompt}"
     );
     let approvals: Vec<i64> =
         sqlx::query_scalar("SELECT id FROM croffle.approvals WHERE ai_turn = $1")
@@ -770,8 +785,8 @@ async fn scheduled_turns_bypass_no_approval() {
             .await
             .expect("read approvals");
     assert_eq!(approvals, [requested.approval_id], "nothing else asked");
-    assert_eq!(env.count("croffle.schedules").await, 1);
-    assert_eq!(env.due(id).await, Some(due_at + DAY), "still scheduled");
+    assert_eq!(env.due(id).await, None, "cancelled");
+    assert_eq!(env.due(other).await, Some(other_due), "still scheduled");
     env.finish().await;
 }
 
@@ -938,6 +953,7 @@ async fn an_approved_reminder_wakes_its_chat_when_due() {
     let prompt = env.prompt();
     assert!(prompt.starts_with(schedule::CHECK_BACK_PREFIX), "{prompt}");
     assert!(prompt.contains("(repeat once)"), "{prompt}");
+    assert!(!prompt.contains("This is schedule"), "{prompt}");
     assert!(
         prompt.contains(&format!("\n\nApproved note:\n{note}")),
         "{prompt}"
@@ -1244,8 +1260,9 @@ async fn waking_reminders_wait_for_a_free_chat_and_run_once() {
 }
 
 /// A repeating waking reminder that missed several occurrences checks back
-/// once and moves to its first future occurrence on the original grid.
-/// Without a remembered request it quotes nothing.
+/// once and moves to its first future occurrence on the original grid. The
+/// turn reads how to cancel it. Without a remembered request it quotes
+/// nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn missed_waking_repetitions_check_back_once() {
     let env = Env::start().await;
@@ -1267,6 +1284,8 @@ async fn missed_waking_repetitions_check_back_once() {
     let prompt = env.prompt();
     assert!(prompt.starts_with(schedule::CHECK_BACK_PREFIX), "{prompt}");
     assert!(prompt.contains("(repeat daily)"), "{prompt}");
+    let cancel = format!(r#"/schedule {{"op":"cancel","id":{id}}}"#);
+    assert!(prompt.contains(&cancel), "{prompt}");
     assert!(
         prompt.ends_with("\n\nApproved note:\nWater the plants"),
         "{prompt}"

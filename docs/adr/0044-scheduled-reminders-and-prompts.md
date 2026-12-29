@@ -41,6 +41,9 @@
   [0120](0120-cron-expressions-for-schedules.md) (proposed; cron jobs asked
   for by the user on 2026-12-22), only by one more repeat rule, `cron`, in
   items 3, 5, and 8. The rest of this ADR stands.
+- Superseded in part by:
+  [0286](0286-cancel-reminders-of-finished-work.md) (proposed), only item 6:
+  the turn of a repeating schedule may cancel that schedule.
 
 ## Context
 

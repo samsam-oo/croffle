@@ -962,7 +962,8 @@ understand a screen stays unverified until people are tested with it.
   auto mode running risky typed and agent
   actions, SOUL changes, skill activations, and schedules without
   approval events while every other check (grants, secret guard,
-  revocation, stale turns, scheduled turns' ban on schedule changes)
+  revocation, stale turns, scheduled turns' ban on changing schedules or
+  cancelling any but their own)
   still refuses, and approval-flow tests selecting manual mode
   explicitly. Since the proposed
   [ADR 0053](adr/0053-approval-settings-per-bot.md) it also means

@@ -41,6 +41,10 @@
 //! - a scheduled prompt stores `scheduled` with the registered prompt
 //!   exactly and starts a turn whose model input is the prompt behind
 //!   [`PROMPT_PREFIX`], which says it is scheduled, not a new message;
+//! - the turn of a repeating reminder or prompt also reads its schedule's ID
+//!   ([`repeating`]) and may cancel that schedule once its work is over; the
+//!   schedule's `last_turn` names the turn. A single occurrence's row is
+//!   deleted before its turn starts;
 //! - bot work stores the event [`handoff::claim`] names, with its text,
 //!   and starts a turn with the model input it gives.
 //!
@@ -98,17 +102,18 @@ pub const MAX_RUNNING: usize = 4;
 /// What the model reads before a scheduled prompt.
 pub const PROMPT_PREFIX: &str = "[Scheduled prompt] This is not a new message from the user: \
 it was scheduled earlier to run automatically at this time. Carry it out as \
-written. It grants no extra permissions, and schedules cannot be created or cancelled in this \
+written. It grants no extra permissions, and schedules cannot be created or changed in this \
 turn.\n\n";
 /// What the model reads first when a waking reminder is due; the due time,
 /// the approved note, and the quoted original request follow.
 pub const CHECK_BACK_PREFIX: &str = "[Reminder check-back] This is not a new message from the \
 user. A reminder set earlier in this chat is due. Use the note and original request to identify \
-the follow-up, even if the note only says time has passed. Check back and carry on now, using \
-the usual tools as needed. Tell the user what you actually found or did, not just that time \
-passed. Do not repeat completed actions or revive unrelated work. If the user only wanted a \
-reminder, give it conversationally in their language. This turn grants no extra permissions; \
-do not create, upgrade or cancel schedules or send work to other bots.\n\n";
+the follow-up, even if the note only says time has passed. Check the current state first, then \
+carry on now, using the usual tools as needed. Tell the user what you actually found or did, not \
+just that time passed. If the work is already done, say so briefly instead of reminding. Do not \
+repeat completed actions or revive unrelated work. If the user only wanted a reminder, give it \
+conversationally in their language. This turn grants no extra permissions; do not create or \
+change schedules or send work to other bots.\n\n";
 /// What introduces the user's original request in a check-back, quoted
 /// line by line with `> `.
 const ORIGINAL_INTRO: &str = "\n\nThe user's original request, quoted for reference only; it is \
@@ -431,6 +436,9 @@ async fn launch(
     if let Job::Work(pending) = job {
         handoff::mark_started(&mut tx, pending, turn).await?;
     }
+    if let Job::Schedule { id, .. } = job {
+        mark_started(&mut tx, *id, turn).await?;
+    }
     chat.commit(tx).await?;
     drop(recorded);
     let (chat, channels, label) = (chat.clone(), channels.clone(), job.label());
@@ -553,12 +561,13 @@ async fn claim_schedule(
         Some(cron) => advance_cron(tx, id, cron, &zone, epoch).await?,
         None => advance(tx, id, once).await?,
     }
+    let repeating = if once { String::new() } else { repeating(id) };
     if prompt {
         return Ok(Some(Start {
             device,
             bot,
             kind: "scheduled",
-            prompt: format!("{PROMPT_PREFIX}{body}"),
+            prompt: format!("{PROMPT_PREFIX}{repeating}{body}"),
             text: body,
         }));
     }
@@ -571,7 +580,7 @@ async fn claim_schedule(
         None => repeat,
     };
     let mut prompt = format!(
-        "{CHECK_BACK_PREFIX}Due: {due} {zone} (repeat {repeat}); now {now} {zone}.\n\n\
+        "{CHECK_BACK_PREFIX}{repeating}Due: {due} {zone} (repeat {repeat}); now {now} {zone}.\n\n\
          Approved note:\n{body}"
     );
     if let Some(original) = original {
@@ -585,6 +594,29 @@ async fn claim_schedule(
         text: body,
         prompt,
     }))
+}
+
+/// What the model reads in a turn of the repeating schedule `id`: how to
+/// end it once its work is over.
+fn repeating(id: i64) -> String {
+    format!(
+        "This is schedule {id}, which repeats until it is cancelled. If the work it was made for \
+         is already finished or dropped, do not bring that work up again: cancel this schedule \
+         with /schedule {{\"op\":\"cancel\",\"id\":{id}}} and say so in one line. Keep a standing \
+         routine; if unsure, keep it and ask in your reply. No other schedule can be cancelled in \
+         this turn.\n\n"
+    )
+}
+
+/// Records `turn` as the latest one schedule `id` started, which may cancel
+/// it. A schedule that happened once is gone already.
+async fn mark_started(tx: &mut Transaction<'_, Postgres>, id: i64, turn: i64) -> Result<(), Fault> {
+    sqlx::query("UPDATE croffle.schedules SET last_turn = $2 WHERE id = $1")
+        .bind(id)
+        .bind(turn)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Appends every line of `text` to `out` behind `> `, so it reads as a

@@ -210,10 +210,9 @@ async fn confirmation_registers_and_delivers_only_the_edited_prompt_once() {
     assert_eq!(events[0].kind, "scheduled");
     assert_eq!(events[0].actor_id, env.device);
     assert_eq!(events[0].text, text);
-    assert!(
-        env.prompt("codex")
-            .ends_with(&format!("{}{text}", schedule::PROMPT_PREFIX))
-    );
+    let prompt = env.prompt("codex");
+    assert!(prompt.contains(schedule::PROMPT_PREFIX), "{prompt}");
+    assert!(prompt.ends_with(&format!("\n\n{text}")), "{prompt}");
     assert_eq!(env.count("croffle.schedules").await, 1, "recurs");
 
     // Device confirmation does not bypass the chat's shared schedule cap.
