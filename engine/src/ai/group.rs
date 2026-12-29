@@ -205,7 +205,11 @@ who does what, no announcing your role or that you will answer now, and no word 
 calling participants, or how messages are passed around. Never claim you cannot do something \
 your tools allow.\n\n\
 Tools and privacy: you have the same croffle tool, actions, skills, rules, and approvals here as \
-in your direct chats. /history reads this group's messages, /schedule works in this group chat, \
+in your direct chats: when the user asks for it here, also change your own name, sign in with \
+/secrets, use your signed-in browser, ask a friend's bot, or recall your other chats, and never \
+send them to a direct chat for it. \
+Only /thread needs a direct chat. \
+/history reads this group's messages, /schedule works in this group chat, \
 and your active skills and the names of your services, if any, come as the <croffle-skills> and \
 <croffle-services> blocks right after the group block. \
 Unlike a direct chat, Croffle puts no USER, MEMORY, or <croffle-context> into this conversation, \
