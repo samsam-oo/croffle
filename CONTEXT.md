@@ -203,6 +203,40 @@ tied to a single bot: one node holds separate sessions for several bots.
   Tried with the real service and a small client on one computer, not through a
   node, a proxy or on a phone.
 
+- **Unused live browser views end** (owner direction in chat, 2026-12-29: a
+  browser without activity for some minutes should become inactive by itself;
+  details drafted in proposed
+  [0310](docs/adr/0310-end-unused-live-browser-views.md)): after 10 minutes
+  without an action of the bot or a person, the engine ends the view on every
+  device and gives control back, also to a bot that waits for it. The small
+  view closes until the bot's next action; the large one offers "Reconnect".
+  Chrome then closes after agent-browser's own 10 minutes. Needs only a new
+  engine. Not tried with a real agent-browser.
+
+- **Previews show the last message** (owner direction in chat, 2026-12-29;
+  details drafted in proposed
+  [0309](docs/adr/0309-previews-show-the-last-message.md)): the chat list,
+  push, live notices and Inbox show the start of the last message with words
+  of a reply that steps or a steering message split, not the start of the
+  whole reply. A step after the last words changes nothing, and words win over
+  images. No migration. Not tried with real push services or phones.
+
+- **Content blocks on Slack and Discord** (owner direction in chat, 2026-12-29:
+  provide the use of content blocks; details drafted in proposed
+  [0311](docs/adr/0311-content-blocks-on-slack-and-discord.md)): `rich` takes
+  Block Kit on Slack, with a required `text` for notifications, and components
+  or embeds on Discord. Only links can be clicked; other buttons, menus, inputs
+  and mass mentions are refused, and a format the platform refuses is `invalid`.
+  The `slack` and `discord` guides have an example to copy. Discord messages
+  made of components are read as their text. Checked against mock servers only,
+  not real Slack or Discord.
+
+- **Copy button on code blocks** (owner direction in chat, 2026-12-29): every
+  code block of a message has a "Copy code" button in the top right corner of
+  its box. It copies the code exactly, without fences, also over plain HTTP.
+  While a reply is still being written, it appears once the block is complete.
+  Not checked on a real phone.
+
 - **One-call sign-in** (the owner asked in chat to hide the automation flag
   and for sign-in behavior like OpenMausBot, 2026-12-29; details drafted in
   proposed [0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md)):
@@ -3997,6 +4031,9 @@ These items are not decided. Do not treat any of them as a requirement.
 | Android native shell | proposed | Owner-approved direction: fail closed without a secure store (2026-12-20), implement Android pairing and push (2026-12-26). Drafted: Android Keystore, fixed HTTPS engine, data-only FCM through the notification gateway ([0161](docs/adr/0161-android-pairing-and-push.md)). No real Android verification. |
 | Personal Inbox | proposed | Requested 2026-12-26 ([0172](docs/adr/0172-personal-inbox.md)). Keep activity even when looking at the conversation, suppress interruptions and distinguish reading from acting. [0218](docs/adr/0218-inbox-bell-count.md) replaces the unread dot with a count. |
 | Hold phone alerts while using a computer | proposed | Owner direction, 2026-12-29: like KakaoTalk, the phone stays quiet while the computer is in use and is alerted after a few minutes without input there, 3 by default. [0308](docs/adr/0308-hold-phone-alerts-while-using-a-computer.md) drafts the rest: reports of recent input, confirmation by input instead of read marks, holds in the database, and approvals waiting too. Supersedes 0107 items 6 and 10 in part. Open: acceptance, real devices, and bot pictures in notifications as later work. |
+| Previews show the last message | proposed | Owner direction, 2026-12-29: previews show only the last message instead of a merged reply. [0309](docs/adr/0309-previews-show-the-last-message.md) drafts what counts as the last message and one splitting rule for all previews. Open: acceptance, and what a reply that ends with images shows. Amends 0103 item 6 in part. |
+| End unused live browser views | proposed | Owner direction, 2026-12-29: a browser without activity for some minutes becomes inactive by itself. [0310](docs/adr/0310-end-unused-live-browser-views.md) drafts the 10 minutes, what counts as activity, the small view closing and the large one offering "Reconnect". Open: acceptance. Amends 0079 items 7 and 8, 0082 and 0305 in part. |
+| Content blocks on Slack and Discord | proposed | Owner direction, 2026-12-29: provide the use of content blocks. [0311](docs/adr/0311-content-blocks-on-slack-and-discord.md) drafts Block Kit with a required `text`, Discord components beside embeds, and only links to click. Open: acceptance, buttons the bot can react to, and real workspaces. Amends 0132 item 2 in part. |
 | Unread messages on app icons | proposed | Requested for iOS, Android and macOS on 2026-12-26 ([0170](docs/adr/0170-unread-messages-on-app-icons.md)). Drafted: use the device's notification choice, the page's total and a temporary estimate from authenticated reply pushes. Read positions are shared since [0287](docs/adr/0287-chats-read-on-one-device-are-read-on-all.md) (proposed). Windows adds the live taskbar count only (0212). |
 | Pairing request kind | proposed | `POST /api/pair` takes `{"token","kind"}` with `kind` `device` or `node`, mandatory, no aliases or compatibility mode. Only a member invitation or first owner setup link takes `username` and `name` on submission ([0180](docs/adr/0180-member-invitations-in-settings.md), [0183](docs/adr/0183-first-owner-setup.md)). A token of the other kind gets the same `401` as an invalid one, counts against the rate limits, stays unused, and creates no credential; clients still check the returned kind ([0020](docs/adr/0020-pairing-request-expected-kind.md)). Pre-release breaking change shipped with every client at once; awaiting owner acceptance. |
 | Stored device key lifetime | open | Device keys persist until revoked; expiry, rotation, or a local unlock before use are not decided ([0007](docs/adr/0007-pairing-and-authentication.md)). |
