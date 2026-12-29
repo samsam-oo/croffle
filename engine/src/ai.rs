@@ -793,14 +793,26 @@ impl Ai {
             };
             let mut recovering = false;
             let (finished, fault) = loop {
+                let input: Cow<'_, str>;
                 let text = match &source {
                     Source::Direct(context) => {
+                        // Only what the chat's provider session has not seen.
+                        let guests = if context.detached() || resume.detached() {
+                            String::new()
+                        } else {
+                            group::beside(pool, bot, session, resume.waiting()).await?
+                        };
+                        input = if guests.is_empty() {
+                            Cow::Borrowed(prompt.as_ref())
+                        } else {
+                            Cow::Owned(guests + &prompt)
+                        };
                         resume
                             .prompt(
                                 pool,
                                 (bot, session, profile.id),
                                 context,
-                                &prompt,
+                                &input,
                                 &query,
                                 recovering,
                             )

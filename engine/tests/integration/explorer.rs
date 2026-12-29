@@ -439,7 +439,7 @@ impl Env {
     }
 
     /// Every event after `after`, of any session.
-    async fn after(&self, after: i64) -> Vec<v1::Event> {
+    pub(crate) async fn after(&self, after: i64) -> Vec<v1::Event> {
         let mut all = Vec::new();
         let mut cursor = after;
         loop {
