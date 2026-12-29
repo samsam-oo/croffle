@@ -6,7 +6,8 @@
 //! snapshot, and every step is a request like one the bot makes itself, with
 //! its own lookup, trust, card, decision, dispatch, and record. What the user
 //! allowed for one step counts for the later ones only if they said so on its
-//! card, and never for another site.
+//! card, and never for another site. In a channel conversation, which has no
+//! cards, a step that needs one is refused.
 //!
 //! The fields may be in a frame of the page. Then its origin, not that of the
 //! page, is the one looked up, asked for and recorded.
@@ -254,6 +255,10 @@ pub(super) async fn run(
 ) -> Result<String, Fault> {
     if source == Source::Schedule {
         return Ok(SCHEDULED.to_owned());
+    }
+    // Neither a choice nor the way out on Manual exists without a card.
+    if source == Source::Channel && (choose_login || !can_auto(context).await?) {
+        return Err(Fault::Forbidden);
     }
     if !can_auto(context).await? {
         return Ok(MANUAL.to_owned());

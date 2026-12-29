@@ -27,7 +27,7 @@ const REFUSED: &str = "Sign-in blocked, from Croffle: Google refused to sign in 
 const PASSKEY: &str = "Sign-in blocked, from Croffle: this step wants a passkey or security key, \
     and this browser has none. Choose \"Try another way\" (Google), or \"Other ways to sign in\" \
     or \"Sign in another way\" (Microsoft), then the password. Enter it with /secrets \
-    {\"op\":\"login\"}, which works only in your default browser and a private chat. If there is \
+    {\"op\":\"login\"}, which works only in your default browser. If there is \
     no other way, or you cannot enter the password so, ask the user to take control for this \
     step.";
 /// The page wants to know whether a person is there.

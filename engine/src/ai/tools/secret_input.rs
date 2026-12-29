@@ -3,6 +3,10 @@
 //! a single-use sender. Dropping the turn drops the registration and receiver.
 //! An answer counts for its own step, and for later ones of the same sign-in
 //! only if the user said so ([`next_steps`]).
+//!
+//! An answer to a person in a channel conversation runs as a private user
+//! turn does, up to where that one would show a form: nobody is asked there,
+//! so it is `Forbidden` and nothing is left pending.
 
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,6 +23,7 @@ use tokio::time::{self, Instant};
 use zeroize::Zeroize;
 
 use super::focus::{DirectTarget, FormBinding};
+use super::schedule::channel_person;
 use super::{Context, DECISION_POLL, Focus, MAX_JSON_ACTION, schedule, turn_runs};
 use crate::ai::compact::private_chat;
 use crate::auth::Auth;
@@ -53,6 +58,8 @@ struct Caller {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     User,
+    /// A person's message in a channel conversation, where no form can open.
+    Channel,
     Schedule,
 }
 
@@ -109,8 +116,30 @@ impl Caller {
         match cause.as_deref() {
             Some("user") => Ok(Source::User),
             Some("scheduled") => Ok(Source::Schedule),
+            _ if self.answers_channel(tx).await? => Ok(Source::Channel),
             _ => Err(Fault::Forbidden),
         }
+    }
+
+    /// Whether the turn, live as above, answers a person's message in a
+    /// channel conversation. No event links them: messages that came
+    /// meanwhile and an earlier run of the same answer may lie between.
+    async fn answers_channel(&self, tx: &mut Transaction<'_, Postgres>) -> Result<bool, Fault> {
+        Ok(sqlx::query_scalar(concat!(
+            "SELECT EXISTS (SELECT 1 FROM croffle.sessions s \
+             JOIN croffle.events t ON t.session_id = s.id AND t.cursor = s.ai_turn \
+             WHERE s.id = $1 AND s.bot_id = $2 AND s.ai_turn = $3 \
+               AND s.parallel_turns = '{}' AND s.lease_expires > clock_timestamp() \
+               AND t.actor_id = $4 AND ",
+            channel_person!(),
+            ")"
+        ))
+        .bind(self.session)
+        .bind(self.bot)
+        .bind(self.turn)
+        .bind(self.device)
+        .fetch_one(&mut **tx)
+        .await?)
     }
 
     async fn live(&self, pool: &PgPool, device: i64) -> Result<Source, Fault> {
@@ -153,7 +182,7 @@ impl Caller {
             }
         }
         vault::require_unlocked(&mut tx, self.epoch).await?;
-        if self.lock_turn(&mut tx).await? != Source::User {
+        if self.lock_turn(&mut tx).await? == Source::Schedule {
             return Err(Fault::Forbidden);
         }
         tx.commit().await?;
@@ -479,7 +508,7 @@ impl Form {
                 .map(|login| Selection::Login(Box::new(login))),
             _ => None,
         };
-        Ok(selection.map(|selection| (selection, Permission::Automatic(Source::User))))
+        Ok(selection.map(|selection| (selection, Permission::Automatic)))
     }
 
     /// The one current login the record still names, from a complete list of
@@ -549,7 +578,7 @@ enum Decision {
 }
 
 enum Permission {
-    Automatic(Source),
+    Automatic,
     /// Earlier consent to use one login from another site at this origin.
     Trusted(Box<Site>),
     /// The user's choice at an earlier step of this sign-in.
@@ -1251,7 +1280,7 @@ async fn search(
 ) -> Result<String, Fault> {
     vault::validate_origin(origin)?;
     allow_lookup(context, source).await?;
-    let logins = if source == Source::User {
+    let logins = if source != Source::Schedule {
         vault::logins(
             context.pool,
             context.nodes,
@@ -1270,7 +1299,7 @@ async fn search(
         vault::Logins::default()
     };
     let items = vault::eligible(context.pool, caller.bot, origin, caller.epoch).await?;
-    let live = if source == Source::User {
+    let live = if source != Source::Schedule {
         caller.visible(context.pool, caller.device, &logins).await?
     } else {
         Vec::new()
@@ -1345,6 +1374,7 @@ struct Dispatch {
 async fn submit(
     context: &Context<'_>,
     focus: &Focus,
+    source: Source,
     form: &Form,
     binding: &str,
     submission: Submission,
@@ -1359,17 +1389,16 @@ async fn submit(
     } = submission;
     let pool = context.pool;
     let bot = context.bot;
-    let (expected, deadline) = match &permission {
-        Permission::Automatic(source) => (*source, None),
-        Permission::Trusted(_) => (Source::User, None),
-        Permission::Approved { until } => (Source::User, Some(*until)),
-        Permission::Interactive { deadline, .. } => (Source::User, Some(*deadline)),
+    let deadline = match &permission {
+        Permission::Automatic | Permission::Trusted(_) => None,
+        Permission::Approved { until } => Some(*until),
+        Permission::Interactive { deadline, .. } => Some(*deadline),
     };
     let expired = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
     if expired() {
         return Err(Fault::Conflict);
     }
-    if form.caller.live(pool, device).await? != expected {
+    if form.caller.live(pool, device).await? != source {
         return Err(Fault::Forbidden);
     }
     let automatic = !matches!(permission, Permission::Interactive { .. });
@@ -1417,7 +1446,7 @@ async fn submit(
                     )
                     .await?,
                 ),
-                Selection::Login(_) if expected != Source::User => return Err(Fault::Forbidden),
+                Selection::Login(_) if source == Source::Schedule => return Err(Fault::Forbidden),
                 Selection::Login(login) => match trusted {
                     Some(site) => {
                         login
@@ -1432,7 +1461,7 @@ async fn submit(
                     }
                     None => {
                         // Only a pick without the user has to be the sole match.
-                        let automatic = matches!(permission, Permission::Automatic(_));
+                        let automatic = matches!(permission, Permission::Automatic);
                         login
                             .resolve(
                                 pool,
@@ -1500,17 +1529,17 @@ async fn submit(
             ..
         } => site.remember(&mut tx).await?,
         // Likewise, trust granted since selection competes with a sole match.
-        Permission::Automatic(_) if form.item_id.is_none() => {
+        Permission::Automatic if form.item_id.is_none() => {
             trust::recheck_empty(&mut tx, bot, &form.origin).await?;
         }
-        Permission::Automatic(_)
+        Permission::Automatic
         | Permission::Approved { .. }
         | Permission::Interactive { remember: None, .. } => {}
     }
     // Roll back the use alert if the turn ended, the grant expired or
     // the browser couldn't accept the request.
     let position = vault::dispatch(&mut tx, bot, &form.origin, automatic).await?;
-    if form.caller.lock_turn(&mut tx).await? != expected {
+    if form.caller.lock_turn(&mut tx).await? != source {
         return Err(Fault::Forbidden);
     }
     vault::check_expiry(expires_at)?;
@@ -1584,6 +1613,9 @@ async fn request(
     pick: Pick,
     dispatch: &mut Dispatch,
 ) -> Result<&'static str, Fault> {
+    if source == Source::Channel && pick != Pick::IfNeeded {
+        return Err(Fault::Forbidden);
+    }
     let pending = context.events.secret_input();
     if pick == Pick::Now {
         pending.approvals().end(form.caller.session);
@@ -1603,7 +1635,7 @@ async fn request(
         && form.automatic_saved(&item, &bound)
         && can_auto(context).await?
     {
-        Some((Selection::Saved(item.id), Permission::Automatic(source)))
+        Some((Selection::Saved(item.id), Permission::Automatic))
     } else {
         None
     };
@@ -1627,7 +1659,8 @@ async fn request(
         // and nothing else is picked for them.
         choose_login = true;
         if let Some(submission) = approval.submission(context, &form, &bound).await {
-            let sent = submit(context, focus, &form, &bound.binding, submission, dispatch).await;
+            let binding = &bound.binding;
+            let sent = submit(context, focus, source, &form, binding, submission, dispatch).await;
             if sent.is_ok() || dispatch.begun {
                 return Ok(told(sent));
             }
@@ -1664,6 +1697,7 @@ async fn request(
             submits: form.submits,
             next_steps: None,
         },
+        None if source != Source::User => return Err(Fault::Forbidden),
         None => {
             let next_steps = form.offers_next_steps(context, &bound).await?;
             if form.account.is_some() {
@@ -1679,8 +1713,9 @@ async fn request(
             }
         }
     };
+    let binding = &bound.binding;
     Ok(told(
-        submit(context, focus, &form, &bound.binding, submission, dispatch).await,
+        submit(context, focus, source, &form, binding, submission, dispatch).await,
     ))
 }
 

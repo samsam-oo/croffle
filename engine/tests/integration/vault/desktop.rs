@@ -2,6 +2,7 @@
 //! node echoes what it typed, as Cua Driver can.
 
 use super::super::manage_tools::caused;
+use super::channel::Answer;
 use super::*;
 
 #[path = "desktop_locks.rs"]
@@ -178,6 +179,31 @@ async fn a_typed_value_reaches_only_the_node() {
                 2
             );
             sealed(setup, 1).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_channel_message_types_only_on_auto() {
+    isolated(
+        "desktop::a_channel_message_types_only_on_auto",
+        async |setup| {
+            let mut link = link(setup).await;
+            let item = save(setup, &typed_item(setup.bot, "Billing app", SAVED)).await;
+            let action = format!("/secrets {}", typing(&item["id"]));
+            let answer = Answer::start(setup).await;
+            let (typed, ()) = tokio::join!(answer.run(&action), async {
+                let (id, name, arguments) = link.task().await;
+                assert_eq!(name, "computer");
+                assert_eq!(arguments["action"]["text"], SAVED);
+                link.answer(id, SAVED, false).await;
+            });
+            assert_eq!(typed, Ok(json!({"status":"typed"}).to_string()));
+            assert_eq!(activity(setup).await.0, ["submitted"]);
+            setup.store_approvals(setup.bot, &["computer"]).await;
+            assert_eq!(answer.run(&action).await, Err(Fault::Forbidden));
+            assert_eq!(activity(setup).await.0, ["submitted"]);
         },
     )
     .await;

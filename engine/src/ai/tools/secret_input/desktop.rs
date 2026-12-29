@@ -1,7 +1,9 @@
 //! Typing one field of a saved item into a node's desktop (ADR 0266). The
 //! bot names the item and field; the value goes to the node only. Neither it
 //! nor anything the node answers, which can echo it, gets past this module.
-//! What the screen shows afterwards is not hidden from the bot.
+//! What the screen shows afterwards is not hidden from the bot. It never asks,
+//! so an answer to a person in a channel conversation may type as a private
+//! user turn does: on Auto, and only what is granted for it.
 
 use serde::Deserialize;
 use serde_json::{Value, json};

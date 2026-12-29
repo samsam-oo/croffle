@@ -5,7 +5,7 @@ use super::super::manage_tools::caused;
 use super::flow::{save, uses};
 use super::*;
 
-const LOGIN: &str = r#"/secrets {"op":"login"}"#;
+pub(super) const LOGIN: &str = r#"/secrets {"op":"login"}"#;
 const OTHER: &str = "https://other.example.com";
 /// The page around a sign-in frame.
 const AROUND: &str = "https://www.example.org";

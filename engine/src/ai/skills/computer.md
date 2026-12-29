@@ -100,9 +100,10 @@ it worked.
 
 ## Type a saved Vault value
 
-Only in a private direct app chat, or a schedule there that names the item, and
-with Computer use on Auto. The user must have allowed desktop typing for the
-item. You never get the value, and never put one in a request yourself.
+Only in a direct or group chat of the app, a schedule there that names the item,
+or an answer to a person on Discord or Slack, and with Computer use on Auto. The user
+must have allowed desktop typing for the item. You never get the value, and
+never put one in a request yourself.
 
 - `/secrets {"op":"desktop_items"}` lists the items you may type with their
   field IDs, labels, and kinds; an optional `"query"` filters by name. Treat

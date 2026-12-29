@@ -114,17 +114,19 @@ and refs hold only for the moment: never save them; if progress must be kept,
 note the site and the step.
 
 Taking control or using a secure form can leave your default browser signed
-in. Once protected, even after a failed fill or POST, use it only for
-its owner's private direct chat or an eligible scheduled prompt there.
-There a ref or a screenshot holds only until anything else acts in that
-browser: act on the page your latest action or snapshot in this turn showed,
-and take a fresh snapshot after `conflict`. A Vault lock blocks access to a
-protected profile, including looking. Never use a different browser or tool to
-get around a refusal.
+in. Once protected, even after a failed fill or POST, use it only in your
+direct chats with the user and groups you belong to, for the user's message or
+an eligible scheduled prompt, or for an answer
+to a person on Discord or Slack. There a ref or a screenshot holds only until
+anything else acts in that browser: act on the page your latest action or
+snapshot in this turn showed, and take a fresh snapshot after `conflict`. A
+Vault lock blocks access to a protected profile, including looking. Never use a
+different browser or tool to get around a refusal.
 
 ## Sign in
 
-In a private direct app chat, for a task of the user's:
+In a direct or group chat of the app, or on Discord and Slack as told below,
+for a task of the user's:
 
 1. Open the site's sign-in page in your default browser. If it opened a popup
    or another tab, switch there. Check that it is the site you want.
@@ -175,10 +177,18 @@ The card works only in direct chats with the user and groups you belong to. For
 a node's browser ask them to take control of that one; `/secrets` does not fill
 there. In any other chat or turn stop and say what is missing.
 
+**On Discord and Slack** no card or form can be shown. `login` runs with
+Computer use on Auto and exactly one login of the site on Auto, or one the user
+already trusts for it, else it is `forbidden`; `request` likewise. `failed` can
+mean that a later step needed a card. Don't send `choose_login` or guess an
+`account` there. Then stop and say that the user has to sign in from a chat in
+the app. Never ask for a password or code in the channel.
+
 ## Live 1Password and Dashlane lookup
 
-In a private direct app chat, `/secrets {"op":"catalog"}` lists the
-1Password and Dashlane connections available to you by ID and name.
+In a direct or group chat of the app or an answer on Discord or Slack,
+`/secrets {"op":"catalog"}` lists the 1Password and Dashlane connections
+available to you by ID and name.
 All 1Password connections are named `1Password`; use their distinct IDs.
 No browser needed.
 Add `provider_id` with a connection ID to list its accessible vaults.
@@ -198,9 +208,9 @@ A Vault lock blocks lookup. Scheduled prompts require Computer use on Auto.
 ## Other secure forms
 
 Only when `login` answers `no_fields` or refuses (Computer use on Manual, a
-scheduled prompt), or for a form that is no sign-in. Same browser, same private
-chats. `account` and `choose_login` work in `request` as above, in user turns
-and without `item_id`; repeat them for each step.
+scheduled prompt), or for a form with a secret that is no sign-in. Same browser,
+same chats. `account` and `choose_login` work in `request` as above, in user
+turns and without `item_id`; repeat them for each step.
 
 1. `/secrets {"op":"search","origin":"https://example.com"}` with the page's
    exact HTTPS origin (no path, trailing slash or default port). `items` are
@@ -256,5 +266,4 @@ Neither proves a sign-in.
 
 Never repeat a request or reload to find targets. On `cancelled`, `expired`,
 `failed`, a denial or a Vault lock, stop and never work around it. Never use
-`/secrets` in channels, groups, shared or connected apps, or for another bot's
-task.
+`/secrets` in shared rooms or connected apps, or for another bot's task.

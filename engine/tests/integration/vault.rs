@@ -13,6 +13,8 @@ use crate::support::{self, BrowserService, RawResponse};
 
 #[path = "vault/catalog.rs"]
 mod catalog;
+#[path = "vault/channel.rs"]
+mod channel;
 #[path = "vault/control.rs"]
 mod control;
 #[path = "vault/desktop.rs"]
