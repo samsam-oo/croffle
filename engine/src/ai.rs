@@ -1387,11 +1387,6 @@ impl<'a> Turn<'a> {
         !self.isolated && !self.channel
     }
 
-    /// Whether this turn can return or generate pictures.
-    fn images_enabled(&self) -> bool {
-        self.app_chat || self.channel
-    }
-
     /// Whether the CLI gets the `croffle` tool.
     fn has_tool(&self) -> bool {
         !self.isolated || self.lookup.is_some()
@@ -1456,7 +1451,7 @@ impl<'a> Turn<'a> {
 
     /// The CLI announced a picture of its own: its line may be long.
     fn expect_image(&self) {
-        if self.images_enabled() {
+        if self.app_chat {
             self.imaged.store(true, Ordering::Relaxed);
         }
     }
@@ -1473,7 +1468,7 @@ impl<'a> Turn<'a> {
     /// attempt are left out, and all of them outside an app chat. Fails
     /// only when nobody receives the turn any more.
     async fn pictures(&self, encoded: &[&str]) -> Result<(), Fault> {
-        if !self.images_enabled() {
+        if !self.app_chat {
             return Ok(());
         }
         let mut gallery = Vec::new();

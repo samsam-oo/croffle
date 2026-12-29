@@ -204,7 +204,7 @@ pub(super) const NO_IMAGES: [&str; 2] = ["--disable", "image_generation"];
 /// Starts a single-use app server without sending it any requests.
 pub(super) fn launch(mut command: Command, turn: &Turn<'_>) -> Result<Process, Fault> {
     command.args(ARGS);
-    if !turn.images_enabled() {
+    if !turn.app_chat {
         command.args(NO_IMAGES);
     }
     super::spawn(command)
@@ -491,7 +491,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
                     "value": super::group::GUIDE,
                 });
             }
-            if self.turn.images_enabled() {
+            if self.turn.app_chat {
                 params["additionalContext"][IMAGES] = json!({
                     "kind": "application",
                     "value": IMAGES_GUIDE,
@@ -1793,13 +1793,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
             if turn.isolated {
                 assert_eq!(context, None);
             } else if turn.channel {
-                assert_eq!(
-                    context,
-                    Some(&json!({CODE_MODE: code_mode, IMAGES: {
-                        "kind": "application",
-                        "value": IMAGES_GUIDE,
-                    }}))
-                );
+                assert_eq!(context, Some(&json!({CODE_MODE: code_mode})));
             } else if turn.group {
                 assert_eq!(
                     context,
