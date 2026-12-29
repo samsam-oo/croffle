@@ -93,11 +93,14 @@ const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 /// covers redirects and links that never pass through [`address`], and keeps
 /// `navigator.webdriver` false, as in a browser that a person started. That
 /// is Chromium's own switch; nothing is injected into pages.
+///
+/// A headless Chrome's screen is 800x600, smaller than agent-browser's window.
 const CHROME_ARGS: &str = "--host-resolver-rules=MAP localhost ~NOTFOUND,\
     MAP *.localhost ~NOTFOUND,MAP 127.*.*.* ~NOTFOUND,MAP 169.254.*.* ~NOTFOUND,\
     MAP 0.0.0.0 ~NOTFOUND,MAP ::1 ~NOTFOUND,MAP :: ~NOTFOUND,MAP fe80:* ~NOTFOUND,\
     MAP ::ffff:7f* ~NOTFOUND,MAP ::ffff:a9fe:* ~NOTFOUND\n\
-    --disable-blink-features=AutomationControlled";
+    --disable-blink-features=AutomationControlled\n\
+    --screen-info={1920x1080}";
 
 /// Milliseconds without a command after which a bot's Chrome closes.
 const IDLE_MS: &str = "600000";

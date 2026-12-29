@@ -44,7 +44,8 @@ services:
     # Local name only; never pushed.
     image: croffle-browser:local
     environment:
-      # Desktop presented to sites: linux, windows, or macos.
+      # Desktop presented to sites: linux, windows, or macos. Human checks
+      # such as Cloudflare's can fail with any but linux, whoever solves them.
       CROFFLE_BROWSER_PLATFORM: ${CROFFLE_BROWSER_PLATFORM:-linux}
     restart: unless-stopped
     # Fixed, because Chromium takes a profile lock left by another host name

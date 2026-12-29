@@ -26,6 +26,8 @@
 //! `navigator.platform` in workers, and the `Sec-CH-UA-Platform` header of the
 //! first request of a tab that a `noopener` link opens. Only intercepting
 //! that request, with whatever a form sends in it, could change the latter.
+//! Cloudflare's check refuses a person in a Linux Chromium that says Windows,
+//! so `linux`, which contradicts nothing, is the default everywhere.
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;

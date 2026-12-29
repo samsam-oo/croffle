@@ -125,8 +125,9 @@ services:
       - --
       - /usr/local/bin/croffle-browser
     environment:
-      # Desktop presented to sites: windows, macos, or linux.
-      CROFFLE_BROWSER_PLATFORM: ${CROFFLE_BROWSER_PLATFORM:-windows}
+      # Desktop presented to sites: linux, windows, or macos. Human checks
+      # such as Cloudflare's can fail with any but linux, whoever solves them.
+      CROFFLE_BROWSER_PLATFORM: ${CROFFLE_BROWSER_PLATFORM:-linux}
     restart: unless-stopped
     hostname: croffle-browser
     init: true

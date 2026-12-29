@@ -73,12 +73,13 @@ FROM debian:trixie-slim
 # `build --no-cache --pull browser` to update it. The setuid sandbox helper
 # (chromium-sandbox) is left out: the container forbids gaining privileges,
 # and Chromium uses its user namespace sandbox instead. The fonts cover
-# Latin, Chinese, Japanese, Korean, and emoji.
+# Latin, Chinese, Japanese, Korean, and emoji. DejaVu is what fontconfig
+# takes for `system-ui` and `sans-serif`; without it both are monospace.
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-        ca-certificates chromium fonts-liberation fonts-noto-cjk \
-        fonts-noto-color-emoji; \
+        ca-certificates chromium fonts-dejavu-core fonts-liberation \
+        fonts-noto-cjk fonts-noto-color-emoji; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd --gid 65532 croffle; \
     useradd --uid 65532 --gid 65532 --no-create-home \
@@ -114,7 +115,8 @@ EOF
 # Docker copies the owner and mode of /cache/croffle-browser and of the
 # profile directory into a fresh named volume mounted there.
 # CROFFLE_BROWSER_PLATFORM is the desktop the browser presents to sites:
-# linux, windows, or macos. Chromium does not start with another value.
+# linux, windows, or macos. Chromium does not start with another value. Only
+# linux is true here: checks such as Cloudflare's refuse the others.
 ENV HOME=/home/croffle \
     CROFFLE_AGENT_BROWSER=/usr/local/bin/agent-browser \
     CROFFLE_BROWSER_PROFILES=/var/lib/croffle-node/profiles \
