@@ -8,7 +8,7 @@ import { CroffleMark } from "../shell/CroffleMark";
 const serverProblems = {
   limited: "Too many pairing attempts. Wait a minute and try again.",
   unavailable:
-    "The server couldn’t confirm account creation. Check your connection and try again here.",
+    "The server couldn’t confirm account creation. Check your connection and try again.",
   setup: "Ask the server operator to enable member accounts, then try again.",
 };
 
@@ -62,8 +62,7 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
             Create your account
           </h1>
           <p className="text-base wrap-anywhere text-muted-foreground">
-            Choose how people on {window.location.host} will see you. This
-            device will be paired with your new account.
+            {window.location.host}
           </p>
         </div>
         <form className="flex flex-col gap-4" onSubmit={submit}>
@@ -115,9 +114,6 @@ export function JoinPage({ invitation }: { readonly invitation: Invitation }) {
               {message}
             </p>
           )}
-          <p className="text-sm text-muted-foreground">
-            This link expires five minutes after it was created.
-          </p>
           <div className="flex flex-wrap gap-3">
             <Button
               type="submit"

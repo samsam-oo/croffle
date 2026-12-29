@@ -1,10 +1,4 @@
-import {
-  Bot as BotIcon,
-  ChevronDown,
-  Monitor,
-  Unlink,
-  WifiOff,
-} from "lucide-react";
+import { Bot as BotIcon, Monitor, Unlink, WifiOff } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -46,7 +40,7 @@ import {
   type NameEdit,
 } from "../screen/NodeNameField";
 import { nodeLabel } from "../screen/nodeLabel";
-import { BROWSER, MCP, SHELL, grantable } from "../screen/scopes";
+import { MCP, grantable } from "../screen/scopes";
 import { Address, Exact, deviceName } from "../shell/DevicesList";
 import { AccessGroup, NodeApproval, ThisComputer } from "../shell/ThisComputer";
 import { useSettingsSheet } from "./detailRoute";
@@ -171,7 +165,7 @@ function Facts({
   const connected = device?.last_connected_at ?? null;
   const address = device?.last_ip ?? null;
   // The node was last reported before the engine connection was lost.
-  let connection = "Unknown while the engine is offline";
+  let connection = "Unknown";
   if (!disabled) connection = node.online ? "Online" : "Offline";
   return (
     <>
@@ -187,11 +181,9 @@ function Facts({
             />
             {connection}
           </span>
-          {owner === null || disabled || node.online ? null : (
+          {owner === null || owner.current || disabled || node.online ? null : (
             <span className="block text-muted-foreground">
-              {owner.current
-                ? "Start it under This computer on the Nodes page."
-                : "Start it from the croffle menu on that computer."}
+              Start it from the Croffle menu on that computer.
             </span>
           )}
         </Fact>
@@ -257,12 +249,10 @@ function Facts({
 /** The Revoke button of a node and its confirmation. */
 function RevokeNode({
   label,
-  owner,
   disabled,
   onRevoke,
 }: {
   readonly label: string;
-  readonly owner: Owner | null;
   readonly disabled: boolean;
   readonly onRevoke: () => void;
 }) {
@@ -282,15 +272,9 @@ function RevokeNode({
           Revoke
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">Revoke {label}?</DialogTitle>
-          <DialogDescription>
-            It loses access right away, for every bot.{" "}
-            {owner === null
-              ? "To use it again, pair it with a new link."
-              : `${owner.device === null ? "This device" : `The device ${owner.device.name}`} stays paired. To use the node again, set it up ${owner.current ? "under This computer on the Nodes page" : "from the croffle menu on that computer"}.`}
-          </DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <DialogClose asChild>
@@ -323,9 +307,7 @@ interface Withdrawal {
  */
 function Removal({
   label,
-  owner,
   pending,
-  keepsBots,
   disabled,
   saving,
   withdrawal,
@@ -334,10 +316,7 @@ function Removal({
   onRevoke,
 }: {
   readonly label: string;
-  readonly owner: Owner | null;
   readonly pending: boolean;
-  /** Whether a choice of bots outlives the scopes. */
-  readonly keepsBots: boolean;
   readonly disabled: boolean;
   readonly saving: boolean;
   readonly withdrawal: Withdrawal | null;
@@ -380,20 +359,11 @@ function Removal({
               Withdraw
             </Button>
           )}
-          <RevokeNode
-            label={label}
-            owner={owner}
-            disabled={disabled}
-            onRevoke={onRevoke}
-          />
+          <RevokeNode label={label} disabled={disabled} onRevoke={onRevoke} />
         </div>
       ) : (
         <>
-          <p className="text-sm wrap-anywhere text-foreground">
-            Withdraw every scope? {label} stays paired and waits for approval
-            again.
-            {keepsBots ? " Its choice of bots is kept." : null}
-          </p>
+          <p className="text-sm text-foreground">Withdraw every scope?</p>
           <Problem>{withdrawal.failure}</Problem>
           <DialogFooter>
             <Button
@@ -608,16 +578,7 @@ function NodeRow({
           </span>
         </div>
       </div>
-      {pending ? (
-        <p
-          className="
-            basis-full text-sm text-muted-foreground
-            sm:order-last sm:pl-8
-          "
-        >
-          Bots can’t use this node until you approve it.
-        </p>
-      ) : (
+      {pending ? null : (
         <div
           className="
             flex min-w-0 basis-full flex-col gap-2
@@ -784,8 +745,8 @@ function NodeDialogs({
     absent === "" ? null : (
       <p className="rounded-lg bg-warning/10 px-3 py-2 text-sm wrap-anywhere">
         {owner === null
-          ? "This node is not offering MCP right now. If it stays so, update the node. If CROFFLE_NODE_SCOPES was set there, add mcp to it and run croffle daemon install."
-          : `Not allowed or not available on ${owner.current ? "this" : "that"} computer, so still off: ${absent}.`}
+          ? "This node is not offering MCP. Update it, or add mcp to CROFFLE_NODE_SCOPES there."
+          : `Unavailable on ${owner.current ? "this" : "that"} computer: ${absent}.`}
       </p>
     );
 
@@ -817,9 +778,7 @@ function NodeDialogs({
       <Problem>{error}</Problem>
       <Removal
         label={label}
-        owner={owner}
         pending={pending}
-        keepsBots={access !== null}
         disabled={disabled}
         saving={saving}
         withdrawal={withdrawal}
@@ -838,17 +797,7 @@ function NodeDialogs({
 
   const form = open === "scopes" && (
     <div ref={accessBody} className="flex min-w-0 flex-col gap-4">
-      {pending ? (
-        <p className="text-sm text-muted-foreground">
-          This node can’t act until you approve it. Clear any permissions it
-          shouldn’t have.
-          {owner === null
-            ? null
-            : " Only what is also allowed on that computer works."}
-        </p>
-      ) : (
-        absence
-      )}
+      {pending ? null : absence}
       <ScopeChoices
         roomy
         offered={known}
@@ -859,51 +808,6 @@ function NodeDialogs({
         }}
         disabled={locked}
       />
-      {pending && (draft & SHELL) !== 0 ? (
-        <p className="text-sm text-muted-foreground">
-          <strong className="font-medium text-foreground">Shell</strong> lets
-          bots run commands as the computer’s user, even outside their home
-          folder.
-        </p>
-      ) : null}
-      {pending && (known & (BROWSER | MCP)) !== 0 ? (
-        <details className="group text-sm text-muted-foreground">
-          <summary
-            className="
-              flex min-h-8 cursor-pointer list-none items-center gap-1
-              rounded-md font-medium text-foreground
-              focus-visible:outline-2 focus-visible:outline-offset-2
-              focus-visible:outline-ring
-              pointer-coarse:min-h-11
-            "
-          >
-            <ChevronDown
-              aria-hidden="true"
-              className="
-                size-4 -rotate-90
-                group-open:rotate-0
-              "
-            />
-            About {scopeNames(known & (BROWSER | MCP)).join(" and ")}
-          </summary>
-          <div className="flex flex-col gap-2 pt-1 text-xs">
-            {(known & BROWSER) === 0 ? null : (
-              <p>
-                Browser lets bots use this node&apos;s own browser, and works
-                only with agent-browser and Chrome or Chromium set up there. The
-                default browser needs no node.
-              </p>
-            )}
-            {(known & MCP) === 0 ? null : (
-              <p>
-                MCP lets bots use the MCP servers you connect through this node.
-                Together with Shell, that includes programs you enter as a
-                command in MCP servers.
-              </p>
-            )}
-          </div>
-        </details>
-      ) : null}
       {node.bot_ids === undefined ? null : (
         <BotChoices
           value={draftAccess}
@@ -963,7 +867,7 @@ function NodeDialogs({
           key="details"
           phone={phone}
           title={<NodeTitle action="Details" label={label} />}
-          description="Its name and connection, and removing what it may do."
+          description="Name, connection and removal."
           returnFocus={returnFocus}
           onClose={closeDetails}
         >
@@ -980,7 +884,7 @@ function NodeDialogs({
               label={label}
             />
           }
-          description="What bots may do on this node, and which bots may use it."
+          description="Permissions and bot access."
           returnFocus={returnFocus}
           footer={footer}
           onClose={closeAccess}
@@ -1056,9 +960,6 @@ export function NodesPage({
     if (missing) close();
   }, [missing, close]);
 
-  const empty = online
-    ? "The node list is loading."
-    : "Nodes show here once the engine is connected.";
   const labels = displayLabels(nodes, nodeLabel);
   const namesOfBots = botLabels(bots);
   const namesOfDevices = displayLabels(devices, deviceName);
@@ -1198,7 +1099,7 @@ export function NodesPage({
                   {waiting}
                   {approved}
                 </ul>
-              ) : nodes.length === 0 && error === null ? (
+              ) : nodes.length === 0 && online && error === null ? (
                 <div
                   role="status"
                   className="
@@ -1207,19 +1108,12 @@ export function NodesPage({
                   "
                 >
                   <Monitor aria-hidden="true" className="size-6" />
-                  {loaded && online ? (
-                    <>
-                      <p className="text-base font-semibold text-foreground">
-                        {desktop ? "No paired nodes" : "No nodes yet"}
-                      </p>
-                      <p>
-                        {desktop
-                          ? "Set up this computer above, or use Add node to pair another computer."
-                          : "Use Add node to pair a computer. You’ll review its permissions before bots can use it."}
-                      </p>
-                    </>
+                  {loaded ? (
+                    <p className="text-base font-semibold text-foreground">
+                      {desktop ? "No paired nodes" : "No nodes yet"}
+                    </p>
                   ) : (
-                    <p>{empty}</p>
+                    <p>The node list is loading.</p>
                   )}
                 </div>
               ) : null}
@@ -1233,11 +1127,7 @@ export function NodesPage({
   };
 
   return (
-    <SettingsPage
-      title="Nodes"
-      description="Choose which bots can use each computer and what they can do."
-      action={<AddNode engine={engine} />}
-    >
+    <SettingsPage title="Nodes" action={<AddNode engine={engine} />}>
       {desktop ? (
         <ThisComputer
           id={NODES_ID}

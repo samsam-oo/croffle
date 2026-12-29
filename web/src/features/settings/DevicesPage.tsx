@@ -47,9 +47,7 @@ export function DevicesPage({
   return (
     <SettingsPage
       title="Devices"
-      description={
-        unavailable ?? "Use a private QR code or link on your other device."
-      }
+      description={unavailable}
       action={
         <Button
           ref={returnFocus}

@@ -126,24 +126,6 @@ it("sets up a new node with exactly what is left checked", async () => {
   expect(panel.queryByRole("checkbox")).not.toBeInTheDocument();
 });
 
-it("tells who can do what with the choices", async () => {
-  const user = userEvent.setup();
-  const panel = await openSetup(user);
-  expect(
-    await panel.findByText(
-      "All bots and your paired devices can act as you on this computer.",
-    ),
-  ).toBeVisible();
-  for (const name of ["Shell", "Screen", "MCP", "Browser", "Helper"]) {
-    await user.click(panel.getByRole("checkbox", { name }));
-  }
-  expect(
-    panel.getByText(
-      "The selected bot and your paired devices can read and change files in your home folder.",
-    ),
-  ).toBeVisible();
-});
-
 it("needs a permission and a bot", async () => {
   const user = userEvent.setup();
   const panel = await openSetup(user);
@@ -193,7 +175,6 @@ it("ignores reselecting the same bots in another order but distinguishes All", a
   expect(apply).toBeDisabled();
   await user.click(panel.getByRole("checkbox", { name: "All" }));
   expect(apply).toBeEnabled();
-  expect(panel.queryByText(/restart|reconnect/iu)).not.toBeInTheDocument();
   await user.click(apply);
   expect(app.run.mock.calls).toEqual([
     ["computer_apply", { setup: { scopes: 2, bot_ids: null } }],
@@ -219,7 +200,6 @@ it("applies only the bots during work even when both sides withhold permissions"
   const apply = panel.getByRole("button", { name: "Apply changes" });
   expect(apply).toBeDisabled();
   await user.click(panel.getByRole("checkbox", { name: "Helper" }));
-  expect(panel.queryByText(/restart|reconnect/iu)).not.toBeInTheDocument();
 
   let finish: (() => void) | undefined;
   app.run.mockImplementationOnce(
@@ -260,7 +240,6 @@ it("saves permissions on a stopped node without starting it", async () => {
   const panel = open(STOPPED);
   await user.click(await panel.findByRole("button", { name: "Change access" }));
   await user.click(panel.getByRole("checkbox", { name: "Browser" }));
-  expect(panel.queryByText(/restart|reconnect/iu)).not.toBeInTheDocument();
   app.info.mockResolvedValue({ ...STOPPED, scopes: 10, granted_scopes: 10 });
   await user.click(panel.getByRole("button", { name: "Apply changes" }));
   expect(app.run.mock.calls).toEqual([
@@ -275,22 +254,16 @@ it("saves permissions on a stopped node without starting it", async () => {
   expect(panel.getByRole("button", { name: "Start node" })).toBeEnabled();
 });
 
-it("warns only for the interruption the running node would actually need", async () => {
+it("keeps edited access through a declined review of a running node", async () => {
   const user = userEvent.setup();
   const panel = open({ ...STOPPED, state: "ready" });
   await user.click(await panel.findByRole("button", { name: "Change access" }));
   const apply = panel.getByRole("button", { name: "Apply changes" });
-  expect(panel.queryByText(/restart|reconnect/iu)).not.toBeInTheDocument();
   await user.click(panel.getByRole("checkbox", { name: "Shell" }));
-  expect(panel.getByText(/may reconnect/iu)).toBeVisible();
-  expect(panel.queryByText(/restart/iu)).not.toBeInTheDocument();
   await user.click(panel.getByRole("checkbox", { name: "Browser" }));
-  expect(panel.getByText(/restarts the node and ends/iu)).toBeVisible();
-  expect(panel.queryByText(/reconnect/iu)).not.toBeInTheDocument();
   const writer = panel.getByRole("checkbox", { name: "Writer" });
   await user.click(writer);
   expect(apply).toBeDisabled();
-  expect(panel.queryByText(/restart|reconnect/iu)).not.toBeInTheDocument();
   await user.click(writer);
   app.run.mockRejectedValueOnce("cancelled");
   await user.click(apply);
@@ -402,7 +375,6 @@ it("requires an explicit restart for a running node with a new home folder", asy
   const user = userEvent.setup();
   const panel = open({ ...STOPPED, needs_review: true, state: "ready" });
   await user.click(await panel.findByRole("button", { name: "Change access" }));
-  expect(panel.getByText(/Restarting the node ends/u)).toBeVisible();
   await user.click(panel.getByRole("button", { name: "Allow and restart" }));
   expect(app.run.mock.calls).toEqual([
     ["computer_start", { setup: { scopes: 2, bot_ids: [2] } }],
@@ -452,7 +424,7 @@ it("shows the access of now when the app refuses an outdated one", async () => {
     ["computer_apply", { setup: { scopes: 3, bot_ids: [2] } }],
   ]);
   expect(await panel.findByRole("alert")).toHaveTextContent(
-    "Check what is shown now, then try again.",
+    "Access or pairing may have changed.",
   );
   expect(panel.getByRole("button", { name: "Start node" })).toBeEnabled();
   expect(
@@ -464,7 +436,7 @@ it("starts nothing without the home folder, until it is back", async () => {
   const user = userEvent.setup();
   const panel = await openSetup(user, { ...FRESH, home_available: false });
   expect(await panel.findByRole("alert")).toHaveTextContent(
-    "Your home folder cannot be used right now.",
+    "Your home folder cannot be used.",
   );
   expect(panel.getByRole("button", { name: "Allow and start" })).toBeDisabled();
   expect(panel.getByRole("button", { name: "Cancel" })).toBeEnabled();
@@ -487,7 +459,7 @@ it("offers one recovery if the home folder disappears during start", async () =>
   app.run.mockRejectedValue("folder");
   await user.click(start);
   expect(await panel.findByRole("alert")).toHaveTextContent(
-    "Your home folder cannot be used right now.",
+    "Your home folder cannot be used.",
   );
   expect(start).toBeDisabled();
   app.info.mockResolvedValue(STOPPED);

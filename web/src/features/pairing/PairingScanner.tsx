@@ -26,11 +26,9 @@ const PAIRING_CODE = /^(https?:\/\/[^/\s?#@\\]+)\/#pair=[0-9a-fA-F]{64}$/u;
 
 export function PairingScanner({
   onPair,
-  keyNotice,
   children,
 }: {
   readonly onPair: (input: string) => void;
-  readonly keyNotice: string;
   readonly children: ReactNode;
 }) {
   const [scan, setScan] = useState<Scan | null>(null);
@@ -54,9 +52,7 @@ export function PairingScanner({
       if (!match) {
         fail("Not a pairing code. Scan the code from Pair another device.");
       } else if (match[1] !== window.location.origin) {
-        fail(
-          "This code is for a different server. Check the address and try again.",
-        );
+        fail("This code is for a different server.");
       } else {
         setScan({ step: "confirm", link: text });
       }
@@ -69,7 +65,7 @@ export function PairingScanner({
         else if (result.error === "cancelled") setScan(null);
         else if (result.error === "denied") {
           fail(
-            "Camera access denied. Allow access and try again, use a photo or paste the link.",
+            "Camera access denied. Allow it, use a photo or paste the link.",
           );
         } else {
           fail("Live camera unavailable. Use a photo or paste the link.");
@@ -132,39 +128,29 @@ export function PairingScanner({
                 if (file) setScan({ step: "photo", file });
               }}
             />
-            <div className="flex flex-col gap-1">
-              <Button variant="outline" onClick={() => picker.current?.click()}>
-                <Camera aria-hidden="true" className="size-4" />
-                Use a photo
-              </Button>
-              <p className="text-xs text-muted-foreground">
-                Photos are read on this device. Keep any saved copy private.
-              </p>
-            </div>
+            <Button variant="outline" onClick={() => picker.current?.click()}>
+              <Camera aria-hidden="true" className="size-4" />
+              Use a photo
+            </Button>
           </>
         ) : null}
       </div>
       {scan !== null ? (
-        <DialogContent className="pairing-width gap-4">
+        <DialogContent
+          {...(scan.step === "camera" ? { "aria-describedby": undefined } : {})}
+          className="pairing-width gap-4"
+        >
           <DialogHeader>
             <DialogTitle>
               {scan.step === "confirm" ? "Pair this device?" : "Scan QR code"}
             </DialogTitle>
-            <DialogDescription role="status" className="wrap-anywhere">
-              {scan.step === "confirm" ? (
-                <>
-                  Only pair with a code from your own device on{" "}
-                  <strong>{window.location.origin}</strong>.
-                </>
-              ) : scan.step === "photo" ? (
-                "Reading photo…"
-              ) : (
-                <>
-                  Point the camera at the code from{" "}
-                  <strong>Pair another device</strong> on your signed-in device.
-                </>
-              )}
-            </DialogDescription>
+            {scan.step === "camera" ? null : (
+              <DialogDescription role="status" className="wrap-anywhere">
+                {scan.step === "confirm"
+                  ? window.location.origin
+                  : "Reading photo…"}
+              </DialogDescription>
+            )}
           </DialogHeader>
           {scan.step === "camera" ? (
             <video
@@ -176,9 +162,6 @@ export function PairingScanner({
                 aspect-square w-full rounded-xl bg-surface-sunken object-cover
               "
             />
-          ) : null}
-          {scan.step === "confirm" ? (
-            <p className="text-sm text-muted-foreground">{keyNotice}</p>
           ) : null}
           <DialogFooter>
             <DialogClose asChild>

@@ -379,9 +379,7 @@ describe("node grants", () => {
       ).toBeDisabled();
       // Its last known state may be stale by now, so it is not repeated.
       expect(details.queryByText("Online")).not.toBeInTheDocument();
-      expect(
-        details.getByText("Unknown while the engine is offline"),
-      ).toBeVisible();
+      expect(details.getByText("Unknown")).toBeVisible();
       await closeDialog(user);
     }
     for (const [name, button, submit] of [
@@ -1091,10 +1089,10 @@ describe("a node linked with the device that set it up", () => {
     });
   });
 
-  it("is started only at its own computer, and leaves its device paired", async () => {
+  it("is started only at its own computer", async () => {
     const user = userEvent.setup();
     render(<NodesPage engine={linked(studio)} />);
-    const start = "Start it from the croffle menu on that computer.";
+    const start = "Start it from the Croffle menu on that computer.";
     const attic = await openDialog(user, "Attic", "Details");
     expect(within(attic).queryByText(start)).not.toBeInTheDocument();
     await closeDialog(user);
@@ -1103,38 +1101,13 @@ describe("a node linked with the device that set it up", () => {
     expect(
       screen.queryByRole("button", { name: /start|set up/iu, hidden: true }),
     ).not.toBeInTheDocument();
-
-    await user.click(within(details).getByRole("button", { name: "Revoke" }));
-    expect(
-      screen.getByRole("dialog", { name: "Revoke Studio?" }),
-    ).toHaveAccessibleDescription(/device Safari on macOS stays paired/);
-  });
-
-  it("explains Browser and MCP before its approval too", async () => {
-    const user = userEvent.setup();
-    render(
-      <NodesPage
-        engine={linked({ ...studio, scopes: 0, online: true, supported: 31 })}
-      />,
-    );
-    const pending = await openDialog(user, "Studio", "Review");
-    expect(pending).toHaveTextContent(
-      "Only what is also allowed on that computer works.",
-    );
-    const review = within(pending);
-    await user.click(review.getByText("About Browser and MCP"));
-    expect(
-      review.getByText(/Browser lets bots use this node's own/),
-    ).toBeVisible();
-    expect(review.getByText(/MCP lets bots use the MCP servers/)).toBeVisible();
   });
 
   it("tells which granted scopes its computer does not offer", async () => {
     const user = userEvent.setup();
     const online = { ...studio, effective: 2, online: true };
     const { rerender } = render(<NodesPage engine={linked(online)} />);
-    const note =
-      "Not allowed or not available on that computer, so still off: Shell.";
+    const note = "Unavailable on that computer: Shell.";
     const short = "Not available: Shell";
     expect(row("Studio")).toHaveTextContent(short);
     // Paired by hand, it may lack a scope for other reasons.

@@ -3,7 +3,6 @@ import { useRef, useState } from "react";
 
 import { inAndroidApp } from "../../android";
 import { inDesktopApp } from "../../desktop";
-import { inIosApp } from "../../ios";
 import { canChangeServer } from "../../server";
 import {
   Button,
@@ -43,13 +42,7 @@ export function useDisconnect({
 }: Props & { readonly mobile?: boolean }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const android = inAndroidApp();
-  const inApp = android || canChangeServer() || inDesktopApp();
-  const keyPlace = android
-    ? "this Android device"
-    : inIosApp()
-      ? "Keychain"
-      : "this computer";
+  const inApp = inAndroidApp() || canChangeServer() || inDesktopApp();
   // A bot may bring the question up; only the user answers it.
   useLocalAction("open_disconnect", () => {
     navigate("settings", null, "replace");
@@ -85,6 +78,7 @@ export function useDisconnect({
         </DialogTrigger>
       )}
       <DialogContent
+        {...(node === null ? { "aria-describedby": undefined } : {})}
         onCloseAutoFocus={(event) => {
           if (button.current !== null) {
             event.preventDefault();
@@ -96,15 +90,11 @@ export function useDisconnect({
           <DialogTitle>
             {inApp ? "Disconnect this app?" : "Disconnect this browser?"}
           </DialogTitle>
-          <DialogDescription>
-            {inApp
-              ? `This app removes its device key for this server from ${keyPlace}`
-              : "This browser forgets its device key"}{" "}
-            and needs a new pairing link to reconnect.{" "}
-            {node === null
-              ? "To cut off its access on the engine as well, revoke it in Settings → Devices first."
-              : `The node on this computer, ${node}, stops and has to be set up again after pairing. The device and its node stay listed on the engine until the device is revoked. To remove both now, revoke it in Settings → Devices instead.`}
-          </DialogDescription>
+          {node === null ? null : (
+            <DialogDescription>
+              You must set up the node {node} again.
+            </DialogDescription>
+          )}
         </DialogHeader>
         <DialogFooter>
           <DialogClose asChild>

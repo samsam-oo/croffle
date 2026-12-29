@@ -451,7 +451,6 @@ describe("DevicesList", () => {
     });
     expect(within(confirm).getByText("192.0.2.44")).toBeVisible();
     expect(timeIn(confirm, CONNECTED)).toBeInTheDocument();
-    expect(confirm).toHaveAccessibleDescription(/loses access right away/);
     expect(confirm).not.toHaveTextContent("This device");
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(onRevoke).not.toHaveBeenCalled();
@@ -465,7 +464,6 @@ describe("DevicesList", () => {
       screen.getByRole("button", { name: "Revoke Chrome on macOS" }),
     );
     const own = screen.getByRole("dialog", { name: "Revoke Chrome on macOS?" });
-    expect(own).toHaveAccessibleDescription(/the device you are using/);
     expect(within(own).getByText("This device")).toBeVisible();
     expect(within(own).getByText("No connection recorded")).toBeVisible();
     await user.click(within(own).getByRole("button", { name: "Revoke" }));
@@ -506,7 +504,7 @@ describe("DevicesList", () => {
     await user.click(screen.getByRole("button", { name: "Revoke MacBook" }));
     expect(
       screen.getByRole("dialog", { name: "Revoke MacBook?" }),
-    ).toHaveAccessibleDescription(/device Safari on macOS stays paired/);
+    ).toBeVisible();
     expect(document.body).not.toHaveTextContent(/410\d/);
   });
 

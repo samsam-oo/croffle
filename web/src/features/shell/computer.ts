@@ -63,12 +63,12 @@ function isFresh(state: string): boolean {
 
 /** The same failure can be reported by a start and by the next snapshot. */
 export const HOME_PROBLEM =
-  "Your home folder cannot be used right now. Check that you can open it.";
+  "Your home folder cannot be used. Check that you can open it.";
 
 function describe(code: string): string {
   switch (code) {
     case "unpaired":
-      return "Pair this app with your server first. Then you can set up the node here.";
+      return "Pair this app with your server first.";
     case "unavailable":
       return "No answer from the server. Check the connection and try again.";
     case "invalid":
@@ -78,11 +78,11 @@ function describe(code: string): string {
     case "unsupported":
       return "Your server or this app may need an update.";
     case "forbidden":
-      return "The access or the pairing may have changed. Check what is shown now, then try again.";
+      return "Access or pairing may have changed. Check it and try again.";
     case "limited":
       return "Too many tries. Wait a minute, then try again.";
     case "store":
-      return "The app could not save or open the node's key on this computer. Try again.";
+      return "The app could not save or open the node's key. Try again.";
     case "removed":
       return "The server no longer accepts this node. Set it up again.";
     case "orphan":

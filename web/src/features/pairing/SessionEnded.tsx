@@ -28,8 +28,8 @@ export function SessionEnded({
           </h1>
           <p className="text-base text-muted-foreground">
             {suspended
-              ? "Contact an administrator to restore access, then reload. This device is still paired."
-              : "This tab no longer has the saved pairing. Reload to use the current pairing or pair again."}
+              ? "Contact an administrator to restore access, then reload."
+              : "Reload to use the current pairing or pair again."}
           </p>
         </div>
         {engine.error === null ? null : (
@@ -40,8 +40,7 @@ export function SessionEnded({
         {suspended && offer.needsConsent ? (
           <section aria-label="Pairing link" className="flex flex-col gap-3">
             <p className="text-sm text-muted-foreground">
-              Pair again with the link you opened? This will replace the saved
-              pairing. You’ll need a new link to switch back.
+              Pair again with the link you opened?
             </p>
             <div className="flex gap-2">
               <Button variant="secondary" onClick={offer.dismiss}>

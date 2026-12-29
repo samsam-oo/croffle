@@ -58,16 +58,6 @@ const CLIPBOARD_PAIR: Readonly<Record<Os, string>> = {
   windows: `Get-Clipboard | ${PROMPT_PAIR.windows}`,
 };
 
-/** Pairs without a background service, to run the node in the terminal. */
-export const TERMINAL_PAIR = `${PAIR_COMMAND} --no-daemon`;
-
-/** Runs a paired node in the terminal until it is stopped there. */
-export const TERMINAL_RUN: Readonly<Record<Os, string>> = {
-  linux: "croffle run",
-  macos: `${MACOS_AI_OFF}croffle run`,
-  windows: "croffle run",
-};
-
 /**
  * AI screen control on a Mac runs from the expanded croffle bundle, a folder
  * with the croffle CLI next to the signed CuaDriver.app. These lines run

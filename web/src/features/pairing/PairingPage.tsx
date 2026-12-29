@@ -3,7 +3,6 @@ import { useId, useState, type ReactNode, type SubmitEvent } from "react";
 
 import { inAndroidApp } from "../../android";
 import { inDesktopApp } from "../../desktop";
-import { inIosApp } from "../../ios";
 import { canChangeServer, useServerSetup } from "../../server";
 import { Button, Input } from "../../ui";
 import { Problem } from "../settings/Problem";
@@ -62,14 +61,6 @@ export function PairingPage({
   // leave behind the connection request this tab is holding.
   const manual = inApp || connecting;
   const showForm = manual || paste === "open";
-  const keyPlace = inAndroidApp()
-    ? "encrypted on this device"
-    : inIosApp()
-      ? "in Keychain"
-      : "on this computer";
-  const keyNotice = inApp
-    ? `This app keeps its device key ${keyPlace} until you disconnect or revoke it.`
-    : "This browser keeps its device key until you disconnect or revoke it.";
 
   return (
     <main
@@ -100,27 +91,19 @@ export function PairingPage({
               )}
             </div>
             <div className="flex flex-col gap-2">
-              {manual ? (
+              {connecting ? (
                 <p className="text-base text-muted-foreground">
-                  {connecting
-                    ? "An app wants to connect to one of your bots. Sign in first, then decide."
-                    : "New here? Paste your sign-up link to create an account."}
+                  An app wants to connect to one of your bots.
                 </p>
-              ) : (
-                <p className="text-base font-medium">
-                  Open your sign-up link in this browser to create your account.
-                  Need a link? Ask an admin for an invitation.
-                </p>
-              )}
+              ) : null}
               <p className="text-sm text-muted-foreground">
-                Already have an account? On your signed-in device, choose{" "}
-                <strong>Settings → Devices → Pair another device</strong>. Then
-                scan the QR code or paste the link here.
+                On your signed-in device, choose{" "}
+                <strong>Settings → Devices → Pair another device</strong>.
               </p>
             </div>
             {showForm ? null : <Problem>{error}</Problem>}
             {manual || paste !== "open" ? (
-              <PairingScanner keyNotice={keyNotice} onPair={onPair}>
+              <PairingScanner onPair={onPair}>
                 {manual ? null : (
                   <Button
                     className="flex-1"
@@ -139,7 +122,6 @@ export function PairingPage({
               <LinkForm
                 error={error}
                 onPair={onPair}
-                keyNotice={keyNotice}
                 close={
                   manual
                     ? null
@@ -183,10 +165,7 @@ function ServerSetup({ manual }: { readonly manual: boolean }) {
         Server setup
       </summary>
       <div className="flex flex-col gap-3 pt-2">
-        <p>
-          To set up the first owner or pair another device for that account, run
-          this on the engine host:
-        </p>
+        <p>Run this on the engine host:</p>
         <code
           className="
             rounded-xl bg-surface-sunken px-4 py-3 font-mono text-sm
@@ -200,13 +179,12 @@ function ServerSetup({ manual }: { readonly manual: boolean }) {
           {android ? null : (
             <>
               Replace <code>{"<engine-origin>"}</code> with the server address
-              shown here, including the scheme and port.{" "}
+              shown here.{" "}
             </>
           )}
           {manual
             ? "Then paste the printed link above."
-            : "Then open the printed link in this browser."}{" "}
-          Keep it private. It works once, for five minutes.
+            : "Then open the printed link in this browser."}
         </p>
       </div>
     </details>
@@ -217,18 +195,15 @@ function ServerSetup({ manual }: { readonly manual: boolean }) {
 function LinkForm({
   error,
   onPair,
-  keyNotice,
   close,
 }: {
   readonly error: string | null;
   readonly onPair: (input: string) => void;
-  readonly keyNotice: string;
   readonly close: (() => void) | null;
 }) {
   const [value, setValue] = useState("");
   const [missing, setMissing] = useState(false);
   const fieldId = useId();
-  const hintId = useId();
   const errorId = useId();
   const problem = missing ? "Paste a pairing link or token first." : error;
 
@@ -262,16 +237,13 @@ function LinkForm({
           autoCorrect="off"
           spellCheck={false}
           aria-invalid={problem === null ? undefined : true}
-          aria-describedby={problem === null ? hintId : `${errorId} ${hintId}`}
+          aria-describedby={problem === null ? undefined : errorId}
           onChange={(event) => {
             setValue(event.target.value);
             setMissing(false);
           }}
         />
         <Problem id={errorId}>{problem}</Problem>
-        <p id={hintId} className="text-xs text-muted-foreground">
-          Links work once and expire after five minutes. {keyNotice}
-        </p>
       </div>
       <div className="flex flex-wrap gap-3">
         <Button type="submit" className="flex-1">

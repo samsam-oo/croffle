@@ -161,9 +161,7 @@ it("on Android, discards a cancelled photo even if it finishes after a newer sca
   await upload();
   expect(screen.getByRole("alert")).toHaveTextContent(/couldn’t read/i);
   await upload();
-  expect(screen.getByRole("dialog")).toHaveTextContent(
-    "encrypted on this device",
-  );
+  expect(button("Pair device")).toBeVisible();
   await act(async () => {
     finish(`${ORIGIN}/#pair=${"cd".repeat(32)}`);
     await first;

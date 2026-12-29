@@ -18,7 +18,6 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -39,8 +38,6 @@ import {
   isLoopback,
   issueInvite,
   pairCommand,
-  TERMINAL_PAIR,
-  TERMINAL_RUN,
 } from "./invite";
 
 /** What adding a node needs of the engine. */
@@ -202,41 +199,6 @@ function Caution({ children }: { readonly children: ReactNode }) {
   );
 }
 
-/** What AI screen control risks and what its bundle holds. */
-function AiControlRisk() {
-  return (
-    <>
-      <Caution>
-        The AI can take screenshots of everything on this Mac’s screen,
-        passwords and messages included, and send them to its provider
-        (Anthropic or OpenAI). By default, it can click and type anywhere on the
-        desktop without asking.
-      </Caution>
-      <p className="text-xs text-muted-foreground">
-        The Mac bundle includes the croffle command and Cua Driver (MIT, by Cua)
-        as CuaDriver.app, signed by Cua. Keep both in the same folder. croffle
-        checks the app’s signature before using it.
-      </p>
-    </>
-  );
-}
-
-/** The steps AI screen control needs after pairing. */
-function AiControlSetup() {
-  return (
-    <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm">
-      <li>
-        On the Mac, allow Accessibility and {"Screen & System Audio Recording"}{" "}
-        for Cua Driver when it asks. Both are in System Settings.
-      </li>
-      <li>
-        Under Nodes, grant this node Screen. To approve each screenshot and
-        click, set the bot’s Computer use approval to Manual.
-      </li>
-    </ol>
-  );
-}
-
 /**
  * The dialog body. It is mounted only while the dialog is open, so closing
  * the dialog drops the link, and opening it again asks for a new one.
@@ -338,25 +300,12 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
     );
   };
 
-  const refusedCommand =
-    "The browser refused to copy. Select the command and copy it yourself.";
-  const copyPairCommand = canCopy
+  const copyCommand = canCopy
     ? (command: string) => {
         copy(
           command,
-          method === "clipboard"
-            ? "Command copied. Paste it into the terminal, but do not press Enter yet."
-            : "Command copied. Paste it into the terminal and press Enter.",
-          refusedCommand,
-        );
-      }
-    : null;
-  const copyServiceCommand = canCopy
-    ? (command: string) => {
-        copy(
-          command,
-          "Command copied. Paste it into the terminal and press Enter.",
-          refusedCommand,
+          "Command copied.",
+          "Couldn’t copy. Select the command and copy it.",
         );
       }
     : null;
@@ -389,9 +338,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
       );
       break;
     case "expired":
-      linkStatus = (
-        <Caution>This link expired. Get a new one to continue.</Caution>
-      );
+      linkStatus = <Caution>This link expired.</Caution>;
       break;
     case "failed":
       linkStatus = <Caution>{invite.reason}</Caution>;
@@ -400,10 +347,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
       linkStatus = (
         <p className="flex items-start gap-2 text-sm text-foreground">
           <Check aria-hidden="true" className="size-4 shrink-0 text-success" />
-          <span>
-            The node is paired and waits for approval. Choose Done, then Review
-            under Nodes.
-          </span>
+          <span>The node is paired and waits for approval.</span>
         </p>
       );
       break;
@@ -421,10 +365,6 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
           <Monitor aria-hidden="true" className="size-5" />
           Add node
         </DialogTitle>
-        <DialogDescription className="sr-only">
-          Pair a computer with a one-time link, then approve its access in
-          Nodes. The commands never contain the link.
-        </DialogDescription>
       </DialogHeader>
       <div
         className="
@@ -434,11 +374,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
         "
       >
         {loopback ? (
-          <Caution>
-            This link only works on this computer. To pair another computer,
-            open croffle at an address it can reach instead of a loopback
-            address.
-          </Caution>
+          <Caution>This link only works on this computer.</Caution>
         ) : null}
         <Step number={1} title="Computer setup">
           <Choices
@@ -461,7 +397,6 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
               }}
             />
           ) : null}
-          {aiControl ? <AiControlRisk /> : null}
           <Choices
             label="How the node reads the link"
             options={METHODS}
@@ -473,106 +408,62 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
           />
           {method === "clipboard" && os === "linux" ? (
             <p className="text-xs text-muted-foreground">
-              Clipboard needs wl-paste, xclip, or xsel in bash or zsh. Over SSH
-              or without a desktop, use Terminal prompt.
+              Clipboard needs wl-paste, xclip, or xsel.
             </p>
           ) : null}
         </Step>
         <Step number={2} title="Pair in the terminal">
           <p className="text-sm text-muted-foreground">
             {aiControl
-              ? "On macOS 14 or later, open Terminal on the Mac itself, not over SSH, in the expanded bundle folder with croffle and CuaDriver.app. Nothing to build."
-              : "Open a terminal in a trusted croffle checkout. Building the croffle command requires Rust’s cargo; there are no published binaries."}
+              ? "On the Mac itself, open Terminal in the Mac bundle folder."
+              : "Open a terminal in a Croffle checkout, with Rust’s cargo installed."}
           </p>
-          {canCopy ? null : (
-            <p className="text-sm text-muted-foreground">
-              Outside HTTPS or localhost, select and copy the text yourself. Use
-              Show link to copy the link.
-            </p>
-          )}
           <p className="text-sm">
-            {method === "clipboard" ? (
-              <>
-                Paste the command.{" "}
-                <strong className="font-semibold">
-                  Before pressing Enter,
-                </strong>{" "}
-                {canCopy ? "choose Copy link" : "copy the one-time link"}. Press
-                Enter and leave the clipboard unchanged until pairing finishes.
-              </>
-            ) : (
-              <>
-                Paste the command and press Enter. When prompted, copy the link,
-                paste it and press Enter. The link appears on screen but stays
-                out of shell history.
-              </>
-            )}
+            {method === "clipboard"
+              ? `Paste the command, ${canCopy ? "choose Copy link" : "copy the link"}, then press Enter.`
+              : "Run the command, then paste the link."}
           </p>
           {aiControl ? (
             <>
               <Command
                 label="Pair (first time only)"
                 command={MACOS_BUNDLE_PAIR[method]}
-                onCopy={copyPairCommand}
+                onCopy={copyCommand}
               />
               <Command
                 label="Already paired (no link needed)"
                 command={MACOS_BUNDLE_SERVICE}
-                onCopy={copyServiceCommand}
+                onCopy={copyCommand}
               />
-              <p className="text-xs text-muted-foreground">
-                If this Mac’s node is running in a terminal, stop it there
-                first.
-              </p>
-              <p className="text-sm">
-                The node then runs in the background and starts again when you
-                sign in to that Mac. It runs from this folder, so keep the
-                folder where it is.
-              </p>
             </>
           ) : (
             <>
               <Command
                 label="Install and pair"
                 command={installAndPairCommand(os, method)}
-                onCopy={copyPairCommand}
+                onCopy={copyCommand}
               />
               <Command
                 label="Pair only (already installed)"
                 command={pairCommand(os, method)}
-                onCopy={copyPairCommand}
+                onCopy={copyCommand}
               />
-              <p className="text-xs text-muted-foreground">
-                If the link expires during installation, get a new link and use
-                Pair only. Neither command contains the link.
-              </p>
-              <p className="text-sm">
-                The node then runs in the background and starts again when{" "}
-                {os === "linux"
-                  ? "that computer starts, even before you sign in"
-                  : "you sign in to that computer"}
-                . To run it only in the terminal, use{" "}
-                <code>{TERMINAL_PAIR}</code>, then{" "}
-                <code>{TERMINAL_RUN[os]}</code>.
-              </p>
             </>
           )}
         </Step>
         <Step number={3} title="Approve access">
-          <p className="text-sm text-muted-foreground">
-            Choose Review under Nodes. The computer can’t act until you approve
-            its permissions. With Files access, bots can read and change files
-            in your home folder. Shell commands
-            {aiControl ? " and AI screen control" : ""} can go beyond it.
-          </p>
-          {aiControl ? <AiControlSetup /> : null}
+          {aiControl ? (
+            <p className="text-sm">
+              On the Mac, allow Accessibility and{" "}
+              {"Screen & System Audio Recording"} for Cua Driver.
+            </p>
+          ) : null}
+          <p className="text-sm">Choose Review under Nodes.</p>
           {os === "windows" ? (
             <p className="text-xs text-muted-foreground">
-              To share this PC’s main display, include screen in{" "}
-              <code>CROFFLE_NODE_SCOPES</code>, run{" "}
-              <code>croffle daemon install</code> in the same terminal, and
-              grant Screen under Nodes. Approve each viewing and control session
-              on the PC. Press Ctrl+Alt+F8 there to stop built-in sharing.
+              To share the screen, include screen in{" "}
+              <code>CROFFLE_NODE_SCOPES</code> and run{" "}
+              <code>croffle daemon install</code> in the same terminal.
             </p>
           ) : null}
         </Step>
@@ -615,10 +506,8 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
                 if (link !== null) {
                   copy(
                     link,
-                    method === "clipboard"
-                      ? "Link copied. Press Enter in the terminal now."
-                      : "Link copied. Paste it at the prompt and press Enter.",
-                    "The browser refused to copy. Use Show link and copy it yourself.",
+                    "Link copied.",
+                    "Couldn’t copy. Use Show link and copy it.",
                   );
                 }
               }}
@@ -689,6 +578,7 @@ export function AddNode({ engine }: { readonly engine: AddNodeEngine }) {
         </Button>
       </DialogTrigger>
       <DialogContent
+        aria-describedby={undefined}
         className="max-h-full node-dialog-width gap-0 overflow-hidden p-0"
         onKeyDown={(event) => {
           // The Settings window underneath has its own keyboard shortcuts.

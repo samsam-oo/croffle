@@ -197,27 +197,6 @@ describe("Add node", () => {
     ).toBeInTheDocument();
   });
 
-  it("says pairing keeps the node running in the background and how to avoid it", async () => {
-    const user = userEvent.setup();
-    render(<AddNode engine={fakeEngine()} />);
-    const dialog = await openDialog(user);
-
-    for (const [os, run, when] of [
-      ["Linux", "croffle run", "that computer starts, even before you sign in"],
-      [
-        "macOS",
-        "CROFFLE_CUA_DRIVER= croffle run",
-        "you sign in to that computer",
-      ],
-      ["Windows", "croffle run", "you sign in to that computer"],
-    ] as const) {
-      await user.click(within(dialog).getByRole("button", { name: os }));
-      expect(dialog).toHaveTextContent(
-        `runs in the background and starts again when ${when}. To run it only in the terminal, use croffle pair --no-daemon, then ${run}.`,
-      );
-    }
-  });
-
   it("keeps AI screen control off unless chosen, and only offers it on macOS", async () => {
     const user = userEvent.setup();
     render(<AddNode engine={fakeEngine()} />);
@@ -246,7 +225,6 @@ describe("Add node", () => {
         ).getByText(pair, { selector: "code" }),
       ).toBeInTheDocument();
     }
-    expect(dialog).not.toHaveTextContent(/send them to its provider/);
     expect(dialog).not.toHaveTextContent(/Cua ?Driver|--computer-use/);
 
     for (const os of ["Linux", "Windows"]) {
@@ -303,17 +281,6 @@ describe("Add node", () => {
     expect(dialog).not.toHaveTextContent(
       /cargo|install-macos|\/Applications|checkout|permissions grant/,
     );
-    expect(dialog).toHaveTextContent(
-      /screenshots of everything on this Mac’s screen.*send them to its provider.*click and type anywhere on the desktop without asking/,
-    );
-    expect(dialog).toHaveTextContent(
-      /runs in the background and starts again when you sign in to that Mac\..*keep the folder where it is/,
-    );
-    // The terminal-only lines name the plain croffle, not the bundled one.
-    expect(dialog).not.toHaveTextContent("--no-daemon");
-    expect(dialog).toHaveTextContent(
-      /allow Accessibility and Screen & System Audio Recording for Cua Driver.*grant this node Screen/,
-    );
     expect(within(dialog).queryAllByRole("link")).toEqual([]);
     for (const command of commands(dialog)) {
       expect(command).not.toContain("://");
@@ -332,7 +299,7 @@ describe("Add node", () => {
       "./croffle daemon install --computer-use",
     );
     expect(within(dialog).getByRole("status")).toHaveTextContent(
-      "Command copied. Paste it into the terminal and press Enter.",
+      "Command copied.",
     );
 
     // Turning it off restores the plain install line.

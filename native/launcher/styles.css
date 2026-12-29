@@ -208,6 +208,10 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+.lead:empty {
+  margin-top: 0;
+}
+
 form {
   display: flex;
   flex-direction: column;

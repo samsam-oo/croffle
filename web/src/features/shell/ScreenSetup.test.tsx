@@ -319,7 +319,6 @@ it("distinguishes granted Cua permissions from verified capture", async () => {
   );
   expect(driver).not.toHaveTextContent("Ready");
   expect(within(driver).queryByRole("button")).not.toBeInTheDocument();
-  expect(panel.queryByText("Can finish later")).not.toBeInTheDocument();
 
   mac.status.mockResolvedValue(READY);
   comeBack();

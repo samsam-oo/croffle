@@ -11,33 +11,17 @@
 
 import { readQrPhoto, scanQr } from "./scan.js";
 
-const PAIRED_HINT = "Already paired? The address is enough.";
-
 const TEXT = {
-  setup: {
-    title: "Connect to your server",
-    lead: () => "Scan a QR code or paste your pairing link.",
-    hint: PAIRED_HINT,
-  },
-  edit: {
-    title: "Change server",
-    lead: () => "Scan a QR code or paste your pairing link.",
-    hint: PAIRED_HINT,
-  },
-  failed: {
-    title: "Couldn’t connect",
-    lead: () => "Try again or use a different address.",
-    hint: "",
-  },
+  setup: { title: "Connect to your server" },
+  edit: { title: "Change server" },
+  failed: { title: "Couldn’t connect" },
   pair: {
     title: "Connect to your server",
     lead: (name) => `Scan a QR code or paste a pairing link for ${name}.`,
-    hint: "",
   },
   pair_failed: {
     title: "Couldn’t pair",
     lead: (name) => `Scan a new QR code or paste a new link for ${name}.`,
-    hint: "",
   },
 };
 
@@ -130,11 +114,11 @@ function describe(code, entered) {
     case "qr_invalid":
       return "That isn’t a device pairing code. Scan the code from Pair another device.";
     case "qr_unreadable":
-      return "Couldn’t read a QR code. Try a clearer photo or paste the pairing link.";
+      return "Couldn’t read a QR code. Try a clearer photo or paste the link.";
     case "clipboard_invalid":
-      return "Copy the full link, including the server address and #pair=. For an address alone, use Ctrl+V.";
+      return "Copy the full link, including #pair=. For an address alone, use Ctrl+V.";
     case "clipboard_unavailable":
-      return "Couldn’t read the clipboard. Copy your link and press Ctrl+V in Server address.";
+      return "Couldn’t read the clipboard. Press Ctrl+V in Server address.";
     case "empty":
       return "Paste a pairing link or enter an address.";
     case "invalid":
@@ -160,14 +144,14 @@ function describe(code, entered) {
       return "This address answered, but not as a Croffle server.";
     case "not_loaded":
       if (isWindows()) {
-        return "The server page didn’t start in 12 seconds. Check your connection and choose Connect. If it keeps failing, check for engine and WebView2 updates.";
+        return "The server page didn’t load. Check your connection and choose Connect.";
       }
       return "Croffle didn’t load. Check the connection and try again.";
     case "pairing_required":
       return "This device isn’t paired yet. Paste the full pairing link.";
     case "not_paired":
       if (isWindows()) {
-        return "This link may be used, expired or for a node. Get a new device link and use it within 5 minutes.";
+        return "This link may be used, expired or for a node. Get a new device link.";
       }
       return "Pairing didn’t finish. The link may be used or expired.";
     default:
@@ -189,7 +173,6 @@ function showError(code, entered = null) {
 /** Follows the field: no old error, where it leads, and the way back. */
 function readField() {
   if (scanned) {
-    byId("lead").textContent = scanned.previousLead;
     connectButton.removeAttribute("aria-describedby");
     scanned = null;
   }
@@ -199,7 +182,7 @@ function readField() {
   }
   const typed = field.value.trim().toLowerCase();
   const entered = parse(typed);
-  let hint = TEXT[mode].hint;
+  let hint = "";
   if (entered?.link) {
     hint = `Pairs with ${shortName(entered.origin)}`;
   } else if (
@@ -232,7 +215,7 @@ function showForm(nextMode, address) {
   }
   field.value = address;
   byId("title").textContent = TEXT[mode].title;
-  byId("lead").textContent = TEXT[mode].lead(shortName(address));
+  byId("lead").textContent = TEXT[mode].lead?.(shortName(address)) ?? "";
   backButton.hidden = saved === null || savedUnpaired;
   if (saved !== null) {
     byId("back-label").textContent = `Back to ${shortName(saved)}`;
@@ -336,13 +319,7 @@ function reviewCode(text) {
   }
   field.value = entered.origin;
   readField();
-  const lead = byId("lead");
-  scanned = {
-    link: text,
-    origin: entered.origin,
-    previousLead: lead.textContent,
-  };
-  lead.textContent = "Check that this is your server before connecting.";
+  scanned = { link: text, origin: entered.origin };
   byId("hint").textContent = `Pairs with ${entered.origin}`;
   connectButton.setAttribute("aria-describedby", "hint");
   connectButton.focus();
@@ -363,12 +340,12 @@ scanButton.addEventListener("click", () => {
   photoButton.hidden = false;
   cancelScanButton.focus();
   if (!navigator.mediaDevices?.getUserMedia) {
-    offerPhoto("Take a photo of the QR code or cancel to paste a link.");
+    offerPhoto("Camera unavailable. Use a photo or cancel to paste a link.");
     photo.click();
     return;
   }
   preview.hidden = false;
-  byId("scan-status").textContent = "Point the camera at the QR code.";
+  byId("scan-status").textContent = "";
   stopCamera = scanQr(preview, (result) => {
     if ("text" in result) {
       reviewCode(result.text);
@@ -377,7 +354,7 @@ scanButton.addEventListener("click", () => {
     } else {
       offerPhoto(
         result.error === "denied"
-          ? "Camera access denied. Allow access in Settings, use a photo or cancel to paste a link."
+          ? "Camera access denied. Allow it in Settings or use a photo."
           : "Camera unavailable. Use a photo or cancel to paste a link.",
       );
     }
@@ -385,7 +362,7 @@ scanButton.addEventListener("click", () => {
 });
 
 photoButton.addEventListener("click", () => {
-  offerPhoto("Use a photo of the QR code or cancel to paste a link.");
+  offerPhoto("");
   photo.click();
 });
 

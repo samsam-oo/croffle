@@ -416,8 +416,8 @@ function Fact({
 interface Link {
   /** The node linked with this device, by its name in the list. */
   readonly node: { readonly id: number; readonly name: string } | null;
-  /** The device this node is linked with, likewise. */
-  readonly owner: { readonly name: string; readonly current: boolean } | null;
+  /** The name of the device this node is linked with, likewise. */
+  readonly owner: string | null;
 }
 
 /**
@@ -524,7 +524,7 @@ function DeviceRow({
                 />
               </Fact>
             ) : null}
-            {owner === null ? null : <Fact label="Device">{owner.name}</Fact>}
+            {owner === null ? null : <Fact label="Device">{owner}</Fact>}
             {device.last_connected_at === null ? null : (
               <Fact label="Last connected">
                 <Exact time={device.last_connected_at} />
@@ -573,33 +573,21 @@ interface Target {
   readonly label: string;
 }
 
-/** What revoking an entry does, also to what it is linked with. */
-function consequence(own: boolean, { node, owner }: Link): string {
-  const itself = own
-    ? "This is the device you are using. It loses access right away and has to be paired again."
-    : owner === null
-      ? "It loses access right away. To use it again, pair it with a new link."
-      : `It loses access right away. The device ${owner.name} stays paired. To use the node again, set it up from the croffle menu on ${owner.current ? "this" : "that"} computer.`;
-  return node === null
-    ? itself
-    : `${itself} Its node ${node.name} stops and is removed too, for every bot.`;
-}
-
 /**
  * Asks before revoking `target`, shown with the address and times that tell
  * it apart from entries of the same name.
  */
 function ConfirmRevoke({
   target,
-  link,
+  node,
   own,
   onCancel,
   onConfirm,
   onClosed,
 }: {
   readonly target: Target | null;
-  /** What `target` is linked with now, also when that changed meanwhile. */
-  readonly link: Link;
+  /** The name of the node that goes with `target` as it is linked now. */
+  readonly node: string | null;
   readonly own: boolean;
   readonly onCancel: () => void;
   readonly onConfirm: (id: number) => void;
@@ -615,6 +603,7 @@ function ConfirmRevoke({
     >
       {target === null ? null : (
         <DialogContent
+          {...(node === null ? { "aria-describedby": undefined } : {})}
           onCloseAutoFocus={(event) => {
             // Without a trigger Radix would focus nothing: return focus here.
             event.preventDefault();
@@ -623,7 +612,11 @@ function ConfirmRevoke({
         >
           <DialogHeader>
             <DialogTitle>{`Revoke ${target.label}?`}</DialogTitle>
-            <DialogDescription>{consequence(own, link)}</DialogDescription>
+            {node === null ? null : (
+              <DialogDescription>
+                Its node {node} is removed too.
+              </DialogDescription>
+            )}
           </DialogHeader>
           <div className="flex flex-col gap-2 rounded-xl bg-surface-sunken p-3">
             <div className="flex gap-3">
@@ -742,16 +735,12 @@ export function DevicesList({
   );
   const linkOf = ({ id: of, linked_device_id: ownerId }: Device): Link => {
     const node = nodesByOwner.get(of);
-    const owner = ownerId === undefined ? undefined : labels.get(ownerId);
     return {
       node:
         node === undefined
           ? null
           : { id: node.id, name: labels.get(node.id) ?? deviceName(node) },
-      owner:
-        owner === undefined
-          ? null
-          : { name: owner, current: ownerId === currentId },
+      owner: ownerId === undefined ? null : (labels.get(ownerId) ?? null),
     };
   };
 
@@ -812,10 +801,8 @@ export function DevicesList({
       </SettingsGroup>
       <ConfirmRevoke
         target={pending}
-        link={
-          pending === null
-            ? { node: null, owner: null }
-            : linkOf(pending.device)
+        node={
+          pending === null ? null : (linkOf(pending.device).node?.name ?? null)
         }
         own={pending?.device.id === currentId}
         onCancel={() => {

@@ -37,22 +37,12 @@ import { NODE_STATES } from "./nodeStates";
 import { ScreenNotice, ScreenSetup } from "./ScreenSetup";
 
 const EVERY_SCOPE = SHELL | FILES | SCREEN | BROWSER | MCP;
-/** With any of these a bot can do what the user can, wherever it is. */
-const UNLIMITED = SHELL | SCREEN | MCP;
 
 /** What to know or do about a state, where its name does not say it all. */
 function lead(state: string | undefined, problem: string | null): string {
   switch (state) {
-    case "busy":
-      return "Stopping the node ends the current work.";
     case "removed":
       return "The server no longer accepts this node. Set it up again.";
-    case "orphan":
-      return "Finish setup or cancel it to remove the unfinished node.";
-    case "waiting":
-      return "The node is connected but isn’t sharing anything yet.";
-    case "denied":
-      return "This computer and the server allow different permissions.";
     case "error":
       if (problem === "folder") return "Your home folder could not be used.";
       return problem === "unsupported"
@@ -61,24 +51,6 @@ function lead(state: string | undefined, problem: string | null): string {
     default:
       return "";
   }
-}
-
-/** Who gets what with these choices. The app's own question tells more. */
-function audience({ scopes, access }: Choices): string {
-  let who = "All bots";
-  if (access !== null) {
-    who =
-      access.length === 1
-        ? "The selected bot"
-        : `The ${String(access.length)} selected bots`;
-  }
-  let what = "use a browser on this computer";
-  if ((scopes & UNLIMITED) !== 0) what = "act as you on this computer";
-  else if ((scopes & FILES) !== 0) {
-    what = "read and change files in your home folder";
-    if ((scopes & BROWSER) !== 0) what += " and use a browser";
-  }
-  return `${who} and your paired devices can ${what}.`;
 }
 
 /** What went wrong, and why nothing can start without the home folder. */
@@ -137,10 +109,7 @@ function AccessForm({
           />
           <div className="text-sm">
             <p className="font-semibold">Review access before starting</p>
-            <p>
-              This node now works in your home folder, not the folder it was set
-              up with.
-            </p>
+            <p>This node now works in your home folder.</p>
           </div>
         </div>
       ) : null}
@@ -174,7 +143,7 @@ function AccessForm({
   );
 }
 
-/** What the choices of the form mean, and allowing them. */
+/** What the form still lacks, and allowing its choices. */
 function AccessActions({
   node,
   computer,
@@ -220,7 +189,6 @@ function AccessActions({
       </Button>
     );
   }
-  const NoticeIcon = missing === null ? ShieldCheck : CircleAlert;
   const disabled =
     missing !== null || !computer.home_available || change === "none";
   let action = "Apply changes";
@@ -230,34 +198,24 @@ function AccessActions({
     action = running ? "Allow and restart" : "Allow and start";
   }
 
-  let warning: string | null = null;
-  if (running && !locked && !disabled) {
-    if (change === "local") {
-      warning =
-        "Applying these changes restarts the node and ends its current work.";
-    } else if (change === "server") {
-      warning = "The node may reconnect and interrupt current work.";
-    } else if (change === "setup") {
-      warning = "Restarting the node ends its current work.";
-    }
-  }
-
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex items-start gap-2 text-sm" aria-live="polite">
-        <NoticeIcon
-          aria-hidden="true"
-          className={cn(
-            "mt-0.5 size-4 shrink-0",
-            missing === null ? "text-muted-foreground" : "text-warning",
-          )}
-        />
-        <div>
-          <p>{missing ?? audience(choices)}</p>
-          {warning === null ? null : (
-            <p className="text-muted-foreground">{warning}</p>
-          )}
-        </div>
+      <div
+        className="
+          flex items-start gap-2 text-sm
+          empty:hidden
+        "
+        aria-live="polite"
+      >
+        {missing === null ? null : (
+          <>
+            <CircleAlert
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0 text-warning"
+            />
+            <p>{missing}</p>
+          </>
+        )}
       </div>
       <div className="flex flex-wrap justify-end gap-2">
         {back}

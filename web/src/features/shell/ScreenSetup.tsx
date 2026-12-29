@@ -73,7 +73,6 @@ const DRIVER_ROWS: Readonly<Record<DriverState, DriverRow>> = {
   custom: {
     tone: "open",
     detail: "Custom driver · CROFFLE_CUA_DRIVER",
-    hint: "Check its permissions in System Settings.",
   },
   available: {
     tone: "open",
@@ -160,7 +159,7 @@ function ManualSteps() {
       "
     >
       <li className="wrap-anywhere">
-        For bots, install CuaDriver 0.78.0 or later in Applications.
+        Install CuaDriver 0.78.0 or later in Applications.
         <span className="block text-xs text-muted-foreground select-all">
           {DRIVER_PAGE}
         </span>
@@ -253,8 +252,7 @@ function Rows({
   if (step?.action === "install") {
     hint = `${hint ?? ""}, then ${running ? "restart the node" : "come back"}.`;
   } else if (step !== undefined && opened.includes(step.action)) {
-    hint =
-      "Turn on CuaDriver under both Screen Recording and Accessibility in System Settings.";
+    hint = "Turn on CuaDriver under Screen Recording and Accessibility.";
   } else if (restart) {
     hint = RESTART;
   }
@@ -311,14 +309,8 @@ export function ScreenSetup({
   readonly disabled: boolean;
 }) {
   const titleId = useId();
-  const { support, status, failed, check } = setup;
+  const { support, failed, check } = setup;
   if (support === null) return null;
-  const complete =
-    status !== null &&
-    status.recording &&
-    status.accessibility &&
-    (status.driver === "ready" || status.driver === "granted") &&
-    !setup.restart;
   return (
     <section
       ref={ref}
@@ -331,23 +323,16 @@ export function ScreenSetup({
         focus-visible:outline-ring
       "
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3
-          id={titleId}
-          className="flex items-center gap-2 text-sm font-semibold"
-        >
-          <MonitorCog
-            aria-hidden="true"
-            className="size-4 text-muted-foreground"
-          />
-          Screen on this Mac
-        </h3>
-        {complete ? null : (
-          <span className="text-xs text-muted-foreground">
-            Can finish later
-          </span>
-        )}
-      </div>
+      <h3
+        id={titleId}
+        className="flex items-center gap-2 text-sm font-semibold"
+      >
+        <MonitorCog
+          aria-hidden="true"
+          className="size-4 text-muted-foreground"
+        />
+        Screen on this Mac
+      </h3>
       {support === "manual" || failed ? (
         <>
           {failed ? (

@@ -69,10 +69,6 @@ export function RetryLink({ attempt }: { readonly attempt: LinkRetry }) {
               </p>
             </div>
             <Problem>{message}</Problem>
-            <p className="text-sm text-muted-foreground">
-              You can retry here without reopening the link. It expires five
-              minutes after it was created.
-            </p>
           </>
         )}
         <div className="flex flex-wrap gap-3">
