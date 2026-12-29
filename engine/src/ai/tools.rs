@@ -86,10 +86,11 @@
 //! - `/manage` with a JSON request, the app's own API (see [`manage`]), only
 //!   for a bot with the permission enabled and only in a turn that answers
 //!   the user's message in the app; else `Forbidden`, with nothing logged.
-//!   Requests, reads included, wait for an active device's approval and run
-//!   for that device. With MCP setup on [`ApprovalMode::Auto`], the bot can
-//!   also set up MCP servers, read the integrations overview, and rename a
-//!   connected account without waiting for approval. Only
+//!   Requests wait for an active device's approval and run
+//!   for that device. With every category on [`ApprovalMode::Auto`], those
+//!   that only read run at once for the turn's device. With MCP setup on it,
+//!   the bot can also set up MCP servers, read the integrations overview, and
+//!   rename a connected account without waiting for approval. Only
 //!   `/manage <op>` and `ok` or a fault code are logged; the device sees the
 //!   exact request on its own. [`execute`] refuses it in a channel
 //!   conversation, whose answer has [`manage::execute_channel`] instead.

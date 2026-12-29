@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use super::*;
-use crate::fakes::TOKEN_B;
+use crate::fakes::{Model, TOKEN_B};
 
 /// The one permission a chat needs.
 const CHAT: [&str; 1] = ["questions:ask"];
@@ -786,8 +786,9 @@ async fn a_mention_in_an_apps_chat_names_nobody() {
 }
 
 /// Managing croffle is for what the user asks in croffle: an app's message
-/// never reaches `/manage`, though the bot has the permission and the same
-/// words typed by the user in that very chat ask for an approval.
+/// never reaches `/manage`, though the bot has the permission and for the same
+/// words typed by the user in that very chat a lookup runs at once, here on
+/// Auto, and a change asks for an approval.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_never_gets_its_bot_to_manage_croffle() {
     let env = Env::start().await;
@@ -799,29 +800,46 @@ async fn an_app_never_gets_its_bot_to_manage_croffle() {
     let client = env.connect(env.alpha, &CHAT).await;
     let mut app = App::open(&env).await;
     env.fakes.plan("claude", TOKEN_A, "tools");
-    env.fakes
-        .actions(&[r#"/manage {"op":"devices"}"#.to_owned()]);
-    let told = || {
-        let calls = env.fakes.lines("tool-claude-alpha");
-        calls.last().expect("the call's answer").clone()
+    let model = Model {
+        id: "lyra-5",
+        label: "Lyra",
+        efforts: &[],
+        fast: false,
+        default: false,
     };
+    env.fakes.models("claude", TOKEN_A, &[&[model]]);
+    let account = env.count("SELECT min(id) FROM croffle.ai_accounts").await;
+    env.fakes.actions(&[
+        format!(r#"/manage {{"op":"models","body":{{"account_id":{account}}}}}"#),
+        r#"/manage {"op":"create_bot","body":{"name":"Other"}}"#.to_owned(),
+    ]);
+    let told = || env.fakes.lines("tool-claude-alpha");
 
-    let asked = env.ask(&client.access, "Which devices are paired?").await;
+    let asked = env.ask(&client.access, "Make a bot like you.").await;
     assert_eq!(asked.text, "tools done");
-    assert!(told().contains("forbidden"), "{}", told());
+    assert_eq!(told().len(), 2);
+    assert!(
+        told().iter().all(|call| call.contains("forbidden")),
+        "{:?}",
+        told()
+    );
     let approvals = "SELECT count(*) FROM croffle.approvals";
     assert_eq!(env.count(approvals).await, 0);
+    assert!(env.fakes.probes("claude").is_empty());
 
-    app.say(asked.session, "Which devices are paired?").await;
+    app.say(asked.session, "Make a bot like you.").await;
     let waiting = app.shown("approval_requested").await;
     assert_eq!(
         (waiting.session_id, waiting.text.as_str()),
-        (asked.session, "/manage devices")
+        (asked.session, "/manage create_bot")
     );
+    assert_eq!(told().len(), 3);
+    assert!(told()[2].contains("lyra-5"), "{:?}", told());
     app.decide(waiting.approval_id, false).await;
     app.shown("assistant").await;
-    assert_eq!(env.fakes.lines("tool-claude-alpha").len(), 2);
-    assert!(told().contains("forbidden"), "{}", told());
+    assert_eq!(env.count(approvals).await, 1);
+    assert_eq!(told().len(), 4);
+    assert!(told()[3].contains("forbidden"), "{:?}", told());
     drop(app);
     env.finish(&[&client.access, TOKEN_A]).await;
 }

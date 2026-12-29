@@ -9,10 +9,11 @@ to look, not what is set up here.
 1. **Live state.** Read what is true now. These reads show no approval card:
    `/skill`, `/nodes`, `/mcp`, `/task` and `/schedule` `{"op":"list"}`, `/doc`
    and `/history`, `/discord` and `/slack` `{"op":"connections"}`. The rest is
-   in `/manage` (guide `manage`): `bots` runs at once, and `mcp`, `mcp_oauth`
-   and `integrations` do while "MCP setup" is on Auto. Every other `/manage`
-   read shows the user a card, so send only the one the question needs and say
-   first what you will look at.
+   in `/manage` (guide `manage`): in the app, its lookups run at once while
+   "Approval mode" is Auto, the default. On Manual or Custom, and on Discord or
+   Slack, a lookup shows the user a card, except `bots`, and `mcp`, `mcp_oauth`
+   and `integrations` while "MCP setup" is on Auto. So send only the one the
+   question needs, and don't announce a card.
 2. **The guide of that feature**, for how it works.
 3. **Otherwise say that you don't know**, and name the page where the user can
    check. Never answer about a setting from memory, notes, an earlier chat, or

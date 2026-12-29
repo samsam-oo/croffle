@@ -254,18 +254,20 @@ struct Sent {
 pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let status = async {
         device(&state, &headers).await?;
-        Choice::load(&state.pool).await
+        status(&state).await
     };
     match status.await {
-        Ok(choice) => respond(
-            StatusCode::OK,
-            &Status {
-                choice,
-                configured: state.telemetry.collector.is_some(),
-            },
-        ),
+        Ok(status) => respond(StatusCode::OK, &status),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// The choice as [`get`] answers it.
+pub(crate) async fn status(state: &AppState) -> Result<impl Serialize, Fault> {
+    Ok(Status {
+        choice: Choice::load(&state.pool).await?,
+        configured: state.telemetry.collector.is_some(),
+    })
 }
 
 /// `POST /api/telemetry`.

@@ -5,7 +5,8 @@
 //! and not through another bot, and only in a turn that answers a person:
 //! the user's message in the app, or a message in a channel conversation,
 //! through [`execute_channel`]. Both may ask for the same operations under the
-//! same rules. Not in a turn of a connected app, which `chat` refuses, nor in
+//! same rules, but for the lookups that need no approval in the app. Not in a
+//! turn of a connected app, which `chat` refuses, nor in
 //! an automatic one (a schedule, a check-back, another bot's work, or a
 //! report), whichever conversation it runs in. Any other request is
 //! `Forbidden` before anything is stored or shown. No operation reads or
@@ -20,9 +21,10 @@
 //!
 //! [`Permissions::manage`]: crate::settings::Permissions::manage
 //!
-//! Every request, reads included, waits for an active paired device; no
+//! Every request waits for an active paired device; no
 //! chat, channel, or connected app allows one by itself. The exceptions are
 //! [`setup`]'s: a permitted bot reads the bot list without a card,
+//! with every approval on Auto it runs what only reads, asked for in the app,
 //! and with `mcp_setup` on Auto it looks up and adds
 //! MCP servers that the engine calls, assigns them to bots,
 //! reads the integrations overview, and renames accounts.

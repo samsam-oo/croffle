@@ -28,6 +28,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::PgPool;
 
 use super::policy::{self, Decision, Incoming};
@@ -164,7 +165,21 @@ async fn preview(
     policy::decide(pool, &connection, message, true).await
 }
 
-async fn overview(state: &AppState) -> Result<Overview, Fault> {
+/// Only the `test` request of [`post`], which changes nothing, for `/manage`.
+pub(crate) async fn test(pool: &PgPool, body: Value) -> Result<impl Serialize, Fault> {
+    let Ok(Op::Test {
+        id,
+        revision,
+        message,
+    }) = serde_json::from_value(body)
+    else {
+        return Err(Fault::Invalid);
+    };
+    preview(pool, &id, revision, &message).await
+}
+
+/// The connections as [`get`] answers them.
+pub(crate) async fn overview(state: &AppState) -> Result<impl Serialize, Fault> {
     let connections = registry::list(&state.pool)
         .await?
         .into_iter()

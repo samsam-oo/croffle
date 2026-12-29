@@ -777,6 +777,14 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
     }
 }
 
+/// The models `body` asks for as [`handle`] answers them, for `/manage`.
+pub(crate) async fn look(state: &AppState, body: Value) -> Result<Value, Fault> {
+    let start = Instant::now();
+    let body: Ask = serde_json::from_value(body).map_err(|_| Fault::Invalid)?;
+    let models = listed(state, body.account_id, body.refresh.then_some(start)).await?;
+    serde_json::to_value(Listing { models: &models }).map_err(|_| Fault::Unavailable)
+}
+
 async fn listed(
     state: &AppState,
     account: i64,

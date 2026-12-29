@@ -675,6 +675,12 @@ impl Approvals {
             mcp_setup: mode,
         }
     }
+
+    /// Whether every category is [`ApprovalMode::Auto`], which the app shows
+    /// as "Approval mode" Auto.
+    pub fn all_auto(&self) -> bool {
+        *self == Self::fallback(ApprovalMode::Auto)
+    }
 }
 
 /// Makes an `Option` field mandatory: `null` is accepted, absence is not.

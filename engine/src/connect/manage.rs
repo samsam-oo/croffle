@@ -35,7 +35,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::api::{device, read_json_within, respond};
@@ -140,6 +140,21 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
         Ok(overview) => respond(StatusCode::OK, &overview),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// Only the `get` request of [`handle`], for `/manage` without a request of a
+/// device: `url` is left out, since it depends on the address a device uses.
+pub(crate) async fn get(
+    pool: &PgPool,
+    device: i64,
+    mut body: Map<String, Value>,
+) -> Result<Value, Fault> {
+    let bot = body.remove("bot_id").as_ref().and_then(Value::as_i64);
+    let (Some(bot), Ok(op @ Op::Get {})) = (bot, Op::deserialize(Value::Object(body))) else {
+        return Err(Fault::Invalid);
+    };
+    let overview = run(pool, device, bot, op, None).await?;
+    Ok(json!({"grants": overview.grants, "items": overview.items}))
 }
 
 async fn run(

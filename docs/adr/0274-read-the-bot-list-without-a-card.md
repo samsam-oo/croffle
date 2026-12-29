@@ -1,6 +1,10 @@
 # 0274 — Read the bot list without a card
 
 - Status: proposed
+- 2026-12-29: open question answered by
+  [0323](0323-lookups-without-a-card-on-auto.md) (proposed): with every
+  category on Auto, the other lookups run at once too, in the app. Below that
+  mode they ask as described here. The text below is unchanged.
 - Date: 2026-12-29
 - Deciders: project owner
 - Owner direction, 2026-12-29 (summarized from Korean): with "Manage croffle"

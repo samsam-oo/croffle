@@ -23,9 +23,11 @@
 //! - The start of an MCP sign-in is only its beginning: how that sign-in ends
 //!   reaches the `completion` given to [`Plan::run`].
 //!
-//! Where [`setup`](super::setup) skips the approval, [`Plan::set_up`] runs
-//! the few requests it covers for the turn's device instead, with the code
-//! their routes share but no request of that device.
+//! Where [`setup`](super::setup) skips the approval, [`Plan::set_up`] and,
+//! for a lookup, [`Plan::look_up`] run the requests it covers for the turn's
+//! device instead, with the code their routes share but no request of that
+//! device. [`Plan::unasked`] classifies every operation by what its handler
+//! does.
 //!
 //! Secrets pass one way, each to one place. A body never holds one:
 //! [`Plan::parse`] refuses a secret-named key at any depth, and text that
@@ -44,7 +46,7 @@ use std::time::Duration;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Request, State};
 use axum::http::header::{self, HeaderMap, HeaderValue};
-use axum::http::{StatusCode, response};
+use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -53,6 +55,7 @@ use tokio::sync::oneshot;
 use tokio::time;
 
 use super::setup::{Registry, Unasked};
+use crate::accounts;
 use crate::ai::tools::{Context, MAX_DOC_ANSWER, cut, parse, schedule, size};
 use crate::ai::{catalog, data, login};
 use crate::channels::{self, registry};
@@ -463,8 +466,13 @@ impl Plan {
         self.name
     }
 
-    /// What lets [`set_up`](Self::set_up) run this request without a card.
-    /// Other requests always wait for a device.
+    /// What lets [`set_up`](Self::set_up) or [`look_up`](Self::look_up) run
+    /// this request without a card. Other requests always wait for a device.
+    ///
+    /// A [`Unasked::Lookup`] has a handler that stores nothing, changes
+    /// nothing elsewhere, moves no sign-in on, and answers no secret. Every
+    /// operation is named, and only a verb named here skips the card, so that
+    /// a new one of either asks until it is classified.
     pub(super) fn unasked(&self) -> Option<Unasked> {
         match self.op {
             Op::Bots => Some(Unasked::Permitted),
@@ -473,7 +481,53 @@ impl Plan {
             Op::ChangeIntegrations if self.verb() == "rename" => {
                 Some(Unasked::Setup(Registry::Integrations))
             }
-            _ => None,
+            Op::Nodes
+            | Op::Devices
+            | Op::Chats
+            | Op::Ai
+            | Op::Helper
+            | Op::Approvals
+            | Op::Learning
+            | Op::Telemetry
+            // Asks the node for names it knows, and starts nothing there.
+            | Op::McpNode
+            | Op::Channels
+            | Op::History
+            // Asks the account's CLI, without a prompt or a turn.
+            | Op::Models => Some(Unasked::Lookup),
+            Op::Schedules if self.verb() == "list" => Some(Unasked::Lookup),
+            Op::ConnectedApps if self.verb() == "get" => Some(Unasked::Lookup),
+            // What the stored rules would do with a message; sends nothing.
+            Op::ChangeChannels if self.verb() == "test" => Some(Unasked::Lookup),
+            // Only `GET`s at the provider.
+            Op::ChangeIntegrations if matches!(self.verb(), "apps" | "existing") => {
+                Some(Unasked::Lookup)
+            }
+            // Also what sounds like a look at a sign-in: `check` of `login`
+            // stores the account's status, its `poll` answers the link and
+            // code, and `poll` of `change_integrations` moves the attempt on.
+            Op::CreateBot
+            | Op::PairNode
+            | Op::NodeScopes
+            | Op::NodeName
+            | Op::RevokeDevice
+            | Op::Chat
+            | Op::CancelTurn
+            | Op::Schedules
+            | Op::AddAccount
+            | Op::RenameAccount
+            | Op::RemoveAccount
+            | Op::Login
+            | Op::SetAi
+            | Op::SetHelper
+            | Op::SetApprovals
+            | Op::SetLearning
+            | Op::SetTelemetry
+            | Op::ChangeMcpOauth
+            | Op::ChangeIntegrations
+            | Op::ChangeChannels
+            | Op::ConnectedApps
+            | Op::Local => None,
         }
     }
 
@@ -503,17 +557,16 @@ impl Plan {
         context: &Context<'_>,
     ) -> Result<Option<Value>, Fault> {
         let device = context.device;
-        let servers = |registry| serde_json::to_value(registry).map_err(|_| Fault::Unavailable);
         let answer = match self.op {
             Op::Bots => json!({"bots": chat::bots(&mut **tx).await?}),
-            Op::Mcp => servers(mcp::registered(tx).await?)?,
+            Op::Mcp => json_of(mcp::registered(tx).await?)?,
             Op::ChangeMcp => {
                 let listed = mcp::transport::Listed::for_pool(context.pool);
                 let body = Value::Object(self.body.clone());
                 let Some(registry) = mcp::set_up(tx, device, body, listed).await? else {
                     return Ok(None);
                 };
-                servers(registry)?
+                json_of(registry)?
             }
             Op::McpOauth => mcp::sign_ins(tx).await?,
             Op::Integrations => integrations::api::overview_in(tx).await?,
@@ -523,15 +576,56 @@ impl Plan {
         self.told(answer).map(Some)
     }
 
+    /// Reads what an [`Unasked::Lookup`] asks for as its route does for the
+    /// turn's device, within that route's time limit, and answers what the
+    /// model may know. The caller checked the bot's rights, and checks them
+    /// again before it passes the answer on.
+    pub(super) async fn look_up(&self, context: &Context<'_>) -> Result<Value, Fault> {
+        let accounts = accounts::for_pool(context.pool).ok_or(Fault::Unavailable)?;
+        let state = accounts.workspace(&accounts.id().await?).await?;
+        let read = time::timeout(self.op.limit(), self.read(&state, context.device));
+        self.told(read.await.map_err(|_| Fault::Unavailable)??)
+    }
+
+    /// The answer of the route of an [`Unasked::Lookup`].
+    async fn read(&self, state: &AppState, device: i64) -> Result<Value, Fault> {
+        let pool = &state.pool;
+        let mut body = self.body.clone();
+        body.remove("page");
+        match self.op {
+            Op::Nodes => {
+                // The model knows every scope, as in `request`.
+                let (nodes, browser) = nodes::listed(state, true).await?;
+                Ok(json!({"nodes": json_of(nodes)?, "default_browser": browser}))
+            }
+            Op::Devices => json_of(api::listed_devices(state).await?),
+            Op::Chats => json_of(chat::tree::load(state).await?),
+            Op::Ai => json_of(data::listing(pool).await?),
+            Op::Helper => json_of(data::helper(pool).await?),
+            Op::Approvals => json_of(data::approval_listing(state).await?),
+            Op::Learning => json_of(data::learning_listing(pool).await?),
+            Op::Telemetry => json_of(telemetry::status(state).await?),
+            Op::McpNode => {
+                let node = self.id.ok_or(Fault::Invalid)?;
+                Ok(json!({"stdio": state.nodes.mcp_stdio(pool, device, node).await?}))
+            }
+            Op::Channels => json_of(channels::api::overview(state).await?),
+            Op::History => json_of(api::history(state, Value::Object(body)).await?),
+            Op::Models => catalog::look(state, Value::Object(body)).await,
+            Op::Schedules => schedule::manage(pool, device, body).await,
+            Op::ConnectedApps => connect::manage::get(pool, device, body).await,
+            Op::ChangeIntegrations => integrations::api::look(state, &body).await,
+            _ => Err(Fault::Unavailable),
+        }
+    }
+
     /// What the model learns of the route's `answer`: a page of a read, or
     /// the receipt of a change.
     fn told(&self, answer: Value) -> Result<Value, Fault> {
-        let Value::Object(answer) = answer else {
-            return Err(Fault::Unavailable);
-        };
-        match self.page {
-            Some(page) => paged(answer, page),
-            None => Ok(self.receipt(answer).0),
+        match (self.page, answer) {
+            (Some(page), answer) => paged(self.shown(answer), page),
+            (None, Value::Object(answer)) => Ok(self.receipt(answer).0),
+            (None, _) => Err(Fault::Unavailable),
         }
     }
 
@@ -590,7 +684,12 @@ impl Plan {
             .map_err(|_| Fault::Unavailable)?;
         let answer: Value = serde_json::from_slice(&bytes).map_err(|_| Fault::Unavailable)?;
         if let Some(page) = self.page {
-            let answer = paged(self.shown(answer, &parts), page)?;
+            let mut answer = self.shown(answer);
+            if self.op == Op::Nodes {
+                let browser = parts.headers.contains_key(nodes::BROWSER_HEADER);
+                answer.insert("default_browser".to_owned(), browser.into());
+            }
+            let answer = paged(answer, page)?;
             return Ok((answer, api::respond(StatusCode::OK, &json!({"ok": true}))));
         }
         let Value::Object(answer) = answer else {
@@ -737,17 +836,12 @@ impl Plan {
     }
 
     /// The answer of a read as an object, without what only the app shows.
-    fn shown(&self, answer: Value, parts: &response::Parts) -> Map<String, Value> {
+    fn shown(&self, answer: Value) -> Map<String, Value> {
         let mut answer = match answer {
             Value::Object(answer) => answer,
             list => Map::from_iter([(self.name.to_owned(), list)]),
         };
         let hidden = match self.op {
-            Op::Nodes => {
-                let browser = parts.headers.contains_key(nodes::BROWSER_HEADER);
-                answer.insert("default_browser".to_owned(), browser.into());
-                None
-            }
             Op::Devices => Some("last_ip"),
             // `history` reads messages; here they would only fill pages.
             Op::Chats => Some("last_message"),
@@ -826,6 +920,10 @@ impl Plan {
                     .is_some_and(|stored| settings::same_mcp_name(stored, name))
         })
     }
+}
+
+fn json_of(answer: impl Serialize) -> Result<Value, Fault> {
+    serde_json::to_value(answer).map_err(|_| Fault::Unavailable)
 }
 
 /// `Invalid` when the field `name` or anything in it is, or looks like, a

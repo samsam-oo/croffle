@@ -69,6 +69,50 @@ fn only_complete_requests_of_known_operations_pass() {
     assert_eq!(names.len(), OPS.len());
 }
 
+/// A new operation or verb asks, unless it is added here on purpose.
+#[test]
+fn only_what_changes_nothing_is_a_lookup() {
+    let mut lookups = Vec::new();
+    for &(name, op) in OPS {
+        let (field, verbs) = op.verbs().unwrap_or(("op", &[""]));
+        for &verb in verbs {
+            let plan = Plan {
+                name,
+                op,
+                id: None,
+                body: Map::from_iter([(field.to_owned(), verb.into())]),
+                fields: &[],
+                page: None,
+            };
+            if matches!(plan.unasked(), Some(Unasked::Lookup)) {
+                lookups.push(format!("{name} {verb}").trim_end().to_owned());
+            }
+        }
+    }
+    assert_eq!(
+        lookups,
+        [
+            "nodes",
+            "devices",
+            "chats",
+            "ai",
+            "helper",
+            "approvals",
+            "learning",
+            "telemetry",
+            "mcp_node",
+            "channels",
+            "history",
+            "schedules list",
+            "models",
+            "change_integrations apps",
+            "change_integrations existing",
+            "change_channels test",
+            "connected_apps get",
+        ]
+    );
+}
+
 #[test]
 fn a_model_can_never_supply_a_secret() {
     for request in [

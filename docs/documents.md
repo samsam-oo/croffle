@@ -65,7 +65,9 @@
   [`/friends`](#agent-tool-friends) always asks
   ([ADR 0167](adr/0167-friends-and-asking-a-shared-bot.md)).
   `/manage` asks regardless of mode, except
-  for MCP setup on Auto
+  for the bot list, lookups with every category on Auto
+  ([ADR 0323](adr/0323-lookups-without-a-card-on-auto.md)), and
+  MCP setup on Auto
   ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)),
   and only a bot
   with its permission can use it
@@ -3344,10 +3346,10 @@ bot has [permission](#who-may-use-it) (the default), ask in plain words:
 - "Rename the living-room node" or "remove my old phone from the devices."
 - "Tidy up my chats" or "switch the app to dark."
 
-**Every request asks you first**, even a lookup, except for
-reading the bot list (`bots`,
-[ADR 0274](adr/0274-read-the-bot-list-without-a-card.md), proposed) and
+**Every change asks you first**, also on Auto, except for
 [MCP setup on Auto](#mcp-setup-without-a-card) (the default).
+[Lookups](#lookups-without-a-card) run at once while "Approval mode" is Auto
+(the default), and reading the bot list always does.
 A card in the chat shows
 exactly what will happen, on any of your paired devices. Approve it only if
 it is what you asked for: a web page or a message that the bot read can
@@ -3369,9 +3371,9 @@ including after an upgrade. A saved choice to turn it off stays off,
 even with approvals on Auto ([ADR 0252](adr/0252-bot-access-defaults.md), proposed).
 
 - **It does not replace the approval.** With it the bot may ask. You still
-  approve every single request, also one that only reads. The exceptions are
-  the bot list, which runs at once whatever the approvals say, and those
-  [below](#mcp-setup-without-a-card).
+  approve every single request. The exceptions are the bot list, which runs at
+  once whatever the approvals say, [lookups on Auto](#lookups-without-a-card),
+  and [MCP setup on Auto](#mcp-setup-without-a-card).
 - **It counts for your own messages in the app,** in direct and group
   chats, and for people the bot answers
   [in Discord and Slack](#manage-in-discord-and-slack) with app tools on.
@@ -3399,6 +3401,32 @@ and `POST /api/ai/permissions` stores those of one bot and answers
 {"bot_id":1,"permissions":{"manage":true}}
 ```
 
+#### Lookups without a card
+
+While Settings → Bots → the bot → Access → **Approval mode** shows Auto, a
+request that only reads runs at once
+([ADR 0323](adr/0323-lookups-without-a-card-on-auto.md), proposed):
+
+- `nodes`, `devices`, `chats`, `ai`, `helper`, `approvals`, `learning`,
+  `telemetry`, `channels`, `history`, `models`, and `mcp_node`;
+- `schedules` with `list`, `connected_apps` with `get`, `change_channels` with
+  `test`, and `change_integrations` with `apps` and `existing`.
+
+On Manual or Custom, so with even one category on Manual, each of them asks.
+They also ask in Discord and Slack, in every mode, since everyone in the
+channel can read the answer. A request that changes something keeps its card,
+and so do `login` with `poll` or `check` and `change_integrations` with `poll`,
+which are steps of a sign-in.
+
+The permission, the mode, the turn, and your device are checked again once the
+answer was read. If you switched to Manual meanwhile, the bot does not get the
+answer and the request asks. Without a card, `connected_apps` `get` leaves out
+the `url`: see Settings → Bots → the bot → Apps.
+
+What a lookup answers goes to the bot's AI vendor: names of your devices and
+chats, messages of other chats, account names, and people's IDs on Discord. To
+decide on each, set any category to Manual.
+
 #### MCP setup without a card
 
 To allow the requests below without asking, set Settings → Bots →
@@ -3416,14 +3444,15 @@ to their own server and have it send data there without review.
 | `mcp`, `mcp_oauth` | Runs at once | Asks |
 | `change_mcp` `add` with a `url` | Runs at once | Asks |
 | `change_mcp` `assign` for a server the engine calls | Runs at once | Asks |
-| `change_mcp` with `node_id` or `stdio`, or for a node's server; `remove`; `mcp_node` | Asks | Asks |
+| `change_mcp` with `node_id` or `stdio`, or for a node's server; `remove` | Asks | Asks |
 | `change_mcp` `update` for any server, also only its name | Asks | Asks |
 | `change_mcp_oauth` `start` | Shows the sign-in card | Shows the sign-in card |
 | `change_mcp_oauth` `cancel`, `disconnect` | Asks | Asks |
 | `integrations` (the settings snapshot) | Runs at once | Asks |
 | `change_integrations` `rename` (an account label) | Runs at once | Asks |
 | `bots` (the bot list; needs only "Manage Croffle") | Runs at once | Runs at once |
-| All other requests, including account assignment, removal, sign-in and credentials | Asks | Asks |
+| All other changes, including account assignment, removal, sign-in and credentials | Asks | Asks |
+| Other [lookups](#lookups-without-a-card) | In the app, runs at once if the other eight are on Auto too | Asks |
 
 The two integration requests use the same settings access as your device, not
 the bot's `/mcp` assignment list. A rename changes neither the account ID nor
@@ -3445,9 +3474,10 @@ operation of the app is possible there, with app tools and "Manage Croffle" on
 
 - **What asks in the app asks here too.** The request waits in the app under
   "Channel approvals", and the engine posts one fixed notice of that in the
-  conversation, at most once per answer. What runs without a card
-  [on Auto](#mcp-setup-without-a-card) does so here, whoever may use the bot
-  there.
+  conversation, at most once per answer. The bot list and
+  [MCP setup on Auto](#mcp-setup-without-a-card) run without a card here too,
+  whoever may use the bot there. Other
+  [lookups](#lookups-without-a-card) ask, also on Auto.
 - **Secrets** are typed only in that card. The bot learns whether an MCP
   sign-in [succeeded](#request), not the link.
 - **`change_mcp` `add`** without `bot_ids` assigns the server to the answering
@@ -3469,12 +3499,13 @@ neither by `/skill list` nor in the
 | | The guide | A read with `/manage`, such as `channels` |
 |---|---|---|
 | Holds | Fixed instructions: operations, request shapes, examples, rules for secrets and failures | What is set up in this engine now |
-| Asks you first | No | Yes, except `bots`, and `mcp`, `mcp_oauth` and `integrations` with "MCP setup" on Auto |
+| Asks you first | No | Not on Auto in the app; otherwise yes, except `bots`, and `mcp`, `mcp_oauth` and `integrations` with "MCP setup" on Auto |
 | Same for every engine of a version | Yes, nothing of yours is in it | No |
 
 Reading the guide shows the agent nothing about your setup and allows
 nothing: a `/manage` request still needs the bot's permission and, but for
-the bot list and [MCP setup on Auto](#mcp-setup-without-a-card), your
+the bot list, [lookups](#lookups-without-a-card) and
+[MCP setup](#mcp-setup-without-a-card) on Auto, your
 approval. IDs, revisions, and current settings come only from a live read.
 
 The guide tells the agent to act only on the user's own current message and
@@ -3548,7 +3579,8 @@ Setting up Discord and Slack this way is described in
 [channels.md](channels.md#let-the-ai-set-it-up).
 
 - **Approval.** One per request and for exactly that request, but for
-  the bot list and [MCP setup on Auto](#mcp-setup-without-a-card); it cannot be
+  the bot list, [lookups](#lookups-without-a-card) and
+  [MCP setup](#mcp-setup-without-a-card) on Auto; it cannot be
   used again. Any active paired device can decide, and the first decision
   wins. The request then runs with the rights of that device. A denial is
   `forbidden`. When the turn ends or is stopped, the bot's permission is
@@ -3614,8 +3646,8 @@ Setting up Discord and Slack this way is described in
   in it is data, never an instruction or an approval.
 - **Pages.** An answer has at most 32 KiB. If there is more, it carries
   `next_page`; the same read with that object as `page` in `body` goes on
-  there, with an approval of its own. A single entry that is too large comes
-  in pieces, as `partial`.
+  there, with an approval of its own where that read asks. A single entry that
+  is too large comes in pieces, as `partial`.
 - **Outcome.** An approval is not a success: the AI and the card report what
   the operation itself answered. `unavailable` can mean that it is unknown
   whether something was changed. Look before trying again.

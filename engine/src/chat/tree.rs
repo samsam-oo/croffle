@@ -403,8 +403,8 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
 }
 
 /// Folders, chats with their latest messages, room IDs and the order from
-/// one snapshot.
-async fn load(state: &AppState) -> Result<Tree, Fault> {
+/// one snapshot, as [`get`] answers them.
+pub(crate) async fn load(state: &AppState) -> Result<impl Serialize, Fault> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)

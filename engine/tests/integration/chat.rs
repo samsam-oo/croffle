@@ -118,7 +118,7 @@ pub fn linked(sponsor: i64, rooms: &[&Arc<Linked>]) -> Channels {
 type Row = (String, i64, i64, i64, i64, String);
 
 /// Every category of a bot's approval policy.
-const CATEGORIES: [&str; 9] = [
+pub const CATEGORIES: [&str; 9] = [
     "commands",
     "computer",
     "channels",

@@ -136,7 +136,8 @@ its own for the channel.
 
 On Manual, and for what always asks, the request waits on your paired devices
 under "Channel approvals", at the bottom right of croffle. Most changes to
-croffle and a question to a [friend's bot](documents.md#agent-tool-friends)
+croffle, most [lookups](documents.md#lookups-without-a-card) in it, and a
+question to a [friend's bot](documents.md#agent-tool-friends)
 always ask. The bot posts one
 fixed notice in the conversation that it needs your OK there, at most once per
 answer, without saying what for.

@@ -72,7 +72,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::parse;
@@ -331,30 +331,29 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let mut body = match api::read_json(request).await {
+    let body = match api::read_json(request).await {
         Ok(Unique(Value::Object(body))) => body,
         Ok(_) => return http::fault(Fault::Invalid),
         Err(response) => return response,
     };
-    let session = body.remove("session_id").as_ref().and_then(Value::as_i64);
-    let op = body.remove("op");
-    let (Some(session), Some(op)) = (session, op.as_ref().and_then(Value::as_str)) else {
-        return http::fault(Fault::Invalid);
-    };
-    match manage(&state.pool, device, session, op, Value::Object(body)).await {
+    match manage(&state.pool, device, body).await {
         Ok(answer) => api::respond(StatusCode::OK, &answer),
         Err(fault) => http::fault(fault),
     }
 }
 
-/// `list` or `cancel` of [`handle`] for `device`.
-async fn manage(
+/// `list` or `cancel` of [`handle`] for `device`, as `body` asks.
+pub(super) async fn manage(
     pool: &PgPool,
     device: i64,
-    session: i64,
-    op: &str,
-    body: Value,
+    mut body: Map<String, Value>,
 ) -> Result<Value, Fault> {
+    let session = body.remove("session_id").as_ref().and_then(Value::as_i64);
+    let op = body.remove("op");
+    let (Some(session), Some(op)) = (session, op.as_ref().and_then(Value::as_str)) else {
+        return Err(Fault::Invalid);
+    };
+    let body = Value::Object(body);
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1)")
             .bind(session)
