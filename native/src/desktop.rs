@@ -17,6 +17,7 @@ mod bot_files;
 mod confirm;
 mod consent;
 mod icon;
+mod idle;
 pub(crate) mod import;
 #[cfg(any(windows, test))]
 mod login;
@@ -57,8 +58,9 @@ pub(crate) const PERMISSIONS: [&str; 5] = [
 ];
 
 /// Marks the page as shown in an app that has the commands here and sends the
-/// events `croffle-hide`, `croffle-show`, `croffle-node`, and
-/// `croffle-show-node`; see [`report`] and [`act`].
+/// events `croffle-hide`, `croffle-show`, `croffle-node`,
+/// `croffle-show-node`, and, while somebody uses this computer,
+/// `croffle-input`; see [`report`], [`act`], and [`idle`].
 pub(crate) const MARKER: &str = "document.documentElement.dataset.croffleDesktop = 'true';";
 
 const HIDE_EVENT: &str = "window.dispatchEvent(new Event('croffle-hide'))";
@@ -203,6 +205,7 @@ pub(crate) fn install(app: &AppHandle) {
     }
     tauri::async_runtime::spawn(keep_state(app.clone()));
     tauri::async_runtime::spawn(keep_node(app.clone()));
+    tauri::async_runtime::spawn(idle::watch(app.clone()));
 }
 
 fn tray(app: &AppHandle) -> tauri::Result<TrayIcon> {

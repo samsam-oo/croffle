@@ -62,5 +62,6 @@ pub mod ffi {
         );
         fn screen_recording(ask: bool) -> bool;
         fn accessibility(ask: bool) -> bool;
+        fn seconds_since_input() -> Option<f64>;
     }
 }

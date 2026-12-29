@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { notifyInboxItem, notifyLive } from "../../liveNotifications";
 import { openOverHttp, openSecurely } from "../../test/origin";
+import { openOptions, pickOption } from "../../test/select";
 import type { ChatRoom } from "../connection";
 import type { Item } from "../inbox/api";
 import { ChatNotifications } from "../inbox/preferences";
@@ -82,6 +83,7 @@ const engine = {
   replies: false,
   scheduled: false,
   important: true,
+  phoneAfter: 3 as unknown,
   chats: new Map<string, string>(),
 };
 
@@ -135,6 +137,7 @@ function answerEngine(path: string, init: RequestInit): Response {
       if ("view" in change) return Response.json({ ok: true });
       engine.choices.push(change);
       const { chat, mode, important, replies, scheduled, legacy } = change;
+      if ("phone_after" in change) engine.phoneAfter = change["phone_after"];
       if (typeof chat === "string" && typeof mode === "string") {
         if (mode === "default") engine.chats.delete(chat);
         else engine.chats.set(chat, mode);
@@ -151,6 +154,7 @@ function answerEngine(path: string, init: RequestInit): Response {
       replies: engine.replies,
       scheduled: engine.scheduled,
       important: engine.important,
+      phone_after: engine.phoneAfter,
       chats: Object.fromEntries(engine.chats),
     });
   }
@@ -214,6 +218,7 @@ beforeEach(() => {
     replies: false,
     scheduled: false,
     important: true,
+    phoneAfter: 3,
     chats: new Map(),
   });
   Object.assign(phone, {
@@ -804,6 +809,49 @@ describe("Inbox preferences", () => {
     expect(engine.choices).toEqual([{ replies: true }, { important: false }]);
     expect(await toggle()).toBeChecked();
   });
+
+  it("shows and changes how long phones wait, whatever the device", async () => {
+    turnedOn();
+    engine.phoneAfter = 5;
+    const user = userEvent.setup();
+    render(<Page />);
+    const select = await screen.findByRole("combobox", {
+      name: "Notify phone after",
+    });
+    expect(select).toHaveTextContent("5 minutes");
+    const options = await openOptions(user, select);
+    expect(options.map(({ textContent }) => textContent)).toEqual([
+      "1 minute",
+      "3 minutes",
+      "5 minutes",
+      "10 minutes",
+    ]);
+    await pickOption(user, select, "10 minutes");
+    await waitFor(() => {
+      expect(select).toHaveTextContent("10 minutes");
+      expect(select).toBeEnabled();
+    });
+    engine.down = true;
+    await pickOption(user, select, "1 minute");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not save",
+    );
+    expect(select).toHaveTextContent("10 minutes");
+    expect(engine.choices).toEqual([{ phone_after: 10 }]);
+  });
+
+  it.each([undefined, null, 0, 2, 3.5, "3"])(
+    "refuses preferences whose phone wait is %j",
+    async (minutes) => {
+      turnedOn();
+      engine.phoneAfter = minutes;
+      render(<Page />);
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Could not load notification settings",
+      );
+      expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    },
+  );
 
   it("preserves a pre-Inbox HTTP opt-in without resetting later choices", async () => {
     document.documentElement.removeAttribute("data-croffle-ios");

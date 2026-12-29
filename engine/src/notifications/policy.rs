@@ -1,6 +1,20 @@
 //! Delivery policy is per pairing, not an Inbox filter. A foreground view
 //! wins even over an explicit `always`; reading on a different device does
 //! not change this pairing's choice.
+//!
+//! `POST /api/inbox/alerts` takes one change at a time:
+//!
+//! - this pairing's categories (`important`, `replies`, `scheduled`), a chat
+//!   override (`chat`, `mode`), or its first choice (`legacy`);
+//! - `{"phone_after":1|3|5|10}`, one choice for the whole workspace: how many
+//!   minutes without input at a computer until phones are alerted again;
+//! - `{"tab","view"}`, a foreground view, renewed while it lasts;
+//! - `{"input_ms_ago":0..=60000,"view":…|null,"computer":bool}`, real input
+//!   that long ago, in `view` if it was made there. `computer` is only for one
+//!   whose own notifications are on. See module `hold` for its effect.
+//!
+//! The last two answer `{"ok":true}`, the others and `GET` the preferences
+//! with `phone_after`.
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -8,6 +22,7 @@ use axum::response::Response;
 use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::PgPool;
 
+use super::hold;
 use crate::Fault;
 use crate::api::{device, read_json, respond};
 use crate::http::{self, AppState};
@@ -18,6 +33,7 @@ struct Preferences {
     replies: bool,
     scheduled: bool,
     chats: serde_json::Value,
+    phone_after: i16,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +50,16 @@ enum Change {
     Chat {
         chat: String,
         mode: Mode,
+    },
+    Input {
+        input_ms_ago: u32,
+        /// Required: only input in no view of the app is `null`.
+        #[serde(deserialize_with = "Option::deserialize")]
+        view: Option<String>,
+        computer: bool,
+    },
+    Phones {
+        phone_after: i16,
     },
     Categories {
         #[serde(default, deserialize_with = "boolean")]
@@ -58,34 +84,49 @@ enum Mode {
     Muted,
 }
 
+#[derive(Clone, Copy, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
 pub(super) enum Category {
     Important,
     Replies,
     Scheduled,
 }
 
-pub(super) async fn allows(
-    pool: &PgPool,
-    device: i64,
-    chat: Option<&str>,
-    category: Category,
-) -> Result<bool, Fault> {
-    let category = match category {
-        Category::Important => "important",
-        Category::Replies => "replies",
-        Category::Scheduled => "scheduled",
+/// What an alert is about, as far as any policy looks at it.
+#[derive(sqlx::FromRow)]
+pub(super) struct Topic {
+    /// None for what must not name its chat, as a channel's.
+    pub(super) chat: Option<String>,
+    pub(super) category: Category,
+    /// When it happened, on the database clock.
+    pub(super) at_ms: i64,
+}
+
+/// Whether device `d` wants alerts of `$category` in `$chat`.
+macro_rules! wants {
+    ($chat:literal, $category:literal) => {
+        concat!(
+            "coalesce((d.alert_chats ->> ",
+            $chat,
+            ") = 'always', CASE ",
+            $category,
+            " WHEN 'important' THEN d.alert_important \
+              WHEN 'scheduled' THEN d.alert_scheduled ELSE d.alert_replies END)"
+        )
     };
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM croffle.devices d WHERE d.id = $1 \
-         AND coalesce((d.alert_chats ->> $2::text) = 'always', \
-             CASE $3::text WHEN 'important' THEN d.alert_important \
-                          WHEN 'scheduled' THEN d.alert_scheduled ELSE d.alert_replies END) \
-         AND NOT EXISTS (SELECT FROM croffle.alert_views v \
+}
+pub(super) use wants;
+
+pub(super) async fn allows(pool: &PgPool, device: i64, topic: &Topic) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT FROM croffle.devices d WHERE d.id = $1 AND ",
+        wants!("$2::text", "$3::text"),
+        " AND NOT EXISTS (SELECT FROM croffle.alert_views v \
              WHERE v.device_id = d.id AND v.expires_at > now() AND v.view IN ('inbox', $2)))",
-    )
+    ))
     .bind(device)
-    .bind(chat)
-    .bind(category)
+    .bind(topic.chat.as_deref())
+    .bind(topic.category)
     .fetch_one(pool)
     .await?)
 }
@@ -101,6 +142,10 @@ fn valid_chat(key: &str) -> bool {
     })
 }
 
+fn valid_view(key: &str) -> bool {
+    key == "inbox" || valid_chat(key)
+}
+
 async fn foreground(
     pool: &PgPool,
     device: i64,
@@ -109,7 +154,7 @@ async fn foreground(
 ) -> Result<(), Fault> {
     if !(1..=64).contains(&tab.len())
         || !tab.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        || view.is_some_and(|key| key != "inbox" && !valid_chat(key))
+        || view.is_some_and(|key| !valid_view(key))
     {
         return Err(Fault::Invalid);
     }
@@ -140,7 +185,8 @@ async fn foreground(
 async fn preferences(pool: &PgPool, device: i64) -> Result<Response, Fault> {
     let preferences: Preferences = sqlx::query_as(
         "SELECT alert_important AS important, alert_replies AS replies, \
-                alert_scheduled AS scheduled, alert_chats AS chats \
+                alert_scheduled AS scheduled, alert_chats AS chats, \
+                (SELECT after_minutes FROM croffle.phone_alerts) AS phone_after \
          FROM croffle.devices WHERE id = $1",
     )
     .bind(device)
@@ -155,6 +201,26 @@ async fn apply(pool: &PgPool, device: i64, change: Change) -> Result<Response, F
         Change::View { tab, view } => {
             foreground(pool, device, &tab, view.as_deref()).await?;
             return Ok(http::json(StatusCode::OK, r#"{"ok":true}"#));
+        }
+        Change::Input {
+            input_ms_ago,
+            view,
+            computer,
+        } => {
+            if view.as_deref().is_some_and(|key| !valid_view(key)) {
+                return Err(Fault::Invalid);
+            }
+            hold::input(pool, device, input_ms_ago, view.as_deref(), computer).await?;
+            return Ok(http::json(StatusCode::OK, r#"{"ok":true}"#));
+        }
+        Change::Phones { phone_after } => {
+            if !matches!(phone_after, 1 | 3 | 5 | 10) {
+                return Err(Fault::Invalid);
+            }
+            sqlx::query("UPDATE croffle.phone_alerts SET after_minutes = $1")
+                .bind(phone_after)
+                .execute(pool)
+                .await?;
         }
         Change::Initialize { legacy } => {
             sqlx::query(

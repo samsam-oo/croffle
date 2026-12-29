@@ -4,6 +4,8 @@
 
 mod bridge;
 
+use std::time::Duration;
+
 use tokio::sync::oneshot;
 
 use crate::notifications::{
@@ -29,6 +31,12 @@ impl Permission {
             Self::Accessibility => ffi::accessibility(ask),
         }
     }
+}
+
+/// The time since the last input, unless the screen is locked or macOS does
+/// not say.
+pub(crate) fn idle() -> Option<Duration> {
+    Duration::try_from_secs_f64(ffi::seconds_since_input()?).ok()
 }
 
 pub(crate) struct MacPlugin;

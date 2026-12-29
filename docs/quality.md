@@ -243,8 +243,9 @@ prints a summary of the gates that passed. Gates, in order:
   [ADR 0127](adr/0127-notifications-on-mac-iphone-and-web.md),
   [ADR 0130](adr/0130-notification-previews-and-opening-the-chat.md),
   [ADR 0131](adr/0131-automatic-notification-previews.md),
-  [ADR 0139](adr/0139-notification-quick-actions.md) and
-  [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)).
+  [ADR 0139](adr/0139-notification-quick-actions.md),
+  [ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md) and
+  [ADR 0308](adr/0308-hold-phone-alerts-while-using-a-computer.md)).
   Use loopback
   and synthetic credentials for the paired routes, sealed registrations,
   token upgrade, eligibility, receipts and retries. A receipt suppresses
@@ -278,6 +279,17 @@ prints a summary of the gates that passed. Gates, in order:
     action nor, for a channel, the real session number is in it, that it has
     no `question` and no reply, approve or deny, and that session `0` opens
     "Channel approvals" only for a matching pairing.
+  - For phone alerts on hold ([ADR 0308](adr/0308-hold-phone-alerts-while-using-a-computer.md),
+    proposed), check that one waits while a computer is in use and goes out
+    once it is idle, also after an engine restart. Two replies in a chat
+    become one alert with the newest; two approvals stay two. Input in the
+    chat after the event cancels it; earlier input or a read mark alone does
+    not. One settled during the wait is not sent. A computer with the
+    category off or the chat muted holds nothing. A lost connection releases
+    only after the settle time. More than 64 holds lose nothing and don't
+    delay other devices. Move times in the database instead of waiting.
+    With real devices, check the Mac and Windows apps while working in
+    another program, and a browser tab left open.
   - Check the Apple envelope with its preview, generic fallback for older
     payloads without text and keyless registrations, and that no key,
     plaintext excerpt, name or destination

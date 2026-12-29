@@ -64,7 +64,7 @@ export function notificationTarget(value: unknown): NotificationTarget | null {
 type Listener = (cursor: bigint) => void;
 const listeners = new Set<Listener>();
 
-/** Listen only while this device uses the open page for notifications. */
+/** Listening alone turns no notifications on. */
 export function subscribeLiveNotifications(listener: Listener): () => void {
   listeners.add(listener);
   return () => {

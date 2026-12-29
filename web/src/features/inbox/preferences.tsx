@@ -11,9 +11,11 @@ import {
   DialogTrigger,
   SettingsGroup,
   SettingsRow,
+  SettingsSelect,
   Switch,
 } from "../../ui";
 import {
+  PHONE_AFTER,
   alertPreferences,
   type AlertChange,
   type AlertPreferences,
@@ -94,6 +96,11 @@ const categories = [
   },
 ] as const;
 
+const phoneAfter = PHONE_AFTER.map((minutes) => ({
+  value: minutes,
+  label: minutes === 1 ? "1 minute" : `${String(minutes)} minutes`,
+}));
+
 export function NotificationCategories({
   engineKey,
 }: {
@@ -120,6 +127,22 @@ export function NotificationCategories({
               }
             />
           ))}
+          <SettingsRow
+            label="Notify phone after"
+            description="When you stop using your computer."
+            control={
+              <SettingsSelect
+                aria-label="Notify phone after"
+                value={value.phone_after}
+                options={phoneAfter}
+                disabled={saving}
+                onValueChange={(picked) => {
+                  const minutes = PHONE_AFTER.find((n) => String(n) === picked);
+                  if (minutes !== undefined) save({ phone_after: minutes });
+                }}
+              />
+            }
+          />
         </SettingsGroup>
       )}
       {status}

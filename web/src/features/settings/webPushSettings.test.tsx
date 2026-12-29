@@ -38,6 +38,7 @@ beforeEach(() => {
         important: true,
         replies: false,
         scheduled: false,
+        phone_after: 3,
         chats: {},
       }),
     ),

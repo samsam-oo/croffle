@@ -3961,7 +3961,13 @@ describe("HTTP tab notifications", () => {
           Response.json(
             view
               ? { ok: true }
-              : { important: true, replies: true, scheduled: false, chats: {} },
+              : {
+                  important: true,
+                  replies: true,
+                  scheduled: false,
+                  phone_after: 3,
+                  chats: {},
+                },
           ),
         );
       }

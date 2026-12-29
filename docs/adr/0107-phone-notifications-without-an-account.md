@@ -62,6 +62,9 @@
   (proposed): items 1, 2, 5, 8 and 9 gain an optional encrypted preview and
   chat destination. The gateway still sees no chat content. This also
   answers the question below about opening the chat.
+- Superseded in part by [0308](0308-hold-phone-alerts-while-using-a-computer.md)
+  (proposed), items 6 and 10: a computer in use holds alerts for the phone.
+  An open browser alone still does not, and held alerts wait in the database.
 
 ## Context
 

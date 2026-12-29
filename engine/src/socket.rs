@@ -26,7 +26,8 @@
 //! With the Apple gateway configured, the connection pings the device
 //! after `Ready` and after each finished reply, question to the user, or
 //! approval request it streamed; the answer tells [`crate::notifications`]
-//! that the device has everything up to there.
+//! that the device has everything up to there. From authentication until it
+//! ends, the connection also shows there that its device is not gone.
 //!
 //! Clients may send `Ping` (echoed), `SendChat`, and `Decide`. A message
 //! runs in the background, at most [`MAX_CHATS`] per connection. Messages
@@ -191,6 +192,7 @@ impl Connection {
             .auth
             .connected(self.device, self.from, None)
             .await?;
+        let _open = self.state.notifications.connected(self.device);
         // Subscribe before the replay so that no wake-up is missed.
         let mut wakes = self.state.events.subscribe();
         if auth.cursor == 0 {

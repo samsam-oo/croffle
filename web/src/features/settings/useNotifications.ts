@@ -20,7 +20,7 @@ import {
   subscribeLiveNotifications,
   type NotificationAlert,
 } from "../../liveNotifications";
-import { suppressAlert, watchAlertView } from "../inbox/visibility";
+import { suppressAlert, watchAlertView, watchInput } from "../inbox/visibility";
 import * as api from "./api";
 import {
   TAB_NOTIFICATIONS,
@@ -598,6 +598,12 @@ export function useNotifications(key: string, online: boolean): Notifications {
     state.problem !== "mismatch";
   useEffect(() => {
     if (enabled && online) return watchAlertView(key);
+    return undefined;
+  }, [enabled, key, online]);
+
+  // Also without alerts here: what is seen on this device needs none elsewhere.
+  useEffect(() => {
+    if (key !== "" && online) return watchInput(key, enabled);
     return undefined;
   }, [enabled, key, online]);
 

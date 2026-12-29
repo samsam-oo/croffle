@@ -1,5 +1,11 @@
-import { isWindowHidden, subscribeWindowHidden } from "../../desktop";
-import { setAlertView } from "../settings/api";
+import { onComputer } from "../../computer";
+import {
+  isWindowHidden,
+  subscribeComputerInput,
+  subscribeWindowHidden,
+} from "../../desktop";
+import { subscribeLiveNotifications } from "../../liveNotifications";
+import { reportInput, setAlertView } from "../settings/api";
 
 export function focused(): boolean {
   return !document.hidden && !isWindowHidden() && document.hasFocus();
@@ -84,5 +90,117 @@ export function watchAlertView(key: string): () => void {
     window.removeEventListener("pagehide", hide);
     document.removeEventListener("visibilitychange", update);
     hide();
+  };
+}
+
+/** Just under the 15 s between the desktop app's signals, so each reports. */
+const REPORT_MS = 14_000;
+/** The same for the first input in a view after something new arrived. */
+const NEWS_MS = 3_000;
+/** The engine takes no older input. */
+const OLDEST_MS = 60_000;
+
+/**
+ * Tells the engine of real input, which confirms the alerts of the view it
+ * was in and, on a computer that shows `alerts` itself, holds back those of
+ * phones. A page that is merely open tells nothing.
+ */
+export function watchInput(key: string, alerts: boolean): () => void {
+  const computer = alerts && onComputer();
+  // Last input not yet reported, by view: neither another chat nor another
+  // app (null) takes the place of one.
+  const pending = new Map<string | null, number>();
+  const reported = new Map<string | null, { at: number; sent: number }>();
+  const listening = new AbortController();
+  const { signal } = listening;
+  let news = -Infinity;
+  let x = NaN;
+  let y = NaN;
+  let timer: number | undefined;
+  let sending = false;
+
+  const send = async () => {
+    window.clearTimeout(timer);
+    sending = true;
+    // The page may have been suspended since.
+    const oldest = Date.now() - OLDEST_MS;
+    const batch = [...pending].filter(([, at]) => at >= oldest);
+    pending.clear();
+    for (const [view, at] of batch) {
+      // Input in a view already tells that the computer is in use.
+      if (view === null && batch.length > 1) continue;
+      const sent = Date.now();
+      reported.set(view, { at, sent });
+      if (computer) reported.set(null, { at, sent });
+      // The next input reports again.
+      await reportInput(key, Math.max(0, sent - at), view, computer).catch(
+        () => undefined,
+      );
+      if (signal.aborted) return;
+    }
+    sending = false;
+    check();
+  };
+  /** Reports all input once any of it is due. No input, no timer. */
+  const check = () => {
+    window.clearTimeout(timer);
+    if (sending || pending.size === 0) return;
+    const now = Date.now();
+    let wait = Infinity;
+    for (const [view, at] of pending) {
+      const last = reported.get(view);
+      const fresh =
+        view !== null && last !== undefined && last.at <= news && news <= at;
+      const due =
+        last === undefined ? now : last.sent + (fresh ? NEWS_MS : REPORT_MS);
+      wait = Math.min(wait, due - now);
+    }
+    if (wait <= 0) void send();
+    else timer = window.setTimeout(check, wait);
+  };
+  const note = (view: string | null) => {
+    if (view === null && !computer) return;
+    const before = pending.get(view);
+    pending.set(view, Date.now());
+    if (before === undefined || before <= news) check();
+  };
+  const input = ({ isTrusted }: Event) => {
+    if (isTrusted) note(active(key));
+  };
+  const move = (event: PointerEvent) => {
+    // Some browsers send a move when only the page under the pointer moved.
+    const { screenX, screenY } = event;
+    const moved = !Number.isNaN(x) && (x !== screenX || y !== screenY);
+    x = screenX;
+    y = screenY;
+    if (moved) input(event);
+  };
+
+  const options = { capture: true, passive: true, signal };
+  for (const type of ["pointerdown", "keydown", "wheel", "touchstart"])
+    window.addEventListener(type, input, options);
+  window.addEventListener("pointermove", move, options);
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      // Timers may not run any more.
+      if (document.hidden && pending.size > 0 && !sending) void send();
+    },
+    { signal },
+  );
+  const unsubscribe = [
+    subscribeComputerInput(() => {
+      note(null);
+      // A hidden page's timer may be long overdue.
+      check();
+    }),
+    subscribeLiveNotifications(() => {
+      news = Date.now();
+    }),
+  ];
+  return () => {
+    listening.abort();
+    window.clearTimeout(timer);
+    for (const stop of unsubscribe) stop();
   };
 }

@@ -37,12 +37,14 @@
 //!   answers with the alert for a live Mac or HTTP tab, or `invalid` for an
 //!   ineligible or suppressed event.
 //! - `GET` and `POST /api/inbox/alerts` read and change this pairing's
-//!   categories, chat overrides and short-lived foreground views.
+//!   categories, chat overrides and short-lived foreground views, and the
+//!   workspace's `phone_after`; devices also report input there (module `policy`).
 //! - `GET /api/notifications/web` answers `{"public_key":"…"|null,"enabled":bool}`.
 //!   Only over HTTPS does the engine offer its VAPID public key or accept a
 //!   subscription. No gateway or additional secret is needed.
 //! - `POST /api/notifications/web` `{"subscription":{"endpoint":"…","keys":
 //!   {"p256dh":"…","auth":"…"}}}` replaces this browser's subscription.
+//!   `"push_only":true` beside it is for a browser that is not a computer.
 //!   `{"subscription":null}` removes it. Same limit; answers the GET status.
 //!
 //! A token and its optional key are sealed like the engine's other secrets,
@@ -85,12 +87,31 @@
 //! [`Timing::retries`], with every condition checked again each time: a device
 //! that reconnected, was revoked, or replaced or removed its token gets
 //! nothing more. What waits is kept in memory only and lost on a restart.
+//! At most 64 wait or are being sent; further ones are dropped.
 //! A token the gateway answers `401` or `410` for is removed: it does not
 //! take that token, or no longer. The app sees that the engine has none and
 //! registers its device again. Web Push uses the same events and retry
 //! checks, except that receiving a WebSocket frame never silences a push:
 //! even an idle browser tab can answer pings. A `404` or `410` from the
 //! push service ends that subscription.
+//!
+//! # Phones while a computer is in use
+//!
+//! A `push_only` destination, over either transport, is a phone. After the
+//! grace period its alert is dropped if any device had input in that chat or
+//! the Inbox later than what it tells of. A read mark is not enough. It is
+//! withheld while another device is a computer in use that alerts for the
+//! same itself: it had input within the last `phone_after` minutes (1, 3, 5
+//! or 10), its last `/ws` connection did not close more than 15 seconds ago,
+//! and its categories and chat overrides, whatever view it shows, allow it.
+//!
+//! What is withheld waits in `croffle.phone_alert_holds`: the newest reply of
+//! each chat, and every question, approval and other Inbox item by itself.
+//! Each is sent, without another grace period, once no computer covers it,
+//! after every condition above was checked again. It survives a restart, but
+//! not a new registration of the phone nor 24 hours. Phones do not share
+//! those 64 places with other destinations, and what exceeds theirs waits
+//! there too. Once taken from there it is in memory only, like any other.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -123,6 +144,7 @@ use crate::secrets;
 mod apple;
 mod content;
 mod extras;
+mod hold;
 pub(crate) mod live;
 pub(crate) mod policy;
 mod web_push;
@@ -153,27 +175,33 @@ const PADDED_BYTES: usize = 1536;
 /// Longest wait the gateway may ask for; asked for more, the notification
 /// is dropped, since it would come too late to be of use.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
-/// Most notifications waiting or being sent at once; further ones are
-/// dropped.
+/// Most notifications waiting or being sent at once, for phones and for
+/// other destinations each; further ones are queued for phones and dropped
+/// for the others.
 const MAX_PENDING: usize = 64;
+/// How many of a phone's places withheld ones may fill, so that new ones
+/// find some.
+const MAX_RELEASED: usize = MAX_PENDING / 2;
 /// Interval of the removal of token files that revoked devices left behind.
 const SWEEP: Duration = Duration::from_secs(60 * 60);
 
 /// Every finished reply, question and approval request after cursor `$1`
-/// and up to `$2`, for each token for gateway `$3` or
+/// (at `$1` itself, only for registrations after device `$6` and transport
+/// `$7`) and up to `$2`, for each token for gateway `$3` or
 /// subscription for VAPID key `$4`. A reply or question belongs to the latest
 /// turn its bot started before it in that chat, whose text names the event
 /// that caused the turn, unless a user's message right before it did. None
 /// tells of work between bots, nor of a report on what such work handed on.
 /// An approval counts whatever caused its turn.
 const DUE: &str = "\
-    SELECT n.device_id, n.web_push, n.generation, e.cursor \
+    SELECT n.device_id, n.web_push, n.generation, n.push_only, e.cursor \
     FROM croffle.notifications n \
     CROSS JOIN croffle.events e \
     JOIN croffle.sessions s ON s.id = e.session_id \
         AND (e.kind = 'approval_requested' OR NOT s.channel_only) \
     WHERE n.scope = CASE WHEN n.web_push THEN $4::text ELSE $3::text END \
-        AND e.cursor > $1 AND e.cursor <= $2 AND e.created_at_ms >= n.enabled_at_ms \
+        AND e.cursor >= $1 AND (e.cursor, n.device_id, n.web_push) > ($1, $6, $7) \
+        AND e.cursor <= $2 AND e.created_at_ms >= n.enabled_at_ms \
         AND (e.kind = 'approval_requested' OR ( \
         (e.kind = 'ask_requested' OR e.kind = 'assistant' AND (e.text ~ '\\S' OR EXISTS ( \
             SELECT 1 FROM croffle.events i \
@@ -233,6 +261,19 @@ struct Service {
     gateway: Option<Gateway>,
     web: web_push::Sender,
     timing: Timing,
+    presence: hold::Presence,
+}
+
+/// An open WebSocket of a device, until dropped.
+pub(crate) struct Connected {
+    service: Arc<Service>,
+    device: i64,
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.service.presence.close(self.device);
+    }
 }
 
 struct Gateway {
@@ -249,6 +290,8 @@ struct Due {
     device_id: i64,
     web_push: bool,
     generation: String,
+    /// A phone. Never changes within a generation.
+    push_only: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -256,6 +299,24 @@ struct Logged {
     #[sqlx(flatten)]
     due: Due,
     cursor: i64,
+}
+
+/// The last event and registration looked at, in the order of [`DUE`].
+struct Position {
+    cursor: i64,
+    device: i64,
+    web_push: bool,
+}
+
+impl Position {
+    /// Past every registration for the event at `cursor`.
+    fn after(cursor: i64) -> Self {
+        Self {
+            cursor,
+            device: i64::MAX,
+            web_push: true,
+        }
+    }
 }
 
 enum Cause {
@@ -329,6 +390,8 @@ struct WebStatus<'a> {
 struct WebRegistration {
     #[serde(deserialize_with = "Option::deserialize")]
     subscription: Option<Subscription>,
+    #[serde(default)]
+    push_only: bool,
 }
 
 /// Sealed representation: keep existing Apple tokens as bare strings.
@@ -411,6 +474,7 @@ impl Notifications {
                 gateway,
                 web: web_push::Sender::new(seed)?,
                 timing,
+                presence: hold::Presence::default(),
             })),
         })
     }
@@ -430,7 +494,8 @@ impl Notifications {
         tasks: &mut JoinSet<()>,
     ) -> Result<(), Fault> {
         if let Some(service) = self.service.clone() {
-            let after = state.events.latest().await?;
+            hold::restart(&state.pool).await?;
+            let after = Position::after(state.events.latest().await?);
             let mut extras = extras::Watch::default();
             if let Err(fault) = extras.poll(state, &service).await {
                 // The first successful poll establishes the baseline. An
@@ -457,6 +522,13 @@ impl Notifications {
     /// Only gateway notifications need WebSocket probes.
     pub(crate) fn is_configured(&self) -> bool {
         self.gateway().is_some()
+    }
+
+    /// Counts a WebSocket of `device` until the result is dropped.
+    pub(crate) fn connected(&self, device: i64) -> Option<Connected> {
+        let service = Arc::clone(self.service.as_ref()?);
+        service.presence.open(device);
+        Some(Connected { service, device })
     }
 
     /// Records that `device` received every visible event up to `cursor`.
@@ -501,11 +573,17 @@ async fn enabled(
 }
 
 impl Service {
-    async fn run(self: Arc<Self>, state: Arc<AppState>, mut after: i64, mut extras: extras::Watch) {
+    async fn run(
+        self: Arc<Self>,
+        state: Arc<AppState>,
+        mut after: Position,
+        mut extras: extras::Watch,
+    ) {
         let mut poll = time::interval(self.timing.poll);
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut sweep = time::interval(SWEEP);
         let mut pending = JoinSet::new();
+        let mut phones = JoinSet::new();
         loop {
             tokio::select! {
                 _ = sweep.tick() => {
@@ -515,10 +593,18 @@ impl Service {
                     {
                         tracing::warn!(fault = Fault::from(error).code(), "foreground view cleanup failed");
                     }
+                    if let Err(fault) = hold::sweep(&state.pool).await {
+                        tracing::warn!(fault = fault.code(), "withheld alert cleanup failed");
+                    }
                 }
                 Some(_) = pending.join_next() => {}
+                Some(_) = phones.join_next() => {}
                 _ = poll.tick() => {
-                    let events = match self.due(&state.pool, &state.events, after).await {
+                    // First, so that a device that is back counts below.
+                    if let Err(fault) = self.presence.store(&state.pool).await {
+                        tracing::warn!(fault = fault.code(), "connection times were not stored");
+                    }
+                    let events = match self.due(&state.pool, &state.events, &after).await {
                         Ok((due, through)) => {
                             after = through;
                             due
@@ -534,48 +620,92 @@ impl Service {
                     });
                     let logged = events.into_iter().map(|row| (row.due, Cause::Event(row.cursor)));
                     let inbox = extra.into_iter().map(|(due, item)| (due, Cause::Inbox(item)));
+                    let mut dropped = false;
                     for (due, cause) in logged.chain(inbox) {
-                        if pending.len() >= MAX_PENDING {
-                            tracing::warn!("too many notifications waiting; dropped the rest");
-                            break;
+                        let places = if due.push_only { &mut phones } else { &mut pending };
+                        if places.len() >= MAX_PENDING {
+                            if !due.push_only {
+                                dropped = true;
+                                continue;
+                            }
+                            match hold::queue(&state.pool, &due, &cause).await {
+                                Ok(()) => continue,
+                                // Its own attempts can still reach the queue.
+                                Err(fault) => tracing::warn!(
+                                    fault = fault.code(),
+                                    "a phone notification was not queued"
+                                ),
+                            }
                         }
                         let (service, state) = (Arc::clone(&self), Arc::clone(&state));
-                        pending.spawn(async move { service.deliver(&state, &due, &cause).await });
+                        places.spawn(async move {
+                            service.deliver(&state, &due, &cause, service.timing.grace).await;
+                        });
+                    }
+                    if dropped {
+                        tracing::warn!("too many notifications waiting; dropped the rest");
+                    }
+                    let free = MAX_RELEASED.saturating_sub(phones.len());
+                    let released = self.release(&state.pool, free).await.unwrap_or_else(|fault| {
+                        tracing::warn!(fault = fault.code(), "withheld alert check failed");
+                        Vec::new()
+                    });
+                    for (due, cause) in released {
+                        let (service, state) = (Arc::clone(&self), Arc::clone(&state));
+                        phones.spawn(async move {
+                            service.deliver(&state, &due, &cause, Duration::ZERO).await;
+                        });
                     }
                 },
             }
         }
     }
 
-    /// What to send for the events after `after`, and the cursor to continue
-    /// from.
+    async fn release(&self, pool: &PgPool, limit: usize) -> Result<Vec<(Due, Cause)>, Fault> {
+        let gateway = self.gateway.as_ref().map(|gateway| gateway.origin.as_str());
+        hold::release(pool, gateway, self.web.public_key(), limit).await
+    }
+
+    /// What to send for the events after `after`, and where to continue: a
+    /// longer list goes on with the next check.
     async fn due(
         &self,
         pool: &PgPool,
         events: &Events,
-        after: i64,
-    ) -> Result<(Vec<Logged>, i64), Fault> {
+        after: &Position,
+    ) -> Result<(Vec<Logged>, Position), Fault> {
+        const LIMIT: usize = MAX_PENDING + 1;
         // Read first: cursors commit in order, so the later snapshot holds
         // every event up to it.
         let through = events.latest().await?;
-        if through <= after {
-            return Ok((Vec::new(), after));
+        if through <= after.cursor && after.device == i64::MAX {
+            return Ok((Vec::new(), Position::after(after.cursor)));
         }
-        let due = sqlx::query_as(DUE)
-            .bind(after)
+        let due: Vec<Logged> = sqlx::query_as(DUE)
+            .bind(after.cursor)
             .bind(through)
             .bind(self.gateway.as_ref().map(|gateway| gateway.origin.as_str()))
             .bind(self.web.public_key())
-            .bind((MAX_PENDING + 1) as i64)
+            .bind(LIMIT as i64)
+            .bind(after.device)
+            .bind(after.web_push)
             .fetch_all(pool)
             .await?;
-        Ok((due, through))
+        let next = match due.last() {
+            Some(last) if due.len() == LIMIT => Position {
+                cursor: last.cursor,
+                device: last.due.device_id,
+                web_push: last.due.web_push,
+            },
+            _ => Position::after(through),
+        };
+        Ok((due, next))
     }
 
-    async fn deliver(&self, state: &AppState, due: &Due, cause: &Cause) {
+    async fn deliver(&self, state: &AppState, due: &Due, cause: &Cause, grace: Duration) {
         let id = delivery_id(due, cause);
         let mut asked = Duration::ZERO;
-        for wait in std::iter::once(self.timing.grace).chain(self.timing.retries) {
+        for wait in std::iter::once(grace).chain(self.timing.retries) {
             if asked > MAX_RETRY_AFTER {
                 break;
             }
@@ -628,8 +758,8 @@ impl Service {
         };
         // A replacement has another generation; disabling or revoking
         // removes the row. Recheck before every send.
-        let Some((binding, push_only)) = sqlx::query_as::<_, (String, bool)>(
-            "SELECT d.notification_binding, n.push_only \
+        let Some(binding) = sqlx::query_scalar::<_, String>(
+            "SELECT d.notification_binding \
              FROM croffle.notifications n JOIN croffle.devices d ON d.id = n.device_id \
              WHERE n.device_id = $1 AND n.web_push = $2 AND n.generation = $3 AND n.scope = $4",
         )
@@ -642,7 +772,7 @@ impl Service {
         else {
             return Ok(None);
         };
-        if !push_only
+        if !due.push_only
             && let Some(gateway) = &self.gateway
             && due.acknowledged(&gateway.received, cause)
         {
@@ -664,10 +794,15 @@ impl Service {
                 else {
                     return Ok(None);
                 };
+                if due.push_only && hold::withheld(pool, due, cause, &source.topic()).await? {
+                    return Ok(None);
+                }
                 (source.kind(), Either::Left(source.alert(pool, binding)))
             }
             Cause::Inbox(item) => {
-                if !item.eligible(state, due.device_id).await? {
+                if !item.eligible(state, due.device_id).await?
+                    || due.push_only && hold::withheld(pool, due, cause, &item.topic).await?
+                {
                     return Ok(None);
                 }
                 (
@@ -758,7 +893,8 @@ async fn store(
     let generation = hex::encode(auth::secret()?);
     vault.write(&device.to_string(), scope, &generation, credential)?;
     let written = sqlx::query(
-        "INSERT INTO croffle.notifications (device_id, web_push, scope, generation, push_only) \
+        "WITH old AS (DELETE FROM croffle.phone_alert_holds WHERE device_id = $1 AND web_push = $2) \
+         INSERT INTO croffle.notifications (device_id, web_push, scope, generation, push_only) \
          SELECT id, $2, $3, $4, $5 FROM croffle.devices WHERE id = $1 \
          ON CONFLICT (device_id, web_push) DO UPDATE \
          SET scope = EXCLUDED.scope, generation = EXCLUDED.generation, push_only = EXCLUDED.push_only",
@@ -967,12 +1103,15 @@ pub(crate) async fn set_web(
         Ok(device) => device,
         Err(fault) => return http::fault(fault),
     };
-    let WebRegistration { subscription } =
-        match read_json_within(request, MAX_NOTIFICATIONS_BYTES).await {
-            Ok(body) => body,
-            Err(response) => return response,
-        };
+    let WebRegistration {
+        subscription,
+        push_only,
+    } = match read_json_within(request, MAX_NOTIFICATIONS_BYTES).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
     let saved = match subscription {
+        None if push_only => Err(Fault::Invalid),
         None => remove(&state.pool, device, true).await,
         Some(_) if !client.https() => Err(Fault::Forbidden),
         Some(subscription) => {
@@ -987,7 +1126,7 @@ pub(crate) async fn set_web(
                 device,
                 service.web.public_key(),
                 &Credential::Web(subscription),
-                false,
+                push_only,
             )
             .await
         }
@@ -1117,6 +1256,7 @@ mod tests {
             device_id: 1,
             web_push: true,
             generation: "1".repeat(64),
+            push_only: false,
         };
         let cause = Cause::Event(17);
         assert!(!due.acknowledged(&received, &cause));
@@ -1138,6 +1278,7 @@ mod tests {
                     device_id: 1,
                     web_push: false,
                     generation: generation.repeat(64),
+                    push_only: false,
                 },
                 &Cause::Event(cursor),
             )

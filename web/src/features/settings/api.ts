@@ -64,7 +64,7 @@ async function request(
   method: "GET" | "POST",
   path: string,
   key: string,
-  body?: Record<string, string | boolean | null>,
+  body?: Record<string, string | number | boolean | null>,
 ): Promise<Record<string, unknown>> {
   const headers = new Headers({
     Accept: "application/json",
@@ -83,7 +83,8 @@ async function request(
     referrerPolicy: "no-referrer",
     ...(path === ALERTS
       ? {
-          keepalive: body?.["view"] === null,
+          keepalive:
+            body?.["view"] === null || body?.["input_ms_ago"] !== undefined,
           signal: AbortSignal.timeout(10_000),
         }
       : {}),
@@ -189,15 +190,21 @@ export async function setNotifications(
 
 type Mode = "always" | "muted";
 
+/** Minutes without input on a computer before phones get alerts again. */
+export const PHONE_AFTER = [1, 3, 5, 10] as const;
+
 export interface AlertPreferences {
   readonly important: boolean;
   readonly replies: boolean;
   readonly scheduled: boolean;
+  /** One setting for all devices, unlike the others. */
+  readonly phone_after: (typeof PHONE_AFTER)[number];
   readonly chats: ReadonlyMap<string, Mode>;
 }
 
 export type AlertChange =
   | Partial<Pick<AlertPreferences, "important" | "replies" | "scheduled">>
+  | Pick<AlertPreferences, "phone_after">
   | { readonly chat: string; readonly mode: Mode | "default" }
   | { readonly legacy: boolean };
 
@@ -230,10 +237,13 @@ export async function alertPreferences(
       throw new ServiceError("invalid");
     chats.set(chat, mode);
   }
+  const phoneAfter = PHONE_AFTER.find((n) => n === value["phone_after"]);
+  if (phoneAfter === undefined) throw new ServiceError("invalid");
   return {
     important: flag(value["important"]),
     replies: flag(value["replies"]),
     scheduled: flag(value["scheduled"]),
+    phone_after: phoneAfter,
     chats,
   };
 }
@@ -244,6 +254,16 @@ export async function setAlertView(
   view: string | null,
 ): Promise<void> {
   await request("POST", ALERTS, key, { tab, view });
+}
+
+/** Someone used this device `ago` ms ago, looking at `view` unless null. */
+export async function reportInput(
+  key: string,
+  ago: number,
+  view: string | null,
+  computer: boolean,
+): Promise<void> {
+  await request("POST", ALERTS, key, { input_ms_ago: ago, view, computer });
 }
 
 export async function notificationBinding(key: string): Promise<string> {

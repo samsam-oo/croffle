@@ -1,6 +1,7 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setInboxView, watchAlertView } from "./visibility";
+import { notifyLive } from "../../liveNotifications";
+import { setInboxView, watchAlertView, watchInput } from "./visibility";
 
 const KEY = "fake-device-key-for-tests-only";
 
@@ -72,4 +73,270 @@ it("does not let a late view registration outlive its cleanup or affect a new pa
   other();
   stop();
   expect(sent).toMatchObject([{ view: "inbox" }, { view: null }]);
+});
+
+describe("reports of real input", () => {
+  type Listener = (event: object) => void;
+  let listeners: { type: string; listener: Listener; signal: AbortSignal }[];
+  let reports: unknown[];
+  let cleanups: (() => void)[];
+  let focus: { mockReturnValue: (focused: boolean) => unknown };
+
+  /** Only the browser makes trusted events, so call what listens for them. */
+  function act(type: string, screenX = 0) {
+    for (const { listener, signal, ...of } of listeners)
+      if (of.type === type && !signal.aborted)
+        listener({ type, isTrusted: true, screenX, screenY: 0 });
+  }
+  function shell() {
+    window.dispatchEvent(new Event("croffle-input"));
+  }
+  function watch(alerts = true) {
+    const stop = watchInput(KEY, alerts);
+    cleanups.push(stop);
+    return stop;
+  }
+  function show(view: string | null) {
+    cleanups.push(setInboxView(KEY, view));
+  }
+  function take() {
+    return reports.splice(0);
+  }
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const report = (view: string | null, input_ms_ago = 0, computer = true) => ({
+    input_ms_ago,
+    view,
+    computer,
+  });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    listeners = [];
+    reports = [];
+    cleanups = [];
+    const add = window.addEventListener.bind(window);
+    vi.spyOn(window, "addEventListener").mockImplementation(
+      (type: string, listener: unknown, options?: unknown) => {
+        if (
+          typeof options === "object" &&
+          options !== null &&
+          "signal" in options &&
+          options.signal instanceof AbortSignal
+        )
+          listeners.push({
+            type,
+            listener: listener as Listener,
+            signal: options.signal,
+          });
+        add(
+          type,
+          listener as EventListener,
+          options as AddEventListenerOptions,
+        );
+      },
+    );
+    vi.stubGlobal("fetch", (_path: string, init: RequestInit) => {
+      if (typeof init.body === "string") reports.push(JSON.parse(init.body));
+      return Promise.resolve(Response.json({ ok: true }));
+    });
+  });
+
+  afterEach(() => {
+    for (const cleanup of cleanups) cleanup();
+    document.documentElement.removeAttribute("data-croffle-ios");
+    document.documentElement.removeAttribute("data-croffle-android");
+    document.documentElement.removeAttribute("data-croffle-desktop");
+  });
+
+  it("reports the first input at once, then the latest at most every 15 s and nothing while idle", async () => {
+    show("chat:21");
+    watch();
+    await pass(60_000);
+    expect(take()).toEqual([]);
+    act("keydown");
+    expect(take()).toEqual([report("chat:21")]);
+    for (let i = 0; i < 10; i++) {
+      await pass(1_000);
+      act("wheel");
+    }
+    expect(take()).toEqual([]);
+    await pass(5_000);
+    expect(take()).toEqual([report("chat:21", 4_000)]);
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(600_000);
+    expect(take()).toEqual([]);
+  });
+
+  it("takes neither scripts' events nor a resting pointer for input", async () => {
+    show("chat:21");
+    watch();
+    window.dispatchEvent(new Event("pointerdown"));
+    act("pointermove", 5);
+    act("pointermove", 5);
+    await pass(60_000);
+    expect(take()).toEqual([]);
+    act("pointermove", 6);
+    expect(take()).toEqual([report("chat:21")]);
+  });
+
+  it("confirms each view with the input it had, also after a switch", async () => {
+    show("chat:1");
+    watch();
+    act("keydown");
+    await pass(2_000);
+    act("keydown");
+    show("chat:2");
+    await pass(3_000);
+    expect(take()).toEqual([report("chat:1")]);
+    act("keydown");
+    await pass(0);
+    expect(take()).toEqual([report("chat:1", 3_000), report("chat:2")]);
+    // Without input in the second chat, the first still gets its report.
+    show("chat:1");
+    act("keydown");
+    show("chat:3");
+    await pass(20_000);
+    expect(take()).toEqual([report("chat:1", 14_000)]);
+  });
+
+  it("names no view for input outside the focused page", async () => {
+    show("chat:21");
+    watch();
+    focus.mockReturnValue(false);
+    act("wheel");
+    await pass(0);
+    expect(take()).toEqual([report(null)]);
+  });
+
+  it("does not wait 15 s with the first input after something new arrived", async () => {
+    show("chat:21");
+    watch();
+    act("keydown");
+    await pass(5_000);
+    act("keydown");
+    notifyLive(7n);
+    await pass(1_000);
+    expect(take()).toEqual([report("chat:21")]);
+    act("keydown");
+    act("keydown");
+    await pass(0);
+    expect(take()).toEqual([report("chat:21")]);
+    act("keydown");
+    await pass(5_000);
+    expect(take()).toEqual([]);
+  });
+
+  it("reports use of other apps, keeping what was seen here, even without timers", async () => {
+    document.documentElement.dataset["croffleDesktop"] = "true";
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    show("chat:21");
+    watch();
+    shell();
+    expect(take()).toEqual([report(null)]);
+    await pass(0);
+    act("keydown");
+    await pass(1_000);
+    act("keydown");
+    expect(take()).toEqual([report("chat:21")]);
+    // A hidden webview may not run timers, only the app's script.
+    vi.setSystemTime(Date.now() + 15_000);
+    shell();
+    expect(take()).toEqual([report("chat:21", 15_000)]);
+    await pass(0);
+    vi.setSystemTime(Date.now() + 15_000);
+    shell();
+    expect(take()).toEqual([report(null)]);
+  });
+
+  it("does not pass off input from before a suspension as recent", async () => {
+    show("chat:21");
+    watch();
+    act("keydown");
+    await pass(1_000);
+    act("keydown");
+    take();
+    vi.setSystemTime(Date.now() + 3_600_000);
+    await pass(15_000);
+    expect(take()).toEqual([]);
+  });
+
+  it("sends what waits when the page is hidden", async () => {
+    show("chat:21");
+    watch();
+    act("keydown");
+    await pass(1_000);
+    act("keydown");
+    take();
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(take()).toEqual([report("chat:21")]);
+  });
+
+  it("never counts a computer without alerts of its own as in use, but confirms views", async () => {
+    show("chat:21");
+    watch(false);
+    shell();
+    act("keydown");
+    focus.mockReturnValue(false);
+    act("wheel");
+    await pass(20_000);
+    expect(take()).toEqual([report("chat:21", 0, false)]);
+  });
+
+  it.each(["croffleIos", "croffleAndroid", "browser"])(
+    "never counts a phone (%s) as a computer",
+    async (phone) => {
+      if (phone !== "browser") document.documentElement.dataset[phone] = "true";
+      vi.stubGlobal("matchMedia", () => ({ matches: phone !== "browser" }));
+      show(null);
+      watch();
+      act("touchstart");
+      show("inbox");
+      act("touchstart");
+      await pass(20_000);
+      expect(take()).toEqual([report("inbox", 0, false)]);
+    },
+  );
+
+  it("sends one report at a time and drops a failed one until the next input", async () => {
+    let fail: (error: Error) => void = () => undefined;
+    const fetch = vi.fn(
+      () =>
+        new Promise<Response>((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    show("chat:1");
+    watch();
+    act("keydown");
+    show("chat:2");
+    act("keydown");
+    expect(fetch).toHaveBeenCalledOnce();
+    fail(new Error("offline"));
+    await pass(0);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    fail(new Error("offline"));
+    await pass(60_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    act("keydown");
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops with its cleanup", async () => {
+    show("chat:21");
+    const stop = watch();
+    act("keydown");
+    await pass(1_000);
+    act("keydown");
+    take();
+    stop();
+    act("keydown");
+    shell();
+    notifyLive(8n);
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(60_000);
+    expect(take()).toEqual([]);
+  });
 });

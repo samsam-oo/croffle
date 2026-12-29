@@ -3092,6 +3092,13 @@ requests can still need attention. While Inbox itself has focus, it
 updates quietly without marking everything read. Even **Always** respects
 these rules. An alert already on its way can still arrive.
 
+**Your phone stays quiet while you use a computer** that has notifications
+on. Alerts you haven't confirmed there by clicking, scrolling or typing in
+the chat or Inbox reach the phone once the computer has had no input for the
+time under **Notify phone after**, 3 minutes by default and the same for all
+your devices. In a browser only input in croffle counts; in the Mac and
+Windows apps, input anywhere does.
+
 **Bot reply and question alerts automatically include previews**, even
 on devices where you hid them before upgrading. Names and message text
 can appear on the **lock screen** and stay in notification history.

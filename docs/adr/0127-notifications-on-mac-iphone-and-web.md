@@ -34,6 +34,10 @@
   (proposed): waiting approvals and account choices notify too.
 - Extended by [0212](0212-windows-desktop-and-screen.md) (proposed):
   a running Windows app can also deliver live alerts without push.
+- Amended in part by
+  [0308](0308-hold-phone-alerts-while-using-a-computer.md) (proposed), items
+  3 and 4: phone alerts wait while a computer is in use, and a browser on a
+  phone registers with `push_only`.
 
 ## Context
 

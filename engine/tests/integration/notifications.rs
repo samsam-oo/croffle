@@ -294,6 +294,86 @@ impl Engine {
         device
     }
 
+    /// A phone, which shows alerts only when they are pushed to it.
+    async fn phone(&self, token: &str) -> Device {
+        let device = pair(&self.pool, Kind::Device).await;
+        self.alerts(&device, json!({"replies":true})).await;
+        self.post(
+            &device,
+            &json!({"send_token":token,"preview_key":hex::encode(PREVIEW_KEY),"push_only":true}),
+        )
+        .await
+        .assert_json(200, &self.status(true));
+        device
+    }
+
+    /// A computer that shows replies and important alerts itself and has
+    /// just had input in another app.
+    async fn computer(&self) -> Device {
+        let device = pair(&self.pool, Kind::Device).await;
+        self.alerts(&device, json!({"replies":true})).await;
+        self.input(&device, 0, None, true).await;
+        device
+    }
+
+    /// Reports input `ago` milliseconds before now.
+    async fn input(&self, device: &Device, ago: u32, view: Option<&str>, computer: bool) {
+        let report = json!({"input_ms_ago":ago,"view":view,"computer":computer});
+        self.post_to(device, ALERTS, &report)
+            .await
+            .assert_json(200, r#"{"ok":true}"#);
+    }
+
+    /// Four minutes pass at `computer` without input.
+    async fn idle(&self, computer: &Device) {
+        let changed = sqlx::query(
+            "UPDATE croffle.computer_inputs SET input_at = now() - interval '4 minutes' \
+             WHERE device_id = $1",
+        )
+        .bind(computer.id)
+        .execute(&self.pool)
+        .await
+        .expect("simulated absence");
+        assert_eq!(changed.rows_affected(), 1);
+    }
+
+    /// Waits until exactly `count` alerts are withheld.
+    async fn held(&self, count: usize) {
+        let deadline = tokio::time::Instant::now() + CALL_WAIT;
+        loop {
+            let held: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.phone_alert_holds")
+                .fetch_one(&self.pool)
+                .await
+                .expect("count withheld alerts");
+            if usize::try_from(held) == Ok(count) {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{held} alerts are withheld, not {count}"
+            );
+            tokio::time::sleep(TIMING.poll).await;
+        }
+    }
+
+    async fn disconnected(&self, computer: &Device) -> bool {
+        sqlx::query_scalar(
+            "SELECT disconnected_at IS NOT NULL FROM croffle.computer_inputs WHERE device_id = $1",
+        )
+        .bind(computer.id)
+        .fetch_one(&self.pool)
+        .await
+        .expect("the computer's last input")
+    }
+
+    async fn wait_disconnected(&self, computer: &Device, expected: bool) {
+        let deadline = tokio::time::Instant::now() + CALL_WAIT;
+        while self.disconnected(computer).await != expected {
+            assert!(tokio::time::Instant::now() < deadline, "not {expected}");
+            tokio::time::sleep(TIMING.poll).await;
+        }
+    }
+
     async fn replace(&self, device: &Device, token: &str) {
         self.post(device, &json!({ "send_token": token }))
             .await
@@ -731,10 +811,43 @@ async fn routes_need_an_active_device_and_strict_bodies() {
         r#"{"view":"other","tab":"a"}"#,
         r#"{"tab":"a"}"#,
         r#"{"view":null,"tab":""}"#,
+        r#"{"phone_after":0}"#,
+        r#"{"phone_after":2}"#,
+        r#"{"phone_after":11}"#,
+        r#"{"phone_after":-3}"#,
+        r#"{"phone_after":65539}"#,
+        r#"{"phone_after":"3"}"#,
+        r#"{"phone_after":null}"#,
+        r#"{"phone_after":3,"replies":true}"#,
+        r#"{"input_ms_ago":0,"view":null}"#,
+        r#"{"input_ms_ago":0,"computer":true}"#,
+        r#"{"view":null,"computer":true}"#,
+        r#"{"input_ms_ago":60001,"view":null,"computer":true}"#,
+        r#"{"input_ms_ago":-1,"view":null,"computer":true}"#,
+        r#"{"input_ms_ago":0,"view":"other","computer":true}"#,
+        r#"{"input_ms_ago":0,"view":"chat:0","computer":true}"#,
+        r#"{"input_ms_ago":0,"view":null,"computer":null}"#,
+        r#"{"input_ms_ago":0,"view":null,"computer":true,"tab":"a"}"#,
     ] {
         support::request_with_body(engine.addr(), "POST", ALERTS, &[JSON, &auth], body)
             .await
             .assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    for minutes in [1, 5, 10, 3] {
+        support::request_with_body(
+            engine.addr(),
+            "POST",
+            ALERTS,
+            &[JSON, &auth],
+            &json!({ "phone_after": minutes }).to_string(),
+        )
+        .await
+        .assert_json(
+            200,
+            &format!(
+                r#"{{"important":true,"replies":false,"scheduled":false,"chats":{{}},"phone_after":{minutes}}}"#
+            ),
+        );
     }
     let (earlier, revoke) = ("a".repeat(64), format!("r1.{}", "a".repeat(64)));
     let (short, long) = ("a".repeat(63), "a".repeat(6145));
@@ -808,7 +921,7 @@ async fn live_previews_follow_the_pairing_without_a_push_registration() {
             .bind(phone.id).execute(&pool).await.expect("forget old registration");
         let fx = Fixture::with_chat(Engine::start_with(db, pool).await).await;
         let mac = pair(&fx.pool, Kind::Device).await;
-        let all = json!({"important":true,"replies":true,"scheduled":true,"chats":{}});
+        let all = json!({"important":true,"replies":true,"scheduled":true,"chats":{},"phone_after":3});
         assert_eq!(fx.alerts(&phone, json!({"legacy":false})).await, all);
         assert_eq!(fx.alerts(&tab, json!({"legacy":true})).await, all);
         assert_eq!(fx.alerts(&mac, json!({"replies":true,"scheduled":true})).await, all);
@@ -927,7 +1040,7 @@ async fn live_policy_is_per_pairing_and_each_foreground_tab_has_its_own_lease() 
             let first = pair(&fx.pool, Kind::Device).await;
             let other = pair(&fx.pool, Kind::Device).await;
             let chat = format!("chat:{}", fx.session);
-            let defaults = json!({"important":true,"replies":false,"scheduled":false,"chats":{}});
+            let defaults = json!({"important":true,"replies":false,"scheduled":false,"chats":{},"phone_after":3});
             let status =
                 support::request(fx.engine.addr(), "GET", ALERTS, &[&bearer(&first.key)]).await;
             assert_eq!(live_alert(status), defaults);
@@ -2031,6 +2144,404 @@ async fn a_device_that_received_a_request_gets_no_notification() {
             fx.finish().await;
         },
     )
+    .await;
+}
+
+/// A phone learns nothing while someone is at a computer that shows the same
+/// alerts, and then only what is still new, once for each chat.
+#[tokio::test]
+async fn phones_wait_while_a_computer_is_in_use() {
+    isolated("phones_wait_while_a_computer_is_in_use", async {
+        let mut fx = Fixture::start().await;
+        let phone = fx.phone(&token('a')).await;
+        fx.register(&token('b')).await;
+        fx.watch().await;
+        let computer = fx.computer().await;
+
+        // Any other destination is alerted at once, as ever.
+        fx.reply().await;
+        assert_eq!(fx.call().await.token, token('b'));
+        fx.held(1).await;
+        fx.event("ai_started", "").await;
+        fx.event("assistant", "the newest answer").await;
+        assert_eq!(fx.call().await.token, token('b'));
+        for _ in 0..2 {
+            fx.approval(fx.session, None).await;
+            assert_eq!(fx.call().await.token, token('b'));
+        }
+        fx.held(3).await;
+        fx.no_call(QUIET).await;
+
+        fx.idle(&computer).await;
+        let mut bodies = Vec::new();
+        for _ in 0..3 {
+            let call = fx.call().await;
+            assert_eq!(call.token, token('a'));
+            let body = call.decrypt(&PREVIEW_KEY)["body"]
+                .as_str()
+                .map(str::to_owned);
+            bodies.push(body.expect("a body"));
+        }
+        bodies.sort();
+        let approval = "Open the chat to review this request.";
+        assert_eq!(bodies, [approval, approval, "the newest answer"]);
+        fx.held(0).await;
+        fx.no_call(QUIET).await;
+
+        // Nobody is at the computer any more.
+        fx.reply().await;
+        assert_eq!(fx.tokens(2).await, [token('a'), token('b')]);
+
+        // The limit is one choice for every device.
+        let changed = fx.alerts(&phone, json!({"phone_after":5})).await;
+        assert_eq!(changed["phone_after"], 5);
+        fx.reply().await;
+        assert_eq!(fx.call().await.token, token('b'));
+        fx.held(1).await;
+        fx.no_call(QUIET).await;
+        fx.alerts(&computer, json!({"phone_after":3})).await;
+        assert_eq!(fx.call().await.token, token('a'));
+        fx.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_later_input_confirms_an_alert() {
+    isolated("only_later_input_confirms_an_alert", async {
+        let mut fx = Fixture::start().await;
+        fx.phone(&token('a')).await;
+        fx.watch().await;
+        let computer = fx.computer().await;
+        let other = pair(&fx.pool, Kind::Device).await;
+        let chat = format!("chat:{}", fx.session);
+
+        // Input before the reply, in another chat, or in another app is no
+        // confirmation, nor is a chat that is merely visible.
+        fx.input(&computer, 0, Some(&chat), true).await;
+        fx.event("ai_started", "").await;
+        let reply = fx.event("assistant", "answer").await;
+        fx.input(&computer, 60_000, Some(&chat), true).await;
+        fx.input(&computer, 0, Some("chat:987"), true).await;
+        fx.input(&computer, 0, None, true).await;
+        sqlx::query("INSERT INTO croffle.chat_reads (session_id, cursor) VALUES ($1, $2)")
+            .bind(fx.session)
+            .bind(reply)
+            .execute(&fx.pool)
+            .await
+            .expect("mark the chat read");
+        fx.held(1).await;
+        fx.idle(&computer).await;
+        assert_eq!(fx.call().await.token, token('a'));
+
+        // On any device, both for what is withheld already and for what is
+        // still about to be.
+        for (device, view) in [(&computer, chat.as_str()), (&other, "inbox")] {
+            fx.input(&computer, 0, None, true).await;
+            fx.reply().await;
+            fx.held(1).await;
+            fx.input(device, 0, Some(view), false).await;
+            fx.held(0).await;
+            fx.ask('1', "pending", 15).await;
+            fx.input(device, 0, Some(view), false).await;
+            fx.no_call(QUIET).await;
+            fx.held(0).await;
+            fx.idle(&computer).await;
+            fx.no_call(QUIET).await;
+            sqlx::query("DELETE FROM croffle.asking")
+                .execute(&fx.pool)
+                .await
+                .expect("forget the question");
+        }
+
+        // Without any computer, too.
+        fx.reply().await;
+        fx.input(&other, 0, Some(&chat), false).await;
+        fx.no_call(QUIET).await;
+        fx.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn what_ended_while_withheld_is_not_sent() {
+    isolated("what_ended_while_withheld_is_not_sent", async {
+        let mut fx = Fixture::start().await;
+        let phone = fx.phone(&token('a')).await;
+        fx.watch().await;
+        let computer = fx.computer().await;
+
+        fx.event("user", "a question").await;
+        fx.event("ai_started", "").await;
+        let failed = fx.event("ai_failed", "limited").await;
+        fx.held(1).await;
+        fx.ask('1', "pending", 15).await;
+        fx.ask_with('2', "pending", 15, &card("text", "Which city?"))
+            .await;
+        fx.ask('3', "pending", 15).await;
+        let (approval, _) = fx.approval(fx.session, None).await;
+        fx.held(5).await;
+        fx.resolve('1').await;
+        fx.resolve('3').await;
+        fx.decide(approval, "approved").await;
+        fx.post_to(
+            &computer,
+            "/api/inbox",
+            &json!({"resolve":format!("failure:{failed}")}),
+        )
+        .await
+        .assert_json(200, r#"{"ok":true}"#);
+        fx.idle(&computer).await;
+        let left = fx.call().await.decrypt(&PREVIEW_KEY);
+        assert_eq!(left["question"]["request_id"], question_id('2'));
+        fx.no_call(QUIET).await;
+        fx.held(0).await;
+
+        // The phone's own choice counts when it would be sent.
+        fx.input(&computer, 0, None, true).await;
+        fx.reply().await;
+        fx.held(1).await;
+        fx.alerts(&phone, json!({"replies":false})).await;
+        fx.idle(&computer).await;
+        fx.no_call(QUIET).await;
+        fx.held(0).await;
+        fx.alerts(&phone, json!({"replies":true})).await;
+
+        // A new registration gets nothing old, nor does one that ended.
+        for registration in [
+            json!({"send_token":token('b'),"push_only":true}),
+            json!({"send_token":null}),
+        ] {
+            fx.input(&computer, 0, None, true).await;
+            fx.reply().await;
+            fx.held(1).await;
+            fx.post(&phone, &registration).await;
+            fx.held(0).await;
+            fx.idle(&computer).await;
+            fx.no_call(QUIET).await;
+        }
+        fx.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_computer_withholds_only_what_it_shows_itself() {
+    isolated("a_computer_withholds_only_what_it_shows_itself", async {
+        let mut fx = Fixture::start().await;
+        let phone = fx.phone(&token('a')).await;
+        fx.watch().await;
+        let computer = fx.computer().await;
+        let chat = format!("chat:{}", fx.session);
+
+        fx.alerts(&computer, json!({"replies":false})).await;
+        fx.reply().await;
+        assert_eq!(fx.call().await.token, token('a'));
+        fx.ask('1', "pending", 15).await;
+        fx.held(1).await;
+        // What is withheld already goes out once the computer is muted.
+        fx.alerts(&computer, json!({"chat":chat,"mode":"muted"}))
+            .await;
+        assert_eq!(fx.call().await.token, token('a'));
+        fx.ask('2', "pending", 15).await;
+        assert_eq!(fx.call().await.token, token('a'));
+
+        // The view in front there does not alert, but someone is there.
+        fx.alerts(&computer, json!({"chat":chat,"mode":"always"}))
+            .await;
+        fx.alerts(&computer, json!({"tab":"one","view":chat})).await;
+        fx.reply().await;
+        fx.held(1).await;
+        fx.no_call(QUIET).await;
+        fx.idle(&computer).await;
+        assert_eq!(fx.call().await.token, token('a'));
+
+        // Neither a device that is no computer nor the phone's own input.
+        fx.input(&computer, 0, Some("chat:987"), false).await;
+        fx.input(&phone, 0, Some("chat:987"), true).await;
+        fx.reply().await;
+        assert_eq!(fx.call().await.token, token('a'));
+        fx.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_closed_computer_counts_until_a_reload_would_be_back() {
+    isolated(
+        "a_closed_computer_counts_until_a_reload_would_be_back",
+        async {
+            let mut fx = Fixture::start().await;
+            fx.phone(&token('a')).await;
+            fx.watch().await;
+            let computer = fx.computer().await;
+            let first = fx.connect(&computer).await;
+            let second = fx.connect(&computer).await;
+            fx.reply().await;
+            fx.held(1).await;
+
+            drop(first);
+            fx.no_call(QUIET).await;
+            assert!(!fx.disconnected(&computer).await, "one is still open");
+            drop(second);
+            fx.wait_disconnected(&computer, true).await;
+            fx.no_call(QUIET).await;
+            let again = fx.connect(&computer).await;
+            fx.wait_disconnected(&computer, false).await;
+            drop(again);
+            fx.wait_disconnected(&computer, true).await;
+            // Input that is reported afterwards shows that it is in use.
+            fx.input(&computer, 0, None, true).await;
+            assert!(!fx.disconnected(&computer).await);
+
+            drop(fx.connect(&computer).await);
+            fx.wait_disconnected(&computer, true).await;
+            sqlx::query(
+                "UPDATE croffle.computer_inputs \
+                 SET disconnected_at = now() - interval '16 seconds' WHERE device_id = $1",
+            )
+            .bind(computer.id)
+            .execute(&fx.pool)
+            .await
+            .expect("simulated settling");
+            assert_eq!(fx.call().await.token, token('a'));
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn withheld_alerts_survive_a_restart() {
+    isolated("withheld_alerts_survive_a_restart", async {
+        let mut fx = Fixture::start().await;
+        fx.phone(&token('a')).await;
+        // Its workers end with the runtime, as they do with a process.
+        let earlier = tokio::runtime::Runtime::new().expect("another runtime");
+        let (options, origin) = (fx.db.options(), fx.origin.clone());
+        earlier
+            .spawn(async move {
+                let pool = db::connect(options).await.expect("another pool");
+                let state = with_gateway(&pool, &origin);
+                let started = state.notifications.start(&state).await;
+                started.expect("start notifications");
+            })
+            .await
+            .expect("the earlier engine");
+        let computer = fx.computer().await;
+        fx.reply().await;
+        fx.event("user", "a question").await;
+        fx.event("ai_started", "").await;
+        fx.event("ai_failed", "limited").await;
+        fx.held(2).await;
+        earlier.shutdown_background();
+
+        fx.watch().await;
+        fx.no_call(QUIET).await;
+        fx.held(2).await;
+        fx.idle(&computer).await;
+        assert_eq!(fx.tokens(2).await, [token('a'), token('a')]);
+        fx.no_call(QUIET).await;
+        fx.finish().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn many_withheld_alerts_are_all_sent_and_block_nobody() {
+    const MANY: usize = 150;
+    isolated(
+        "many_withheld_alerts_are_all_sent_and_block_nobody",
+        async {
+            let mut fx = Fixture::start().await;
+            fx.phone(&token('a')).await;
+            fx.watch().await;
+            let computer = fx.computer().await;
+            // More at once than can wait their grace period.
+            futures_util::future::join_all((0..MANY).map(|_| fx.approval(fx.session, None))).await;
+            fx.register(&token('b')).await;
+            fx.reply().await;
+            assert_eq!(fx.call().await.token, token('b'));
+            fx.held(MANY + 1).await;
+
+            fx.idle(&computer).await;
+            let mut ids = std::collections::HashSet::new();
+            for _ in 0..=MANY {
+                let call = fx.call().await;
+                assert_eq!(call.token, token('a'));
+                assert!(ids.insert(call.id), "sent twice");
+            }
+            fx.no_call(QUIET).await;
+            fx.finish().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn web_push_to_a_phone_waits_too() {
+    isolated("web_push_to_a_phone_waits_too", async {
+        let mut fx = Fixture::start().await;
+        let phone = pair(&fx.pool, Kind::Device).await;
+        fx.alerts(&phone, json!({"replies":true})).await;
+        let proxy_key = "ab".repeat(32);
+        let ingress = IngressPolicy::from_lookup(|name| {
+            (name == PROXY_KEY).then(|| proxy_key.clone().into())
+        })
+        .expect("proxy");
+        let server = TestServer::serve(http::router(fx.state.clone()), ingress).await;
+        let (auth, proof) = (
+            bearer(&phone.key),
+            format!("X-Croffle-Proxy-Key: {proxy_key}"),
+        );
+        let headers = [
+            JSON,
+            &auth,
+            &proof,
+            "X-Forwarded-For: 127.0.0.1",
+            "X-Forwarded-Proto: https",
+        ];
+        let status = support::request(server.addr(), "GET", WEB_ROUTE, &headers).await;
+        let status: Value = serde_json::from_str(&status.body).expect("web status");
+        let subscription = json!({
+            "endpoint":WEB_ENDPOINT, "keys":{"p256dh":status["public_key"],"auth":WEB_AUTH}
+        });
+        let post = async |body: Value| {
+            let body = body.to_string();
+            support::request_with_body(server.addr(), "POST", WEB_ROUTE, &headers, &body).await
+        };
+        for bad in [
+            json!({"subscription":null,"push_only":true}),
+            json!({"subscription":subscription,"push_only":null}),
+        ] {
+            post(bad).await.assert_json(400, r#"{"error":"invalid"}"#);
+        }
+        let push_only = async || -> bool {
+            sqlx::query_scalar("SELECT push_only FROM croffle.notifications WHERE web_push")
+                .fetch_one(&fx.pool)
+                .await
+                .expect("the subscription")
+        };
+        for (body, expected) in [
+            (json!({"subscription":subscription}), false),
+            (json!({"subscription":subscription,"push_only":true}), true),
+        ] {
+            assert_eq!(post(body).await.status, 200);
+            assert_eq!(push_only().await, expected);
+        }
+
+        // Never released here: a test must not reach a real push service.
+        fx.watch().await;
+        let computer = fx.computer().await;
+        fx.reply().await;
+        fx.held(1).await;
+        let chat = format!("chat:{}", fx.session);
+        fx.input(&computer, 0, Some(&chat), true).await;
+        fx.held(0).await;
+        fx.no_call(QUIET).await;
+        server.stop().await;
+        fx.finish().await;
+    })
     .await;
 }
 

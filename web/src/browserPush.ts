@@ -1,3 +1,4 @@
+import { onComputer } from "./computer";
 import { flag, record, request, text } from "./features/connection/http";
 
 const PATH = "/api/notifications/web";
@@ -41,6 +42,10 @@ async function engine(key: string, subscription?: PushSubscription | null) {
       : {
           subscription:
             subscription === null ? null : subscriptionBody(subscription),
+          // Only a phone's alerts wait while a computer is in use.
+          ...(subscription !== null && !onComputer()
+            ? { push_only: true }
+            : {}),
         };
   const reply = record(
     await request(body ? "POST" : "GET", PATH, key, body, 4096, 15_000),

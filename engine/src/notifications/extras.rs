@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::content::Alert;
-use super::policy::{self, Category};
+use super::policy::{self, Category, Topic};
 use super::{Due, MAX_PENDING, Service};
 use crate::Fault;
 use crate::http::AppState;
@@ -31,8 +31,7 @@ struct Destination {
 pub(super) struct Occurrence {
     pub(super) id: String,
     stamp: Option<[u8; 32]>,
-    chat: Option<String>,
-    reply: bool,
+    pub(super) topic: Topic,
 }
 
 impl Watch {
@@ -72,7 +71,8 @@ impl Watch {
         let mut deliveries = Vec::new();
         if self.initialized && items.iter().any(|item| !self.known.contains(&item.id)) {
             let devices: Vec<Destination> = sqlx::query_as(
-                "SELECT device_id, web_push, generation, enabled_at_ms FROM croffle.notifications \
+                "SELECT device_id, web_push, generation, push_only, enabled_at_ms \
+                 FROM croffle.notifications \
                  WHERE scope = CASE WHEN web_push THEN $2::text ELSE $1::text END \
                  ORDER BY device_id, web_push LIMIT $3",
             )
@@ -82,7 +82,7 @@ impl Watch {
             .fetch_all(&state.pool)
             .await?;
             if !devices.is_empty() {
-                'items: for item in &items {
+                for item in &items {
                     if self.known.contains(&item.id) {
                         continue;
                     }
@@ -91,17 +91,13 @@ impl Watch {
                         // A direct review can appear after sampling and be
                         // decided before delivery, restoring the old stamp.
                         stamp: (item.kind != "request").then_some(stamp),
-                        chat: chat(item),
-                        reply: item.kind == "reply",
+                        topic: topic(item),
                     });
                     for device in &devices {
                         if item.at < device.enabled_at_ms {
                             continue;
                         }
                         deliveries.push((device.due.clone(), Arc::clone(&occurrence)));
-                        if deliveries.len() > MAX_PENDING {
-                            break 'items;
-                        }
                     }
                 }
             }
@@ -114,39 +110,43 @@ impl Watch {
     }
 }
 
-fn chat(item: &Item) -> Option<String> {
-    item.room
-        .as_ref()
-        .map(|room| format!("room:{room}"))
-        .or_else(|| {
-            item.session
-                .as_ref()
-                .map(|session| format!("chat:{session}"))
-        })
-}
-
-fn category(reply: bool) -> Category {
-    if reply {
-        Category::Replies
-    } else {
-        Category::Important
+fn topic(item: &Item) -> Topic {
+    Topic {
+        chat: item
+            .room
+            .as_ref()
+            .map(|room| format!("room:{room}"))
+            .or_else(|| {
+                item.session
+                    .as_ref()
+                    .map(|session| format!("chat:{session}"))
+            }),
+        category: if item.kind == "reply" {
+            Category::Replies
+        } else {
+            Category::Important
+        },
+        at_ms: item.at,
     }
 }
 
 impl Occurrence {
+    /// One that was withheld, so any earlier snapshot is out of date.
+    pub(super) fn held(id: String, topic: Topic) -> Self {
+        Self {
+            id,
+            stamp: None,
+            topic,
+        }
+    }
+
     pub(super) async fn eligible(&self, state: &AppState, device: i64) -> Result<bool, Fault> {
         // A request can be decided, or a newer occurrence can supersede
         // this one, during the grace period or between retries.
         if let Some(stamp) = self.stamp
             && inbox::extra_stamp(state).await? == stamp
         {
-            return policy::allows(
-                &state.pool,
-                device,
-                self.chat.as_deref(),
-                category(self.reply),
-            )
-            .await;
+            return policy::allows(&state.pool, device, &self.topic).await;
         }
         current(state, device, &self.id).await
     }
@@ -160,13 +160,7 @@ pub(super) async fn current(state: &AppState, device: i64, id: &str) -> Result<b
     else {
         return Ok(false);
     };
-    policy::allows(
-        &state.pool,
-        device,
-        chat(&item).as_deref(),
-        category(item.kind == "reply"),
-    )
-    .await
+    policy::allows(&state.pool, device, &topic(&item)).await
 }
 
 /// Reuse the gateway's open-only kind. An Inbox target never accepts an

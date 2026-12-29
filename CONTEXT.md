@@ -3169,6 +3169,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
   a waiting approval of any turn, not for reminders themselves, nor otherwise
   for bot assignments or channel conversations.
+  - **Phone after the computer** (owner direction, 2026-12-29; details
+    drafted in proposed
+    [0308](docs/adr/0308-hold-phone-alerts-while-using-a-computer.md)):
+    phone alerts wait while a computer that alerts for them is in use, and
+    go out after 1, 3, 5 or 10 minutes without input there (one setting per
+    workspace, `phone_after`, 3 by default). Input in the chat or in Inbox
+    on any device after the event confirms an alert, which then never
+    reaches the phone; a read mark does not. Replies come as one alert per
+    chat; questions and approvals wait too, but stay separate. Holds are in
+    the database for at most 24 hours (migration `0136`). A browser sees
+    only input in its own page; the Mac and Windows apps tell the page of
+    input anywhere with the event `croffle-input`. Phones register with
+    `push_only`, browsers on them too. Bot pictures in notifications are
+    later work. Not tried on real devices.
   - **App icons** (proposed [0170](docs/adr/0170-unread-messages-on-app-icons.md)):
     on iOS, Android and macOS, with notifications enabled and system
     permission, the badge uses the unread total for accessible, unarchived
@@ -3879,6 +3893,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Device list details and removal on revoke | proposed | Directed by the owner on 2026-12-20 ([0042](docs/adr/0042-device-list-details.md)): details that tell devices apart, such as an IP address or device information; a cleaner Devices list; revoked devices not listed at all and deleted from the database. Drafted, not owner-approved: the added fields and writing them at pairing and at each authenticated `/ws` or `/node` connection, the fixed client labels, keeping only the latest values, the number-only `croffle.actors` table for history, idempotent revoke of a removed number, migration `0023` deleting earlier revoked rows, turning an older engine's revoke into deletion, the `{"id"}` revoke answer, the CLI output, and the layout. Whether every device should see the others' addresses is open. |
 | Android native shell | proposed | Owner-approved direction: fail closed without a secure store (2026-12-20), implement Android pairing and push (2026-12-26). Drafted: Android Keystore, fixed HTTPS engine, data-only FCM through the notification gateway ([0161](docs/adr/0161-android-pairing-and-push.md)). No real Android verification. |
 | Personal Inbox | proposed | Requested 2026-12-26 ([0172](docs/adr/0172-personal-inbox.md)). Keep activity even when looking at the conversation, suppress interruptions and distinguish reading from acting. [0218](docs/adr/0218-inbox-bell-count.md) replaces the unread dot with a count. |
+| Hold phone alerts while using a computer | proposed | Owner direction, 2026-12-29: like KakaoTalk, the phone stays quiet while the computer is in use and is alerted after a few minutes without input there, 3 by default. [0308](docs/adr/0308-hold-phone-alerts-while-using-a-computer.md) drafts the rest: reports of recent input, confirmation by input instead of read marks, holds in the database, and approvals waiting too. Supersedes 0107 items 6 and 10 in part. Open: acceptance, real devices, and bot pictures in notifications as later work. |
 | Unread messages on app icons | proposed | Requested for iOS, Android and macOS on 2026-12-26 ([0170](docs/adr/0170-unread-messages-on-app-icons.md)). Drafted: use the device's notification choice, the page's total and a temporary estimate from authenticated reply pushes. Read positions are shared since [0287](docs/adr/0287-chats-read-on-one-device-are-read-on-all.md) (proposed). Windows adds the live taskbar count only (0212). |
 | Pairing request kind | proposed | `POST /api/pair` takes `{"token","kind"}` with `kind` `device` or `node`, mandatory, no aliases or compatibility mode. Only a member invitation or first owner setup link takes `username` and `name` on submission ([0180](docs/adr/0180-member-invitations-in-settings.md), [0183](docs/adr/0183-first-owner-setup.md)). A token of the other kind gets the same `401` as an invalid one, counts against the rate limits, stays unused, and creates no credential; clients still check the returned kind ([0020](docs/adr/0020-pairing-request-expected-kind.md)). Pre-release breaking change shipped with every client at once; awaiting owner acceptance. |
 | Stored device key lifetime | open | Device keys persist until revoked; expiry, rotation, or a local unlock before use are not decided ([0007](docs/adr/0007-pairing-and-authentication.md)). |

@@ -77,6 +77,8 @@ function setup(origin: (typeof SECURE_ORIGINS)[number] = SECURE_ORIGINS[0]) {
   const server = {
     publicKey: vapid(255).encoded as string | null,
     subscription: null as unknown,
+    /** The last registration but for its subscription. */
+    options: {} as object,
     offline: false,
     loseReply: false,
   };
@@ -93,7 +95,7 @@ function setup(origin: (typeof SECURE_ORIGINS)[number] = SECURE_ORIGINS[0]) {
       if (!body || typeof body !== "object" || !("subscription" in body)) {
         return Promise.resolve(new Response(null, { status: 400 }));
       }
-      server.subscription = body.subscription;
+      ({ subscription: server.subscription, ...server.options } = body);
       if (server.loseReply) {
         server.offline = true;
         return Promise.reject(new Error("offline"));
@@ -166,6 +168,22 @@ describe("browser push", () => {
     expect(server.subscription).toEqual({ endpoint: ENDPOINT, keys: KEYS });
     expect(JSON.stringify(localStorage)).not.toContain(KEY);
     expect(JSON.stringify(localStorage)).not.toContain(ENDPOINT);
+  });
+
+  it("marks an existing subscription as a phone's at the next check, without prompting again", async () => {
+    const { permissions, server, manager } = setup();
+    await enableBrowserPush(KEY);
+    expect(server.options).toEqual({});
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: media !== "(hover: hover) and (pointer: fine)",
+    }));
+    await expect(checkBrowserPush(KEY)).resolves.toBe(true);
+    expect(server.subscription).toEqual({ endpoint: ENDPOINT, keys: KEYS });
+    expect(server.options).toEqual({ push_only: true });
+    expect(manager.subscribe).toHaveBeenCalledOnce();
+    expect(permissions.requestPermission).toHaveBeenCalledOnce();
+    await disableBrowserPush(KEY);
+    expect(server.options).toEqual({});
   });
 
   it("stays off after a dismissal or permission change until explicitly enabled again", async () => {

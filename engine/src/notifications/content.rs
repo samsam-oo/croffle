@@ -12,7 +12,7 @@ use crate::{Fault, guard};
 pub(super) mod reply;
 pub(super) mod text;
 
-use super::policy::{self, Category};
+use super::policy::{self, Category, Topic};
 
 /// An approval's action is only shown in the app, where it is decided.
 const APPROVAL: &str = "Open the chat to review this request.";
@@ -60,7 +60,7 @@ const SOURCE: &str = "\
            CASE WHEN $2 AND NOT s.channel_only AND cardinality(s.members) > 0 \
                THEN s.title END AS room, \
            coalesce(c.kind IN ('scheduled', 'check_back', 'reminder'), false) AS scheduled, \
-           e.kind, \
+           e.kind, e.created_at_ms, \
            CASE WHEN $2 AND q.request_id IS NOT NULL THEN \
                coalesce(q.prompt::json #>> '{questions,0,title}', q.title) END AS question, \
            CASE WHEN $2 THEN q.title END AS card, \
@@ -121,8 +121,9 @@ pub(super) struct Source {
     bot: Option<String>,
     room: Option<String>,
     scheduled: bool,
-    /// Of the event.
+    /// Of the event, as is the time.
     kind: String,
+    created_at_ms: i64,
     question: Option<String>,
     card: Option<String>,
     request_id: Option<String>,
@@ -144,18 +145,24 @@ pub(super) async fn source(
     else {
         return Ok(None);
     };
-    let category = match source.subject() {
-        Subject::Reply if source.scheduled => Category::Scheduled,
-        Subject::Reply => Category::Replies,
-        _ => Category::Important,
-    };
-    let chat = (source.session_id != 0).then(|| format!("chat:{}", source.session_id));
-    Ok(policy::allows(pool, device, chat.as_deref(), category)
+    Ok(policy::allows(pool, device, &source.topic())
         .await?
         .then_some(source))
 }
 
 impl Source {
+    pub(super) fn topic(&self) -> Topic {
+        Topic {
+            chat: (self.session_id != 0).then(|| format!("chat:{}", self.session_id)),
+            category: match self.subject() {
+                Subject::Reply if self.scheduled => Category::Scheduled,
+                Subject::Reply => Category::Replies,
+                _ => Category::Important,
+            },
+            at_ms: self.created_at_ms,
+        }
+    }
+
     fn subject(&self) -> Subject {
         match self.kind.as_str() {
             "ask_requested" => Subject::Question,

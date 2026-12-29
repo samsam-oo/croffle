@@ -123,7 +123,8 @@ fn link_mac_bridge() -> std::io::Result<()> {
     const CRYPTO: &str = "ios/Sources/PreviewCrypto.swift";
     const MAC: &str = "macos/MacNotifications.swift";
     const SCREEN: &str = "macos/ScreenPermissions.swift";
-    for source in [BRIDGE, SHARED, CRYPTO, MAC, SCREEN] {
+    const INPUT: &str = "macos/UserInput.swift";
+    for source in [BRIDGE, SHARED, CRYPTO, MAC, SCREEN, INPUT] {
         println!("cargo:rerun-if-changed={source}");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
@@ -155,7 +156,7 @@ fn link_mac_bridge() -> std::io::Result<()> {
         .arg(header)
         .arg(out.join("SwiftBridgeCore.swift"))
         .arg(out.join("notifications/notifications.swift"))
-        .args([SHARED, CRYPTO, MAC, SCREEN, "-o"])
+        .args([SHARED, CRYPTO, MAC, SCREEN, INPUT, "-o"])
         .arg(out.join("libCroffleNotifications.a"));
     if env::var("PROFILE").as_deref() == Ok("release") {
         compiler.arg("-O");

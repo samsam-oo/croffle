@@ -40,6 +40,19 @@ export function useNodeState(): string | undefined {
   return useSyncExternalStore(subscribeNodeState, nodeState);
 }
 
+/**
+ * Sent by the app about every 15 s while someone uses this computer, in any
+ * app and also with the window hidden. It does not tell what they do.
+ */
+const COMPUTER_INPUT = "croffle-input";
+
+export function subscribeComputerInput(onInput: () => void): () => void {
+  window.addEventListener(COMPUTER_INPUT, onInput);
+  return () => {
+    window.removeEventListener(COMPUTER_INPUT, onInput);
+  };
+}
+
 /** The app hid its window, which stays in the menu bar or tray. */
 let hidden = false;
 

@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-26
 - Deciders: project owner (Android pairing and push requested; details proposed)
+- Amended in part by
+  [0308](0308-hold-phone-alerts-while-using-a-computer.md) (proposed), item 2:
+  a push waits while a computer is in use.
 
 ## Context
 
