@@ -1,5 +1,5 @@
 import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
-import { replyHead } from "../connection/replyHead";
+import { replyTail } from "../connection/replyTail";
 import { actorName } from "../chat/actors";
 import { Kept, sameElements } from "../chat/kept";
 import {
@@ -271,10 +271,10 @@ function listed(message: ChatRoom["lastMessage"], speakers: Speakers): Latest {
 
 /**
  * The reply that finished last in `events`, one chat's log, or null when none
- * with words did after cursor `after`. As in the engine's list, it is one
- * message however many tool calls split it: the start of the whole reply,
- * dated by its `assistant` event. Where the log may begin inside the reply,
- * the engine's `message` for that same event has the start.
+ * with words did after cursor `after`. As in the engine's list, only the last
+ * of the messages it shows as is previewed, dated by its `assistant` event.
+ * Where the log may begin inside the reply, the engine's `message` for that
+ * same event knows it.
  */
 function finishedReply(
   events: readonly ChatEvent[],
@@ -290,19 +290,11 @@ function finishedReply(
     if (event.kind !== "assistant") {
       continue;
     }
-    if (
-      message?.cursor === event.cursor &&
-      !events.some(
-        ({ cursor, kind, botId }) =>
-          cursor < event.cursor &&
-          botId === event.botId &&
-          kind !== "assistant_part",
-      )
-    ) {
+    const { text, whole } = replyTail(events, index, event);
+    if (!whole && message?.cursor === event.cursor) {
       return listed(message, speakers);
     }
-    const head = replyHead(events, index, event);
-    const preview = replyLine(head, 0, event.botId, speakers);
+    const preview = replyLine(text, 0, event.botId, speakers);
     if (preview !== null) {
       return { preview, createdAtMs: Number(event.createdAtMs) };
     }

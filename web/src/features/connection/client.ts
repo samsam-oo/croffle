@@ -56,7 +56,7 @@ import {
   sendChatFrame,
 } from "./protocol";
 import { ReadReports, readMark } from "./reads";
-import { replyHead } from "./replyHead";
+import { replyTail } from "./replyTail";
 import {
   NEW_CHAT_TITLE,
   type Placement,
@@ -1842,12 +1842,12 @@ export class EngineClient {
       this.#activity.set(room, Number(event.cursor));
     }
     const notification = this.#trackTurn(event);
-    this.#remember(room, event);
     if (event.kind === "assistant") {
       // Pieces stay only as the record of a stopped or failed reply, and
       // other bots' turns running alongside keep all of theirs.
       compactTurn(this.#events, event);
     }
+    this.#remember(room, event);
     this.#events.push(event);
     if (this.#events.length > MAX_EVENTS) {
       this.#trim();
@@ -1937,7 +1937,8 @@ export class EngineClient {
 
   /**
    * Keeps the start of `event`, about to be appended, as the newest message
-   * of session `room` if it is a message, a gallery, or ends a reply.
+   * of session `room` if it is a message or a gallery, or that of the last
+   * message of the reply it ends.
    */
   #remember(room: number, event: Event): void {
     const { kind, imageCount } = event;
@@ -1949,7 +1950,7 @@ export class EngineClient {
     }
     const text =
       kind === "assistant"
-        ? replyHead(this.#events, this.#events.length, event)
+        ? replyTail(this.#events, this.#events.length, event).text
         : event.text;
     if (text.trim() === "" && imageCount === 0) {
       return;

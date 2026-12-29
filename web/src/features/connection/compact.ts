@@ -12,7 +12,7 @@ const TOOL: Readonly<Record<string, true>> = {
 };
 
 /** Event kinds that start or end an AI turn. */
-const BOUNDARY: Readonly<Record<string, true>> = {
+export const TURN_EDGE: Readonly<Record<string, true>> = {
   ai_started: true,
   assistant: true,
   ai_cancelled: true,
@@ -89,7 +89,7 @@ export function compactReply(
  */
 export function compactTurn(events: Event[], assistant: Event): void {
   const start = events.findLastIndex(
-    (event) => BOUNDARY[event.kind] === true && sameSpeaker(event, assistant),
+    (event) => TURN_EDGE[event.kind] === true && sameSpeaker(event, assistant),
   );
   const whole = events[start]?.kind === "ai_started";
   const rest = compactReply(events.splice(start + 1), assistant, whole);

@@ -4023,12 +4023,12 @@ describe("chat tree", () => {
     expect(lastOf(state())).not.toHaveProperty("imageCount");
   });
 
-  it("takes only messages with text, a long reply by its start", async () => {
+  it("takes only messages with text, a reply by the start of its last message", async () => {
     const { state, socket } = await online();
     const start = `${"😀".repeat(119)}ab`;
     socket.receive(event(1n, "user", { text: "ask" }));
     socket.receive(event(2n, "ai_started"));
-    socket.receive(event(3n, "ai_delta", { text: start }));
+    socket.receive(event(3n, "ai_delta", { text: "Looking. " }));
     socket.receive(event(4n, "ai_tool", { text: "tool" }));
     socket.receive(event(5n, "channel", { text: "elsewhere" }));
     published();
@@ -4037,7 +4037,7 @@ describe("chat tree", () => {
     // Another bot of the group replies in full meanwhile.
     socket.receive(event(6n, "ai_started", { botId: 2n }));
     socket.receive(event(7n, "assistant_part", { botId: 2n, text: "other" }));
-    socket.receive(event(8n, "assistant_part", { text: start }));
+    socket.receive(event(8n, "assistant_part", { text: `Looking. ${start}` }));
     socket.receive(event(9n, "assistant_part", { text: "middle" }));
     socket.receive(event(10n, "assistant", { text: "end" }));
     published();
@@ -4054,10 +4054,10 @@ describe("chat tree", () => {
     expect(lastOf(state())).toMatchObject({ cursor: 10n });
     socket.receive(event(13n, "assistant", { botId: 2n, text: " end" }));
     published();
-    expect(lastOf(state())).toMatchObject({ cursor: 13n, text: "other" });
+    expect(lastOf(state())).toMatchObject({ cursor: 13n, text: "other end" });
   });
 
-  it("starts a reply at its own first part with text", async () => {
+  it("reads a reply from its own parts", async () => {
     const { state, socket } = await online();
     socket.receive(event(1n, "assistant_part", { text: "earlier" }));
     socket.receive(event(2n, "ai_failed"));
@@ -4072,10 +4072,10 @@ describe("chat tree", () => {
     expect(lastOf(state())).toMatchObject({
       cursor: 9n,
       createdAtMs: 9n,
-      text: "first",
+      text: "firstsecond\n",
     });
 
-    // Without text in its parts, a reply starts in its last event.
+    // Without text in its parts, a reply is its last event.
     socket.receive(event(10n, "ai_started"));
     socket.receive(event(11n, "assistant_part", { text: " " }));
     socket.receive(event(12n, "assistant", { text: "end" }));
@@ -4083,7 +4083,7 @@ describe("chat tree", () => {
     expect(lastOf(state())).toMatchObject({ cursor: 12n, text: "end" });
   });
 
-  it("keeps the tree's start of a reply whose parts the replay lacks", async () => {
+  it("keeps the tree's text of a reply whose parts the replay lacks", async () => {
     const listed = messageRow(5, { kind: "assistant", text: "start" });
     route("GET", TREE, 200, treeReply([chatRow(1, { last_message: listed })]));
     const { state } = await online([event(5n, "assistant", { text: "end" })]);

@@ -456,11 +456,11 @@ describe("summarize a chat whose messages are not in the log", () => {
       kind: "assistant",
       actorId: 0n,
       createdAtMs: 10_000n,
-      text: "Let me check.",
+      text: "All good today.",
     });
     const whole = {
       state: "idle",
-      preview: "Ada: Let me check.",
+      preview: "Ada: All good today.",
       createdAtMs: 10_000,
     };
 
@@ -487,6 +487,52 @@ describe("summarize a chat whose messages are not in the log", () => {
         createdAtMs: 2000,
       });
     });
+  });
+
+  it.each([
+    [
+      "a tool call after its last words",
+      [
+        event(3, "ai_boundary", "5"),
+        event(4, "ai_tool", "/run@2 ls"),
+        event(5, "ai_boundary", "11"),
+        event(6, "ai_tool", "/run@2 ls"),
+        event(7, "assistant", "First Last."),
+      ],
+      "Last.",
+    ],
+    [
+      "a steering message",
+      [
+        event(3, "user", "And tomorrow?"),
+        event(4, "ai_steered", "3:6"),
+        event(5, "assistant", "😀 비.\n내일은 맑아요."),
+      ],
+      "내일은 맑아요.",
+    ],
+    [
+      "a steering message no longer in the log",
+      [event(4, "ai_steered", "3:6"), event(5, "assistant", "Today.Tomorrow.")],
+      "Tomorrow.",
+    ],
+    [
+      "a boundary without a step",
+      [event(3, "ai_boundary", "5"), event(4, "assistant", "First and last.")],
+      "First and last.",
+    ],
+    [
+      "members brought in, which the chat does not show",
+      [
+        event(3, "ai_boundary", "5"),
+        event(4, "ai_tool", "/room call 1 3"),
+        event(5, "result", "ok"),
+        event(6, "assistant", "First and last."),
+      ],
+      "First and last.",
+    ],
+  ])("previews a reply with %s", (_case, turn, words) => {
+    const log = [event(1, "user", "Hi"), event(2, "ai_started", "1"), ...turn];
+    expect(summary(log)?.preview).toBe(`Ada: ${words}`);
   });
 
   it("previews the listed message beside logged steps without one", () => {
