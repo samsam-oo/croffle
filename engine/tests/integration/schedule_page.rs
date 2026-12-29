@@ -859,11 +859,14 @@ async fn runs_tell_how_they_ended() {
     let (pass, _) = started(&env, env.session).await;
     pass.abort();
     let _ = pass.await;
-    sqlx::query("UPDATE croffle.sessions SET lease_expires = now() WHERE id = $1")
-        .bind(env.session)
-        .execute(&env.pool)
-        .await
-        .expect("let the lease run out");
+    // The aborted run gives its lease back in the background, maybe already.
+    sqlx::query(
+        "UPDATE croffle.sessions SET lease_expires = now() WHERE id = $1 AND lease IS NOT NULL",
+    )
+    .bind(env.session)
+    .execute(&env.pool)
+    .await
+    .expect("let the lease run out");
     let cut = runs(&env, id).await[0].clone();
     assert_eq!(
         (&cut["outcome"], &cut["fault"]),
