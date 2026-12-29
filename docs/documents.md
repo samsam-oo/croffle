@@ -452,6 +452,8 @@ go to the AI provider with every message. It asks by name:
 | `images` | Showing pictures in the chat, with `/images` |
 | `channels` | Channels in general, with [`/discord`, `/slack`, and `/webhook`](#agent-tools-discord-slack-and-webhook): when the provider is unclear, for files and other special operations, and for rooms linked through the environment. For ordinary reading and posting the provider's guide below is enough |
 | `mcp` | Connected services, with [`/mcp`](#agent-tool-mcp) |
+| `croffle-help` | [Questions about croffle](#help-with-croffle-and-checking-a-project): how it works, where a setting is, why something failed |
+| `verify-project` | [Proving how one of your projects runs](#help-with-croffle-and-checking-a-project) and saving that as a skill |
 | `manage` | Setting up croffle itself, with [`/manage`](#the-guide-and-the-live-state) |
 
 - **Same for every bot.** A guide is a fixed text of the engine, in the
@@ -474,6 +476,28 @@ go to the AI provider with every message. It asks by name:
 `discord`, `slack`, `webhook`, and `telegram` are guides too, one for each
 provider. Only a bot that may use the provider can read them, and
 `/skill list` [names them](#agent-tools-discord-slack-and-webhook).
+
+#### Help with croffle and checking a project
+
+Two guides are about a kind of work rather than one action
+([ADR 0276](adr/0276-built-in-guides-for-help-and-project-checks.md),
+proposed). Ask in plain words:
+
+- **"Where do I turn off automatic learning?" or "Why did my reminder not
+  run?"** With `croffle-help` the bot looks at the current state first, then
+  at the guide of that feature, and otherwise says that it does not know. Some
+  lookups [show you a card](#mcp-setup-without-a-card). Without "Manage
+  Croffle" it can check less and tells you which page to open. A question
+  alone changes no setting.
+- **"Work out how to start and test this project, and remember it."** With
+  `verify-project` the bot runs one real workflow of the project on your
+  [node](#agent-tool-nodes), cleans up, and saves the steps that worked as a
+  [skill](#agent-tool-skill), marking what it did not run. A new skill of this
+  kind starts disabled: ask the bot to enable it.
+
+Both only guide the model. Neither knows your setup, and having read one
+proves nothing: go by what the bot says it checked and what the steps in the
+chat show.
 
 #### In Discord and Slack
 

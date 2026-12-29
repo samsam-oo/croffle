@@ -1,8 +1,9 @@
-//! The built-in skills on the agent's own actions, one per topic: what the
+//! The built-in skills on the agent's own actions, one per topic, and two on
+//! work across them, `croffle-help` and `verify-project`: what the
 //! memory skill (`memory.md`), or in a channel turn the tool's description,
 //! sends the agent to before it works with that topic. Each is a guide in
 //! `ai/skills/` followed by the exact requests and answers of its actions,
-//! the `HELP` of their modules.
+//! the `HELP` of their modules, if it is on any.
 //!
 //! They are part of this build and hold no data of the engine, so every bot
 //! may read them, by name only: no list or index names them.
@@ -37,7 +38,7 @@ macro_rules! topic {
     };
 }
 
-static TOPICS: [Topic; 14] = [
+static TOPICS: [Topic; 16] = [
     topic!(
         "memory",
         "Remember, recall, correct, and forget with /doc.",
@@ -104,6 +105,16 @@ static TOPICS: [Topic; 14] = [
         "Use connected services and MCP servers with /mcp.",
         [mcp::HELP]
     ),
+    topic!(
+        "croffle-help",
+        "Answer how Croffle works, where a setting is, or why something failed.",
+        []
+    ),
+    topic!(
+        "verify-project",
+        "Prove how the user's project runs and is checked, and save that as a skill.",
+        []
+    ),
 ];
 
 /// The topic called exactly `name`.
@@ -151,8 +162,22 @@ mod tests {
     #[test]
     fn every_topic_reads_whole_in_guarded_pages() {
         for name in [
-            "mcp", "memory", "thread", "history", "task", "schedule", "bots", "skill", "nodes",
-            "computer", "browser", "ask", "images", "channels",
+            "mcp",
+            "memory",
+            "thread",
+            "history",
+            "task",
+            "schedule",
+            "bots",
+            "skill",
+            "nodes",
+            "computer",
+            "browser",
+            "ask",
+            "images",
+            "channels",
+            "croffle-help",
+            "verify-project",
         ] {
             let topic = find(name).expect(name);
             let whole = topic.content();

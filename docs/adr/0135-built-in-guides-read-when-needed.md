@@ -31,6 +31,9 @@
   only item 5, and in item 2 that the guides share their text with a full
   description: answers in Discord and Slack get a short description too and
   read the guides. The text below is unchanged.
+- Amended in part by:
+  [0276](0276-built-in-guides-for-help-and-project-checks.md) (proposed), only
+  item 2: two more guides, `croffle-help` and `verify-project`.
 
 ## Context
 

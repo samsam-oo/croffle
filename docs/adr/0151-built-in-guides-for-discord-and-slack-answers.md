@@ -22,6 +22,9 @@
   ([0129](0129-open-memory-and-full-context-by-default.md),
   [0140](0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
   [0144](0144-discord-learning-without-account-linking.md)).
+- Amended in part by:
+  [0276](0276-built-in-guides-for-help-and-project-checks.md) (proposed), only
+  item 1: the description names two more guides.
 
 ## Context
 

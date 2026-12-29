@@ -69,8 +69,9 @@ available: `/skill {"op":"read","name":"ask"}`. Pass `content_next` as
 `content_offset` until done. Guides grant nothing; `/skill` lists only channel guides.
 
 Guide names match actions (`ask`, `thread`, `history`, `task`, `schedule`,
-`skill`, `computer`, `mcp`, `manage`, `images`). Only `/images` shows pictures
-here, not Markdown or paths. Other guides:
+`skill`, `computer`, `mcp`, `manage`, `images`, `croffle-help`,
+`verify-project`). Only `/images` shows pictures here, not Markdown or paths.
+Other guides:
 
 - `memory`: `/doc`; `nodes`: `/nodes`, `/run`, `/read`, `/write` on user
   computers; `browser`: `/browser`, `/secrets` (1Password, Dashlane, forms).

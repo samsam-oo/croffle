@@ -653,8 +653,21 @@ async fn skills_and_soul_follow_their_own_categories() {
 #[tokio::test]
 async fn built_in_guides_are_read_by_their_exact_name() {
     let setup = Setup::start().await;
-    let read = setup.skill(json!({"op": "read", "name": "channels"})).await;
-    assert_eq!(read.expect("the guide")["name"], "channels");
+    for name in ["channels", "croffle-help", "verify-project"] {
+        let mut request = json!({"op": "read", "name": name});
+        let mut length = 0;
+        loop {
+            let page = setup.skill(request.clone()).await.expect(name);
+            assert_eq!(page["name"], name);
+            length += page["content"].as_str().expect("content").len() as u64;
+            if page["content_next"].is_null() {
+                assert_eq!(page["content_bytes"].as_u64().unwrap_or(length), length);
+                break;
+            }
+            request["content_offset"] = page["content_next"].clone();
+        }
+        assert!(length > 0, "{name}");
+    }
     let listed = setup.skill(json!({"op": "list"})).await.expect("list");
     assert_eq!(listed["skills"], json!([]));
     let builtin = listed["builtin"].as_array().expect("the linked room's");
