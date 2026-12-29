@@ -48,6 +48,26 @@ async fn ambiguous_submission_protects_the_whole_profile_even_after_restart() {
         let (other, ..) = setup.chat_of("unrelated").await;
         let group: i64 = sqlx::query_scalar("INSERT INTO croffle.sessions (bot_id, members, is_primary, title) VALUES ($1, ARRAY[$1, $2], false, 'Room') RETURNING id")
             .bind(setup.bot).bind(other).fetch_one(setup.pool()).await.expect("group");
+        // A member keeps its signed-in browser in the user's group, also
+        // while others answer the same message and after its own schedule.
+        for (bots, cause) in [
+            (vec![setup.bot], "user"),
+            (vec![other, setup.bot], "user"),
+            (vec![setup.bot], "scheduled"),
+        ] {
+            let turns = caused(setup, group, &bots, cause).await;
+            let call = setup.spawn_in(setup.bot, group, *turns.last().expect("a turn"), READ);
+            let read = service.next().await;
+            read.answer("group page", false, &[]).await;
+            assert_eq!(finished(call).await, Ok("group page".to_owned()), "{bots:?} {cause}");
+        }
+        for cause in ["assignment", "report"] {
+            let turn = caused(setup, group, &[setup.bot], cause).await[0];
+            assert_eq!(finished(setup.spawn_in(setup.bot, group, turn, READ)).await, Err(Fault::Forbidden), "{cause}");
+        }
+        // A bot that is no member answers there only as a guest.
+        sqlx::query("UPDATE croffle.sessions SET bot_id = $2, members = ARRAY[$2, $3] WHERE id = $1")
+            .bind(group).bind(other).bind(other + 1).execute(setup.pool()).await.expect("another group");
         let turn = caused(setup, group, &[setup.bot], "user").await[0];
         assert_eq!(finished(setup.spawn_in(setup.bot, group, turn, READ)).await, Err(Fault::Forbidden));
         for cause in ["assignment", "bot_message", "channel", "check_back", "report"] {

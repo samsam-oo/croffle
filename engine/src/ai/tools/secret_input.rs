@@ -78,20 +78,25 @@ impl Caller {
         turn_runs(&mut **tx, self.session, self.bot, self.turn).await?;
         // An empty link means the immediately preceding event of this
         // chat, not an implicit user or any earlier message by that user.
+        // Only the turns of the same batch may lie between, in a direct chat
+        // those of guests. In a group the user's message is stored for the
+        // first bot it went to.
         let cause: Option<String> = sqlx::query_scalar(concat!(
             "SELECT u.kind FROM croffle.sessions s \
              JOIN croffle.events t ON t.session_id = s.id \
-             JOIN croffle.events u ON u.session_id = s.id AND u.bot_id = t.bot_id \
+             JOIN croffle.events u ON u.session_id = s.id \
+               AND (u.bot_id = t.bot_id OR u.kind = 'user' AND s.members <> '{}') \
                AND u.cursor < t.cursor AND u.actor_id = t.actor_id \
                AND u.cursor = CASE WHEN t.text = '' THEN ( \
                     SELECT max(e.cursor) FROM croffle.events e \
-                    WHERE e.session_id = s.id AND e.cursor < t.cursor) \
+                    WHERE e.session_id = s.id AND e.cursor < t.cursor \
+                      AND e.cursor <> s.ai_turn AND e.cursor <> ALL (s.parallel_turns)) \
                  WHEN t.text !~ '^[1-9][0-9]{0,18}$' THEN NULL \
                  WHEN t.text::numeric <= 9223372036854775807 THEN t.text::bigint END \
-             WHERE ",
-            private_chat!(),
-            " AND s.bot_id = $2 AND s.ai_turn = $3 \
-               AND s.parallel_turns = '{}' AND s.lease_expires > clock_timestamp() \
+             WHERE s.id = $1 AND ",
+            private_chat!(member "$2"),
+            " AND $3 = ANY (s.ai_turn || s.parallel_turns) \
+               AND s.lease_expires > clock_timestamp() \
                AND t.cursor = $3 AND t.actor_id = $4 AND t.kind = 'ai_started' AND t.bot_id = $2 \
                AND (u.kind = 'user' OR (t.text <> '' AND u.kind = 'scheduled'))"
         ))

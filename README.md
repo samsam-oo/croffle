@@ -1621,8 +1621,8 @@ A proxy or tunnel can make outside traffic look local. Never expose the
 HTTP port to the internet. This allowance is only for connecting to
 croffle. Site logins still require an exact HTTPS origin.
 
-**To sign in once, you don't need a Vault item.** In a private direct
-chat, ask the bot to sign in to the site in its
+**To sign in once, you don't need a Vault item.** In a direct chat or a
+private group, ask the bot to sign in to the site in its
 [default browser](#browser-for-bots). With Computer use on Auto it can find
 the fields, fill and submit them and go on with the password or code by
 itself (proposed [ADR 0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md)).

@@ -128,7 +128,7 @@ before /secrets request. When a text ends with [more: use offset N], ask for the
 offset only if you need the rest. Wait for what must appear instead of looking again and again. \
 Check the result before you say it worked. On a CAPTCHA, an \"are you human\" check, or a page \
 that blocks you, stop: do not solve it or try to get around it. Hand such a step to the user: in \
-the default browser, in private direct chat, with a single_select /ask card that has \
+the default browser, in a chat of the app, with a single_select /ask card that has \
 \"take_control\":true, then take a \
 fresh snapshot; on a node by asking them to take control there. \
 The user can watch this browser and take control. \

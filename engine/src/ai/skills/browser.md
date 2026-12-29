@@ -171,9 +171,9 @@ fresh snapshot, since the answer proves nothing:
 
 `/ask {"title":"Sign in to example.com","questions":[{"id":"step","type":"single_select","title":"Please solve the CAPTCHA","take_control":true,"options":[{"id":"done","label":"Done"},{"id":"skip","label":"Skip"}]}]}`
 
-The card works only in private direct chats. For a node's browser ask them to
-take control of that one; `/secrets` does not fill there. In any other chat or
-turn stop and say what is missing.
+The card works only in direct chats with the user and groups you belong to. For
+a node's browser ask them to take control of that one; `/secrets` does not fill
+there. In any other chat or turn stop and say what is missing.
 
 ## Live 1Password and Dashlane lookup
 
