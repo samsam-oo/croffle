@@ -205,6 +205,11 @@ const BROWSER: Readonly<Record<string, Phrase>> = {
     "Worked on the web page",
     "Work on the web page",
   ),
+  script: phrase(
+    "Running a browser script",
+    "Ran a browser script",
+    "Run a browser script",
+  ),
   fill: phrase(
     "Filling in a field on the web page",
     "Filled in a field on the web page",

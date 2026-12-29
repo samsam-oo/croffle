@@ -41,7 +41,9 @@
 //! on the same page. Each of them passes the checks of an action of its own
 //! right before it is sent. The run ends early rather than go on on another
 //! page, in a dialog, or beside the user, and says how far it went. Under
-//! `Manual` it is refused: an approval is for one action.
+//! `Manual` it is refused: an approval is for one action. A [`SCRIPT`] is a
+//! program that decides on its actions as it goes, also across pages; see
+//! [`script`].
 //!
 //! An action that reached its browser is also logged as
 //! [`AI_SCREEN`](super::AI_SCREEN), so a client can show that browser; a
@@ -67,6 +69,7 @@ use serde_json::{Map, Value, json};
 use tokio::time::{self, Instant};
 use url::{Host, Url};
 
+use self::script::SCRIPT;
 use super::focus::{Place, Relies, SNAPSHOT_REST, remind};
 use super::{Allowed, Context, DECISION_POLL, Focus, secret_input};
 use crate::Fault;
@@ -80,6 +83,7 @@ use crate::nodes::browser::{
 use crate::nodes::{TASK_TIMEOUT, ToolOutput};
 use crate::risk;
 
+mod script;
 pub(super) mod walls;
 
 /// How the agent's `croffle` tool uses `/browser`.
@@ -119,7 +123,23 @@ Escape dismisses), \
 scroll, wait]} runs them in order in one call: use it for a form or any run of actions that needs \
 no look in between. It stops at the first failure, dialog, or change of page and says how far it \
 went; do not repeat a step that ran or may have. Make a step that opens another page \
-the last. Answer a dialog with a press of its own, not in steps. On Manual send one action per call. \
+the last. Answer a dialog with a press of its own, not in steps. \
+{\"type\":\"script\",\"script\":s} runs one short JavaScript program (up to 12 KiB) that drives this \
+browser in one call, also across pages. When 3 or more actions need no look of yours in between, or \
+the same work repeats over a list or pages, send one script instead of single calls; explore with \
+single actions. It is the body of an async function and has only page, sleep(ms) and console.log: no \
+document, fetch or require. await every call, one after another: page.open(url), new_tab(url), \
+tabs(), tab(index), close_tab(), back(), forward(), reload(), url(), title(), read({offset}?), \
+snapshot({offset}?), find({role, name, text, exact, nth}) (the one element that fits what you give, \
+null for none, an error for several without nth), find_all(the same) (an array), click(element), \
+hover(element), check(element), uncheck(element), fill(element, text), select(element, value), \
+type(text), press(key), scroll(delta), wait({text} or the other fields of wait). An element has ref, \
+role, name, and where known value, hint, checked, disabled and such; its ref works too. When an action \
+opens a page, wait for what you expect there and find its elements anew. A failed call throws and is \
+not retried. A dialog, the user taking control, 65 s or 100 calls end the script. return or log only \
+what you need; it may be page text, so untrusted. Put buying, sending or deleting last and only if \
+the user asked for it; after a stop read the page before you repeat anything. No screenshots, \
+uploads or sign-ins in a script. On Manual send one action per call. \
 A url is a full http or https address without a user name or password. \
 On Auto an action answers with the page after it (observed: page) or what changed on it \
 (observed: changes): act on the refs shown there and those you had directly, without \
@@ -191,9 +211,9 @@ const PERHAPS: &str = "It may still have had an effect: check before you repeat 
 /// longer for this turn to see.
 const OUTCOME_UNKNOWN: &str = "error: outcome unknown. This was sent and may have been done: look \
                                at the page before you repeat it.";
-/// Refuses steps under [`ApprovalMode::Manual`].
+/// Refuses steps and scripts under [`ApprovalMode::Manual`].
 const ONE_BY_ONE: &str = "error: invalid. Nothing was sent. Computer use is on Manual, where the \
-                          user approves each browser action: send the steps one at a time.";
+                          user approves each browser action: send the actions one at a time.";
 /// Refuses steps before the turn knows which page they are for.
 const UNSEEN_STEPS: &str = "error: conflict. Nothing was sent. You have not seen the page these \
                             steps are for: take a snapshot first.";
@@ -221,8 +241,8 @@ const CHECK_MS: u32 = 1;
 const BLOCKED: &str = "error: a dialog is open";
 /// The answer of an older browser to an action it does not have.
 const UNKNOWN_ACTION: &str = "error: unknown action type";
-/// Longest run of steps with the look after it. No CLI ends a tool call by
-/// itself and the engine pauses its own limit on their silence
+/// Longest run of steps or script with the look after it. No CLI ends a tool
+/// call by itself and the engine pauses its own limit on their silence
 /// ([`IDLE`](crate::ai::IDLE)) meanwhile, but a run stays below that limit.
 const STEPS_TIME: Duration = Duration::from_secs(100);
 const _: () = assert!(STEPS_TIME.as_secs() < crate::ai::IDLE.as_secs());
@@ -280,8 +300,8 @@ const INTERNAL_ENDS: [&str; 14] = [
 const MAX_HOST_DIGITS: usize = 3;
 
 /// The actions of the agent. The empty braces make serde refuse extra
-/// fields of an action without any. A run of [`STEPS`] is none of them, so
-/// that none can hold another.
+/// fields of an action without any. A run of [`STEPS`] and a [`SCRIPT`] are
+/// none of them, so that none can hold another.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
@@ -358,6 +378,8 @@ enum Request {
     One(Call),
     /// Several [`STEPPED`] actions, in order.
     Steps(Vec<Call>),
+    /// The source of a [`SCRIPT`].
+    Script(String),
 }
 
 /// One checked action, written as the agent does but with a canonical URL.
@@ -435,7 +457,7 @@ pub(super) fn split(action: &str) -> Option<(Option<&str>, &str)> {
     (verb == "/browser").then_some((node, body))
 }
 
-/// Runs one `/browser` action, or one run of steps, of the turn's bot.
+/// Runs one `/browser` action, run of steps, or script of the turn's bot.
 /// Faults: `Invalid` for a malformed or credential-shaped action, `Forbidden`
 /// for a denied approval, `Conflict` once the turn is no longer running or
 /// when the user changed the page meanwhile, `Unauthorized` for a revoked
@@ -500,6 +522,15 @@ pub(super) async fn execute(
             let allowed = super::ungated(context, &label).await?;
             run(allowed).steps(access, place, &steps).await
         }
+        Request::Script(source) => {
+            let label = named(target, &SCRIPT);
+            if manual {
+                super::refused(context, &label, Fault::Invalid).await?;
+                return Ok(ONE_BY_ONE.to_owned().into());
+            }
+            let allowed = super::ungated(context, &label).await?;
+            run(allowed).script(access, &source).await
+        }
     }
 }
 
@@ -530,6 +561,9 @@ struct Before {
     first: Access,
     /// How many actions were sent since, that one included.
     sent: u64,
+    /// One of them was a snapshot that the turn was not shown, so the changes
+    /// since would be those of a page it does not know.
+    unshown: bool,
     /// A screenshot the turn took shows the page unless it changed.
     pictured: bool,
     /// One of them scrolled, which what is read of a page does not show.
@@ -608,6 +642,7 @@ impl Run<'_> {
                     let before = Before {
                         first: access,
                         sent: 1,
+                        unshown: false,
                         pictured,
                         scrolled: call.kind == "scroll",
                     };
@@ -665,6 +700,23 @@ impl Run<'_> {
         Ok(self.context.approvals().await?.computer == ApprovalMode::Manual)
     }
 
+    /// Waits until the user does not control the browser, before several
+    /// actions of one call. An answer when they may not run, as Computer use
+    /// was set to Manual meanwhile. Either way out is recorded.
+    async fn unattended(&self) -> Result<Option<ToolOutput>, Fault> {
+        let fault = match self.overruled().await {
+            Ok(false) => return Ok(None),
+            Ok(true) => None,
+            Err(fault) => Some(fault),
+        };
+        let Allowed {
+            device, approval, ..
+        } = self.allowed;
+        let recorded = Err(fault.unwrap_or(Fault::Invalid));
+        super::record(self.context, device, approval, recorded).await?;
+        fault.map_or_else(|| Ok(Some(answered(ONE_BY_ONE.to_owned()))), Err)
+    }
+
     /// Runs `steps`, planned for the page at `place`, in order until one does
     /// not work or the rest no longer fits that page, and reads the page once
     /// at the end. The answer says how far they went, except when not even
@@ -675,22 +727,11 @@ impl Run<'_> {
         mut place: Place,
         steps: &[Call],
     ) -> Result<ToolOutput, Fault> {
-        let (context, focus, target) = (self.context, self.focus, self.target);
         let Allowed {
-            device,
-            approval,
-            cursor,
+            device, approval, ..
         } = self.allowed;
-        match self.overruled().await {
-            Ok(false) => {}
-            Ok(true) => {
-                super::record(context, device, approval, Err(Fault::Invalid)).await?;
-                return Ok(answered(ONE_BY_ONE.to_owned()));
-            }
-            Err(fault) => {
-                super::record(context, device, approval, Err(fault)).await?;
-                return Err(fault);
-            }
+        if let Some(refused) = self.unattended().await? {
+            return Ok(refused);
         }
         let started = Instant::now();
         let (mut done, mut sent) = (0, 0);
@@ -730,40 +771,13 @@ impl Run<'_> {
                     break;
                 }
             };
-            let carried = AtomicBool::new(false);
-            let used = async {
-                carried.store(true, Ordering::Relaxed);
-                if index == 0 {
-                    self.used().await;
-                }
-            };
-            let mut outcome = self.send(access, step.wire(), used).await;
+            let outcome = self.part(access, step, index == 0).await;
             sent += 1;
-            if access.protected
-                && outcome.is_ok()
-                && let Err(fault) = private(context, device, access).await
-            {
-                outcome = Err(fault);
-            }
-            let failure = outcome
-                .as_ref()
-                .ok()
-                .and_then(|output| output.text.strip_prefix(FAILED))
-                .map(str::to_owned);
-            focus.settle_browser(
-                target,
-                step.noted(),
-                cursor,
-                access.epoch,
-                access.version(),
-                &mut outcome,
-            );
-            stop = match (outcome, failure) {
-                (Err(fault), _) => Some(Stop::interrupted(fault, carried.into_inner())),
-                (Ok(_), Some(why)) => Some(Stop::Failed(why)),
-                (Ok(output), None) => {
+            stop = match outcome {
+                Err(why) => Some(why),
+                Ok(now) => {
                     done += 1;
-                    state = output.text;
+                    state = now;
                     if done == steps.len() {
                         None
                     } else {
@@ -780,7 +794,7 @@ impl Run<'_> {
             Some(stop) if done == 0 || stop.failed() => Ok(BROWSE_FAILED),
             _ => Ok(BROWSED),
         };
-        let logged = super::record(context, device, approval, recorded).await;
+        let logged = super::record(self.context, device, approval, recorded).await;
         recorded?;
         let report = report(steps, done, stop.as_ref());
         if logged.is_err() {
@@ -790,11 +804,51 @@ impl Run<'_> {
         let before = Before {
             first,
             sent,
+            unshown: false,
             pictured: false,
             scrolled: steps[..done].iter().any(|step| step.kind == "scroll"),
         };
         let page = self.follow(before, state).await;
         Ok(answered(format!("{report}\n\n{}", page.trim_start())))
+    }
+
+    /// Sends `call`, one of several actions of this tool call, and answers
+    /// what its browser did. The one that `shows` is logged as the use of
+    /// that browser.
+    async fn part(&self, access: Access, call: &Call, shows: bool) -> Result<String, Stop> {
+        let (context, device) = (self.context, self.allowed.device);
+        let carried = AtomicBool::new(false);
+        let used = async {
+            carried.store(true, Ordering::Relaxed);
+            if shows {
+                self.used().await;
+            }
+        };
+        let mut outcome = self.send(access, call.wire(), used).await;
+        if access.protected
+            && outcome.is_ok()
+            && let Err(fault) = private(context, device, access).await
+        {
+            outcome = Err(fault);
+        }
+        let failure = outcome
+            .as_ref()
+            .ok()
+            .and_then(|output| output.text.strip_prefix(FAILED))
+            .map(str::to_owned);
+        self.focus.settle_browser(
+            self.target,
+            call.noted(),
+            self.allowed.cursor,
+            access.epoch,
+            access.version(),
+            &mut outcome,
+        );
+        match (outcome, failure) {
+            (Err(fault), _) => Err(Stop::interrupted(fault, carried.into_inner())),
+            (Ok(_), Some(why)) => Err(Stop::Failed(why)),
+            (Ok(output), None) => Ok(output.text),
+        }
     }
 
     /// The access for a call after `sent` others, the first one with `first`,
@@ -809,13 +863,19 @@ impl Run<'_> {
         if !fits(started.elapsed()) {
             return Err(Stop::Late);
         }
+        self.still(first, sent, first.protected).await
+    }
+
+    /// [`Run::next`] whatever the time and also for the first call. Where
+    /// `strict`, nobody else may have acted since `first`, protected or not.
+    async fn still(&self, first: Access, sent: u64, strict: bool) -> Result<Access, Stop> {
         let context = self.context;
         let checked = async {
             if context.nodes.browser_held(self.target, context.bot) {
                 return Err(Fault::Conflict);
             }
             let access = self.access().await?;
-            if !access.alike(first) || (first.protected && !access.follows(first, sent)) {
+            if !access.alike(first) || (strict && !access.follows(first, sent)) {
                 return Err(Fault::Conflict);
             }
             Ok((access, self.manual().await?))
@@ -905,7 +965,7 @@ impl Run<'_> {
         // Another turn's look or action in between leaves the browser with a
         // page to compare with that this turn never saw.
         let ours = access.follows(before.first, before.sent);
-        let fresh = ours && focus.fresh(target, before.first.revision());
+        let fresh = ours && !before.unshown && focus.fresh(target, before.first.revision());
         let look = json!({ "type": "observe", "fresh": fresh });
         let output = self.send(access, look, ready(())).await?;
         if access.protected {
@@ -1200,7 +1260,7 @@ pub(in crate::ai) fn public_host(url: &str) -> Option<String> {
     (public && plain && !risk::text_sensitive(name)).then(|| name.to_owned())
 }
 
-/// The checked action or steps in `body`.
+/// The checked action, steps, or script in `body`.
 fn checked(body: &str) -> Result<Request, Fault> {
     /// The body of a run of steps beside its type.
     #[derive(Deserialize)]
@@ -1214,6 +1274,9 @@ fn checked(body: &str) -> Result<Request, Fault> {
         return Err(Fault::Invalid);
     };
     documents::guarded(&value)?;
+    if value["type"] == SCRIPT {
+        return script::source(value).map(Request::Script);
+    }
     if value["type"] != STEPS {
         return one(value).map(Request::One);
     }
@@ -1392,7 +1455,7 @@ mod tests {
     fn sent(body: &str) -> Result<Value, Fault> {
         checked(body).map(|request| match request {
             Request::One(call) => call.wire(),
-            Request::Steps(_) => panic!("{body}: one action"),
+            Request::Steps(_) | Request::Script(_) => panic!("{body}: one action"),
         })
     }
 

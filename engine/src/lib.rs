@@ -41,6 +41,7 @@ pub mod people;
 pub mod risk;
 mod schedule_cron;
 mod screenshots;
+pub mod script;
 pub mod secrets;
 pub mod server;
 pub mod settings;

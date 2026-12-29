@@ -513,7 +513,8 @@ impl BrowserService {
         );
     }
 
-    async fn accept(&self) -> BrowserCall {
+    /// [`BrowserService::next`] however long it takes.
+    pub async fn accept(&self) -> BrowserCall {
         let (request, stream) = self.read_call().await;
         let arguments = &request["params"]["arguments"];
         let bot = arguments["bot_id"].as_i64().expect("bot ID");

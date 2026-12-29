@@ -25,6 +25,9 @@
 - Amended in part by [0272](0272-masked-secrets-and-one-time-codes-in-chat.md) (proposed):
   item 7 no longer limits looks or waiting for a text on a filled document,
   and lines that look like credentials are no longer withheld.
+- Note, 2026-12-29: amended in part by
+  [0325](0325-browser-scripts-in-one-call.md) (proposed), item 8: a bot can send
+  a script of its actions, which runs outside the page.
 
 ## Context
 

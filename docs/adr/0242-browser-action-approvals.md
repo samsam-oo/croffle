@@ -9,6 +9,8 @@
 - Proposed amendment: [0261](0261-browser-answers-that-show-the-page.md)
   adds a look after each action on Auto, which counts as the fresh snapshot
   of item 2, and refuses several actions in one call on Manual.
+- Proposed amendment, 2026-12-29: [0325](0325-browser-scripts-in-one-call.md)
+  refuses scripts on Manual too.
 
 ## Context
 
