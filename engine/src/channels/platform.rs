@@ -49,8 +49,12 @@ pub(crate) fn permission(provider: &str, op: &Operation) -> Result<String, Fault
             clean_destination(op)
                 && op.message.is_empty()
                 && op.emoji.is_empty()
-                && op.payload.as_ref().is_some_and(Value::is_object)
                 && !op.text.contains('\0')
+                && if provider == "slack" {
+                    super::slack::postable(op)
+                } else {
+                    super::discord::postable(op)
+                }
         }
         "edit" => clean_message(op) && !op.text.trim().is_empty() && op.payload.is_none(),
         "delete" | "pin" | "unpin" => {

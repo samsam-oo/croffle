@@ -1169,6 +1169,27 @@ pub(super) mod tests {
         );
     }
 
+    /// Slack reports the click on a link button, too.
+    #[tokio::test]
+    async fn a_click_is_acknowledged_and_starts_nothing() {
+        let click = json!({
+            "type": "interactive", "envelope_id": "e1", "accepts_response_payload": true,
+            "payload": {
+                "type": "block_actions", "api_app_id": APP, "user": { "id": USER },
+                "channel": { "id": ROOM }, "message": { "ts": TS, "thread_ts": PARENT },
+                "actions": [{ "type": "button", "url": "https://example.com/", "action_ts": TS }],
+            },
+        });
+        let steps = vec![
+            Step::Send(HELLO.into()),
+            Step::Send(click.to_string()),
+            Step::Send(REFRESH.into()),
+        ];
+        let (mock, slack) = serve(opened(), Value::Null, steps).await;
+        assert_eq!(receive(&mock, &slack.api, Ok(())).await, Ok(()));
+        assert_eq!(mock.log(), ["connect", "connected", "ack:e1"]);
+    }
+
     #[tokio::test]
     async fn a_session_without_hello_never_counts_as_connected() {
         let early = Step::Send(envelope("e1", event(json!({}))).to_string());

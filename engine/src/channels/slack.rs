@@ -15,7 +15,7 @@ mod extended;
 mod managed;
 pub(crate) mod stop;
 
-pub(crate) use extended::{platform_execute, platform_read};
+pub(crate) use extended::{platform_execute, platform_read, postable};
 
 pub(crate) use managed::{agent, directory, execute, history, listen, validate};
 
@@ -323,6 +323,10 @@ fn ok(reply: &Value) -> Result<(), Fault> {
             | "missing_recipient_user_id"
             | "msg_blocks_too_long"
             | "msg_blocks_too_many"
+            | "attachment_payload_limit_exceeded"
+            | "too_many_attachments"
+            | "too_many_contact_cards"
+            | "posting_to_channel_denied"
             | "streaming_mode_mismatch"
             | "thread_ts_not_allowed"
             | "thread_ts_required"

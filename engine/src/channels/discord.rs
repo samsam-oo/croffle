@@ -27,7 +27,8 @@ use url::Url;
 use zeroize::Zeroizing;
 
 pub(crate) use managed::{
-    directory, execute, history, listen, platform_execute, platform_read, prepare, validate,
+    directory, execute, history, listen, platform_execute, platform_read, postable, prepare,
+    validate,
 };
 
 use super::{Adapter, Command, Incoming, Sink};

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::super::{Link, snowflake};
-use super::{link, place};
+use super::{COMPONENTS_V2, link, place};
 use crate::channels::commands::Operation;
 use crate::channels::platform::File;
 use crate::channels::registry::{Connection, Secrets};
@@ -13,7 +13,82 @@ use crate::{Fault, outbound};
 
 /// Discord attachment ceiling is deliberately bounded below the shared tool cap.
 const MAX_DOWNLOAD: usize = super::super::super::platform::MAX_BYTES;
+/// Most components Discord takes in one message, nested ones included.
+const MAX_COMPONENTS: usize = 40;
+/// The type of a button, and of a component that shows text.
+const BUTTON: u64 = 2;
+const TEXT: u64 = 10;
 
+/// Whether the `rich` operation `op` holds what croffle posts: either
+/// embeds, or components with no mass mention and nothing to click but
+/// links. The rest of Discord's rules is left to Discord.
+pub(crate) fn postable(op: &Operation) -> bool {
+    let Some(fields) = op.payload.as_ref().and_then(Value::as_object) else {
+        return false;
+    };
+    if fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "embeds" | "components"))
+    {
+        return false;
+    }
+    match (fields.get("embeds"), fields.get("components")) {
+        (Some(_), Some(_)) => false,
+        (Some(embeds), None) => embeds.is_array(),
+        (None, Some(components)) => {
+            components
+                .as_array()
+                .is_some_and(|components| !components.is_empty())
+                && count(components) + usize::from(!op.text.trim().is_empty()) <= MAX_COMPONENTS
+                && !calls_everyone(&op.text)
+                && passive(components)
+        }
+        (None, None) => !op.text.is_empty(),
+    }
+}
+
+/// How many components `value` holds, nested ones included.
+fn count(value: &Value) -> usize {
+    match value {
+        Value::Array(values) => values.iter().map(count).sum(),
+        Value::Object(fields) => {
+            usize::from(value["type"].is_u64()) + fields.values().map(count).sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
+/// Whether nothing in `value` calls everyone or waits for a click. croffle
+/// handles none, so of what can be pressed only links are left: all else has
+/// a `custom_id`, or is a button without a `url`.
+fn passive(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !calls_everyone(text),
+        Value::Array(values) => values.iter().all(passive),
+        Value::Object(fields) => {
+            !fields.contains_key("custom_id")
+                && (value["type"] != BUTTON
+                    || value["url"].as_str().is_some_and(|url| !url.is_empty()))
+                && fields.values().all(passive)
+        }
+        _ => true,
+    }
+}
+
+/// Whether `text` mentions `@everyone` or `@here`, which is no part of a
+/// longer word or an address.
+fn calls_everyone(text: &str) -> bool {
+    ["@everyone", "@here"].iter().any(|mention| {
+        text.match_indices(mention).any(|(at, _)| {
+            let ends = |next: Option<char>| next.is_none_or(|c| !c.is_alphanumeric());
+            ends(text[..at].chars().next_back()) && ends(text[at + mention.len()..].chars().next())
+        })
+    })
+}
+
+/// Performs `op`, which [`platform::permission`] has checked.
+///
+/// [`platform::permission`]: crate::channels::platform::permission
 pub(crate) async fn platform_execute(
     _pool: &sqlx::PgPool,
     c: &Connection,
@@ -33,29 +108,21 @@ pub(crate) async fn platform_execute(
         "rich" => {
             let p = place(&link, c, op).await?;
             let payload = op.payload.as_ref().ok_or(Fault::Invalid)?;
-            let fields = payload.as_object().ok_or(Fault::Invalid)?;
-            if fields.keys().any(|key| key != "embeds")
-                || fields
-                    .get("embeds")
-                    .is_some_and(|embeds| !embeds.is_array())
-                || (op.text.is_empty() && fields.get("embeds").is_none())
-            {
-                return Err(Fault::Invalid);
+            let mut body = json!({"allowed_mentions": {"parse": [], "replied_user": false}});
+            if let Some(components) = payload["components"].as_array() {
+                // Such a message has no `content`, so the text is one, too.
+                let text =
+                    (!op.text.trim().is_empty()).then(|| json!({"type": TEXT, "content": op.text}));
+                body["flags"] = json!(COMPONENTS_V2);
+                body["components"] = text.into_iter().chain(components.iter().cloned()).collect();
+            } else {
+                body["content"] = json!(op.text);
+                if let Some(embeds) = payload.get("embeds") {
+                    body["embeds"] = embeds.clone();
+                }
             }
-            let mut body = json!({
-                "content": op.text,
-                "allowed_mentions": {"parse": [], "replied_user": false}
-            });
-            if let Some(embeds) = fields.get("embeds") {
-                body["embeds"] = embeds.clone();
-            }
-            let sent = link
-                .call(
-                    Method::POST,
-                    &["channels", p.channel, "messages"],
-                    Some(&body),
-                )
-                .await?;
+            let request = link.request(Method::POST, &["channels", p.channel, "messages"])?;
+            let sent = outbound::composed(request.json(&body)).await?;
             Ok(
                 json!({"message": sent["id"].as_str().filter(|v| snowflake(v)).ok_or(Fault::Unavailable)?}),
             )
@@ -285,9 +352,132 @@ async fn raw(link: &Link, op: &Operation) -> Result<Value, Fault> {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{platform_execute, platform_read, safe_name};
+    use super::{MAX_COMPONENTS, platform_execute, platform_read, safe_name};
+    use crate::Fault;
     use crate::channels::commands::Operation;
-    use crate::channels::platform::File;
+    use crate::channels::platform::{File, permission};
+
+    fn rich(text: &str, payload: Value) -> Operation {
+        Operation {
+            op: "rich".into(),
+            channel: "100".into(),
+            text: text.into(),
+            payload: Some(payload),
+            ..Operation::default()
+        }
+    }
+
+    #[test]
+    fn rich_takes_embeds_or_components_with_nothing_to_click_but_links() {
+        let allowed = |text: &str, payload: Value| {
+            permission("discord", &rich(text, payload)).as_deref() == Ok("messages.rich")
+        };
+        let components = |component: Value| json!({ "components": [component] });
+        let text = |content: &str| json!({"type": 10, "content": content});
+        let link = json!({"type": 2, "style": 5, "label": "Open", "url": "https://example.com/"});
+        let media = json!({"url": "https://example.com/a.png"});
+
+        for component in [
+            text("Mail a@here.example, ask <@7>"),
+            json!({"type": 1, "components": [link]}),
+            json!({"type": 9, "components": [text("a")], "accessory": link}),
+            json!({"type": 9, "components": [text("a")], "accessory": {"type": 11, "media": media}}),
+            json!({"type": 12, "items": [{"media": media}]}),
+            json!({"type": 17, "components": [text("a"), {"type": 14}, text("b")]}),
+        ] {
+            assert!(allowed("", components(component.clone())), "{component}");
+            let both = json!({"components": [component], "embeds": []});
+            assert!(!allowed("", both), "both kinds");
+        }
+        let press = json!({"type": 2, "style": 1, "label": "Go", "custom_id": "go"});
+        let premium = json!({"type": 2, "style": 6, "sku_id": "1"});
+        let select = json!({"type": 3, "custom_id": "pick", "options": []});
+        for component in [
+            json!({"type": 1, "components": [link, press]}),
+            json!({"type": 1, "components": [select]}),
+            json!({"type": 1, "components": [premium]}),
+            json!({"type": 9, "components": [text("a")], "accessory": press}),
+            json!({"type": 17, "components": [{"type": 1, "components": [press]}]}),
+            text("@everyone look"),
+            json!({"type": 17, "components": [
+                {"type": 9, "components": [text("Look, @here!")], "accessory": link},
+            ]}),
+        ] {
+            assert!(!allowed("", components(component.clone())), "{component}");
+        }
+        assert!(!allowed("@here", components(text("a"))));
+
+        // Nested ones and the text count, too.
+        let nested = |n: usize| components(json!({"type": 17, "components": vec![text("a"); n]}));
+        assert!(allowed("", nested(MAX_COMPONENTS - 1)));
+        assert!(!allowed("a", nested(MAX_COMPONENTS - 1)));
+        assert!(!allowed("", nested(MAX_COMPONENTS)));
+        for refused in [json!({"components": []}), json!({"flags": 4}), json!({})] {
+            assert!(!allowed("", refused.clone()), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn components_are_sent_alone_and_embeds_as_before() {
+        let (mock, api) = super::super::tests::mock().await;
+        mock.answer("POST /channels/300/messages", 200, json!({"id": "400"}));
+        let row = json!({"type": 1, "components": [
+            {"type": 2, "style": 5, "label": "Open", "url": "https://example.com/"},
+        ]});
+        let embed = json!({"title": "Release"});
+        let quiet = json!({"parse": [], "replied_user": false});
+        for (text, payload, expected) in [
+            (
+                "Status",
+                json!({"components": [row]}),
+                json!({
+                    "flags": 32768, "allowed_mentions": quiet,
+                    "components": [{"type": 10, "content": "Status"}, row],
+                }),
+            ),
+            (
+                "",
+                json!({"components": [row]}),
+                json!({"flags": 32768, "allowed_mentions": quiet, "components": [row]}),
+            ),
+            (
+                "Status",
+                json!({"embeds": [embed]}),
+                json!({"content": "Status", "allowed_mentions": quiet, "embeds": [embed]}),
+            ),
+        ] {
+            let mut op = rich(text, payload);
+            op.thread = Some("300".into());
+            assert_eq!(run(&api, &op).await, Ok(json!({"message": "400"})));
+            let raw = std::mem::take(&mut *mock.raw.lock().expect("raw requests"));
+            let (call, _, body) = raw.last().expect("a message");
+            assert_eq!(call, "POST /channels/300/messages");
+            let body: Value = serde_json::from_slice(body).expect("JSON");
+            assert_eq!(body, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_discord_refuses_is_invalid_and_an_outage_unavailable() {
+        for (status, expected) in [(400, Fault::Invalid), (500, Fault::Unavailable)] {
+            let (mock, api) = super::super::tests::mock().await;
+            let refusal = json!({"code": 50035, "message": "Invalid Form Body"});
+            mock.answer("POST /channels/100/messages", status, refusal);
+            let op = rich("", json!({"components": [{"type": 14, "spacing": 9}]}));
+            assert_eq!(run(&api, &op).await, Err(expected), "{status}");
+        }
+    }
+
+    async fn run(api: &url::Url, op: &Operation) -> Result<Value, Fault> {
+        let pool = sqlx::PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1/test")
+            .expect("lazy test pool");
+        let (c, s) = (
+            super::super::tests::connection(),
+            super::super::tests::secrets(),
+        );
+        let sent = platform_execute(&pool, &c, &s, op, Vec::new());
+        super::super::super::TEST_API.scope(api.clone(), sent).await
+    }
 
     #[test]
     fn attachment_name_is_a_leaf_without_controls() {

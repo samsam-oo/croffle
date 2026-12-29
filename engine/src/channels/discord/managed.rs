@@ -43,7 +43,7 @@ use crate::http::AppState;
 use crate::{Fault, guard, outbound, risk};
 
 pub(crate) use directory::directory;
-pub(crate) use extended::{platform_execute, platform_read};
+pub(crate) use extended::{platform_execute, platform_read, postable};
 pub(crate) use history::history;
 
 /// Time for one lookup while the Gateway session waits for it.

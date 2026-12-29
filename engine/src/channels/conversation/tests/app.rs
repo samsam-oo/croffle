@@ -399,6 +399,43 @@ async fn an_automatic_reply_uploads_to_its_bound_destination() {
     live.db.drop().await;
 }
 
+/// Without a channel, blocks go where the question was asked, and one short
+/// line follows them.
+#[tokio::test]
+async fn an_automatic_reply_posts_blocks_in_the_answered_thread() {
+    let live = Live::with(
+        "Here you go.",
+        "slack",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+        }),
+    )
+    .await;
+    live.look_up(&[
+        r#"/slack {"op":"rich","text":"All good","payload":{"blocks":[{"type":"divider"}]}}"#,
+    ]);
+    let asked = asked_as("1700000000.000313");
+    live.process(&live.state, &asked).await.expect("answer");
+    let replies = live.replies();
+    let result: Value = serde_json::from_str(replies[0].as_ref().expect("posted")).expect("JSON");
+    assert_eq!(result["message"], POSTED);
+    let posts = live.calls();
+    let [(_, blocks), (_, answer)] = posts.as_slice() else {
+        panic!("the blocks and the answer: {posts:?}");
+    };
+    assert_eq!(blocks["blocks"], json!([{"type": "divider"}]));
+    assert_eq!(blocks["text"], "All good");
+    assert_eq!(answer["text"], "Here you go.");
+    for post in [blocks, answer] {
+        assert_eq!(post["channel"], LIVE_ROOM);
+        assert_eq!(post["thread_ts"], "1700000000.000313");
+    }
+    live.db.drop().await;
+}
+
 #[tokio::test]
 async fn an_automatic_reply_reads_only_the_current_message_without_history() {
     let live = Live::with(

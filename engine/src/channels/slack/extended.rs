@@ -9,6 +9,9 @@ use crate::{Fault, outbound};
 
 const MAX_FILES: usize = 10;
 const MAX_API_BYTES: usize = 10 * 1024 * 1024;
+/// Most blocks Slack takes in one message.
+const MAX_BLOCKS: usize = 50;
+
 fn string<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     value.get(name).and_then(Value::as_str)
 }
@@ -53,15 +56,78 @@ fn checked_channel(op: &Operation) -> Result<&str, Fault> {
         .ok_or(Fault::Invalid)
 }
 
+/// Whether `text` notifies a whole channel, also as `<!here|label>`.
+fn calls_everyone(text: &str) -> bool {
+    ["<!here", "<!channel", "<!everyone"]
+        .iter()
+        .any(|mention| text.contains(mention))
+}
+
 fn mass_mention(value: &Value) -> bool {
     match value {
-        Value::String(text) => ["<!here>", "<!channel>", "<!everyone>"]
-            .iter()
-            .any(|mention| text.contains(mention)),
+        Value::String(text) => calls_everyone(text),
         Value::Array(values) => values.iter().any(mass_mention),
-        Value::Object(values) => values.values().any(mass_mention),
+        // Rich text names one with an element of its own.
+        Value::Object(values) => {
+            string(value, "type") == Some("broadcast") || values.values().any(mass_mention)
+        }
         _ => false,
     }
+}
+
+/// Whether nothing in `value` waits for a click or an input. croffle handles
+/// none, so of what can be used only buttons that open a `url` are left.
+fn passive(value: &Value) -> bool {
+    let link = |element: &Value| {
+        string(element, "type") == Some("button")
+            && string(element, "url").is_some_and(|url| !url.is_empty())
+    };
+    match value {
+        Value::Array(values) => values.iter().all(passive),
+        Value::Object(fields) => {
+            let kind = string(value, "type");
+            // A card or an attachment has its buttons in `actions`.
+            let buttons = match kind {
+                Some("actions") => fields.get("elements"),
+                _ => fields.get("actions"),
+            };
+            !matches!(kind, Some("input" | "context_actions" | "auth_provider"))
+                && (kind != Some("button") || link(value))
+                && buttons
+                    .and_then(Value::as_array)
+                    .is_none_or(|buttons| buttons.iter().all(link))
+                && fields.get("accessory").is_none_or(|accessory| {
+                    link(accessory) || string(accessory, "type") == Some("image")
+                })
+                && fields.values().all(passive)
+        }
+        _ => true,
+    }
+}
+
+/// Whether the `rich` operation `op` holds what croffle posts: blocks, whose
+/// `text` is what notifications and screen readers tell, attachments, or
+/// both, with no mass mention and nothing to click but links. The rest of
+/// Slack's rules is left to Slack.
+pub(crate) fn postable(op: &Operation) -> bool {
+    let Some(payload) = op.payload.as_ref().filter(|payload| payload.is_object()) else {
+        return false;
+    };
+    let attachments = payload.get("attachments");
+    let filled = match payload.get("blocks") {
+        Some(blocks) => {
+            !op.text.trim().is_empty()
+                && blocks
+                    .as_array()
+                    .is_some_and(|blocks| (1..=MAX_BLOCKS).contains(&blocks.len()))
+        }
+        None => attachments.is_some(),
+    };
+    filled
+        && attachments.is_none_or(Value::is_array)
+        && !calls_everyone(&op.text)
+        && !mass_mention(payload)
+        && passive(payload)
 }
 
 fn thread_body(op: &Operation) -> Result<Value, Fault> {
@@ -177,6 +243,9 @@ async fn download(api: &Api, token: Option<&str>, raw: &str) -> Result<Vec<u8>, 
     Ok(data)
 }
 
+/// Performs `op`, which [`platform::permission`] has checked.
+///
+/// [`platform::permission`]: crate::channels::platform::permission
 pub(crate) async fn platform_execute(
     pool: &sqlx::PgPool,
     _c: &Connection,
@@ -271,27 +340,10 @@ pub(crate) async fn platform_execute(
         "rich" => {
             let mut body = thread_body(op)?;
             let payload = op.payload.as_ref().ok_or(Fault::Invalid)?;
-            if mass_mention(payload)
-                || op.text.contains("<!here>")
-                || op.text.contains("<!channel>")
-                || op.text.contains("<!everyone>")
-            {
-                return Err(Fault::Invalid);
-            }
-            if payload.get("blocks").is_some() {
-                if !payload["blocks"].is_array() {
-                    return Err(Fault::Invalid);
+            for part in ["blocks", "attachments"] {
+                if let Some(content) = payload.get(part) {
+                    body[part] = content.clone();
                 }
-                body["blocks"] = payload["blocks"].clone();
-            }
-            if payload.get("attachments").is_some() {
-                if !payload["attachments"].is_array() {
-                    return Err(Fault::Invalid);
-                }
-                body["attachments"] = payload["attachments"].clone();
-            }
-            if !body.get("blocks").is_some() && !body.get("attachments").is_some() {
-                return Err(Fault::Invalid);
             }
             if !op.text.is_empty() {
                 body["text"] = json!(op.text);
@@ -485,7 +537,8 @@ mod tests {
 
     use super::*;
     use crate::channels::commands::Operation;
-    use crate::channels::slack::TEST_API;
+    use crate::channels::platform::permission;
+    use crate::channels::slack::{TEST_API, tests as platform};
 
     type RecordedApi = (String, String, String);
     type RecordedUpload = (String, Vec<u8>);
@@ -629,6 +682,102 @@ mod tests {
             channel: "C0TESTROOM".to_owned(),
             message: "1700000000.000200".to_owned(),
             ..Operation::default()
+        }
+    }
+
+    fn rich(text: &str, payload: Value) -> Operation {
+        Operation {
+            op: "rich".to_owned(),
+            channel: "C0TESTROOM".to_owned(),
+            text: text.to_owned(),
+            payload: Some(payload),
+            ..Operation::default()
+        }
+    }
+
+    #[test]
+    fn rich_takes_blocks_with_a_fallback_and_nothing_to_click_but_links() {
+        let allowed = |text: &str, payload: Value| {
+            permission("slack", &rich(text, payload)).as_deref() == Ok("messages.rich")
+        };
+        let blocks = |block: Value| json!({ "blocks": [block] });
+        let button = |url: Value| json!({"type": "button", "text": {"type": "plain_text", "text": "Open"}, "url": url});
+        let link = button(json!("https://example.com/"));
+        let text = |text: &str| json!({"type": "mrkdwn", "text": text});
+        let image =
+            json!({"type": "image", "image_url": "https://example.com/a.png", "alt_text": "a"});
+
+        for block in [
+            json!({"type": "divider"}),
+            json!({"type": "actions", "elements": [link, link]}),
+            json!({"type": "section", "text": text("hi <@U0TESTUSER>"), "accessory": link}),
+            json!({"type": "section", "text": text("hi"), "accessory": image}),
+            json!({"type": "card", "body": text("hi"), "actions": [link]}),
+        ] {
+            assert!(allowed("Status", blocks(block.clone())), "{block}");
+            assert!(!allowed(" ", blocks(block.clone())), "no fallback: {block}");
+            assert!(!allowed("<!here> Status", blocks(block)));
+        }
+        assert!(allowed(
+            "",
+            json!({"attachments": [{"fallback": "a", "text": "b"}]})
+        ));
+
+        let select = json!({"type": "static_select", "action_id": "a", "options": []});
+        let press = button(Value::Null);
+        for block in [
+            json!({"type": "actions", "elements": [link, press]}),
+            json!({"type": "actions", "elements": [select]}),
+            json!({"type": "actions", "elements": [{"type": "workflow_button"}]}),
+            json!({"type": "context_actions", "elements": [{"type": "feedback_buttons"}]}),
+            json!({"type": "section", "text": text("hi"), "accessory": press}),
+            json!({"type": "section", "text": text("hi"), "accessory": {"type": "overflow"}}),
+            json!({"type": "input", "label": "a", "element": {"type": "plain_text_input"}}),
+            json!({"type": "container", "child_blocks": [{"type": "actions", "elements": [select]}]}),
+            json!({"type": "data_table", "rows": [[{"type": "action_cell", "element": press}]]}),
+            // Calls to everyone, however deep.
+            json!({"type": "section", "fields": [text("hi"), text("<!channel> hi")]}),
+            json!({"type": "context", "elements": [text("<!here|here>")]}),
+            json!({"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [
+                {"type": "broadcast", "range": "everyone"},
+            ]}]}),
+        ] {
+            let attached = json!({"attachments": [{ "blocks": [block] }]});
+            assert!(!allowed("Status", attached), "attached: {block}");
+            assert!(!allowed("Status", blocks(block.clone())), "{block}");
+        }
+        let old = json!({"attachments": [{"text": "a", "actions": [{"type": "select"}]}]});
+        assert!(!allowed("Status", old));
+
+        let many = |n: usize| json!({ "blocks": vec![json!({"type": "divider"}); n] });
+        assert!(allowed("Status", many(MAX_BLOCKS)));
+        for refused in [
+            many(MAX_BLOCKS + 1),
+            many(0),
+            json!({"blocks": {}}),
+            json!({}),
+        ] {
+            assert!(!allowed("Status", refused));
+        }
+    }
+
+    #[tokio::test]
+    async fn blocks_slack_refuses_are_invalid_and_only_an_outage_is_unavailable() {
+        let op = rich("Status", json!({"blocks": [{"type": "nothing"}]}));
+        for (error, expected) in [
+            ("invalid_blocks", Fault::Invalid),
+            ("too_many_attachments", Fault::Invalid),
+            // Slack may have posted it.
+            ("internal_error", Fault::Unavailable),
+            ("fatal_error", Fault::Unavailable),
+        ] {
+            let reply = json!({"ok": false, "error": error});
+            let (mock, slack) = platform::serve(platform::opened(), reply, Vec::new()).await;
+            let (pool, c, s) = (pool(), connection(), secrets());
+            let sent = platform_execute(&pool, &c, &s, &op, Vec::new());
+            let sent = TEST_API.scope(slack.api.url.clone(), sent).await;
+            assert_eq!(sent, Err(expected), "{error}");
+            assert_eq!(mock.calls().len(), 1);
         }
     }
 
