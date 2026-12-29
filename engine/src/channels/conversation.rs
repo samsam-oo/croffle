@@ -206,7 +206,10 @@ inspect a screen. Use `/channel-context` only when offered. \
 This conversation is `connection_id`, `message.channel` (not given for a direct message), \
 `message.thread`, and `message.id`. A `/slack` or `/discord` request without `channel` is about \
 it: `upload` and `rich` post here, and `attachments`, `read_file`, `link`, `edit`, `delete`, `pin`, \
-and `unpin` mean `message`. With `channel` it reaches any channel you have been granted, also this \
+and `unpin` mean `message`. Your reply is posted as well: after `upload` or `rich` here, keep it \
+to one short line that repeats nothing. `rich` is for structured content such as a status report, \
+a comparison, or a list with links; the `slack` or `discord` guide of `/skill` has its format. \
+With `channel` it reaches any channel you have been granted, also this \
 one for its other messages. Find it with `{\"op\":\"channels\"}` on `/slack` or `/discord` and use \
 its `connection_id` and `channel`; without `connection_id` it means this connection. Other \
 people's direct messages and private threads cannot be read. To share something you found \

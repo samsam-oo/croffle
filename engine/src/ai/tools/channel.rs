@@ -117,7 +117,9 @@ Croffle's permissions, a denied approval, or the platform refused it, without sa
 repeat a failed upload blindly or make up a reason. \
 Uploads allow 1–10 files, each and total at most 10 MiB. Node paths require an approved node and \
 path. attachments/read_file take channel+message; read_file payload is attachment ID and offset \
-pages are at most 256 KiB base64. rich takes provider JSON payload; edit takes message+text; \
+pages are at most 256 KiB base64. rich posts structured content: channel, text, and payload \
+{\"blocks\":[…]} on Slack, {\"components\":[…]} or {\"embeds\":[…]} on Discord, as that provider's \
+guide shows; edit takes message+text; \
 delete/pin/unpin/link take message; info takes channel. API payload is \
 {\"method\":s,\"path\":s (optional),\"query\":{},\"body\":{}} on Discord (uppercase method and relative path) \
 or {\"method\":\"exact_slack_method\",\"query\":{},\"body\":{}} on Slack. API calls follow the bot's \
@@ -236,6 +238,13 @@ macro_rules! chat {
              or ", $name, " refused it. Only a `false` rule in `permissions` for `files.upload` or \
              `files.source.image` tells which; else say that you do not know. Never repeat a failed \
              upload blindly or make up a reason.\n",
+            "- For structured content, such as a status report, a comparison, or a list with links, \
+             use `rich` as shown above; ordinary answers stay plain text. Only buttons with a `url` \
+             are possible: nobody handles other clicks, so other buttons, menus, and inputs are \
+             `invalid`, like calls to everyone. `invalid` can also mean that ", $name, " refused the \
+             format: nothing was posted, so correct it. While you answer a message in a channel, \
+             leave out `channel` to post there. Your final reply is posted as well: after `rich` or \
+             `upload` keep it to one short line that repeats nothing.\n",
             "- Extended operations: `permissions` shows your granular keys. `upload` accepts 1–10 files \
              (10 MiB total), each with a `name` and exactly one of `text`, `base64`, public HTTPS `url`, \
              `\"node\":n,\"path\":\"…\"`, `\"image\":cursor,\"index\":n`, or `screenshot`. \
@@ -269,7 +278,21 @@ static GUIDES: [Guide; 4] = [
             "/discord",
             "Discord",
             "- IDs are long numbers. `emoji` is the emoji itself, or `name:id` for a server's own.\n\
-             - Text is Discord Markdown. Mentions notify nobody."
+             - Text is Discord Markdown. Mentions notify nobody.\n\
+             - Structured content, on one line: `/discord {\"op\":\"rich\",\"channel\":\"<id>\",\
+             \"payload\":{\"components\":[{\"type\":17,\"accent_color\":5763719,\"components\":[\
+             {\"type\":10,\"content\":\"## Release 7\\n**Live** since 14:00\"},\
+             {\"type\":14},\
+             {\"type\":10,\"content\":\"**Errors:** 0.2 %\\n**Open:** payment test\"},\
+             {\"type\":1,\"components\":[{\"type\":2,\"style\":5,\"label\":\"Open dashboard\",\
+             \"url\":\"https://example.com/dashboard\"}]}]}]}}`. The types are 17 container, 10 \
+             Markdown text, 14 separator, and 1 a row of up to 5 link buttons (2). Also 9, a section: \
+             1 to 3 texts in `components` and as `accessory` a link button or the picture \
+             `{\"type\":11,\"media\":{\"url\":\"https://…\"}}`; and 12, a gallery: \
+             `\"items\":[{\"media\":{\"url\":\"https://…\"}}]`. At most 40 components, nested ones \
+             included, and 4000 characters. `text`, if given, stands above them. Instead of \
+             `components`, never beside them, `embeds` works, too. Croffle sets the flags. `edit` \
+             cannot change a message with components."
         ),
     },
     Guide {
@@ -282,7 +305,23 @@ static GUIDES: [Guide; 4] = [
             "Slack",
             "- Channel IDs look like `C0123456789`; message and thread IDs like \
              `1700000000.000100`. `emoji` is a name such as `eyes`, without colons.\n\
-             - Text is posted literally: mentions notify nobody."
+             - The text of `send` and `reply` is posted literally: mentions notify nobody.\n\
+             - Structured content, on one line: `/slack {\"op\":\"rich\",\"channel\":\"<id>\",\
+             \"text\":\"Release 7 is live, one test is open\",\"payload\":{\"blocks\":[\
+             {\"type\":\"header\",\"text\":{\"type\":\"plain_text\",\"text\":\"Release 7\"}},\
+             {\"type\":\"section\",\"text\":{\"type\":\"mrkdwn\",\"text\":\"*Live* since 14:00, see \
+             the <https://example.com/notes|notes>\"}},\
+             {\"type\":\"section\",\"fields\":[{\"type\":\"mrkdwn\",\"text\":\"*Errors*\\n0.2 %\"},\
+             {\"type\":\"mrkdwn\",\"text\":\"*Open*\\nPayment test\"}]},\
+             {\"type\":\"divider\"},\
+             {\"type\":\"actions\",\"elements\":[{\"type\":\"button\",\"text\":{\"type\":\
+             \"plain_text\",\"text\":\"Open dashboard\"},\"url\":\"https://example.com/dashboard\"}]}\
+             ]}}`. With `blocks`, `text` is required: one line with the point, which notifications \
+             and screen readers tell instead of the blocks. Headers and buttons take only \
+             `plain_text`. `mrkdwn` is Slack's own: `*bold*`, `_italic_`, `<url|label>`, and `&lt;` \
+             for a literal `<`; `<@user id>` there notifies that person. At most 50 blocks, 3000 \
+             characters in a section's `text`, and 10 `fields` of 2000. `edit` replaces the blocks \
+             with plain text."
         ),
     },
     Guide {

@@ -60,6 +60,12 @@ reacts, and `/recent <platform>` reads its last 10 messages; platform is
 `slack`, `discord`, or `telegram`. A room that a connection covers answers
 `forbidden` there: use `/discord` or `/slack` for it.
 
+Post structured content, such as a status report, a comparison, or a list with
+links, with `rich`: Block Kit blocks on Slack, components on Discord. The
+provider's guide has an example to copy. Ordinary answers stay plain text. When
+you answer in a channel, your final reply is posted there as well, so after
+`rich` or `upload` keep it to one short line that repeats nothing.
+
 Files, rich messages, edits, pins, and raw provider requests each need their
 own permission: check `{"op":"permissions"}` before you use one, and do only
 what the user asked for.

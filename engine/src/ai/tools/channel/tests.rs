@@ -1138,6 +1138,33 @@ async fn a_grant_brings_the_built_in_guide() {
 }
 
 #[tokio::test]
+async fn the_rich_example_of_each_guide_can_be_posted_as_it_is() {
+    let engine = Engine::start().await;
+    let turn = engine.bot("Owner").await;
+    engine.connect("U0TESTBOT", turn.bot, json!([])).await;
+    engine.discord(turn.bot).await;
+    for (name, room, part) in [
+        ("slack", ROOM, "blocks"),
+        ("discord", DISCORD_ROOM, "components"),
+    ] {
+        let read = json!({"op": "read", "name": name});
+        let guide = engine.call(turn, "/skill", read).await.expect("the guide");
+        let content = guide["content"].as_str().expect("content");
+        assert_eq!(guide.get("content_next"), None, "whole in one answer");
+        let example = content
+            .split('`')
+            .find(|code| code.starts_with(&format!("/{name} {{\"op\":\"rich\"")))
+            .expect("an example");
+        let action = example.replace("<id>", room);
+        let posted = engine.spawn(turn, ApprovalMode::Auto, action).json().await;
+        assert!(posted.expect("posted")["message"].is_string());
+        let (_, body) = engine.calls().pop().expect("a call");
+        assert!(body[part].is_array(), "{body}");
+    }
+    engine.finish().await;
+}
+
+#[tokio::test]
 async fn raw_api_defaults_to_owner_access_and_follows_manual_approval_and_revocation() {
     let engine = Engine::start().await;
     let turn = engine.bot("Owner").await;
