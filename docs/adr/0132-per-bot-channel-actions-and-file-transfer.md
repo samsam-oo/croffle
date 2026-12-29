@@ -16,6 +16,8 @@
   [0148](0148-upload-a-screenshot-the-ai-just-took.md) (proposed): `upload`
   in item 2 also takes the screenshot the AI got last in the same reply, and
   `files.source.image` in item 1 covers it too.
+  [0311](0311-content-blocks-on-slack-and-discord.md) (proposed): what `rich`
+  in item 2 takes.
 
 ## Context
 

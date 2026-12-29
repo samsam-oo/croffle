@@ -31,8 +31,9 @@ this up in the app under Settings → Connections → Channels, or
   [ADR 0132](adr/0132-per-bot-channel-actions-and-file-transfer.md),
   [ADR 0144](adr/0144-discord-learning-without-account-linking.md),
   [ADR 0148](adr/0148-upload-a-screenshot-the-ai-just-took.md),
-  [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), and
-  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)).
+  [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md),
+  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md), and
+  [ADR 0311](adr/0311-content-blocks-on-slack-and-discord.md)).
   It has not been run against real Discord or Slack or a real webhook
   sender; the steps for their sites follow their public documentation.
 - Risks: [security.md](security.md#channel-connections). Read it before
@@ -639,8 +640,8 @@ reads what happens around a question, without answering all of it. The row
   bot: what others asked it there, and its answers to them, stay out.
 - Only what the bot received while it was connected counts, apart from the
   [older messages](#read-older-messages) it looks up. Text is read, also in the
-  cards that alerts use, but no images or files. Deleting a message on the
-  platform does not delete it here.
+  cards and content blocks that alerts use, but no images or files. Deleting a
+  message on the platform does not delete it here.
 - An edit never starts an answer, also not when it adds a mention, and an
   answer that was already posted is not corrected.
 - Slack does not mark the webhooks of apps, so most alerts, those of
@@ -1109,7 +1110,7 @@ without a key or **Reset**. The other actions each have a key:
 
 | Switch | Key | Meaning | Default |
 |---|---|---|---|
-| Send rich messages | `messages.rich` | Send provider-formatted blocks/embeds | Answering bot: on; others follow **Send** |
+| Send rich messages | `messages.rich` | Send [content blocks](#content-blocks): Slack blocks, Discord components or embeds | Answering bot: on; others follow **Send** |
 | Edit, Delete, Pin, Unpin messages (one each) | `messages.edit`, `.delete`, `.pin`, `.unpin` | Change an existing message or pin state | Answering bot: on; others: off |
 | Read attachments | `files.read` | Read attachment metadata and download bytes | Answering bot: on; others follow **Read history** |
 | Get message links | `messages.link` | Return a provider link for a message | Answering bot: on; others follow **Read history** |
@@ -1228,9 +1229,9 @@ ID as a JSON string in `payload`; optional top-level `offset` pages a
 download capped at 10 MiB, whose bytes are returned as base64 (or an image
 output where the tool supports it). `edit`, `delete`, `pin`, `unpin`, and
 `link` require a message ID; `edit` also requires text. `rich` accepts only
-provider message formatting data and no destination overrides or mass
-mentions. Provider limits may be lower than croffle's upload cap. No content
-or file bytes are written to logs or shared chat events.
+[content blocks](#content-blocks), no destination overrides. Provider limits
+may be lower than croffle's upload cap. No content or file bytes are written to
+logs or shared chat events.
 
 When the bot answers a person's message in a channel, typed actions without a
 `channel` are bound to that channel and thread. With a `channel` they run as in
@@ -1240,6 +1241,40 @@ untrusted. That the bot answers by itself does not decide about approval: raw
 API calls in such a reply follow the answering bot's "Channel messages"
 approval as elsewhere. On Auto they run without a prompt; on Manual each one
 waits for approval in the paired app.
+
+### Content blocks
+
+For structured content, such as a status report, a comparison, or a list with
+links, the bot can post content blocks with `rich`: Block Kit on Slack,
+components on Discord. Ordinary answers stay plain text. You can also ask for
+it, for example "post that as a table with a link to the dashboard"
+([ADR 0311](adr/0311-content-blocks-on-slack-and-discord.md), proposed; not run
+against real Discord or Slack). It needs the switch **Send rich messages**.
+
+```text
+/slack {"op":"rich","channel":"<CHANNEL_ID>","text":"Release 7 is live, one test is open","payload":{"blocks":[{"type":"header","text":{"type":"plain_text","text":"Release 7"}},{"type":"section","fields":[{"type":"mrkdwn","text":"*Errors*\n0.2 %"},{"type":"mrkdwn","text":"*Open*\nPayment test"}]},{"type":"divider"},{"type":"actions","elements":[{"type":"button","text":{"type":"plain_text","text":"Open dashboard"},"url":"https://example.com/dashboard"}]}]}}
+/discord {"op":"rich","channel":"<CHANNEL_ID>","payload":{"components":[{"type":17,"components":[{"type":10,"content":"## Release 7\n**Errors:** 0.2 %"},{"type":14},{"type":1,"components":[{"type":2,"style":5,"label":"Open dashboard","url":"https://example.com/dashboard"}]}]}]}}
+```
+
+- **Slack** takes `blocks`, up to 50, `attachments`, or both. With `blocks` a
+  `text` is required: notifications and screen readers tell it instead of the
+  blocks.
+- **Discord** takes `components`, up to 40 with the nested ones, or `embeds`,
+  never both. A `text` stands above the components.
+- **Only links can be clicked.** croffle does not handle clicks, so other
+  buttons, menus, and input fields are refused. Slack reports a click on a link
+  button to croffle, which confirms and ignores it. If Slack shows a warning
+  beside the button, turn on **Interactivity & Shortcuts** for the app.
+- **Nobody is called with everyone.** `@everyone`, `@here`, and `@channel` are
+  refused anywhere in the blocks. On Discord no mention notifies anyone; on
+  Slack a mention of one person or a user group in a block does.
+- **In an answer** the blocks go where the question was asked. The bot's reply
+  follows them and should then be one short line.
+- `edit` turns a Slack message with blocks into plain text and cannot change a
+  Discord message with components.
+
+If the AI gets `invalid`, croffle or the platform refused the format and nothing
+was posted. The reason is not passed on.
 
 ### Send a screenshot
 
