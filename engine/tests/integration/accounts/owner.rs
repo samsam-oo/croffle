@@ -168,7 +168,7 @@ async fn upgrading_with_only_revoked_device_history_does_not_reopen_setup() {
         .run_to(97, &pool)
         .await
         .expect("last migration before owner setup");
-    let id = sqlx::query_scalar(
+    let id: i64 = sqlx::query_scalar(
         "INSERT INTO croffle.devices (kind, key_hash) \
          VALUES ('device', sha256('legacy'::bytea)) RETURNING id",
     )
