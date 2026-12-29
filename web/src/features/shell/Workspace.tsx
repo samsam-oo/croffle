@@ -1353,7 +1353,7 @@ export function Workspace({
   };
 
   // Only uncover the actual destination. A contact or an external room
-  // setup has its own Back action, not a Chats list underneath.
+  // setup has its own Back action, not the Chats list.
   const revealInbox = backToInbox || (directReview && reviewSource === "inbox");
   const revealChats = !contactDetail && backTo === null && !revealInbox;
   // On narrow screens Inbox and Friends have a pane of their own, which the

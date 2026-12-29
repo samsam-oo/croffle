@@ -366,11 +366,13 @@ interface CallProps {
 /**
  * An action the AI ran during its turn without needing approval: one quiet
  * line that says what it is doing or did, and to what: a file, or the
- * service, tool, page, memory, or site the engine logs with it. It opens only
- * when there is more to read: those facts and how long it took, the file or
- * message it was given, with hidden characters revealed, its output, why it
- * failed, or why no result is known. How the AI asked for it is never shown,
- * nor is a shell command or its output, also from logs that still hold them.
+ * service, tool, page, memory, or site the engine logs with it. Of a shell
+ * command that is what the AI says it is for, else the programs the engine
+ * recognized in it. It opens only when there is more to read: those facts and
+ * how long it took, the file or message it was given, with hidden characters
+ * revealed, its output, or why it failed. How the AI asked for it is never
+ * shown, nor is a shell command itself or its output, also from logs that
+ * still hold them.
  * A screenshot the AI got from it is among what there is to read, and loads
  * only while the call and the list it is in are both open.
  * Messages read from a room are marked as untrusted. Tools whose answers the
