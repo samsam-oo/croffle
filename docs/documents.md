@@ -2220,8 +2220,9 @@ without being asked. For work or a question to another bot there is
 - **Without `wake`** the notice appears in the target chat at once, whatever
   that chat is doing, and starts no turn. The AI there gets the text once, in
   front of the next turn that answers your message in the app, a scheduled
-  prompt, a check-back, a `/bots` report, or a wake notice. Channel answers
-  and turns that another bot started leave it waiting.
+  prompt, a check-back, a `/bots` report, or a wake notice. Channel answers,
+  turns that another bot started and turns for a finished
+  [background command](#agent-tool-job) leave it waiting.
 - **With `wake`** the [schedule worker](#delivery) starts one turn when the
   chat is free. The notice appears together with that turn. This turn can send
   neither notices nor `/bots` work.
