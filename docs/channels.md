@@ -1157,11 +1157,10 @@ changing roles or channel configuration. Discord role/channel access rules
 and Slack OAuth scopes still apply. If you want to restrict administrative
 actions, turn off **Platform API** (`api.*`) and any typed permission that
 could perform the same action. A narrower `api.` rule still wins over that
-switch, which says how many differ from it: review them under **Advanced
-rules**. The connection must have **All channels** (`all_rooms`) on and an
-empty **Blocked channels** list for raw API calls; this room-boundary
-requirement remains even when its grant is enabled, and the switch says so
-while it is not met.
+switch: review such rules under **Advanced rules**. The connection must have
+**All channels** (`all_rooms`) on and an empty **Blocked channels** list for
+raw API calls; this room-boundary requirement remains even when its grant is
+enabled, and the switch says so while it is not met.
 
 Permission matching is exact key, then longest matching `prefix.*`, then `*`,
 then fallback, and this applies to API nodes too. A false exact or prefix rule

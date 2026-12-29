@@ -127,7 +127,7 @@ of the document. They are not citations for a particular line or version.
 **History** lets you compare earlier text with the current version.
 
 Use **Edit** to correct the current text or remove one fact. **Forget**
-affects the whole document. Check what the confirmation says:
+affects the whole document. What it does depends on the document:
 
 - **Archive document** removes an ordinary note from the browser. It does
   not remove references to it or copies of the same fact in other notes.

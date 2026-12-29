@@ -1736,8 +1736,7 @@ the address and can be wrong or misled**.
   the form uses it. Otherwise, and always for Dashlane, you confirm or
   choose from what was found. If the step only asks for a username or
   email, the form uses the address as shown, without waiting.
-  When the bot signs in in one go, the form first says that this fills the
-  fields and submits them.
+  When the bot signs in in one go, this fills the fields and submits them.
 - **Use another account** opens a search by name or email.
 - **Enter manually** lets you type the values yourself.
 
@@ -3730,8 +3729,7 @@ have bots you haven't shared with this friend. Like **New chat**, it
 opens a bottom sheet on phones and a compact dialog on desktop. Search
 your bots and check one to eight. Choose **Selected** to review just
 those bots and uncheck any you don't want to share. Check your friend's
-address and the warning about AI use and private memory, then choose
-**Share** to confirm.
+address, then choose **Share** to confirm.
 
 Your friend can ask those bots right away, as themselves or
 [through their own bot](#questions-and-private-requests). **This includes
@@ -4699,8 +4697,8 @@ changes before trying again.
 - The checked permissions are the ones allowed **both here and on the
   server**. Changing those checkboxes sets both sides to your new selection.
   If only the server needs to change, the node may reconnect. If local
-  permissions need to change, the app warns you before restarting a running
-  node. Finish work on it first.
+  permissions need to change, the review window warns you before restarting
+  a running node. Finish work on it first.
 
 A desktop node set up in an earlier version with another folder needs
 one review before it runs again. "This computer" shows its
@@ -5482,9 +5480,9 @@ Prefer the default browser: there it is apart from your own files.
 | What you see | What to check |
 |---|---|
 | Dokploy asks for a host seccomp file or `setpriv` can't load the filter | Replace the entire [Raw file](deploy/dokploy/compose.yaml), remove the old `CROFFLE_BROWSER_IMAGE` override and redeploy. Keep the filter and Chromium sandbox enabled. |
-| "No browser to show. The browser service is not running." | In Dokploy, check `browser` logs and that `engine` and `browser` mount the same `browser-socket` volume at `/cache/croffle-browser`. For local Compose, pass `deploy/compose.browser.yaml`, then check `dc ps browser` and `dc logs browser`; with `pnpm dev`, its output says whether the browser started. |
-| "… the node allowed to use Browser does not offer one." | Besides the service above: `CROFFLE_NODE_SCOPES` on that node lacks `browser`, or the paths it needs are not set. |
-| "… no node allowed to use Browser is online." | Besides the service above: that node is not running or not connected. |
+| "The browser service is not running." | In Dokploy, check `browser` logs and that `engine` and `browser` mount the same `browser-socket` volume at `/cache/croffle-browser`. For local Compose, pass `deploy/compose.browser.yaml`, then check `dc ps browser` and `dc logs browser`; with `pnpm dev`, its output says whether the browser started. |
+| "The node allowed to use Browser does not offer one." | Besides the service above: `CROFFLE_NODE_SCOPES` on that node lacks `browser`, or the paths it needs are not set. |
+| "No node allowed to use Browser is online." | Besides the service above: that node is not running or not connected. |
 | The view never shows a page | Chromium may not start where the host forbids unprivileged user namespaces, which its sandbox needs. |
 
 ### OLLO Linux VM image (definition only)

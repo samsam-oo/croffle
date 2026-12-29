@@ -1063,9 +1063,8 @@ button to Settings and the model for a new bot in
    for this one: the account and model become the first step of its "Model
    order", and steps already there stay behind it as fallbacks. An "All …
    accounts" step becomes one step per account, so accounts added later are
-   not included. If that step had Fast mode on, the dialog warns that
-   these signed-out accounts will keep their model and effort but lose
-   Fast mode.
+   not included. If that step had Fast mode on, these signed-out accounts
+   keep their model and effort but lose Fast mode.
 
    If saving fails, or the engine does not answer within 12 seconds, the
    dialog says so and keeps your choice; press "Set default" again. Without
@@ -1082,8 +1081,8 @@ button to Settings and the model for a new bot in
 3. **Sign in.** The dialog ("Sign in with Claude" or "Sign in with
    ChatGPT (Codex)") walks through four stages listed under "Sign-in
    steps": **Prepare** ("Creating the account…" or "Starting
-   sign-in…"), **Sign in** ("Waiting for sign-in. Open the page, sign in
-   there, then come back."), **Verify** ("Verifying the connection…"),
+   sign-in…"), **Sign in** ("Waiting for sign-in…"),
+   **Verify** ("Verifying the connection…"),
    and **Done**
    ([ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md),
    proposed). The current stage is marked, finished ones get a check,
@@ -1106,8 +1105,8 @@ button to Settings and the model for a new bot in
    example) tap the link or the code to select it and copy it with your
    device's menu. The dialog asks the
    engine for progress on its own and ends with "Claude is connected" or
-   "ChatGPT is connected" and "Account <name> is signed in on this
-   engine."; press "Done". That step is the only confirmation: the chat
+   "ChatGPT is connected"; press "Done". That step is the only
+   confirmation: the chat
    adds no line of its own after a sign-in, whichever provider signed in
    and also for "Sign in <name> again", and neither the dialog nor the
    chat says that a bot now uses the account; the account and model
@@ -1128,14 +1127,13 @@ button to Settings and the model for a new bot in
    failed, for example on a cancel or a refused code, a later check
    found it signed out, or the start was refused). If that cannot be
    confirmed (the engine is unreachable or a check fails), the dialog
-   keeps the account, says so ("… The new account was kept in Settings,
-   where you can check or remove it. Close again to leave it as it
-   is."), and closes on the next "Close" (for an existing account it
-   shows only the reason and "Close again to leave it as it is."); if
-   deleting fails, it says "Could not delete the new account. It stays
-   in Settings, where you can remove it." A "Cancel sign-in" the engine
-   cannot confirm shows "The engine is unavailable right now. The
-   sign-in ends by itself." (after at most 10 minutes). If the sign-in
+   keeps the account, says so ("… The new account was kept in
+   Settings."), and closes on the next "Close" (for an existing account
+   it shows only the reason); if deleting fails, it says "Could not
+   delete the new account. Remove it in Settings." A "Cancel sign-in"
+   the engine cannot confirm shows "The engine is unavailable right
+   now."; the sign-in ends by itself after at most 10 minutes. If the
+   sign-in
    had finished unseen, for example while the page slept, closing shows
    the success state and "Done" instead. An
    existing account signed in again ("Sign in" on its row) is never
@@ -1313,9 +1311,8 @@ when you press Enter or leave it
    cannot reply, and croffle never picks another account for it. With
    no account on the engine at all, the page says "No accounts yet."
    and "Add one in AI Accounts." above that card.
-   Under several cards a note reads "Fallbacks run only before a reply
-   starts. Chat overrides change only the primary model, effort, and
-   Fast mode."; under a single card only the second sentence. A
+   Fallbacks run only before a reply starts. Chat overrides change only
+   the primary model, effort, and Fast mode. A
    custom model ID is saved on Enter or when you leave the field (or
    the page, or Settings); text it would refuse is explained under the
    field and never saved. A failed save shows a "Not
@@ -1386,9 +1383,8 @@ when you press Enter or leave it
    change saves with
    `POST /api/ai/learning` and applies at once. Reviews use the account and
    models of this bot's "Model order".
-9. **Remove.** "Remove <name>" asks in the row "Remove <name>? Its
-   sign-in files are deleted from the engine." ("Remove account", or
-   "Keep" and Escape)
+9. **Remove.** "Remove <name>" asks in the row "Remove <name>?"
+   ("Remove account", or "Keep" and Escape)
    and then deletes the account's directory, then its row. Every step of
    every bot that names it is dropped (the other steps keep their order
    and settings), and a bot whose list becomes empty gets the "Choose an

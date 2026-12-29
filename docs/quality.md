@@ -390,7 +390,8 @@ prints a summary of the gates that passed. Gates, in order:
     is selected. Reordering bots is not an edit. Changing bots alone keeps
     both permission sets, the process, connection and ongoing work.
   - A server-only permission change may reconnect but keeps the process.
-    A local permission change warns before restarting a running node.
+    The review of a local permission change warns before it restarts a
+    running node.
   - Change the grant on another device during review. The stale edit must
     not overwrite it or launch a node. Check cancellation, Stop during
     review and an engine that rejects conditional writes as well.
@@ -785,7 +786,9 @@ After the change works, before reporting it done:
 3. **Fix and look again.** An answer that is missing, ambiguous, needs
    a paragraph, or needs another screen means the UI changes (order,
    weight, grouping, labels, fewer choices), not more text or a help
-   page. Repeat from step 1.
+   page. Text that isn't one of the
+   [five kinds that stay](adr/0282-less-text-in-the-app.md#decision)
+   (proposed 0282) goes. Repeat from step 1.
 4. **Report evidence.** The states and widths reviewed, where the
    screenshots are (outside the repository), the four answers per
    state, and what changed. Name every state not reviewed (for example
