@@ -1,10 +1,19 @@
 //! App tools in an automatic channel answer, on its channel-only chat turn.
 //!
-//! Of `/manage`, only the setup of an MCP server for the answering bot runs
-//! here ([`tools::manage::execute_channel`]). What a paired device has to
-//! decide is decided there and never by a message: while it waits, one fixed
-//! [`notice`] says so in the conversation, without naming the request.
+//! A person's message gets what the bot may do in the user's private chat of
+//! the app, under the same grants and approvals, `/manage`
+//! ([`tools::manage::execute_channel`]) included. A `/discord` or `/slack`
+//! request that names a channel runs as in the app ([`as_in_app`]); without
+//! one it is about the place of the question, whose older messages are read
+//! through [`Lookups`](super::lookup::Lookups). `/ask` needs the app's chat,
+//! and what the connection withholds of MEMORY and USER no other action
+//! reads ([`scoped_documents`], [`recalls`]).
+//!
+//! What a paired device has to decide is decided there and never by a
+//! message: while any approval waits, one fixed [`notice`] says so in the
+//! conversation, without naming the request.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::pin::pin;
 use std::time::Duration;
@@ -21,6 +30,7 @@ use super::typing::{Step, Typing, WAIT};
 use crate::ai::{Piece, tools};
 use crate::chat::channel::Turn;
 use crate::chat::runaway::{Limits, Verdict};
+use crate::documents::Unique;
 use crate::http::AppState;
 use crate::{Fault, guard};
 
@@ -50,6 +60,33 @@ pub(super) async fn run(
     result
 }
 
+/// The `/discord` or `/slack` request `action` as the app would run it, or
+/// `None` where it means the place of the question. It is the app's if it
+/// names a `channel` or is about none: lists, permissions, and the raw API.
+/// One that says no `connection_id` then means the connection of the
+/// question, on that platform; lists show every connection.
+fn as_in_app<'a>(source: &Source<'_>, action: &'a str) -> Option<Cow<'a, str>> {
+    let (verb, body) = action.split_once(char::is_whitespace)?;
+    if !matches!(verb, "/discord" | "/slack") {
+        return None;
+    }
+    // A malformed one is refused where it runs.
+    let Ok(Unique(Value::Object(mut request))) = serde_json::from_str(body) else {
+        return None;
+    };
+    let op = request.get("op")?.as_str()?;
+    let lists = matches!(op, "connections" | "channels" | "permissions");
+    if !lists && op != "api" && !request.contains_key("channel") {
+        return None;
+    }
+    let own = verb.strip_prefix('/') == Some(source.c.config.provider.as_str());
+    if lists || !own || request.contains_key("connection_id") {
+        return Some(action.into());
+    }
+    request.insert("connection_id".to_owned(), source.c.id.as_str().into());
+    Some(format!("{verb} {}", Value::Object(request)).into())
+}
+
 /// Recognizes read-only platform history requests so their destination and
 /// limits stay scoped to this channel conversation.
 fn scoped_history(source: &Source<'_>, action: &str) -> bool {
@@ -77,8 +114,22 @@ fn reads_skill(action: &str) -> bool {
     serde_json::from_str::<Value>(body).is_ok_and(|request| request["op"] == "read")
 }
 
-/// With no platform-history grant, an automatic turn may inspect only the
-/// files attached to the message it is answering.
+/// Whether `action` looks through the bot's private chats and notes.
+fn recalls(action: &str) -> bool {
+    let Some(("/history", body)) = action.split_once(char::is_whitespace) else {
+        return false;
+    };
+    serde_json::from_str::<Value>(body).is_ok_and(|request| request["op"] == "recall")
+}
+
+/// Whether the sender of the question gets both MEMORY and USER.
+fn shares_memory(source: &Source<'_>) -> bool {
+    let rules = source.rules;
+    rules.memory && rules.user_profile && super::memory::permitted(source.c, source.m, rules)
+}
+
+/// Without platform history, a request that names no channel may inspect only
+/// the files attached to the message being answered.
 fn readable_file_request(
     source: &Source<'_>,
     action: &str,
@@ -107,25 +158,30 @@ fn readable_file_request(
 }
 
 /// Canonical request identity for a write, used to avoid replaying the same
-/// platform side effect, or asking a device for the same setup, twice in one
+/// platform side effect, or asking a device for the same change, twice in one
 /// automatic answer.
-fn write_key(source: &Source<'_>, action: &str) -> Option<String> {
+fn write_key(action: &str) -> Option<String> {
     let (verb, body) = action.split_once(char::is_whitespace)?;
-    let manage = verb == "/manage";
-    if !manage && verb.strip_prefix('/') != Some(source.c.config.provider.as_str()) {
-        return None;
-    }
     let request: serde_json::Value = serde_json::from_str(body).ok()?;
     let op = request.get("op")?.as_str()?;
-    if !manage
-        && !matches!(
+    let writes = match verb {
+        "/manage" => tools::manage::changes(action),
+        "/discord" | "/slack" => matches!(
             op,
             "upload" | "rich" | "edit" | "delete" | "pin" | "unpin" | "link" | "api"
-        )
-    {
-        return None;
+        ),
+        _ => false,
+    };
+    writes.then(|| format!("{verb} {request}"))
+}
+
+/// `Conflict` for a write that is already among the `writes` of the answer.
+fn once(writes: &mut HashSet<String>, action: &str) -> Result<(), Fault> {
+    if write_key(action).is_none_or(|key| writes.insert(key)) {
+        Ok(())
+    } else {
+        Err(Fault::Conflict)
     }
-    Some(format!("{verb} {}", serde_json::to_string(&request).ok()?))
 }
 
 /// Says where the answer will be that a paired device has to decide first.
@@ -165,10 +221,10 @@ async fn scoped_documents(
     focus: &tools::Focus,
     action: &str,
 ) -> Result<Option<crate::nodes::ToolOutput>, Fault> {
-    let permitted = super::memory::permitted(source.c, source.m, source.rules);
-    if source.rules.memory && source.rules.user_profile && permitted {
+    if shares_memory(source) {
         return Ok(None);
     }
+    let permitted = super::memory::permitted(source.c, source.m, source.rules);
     let Some((verb, body)) = action.split_once(char::is_whitespace) else {
         return Ok(None);
     };
@@ -292,25 +348,24 @@ async fn run_leased(
                         }
                         typing.step(Step::Check);
                         let verb = action.split_whitespace().next();
-                        let manages = verb == Some("/manage");
                         let mut tool_poll = tokio::time::interval(Duration::from_secs(1));
                         tool_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                         let mut execute = pin!(async {
                             registry::current(pool, c).await?;
                             lease.check().await?;
-                            if verb == Some("/ask") {
+                            if verb == Some("/ask") || (recalls(&action) && !shares_memory(source)) {
                                 return Err(Fault::Forbidden);
+                            }
+                            if let Some(request) = as_in_app(source, &action) {
+                                once(&mut writes, &request)?;
+                                return tools::execute(&lease.context(), &focus, &request).await;
                             }
                             if action == crate::ai::lookup::ACTION || scoped_history(source, &action) {
                                 return lookups.action(source, typing, &action).await.map(Into::into);
                             }
                             readable_file_request(source, &action, lookups.platform())?;
-                            if let Some(key) = write_key(source, &action)
-                                && !writes.insert(key)
-                            {
-                                return Err(Fault::Conflict);
-                            }
-                            if manages {
+                            once(&mut writes, &action)?;
+                            if verb == Some("/manage") {
                                 return tools::manage::execute_channel(&lease.context(), &action)
                                     .await
                                     .map(Into::into);
@@ -325,23 +380,21 @@ async fn run_leased(
                             {
                                 return Ok(output);
                             }
-                            if matches!(
-                                action.split_whitespace().next(),
-                                Some("/slack" | "/discord")
-                            ) && let Some(output) = tools::platform_action(
-                                &lease.context(),
-                                &focus,
-                                &action,
-                                Some(&tools::PlatformDestination {
-                                    connection_id: c.id.clone(),
-                                    channel: source.m.room.clone(),
-                                    thread: source.thread.map(str::to_owned),
-                                    incoming_thread: source.m.thread.clone(),
-                                    message: source.m.id.clone(),
-                                    dm: source.m.dm,
-                                }),
-                            )
-                            .await?
+                            if matches!(verb, Some("/slack" | "/discord"))
+                                && let Some(output) = tools::platform_action(
+                                    &lease.context(),
+                                    &focus,
+                                    &action,
+                                    &tools::PlatformDestination {
+                                        connection_id: c.id.clone(),
+                                        channel: source.m.room.clone(),
+                                        thread: source.thread.map(str::to_owned),
+                                        incoming_thread: source.m.thread.clone(),
+                                        message: source.m.id.clone(),
+                                        dm: source.m.dm,
+                                    },
+                                )
+                                .await?
                             {
                                 return Ok(output);
                             }

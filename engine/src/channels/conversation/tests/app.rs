@@ -7,6 +7,7 @@ use crate::auth::{Auth, Kind};
 use crate::channels::registry;
 use crate::{http, outbound};
 
+mod elsewhere;
 mod login;
 mod screenshots;
 
@@ -325,15 +326,10 @@ async fn setup_is_handed_to_a_paired_device_and_the_conversation_told() {
     live.db.drop().await;
 }
 
-async fn permissions(live: &mut Live, values: &[(&str, bool)]) {
+/// Changes the connection as Settings does.
+async fn configure(live: &mut Live, change: impl FnOnce(&mut registry::Config)) {
     let mut config = live.c.config.clone();
-    config.permissions.insert(
-        config.owner,
-        values
-            .iter()
-            .map(|(name, allowed)| ((*name).to_owned(), *allowed))
-            .collect(),
-    );
+    change(&mut config);
     live.c = registry::save(
         &live.db.pool,
         live.c.sponsor,
@@ -343,7 +339,18 @@ async fn permissions(live: &mut Live, values: &[(&str, bool)]) {
         None,
     )
     .await
-    .expect("set channel permissions");
+    .expect("change the connection");
+}
+
+async fn permissions(live: &mut Live, values: &[(&str, bool)]) {
+    let values = values
+        .iter()
+        .map(|(name, allowed)| ((*name).to_owned(), *allowed))
+        .collect();
+    configure(live, |config| {
+        config.permissions.insert(config.owner, values);
+    })
+    .await;
 }
 
 #[tokio::test]

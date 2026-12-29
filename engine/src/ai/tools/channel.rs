@@ -14,7 +14,9 @@
 //! allow are all `Forbidden`; when several fit, `connection_id` must name
 //! one (`Conflict` without it). A connection to all rooms still leaves out
 //! those the user blocked, and no connection takes a direct message as a
-//! room.
+//! room. An automatic reply on a channel may name any room under the same
+//! grants; only a request without one is bound to the place of the message it
+//! answers ([`platform_action`]).
 //! A bot without a grant sees only the Discord and Slack connections it answers.
 //!
 //! A write [`risk::operation_requires_approval`] calls risky follows the
@@ -479,8 +481,9 @@ pub(super) async fn execute(
     }
 }
 
-/// Destination bound by an automatic reply's accepted platform event. Values
-/// from the model are ignored in favor of this verified destination.
+/// Destination of an automatic reply's request that names no channel, bound
+/// by the accepted platform event. Other values from the model are ignored in
+/// favor of this verified destination.
 pub(crate) struct PlatformDestination {
     pub(crate) connection_id: String,
     pub(crate) channel: String,
@@ -490,14 +493,14 @@ pub(crate) struct PlatformDestination {
     pub(crate) dm: bool,
 }
 
-/// Executes an extended platform action, returning `None` for ordinary
-/// channel operations so the caller can use the existing path. `focus` is
-/// the turn's own, the same for each of its calls.
+/// Executes an extended platform action at `destination`, returning `None`
+/// for ordinary channel operations so the caller can use the existing path.
+/// `focus` is the turn's own, the same for each of its calls.
 pub(crate) async fn platform_action(
     context: &super::Context<'_>,
     focus: &super::Focus,
     action: &str,
-    destination: Option<&PlatformDestination>,
+    destination: &PlatformDestination,
 ) -> Result<Option<crate::nodes::ToolOutput>, Fault> {
     extended::platform_action(context, focus, action, destination).await
 }

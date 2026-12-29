@@ -255,13 +255,7 @@ async fn execute_inner(
         "/slack" => "slack",
         _ => return Err(Fault::Invalid),
     };
-    let bound = (op != "api").then_some(destination).flatten();
-    let mut operation = op_from(provider, op, &map, bound)?;
-    if op == "api" {
-        operation.connection_id = destination
-            .map(|destination| destination.connection_id.clone())
-            .or(operation.connection_id);
-    }
+    let operation = op_from(provider, op, &map, destination)?;
     let c = choose(context, provider, &map, op, destination).await?;
     if op == "api" && (!c.config.all_rooms || !c.config.blocked_rooms.is_empty()) {
         return Err(Fault::Forbidden);
@@ -441,8 +435,6 @@ async fn execute_inner(
     .await
 }
 
-/// Automatic reply helper. It binds any channel/message/thread fields to the
-/// accepted incoming event, so the model cannot redirect a DM or reply.
 pub(in crate::ai::tools) fn image_output(text: &str) -> Option<ToolOutput> {
     let value: Value = serde_json::from_str(text).ok()?;
     let image = value.get("image")?;
@@ -461,11 +453,13 @@ pub(in crate::ai::tools) fn image_output(text: &str) -> Option<ToolOutput> {
     })
 }
 
+/// Runs an operation of an automatic reply that names no channel. Whatever
+/// it says of a place is replaced by that of the accepted incoming event.
 pub(super) async fn platform_action(
     context: &Context<'_>,
     focus: &Focus,
     action: &str,
-    destination: Option<&PlatformDestination>,
+    destination: &PlatformDestination,
 ) -> Result<Option<ToolOutput>, Fault> {
     let Some((verb, body)) = action.split_once(char::is_whitespace) else {
         return Ok(None);
@@ -487,35 +481,41 @@ pub(super) async fn platform_action(
         return Ok(None);
     }
     fields(&op, &map)?;
-    if let Some(destination) = destination.filter(|_| op != "api") {
-        map.remove("channel");
-        map.remove("thread");
-        map.remove("message");
-        map.remove("connection_id");
-        let provider = if verb == "/discord" {
-            "discord"
-        } else {
-            "slack"
-        };
-        let operation = op_from(provider, &op, &map, Some(destination))?;
-        let id = &destination.connection_id;
-        let c = registry::list(context.pool)
-            .await?
-            .into_iter()
-            .find(|c| &c.id == id)
-            .ok_or(Fault::Forbidden)?;
-        registry::current(context.pool, &c).await?;
-        if c.config.provider != provider
-            || !c.config.permits(
-                context.bot,
-                &crate::channels::platform::permission(provider, &operation)?,
-            )
-        {
-            return Err(Fault::Forbidden);
-        }
+    map.remove("channel");
+    map.remove("thread");
+    map.remove("message");
+    map.remove("connection_id");
+    let provider = if verb == "/discord" {
+        "discord"
+    } else {
+        "slack"
+    };
+    let operation = op_from(provider, &op, &map, Some(destination))?;
+    let id = &destination.connection_id;
+    let c = registry::list(context.pool)
+        .await?
+        .into_iter()
+        .find(|c| &c.id == id)
+        .ok_or(Fault::Forbidden)?;
+    registry::current(context.pool, &c).await?;
+    if c.config.provider != provider
+        || !c.config.permits(
+            context.bot,
+            &crate::channels::platform::permission(provider, &operation)?,
+        )
+    {
+        return Err(Fault::Forbidden);
     }
     tools::logged(context, &format!("{verb} {op}")).await?;
-    let value = execute_bound(context, focus, verb, &op, Value::Object(map), destination).await?;
+    let value = execute_bound(
+        context,
+        focus,
+        verb,
+        &op,
+        Value::Object(map),
+        Some(destination),
+    )
+    .await?;
     if op == "read_file" {
         let text = value.to_string();
         if let Some(image) = image_output(&text) {

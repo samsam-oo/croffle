@@ -20,13 +20,13 @@ async fn reader(provider: &str, reply: &str, actions: &[&str]) -> Live {
 }
 
 impl Live {
-    fn recall(&self, method: &str, after: Duration, reply: Value) {
+    pub(super) fn recall(&self, method: &str, after: Duration, reply: Value) {
         let mut past = self.fake.past.lock().expect("past");
         past.insert(method.to_owned(), (after, reply));
     }
 
     /// The reads of messages since the last look.
-    fn reads(&self) -> Vec<(String, Value)> {
+    pub(super) fn reads(&self) -> Vec<(String, Value)> {
         std::mem::take(&mut *self.fake.reads.lock().expect("reads"))
     }
 
@@ -52,7 +52,7 @@ impl Live {
     }
 }
 
-fn said(ts: &str, user: &str, text: &str) -> Value {
+pub(super) fn said(ts: &str, user: &str, text: &str) -> Value {
     json!({ "type": "message", "user": user, "text": text, "ts": ts, "team": TEAM })
 }
 
@@ -62,7 +62,7 @@ fn below(root: &str, mut message: Value) -> Value {
 }
 
 /// A page of Slack messages, in the order Slack gives them.
-fn page(messages: &[Value]) -> Value {
+pub(super) fn page(messages: &[Value]) -> Value {
     json!({ "ok": true, "messages": messages, "has_more": false })
 }
 

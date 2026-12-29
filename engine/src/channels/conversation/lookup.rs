@@ -1,5 +1,6 @@
-//! What the AI may ask for while it writes an answer ([`Lookups`]), and
-//! nothing else:
+//! What the AI may ask for about the place of its question while it writes an
+//! answer ([`Lookups`]), and without the app's tools ([`super::app`]) nothing
+//! else:
 //!
 //! - what the answer may quote, as it is by then ([`ACTION`]). It names
 //!   nothing: such a lookup is the same read as the one before the run
@@ -125,7 +126,8 @@ impl Lookups {
         Ok(())
     }
 
-    /// Serves an app-tool request through the same scoped, bounded lookup path.
+    /// Serves an app-tool request that names no channel through the same
+    /// scoped, bounded lookup path.
     pub(super) async fn action(
         &mut self,
         source: &Source<'_>,
