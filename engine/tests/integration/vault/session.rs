@@ -66,10 +66,11 @@ async fn ambiguous_submission_protects_the_whole_profile_even_after_restart() {
             assert_eq!(finished(setup.spawn_in(setup.bot, group, turn, READ)).await, Err(Fault::Forbidden), "{cause}");
         }
         // A bot that is no member answers there only as a guest.
-        sqlx::query("UPDATE croffle.sessions SET bot_id = $2, members = ARRAY[$2, $3] WHERE id = $1")
-            .bind(group).bind(other).bind(other + 1).execute(setup.pool()).await.expect("another group");
-        let turn = caused(setup, group, &[setup.bot], "user").await[0];
-        assert_eq!(finished(setup.spawn_in(setup.bot, group, turn, READ)).await, Err(Fault::Forbidden));
+        let (third, ..) = setup.chat_of("third").await;
+        let elsewhere: i64 = sqlx::query_scalar("INSERT INTO croffle.sessions (bot_id, members, is_primary, title) VALUES ($1, ARRAY[$1, $2], false, 'Others') RETURNING id")
+            .bind(other).bind(third).fetch_one(setup.pool()).await.expect("another group");
+        let turn = caused(setup, elsewhere, &[setup.bot], "user").await[0];
+        assert_eq!(finished(setup.spawn_in(setup.bot, elsewhere, turn, READ)).await, Err(Fault::Forbidden));
         for cause in ["assignment", "bot_message", "channel", "check_back", "report"] {
             let turn = caused(setup, setup.session, &[setup.bot], cause).await[0];
             assert_eq!(finished(setup.spawn(turn, READ)).await, Err(Fault::Forbidden), "{cause}");

@@ -2334,12 +2334,12 @@ async fn managed_rules(base: &str) {
 
     // The port is for a sign-in alone and never comes from a page: neither
     // approval uses up the request.
-    let bots = Asked::new(&setup, &json!({ "op": "bots" })).await;
-    let response = approve(bots.approval, &app).await;
+    let devices = Asked::new(&setup, &json!({ "op": "devices" })).await;
+    let response = approve(devices.approval, &app).await;
     assert_refused("another operation", &response, INVALID);
-    assert_eq!(setup.approval(bots.approval).await.0, "pending");
-    assert_eq!(approve(bots.approval, browser).await.status, 200);
-    assert!(finished(bots.call).await.is_ok());
+    assert_eq!(setup.approval(devices.approval).await.0, "pending");
+    assert_eq!(approve(devices.approval, browser).await.status, 200);
+    assert!(finished(devices.call).await.is_ok());
     let asked = Asked::new(&setup, &request(json!({}))).await;
     for page in [
         format!("Origin: http://{LAN}"),

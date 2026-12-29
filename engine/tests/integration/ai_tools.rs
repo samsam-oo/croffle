@@ -313,12 +313,13 @@ impl Setup {
     }
 
     /// Events of the session after the turn started: kind, approval ID,
-    /// actor, and text. An outcome right after an `ai_tool` event names that
-    /// one, if any, and that of an approval none.
+    /// actor, and text. An outcome names the `ai_tool` event, if any, of a
+    /// call that had none yet, and that of an approval none. Calls may
+    /// overlap, so that is not always the event before it.
     async fn log(&self) -> Vec<(String, i64, i64, String)> {
         let mut log = Vec::new();
         let mut after = self.start;
-        let mut tool = 0;
+        let mut open = Vec::new();
         loop {
             let page = self.events.page(after).await.expect("read events");
             let Some(last) = page.last() else {
@@ -332,14 +333,13 @@ impl Setup {
                 let outcome = matches!(event.kind.as_str(), "result" | "error");
                 if !outcome || event.approval_id != 0 {
                     assert_eq!(event.call_id, 0, "{event:?}");
-                } else if tool != 0 && event.call_id != 0 {
-                    assert_eq!(event.call_id, tool, "{event:?}");
+                } else if event.call_id != 0 {
+                    let call = open.iter().position(|call| *call == event.call_id);
+                    open.remove(call.unwrap_or_else(|| panic!("{open:?}: {event:?}")));
                 }
-                tool = if event.kind == "ai_tool" {
-                    event.cursor
-                } else {
-                    0
-                };
+                if event.kind == "ai_tool" {
+                    open.push(event.cursor);
+                }
                 log.push((event.kind, event.approval_id, event.actor_id, event.text));
             }
         }
@@ -1416,8 +1416,7 @@ async fn ended_turns_expire_their_approvals() {
     assert!(task.await.is_err_and(|error| error.is_cancelled()));
 
     // The next turn's approval is not closed by the previous turn's end.
-    let next = setup.turn + 1_000;
-    setup.update(next, false, HOUR).await;
+    let next = setup.start_turn(setup.bot, setup.session).await;
     let task = setup.spawn(next, RISKY);
     let newer = setup.pending(next, dropped).await;
 
@@ -1448,13 +1447,13 @@ async fn ended_turns_expire_their_approvals() {
     );
 
     // A decision for a turn that is no longer running is refused.
-    setup.update(next + 1, false, HOUR).await;
+    let last = setup.start_turn(setup.bot, setup.session).await;
     assert_eq!(
         setup.chat.decide(setup.other.id, newer, true).await,
         Err(Fault::Conflict)
     );
     assert_eq!(finished(task).await, Err(Fault::Conflict));
-    setup.expire(next + 1).await;
+    setup.expire(last).await;
     assert_eq!(setup.approval(newer).await.0, "denied");
 
     // The node never saw any of them.

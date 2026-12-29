@@ -341,8 +341,7 @@ async fn an_action_waits_while_the_user_controls_the_browser() {
     viewer.answered("ok").await;
 
     // Another turn ends while its action waits: nothing is ever sent.
-    let ended = setup.turn + 1;
-    setup.update(ended, false, HOUR).await;
+    let ended = setup.start_turn(bot, setup.session).await;
     let task = setup.spawn(ended, &on(node, SNAPSHOT));
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert!(!task.is_finished(), "the user has control");
@@ -1610,6 +1609,22 @@ async fn an_action_that_waited_follows_the_approval_setting_of_now() {
     viewer.ask("take").await;
     let steps = setup.spawn(setup.turn, &on(node, STEPS));
     let look = setup.spawn(setup.turn, &snapshot);
+    // Both are let through, beside the first snapshot, before the setting
+    // changes.
+    tokio::time::timeout(WAIT, async {
+        while setup
+            .log()
+            .await
+            .iter()
+            .filter(|event| event.0 == "ai_tool")
+            .count()
+            < 3
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both calls let through in time");
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(!steps.is_finished() && !look.is_finished());
     setup.store_approvals(bot, &["computer"]).await;
