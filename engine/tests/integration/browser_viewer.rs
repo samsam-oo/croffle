@@ -334,6 +334,12 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
         assert_eq!(viewer.ask(&request).await, error("conflict"), "{request}");
     }
     assert_eq!(viewer.ask(&click).await, error("invalid"));
+    let zoom = json!({ "type": "zoom", "percent": 67 });
+    assert_eq!(viewer.ask(&zoom).await, error("conflict"));
+    assert_eq!(
+        setup.agent(target, zoom.clone()).await.expect("joined"),
+        Err(Fault::Invalid)
+    );
 
     // Control waits for the agent's sent action, even an abandoned one, and
     // keeps new ones out meanwhile.
@@ -369,12 +375,24 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
     link.reply(call, "no browser", true, &[]).await;
     assert_eq!(other.answer().await, error("unavailable"));
 
-    let typed = json!({ "type": "type", "text": "hi" });
-    viewer.send(&typed).await;
-    let (call, action) = link.task(bot).await;
-    assert_eq!(action, typed);
-    link.reply(call, "", false, &[]).await;
-    assert_eq!(viewer.answer().await, ok());
+    for request in [json!({ "type": "type", "text": "hi" }), zoom.clone()] {
+        viewer.send(&request).await;
+        let (call, action) = link.task(bot).await;
+        assert_eq!(action, request);
+        link.reply(call, "", false, &[]).await;
+        assert_eq!(viewer.answer().await, ok());
+    }
+    // None but the listed zooms reaches the browser, and an older one that
+    // knows none leaves control as it is.
+    assert_eq!(
+        viewer.ask(&json!({ "type": "zoom", "percent": 68 })).await,
+        error("invalid")
+    );
+    viewer.send(&zoom).await;
+    let (call, _) = link.task(bot).await;
+    link.reply(call, "unknown action type", true, &[]).await;
+    assert_eq!(viewer.answer().await, error("unavailable"));
+    assert!(setup.held(target));
 
     // Leaving gives control back, once the viewer's own action has ended.
     viewer

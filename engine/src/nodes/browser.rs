@@ -87,6 +87,8 @@ const MAX_REF_DIGITS: usize = 9;
 const MAX_WORDS: usize = 500;
 /// Largest viewport coordinate, in pixels.
 const MAX_PIXEL: u32 = 16_383;
+/// Page zooms a viewer can choose, in percent; the node has the same list.
+const ZOOMS: [u16; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
 /// Longest [`Wait`], in milliseconds.
 const MAX_WAIT_MS: u32 = 15_000;
 
@@ -182,6 +184,11 @@ pub(crate) enum Action {
     Type {
         text: String,
     },
+    /// The page's resolution as one of [`ZOOMS`], for viewers. The bot's next
+    /// look sets it back to 100.
+    Zoom {
+        percent: u16,
+    },
 }
 
 /// What a `wait` waits for, exactly one of `text`, `ref`, `ms`, and `load`.
@@ -258,7 +265,7 @@ impl Action {
     fn agent(action: Value) -> Result<Self, Fault> {
         let action = Self::parse(action)?;
         match action {
-            Self::Frame {} | Self::Type { .. } => Err(Fault::Invalid),
+            Self::Frame {} | Self::Type { .. } | Self::Zoom { .. } => Err(Fault::Invalid),
             Self::Pointer { x, y } if !is_pixel(x, y) => Err(Fault::Invalid),
             Self::Open { url } => Ok(Self::Resume { url }),
             _ => Ok(action),
@@ -306,6 +313,7 @@ impl Action {
                 (1..=MAX_KEY).contains(&key.len()) && !key.chars().any(char::is_control)
             }
             Self::Type { text } => !text.is_empty(),
+            Self::Zoom { percent } => ZOOMS.contains(percent),
             _ => true,
         };
         if valid {
@@ -1059,6 +1067,8 @@ mod tests {
                 true,
             ),
             (json!({ "type": "type", "text": "안녕" }), false, true),
+            (json!({ "type": "zoom", "percent": 50 }), false, true),
+            (json!({ "type": "zoom", "percent": 200 }), false, true),
         ] {
             assert_eq!(Action::agent(action.clone()).is_ok(), agent, "{action}");
             match Action::viewer(action.clone()) {
@@ -1132,6 +1142,13 @@ mod tests {
             json!({ "type": "tab", "index": -1 }),
             json!({ "type": "pointer", "x": -1, "y": 0 }),
             json!({ "type": "type", "text": "" }),
+            json!({ "type": "zoom" }),
+            json!({ "type": "zoom", "percent": 0 }),
+            json!({ "type": "zoom", "percent": 99 }),
+            json!({ "type": "zoom", "percent": 250 }),
+            json!({ "type": "zoom", "percent": 65_636 }),
+            json!({ "type": "zoom", "percent": 100.5 }),
+            json!({ "type": "zoom", "percent": "100" }),
         ] {
             assert!(Action::agent(action.clone()).is_err(), "{action}");
             assert!(Action::viewer(action.clone()).is_err(), "{action}");

@@ -21,7 +21,16 @@
 //! - `{"type":"release"}` gives control back.
 //! - Every other message is an action for the browser: `open`, `new_tab`,
 //!   `tab`, `close_tab`, `back`, `forward`, `reload`, `pointer`, `type`,
-//!   `press`, or `scroll`. It needs control and answers `{"type":"ok"}`.
+//!   `press`, `scroll`, or `zoom`. It needs control and answers
+//!   `{"type":"ok"}`.
+//!
+//! `{"type":"zoom","percent":80}` changes the page's resolution like the zoom
+//! of a desktop browser. `percent` is 50, 67, 75, 80, 90, 100, 110, 125, 150,
+//! 175, or 200; any other is `invalid`. At 100 the page, and so the picture,
+//! is 1280 pixels wide, at 50 it is 2560, always in the same proportions. It
+//! applies to every tab, stays when control is given back, and ends with the
+//! bot's next look at its browser, which is at 100 again. An engine from
+//! before `zoom` answers `invalid`, an older service or node `unavailable`.
 //!
 //! A request that fails answers `{"type":"error","code":"…"}` with a
 //! [`Fault`] code and changes neither the connection nor who has control:

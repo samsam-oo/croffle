@@ -30,6 +30,9 @@
 //! seen the page before, and else its first page. It gives the page a moment
 //! to react; `wait` is for anything slower. See the module [`observe`].
 //!
+//! `zoom` is for a viewer in control: it changes the page's resolution, which
+//! the bot's next look sets back. See the module [`zoom`].
+//!
 //! A `confirm` or `prompt` dialog pauses its page. As on a desktop, pressing
 //! `Enter` accepts it and `Escape` dismisses it; `alert` closes by itself.
 //!
@@ -49,6 +52,7 @@ mod identity;
 mod observe;
 mod page;
 mod wait;
+mod zoom;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -131,7 +135,8 @@ const MAX_TAB_URL: usize = 300;
 
 /// Where the pointer rests before anything has moved it: about the middle of
 /// agent-browser's 1280x720 window, so a scroll reaches the main content.
-const CENTER: (&str, &str) = ("640", "300");
+/// At another zoom it is scaled.
+const CENTER: (u64, u64) = (640, 300);
 
 const KEYS: [&str; 14] = [
     "Enter",
@@ -168,6 +173,7 @@ const BAD_WAIT: &str = "wait needs exactly one of text (1 to 500 characters), re
                         with gone), ms (1 to 15000), or load (load or networkidle); all but ms \
                         take timeout_ms (1 to 15000)";
 const BAD_FRESH: &str = "fresh must be true or false";
+const BAD_ZOOM: &str = "percent must be 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, or 200";
 
 const UNCONFIGURED: &str = "the browser is not configured";
 const UNAVAILABLE: &str = "the browser could not start";
@@ -223,6 +229,7 @@ struct State {
     guard: guard::Guard,
     identity: identity::Sidecar,
     seen: Option<observe::Seen>,
+    zoom: zoom::Zoom,
     /// The target of the tab and the picture in the latest frame, for viewers
     /// while a dialog keeps Chrome from taking another.
     frame: Option<(String, Vec<u8>)>,
@@ -356,6 +363,8 @@ enum Action<'a> {
     Uncheck(&'a str),
     Select(&'a str, &'a str),
     Wait(Wait<'a>),
+    /// Only a viewer in control can request it, not the AI.
+    Zoom(u64),
 }
 
 impl<'a> Action<'a> {
@@ -374,6 +383,7 @@ impl<'a> Action<'a> {
             "pointer" => &["x", "y"],
             "scroll" => &["delta"],
             "tab" => &["index"],
+            "zoom" => &["percent"],
             _ => &[],
         };
         if fields
@@ -433,6 +443,13 @@ impl<'a> Action<'a> {
                     .and_then(Value::as_i64)
                     .filter(|delta| delta.unsigned_abs() <= MAX_PIXELS)
                     .ok_or(BAD_NUMBER)?,
+            ),
+            "zoom" => Self::Zoom(
+                fields
+                    .get("percent")
+                    .and_then(Value::as_u64)
+                    .filter(|percent| zoom::ZOOMS.contains(percent))
+                    .ok_or(BAD_ZOOM)?,
             ),
             _ => return Err("unknown action type"),
         })
@@ -666,6 +683,7 @@ impl Browser {
         ) {
             state.review = None;
         }
+        self.unzoom(bot, action, &mut state).await;
         let commands = match action {
             Action::Wait(wait) => {
                 drop((state, acting));
@@ -709,12 +727,18 @@ impl Browser {
             }
             Action::Resume(url) => {
                 let answer = self.resume(bot, url, &state.guard).await?;
+                self.keep_zoom(bot, &answer["tab"], &mut state).await;
                 return Ok((answer.to_string(), Vec::new()));
             }
             Action::CloseTab => vec![json!(["tab", "close"])],
             Action::Open(url) => vec![json!(["open", url.as_str()])],
             Action::NewTab(url) => {
-                let answer = self.new_tab(bot, url, &state.guard).await?;
+                let opened = self.new_tab(bot, url, &state.guard).await;
+                self.note_new_tab(bot, &mut state).await;
+                return Ok((opened?.to_string(), Vec::new()));
+            }
+            Action::Zoom(percent) => {
+                let answer = self.zoom(bot, *percent, &mut state).await?;
                 return Ok((answer.to_string(), Vec::new()));
             }
             Action::Back => vec![json!(["back"])],
@@ -741,7 +765,8 @@ impl Browser {
                 if state.pointed {
                     vec![wheel]
                 } else {
-                    vec![json!(["mouse", "move", CENTER.0, CENTER.1]), wheel]
+                    let [x, y] = [CENTER.0, CENTER.1].map(|at| state.zoom.scaled(at).to_string());
+                    vec![json!(["mouse", "move", x, y]), wheel]
                 }
             }
         };
@@ -762,6 +787,7 @@ impl Browser {
         ) {
             state.pointed = true;
         }
+        self.keep_zoom(bot, &answer["tab"], &mut state).await;
         Ok((answer.to_string(), Vec::new()))
     }
 
@@ -1362,6 +1388,11 @@ mod tests {
             json!({"type": "scroll", "delta": "10"}),
             json!({"type": "scroll", "delta": i64::MIN}),
             json!({"type": "tab", "index": -1}),
+            json!({"type": "zoom"}),
+            json!({"type": "zoom", "percent": 0}),
+            json!({"type": "zoom", "percent": 99}),
+            json!({"type": "zoom", "percent": "100"}),
+            json!({"type": "zoom", "percent": 100, "scale": 2}),
             json!({"type": "snapshot", "offset": -1}),
             json!({"type": "read", "offset": "0"}),
             json!({"type": "tabs", "offset": 0}),
@@ -2272,6 +2303,128 @@ mod tests {
             assert_eq!(fake.input(2)[0], json!(["tab", "t4"]));
             let missing = fake.run(103, json!({"type": "tab", "index": 2})).await;
             assert_eq!(missing, Err(NO_TAB));
+        }
+
+        #[tokio::test]
+        async fn a_zoom_is_a_resolution_that_the_bots_next_look_sets_back() {
+            // A picture of 1280 by 633 pixels, as Debian's Chromium takes it.
+            let picture =
+                r"printf '\377\330\377\300\000\021\010\002\171\005\000' > run/bot-140.jpg";
+            let body = format!("cd \"$HOME\"; case $n in 1) {picture};; esac");
+            let done = format!("[{},{TABS},{NO_DIALOG}]", ok("{}"));
+            let page = ok(r#"{"origin":"https://two.example/","snapshot":"","refs":{}}"#);
+            let blocked = failed("A JavaScript confirm dialog is blocking the page: \"Pay?\".");
+            let answers = [
+                format!("[{},{},{TABS},{NO_DIALOG}]", ok("{}"), ok("{}")),
+                done.clone(),
+                format!("[{},{},{TABS},{NO_DIALOG}]", ok("{}"), ok("{}")),
+                // A dialog keeps the first look from setting it back.
+                format!("[{TABS}]"),
+                blocked,
+                format!("[{TABS}]"),
+                format!("[{TABS}]"),
+                done.clone(),
+                format!("[{page},{TABS}]"),
+                format!("[{},{},{TABS},{NO_DIALOG}]", ok("{}"), ok("{}")),
+                format!("[{TABS}]"),
+            ];
+            let fake = Fake::new(&body, &answers);
+            let scroll = json!({"type": "scroll", "delta": 9});
+            for action in [
+                json!({"type": "frame"}),
+                json!({"type": "zoom", "percent": 67}),
+                scroll.clone(),
+                json!({"type": "tabs"}),
+                json!({"type": "snapshot"}),
+                scroll,
+                json!({"type": "tabs"}),
+            ] {
+                assert!(fake.run(140, action.clone()).await.is_ok(), "{action}");
+            }
+            assert_eq!(fake.input(2)[0], json!(["set", "viewport", "1910", "945"]));
+            assert_eq!(fake.input(3)[0], json!(["mouse", "move", "955", "448"]));
+            let reset = json!(["set", "viewport", "1280", "633"]);
+            assert_eq!(fake.input(5)[0], reset);
+            assert_eq!(fake.input(8)[0], reset);
+            assert_eq!(fake.input(9)[0][0], "snapshot");
+            // The pointer may have rested outside the smaller page.
+            assert_eq!(fake.input(10)[0], json!(["mouse", "move", "640", "300"]));
+            // Nothing is left to set back.
+            assert_eq!(fake.read("starts").len(), answers.len());
+        }
+
+        #[tokio::test]
+        async fn a_tab_with_a_viewport_of_its_own_gets_the_zoom_when_shown() {
+            let first = ok(r#"{"tabs":[
+                {"tabId":"t4","url":"https://one.example/","active":true},
+                {"tabId":"t9","url":"https://two.example/","active":false}]}"#);
+            let on = |tabs: &str| format!("[{},{tabs},{NO_DIALOG}]", ok("{}"));
+            let answers = [
+                on(TABS),
+                format!("[{TABS}]"),
+                on(&first),
+                on(&first),
+                format!("[{first}]"),
+                on(TABS),
+                on(TABS),
+            ];
+            let fake = Fake::new("", &answers);
+            for action in [
+                json!({"type": "zoom", "percent": 50}),
+                json!({"type": "tab", "index": 0}),
+                json!({"type": "zoom", "percent": 200}),
+                json!({"type": "tab", "index": 1}),
+            ] {
+                assert!(fake.run(141, action.clone()).await.is_ok(), "{action}");
+            }
+            // Without a picture yet the page counts as high as the window.
+            assert_eq!(fake.input(1)[0], json!(["set", "viewport", "2560", "1440"]));
+            // The other tab follows the window.
+            assert_eq!(fake.input(4)[0], json!(["set", "viewport", "640", "360"]));
+            assert_eq!(fake.input(6)[0], json!(["tab", "t9"]));
+            assert_eq!(fake.input(7)[0], json!(["set", "viewport", "640", "360"]));
+        }
+
+        #[tokio::test]
+        async fn a_tab_opened_while_zoomed_is_set_back_too() {
+            let opened = |active: &str| {
+                let tab = |id: &str| json!({"tabId": id, "url": "x", "active": id == active});
+                ok(&json!({"tabs": [tab("t9"), tab("t10")]}).to_string())
+            };
+            let (old, new) = (opened("t9"), opened("t10"));
+            let on = |tabs: &str| format!("[{},{tabs},{NO_DIALOG}]", ok("{}"));
+            let answers = [
+                on(&old),
+                format!("[{old}]"),
+                failed("Navigation failed: net::ERR_NAME_NOT_RESOLVED"),
+                format!("[{new}]"),
+                // Back on the first tab, the bot looks and then switches.
+                format!("[{new}]"),
+                on(&old),
+                format!("[{old}]"),
+                on(&old),
+                format!("[{old}]"),
+                format!("[{old}]"),
+                on(&new),
+                on(&new),
+            ];
+            let fake = Fake::new("", &answers);
+            let zoomed = fake.run(142, json!({"type": "zoom", "percent": 50})).await;
+            assert!(zoomed.is_ok());
+            let url = "https://nowhere.example/";
+            let opened = fake.run(142, json!({"type": "new_tab", "url": url})).await;
+            assert_eq!(opened, Err(NO_NAME));
+            for action in [
+                json!({"type": "tab", "index": 0}),
+                json!({"type": "tabs"}),
+                json!({"type": "tab", "index": 1}),
+            ] {
+                assert!(fake.run(142, action.clone()).await.is_ok(), "{action}");
+            }
+            let reset = json!(["set", "viewport", "1280", "720"]);
+            assert_eq!(fake.input(8)[0], reset);
+            assert_eq!(fake.input(11)[0], json!(["tab", "t10"]));
+            assert_eq!(fake.input(12)[0], reset);
         }
 
         /// The state in the answer to `resume` of `url`.
