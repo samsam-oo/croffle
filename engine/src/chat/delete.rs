@@ -28,6 +28,9 @@ pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Resul
         .map_err(lock_error)?
         .ok_or(Fault::Invalid)?;
     let sessions = lock_sessions(tx, &state.chat, bot).await?;
+    if answers_elsewhere(tx, bot).await? {
+        return Err(Fault::Conflict);
+    }
     lifecycle::retire(tx, bot, &sessions).await?;
     remove_chats(tx, &sessions).await?;
     sqlx::query("UPDATE croffle.bot_records SET deleted_at = now() WHERE id = $1")
@@ -66,6 +69,25 @@ async fn lock_sessions(
         sessions.push(id);
     }
     Ok(sessions)
+}
+
+/// Whether `bot` now answers as a guest in a chat of other bots, which stays
+/// when it goes, or an action it was asked for there still waits for an
+/// approval. A guest's message holds the bot row while it starts, so with
+/// that row locked no other can start unseen.
+async fn answers_elsewhere(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s \
+             CROSS JOIN LATERAL unnest(array_append(s.parallel_turns, s.ai_turn)) AS r (turn) \
+             JOIN croffle.events t ON t.cursor = r.turn AND t.bot_id = $1 \
+             WHERE s.ai_turn IS NOT NULL) \
+         OR EXISTS (SELECT 1 FROM croffle.approvals a \
+             JOIN croffle.events e ON e.approval_id = a.id AND e.kind = 'approval_requested' \
+             WHERE a.state = 'pending' AND e.bot_id = $1)",
+    )
+    .bind(bot)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 /// A friend request can hold workspace rows while waiting for the account
