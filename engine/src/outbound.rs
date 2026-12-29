@@ -78,6 +78,20 @@ pub fn builder() -> Result<reqwest::ClientBuilder, Fault> {
 /// is `Invalid` and is not sent. Other `Authorization` values, such as
 /// bearer tokens, are marked sensitive.
 pub async fn json(request: reqwest::RequestBuilder) -> Result<serde_json::Value, Fault> {
+    exchange(request, Fault::Unavailable).await
+}
+
+/// As [`json`], but status 400 is `Invalid`: the provider refused what the
+/// body says, for a body composed by whoever gets the fault.
+pub async fn composed(request: reqwest::RequestBuilder) -> Result<serde_json::Value, Fault> {
+    exchange(request, Fault::Invalid).await
+}
+
+/// Sends `request` for [`json`]; status 400 becomes `refused`.
+async fn exchange(
+    request: reqwest::RequestBuilder,
+    refused: Fault,
+) -> Result<serde_json::Value, Fault> {
     let (client, request) = request.build_split();
     let mut request = request.map_err(|_| Fault::Invalid)?;
     if !allowed(request.url(), "https", "http") || !guard_credentials(request.headers_mut()) {
@@ -91,6 +105,7 @@ pub async fn json(request: reqwest::RequestBuilder) -> Result<serde_json::Value,
         status if status.is_success() => {}
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(Fault::Unauthorized),
         StatusCode::TOO_MANY_REQUESTS => return Err(Fault::Limited),
+        StatusCode::BAD_REQUEST => return Err(refused),
         _ => return Err(Fault::Unavailable),
     }
     if response
