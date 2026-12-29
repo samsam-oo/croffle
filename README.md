@@ -2297,12 +2297,29 @@ that copy with `croffle managed`, not a program from your `PATH`. Without
 that option, or with `cargo build` alone, the app has no node inside and cannot
 [share the computer](#share-this-computer-from-the-desktop-app). Cargo may
 download crates. The build stops if the notices cannot be made, for example
-with Homebrew's Rust. Without a signing identity the Mac node is signed ad hoc
-only. Nothing is notarized or published, so macOS and Windows may warn about
+with Homebrew's Rust. Without a signing identity the Mac app and its node are
+signed ad hoc only. Nothing is notarized or published, so macOS and Windows may warn about
 the app or block it. An earlier Mac build, whose node had Files only, predates
 the current
 [node settings and defaults](#share-this-computer-from-the-desktop-app). The
 current version has not been verified on real macOS or Windows.
+
+**Sign every Mac build before installing it over an earlier one.** An ad hoc
+signature fits only that exact build. After an update macOS then refuses
+Screen Recording, Accessibility and the other permissions although System
+Settings still shows them on. With an Apple Development certificate in the
+Mac's login keychain, run from `native/`:
+
+```sh
+bash macos/sign-local.sh ../target/release/bundle/macos/croffle.app
+```
+
+This also works over SSH while you are logged in at that Mac: signing then
+runs in Terminal there, and macOS may ask to let `codesign` use the key.
+Always sign with the same Apple team. When you switch from an ad hoc build,
+remove croffle from both lists in System Settings → Privacy & Security once
+and allow it again. That the permissions then survive an update hasn't been
+tried yet. This is for your own Macs, not for distribution.
 
 To run the desktop app from a checkout with a node beside it:
 
@@ -4556,6 +4573,7 @@ take a test picture during setup. croffle does not get that picture.
 | What you see | What to do |
 |---|---|
 | croffle still shows access as off after "Allow" opened System Settings | Check the switch for croffle, then choose "Check again". If the switch is on but access still shows as off, quit croffle and open it again. |
+| Access is off again after every update although the switches are on | The installed build is signed ad hoc. [Sign Mac builds](#native-app-shell-largely-unverified) with your Apple team, then remove croffle from the lists once and allow it again. |
 | Both CuaDriver permissions are on but direct capture is unverified | No need to grant them again. Computer Use is not ready until the driver reports a successful direct capture. |
 | Cua Driver was just installed or updated | Restart the node: "Stop node", then "Start node" |
 | Computer Use is installed, but its access is not known | Normal while Cua Driver is not running. "Check access" opens it. |
