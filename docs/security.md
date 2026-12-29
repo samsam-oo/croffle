@@ -725,10 +725,9 @@ rules are in the [implementation table](#implementation-boundaries).
   optional `input_name`. Only approval of a direct fill must include
   `direct:true`; omit it on cancellation and for POST cards. A missing
   or mismatched fill decision can't release values. A fill that will also
-  be [submitted](#fill-and-submit) has `submits:true`, too. The card then
-  says "This fills the fields and submits them. Site scripts can read the
-  values immediately." Approval must repeat `submits:true`; without it the
-  browser only fills. `false`, or `true` for another card, is refused.
+  be [submitted](#fill-and-submit) has `submits:true`, too. Approval must
+  repeat `submits:true`; without it the browser only fills. `false`, or
+  `true` for another card, is refused.
   Unless the bot sets `allow_save` to `true`,
   the app omits the checkbox and the engine rejects saving.
   Even when offered, saving requires a separate opt-in for manual values.
