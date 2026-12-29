@@ -22,6 +22,7 @@ import type {
   ModelOverride,
   NodeInfo,
   PendingSend,
+  ReadMark,
   SentImage,
   TreeChange,
 } from "./types";
@@ -54,6 +55,7 @@ import {
   pingFrame,
   sendChatFrame,
 } from "./protocol";
+import { ReadReports, readMark } from "./reads";
 import { replyHead } from "./replyHead";
 import {
   NEW_CHAT_TITLE,
@@ -220,6 +222,7 @@ export interface Snapshot {
   chatImages: boolean;
   /** Null until the first tree loads after pairing. */
   tree: ChatTree | null;
+  roomReads: ReadonlyMap<string, number>;
 }
 
 type Resource = "bots" | "nodes" | "devices" | "tree";
@@ -365,6 +368,10 @@ export class EngineClient {
   #published: readonly Event[] = [];
   /** Messages sent that `#published` does not hold yet. */
   readonly #outbox = new Outbox();
+  /** What was read here and the engine does not know yet. */
+  readonly #reads = new ReadReports((mark) => this.#postRead(mark));
+  /** Read marks of shared rooms the log told of; replaced on change. */
+  #roomReads: ReadonlyMap<string, number> = new Map();
   /** The refusal `#error` tells of under `errorId`, while it does. */
   #refusal: { readonly of: Refusal; readonly errorId: number } | null = null;
   /** Whether live events were appended since `#published` was copied. */
@@ -450,6 +457,7 @@ export class EngineClient {
     this.#running = true;
     this.#unwatch = this.#store.watch(this.#checkStore);
     window.addEventListener("online", this.#onOnline);
+    window.addEventListener("pagehide", this.#onPageHide);
     document.addEventListener("visibilitychange", this.#onVisibility);
     if (this.#loaded) {
       this.#connect();
@@ -466,6 +474,7 @@ export class EngineClient {
     this.#running = false;
     this.#unwatch?.();
     window.removeEventListener("online", this.#onOnline);
+    window.removeEventListener("pagehide", this.#onPageHide);
     document.removeEventListener("visibilitychange", this.#onVisibility);
     this.#close();
     this.#emit();
@@ -614,6 +623,26 @@ export class EngineClient {
     }
     return uploaded;
   };
+
+  readonly markRead = (mark: ReadMark): void => {
+    if (this.#key !== "") this.#reads.add(mark);
+  };
+
+  async #postRead(mark: ReadMark): Promise<void> {
+    const key = this.#key;
+    try {
+      await api.markRead(key, mark);
+    } catch (error) {
+      if (
+        key === this.#key &&
+        error instanceof api.RequestError &&
+        error.status === 401
+      ) {
+        this.#forget(MESSAGES.unauthorized);
+      }
+      throw error;
+    }
+  }
 
   readonly decide = (approvalId: bigint, approve: boolean): void => {
     const socket = this.#socket;
@@ -1071,6 +1100,7 @@ export class EngineClient {
             : this.#cut,
       log: this.#log,
       chatImages: this.#chatImages,
+      roomReads: this.#roomReads,
     };
   }
 
@@ -1139,11 +1169,12 @@ export class EngineClient {
   /**
    * Show the first tool step at once. Anything else (including text, errors,
    * approvals and turn endings) flushes that run at once, in log order.
-   * A split marker on its own neither starts nor interrupts a run.
+   * A split marker or read mark on its own neither starts nor interrupts a
+   * run.
    */
   #emitEvents({ kind, approvalId }: Event): void {
     const tools =
-      kind === "ai_boundary"
+      kind === "ai_boundary" || kind === "chat_read"
         ? this.#toolTraffic
         : kind === "ai_tool" ||
           kind === "ai_screen" ||
@@ -1556,6 +1587,8 @@ export class EngineClient {
     this.#log += 1;
     this.#activity.clear();
     this.#messages.clear();
+    this.#reads.clear();
+    this.#roomReads = new Map();
   }
 
   readonly #onOnline = (): void => {
@@ -1564,8 +1597,14 @@ export class EngineClient {
     }
   };
 
+  readonly #onPageHide = (): void => {
+    this.#reads.flush();
+  };
+
   /** Reconnects where it left off once the mobile app is shown again. */
   readonly #onVisibility = (): void => {
+    // Before the socket closes, after which marks wait for the next one.
+    if (document.visibilityState === "hidden") this.#reads.flush();
     if (away()) {
       this.#close();
       this.#emit();
@@ -1643,6 +1682,7 @@ export class EngineClient {
     this.#toolTraffic = false;
     this.#accountOverride = false;
     this.#outbox.closed();
+    this.#reads.closed();
     window.clearTimeout(this.#retry);
     window.clearInterval(this.#watchdog);
     window.clearInterval(this.#poll);
@@ -1737,6 +1777,7 @@ export class EngineClient {
           (session) => this.#replying(session),
           MESSAGES.unconfirmed,
         );
+        this.#reads.opened();
         this.#poll = window.setInterval(() => {
           for (const resource of new Set<Resource>([
             "nodes",
@@ -1783,6 +1824,16 @@ export class EngineClient {
       this.#internalCause = String(event.cursor);
       if (event.kind === CHANNEL) {
         return;
+      }
+    }
+    const read = readMark(event);
+    if (read !== null) {
+      this.#reads.covered(read);
+      if (
+        "room" in read &&
+        read.count > (this.#roomReads.get(read.room) ?? 0)
+      ) {
+        this.#roomReads = new Map(this.#roomReads).set(read.room, read.count);
       }
     }
     const room = Number(event.sessionId);

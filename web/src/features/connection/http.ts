@@ -20,6 +20,7 @@ import type {
   JoinProfile,
   LastMessage,
   NodeInfo,
+  ReadMark,
   TreeChange,
 } from "./types";
 
@@ -111,6 +112,8 @@ const PLACEMENT_LIMIT_MS = 15_000;
 const PAIR_LIMIT_MS = 30_000;
 /** Creating a member provisions a new workspace database. */
 const JOIN_LIMIT_MS = 125_000;
+/** Longest wait for a read mark: later ones wait for it. */
+const READ_LIMIT_MS = 15_000;
 /** Longest wait for an image upload, which the engine ends after a minute. */
 const UPLOAD_LIMIT_MS = 65_000;
 /** Most participants of a group chat. */
@@ -526,6 +529,7 @@ async function exchange(
   limitMs?: number,
   etag: string | null = null,
   signal: AbortSignal | null = null,
+  keepalive = false,
 ): Promise<{
   readonly raw: string;
   readonly headers: Headers;
@@ -560,6 +564,7 @@ async function exchange(
     redirect: "error",
     referrerPolicy: "no-referrer",
     signal,
+    ...(keepalive && { keepalive }),
   });
   if (etag !== null && response.status === 304) {
     return { raw: "", headers: response.headers, unchanged: true };
@@ -592,6 +597,7 @@ async function exchange(
  * with exact numbers. A refusal throws `RequestError` with the engine's code.
  * A `Blob` is sent as it is, under its own type.
  * With `limitMs`, a request without its whole reply by then fails.
+ * With `keepalive`, a small one is still sent when the page goes.
  */
 export async function request(
   method: "GET" | "POST",
@@ -601,11 +607,20 @@ export async function request(
   maxBytes?: number,
   limitMs?: number,
   signal?: AbortSignal,
+  keepalive?: boolean,
 ): Promise<Json> {
-  return parse(
-    (await exchange(method, path, key, body, maxBytes, limitMs, null, signal))
-      .raw,
+  const { raw } = await exchange(
+    method,
+    path,
+    key,
+    body,
+    maxBytes,
+    limitMs,
+    null,
+    signal,
+    keepalive,
   );
+  return parse(raw);
 }
 
 /** A conditional GET. Keep `etag` only with the reply and pairing it came from. */
@@ -945,6 +960,20 @@ export async function uploadImage(key: string, image: Blob): Promise<string> {
     throw invalid();
   }
   return uploaded;
+}
+
+/** `POST /api/chat/read`: tells how far a chat or shared room was read. */
+export async function markRead(key: string, mark: ReadMark): Promise<void> {
+  await request(
+    "POST",
+    "/api/chat/read",
+    key,
+    mark,
+    undefined,
+    READ_LIMIT_MS,
+    undefined,
+    true,
+  );
 }
 
 /**

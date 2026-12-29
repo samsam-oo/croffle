@@ -50,6 +50,7 @@ import {
   RETRY_BASE_MS,
   type Snapshot,
 } from "./client";
+import { READ_DELAY_MS } from "./reads";
 import { useEngine } from "./useEngine";
 
 vi.mock("../storage", () => ({
@@ -2037,6 +2038,262 @@ describe("pending messages", () => {
     engine.disconnect();
     expect(state().pending).toEqual([]);
     expect(state().confirmed.size).toBe(0);
+  });
+});
+
+describe("read marks", () => {
+  const PATH = "/api/chat/read";
+
+  /** The bodies sent so far. */
+  const told = () =>
+    calls
+      .filter(({ url }) => url === PATH)
+      .map(({ body }): unknown => JSON.parse(body ?? "null"));
+
+  const taken = () => {
+    route("POST", PATH, 200, `{"ok":true}`);
+  };
+
+  /** Past the delay after which a waiting mark goes out, and its answer. */
+  async function pause() {
+    await vi.advanceTimersByTimeAsync(READ_DELAY_MS);
+    await settle();
+  }
+
+  /** Back online after the connection broke. */
+  async function resume() {
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    latest().open();
+    latest().receive(ready(2n, 0n));
+    await settle();
+  }
+
+  function mark(cursor: bigint, text: string): Payload {
+    return event(cursor, "chat_read", { sessionId: 0n, botId: 0n, text });
+  }
+
+  it("sends the furthest mark of each chat and room, never one twice", async () => {
+    taken();
+    const { engine, state } = await online();
+    const updates = vi.fn();
+    engine.subscribe(updates);
+    engine.markRead({ chat: 1, cursor: 5n });
+    engine.markRead({ chat: 1, cursor: 9n });
+    engine.markRead({ chat: 1, cursor: 7n });
+    engine.markRead({ room: "a:b", count: 3 });
+    expect(told()).toEqual([]);
+    await pause();
+    await pause();
+    expect(told()).toEqual([
+      { chat: 1, cursor: 9 },
+      { room: "a:b", count: 3 },
+    ]);
+
+    engine.markRead({ chat: 1, cursor: 9n });
+    engine.markRead({ room: "a:b", count: 2 });
+    await pause();
+    expect(told()).toHaveLength(2);
+    engine.markRead({ chat: 1, cursor: 10n });
+    await pause();
+    expect(told().at(-1)).toEqual({ chat: 1, cursor: 10 });
+    expect(updates).not.toHaveBeenCalled();
+    expect(state().error).toBeNull();
+  });
+
+  it("has one request under way at a time", async () => {
+    taken();
+    const { engine } = await online();
+    let answer: (reply: Response) => void = () => undefined;
+    vi.mocked(fetch)
+      .mockClear()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+    engine.markRead({ chat: 1, cursor: 5n });
+    await pause();
+    engine.markRead({ chat: 1, cursor: 5n });
+    engine.markRead({ chat: 1, cursor: 6n });
+    engine.markRead({ chat: 1, cursor: 8n });
+    await pause();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    answer(Response.json({ ok: true }));
+    await settle();
+    await pause();
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.body)).toEqual([
+      `{"chat":1,"cursor":5}`,
+      `{"chat":1,"cursor":8}`,
+    ]);
+  });
+
+  it("does not tell what the log already says, and shows it for rooms", async () => {
+    taken();
+    const { engine, state, socket } = await online();
+    engine.markRead({ chat: 1, cursor: 5n });
+    engine.markRead({ room: "a:b", count: 3 });
+    socket.receive(mark(6n, "chat:1:5"));
+    socket.receive(mark(7n, "room:a:b:4"));
+    published();
+    await pause();
+    expect(told()).toEqual([]);
+    const { roomReads } = state();
+    expect([...roomReads]).toEqual([["a:b", 4]]);
+
+    socket.receive(mark(8n, "room:a:b:2"));
+    socket.receive(mark(9n, "room:a:b"));
+    socket.receive(event(10n, "assistant"));
+    published();
+    expect(state().roomReads).toBe(roomReads);
+  });
+
+  it.each(["visibilitychange", "pagehide"])(
+    "sends what waits at once on %s, also as the app closes its socket",
+    async (type) => {
+      taken();
+      const { engine, socket } = await online();
+      engine.markRead({ chat: 1, cursor: 5n });
+      await pause();
+      let answer: (reply: Response) => void = () => undefined;
+      vi.mocked(fetch).mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+      engine.markRead({ chat: 1, cursor: 6n });
+      engine.markRead({ room: "a:b", count: 3 });
+      vi.mocked(fetch).mockClear();
+
+      const hides = type === "visibilitychange";
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      document.documentElement.dataset["croffleIos"] = "true";
+      onTestFinished(() => {
+        visibility.mockRestore();
+        document.documentElement.removeAttribute("data-croffle-ios");
+      });
+      visibility.mockReturnValue(hides ? "hidden" : "visible");
+      (hides ? document : window).dispatchEvent(new Event(type));
+      // No timer or promise ran yet.
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(
+        PATH,
+        expect.objectContaining({
+          body: `{"chat":1,"cursor":6}`,
+          keepalive: true,
+        }),
+      );
+      expect(socket.closed).toBe(hides);
+
+      engine.markRead({ chat: 1, cursor: 7n });
+      answer(Response.json({ ok: true }));
+      await settle();
+      expect(told()).toEqual([
+        { chat: 1, cursor: 5 },
+        { room: "a:b", count: 3 },
+        { chat: 1, cursor: 7 },
+      ]);
+    },
+  );
+
+  it("sends what was read offline once it is back online", async () => {
+    taken();
+    const { engine, socket } = await online();
+    socket.end();
+    engine.markRead({ chat: 1, cursor: 5n });
+    await pause();
+    expect(told()).toEqual([]);
+    await resume();
+    await pause();
+    expect(told()).toEqual([{ chat: 1, cursor: 5 }]);
+  });
+
+  it("sends a failed mark again after the next Ready, not before", async () => {
+    route("POST", PATH, 503, `{"error":"unavailable"}`);
+    const { engine, state, socket } = await online();
+    engine.markRead({ chat: 1, cursor: 5n });
+    await pause();
+    await pause();
+    expect(told()).toHaveLength(1);
+    expect(state().error).toBeNull();
+    taken();
+    socket.end();
+    await resume();
+    await pause();
+    await pause();
+    expect(told()).toHaveLength(2);
+    expect(told()[1]).toEqual({ chat: 1, cursor: 5 });
+  });
+
+  it("sends a mark again whose request broke only after the reconnect", async () => {
+    const { engine, socket } = await online();
+    let fail: (reason: Error) => void = () => undefined;
+    vi.mocked(fetch).mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    );
+    engine.markRead({ chat: 1, cursor: 5n });
+    await pause();
+    taken();
+    socket.end();
+    await resume();
+    await pause();
+    expect(told()).toEqual([]);
+    fail(new TypeError("Load failed"));
+    await settle();
+    await pause();
+    expect(told()).toEqual([{ chat: 1, cursor: 5 }]);
+  });
+
+  it.each([404, 405])(
+    "stops until the next connection when the engine answers %i",
+    async (status) => {
+      route("POST", PATH, status, `{"error":"not_found"}`);
+      const { engine, state, socket } = await online();
+      engine.markRead({ chat: 1, cursor: 5n });
+      await pause();
+      engine.markRead({ chat: 1, cursor: 6n });
+      engine.markRead({ chat: 2, cursor: 6n });
+      await pause();
+      expect(told()).toEqual([{ chat: 1, cursor: 5 }]);
+      expect(state().error).toBeNull();
+
+      taken();
+      socket.end();
+      await resume();
+      await pause();
+      await pause();
+      expect(told().slice(1)).toEqual([
+        { chat: 1, cursor: 6 },
+        { chat: 2, cursor: 6 },
+      ]);
+    },
+  );
+
+  it("does not repeat a mark the engine refused", async () => {
+    route("POST", PATH, 400, `{"error":"invalid"}`);
+    const { engine, state, socket } = await online();
+    engine.markRead({ chat: 9, cursor: 5n });
+    await pause();
+    socket.end();
+    await resume();
+    await pause();
+    expect(told()).toHaveLength(1);
+    expect(state().error).toBeNull();
+  });
+
+  it("forgets marks with the pairing", async () => {
+    taken();
+    const { engine } = await online();
+    engine.markRead({ chat: 1, cursor: 5n });
+    engine.disconnect();
+    engine.markRead({ chat: 1, cursor: 6n });
+    await pause();
+    engine.pair(TOKEN);
+    await settle();
+    latest().open();
+    latest().receive(ready(2n, 0n));
+    await pause();
+    expect(told()).toEqual([]);
   });
 });
 

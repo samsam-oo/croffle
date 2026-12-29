@@ -17,6 +17,7 @@ export type {
   ModelOverride,
   NodeInfo,
   PendingSend,
+  ReadMark,
   SentImage,
   TreeChange,
 } from "./types";
@@ -39,4 +40,5 @@ export {
   primaryTree,
 } from "./tree";
 export { isPendingId } from "./outbox";
+export { readMark } from "./reads";
 export { useEngine, useLive } from "./useEngine";

@@ -51,6 +51,9 @@ function forPairing(client: EngineClient, key: string): Actions {
     changeTree: (...args) => (current() ? client.changeTree(...args) : stale()),
     history: (...args) => (current() ? client.history(...args) : stale()),
     uploadImage: (image) => (current() ? client.uploadImage(image) : stale()),
+    markRead: (mark) => {
+      if (current()) client.markRead(mark);
+    },
   };
 }
 

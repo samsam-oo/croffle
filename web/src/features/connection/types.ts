@@ -250,6 +250,14 @@ export interface ChatHistory {
   readonly more: boolean;
 }
 
+/**
+ * How far a chat or shared room was read: up to event `cursor` of chat
+ * `chat`, or the first `count` messages of the timeline of room `room`.
+ */
+export type ReadMark =
+  | { readonly chat: number; readonly cursor: bigint }
+  | { readonly room: string; readonly count: number };
+
 /** An image of a message being sent, as this page has it. */
 export interface SentImage {
   readonly image: Blob;
@@ -359,7 +367,8 @@ export interface Engine {
   /**
    * First cursor of the contiguous live tail: `events` hold every logged
    * event from this cursor on, except channel messages, which the app never
-   * shows, and the `ai_delta` pieces of completed turns; an `ai_boundary`
+   * shows, `chat_read` marks from before the page connected, and the
+   * `ai_delta` pieces of completed turns; an `ai_boundary`
    * made from them stands in at the place of the last piece before each tool
    * call of a turn its engine marked none in.
    * Older events, such as the start of a turn still open, may also be
@@ -507,4 +516,16 @@ export interface Engine {
    * the device like any other request; other failures leave `error` alone.
    */
   history?: (sessionId: bigint, page: HistoryPage) => Promise<ChatHistory>;
+  /**
+   * Tells the account's other devices, in a moment, that this one showed the
+   * messages up to `mark`; again after a reconnect if it could not. Failures
+   * are never told, and nothing renders for it. Absent in older fixtures.
+   */
+  markRead?: (mark: ReadMark) => void;
+  /**
+   * How many messages of each shared room any device has read, by room ID, as
+   * told since this page loaded; the same object until one changes. Marks of
+   * chats are `chat_read` events in `events`. Absent (fixtures): none.
+   */
+  roomReads?: ReadonlyMap<string, number>;
 }
