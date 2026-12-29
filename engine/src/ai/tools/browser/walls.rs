@@ -35,7 +35,9 @@ const HUMAN: &str = "Sign-in blocked, from Croffle: this page has a check that a
     Do not solve or click it. If your task needs it passed, hand that one step to the user: in \
     your default browser with a single_select /ask card that has \"take_control\":true, in a \
     browser on a node by asking the user to take control of that one. Go on once the user is \
-    done.";
+    done. If the check fails for the user too, do not ask again: say plainly that the site \
+    refuses this browser, and offer what fits: a connected app or API through /mcp, or the \
+    user's own browser on a node's desktop through /computer.";
 
 const GOOGLE: &str = "accounts.google.com";
 const MICROSOFT: [&str; 4] = [
