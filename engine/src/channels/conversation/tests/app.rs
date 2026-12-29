@@ -689,6 +689,44 @@ async fn app_tools_are_not_exposed_when_off_or_to_automated_senders() {
     live.db.drop().await;
 }
 
+/// `/history` recall looks through the bot's private chats and notes, so it is
+/// only for a sender the connection shares both MEMORY and USER with.
+#[tokio::test]
+async fn recall_is_refused_where_memory_or_the_profile_is_withheld() {
+    let mut live = Live::with(
+        "Done.",
+        "discord",
+        json!({
+            "receive_only": false, "reply": "thread", "typing": false, "app_tools": true,
+            "memory": true, "user_profile": true, "memory_scope": "all",
+            "memory_in_rooms": true,
+        }),
+    )
+    .await;
+    live.look_up(&[r#"/history {"op":"recall","q":"apollo"}"#]);
+    let all = live.c.config.rules.clone();
+    let mut withheld = vec![all.clone(); 3];
+    withheld[0].memory = false;
+    withheld[1].user_profile = false;
+    withheld[2].memory_scope = "selected".to_owned();
+    for (id, rules) in (600..).zip(withheld) {
+        live.c.config.rules = rules;
+        live.process(&live.state, &connect_request(&id.to_string()))
+            .await
+            .expect("a refused recall does not fail the answer");
+        let refused = Err("forbidden".to_owned());
+        assert_eq!(live.replies().pop(), Some(refused), "{id}");
+    }
+    live.c.config.rules = all;
+    live.process(&live.state, &connect_request("610"))
+        .await
+        .expect("answer");
+    let found = live.replies().pop().expect("a reply").expect("a recall");
+    let found: Value = serde_json::from_str(&found).expect("JSON");
+    assert_eq!(found["results"], json!([]));
+    live.db.drop().await;
+}
+
 /// An answer that runs away with tool calls, or retries an offline node, is
 /// ended without a post, and the next message is answered.
 #[tokio::test]
