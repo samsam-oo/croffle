@@ -294,8 +294,8 @@ function LoadFailed({
 
 /**
  * Whether two items speak for one author; consecutive messages of one form a
- * group. A device's messages to another bot of a group start a group of their
- * own. A card speaks for no one.
+ * group. A device's messages to another bot start a group of their own. A card
+ * speaks for no one.
  */
 function sameAuthor(item: Item, other: Item | undefined): boolean {
   switch (item.type) {

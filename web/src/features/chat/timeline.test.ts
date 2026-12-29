@@ -7,6 +7,7 @@ import {
 } from "../../generated/croffle/v1/envelope_pb";
 import { compactTurn } from "../connection";
 import { settleArchive } from "./archive";
+import { participantsOf } from "./mention";
 import {
   activityOf,
   buildTimeline,
@@ -982,6 +983,47 @@ describe("buildTimeline with members answering at once", () => {
         shown(items),
       );
     });
+  });
+});
+
+describe("buildTimeline with a guest in a one-to-one chat", () => {
+  const participants = participantsOf(
+    1,
+    [],
+    [
+      { id: 1, name: "Scout" },
+      { id: 2, name: "Ada" },
+    ],
+  );
+  const read = (events: readonly Event[]) =>
+    buildTimeline(events, SESSION, participants);
+
+  it("reads a command to a guest, and none where the own bot was asked", () => {
+    const toGuest = read([event(1, "user", "@Ada /run ls", { botId: 2n })]);
+    expect(toGuest).toMatchObject([{ type: "user", command: true, botId: 2n }]);
+    expect(activityOf(toGuest)).toBe("running");
+    expect(read([event(1, "user", "@Ada /run ls")])).toMatchObject([
+      { type: "user", command: false },
+    ]);
+    expect(read([event(1, "user", "@Nobody /run ls")])).toMatchObject([
+      { type: "user", command: false },
+    ]);
+  });
+
+  it("keeps the turns of the own bot and the guest apart", () => {
+    const items = read([
+      event(1, "user", "@Ada @Scout compare"),
+      event(2, "ai_started", "1"),
+      event(3, "ai_started", "1", { botId: 2n }),
+      event(4, "ai_delta", "Mine", { botId: 2n }),
+      event(5, "assistant", "Own"),
+    ]);
+    expect(shown(items)).toEqual([
+      ["1", "user", "@Ada @Scout compare"],
+      ["2", "done", "Own"],
+      ["3", "streaming", "Mine"],
+    ]);
+    expect(openReplies(items).map(({ botId }) => botId)).toEqual([2n]);
   });
 });
 

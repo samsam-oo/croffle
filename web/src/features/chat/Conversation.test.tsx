@@ -4647,6 +4647,182 @@ describe("Conversation in a group", () => {
   });
 });
 
+describe("Conversation with a guest", () => {
+  const ada: Bot = { id: 2, name: "Ada", sessionId: 20n };
+  const ann: Bot = { id: 3, name: "Ann", sessionId: 30n };
+  const bots = [bot, ada, ann];
+
+  it("names a guest and shows its avatar, and leaves the own bot as it was", () => {
+    const engine = engineWith({
+      bots,
+      events: [
+        event("user", { text: "status?" }),
+        event("ai_started"),
+        event("assistant", { text: "All green." }),
+        event("user", { text: "@Ada is it?", botId: 2n }),
+        event("ai_started", { botId: 2n }),
+        ...ran("/web search", { botId: 2n }),
+        event("assistant", { text: "It is.", botId: 2n }),
+        event("user", { text: "@#3 @Scout and now?" }),
+        event("ai_started"),
+        event("ai_started", { botId: 3n }),
+        event("assistant", { text: "Same here.", botId: 1n }),
+        event("ai_delta", { text: "Checking", botId: 3n }),
+      ],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+
+    const items = entries();
+    expect(items[0]).toHaveTextContent(/^Youstatus\?$/u);
+    expect(items[1]).toHaveTextContent(/^ScoutAll green\.$/u);
+    expect(items[2]).toHaveTextContent("YouTo Ada@Ada is it?");
+    expect(items[5]).toHaveTextContent("YouTo Scout, Ann@Ann @Scout and now?");
+    expect(items[6]).toHaveTextContent("ScoutSame here.");
+    expect(items[7]).toHaveTextContent("Ann · replyingChecking");
+    expect(avatars(["Scout", "Ada", "Ann"])).toEqual([
+      null,
+      "Scout",
+      null,
+      "Ada",
+      null,
+      null,
+      "Scout",
+      "Ann",
+    ]);
+    // Only a guest's name shows; the header already tells the own bot's.
+    for (const own of within(log()).getAllByText("Scout")) {
+      expect(own).toHaveClass("sr-only");
+    }
+    expect(within(log()).getByText("Ada")).not.toHaveClass("sr-only");
+    expect(within(log()).getByText("Ann")).not.toHaveClass("sr-only");
+    expect(screen.getByText("Ann is replying")).toBeInTheDocument();
+  });
+
+  it("tells its header of the guests that answered, and only when one is new", () => {
+    const actions = vi.fn((guests: readonly number[]) => (
+      <output aria-label="Guests">{guests.join()}</output>
+    ));
+    let events = [
+      event("user", { text: "@Ada hi", botId: 2n }),
+      event("ai_started", { botId: 2n }),
+    ];
+    const engine = engineWith({ bots });
+    const chat = () => (
+      <Conversation
+        engine={{ ...engine, events }}
+        bot={bot}
+        actions={actions}
+      />
+    );
+    const { rerender } = render(chat());
+    const add = (...more: readonly ChatEvent[]) => {
+      events = [...events, ...more];
+      rerender(chat());
+    };
+    expect(screen.getByLabelText("Guests")).toHaveTextContent(/^2$/u);
+    actions.mockClear();
+    add(event("ai_delta", { text: "He", botId: 2n }));
+    add(event("assistant", { text: "Hello", botId: 2n }));
+    // Asked, but yet to answer; and the chat's own bot is no guest.
+    add(event("ai_started"), event("user", { text: "@Ann hi", botId: 3n }));
+    expect(actions).not.toHaveBeenCalled();
+    add(event("assistant", { text: "Me" }), event("ai_started", { botId: 3n }));
+    expect(actions).toHaveBeenCalledExactlyOnceWith([2, 3]);
+
+    // Still known once what it wrote is no longer loaded.
+    events = events.slice(-1);
+    rerender(chat());
+    expect(screen.getByLabelText("Guests")).toHaveTextContent(/^2,3$/u);
+  });
+
+  it("opens the browser of a guest that asks for help there", async () => {
+    const user = userEvent.setup();
+    const actions = vi.fn(() => null);
+    const request = {
+      request_id: "a".repeat(32),
+      session_id: "10",
+      bot_id: "2",
+      turn: "1",
+      expires_at_ms: Date.now() + 60_000,
+      prompt: {
+        title: "Sign in for me",
+        questions: [
+          {
+            id: "done",
+            type: "boolean" as const,
+            title: "Signed in?",
+            take_control: true,
+          },
+        ],
+      },
+    };
+    render(
+      <Conversation
+        engine={engineWith({ bots })}
+        bot={bot}
+        actions={actions}
+        asking={{
+          requests: [request],
+          submit: vi.fn(),
+          reload: vi.fn(),
+          missed: new Set(),
+        }}
+      />,
+    );
+    expect(actions).toHaveBeenLastCalledWith([2]);
+    await user.click(screen.getByRole("button", { name: "Open browser" }));
+    expect(window.location.pathname).toBe("/chats/10/browser/default/bots/2");
+  });
+
+  it("reads an @ as text where the chat's own bot was asked", () => {
+    const engine = engineWith({
+      bots,
+      events: [event("user", { text: "@Ada /run ls" })],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+    const [message] = entries();
+    expect(message).toHaveTextContent(/^You@Ada \/run ls$/u);
+    expect(message?.querySelector(".mention-highlight")).toBeNull();
+    expect(message?.querySelector(".font-mono")).toBeNull();
+  });
+
+  it("shows a message on its way to a guest as it will be, and stops its reply", async () => {
+    const user = userEvent.setup();
+    const cancel = vi.fn(() => Promise.resolve(true));
+    const sent: PendingSend = {
+      id: 2n ** 62n,
+      sessionId: bot.sessionId,
+      text: "@Ada look",
+      imageCount: 0,
+      images: [],
+      sentAtMs: december(20, 9),
+      state: "sending",
+      problem: null,
+    };
+    const engine = engineWith({ bots, cancel, pending: [sent] });
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    expect(entries()[0]).toHaveTextContent("YouTo Ada@Ada look");
+
+    const started = event("ai_started", { botId: 2n });
+    rerender(
+      <Conversation
+        engine={{
+          ...engine,
+          pending: [],
+          events: [event("user", { text: "@Ada look", botId: 2n }), started],
+        }}
+        bot={bot}
+      />,
+    );
+    expect(entries()[0]).toHaveTextContent("YouTo Ada@Ada look");
+    await user.click(screen.getByRole("button", { name: "Stop the reply" }));
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(
+      bot.sessionId,
+      started.cursor,
+    );
+  });
+});
+
 describe("Long press on a message", () => {
   const question = event("user", { text: "a question" });
   const answer = event("assistant", {

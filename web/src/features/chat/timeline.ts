@@ -1,8 +1,13 @@
 import type { ChatEvent } from "../connection";
 import { parseResolved, type Resolved } from "./asking/resolved";
 import { Kept, KeptList } from "./kept";
-import { recipientsOf, unmentioned, type Participant } from "./mention";
 import { parseAction, parseChannelCommand } from "./text";
+import {
+  readersOf,
+  recipientsOf,
+  unmentioned,
+  type Participant,
+} from "./mention";
 import { quiet, toolKind, type ToolKind } from "./tool";
 import { parseToolLabel, type ToolDetail } from "./toolDetail";
 
@@ -267,7 +272,7 @@ function answers({ action, detail }: Tool): boolean {
 }
 
 /**
- * An open AI turn of the session being built. A group's members addressed
+ * An open AI turn of the session being built. Bots addressed
  * together run concurrent turns, at most one per bot, each built apart.
  */
 interface Turn {
@@ -327,8 +332,8 @@ interface Reader {
  * The engine marks each split with `ai_boundary` at the offset into the
  * whole reply, so the complete stored text splits exactly where the streamed
  * pieces did; a turn logged before those markers splits at the pieces that
- * had arrived. In a group chat, with its `participants`, a command is read
- * after the leading mentions, the way the engine reads it.
+ * had arrived. With the `participants` its messages can name, a command is
+ * read after the leading mentions, the way the engine reads it.
  *
  * Steps of one turn may run at the same time. An outcome with a `call_id`
  * answers the step at that cursor, in whatever order they come in and
@@ -1007,13 +1012,12 @@ function readLog(
         imported = "";
         break;
       case "user": {
-        const typed = unmentioned(text, participants);
+        const readers = readersOf(text, botId, participants);
+        const typed = unmentioned(text, readers);
         channelCommand = parseChannelCommand(typed) !== null;
         // A node action goes to one bot; addressed to several, it is chat.
         const to =
-          participants === undefined
-            ? undefined
-            : recipientsOf(text, participants);
+          readers === undefined ? undefined : recipientsOf(text, readers);
         const command = parseAction(typed) !== null && (to?.length ?? 1) === 1;
         items.push({
           type: kind,

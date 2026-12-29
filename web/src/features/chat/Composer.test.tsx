@@ -11,7 +11,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Bot, Engine } from "../connection";
+import type { Bot, Engine, ModelOverride } from "../connection";
 import { RequestError } from "../connection/http";
 import { haptic } from "../../ios";
 import { Button } from "../../ui";
@@ -566,6 +566,167 @@ describe("Composer mentions", () => {
     expect(
       screen.getByText("Too long: 16385 of 16384 bytes."),
     ).toBeInTheDocument();
+  });
+});
+
+describe("Composer with bots that are not of the chat", () => {
+  const bots = [
+    { id: 1, name: "Scout" },
+    { id: 2, name: "Ada" },
+    { id: 3, name: "Ann" },
+  ];
+  const saved: ModelOverride = {
+    provider: "codex",
+    accountId: 4,
+    model: "fast-model",
+    effort: "low",
+    fast: false,
+  };
+
+  function direct(known: readonly { id: number; name: string }[] = bots) {
+    const engine = engineWith();
+    const onRecipient = vi.fn();
+    render(
+      <Composer
+        engine={engine}
+        bot={bot}
+        participants={participantsOf(1, [], known)}
+        turn={0n}
+        model={<Button>Fast model</Button>}
+        override={saved}
+        onRecipient={onRecipient}
+      />,
+    );
+    const field = screen.getByRole("textbox", { name: "Message" });
+    return { engine, field, onRecipient, user: userEvent.setup() };
+  }
+
+  const options = () =>
+    screen.queryAllByRole("option").map((option) => option.textContent);
+  const marks = () =>
+    Array.from(
+      document.querySelectorAll(".mention-highlight"),
+      (mark) => mark.textContent,
+    );
+
+  it("lists the other bots under what they can read and asks the one picked", async () => {
+    const { engine, field, onRecipient, user } = direct();
+    expect(
+      screen.queryByRole("button", { name: "Mention a participant" }),
+    ).toBeNull();
+
+    await user.type(field, "@");
+    const list = screen.getByRole("listbox", { name: "Bots" });
+    const others = within(list).getByRole("group", {
+      name: "Other bots · can read this chat",
+    });
+    expect(
+      within(others)
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Ada", "Ann"]);
+    expect(options()).toEqual(["Ada", "Ann"]);
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(field).toHaveValue("@Ann ");
+    expect(marks()).toEqual(["@Ann"]);
+    expect(onRecipient).toHaveBeenLastCalledWith(3);
+
+    // It answers with its own model, so none is sent.
+    await user.keyboard("look at this{Enter}");
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      bot.sessionId,
+      "@Ann look at this",
+    );
+    expect(onRecipient).toHaveBeenLastCalledWith(1);
+  });
+
+  it("offers the own bot once a guest is named, which hides the model on a phone", async () => {
+    narrow();
+    const { engine, field, onRecipient, user } = direct();
+    expect(screen.getByRole("button", { name: "Fast model" })).toBeVisible();
+    await user.type(field, "@Ada @");
+    expect(options()).toEqual(["Scout", "Ann"]);
+    await user.keyboard("{Enter}compare");
+    expect(field).toHaveValue("@Ada @Scout compare");
+    expect(screen.queryByRole("button", { name: "Fast model" })).toBeNull();
+    // To several: no one bot whose model the chat could offer.
+    expect(onRecipient).toHaveBeenLastCalledWith(null);
+    await user.keyboard("{Enter}");
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      bot.sessionId,
+      "@Ada @Scout compare",
+    );
+  });
+
+  it("sends an @ that names no one as plain text, without a word about it", async () => {
+    const { engine, field, user } = direct();
+    for (const text of ["@Nobody hi", "@all hi", "@"]) {
+      await user.type(field, text);
+      if (text === "@") {
+        await user.keyboard("{Escape}");
+      }
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(screen.queryByText("No matching participants")).toBeNull();
+      expect(marks()).toEqual([]);
+      expect(field).toHaveAccessibleDescription(
+        "Enter to send, Shift+Enter for a new line.",
+      );
+      await user.keyboard("{Enter}");
+      expect(engine.send).toHaveBeenLastCalledWith(bot.sessionId, text, saved);
+      expect(field).toHaveValue("");
+    }
+  });
+
+  it("sends the ID of a guest that shares its name", async () => {
+    const { engine, field, user } = direct([
+      ...bots,
+      { id: 5, name: "Scout" },
+      { id: 6, name: "Ada" },
+    ]);
+    await user.type(field, "@sc");
+    expect(options()).toEqual(["Scout (2)"]);
+    await user.keyboard("{Enter}hi{Enter}");
+    expect(engine.send).toHaveBeenLastCalledWith(bot.sessionId, "@#5 hi");
+    await user.type(field, "@ad{ArrowDown}{Enter}hi{Enter}");
+    expect(engine.send).toHaveBeenLastCalledWith(bot.sessionId, "@#6 hi");
+  });
+
+  it("lists a group's guests after everyone, which no quick pick reaches first", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith();
+    render(
+      <Composer
+        engine={engine}
+        bot={bot}
+        participants={participantsOf(
+          1,
+          [1, 2],
+          [...bots, { id: 7, name: "Alma" }],
+        )}
+        turn={0n}
+      />,
+    );
+    const field = screen.getByRole("textbox", { name: "Message" });
+    await user.type(field, "@");
+    expect(options()).toEqual([
+      "Scout (lead)",
+      "Ada",
+      "Everyone (@all)",
+      "Ann",
+      "Alma",
+    ]);
+    await user.keyboard("al");
+    expect(options()).toEqual(["Everyone (@all)", "Alma"]);
+    await user.keyboard("{Enter}hi{Enter}");
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      bot.sessionId,
+      "@Alma hi",
+    );
+
+    // An unknown one is still held back in a group.
+    await user.type(field, "@Alma @Nobody hi{Enter}");
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+    expect(engine.send).toHaveBeenCalledTimes(1);
   });
 });
 
