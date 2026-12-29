@@ -45,7 +45,13 @@ import { CreateBotPage } from "../bots/CreateBotPage";
 import { useCreateBot } from "../bots/useCreateBot";
 import type { Item } from "../inbox/api";
 import { CriticalCard } from "../inbox/CriticalCard";
-import { Inbox, InboxButton, type InboxPosition } from "../inbox/Inbox";
+import { chosenItem } from "../inbox/chosen";
+import {
+  ALL_ACTIVITY,
+  Inbox,
+  InboxButton,
+  NothingChosen,
+} from "../inbox/Inbox";
 import { ChatNotifications } from "../inbox/preferences";
 import { useInbox } from "../inbox/useInbox";
 import type { PairingOffer } from "../pairing/usePairingOffer";
@@ -770,6 +776,11 @@ function useWorkspaceProblem(
  * no chat to show; the chat it creates opens unless the user went elsewhere
  * meanwhile. Started from a group chat, it is to all of that chat's bots. A
  * bot created here opens it too, to that bot alone.
+ * The Inbox takes the chat list's place in the rail of a wide screen, and
+ * keeps it while the chats of its items open beside it, until the user goes
+ * back to the list or on to another page. The history entry tells (see
+ * `useInboxNavigation`), so Back, Forward, and a reload agree with it. The
+ * list only hides meanwhile, with its place and open folders.
  * The address says which chat, new chat, or list shows, so a copied link
  * opens the same (see `pageFor`). It also names who a new chat is to: each
  * choice is an entry of its own, and going Back to another one changes who
@@ -861,10 +872,12 @@ export function Workspace({
   );
   // Where setup returned after a submission, until its new bot is listed.
   const botLanding = useRef<string | null | undefined>(undefined);
-  const { destination, open } = useInboxNavigation();
-  const [inboxPosition, setInboxPosition] = useState<InboxPosition | null>(
-    null,
-  );
+  const { destination, fromInbox, open, leave } = useInboxNavigation();
+  const [inboxView, setInboxView] = useState(ALL_ACTIVITY);
+  const inboxList = useRef<HTMLElement>(null);
+  const inboxPlace = useRef(0);
+  // The chat or shared room that was open last, to go back to from the Inbox.
+  const lastChat = useRef<string | null>(null);
   const profiles = useProfileNavigation(bots, status === "online");
   const profileBot = profiles.active;
   const settings = useRouteParam("settings");
@@ -905,9 +918,9 @@ export function Workspace({
         active.room.members.length > 0;
   const detailsOpen = hasDetails && details.open;
   const exposed = uncovered && !detailsOpen;
-  const fromInbox = destination?.source === "inbox";
-  const reviewSource =
-    fromInbox && destination.kind === "request" ? "inbox" : "people";
+  /** The Inbox stands in the chat list's place. */
+  const inboxRail = wide && (inInbox || fromInbox);
+  const reviewSource = fromInbox ? "inbox" : "people";
   // The last decision removes the owner's review, not a chat. Leave only
   // a review that actually opened here; a late poll must not take over a
   // different page or dismiss an overlay.
@@ -1168,13 +1181,11 @@ export function Workspace({
   const reading = chatVisible && exposed;
   const view = !reading
     ? null
-    : inInbox
-      ? "inbox"
-      : people.local !== null && people.local.room.status !== "open"
-        ? `room:${people.local.room.id}`
-        : selectedId !== null
-          ? `chat:${String(selectedId)}`
-          : null;
+    : people.local !== null && people.local.room.status !== "open"
+      ? `room:${people.local.room.id}`
+      : selectedId !== null
+        ? `chat:${String(selectedId)}`
+        : null;
   const reviewingBot =
     reading && selectedId !== null && active?.room.members.length === 0
       ? active.bot.id
@@ -1197,7 +1208,12 @@ export function Workspace({
       )
       .map(({ room, request }) => `${room}:${request}`);
   }, [people.data, reviewingBot, reviewingRoom]);
-  const inbox = useInbox(engine, view, requests);
+  const inbox = useInbox(
+    engine,
+    view,
+    requests,
+    uncovered && (inboxRail || (reading && inInbox)),
+  );
   const [revisit, setRevisit] = useState(0);
   const problem = useWorkspaceProblem(engine, tree, view);
   const banner = useRef<HTMLDivElement>(null);
@@ -1296,23 +1312,41 @@ export function Workspace({
     }
   }, [activePane, page, route, shown, focusView, wide, rootActive]);
 
+  // On a wide screen the chat list and the Inbox take each other's place in
+  // the rail, and the focus with it, unless that is in the pane beside them.
+  const listed = useRef({ wide, inboxRail });
+  useEffect(() => {
+    const before = listed.current;
+    listed.current = { wide, inboxRail };
+    if (!wide || !before.wide || before.inboxRail === inboxRail) return;
+    const searched = searching.current;
+    searching.current = false;
+    if (searched) focusSearch(search.current);
+    else if (chatPane.current?.contains(document.activeElement) !== true) {
+      const target = inboxRail
+        ? inboxList.current
+        : (selectedRow.current ?? rail.current);
+      target?.focus({ preventScroll: true });
+    }
+  }, [wide, inboxRail]);
+
   // Inbox and Friends move to another pane as the layout changes. What had the
   // focus is gone or hidden then, so their new pane takes it.
   const laidOut = useRef(wide);
   useEffect(() => {
     if (laidOut.current === wide) return;
     laidOut.current = wide;
-    const pane = activePane.current;
+    const pane = wide && inInbox ? inboxList.current : activePane.current;
     const focused = document.activeElement;
     if (
-      chatPaneRoot &&
+      (chatPaneRoot || fromInbox) &&
       settings === null &&
       pane?.contains(focused) === false &&
       (focused === document.body || chatPane.current?.contains(focused))
     ) {
       pane.focus({ preventScroll: true });
     }
-  }, [activePane, chatPaneRoot, settings, wide]);
+  }, [activePane, chatPaneRoot, fromInbox, inInbox, settings, wide]);
 
   // The empty-state button remounts on return, and the rail button can
   // change between an icon and a label while setup is open.
@@ -1337,14 +1371,17 @@ export function Workspace({
   // shortcut can target exactly the same decision as an Inbox row.
   const backToInbox =
     !wide && fromInbox && !friends && !inInbox && !directReview;
-  const backTo = directReview
-    ? {
-        label: reviewSource === "inbox" ? "Back to Inbox" : "Back to Friends",
-        open: () => {
-          navigate("chat", reviewSource, "replace");
-        },
-      }
-    : people.back;
+  const backTo = !directReview
+    ? people.back
+    : // On a wide screen the Inbox is beside it anyway.
+      inboxRail
+      ? null
+      : {
+          label: reviewSource === "inbox" ? "Back to Inbox" : "Back to Friends",
+          open: () => {
+            navigate("chat", reviewSource, "replace");
+          },
+        };
   const goBack = () => {
     if (creatingBot) leaveNewBot("replace");
     else if (contactDetail) people.showContact("home");
@@ -1359,7 +1396,7 @@ export function Workspace({
   // On narrow screens Inbox and Friends have a pane of their own, which the
   // detail opened from them slides over. Friends stays there under a contact,
   // with its search and place. The Inbox does so only where a finger can
-  // uncover it; elsewhere it remembers its position on unmount.
+  // uncover it; elsewhere its place is kept without it.
   const rootTab = useHeld(
     wide
       ? null
@@ -1371,10 +1408,11 @@ export function Workspace({
     entering,
   );
   const railCovered = !wide && focusView !== "list";
+  const railHidden = railCovered || inboxRail;
   /** The chat pane is off to the side, under no other. */
   const chatAside = !wide && (shown !== "chat" || rootActive);
   const chatCovered = chatAside || settingsTab;
-  useParked(rail, railCovered);
+  useParked(rail, railHidden);
   useParked(rootPane, rootTab !== null && (!rootActive || settingsTab));
   useParked(chatPane, chatCovered);
   // A detail covers the bar, one of the tabs does not.
@@ -1432,9 +1470,23 @@ export function Workspace({
     followProfile(profileOpen);
   }, [profileOpen]);
 
+  useLayoutEffect(() => {
+    if (routeId !== null || people.room !== null) lastChat.current = route;
+  }, [routeId, people.room, route]);
+  // The chat its item opened stays open. The Inbox alone gives way to the
+  // one before it.
+  const closeInbox = () => {
+    if (inInbox) leave(lastChat.current ?? "list");
+    else leave();
+  };
+
   useWorkspaceShortcut("searchChats", () => {
     problem.dismiss();
-    if (wide || focusView === "list") {
+    if (inboxRail) {
+      // The field is hidden with its list; the effect above focuses it.
+      searching.current = true;
+      closeInbox();
+    } else if (wide || focusView === "list") {
       // Escape can close the desktop results without blurring the field.
       // Focusing that same field again would not fire another focus event.
       if (wide && search.current === document.activeElement)
@@ -1529,6 +1581,14 @@ export function Workspace({
   const openInboxItem = (item: Item, source: "inbox" | "chats") => {
     newBot.forget();
     if (!item.read) inbox.markRead([item.id]);
+    // Its message may be open already but scrolled away, as in `openMessage`.
+    if (
+      cursor !== null &&
+      item.cursor === String(cursor) &&
+      item.session === route
+    ) {
+      setRevisit((count) => count + 1);
+    }
     open(item, source);
   };
   const openChat = (id: number | string, focusComposer = false) => {
@@ -1545,6 +1605,8 @@ export function Workspace({
     navigate("settings", null, "replace");
     if (!wide) {
       navigate("chat", "list");
+    } else if (inboxRail) {
+      closeInbox();
     }
   };
   /** The chat `id` while it can be shown; throws otherwise. */
@@ -1767,31 +1829,47 @@ export function Workspace({
   const inboxButton = (
     <InboxButton
       state={inbox}
-      active={(inInbox && !settingsTab) || (underChat && revealInbox)}
+      active={
+        inboxRail || (inInbox && !settingsTab) || (underChat && revealInbox)
+      }
       onOpen={() => {
         newBot.forget();
         navigate("workspace", "inbox");
       }}
+      onClose={closeInbox}
     />
   );
   // Keep the same mobile Inbox under a conversation opened from it.
   // Starting, cancelling and completing a swipe don't rebuild its rows.
   const inboxContent =
-    inInbox || rootTab === "inbox" ? (
-      <PaneContent key="inbox">
-        <Inbox
-          state={inbox}
-          engine={engine}
-          asking={asking}
-          preview={!inInbox}
-          back={wide ? back : null}
-          position={wide ? null : inboxPosition}
-          remember={wide ? undefined : setInboxPosition}
-          onOpen={(item) => {
-            openInboxItem(item, "inbox");
-          }}
-        />
-      </PaneContent>
+    inboxRail || rootTab === "inbox" ? (
+      <Inbox
+        state={inbox}
+        engine={engine}
+        asking={asking}
+        people={people.api}
+        view={inboxView}
+        onView={setInboxView}
+        listRef={inboxList}
+        placeRef={inboxPlace}
+        preview={!wide && !inInbox}
+        onBack={wide ? closeInbox : undefined}
+        chosen={
+          inboxRail ? chosenItem(inbox.items, route, cursor, destination) : null
+        }
+        openChat={
+          !inboxRail
+            ? null
+            : people.room !== null
+              ? route
+              : selectedId === null
+                ? null
+                : String(selectedId)
+        }
+        onOpen={(item) => {
+          openInboxItem(item, "inbox");
+        }}
+      />
     ) : null;
   /** What the chat pane holds, as the key of its page. */
   const pageId = (() => {
@@ -1913,7 +1991,7 @@ export function Workspace({
         </div>
       ) : null}
       <ConnectionStatus status={status} />
-      <PaneColumns wide={wide} rosterId={rosterId}>
+      <PaneColumns wide={wide} inbox={inboxRail} rosterId={rosterId}>
         {/* On phones the rail and footer are separate grid rows. The footer
             stays put when either pane scrolls or slides over the other. */}
         <div
@@ -1926,113 +2004,131 @@ export function Workspace({
           "
         >
           {macWindow ? navigation : null}
+          {/* The chat list and the Inbox share one cell on a wide screen. */}
           <div
-            ref={rail}
             id={rosterId}
-            aria-hidden={railCovered || undefined}
-            // Takes the focus when it shows again without an open chat's row.
-            tabIndex={-1}
-            className={cn(
-              `
-                col-start-1 row-start-1 flex min-h-0 min-w-0 flex-1 flex-col
-                focus-visible:outline-none
-                max-lg:isolate max-lg:overflow-x-hidden max-lg:overflow-y-auto
-                max-lg:edge-top max-lg:edge-right max-lg:edge-left
-                max-lg:bg-sidebar max-lg:pane-layer
-              `,
-              railCovered &&
-                rootTab === null &&
-                !revealChats &&
-                !entering &&
-                "invisible",
-            )}
+            className="
+              max-lg:contents
+              lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-1 lg:grid-rows-1
+            "
           >
-            {/* The search stays put; the rest scrolls as one
+            <div
+              ref={rail}
+              aria-hidden={railHidden || undefined}
+              // Takes the focus when it shows again without an open chat's row.
+              tabIndex={-1}
+              className={cn(
+                inboxRail && "invisible",
+                `
+                  col-start-1 row-start-1 flex min-h-0 min-w-0 flex-1 flex-col
+                  focus-visible:outline-none
+                  max-lg:isolate max-lg:overflow-x-hidden max-lg:overflow-y-auto
+                  max-lg:edge-top max-lg:edge-right max-lg:edge-left
+                  max-lg:bg-sidebar max-lg:pane-layer
+                `,
+                railCovered &&
+                  rootTab === null &&
+                  !revealChats &&
+                  !entering &&
+                  "invisible",
+              )}
+            >
+              {/* The search stays put; the rest scrolls as one
               column, so nothing is cut off on a short screen. The list keeps
               its full height and the open questions follow it, at the bottom
               when the list is short. Where a phone's keyboard leaves no room
               for a row or two between them, the rail scrolls as a whole. */}
-            <Roster
-              key={engine.key}
-              engine={engine}
-              critical={
-                <CriticalCard
-                  items={inbox.items}
-                  onOpen={(item) => {
-                    openInboxItem(item, "chats");
-                  }}
-                />
-              }
-              tree={tree ?? NO_TREE}
-              selectedId={selectedId}
-              shared={{
-                threads: rosterThreads,
-                selected: people.room,
-                hasFriends,
-                admin,
-                open: openChat,
-              }}
-              readingId={reading ? selectedId : null}
-              appBadge={appBadge}
-              asking={askingChats}
-              selectedRef={selectedRow}
-              searchRef={search}
-              navigationBar={wide ? navigationBar : undefined}
-              optionsBar={wide ? optionsBar : undefined}
-              drafts={{
-                has: (id) => drafts.texts.has(BigInt(id)),
-                newChat: () =>
-                  canStart &&
-                  !newChat.sending &&
-                  hasNewDraft() &&
-                  present(newChat.to, bots) === newChat.to
-                    ? newChat.to
-                    : null,
-              }}
-              onSelect={openChat}
-              onNewChat={startNew}
-              onCreateBot={() => {
-                openBot(false);
-              }}
-              onReveal={revealList}
-              above={
-                offer.needsConsent ? (
-                  <div className="px-3 pb-2">
-                    <Notice
-                      label="Pairing link"
-                      lead="This page came with a pairing link."
-                      actions={
-                        <>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={offer.dismiss}
-                          >
-                            Ignore
-                          </Button>
-                          <Button size="sm" onClick={offer.accept}>
-                            Pair again
-                          </Button>
-                        </>
-                      }
-                    >
-                      {canChangeServer() ? "This app" : "This browser"} is
-                      already paired. Pairing again clears unsent drafts.
-                    </Notice>
+              <Roster
+                key={engine.key}
+                engine={engine}
+                critical={
+                  <CriticalCard
+                    items={inbox.items}
+                    onOpen={(item) => {
+                      openInboxItem(item, "chats");
+                    }}
+                  />
+                }
+                tree={tree ?? NO_TREE}
+                selectedId={selectedId}
+                shared={{
+                  threads: rosterThreads,
+                  selected: people.room,
+                  hasFriends,
+                  admin,
+                  open: openChat,
+                }}
+                readingId={reading ? selectedId : null}
+                appBadge={appBadge}
+                asking={askingChats}
+                selectedRef={selectedRow}
+                searchRef={search}
+                navigationBar={wide ? navigationBar : undefined}
+                optionsBar={wide && !inboxRail ? optionsBar : undefined}
+                drafts={{
+                  has: (id) => drafts.texts.has(BigInt(id)),
+                  newChat: () =>
+                    canStart &&
+                    !newChat.sending &&
+                    hasNewDraft() &&
+                    present(newChat.to, bots) === newChat.to
+                      ? newChat.to
+                      : null,
+                }}
+                onSelect={openChat}
+                onNewChat={startNew}
+                onCreateBot={() => {
+                  openBot(false);
+                }}
+                onReveal={revealList}
+                above={
+                  offer.needsConsent ? (
+                    <div className="px-3 pb-2">
+                      <Notice
+                        label="Pairing link"
+                        lead="This page came with a pairing link."
+                        actions={
+                          <>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={offer.dismiss}
+                            >
+                              Ignore
+                            </Button>
+                            <Button size="sm" onClick={offer.accept}>
+                              Pair again
+                            </Button>
+                          </>
+                        }
+                      >
+                        {canChangeServer() ? "This app" : "This browser"} is
+                        already paired. Pairing again clears unsent drafts.
+                      </Notice>
+                    </div>
+                  ) : null
+                }
+                below={
+                  <div
+                    className="
+                      flex shrink-0 flex-col gap-2 px-3 py-2
+                      empty:hidden
+                    "
+                  >
+                    {prompt}
                   </div>
-                ) : null
-              }
-              below={
-                <div
-                  className="
-                    flex shrink-0 flex-col gap-2 px-3 py-2
-                    empty:hidden
-                  "
-                >
-                  {prompt}
-                </div>
-              }
-            />
+                }
+              />
+            </div>
+            {inboxRail ? (
+              <div
+                className="
+                  col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
+                "
+              >
+                {inboxContent}
+              </div>
+            ) : null}
           </div>
           <div
             ref={tabs}
@@ -2125,7 +2221,7 @@ export function Workspace({
           >
             <Hold still={entering}>
               {rootTab === "inbox" ? (
-                inboxContent
+                <PaneContent key="inbox">{inboxContent}</PaneContent>
               ) : (
                 <PaneContent key="friends">
                   <PeoplePane
@@ -2154,6 +2250,7 @@ export function Workspace({
               lg:col-start-2 lg:bg-sidebar
             `,
             sidebarTone && "max-lg:bg-sidebar",
+            inboxRail && "inbox-chat",
             settingsTab && "isolate",
             chatAside && !leaving && "pane-away",
           )}
@@ -2167,7 +2264,9 @@ export function Workspace({
                   conversation
                 ) : null
               ) : inInbox ? (
-                inboxContent
+                <PaneContent key={pageId}>
+                  <NothingChosen state={inbox} />
+                </PaneContent>
               ) : peoplePane && !people.archived ? (
                 <PaneContent key={pageId}>
                   <PeoplePane
@@ -2308,7 +2407,7 @@ export function Workspace({
       </PaneColumns>
       <ChannelApprovals
         engine={engine}
-        inbox={inInbox || settingsTab}
+        inbox={inInbox || inboxRail || settingsTab}
         target={
           !settingsTab && inInbox && destination?.kind === "approval"
             ? destination.target

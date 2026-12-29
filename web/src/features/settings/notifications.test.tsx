@@ -63,6 +63,10 @@ const MENTION: Item = {
   session: null,
   cursor: null,
   target: null,
+  sender: null,
+  chat: null,
+  unread: 1,
+  action: null,
 };
 
 type Action = "enable" | "disable" | "sync" | "renew";

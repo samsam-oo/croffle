@@ -31,6 +31,32 @@ async fn running(h: &Harness, session: i64, start: i64) {
     .expect("lease turn");
 }
 
+/// Stores a request to approve `action`, typed by the user without a `turn`.
+async fn approval(
+    h: &Harness,
+    d: &Device,
+    (session, bot): (i64, i64),
+    turn: Option<i64>,
+    action: &str,
+) -> (i64, i64) {
+    // Not through the event log, which refuses a credential by itself.
+    sqlx::query_as(
+        "WITH a AS ( \
+             INSERT INTO croffle.approvals (session_id, requested_by, action, ai_turn) \
+             VALUES ($1, $2, $3, $4) RETURNING id \
+         ) INSERT INTO croffle.events (actor_id, session_id, bot_id, kind, text, approval_id) \
+         SELECT $2, $1, $5, 'approval_requested', $3, id FROM a RETURNING approval_id, cursor",
+    )
+    .bind(session)
+    .bind(d.number)
+    .bind(action)
+    .bind(turn)
+    .bind(bot)
+    .fetch_one(&h.pool)
+    .await
+    .expect("request an approval")
+}
+
 #[tokio::test]
 async fn only_the_latest_visible_outcome_per_chat_and_schedule_is_previewed() {
     let h = Harness::start().await;
@@ -84,12 +110,36 @@ async fn only_the_latest_visible_outcome_per_chat_and_schedule_is_previewed() {
     assert_eq!(reply["session"], group.to_string());
     assert_eq!(reply["cursor"], last.to_string());
     assert_eq!(reply["title"], "Project · Atlas");
+    assert_eq!(reply["chat"], "Project");
+    assert_eq!(
+        reply["sender"],
+        json!({"kind":"bot", "id":bot.to_string(), "name":"Atlas"})
+    );
     assert_eq!(reply["body"], "Finished here");
     assert_eq!(reply["count"], 2);
+    assert_eq!(reply["unread"], 2);
     let scheduled = entry(&feed, "scheduled");
     assert_eq!(scheduled["body"], "Scheduled result");
     assert_eq!(scheduled["count"], 2);
+    assert_eq!(scheduled["unread"], 2);
     assert!(!feed.to_string().contains("private"));
+
+    // Mark all read, then only the schedule has something new.
+    d.post(INBOX, &json!({"read":[reply["id"], scheduled["id"]]}))
+        .await;
+    let feed = d.get(INBOX).await;
+    for kind in ["reply", "scheduled"] {
+        assert_eq!(entry(&feed, kind)["read"], true);
+        assert_eq!(entry(&feed, kind)["count"], 2);
+        assert_eq!(entry(&feed, kind)["unread"], 0);
+    }
+    let cause = send(bot, "scheduled", "private note").await;
+    send(bot, "ai_started", &cause.to_string()).await;
+    send(bot, "assistant", "Next result").await;
+    let feed = d.get(INBOX).await;
+    assert_eq!(entry(&feed, "reply")["unread"], 0);
+    assert_eq!(entry(&feed, "scheduled")["count"], 3);
+    assert_eq!(entry(&feed, "scheduled")["unread"], 1);
     h.finish().await;
 }
 
@@ -292,36 +342,16 @@ async fn a_channel_can_surface_only_its_pending_approval_without_its_name_or_act
     event(&h, &d, session, bot, "assistant", "private answer").await;
     let start = event(&h, &d, session, bot, "ai_started", "").await;
     running(&h, session, start).await;
-    let approval: i64 = sqlx::query_scalar(
-        "INSERT INTO croffle.approvals (session_id, requested_by, action, ai_turn) \
-         VALUES ($1, $2, 'private action', $3) RETURNING id",
-    )
-    .bind(session)
-    .bind(d.number)
-    .bind(start)
-    .fetch_one(&h.pool)
-    .await
-    .expect("approval");
-    Events::new(h.pool.clone())
-        .append(
-            d.number,
-            v1::Event {
-                kind: "approval_requested".into(),
-                text: "private action".into(),
-                bot_id: bot,
-                session_id: session,
-                approval_id: approval,
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("request");
+    let (approval, _) = approval(&h, &d, (session, bot), Some(start), "private action").await;
     let response = d.read(INBOX).await;
     let card = only(&response);
     assert_eq!(card["kind"], "approval");
     assert_eq!(card["target"], approval.to_string());
     assert_eq!(card["session"], "0");
     assert_eq!(card["pending"], true);
+    for field in ["sender", "chat", "action"] {
+        assert_eq!(card[field], Value::Null);
+    }
     assert!(!response.body.contains("private"));
     sqlx::query(
         "UPDATE croffle.sessions SET lease_expires = now() - interval '1 minute' WHERE id = $1",
@@ -333,6 +363,69 @@ async fn a_channel_can_surface_only_its_pending_approval_without_its_name_or_act
     poll(&d, response.header("etag").expect("etag"))
         .await
         .assert_json(200, r#"{"items":[]}"#);
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn a_pending_approval_brings_its_whole_action_to_the_feed_and_to_no_alert() {
+    let h = Harness::start().await;
+    let d = Device::owner(&h).await;
+    let chat = create_chat(&d, "Scout").await;
+    let action = "/run cd site &&\n  make   deploy  # \u{200b}now";
+    let (id, cursor) = approval(&h, &d, chat, None, action).await;
+    let response = d.read(INBOX).await;
+    let card = only(&response);
+    assert_eq!(card["target"], id.to_string());
+    assert_eq!(card["pending"], true);
+    assert_eq!(card["action"], action);
+    assert_eq!(card["body"], "Review the approval request.");
+    let alert = d
+        .post(
+            "/api/notifications/preview",
+            &json!({"cursor":cursor.to_string()}),
+        )
+        .await;
+    assert_eq!(alert["approval"], true);
+    assert!(!alert.to_string().contains("deploy"));
+
+    // A read is no decision: the action stays until there is one.
+    d.post(INBOX, &json!({"read":[card["id"]]})).await;
+    let read = only(&d.read(INBOX).await);
+    assert_eq!(read["unread"], 0);
+    assert_eq!(read["action"], action);
+    sqlx::query(
+        "UPDATE croffle.approvals SET state = 'approved', decided_by = $2, decided_at = now() \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(d.number)
+    .execute(&h.pool)
+    .await
+    .expect("approve");
+    let decided = only(&d.read(INBOX).await);
+    assert_eq!(decided["pending"], false);
+    assert_eq!(decided["action"], Value::Null);
+
+    let longest = format!("/run {}", "é".repeat(1995));
+    let too_long = format!("{longest}!");
+    let secret = format!("/run login ghp_{}", "a1B2".repeat(9));
+    for (action, shown) in [
+        (&longest, json!(longest)),
+        (&too_long, Value::Null),
+        (&secret, Value::Null),
+    ] {
+        let (id, _) = approval(&h, &d, chat, None, action).await;
+        let target = json!(id.to_string());
+        let feed = d.get(INBOX).await;
+        let card = feed["items"]
+            .as_array()
+            .expect("inbox")
+            .iter()
+            .find(|item| item["target"] == target)
+            .expect("the request");
+        assert_eq!(card["pending"], true);
+        assert_eq!(card["action"], shown);
+    }
     h.finish().await;
 }
 

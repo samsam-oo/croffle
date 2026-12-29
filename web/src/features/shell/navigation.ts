@@ -66,6 +66,12 @@ interface EntryState {
   chatDetails?: string;
   /** Only opaque IDs. A decision's text never belongs in browser history. */
   inbox?: InboxDestination;
+  /**
+   * The chat (`ChatPage.parent`) that the Inbox opened and still stands
+   * beside or behind. It names no item, so unlike `inbox` it outlasts a
+   * reload. Never part of a copied link, which opens beside the chat list.
+   */
+  fromInbox?: string;
 }
 
 /**
@@ -639,15 +645,57 @@ export function useNewChatRecipients(): readonly number[] | null {
   return useSyncExternalStore(subscribe, () => currentChatPage().recipients);
 }
 
+/**
+ * The page an item of the Inbox opens, or null for the vault's, which are in
+ * Settings. The approval of a hidden channel chat opens over the Inbox.
+ */
+export function itemPage({
+  kind,
+  room,
+  session,
+  cursor,
+}: Pick<Item, "kind" | "room" | "session" | "cursor">): string | null {
+  if (kind === "friend") return "people";
+  if (room !== null) return `shared/${room}`;
+  if (session === "0") return "inbox";
+  if (session === null) return null;
+  return cursor === null || kind === "question"
+    ? session
+    : messagePage(BigInt(session), BigInt(cursor));
+}
+
 interface InboxDestination extends Pick<Item, "kind" | "target"> {
   readonly mount: string;
   readonly page: string;
-  readonly source: "inbox" | "chats";
+}
+
+/** What a page opened with `navigate` has to do with the Inbox. */
+interface InboxStep {
+  /** The item it is opened for. */
+  readonly item?: InboxDestination;
+  /** Whether the Inbox stays the list it belongs to. */
+  readonly stays: boolean;
+}
+
+/** The chat that the open page still belongs to the Inbox with, or null. */
+function chatFromInbox(): string | null {
+  const chat = (window.history.state as EntryState | null)?.fromInbox;
+  return chat !== undefined && chat === currentChatPage().parent ? chat : null;
+}
+
+/** Another step within a chat leaves the list beside it alone. */
+function sameChat(chat: string, page: string | null): boolean {
+  return (
+    parseChatPage(page).parent === chat &&
+    (parseRouteId(chat) !== null || chat.startsWith("shared/"))
+  );
 }
 
 /**
  * Ordinary messages have links. Decisions and shared posts do not: keep the
  * specific card to focus on Back and Forward only for this workspace mount.
+ * `fromInbox` tells whether the open page was opened from the Inbox; `leave`
+ * takes it, or `page` in its place, to the chat list as a step of its own.
  */
 export function useInboxNavigation() {
   const [mount] = useState(historyMarker);
@@ -657,27 +705,26 @@ export function useInboxNavigation() {
       ? inbox
       : null;
   });
-  function open(
-    { kind, room, session, cursor, target }: Item,
-    source: InboxDestination["source"],
-  ) {
-    if (kind === "vault") {
+  const fromInbox = useSyncExternalStore(
+    subscribe,
+    () => chatFromInbox() !== null,
+  );
+  function open(item: Item, source: "inbox" | "chats") {
+    const { kind, target } = item;
+    const page = itemPage(item);
+    if (page === null) {
       navigate("settings", "vault/items/vault-activity");
       return;
     }
-    let page: string;
-    if (kind === "friend") page = "people";
-    else if (room !== null) page = `shared/${room}`;
-    else if (session === "0") page = "inbox";
-    else if (session !== null) {
-      page =
-        cursor === null || kind === "question"
-          ? session
-          : messagePage(BigInt(session), BigInt(cursor));
-    } else return;
-    navigate("chat", page, "push", { mount, kind, target, page, source });
+    navigate("chat", page, "push", {
+      item: { mount, kind, target, page },
+      stays: source === "inbox" && page !== "inbox",
+    });
   }
-  return { destination, open };
+  function leave(page = currentRoute().chat) {
+    navigate("workspace", page, "push", { stays: false });
+  }
+  return { destination, fromInbox, open, leave };
 }
 
 /** The page of a new chat to the bots `to`, its lead first; see `navigate`. */
@@ -804,17 +851,24 @@ export function useCleanAddress(): void {
  * the same. Without a change it adds no entry, so none repeats the one
  * before it. A chat opened at a message or with a screen is another page
  * than the chat itself, which thus lets go of either.
+ * A chat opened from the Inbox stays with it, whatever opens in that chat,
+ * until another page or `inbox` says otherwise.
  * The address keeps its fragment, but no query other than the page's own.
  */
 export function navigate(
   name: RouteParam | "workspace",
   value: string | null,
   mode: "push" | "replace" = "push",
-  inbox?: InboxDestination,
+  inbox?: InboxStep,
 ): void {
   const before = currentRoute();
   const previous = window.history.state as EntryState | null;
   const chat = name === "settings" ? before.chat : value;
+  const item = inbox?.item;
+  const opened = chatFromInbox();
+  const stays =
+    inbox?.stays ??
+    (opened !== null && (name === "settings" || sameChat(opened, chat)));
   const settings =
     name === "workspace" ? null : name === "settings" ? value : before.settings;
   if (
@@ -822,11 +876,11 @@ export function navigate(
     before.settings === settings &&
     previous?.botProfile === undefined &&
     previous?.chatDetails === undefined &&
-    (inbox === undefined ||
-      (previous?.inbox?.mount === inbox.mount &&
-        previous.inbox.source === inbox.source &&
-        previous.inbox.kind === inbox.kind &&
-        previous.inbox.target === inbox.target))
+    stays === (opened !== null) &&
+    (item === undefined ||
+      (previous?.inbox?.mount === item.mount &&
+        previous.inbox.kind === item.kind &&
+        previous.inbox.target === item.target))
   ) {
     cleanAddress();
     return;
@@ -845,8 +899,11 @@ export function navigate(
   delete state.botProfile;
   delete state.chatDetails;
   if (name !== "settings") {
-    if (inbox === undefined) delete state.inbox;
-    else state.inbox = inbox;
+    if (item === undefined) delete state.inbox;
+    else state.inbox = item;
+    const parent = stays ? parseChatPage(chat).parent : null;
+    if (parent === null) delete state.fromInbox;
+    else state.fromInbox = parent;
   }
   const push = mode === "push" && (name === "settings" || settings === null);
   writePage(state, push, url, name === "settings" && value === null);
@@ -857,10 +914,15 @@ export const CHANNEL_APPROVALS_ID = "channel-approvals";
 
 /**
  * A system alert names no particular request. Show the panel over the
- * chats, not over Inbox where only the selected request may appear.
+ * chats, not over Inbox where only the selected request may appear, nor
+ * beside it.
  */
 export function openChannelApprovals(): void {
-  if (currentRoute().chat === "inbox") navigate("chat", LIST);
+  const { chat } = currentRoute();
+  if (chat === "inbox") navigate("chat", LIST);
+  else if (chatFromInbox() !== null) {
+    navigate("chat", chat, "push", { stays: false });
+  }
   navigate("settings", null);
   document.getElementById(CHANNEL_APPROVALS_ID)?.focus();
 }

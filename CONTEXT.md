@@ -1107,8 +1107,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   16 CSS pixels with Left and Right, Home and End for the narrowest and
   widest width, and a double click back to the default, 17.5rem since the
   proposed [0300](docs/adr/0300-calm-floating-chat-layout.md). The
-  bot list is at least 14rem, the screen panel 17rem, and the
-  conversation 23rem; a saved width is kept while the window is too
+  bot list is at least 14rem (22rem with the Inbox in its place, proposed
+  [0327](docs/adr/0327-the-inbox-beside-the-chat.md)), the screen panel 17rem,
+  and the conversation 23rem; a saved width is kept while the window is too
   narrow for it. Changed sides are kept in one `localStorage` entry,
   `croffle.pane-widths` (optional `roster` and `screen`, positive
   integer CSS pixels), written only on a change or reset and removed
@@ -3274,7 +3275,17 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0218](docs/adr/0218-inbox-bell-count.md)). Read marks sync across
   that account's devices. A focused conversation counts as read; Inbox
   itself does not mark the list read. Neither view needs alerts enabled.
-  On phones, Unread only sits beside the Inbox title and filters any view.
+  From 64rem it takes the chat list's place in the rail, at least 22rem wide,
+  and an item's chat opens beside it with its message field (chosen by the
+  owner from rendered variants, 2026-12-30; proposed
+  [0327](docs/adr/0327-the-inbox-beside-the-chat.md)). The history entry
+  remembers that a chat was opened from Inbox, so Back, Forward and a reload
+  keep both; the arrow, the bell and the search shortcut bring back the chat
+  list as it was. Rows name who wrote, the chat and the unread number. Simple
+  questions, friend requests, failures and approvals whose complete action
+  the feed gives (`action`, at most 2000 characters) can be settled in the
+  list; `/manage` requests and the rest only open.
+  Unread only sits beside the Inbox title and filters any view.
   Coming back from a conversation keeps the view and Unread only setting.
   In All with Unread only off, Ideas sit between Needs attention and
   recent activity, without alerts, badges, read marks or pending counts.
@@ -4103,6 +4114,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Theme on this device | proposed | Asked for on 2026-12-20 as a bug fix: a chosen theme survives a reload on this browser or device ([0033](docs/adr/0033-remember-theme-on-this-device.md)). Drafted, not owner-approved: the `localStorage` entry `croffle.theme`, light without a valid entry, kept through Disconnect, and never sent to the engine. Amends the session-only theme of 0014 and 0026 and, for this one entry, the web storage rule of 0007. Since 2026-12-29 (owner direction: the theme must survive a restart on phones, a mode that follows the system, and a smooth change) [0297](docs/adr/0297-light-dark-and-system-on-every-device.md) drafts Light, Dark and System on every device, with System as the start, and every app keeping the choice in its own file. Open: acceptance, and real iPhones, Android phones, Macs and Windows PCs. |
 | Calm floating chat layout, pastry avatars and a Korean font | proposed | Owner direction, 2026-12-29: the app should feel more premium. Chosen by the owner from rendered variants: the floating layout, croffle-shaped avatars, folders as grouped cards with tight spacing, no "Chats" heading, Pretendard for Korean and two-line previews by default at every width. [0300](docs/adr/0300-calm-floating-chat-layout.md) drafts the rest, above all tones and sizes, an open top-level folder as a card, and phones keeping their structure. Open: acceptance, where the licence texts of the bundled fonts go, and real iPhones, Android phones, Mac windows and Safari. Supersedes parts of 0027, 0040, 0103, 0126, 0162, 0182 and 0200, among others. |
 | Folder heads with faces and a line under pinned chats | proposed | Owner direction, 2026-12-30: closed folders with small faces, picked from rendered variants, but without a fill unless selected, and a visible divider under the pinned chats. [0326](docs/adr/0326-folder-heads-and-a-line-under-pinned.md) drafts the rest, above all sizes and gaps, which faces show, and the fill of a folder closed over the open chat. Open: acceptance, real phones and Safari. Supersedes 0300 items 7 and 8 in part. |
+| Inbox beside the chat | proposed | Chosen by the owner from rendered variants, 2026-12-30: on wide screens the Inbox takes the chat list's place in the rail and the real chat opens beside it. [0327](docs/adr/0327-the-inbox-beside-the-chat.md) drafts the rows, approving and denying in the list, what a reload and leaving it do, and the fields `sender`, `chat`, `unread` and `action` of `GET /api/inbox`. Not tried on a real phone or in Safari. |
 | Resizable workspace panes | proposed | Asked for by the user on 2026-12-20: the left and right workspace panes can be made wider or narrower freely and are remembered like the theme ([0043](docs/adr/0043-resizable-workspace-panes.md)). Drafted, not owner-approved: desktop only, the dividers and their keys, the width limits that keep the conversation at least 23rem, the `localStorage` entry `croffle.pane-widths` with only changed sides, kept through Disconnect, and never sent to the engine. Amends the web storage rule of 0007 and 0018 item 4 for this entry, and 0027 item 2 where the conversation is always the widest column; the two widths are the only inline `style` allowlist entries, `--workspace-roster` and `--workspace-screen`, amending the empty allowlist of 0014 item 11. The screen divider and its width go away with [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md) (proposed). |
 | At-a-glance UI | proposed | Directed by the owner on 2026-12-20 ([0032](docs/adr/0032-at-a-glance-ui-and-first-view-review.md)): every UI is understandable at a glance, and each one is reviewed after it is built to check that. Drafted defaults: the [first-view review](docs/quality.md#first-view-review) steps and evidence, the review not counted as user testing or replaced by lint, and the Connect AI card leading with one task (amends [0025](docs/adr/0025-m7-ai-sign-in-from-chat.md) item 1; the card is removed by 0092). Open: usability tests with people, and whether a second reviewer is required. |
 | Ordered account and model steps | proposed | Directed by the owner on 2026-12-20 ([0034](docs/adr/0034-ordered-account-and-model-steps.md)): models are registered in order (first, second, third) instead of one provider and model above an unrelated account order. Drafted defaults: each step one account with one model, the automatic step only on its own, `[]` as a savable "not connected", refusing identical repeats, the `{bot_id, steps}` API without the old shape, migration `0018`, 512 steps and the 96 KiB limits, removal dropping steps, the chat override on the first step only, the quick switch, and the "Model order" list in Settings. Later owner directions the same day: an effort setting, Fast mode where a model supports it, and compact choices instead of wide selects; drafted are effort per step and for one chat with fixed provider levels, Fast mode on a fixed model list, the `ChatModel` fields `effort`, `use_saved_model`, and `fast`, and the model as the only select (account and effort as buttons with inline choices). Amends 0021 items 4, 6, and 7, 0025 item 5, 0029 items 2 to 4, 0030 items 2 and 5, and, for those choices, 0024 item 1. |

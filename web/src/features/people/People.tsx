@@ -126,9 +126,7 @@ export function usePeople(
   exposed: boolean,
 ): PeopleView {
   const { key } = engine;
-  const preview =
-    import.meta.env.DEV && window.location.hash === "#design-preview-app";
-  const online = engine.status === "online" && !preview;
+  const online = engine.status === "online";
   const opened = /^shared\/([a-f0-9]{32})$/.exec(route ?? "")?.[1] ?? null;
   const settings = useRouteParam("settings");
   const members = isMembers(settings);
@@ -397,9 +395,7 @@ export function usePeople(
   const message =
     error ||
     ((active || members) && !online
-      ? preview
-        ? "This page is unavailable in the design preview."
-        : `Offline. Reconnect to update ${subject}.`
+      ? `Offline. Reconnect to update ${subject}.`
       : (active || members) && failed
         ? `Could not refresh ${subject}. Details may be out of date.`
         : "");

@@ -42,6 +42,19 @@ pub(crate) struct Item {
     pub(crate) cursor: Option<String>,
     pub(crate) room: Option<String>,
     pub(crate) target: Option<String>,
+    // Only for the feed. Notifications also read items, but these fields
+    // are out of their reach: no alert may name or quote them.
+    sender: Option<Sender>,
+    chat: Option<String>,
+    unread: i64,
+    action: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Sender {
+    kind: &'static str,
+    id: Option<String>,
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -165,6 +178,10 @@ async fn other_activity(state: &AppState, items: &mut Vec<Item>) -> Result<(), F
             cursor: None,
             room: None,
             target: None,
+            sender: None,
+            chat: None,
+            unread: 1,
+            action: None,
         });
     }
     Ok(())
@@ -186,6 +203,7 @@ async fn apply_reads(state: &AppState, items: &mut [Item]) -> Result<(), Fault> 
     for (item, read) in items.iter_mut().zip(reads) {
         if let Some(resolved) = read {
             item.read = true;
+            item.unread = 0;
             item.pending &= !resolved;
         }
     }

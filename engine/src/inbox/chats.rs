@@ -5,10 +5,14 @@ use futures_util::TryStreamExt as _;
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 
-use super::Item;
+use super::{Item, Sender};
 use crate::chat::tree;
 use crate::http::AppState;
 use crate::{Fault, guard, notifications};
+
+/// Longest action offered for a decision in the Inbox. A longer one is
+/// reviewed in its chat, never cut.
+const MAX_ACTION_CHARS: i32 = 2000;
 
 macro_rules! running {
     ($turn:literal) => {
@@ -101,7 +105,7 @@ macro_rules! visible_reply {
 // must not silently clear the failure of a personal request (or vice versa).
 const FAILURES: &str = concat!(
     "SELECT f.cursor, f.created_at_ms, f.text AS reason, ok.cursor IS NULL AS pending, \
-        s.id AS session, b.name AS bot, ",
+        s.id AS session, f.bot_id, b.name AS bot, ",
     tree::displayed_title!(),
     " AS title FROM croffle.sessions s \
     CROSS JOIN LATERAL ( \
@@ -153,6 +157,7 @@ pub(crate) async fn failures(state: &AppState) -> Result<Vec<Item>, Fault> {
 // span several parts and start after a tool or a steering message. Feed
 // only the markers, canonical text and image captions to the same formatter
 // as push, never deltas, prompts, tool results or approval actions.
+// Cleanup keeps a read for as long as its reply is in the window.
 const REPLIES: &str = concat!(
     "WITH endings AS ( \
         SELECT e.cursor, e.bot_id, e.session_id, e.created_at_ms, t.cursor AS turn, \
@@ -167,11 +172,17 @@ const REPLIES: &str = concat!(
     " AND ",
     visible_reply!(),
     ")) \
+    ), marked AS ( \
+        SELECT n.*, max(n.cursor) FILTER (WHERE v.id IS NOT NULL) \
+            OVER (PARTITION BY n.session_id, n.scheduled) AS seen \
+        FROM endings n LEFT JOIN croffle.inbox_reads v \
+            ON v.id = CASE WHEN n.scheduled THEN 'scheduled:' ELSE 'reply:' END || n.cursor \
     ), latest AS ( \
-        SELECT DISTINCT ON (session_id, scheduled) *, \
-            count(*) OVER (PARTITION BY session_id, scheduled) AS total \
-        FROM endings ORDER BY session_id, scheduled, cursor DESC \
-    ) SELECT r.cursor, r.created_at_ms, r.scheduled, r.total, s.id AS session, \
+        SELECT DISTINCT ON (session_id, scheduled) *, count(*) OVER thread AS total, \
+            count(*) FILTER (WHERE seen IS NULL OR cursor > seen) OVER thread AS unread \
+        FROM marked WINDOW thread AS (PARTITION BY session_id, scheduled) \
+        ORDER BY session_id, scheduled, cursor DESC \
+    ) SELECT r.cursor, r.created_at_ms, r.scheduled, r.total, r.unread, r.bot_id, s.id AS session, \
         CASE WHEN p.cursor = r.cursor THEN b.name END AS bot, \
         CASE WHEN p.cursor = r.cursor THEN ",
     tree::displayed_title!(),
@@ -217,6 +228,7 @@ async fn replies(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
         };
         let mut entry = item(&row, kind, body, false)?;
         entry.count = row.try_get("total")?;
+        entry.unread = row.try_get("unread")?;
         items.push(entry);
     }
     Ok(())
@@ -225,19 +237,22 @@ async fn replies(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
 // An approval can outlive the window when typed directly. Auto approvals
 // have no request event. Expiration is not a user's denial. A hidden
 // channel request can only be opened while it is still in Channel approvals.
-// Questions have a deadline of at most 30 minutes.
+// Questions have a deadline of at most 30 minutes. Only a pending request
+// of a visible chat brings its action: the event's text, as on its card.
 const REQUESTS: &str = concat!(
     "WITH approvals AS ( \
-        SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, e.approval_id \
+        SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, e.approval_id, e.text \
         FROM croffle.events e WHERE e.kind = 'approval_requested' AND e.created_at_ms >= ",
     cutoff!(),
-    " UNION ALL SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, e.approval_id \
+    " UNION ALL SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, e.approval_id, e.text \
         FROM croffle.approvals a JOIN croffle.events e ON e.approval_id = a.id \
         WHERE a.state = 'pending' AND e.kind = 'approval_requested' AND e.created_at_ms < ",
     cutoff!(),
     " ), cards AS ( \
         SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, \
-            'approval' AS kind, a.id::text AS target, a.state AS status, NULL::text AS question \
+            'approval' AS kind, a.id::text AS target, a.state AS status, NULL::text AS question, \
+            CASE WHEN a.state = 'pending' AND NOT s.channel_only AND char_length(e.text) <= $3 \
+                THEN e.text END AS action \
         FROM approvals e JOIN croffle.approvals a ON a.id = e.approval_id AND a.session_id = e.session_id \
         JOIN croffle.sessions s ON s.id = a.session_id \
         WHERE (a.state = 'pending' AND (a.ai_turn IS NULL OR ",
@@ -246,7 +261,8 @@ const REQUESTS: &str = concat!(
             SELECT 1 FROM croffle.events d WHERE d.approval_id = a.id \
                 AND d.kind = 'approval_denied' AND d.text = 'expired')) \
         UNION ALL SELECT e.cursor, e.created_at_ms, q.session_id, q.bot_id, \
-            'question', q.request_id, q.status, coalesce(q.prompt::json #>> '{questions,0,title}', q.title) \
+            'question', q.request_id, q.status, \
+            coalesce(q.prompt::json #>> '{questions,0,title}', q.title), NULL \
         FROM croffle.events e JOIN croffle.asking q ON q.request_id = e.text \
             AND q.session_id = e.session_id AND q.bot_id = e.bot_id \
         JOIN croffle.sessions s ON s.id = q.session_id AND NOT s.channel_only \
@@ -266,6 +282,7 @@ async fn requests(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> 
     let mut rows = sqlx::query(REQUESTS)
         .bind(tree::NEW_CHAT)
         .bind(tree::MAX_TITLE_CHARS as i32)
+        .bind(MAX_ACTION_CHARS)
         .fetch(&state.pool);
     while let Some(row) = rows.try_next().await? {
         let status: &str = row.try_get("status")?;
@@ -285,6 +302,9 @@ async fn requests(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> 
         };
         let mut entry = item(&row, kind, body, status == "pending")?;
         entry.target = Some(row.try_get("target")?);
+        entry.action = row
+            .try_get::<Option<String>, _>("action")?
+            .filter(|action| guard::check(action).is_ok());
         items.push(entry);
     }
     Ok(())
@@ -292,6 +312,8 @@ async fn requests(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> 
 
 fn item(row: &PgRow, kind: &'static str, body: String, pending: bool) -> Result<Item, Fault> {
     let cursor: i64 = row.try_get("cursor")?;
+    let session: i64 = row.try_get("session")?;
+    let bot: &str = row.try_get("bot")?;
     let chat: &str = row.try_get("title")?;
     // An unnamed chat may display its first message, even a typed action.
     let chat = if chat.starts_with('/') || (chat.starts_with('@') && chat.contains(" /")) {
@@ -299,13 +321,27 @@ fn item(row: &PgRow, kind: &'static str, body: String, pending: bool) -> Result<
     } else {
         chat
     };
-    let title = notifications::title(row.try_get("bot")?, Some(chat), None);
-    // Removing markup and invisible characters can reassemble a secret.
-    let title = if guard::check(&title).is_ok() {
-        title
-    } else {
-        "Croffle".into()
+    let title = notifications::title(bot, Some(chat), None);
+    // Removing markup and invisible characters can reassemble a secret. One
+    // that only shows in the joined title withholds its parts too, and one
+    // the title's limit cut off can still be whole in a part.
+    let safe = guard::check(&title).is_ok();
+    let part = |text| {
+        Some(notifications::title(text, None, None))
+            .filter(|part| safe && guard::check(part).is_ok())
     };
+    // Session 0 stands for a hidden conversation, which stays unnamed.
+    let (sender, chat) = if session == 0 {
+        (None, None)
+    } else {
+        let sender = Sender {
+            kind: "bot",
+            id: Some(row.try_get::<i64, _>("bot_id")?.to_string()),
+            name: part(bot).unwrap_or_else(|| "Croffle".into()),
+        };
+        (Some(sender), part(chat))
+    };
+    let title = if safe { title } else { "Croffle".into() };
     let body = if guard::check(&body).is_ok() {
         body
     } else {
@@ -320,10 +356,14 @@ fn item(row: &PgRow, kind: &'static str, body: String, pending: bool) -> Result<
         count: 1,
         read: false,
         pending,
-        session: Some(row.try_get::<i64, _>("session")?.to_string()),
+        session: Some(session.to_string()),
         cursor: Some(cursor.to_string()),
         room: None,
         target: None,
+        sender,
+        chat,
+        unread: 1,
+        action: None,
     })
 }
 

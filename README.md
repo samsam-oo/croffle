@@ -3161,8 +3161,9 @@ stored, and no chat.
 
 Choose **Inbox** on the bottom bar or the bell beside Friends on wide
 screens to see what needs you, even with
-[notifications](#notifications-optional) off. On a phone, **Unread only**
-sits beside the **Inbox** title. It works with any of these views:
+[notifications](#notifications-optional) off. Each row shows who wrote, in
+which chat, and how many messages are unread. **Unread only**, beside the
+**Inbox** title, works with any of these views:
 
 - **All** includes activity you've read and notices when a bot sends a
   [secure form](#vault-and-secure-forms), even automatically. Look in
@@ -3172,6 +3173,12 @@ sits beside the **Inbox** title. It works with any of these views:
 - **Replies** includes scheduled results, direct messages and mentions.
 - **Requests** includes approvals, friend requests and [shared bot
   offers and private requests](#questions-and-private-requests).
+
+On a wide screen, Inbox takes the place of the chat list. Choose an item to
+open its chat beside it and write there right away; Inbox stays, so you can go
+on to the next one. The arrow beside the title, the bell or the search shortcut
+bring the chat list back as you left it. A reload and the browser's Back and
+Forward keep what you see.
 
 On a phone, open a conversation from Inbox and tap **Back** to return
 to the same view with **Unread only** as you left it. If you're showing
@@ -3191,10 +3198,18 @@ is pending, it counts unread Inbox items instead. A group of replies
 counts once. The badge disappears at zero and shows **99+** for 99 or more.
 
 Open an item to go to the conversation or review
-the request. You can answer a simple question right in Inbox. **Mark all
+the request. Right in Inbox you can answer a simple question or a friend
+request and approve or deny an action. **Approve** and **Deny** show only
+below the complete action, exactly as in its chat; a long one scrolls.
+Changes to croffle itself, very long actions, ones that seem to hold a
+password or key, and requests from Discord or Slack have to be opened. While
+an item's chat is open beside Inbox, answer it there. **Mark all
 read** applies to the whole Inbox, even when filtered. It doesn't answer
 a question, grant permission or clear a failure. Choose **Mark resolved**
 when you've handled a failure; that doesn't retry the work.
+
+This needs a current engine. With an older one, rows show only a title, and
+approvals have to be opened.
 
 Inbox groups replies by conversation and shows the latest with a count.
 Ordinary activity covers the last seven days. Pending items stay at the

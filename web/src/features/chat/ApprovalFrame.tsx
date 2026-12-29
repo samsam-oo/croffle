@@ -160,14 +160,38 @@ export function ApprovalFrame({
   );
 }
 
-/** What is approved, character by character, hidden ones shown. */
-export function ExactText({ children }: { readonly children: string }) {
+/**
+ * What is approved, character by character, hidden ones shown. `compact`, for
+ * a row of a list, scrolls a long one in itself rather than cutting it.
+ */
+export function ExactText({
+  compact = false,
+  children,
+}: {
+  readonly compact?: boolean;
+  readonly children: string;
+}) {
   return (
     <pre
-      className="
-        rounded-lg bg-surface-sunken px-3 py-2 font-mono text-sm wrap-break-word
-        whitespace-pre-wrap text-foreground
-      "
+      // Focusable, so that the arrow keys scroll it too.
+      {...(compact && {
+        tabIndex: 0,
+        role: "region",
+        "aria-label": "Exact request",
+      })}
+      className={cn(
+        `
+          rounded-lg bg-surface-sunken px-3 py-2 font-mono wrap-break-word
+          whitespace-pre-wrap text-foreground
+        `,
+        compact
+          ? `
+            exact-request overflow-y-auto text-xs
+            focus-visible:outline-2 focus-visible:outline-offset-2
+            focus-visible:outline-ring
+          `
+          : "text-sm",
+      )}
     >
       <PlainText text={children} strict />
     </pre>

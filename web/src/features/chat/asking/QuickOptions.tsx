@@ -38,9 +38,12 @@ function choicesOf(question: Question): readonly Choice[] {
 /** The answers of a quick reply as buttons: one tap answers and sends. */
 export function QuickOptions({
   question,
+  compact = false,
   onAnswer,
 }: {
   readonly question: Question;
+  /** For a row of a list. */
+  readonly compact?: boolean;
   readonly onAnswer: (answer: Answer) => void;
 }) {
   const choices = choicesOf(question);
@@ -52,8 +55,15 @@ export function QuickOptions({
         <Button
           key={key}
           variant="outline"
+          size={compact ? "sm" : "md"}
           className={cn(
-            "max-w-full py-2 whitespace-normal",
+            "max-w-full whitespace-normal",
+            compact
+              ? `
+                rounded-lg py-1
+                max-lg:text-base
+              `
+              : "py-2",
             stacked && "justify-between text-left",
           )}
           onClick={() => {

@@ -3,6 +3,8 @@
 - Status: proposed
 - Account choice previews superseded by
   [0235](0235-use-assigned-app-accounts-by-id.md) (proposed).
+- The look of the Ideas row amended by
+  [0327](0327-the-inbox-beside-the-chat.md) (proposed); its place stays.
 - Date: 2026-12-26
 - Deciders: project owner (direction agreed, details proposed)
 - Supersedes [0181](0181-ideas-in-the-chat-list.md) for placement only.
