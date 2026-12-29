@@ -50,7 +50,7 @@ describe("a request in words", () => {
       "App tools": "On",
       Memory:
         "Memory and your profile, for everyone it answers, also in channels",
-      "The rest": "croffle’s defaults",
+      "The rest": "Croffle’s defaults",
     });
     expect(cautions).toContain("Juniper’s AI account");
     expect(cautions).toContain(

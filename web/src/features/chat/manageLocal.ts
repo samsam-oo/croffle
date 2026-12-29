@@ -256,7 +256,7 @@ export function useLocalAction<Op extends LocalOp>(
 export async function applyLocal(body: unknown): Promise<void> {
   const action = parseAction(body);
   if (action === null) {
-    throw new Error("This version of croffle does not know this action.");
+    throw new Error("This version of Croffle does not know this action.");
   }
   const handler = handlers.get(action.op);
   if (handler === undefined) {

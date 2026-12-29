@@ -161,7 +161,7 @@ function ShareAddress({
   async function share() {
     setNotice("");
     try {
-      await navigator.share({ title: "Add a friend on croffle", url: link });
+      await navigator.share({ title: "Add a friend on Croffle", url: link });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       setNotice("Could not share. Copy the friend link instead.");

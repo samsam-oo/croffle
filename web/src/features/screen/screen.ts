@@ -267,7 +267,7 @@ export function openScreen({
           type === "username" || type === "password",
       );
       if (fields.length === 0 || fields.length !== types.length) {
-        fail("This VNC server asks for a login croffle does not support.");
+        fail("This VNC server asks for a login Croffle does not support.");
         return;
       }
       report({ kind: "credentials", fields });

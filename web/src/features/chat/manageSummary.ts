@@ -471,7 +471,7 @@ function channel(
     rows.push([
       "The rest",
       changed.length === 0
-        ? "croffle’s defaults"
+        ? "Croffle’s defaults"
         : `Not the defaults: ${changed.join(", ")}`,
     ]);
   }
