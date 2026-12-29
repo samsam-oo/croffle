@@ -205,7 +205,8 @@ function controlLabel({ control, settling }: BrowserState): string {
  * cannot use the browser meanwhile. Leaving the large view gives control
  * back, or takes back the request for it. Unmounting ends the connection. A
  * lost one is not resumed by itself. The parent remounts it (through `key`)
- * for a new session, bot, or browser.
+ * for a new session, bot, or browser, and takes it away once the engine ended
+ * it because nobody used the browser (`onIdle`).
  *
  * An empty tab shows a start screen instead. Its page gets no input: there,
  * the address is what the user can enter something in.
@@ -217,10 +218,12 @@ export function BrowserViewer({
   deviceKey,
   expanded,
   onRetry,
+  onIdle,
 }: ViewerProps & {
   readonly bot: Bot;
   /** Null for the default browser. */
   readonly nodeId: number | null;
+  readonly onIdle: () => void;
 }) {
   const botId = bot.id;
   const hintId = useId();
@@ -282,6 +285,7 @@ export function BrowserViewer({
     setPreedit("");
   }
 
+  const onEnded = useEffectEvent(onIdle);
   useEffect(() => {
     const opened = openBrowser({
       nodeId,
@@ -289,6 +293,9 @@ export function BrowserViewer({
       deviceKey,
       draw: painter(canvas, setBlank),
       onState: setState,
+      onIdle: () => {
+        onEnded();
+      },
     });
     session.current = opened;
     return () => {

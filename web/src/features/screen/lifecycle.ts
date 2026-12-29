@@ -56,6 +56,11 @@ export interface Viewing {
   readonly left: readonly bigint[];
   /** Raised to connect again. */
   readonly attempt: number;
+  /**
+   * The engine ended it because nobody used the browser. It stays only while
+   * large, without a connection, until the user or a bot wants another.
+   */
+  readonly inactive: boolean;
   readonly expanded: boolean;
   /** Cursor at which a turn that used it last ended; 0 before one did. */
   readonly endedAt: bigint;
@@ -126,6 +131,7 @@ export function opened(target: Target, picked: Target | null = null): Viewing {
     picked,
     left: [],
     attempt: 0,
+    inactive: false,
     expanded: false,
     endedAt: 0n,
   };
@@ -164,6 +170,7 @@ export function visit(state: ScreenState, target: Target | null): ScreenState {
             picked: target,
             left: [...viewing.left, ...turnsOn(state, viewing.target)],
             attempt: 0,
+            inactive: false,
           },
   };
 }
@@ -191,7 +198,7 @@ export function finished(state: ScreenState): boolean {
 /**
  * The screen to show once a turn acted on `target` in front of the user. One
  * the user pinned or expanded stays; any other moves along unless another
- * turn is at work on what it shows.
+ * turn is at work on what it shows. One that was inactive connects again.
  */
 function follow(
   viewing: Viewing | null,
@@ -201,6 +208,9 @@ function follow(
 ): Viewing {
   if (viewing === null) {
     return opened(target);
+  }
+  if (viewing.inactive && sameTarget(viewing.target, target)) {
+    return { ...viewing, inactive: false, attempt: viewing.attempt + 1 };
   }
   const stays =
     sameTarget(viewing.target, target) ||
@@ -304,6 +314,13 @@ export function advance(
     if (attention === "hidden" && unclaimed(pinned, viewing)) {
       // A node streams to one viewer at a time: free it for another device.
       viewing = null;
+    } else if (viewing.inactive) {
+      // Not closed by the user, so the next action of a bot opens it again.
+      // Large, it has no stream to lose with the engine or the node.
+      if (!viewing.expanded) {
+        viewing = null;
+        pinned = false;
+      }
     } else if (viewing.expanded && !viewable(viewing.target)) {
       // A lost screen comes back small, never over the whole app.
       viewing = { ...viewing, expanded: false };

@@ -163,6 +163,7 @@ function Host({
         onRetry={() => {
           setAttempt((current) => current + 1);
         }}
+        onIdle={() => undefined}
       />
     </ViewerFrame>
   );

@@ -22,6 +22,7 @@ import type { Bot, Engine } from "../connection";
 import { isWindowHidden, subscribeWindowHidden } from "../../desktop";
 import { Button, cn } from "../../ui";
 import { BrowserViewer } from "../browser/BrowserViewer";
+import { InactiveBrowser } from "../browser/InactiveBrowser";
 import { useLocalAction } from "../chat/manageLocal";
 import { botLabels, displayLabels } from "../labels";
 import { navigate, useViewerRoute, viewerPage } from "../shell/navigation";
@@ -379,6 +380,7 @@ function ChatScreen({
   const titleButton = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const picture = useRef<HTMLButtonElement>(null);
+  /** What connects: "Preview", or "Reconnect" to an inactive browser. */
   const preview = useRef<HTMLButtonElement>(null);
   /**
    * Where the focus was last: inside the window, or elsewhere. `wanted` while
@@ -528,13 +530,14 @@ function ChatScreen({
   const shownBot = bots.find(({ id }) => id === target?.botId);
   const shown =
     viewing !== null && viewable(viewing.target) ? viewing.target : null;
+  const inactive = viewing?.inactive ?? false;
   const expanded = viewing?.expanded ?? false;
   const closing = finished(state);
   const endedAt = viewing?.endedAt;
   // What the one window shows, if it is open.
   let open: "none" | "idle" | "waiting" | "viewer" = choosing ? "idle" : "none";
   if (viewing !== null) {
-    open = shown === null ? "waiting" : "viewer";
+    open = shown === null && !inactive ? "waiting" : "viewer";
   }
 
   /**
@@ -600,7 +603,7 @@ function ChatScreen({
     leave();
   };
   const reconnect = () => {
-    updateViewing(({ attempt }) => ({ attempt: attempt + 1 }));
+    updateViewing(({ attempt }) => ({ attempt: attempt + 1, inactive: false }));
   };
   useLocalAction("close_screen", () => {
     if (viewing === null && !choosing) {
@@ -636,6 +639,7 @@ function ChatScreen({
       picked,
       left: [...left, ...turnsOn(state, before)],
       attempt: 0,
+      inactive: false,
     }));
     locate(next);
   };
@@ -709,9 +713,9 @@ function ChatScreen({
     }
   }, [address]);
 
-  // A window that closed keeps no screen in the address either, so showing it
-  // again connects to nothing by itself.
-  const abandoned = attention === "closed" && route !== null;
+  // What closed by itself, with the app's window or as nobody used it, is not
+  // in the address either, so showing the page again connects to nothing.
+  const abandoned = route !== null && open === "none";
   useLayoutEffect(() => {
     if (abandoned) {
       navigate("chat", String(sessionId), "replace");
@@ -806,7 +810,7 @@ function ChatScreen({
       box.current?.contains(document.activeElement) === true
         ? "inside"
         : "elsewhere";
-  }, [open, viewerKey]);
+  }, [open, viewerKey, inactive]);
 
   // Each end of a turn that used it starts the time over, also when the turn
   // came and went within one render.
@@ -877,13 +881,20 @@ function ChatScreen({
     } to come back.`;
   };
   let content: ReactNode;
-  if (shown !== null && shownBot !== undefined) {
+  if (inactive) {
+    content = (
+      <InactiveBrowser title={title} onRetry={reconnect} button={preview} />
+    );
+  } else if (shown !== null && shownBot !== undefined) {
     content = (
       <BrowserViewer
         key={viewerKey}
         nodeId={shown.nodeId}
         {...viewer}
         bot={shownBot}
+        onIdle={() => {
+          updateViewing(() => ({ inactive: true }));
+        }}
       />
     );
   } else if (shown !== null && shown.nodeId !== null) {
@@ -1192,6 +1203,10 @@ function ChatScreen({
  * The address names the view while the user keeps it pinned, so a link, a
  * reload, Back, and Forward show the same one, small or in the size open, and
  * always view-only. A view that follows the bots is never in it.
+ *
+ * A view of a browser that nobody used for a while ends. Small, it closes,
+ * also when pinned, and opens again by itself with the bot's next action;
+ * large, it says so and offers to connect again.
  *
  * Closing the window of the macOS or Windows app hides it and ends any view,
  * also one that is pinned, large, or under control; none opens before the

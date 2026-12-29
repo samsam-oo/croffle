@@ -38,6 +38,9 @@ export const MAX_MISSED = 10;
  */
 export const MAX_WAITING = 64;
 
+/** The engine's `error` code for a view of a browser that nobody uses. */
+const IDLE = "idle";
+
 /** Largest refusal decoded; an `Error` envelope is tiny. */
 const MAX_REFUSAL = 1024;
 /** Largest JSON reply read. */
@@ -269,7 +272,8 @@ function parseReply(text: string): Reply | null {
  * time and only the latest; null instead of one means that it still holds and
  * only the page's address or tabs changed. None come while the document is
  * hidden. Every change goes to `onState` until the view fails or `close` is
- * called; a view that ended is never resumed.
+ * called; a view that ended is never resumed. `onIdle` is called instead when
+ * the engine ended it because nobody used the browser.
  */
 export function openBrowser({
   nodeId,
@@ -277,6 +281,7 @@ export function openBrowser({
   deviceKey,
   draw,
   onState,
+  onIdle,
   base = window.location.href,
 }: {
   readonly nodeId: number | null;
@@ -284,6 +289,7 @@ export function openBrowser({
   readonly deviceKey: string;
   readonly draw: (picture: Blob | null, page: BrowserPage) => Promise<void>;
   readonly onState: (state: BrowserState) => void;
+  readonly onIdle: () => void;
   readonly base?: string;
 }): BrowserSession {
   let state = CONNECTING;
@@ -575,6 +581,11 @@ export function openBrowser({
         : parseReply(text);
     if (reply === null) {
       fail(UNEXPECTED);
+      return;
+    }
+    if (reply.type === "error" && reply.code === IDLE) {
+      stop();
+      onIdle();
       return;
     }
     if (announced !== null) {

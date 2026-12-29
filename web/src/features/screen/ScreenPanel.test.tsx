@@ -4083,6 +4083,92 @@ describe("a bot acting on a screen", () => {
       });
     });
 
+    describe("until nobody uses it any more", () => {
+      const INACTIVE =
+        "The browser is inactive after 10 minutes without activity.";
+
+      /** Has the engine end the view on `socket` for want of use. */
+      const expire = (socket: FakeSocket) => {
+        act(() => {
+          socket.answer({ type: "error", code: "idle" });
+        });
+        expect(socket.closed).toBe(true);
+      };
+      const hideAndShow = () => {
+        for (const state of ["hidden", "visible"] as const) {
+          vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+          fireEvent(document, new Event("visibilitychange"));
+        }
+      };
+
+      it.each([false, true])(
+        "closes the small view, pinned: %s, until the bot goes on",
+        async (pinned) => {
+          const { receive } = start({ defaultBrowser: true });
+          receive([browsesDefault(11, 10)]);
+          const socket = accept();
+          if (pinned) {
+            fireEvent.click(button("Pin screen"));
+            expect(window.location.pathname).toContain("browser");
+          }
+          expire(socket);
+          expect(trigger()).toEqual(CLOSED);
+          expect(window.location.pathname).not.toContain("browser");
+          hideAndShow();
+          await wait(LINGER);
+          expect(FakeSocket.instances).toHaveLength(1);
+
+          // The same turn: nobody dismissed it.
+          receive([browsesDefault(12, 10)]);
+          expect(subject()).toBe("Ada · Default browser");
+          expect(trigger()).toEqual({ pinned: false, open: true });
+          expect(FakeSocket.instances).toHaveLength(2);
+        },
+      );
+
+      it("says so in the large view, which connects again only on request", async () => {
+        const { receive } = start({ defaultBrowser: true });
+        receive([browsesDefault(11, 10)]);
+        const socket = accept();
+        fireEvent.click(button("Expand screen"));
+        fireEvent.click(button("Take control"));
+        act(() => {
+          socket.answer({ type: "ok" });
+        });
+        expire(socket);
+        expect(screen.getByText(INACTIVE)).toBeInTheDocument();
+        expect(controls()).toEqual([]);
+
+        hideAndShow();
+        receive([], { status: "offline" });
+        receive([], { status: "online" });
+        await wait(LINGER);
+        expect(screen.getByText(INACTIVE)).toBeInTheDocument();
+        expect(FakeSocket.instances).toHaveLength(1);
+
+        fireEvent.click(button("Reconnect"));
+        expect(screen.queryByText(INACTIVE)).not.toBeInTheDocument();
+        expect(FakeSocket.instances).toHaveLength(2);
+        accept();
+        expect(button("Take control")).toBeEnabled();
+      });
+
+      it("connects the large view again for the bot, or closes it once small", () => {
+        const { receive } = start({ defaultBrowser: true });
+        receive([browsesDefault(11, 10)]);
+        fireEvent.click(button("Expand screen"));
+        expire(accept());
+        receive([browsesDefault(12, 10)]);
+        expect(screen.queryByText(INACTIVE)).not.toBeInTheDocument();
+        expect(streams()).toEqual(["/api/browser/1"]);
+
+        expire(accept());
+        fireEvent.click(button("Minimize screen"));
+        expect(trigger()).toEqual(CLOSED);
+        expect(FakeSocket.instances).toHaveLength(2);
+      });
+    });
+
     it("frees the browser while the page is hidden", () => {
       const visibility = vi.spyOn(document, "visibilityState", "get");
       const { receive } = start({ nodes: mixed });
