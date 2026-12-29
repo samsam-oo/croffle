@@ -2539,8 +2539,9 @@ tab feedback has been tried on an iPhone yet. The screenshot above is of
 an earlier build.
 
 The Tauri CLI merges `native/Info.plist` into both the macOS and the iOS
-app, and `native/Info.ios.plist`, which holds only the iOS window (scene)
-setup, into the iOS app as well. `native/Info.plist` allows plain HTTP to
+app, and `native/Info.ios.plist`, which holds the iOS window (scene) setup
+and allows motion above 60 Hz on iPhones that can show it, into the iOS app
+as well. `native/Info.plist` allows plain HTTP to
 IP addresses, `.local` names, and unqualified
 names (`NSAllowsLocalNetworking`; since macOS 14 and iOS 17 the system
 blocks plain HTTP to IP addresses without it) and gives the reason shown
