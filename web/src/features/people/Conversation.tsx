@@ -53,7 +53,7 @@ export function Audience({ local }: { readonly local: Local }) {
         <bdi>
           <PlainText text={memberLabel(requester, members)} strict />
         </bdi>
-        .{multiple ? " Only this bot can use it as context." : null}
+        .
       </p>
     );
   }
@@ -145,7 +145,7 @@ function Offer({
       <p className="w-full text-sm text-muted-foreground">
         Ask <Speaker local={local} author={offer.author} bot={false} />
         {local.room.direct
-          ? "? Share your name and this question, not your chat history."
+          ? "? This shares your name and this question."
           : " privately? Everyone will see the reply."}
       </p>
       <Button

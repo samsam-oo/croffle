@@ -84,10 +84,12 @@ function Members({
   }
 
   const label = room.direct ? "Bots in this chat" : "Members";
+  const open = room.status === "open";
+  const someLeft = members.length !== room.members.length;
   return (
     <DetailList
       title={
-        !room.direct && bots.length > 0 && room.status !== "open"
+        !room.direct && bots.length > 0 && !open
           ? `Members (${String(members.length + bots.length)})`
           : label
       }
@@ -95,29 +97,20 @@ function Members({
       action={action}
       footer={
         room.direct ? (
+          thread.directOwner ? (
+            <>
+              Bot owner:{" "}
+              <bdi>
+                <PlainText text={thread.directOwner} strict />
+              </bdi>
+            </>
+          ) : null
+        ) : open || someLeft ? (
           <>
-            {thread.directOwner ? (
-              <span className="block">
-                Bot owner:{" "}
-                <bdi>
-                  <PlainText text={thread.directOwner} strict />
-                </bdi>
-              </span>
+            {open ? (
+              <span className="block">{members.length} of 8 people</span>
             ) : null}
-            {bots.length > 1 ? "Each bot sees only its own exchanges. " : null}
-            The owner’s AI processes messages, but the owner sees only questions
-            you approve.
-          </>
-        ) : (
-          <>
-            <span className="block">
-              {room.status === "open"
-                ? `${String(members.length)} of 8 people`
-                : room.status === "active"
-                  ? "Everyone here can read the full history"
-                  : "Chat history"}
-            </span>
-            {members.length !== room.members.length ? (
+            {someLeft ? (
               <span className="block">
                 Left the chat:{" "}
                 <bdi>
@@ -132,7 +125,7 @@ function Members({
               </span>
             ) : null}
           </>
-        )
+        ) : null
       }
     >
       {bots.map(({ key, name, label, botId, ownerLabel }) => (
@@ -165,7 +158,7 @@ function Invitation({ local, busy, submit }: Controls) {
   const field = useRef<HTMLInputElement>(null);
   return (
     <div className="flex flex-col items-start gap-2">
-      <p>Share privately · One use · 10 minutes</p>
+      <p>One use · 10 minutes</p>
       {code !== "" ? (
         <>
           <Input
@@ -221,11 +214,9 @@ function Lobby(props: Controls & MemberProfiles) {
   const host = room.host === local.me;
   return (
     <>
-      <p className="text-muted-foreground">
-        {host
-          ? "Starting locks membership and ends all invites."
-          : "Waiting for the host to start. Others can still join."}
-      </p>
+      {host ? null : (
+        <p className="text-muted-foreground">Waiting for the host to start.</p>
+      )}
       {host && room.members.length < 8 ? <Invitation {...props} /> : null}
       <Members {...props} />
       {host ? (
@@ -243,52 +234,31 @@ function Lobby(props: Controls & MemberProfiles) {
   );
 }
 
-function CloseRoom({
-  local,
-  busy,
-  submit,
-  group = false,
-}: Controls & { readonly group?: boolean }) {
+function CloseRoom({ local, busy, submit }: Controls) {
   const { room } = local;
-  const description = useId();
   return (
-    <div className="flex flex-col gap-2">
-      <Button
-        className="
-          w-full rounded-2xl bg-background px-4 py-4 text-lg leading-tight
-          whitespace-normal text-destructive
-          hover:text-destructive
-          active:text-destructive
-        "
-        variant="ghost"
-        aria-describedby={description}
-        disabled={busy}
-        onClick={() => {
-          submit({ op: "close", room: room.id });
-        }}
-      >
-        <LogOut aria-hidden="true" className="size-5 shrink-0" />
-        {room.direct
-          ? "Close chat"
-          : local.local
-            ? "Leave chat"
-            : room.host === local.me
-              ? "Close for everyone"
-              : "Leave room"}
-      </Button>
-      <p
-        id={description}
-        className="px-4 text-center text-base text-muted-foreground"
-      >
-        {room.direct
-          ? "Past messages stay readable."
-          : !local.local
-            ? "Closing ends messaging and bot access for everyone. Past copies remain."
-            : group
-              ? "You and your bots will leave. Others can keep chatting."
-              : "Leaving ends this chat for both of you."}
-      </p>
-    </div>
+    <Button
+      className="
+        w-full rounded-2xl bg-background px-4 py-4 text-lg leading-tight
+        whitespace-normal text-destructive
+        hover:text-destructive
+        active:text-destructive
+      "
+      variant="ghost"
+      disabled={busy}
+      onClick={() => {
+        submit({ op: "close", room: room.id });
+      }}
+    >
+      <LogOut aria-hidden="true" className="size-5 shrink-0" />
+      {room.direct
+        ? "Close chat"
+        : local.local
+          ? "Leave chat"
+          : room.host === local.me
+            ? "Close for everyone"
+            : "Leave room"}
+    </Button>
   );
 }
 
@@ -513,7 +483,7 @@ export function Room({
           }
         />
         {notice}
-        {owner ? <CloseRoom {...controls} group={people > 2} /> : null}
+        {owner ? <CloseRoom {...controls} /> : null}
       </ChatDetails>
     </div>
   );

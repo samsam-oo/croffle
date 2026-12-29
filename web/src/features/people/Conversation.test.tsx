@@ -321,7 +321,7 @@ describe("Direct bot conversation", () => {
     });
   });
 
-  it("explains the owner’s reply stays with the bot under review", () => {
+  it("names who gets the owner’s reply", () => {
     const { props } = setup();
     const owner = {
       ...multiple,
@@ -348,9 +348,7 @@ describe("Direct bot conversation", () => {
         request={request.request}
       />,
     );
-    expect(screen.getByRole("article")).toHaveTextContent(
-      /Reply to Lea.*Only this bot can use it as context/u,
-    );
+    expect(screen.getByRole("article")).toHaveTextContent(/Reply to Lea/u);
   });
 
   it("always sends to the bot, including literal leading mentions", async () => {
@@ -413,9 +411,7 @@ describe("Direct bot conversation", () => {
       />,
     );
     const log = screen.getByRole("log");
-    expect(log).toHaveTextContent(
-      /Ask Kai.*your name and this question, not your chat history/u,
-    );
+    expect(log).toHaveTextContent(/Ask Kai.*your name and this question/u);
     expect(log).not.toHaveTextContent(/everyone|To Bot/u);
     expect(props.run).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Yes, ask" }));
@@ -1417,9 +1413,6 @@ describe("Shared conversation", () => {
     expect(rows[5]).toHaveTextContent(/Lea.*You/u);
     expect(rows[6]).toHaveTextContent("Kai");
     expect(rows[7]).toHaveTextContent("Ben");
-    expect(
-      details.getByText("Everyone here can read the full history"),
-    ).toBeVisible();
     await user.click(details.getByRole("button", { name: "Back to chat" }));
     expect(
       await screen.findByRole("textbox", { name: "Message everyone" }),
@@ -1428,7 +1421,6 @@ describe("Shared conversation", () => {
     expect(submit).not.toHaveBeenCalled();
     await user.click(title);
     const leave = screen.getByRole("button", { name: "Leave chat" });
-    expect(leave).toHaveAccessibleDescription(/Others can keep chatting/u);
     await user.click(leave);
     expect(submit).toHaveBeenCalledExactlyOnceWith({
       op: "close",
