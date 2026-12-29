@@ -286,6 +286,7 @@ mod drain;
 pub(crate) mod handoff;
 mod lifecycle;
 mod queue;
+pub(crate) mod read;
 pub(crate) mod room;
 pub(crate) mod runaway;
 pub mod schedule;

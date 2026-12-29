@@ -15,7 +15,7 @@ const MAX_TEXT: usize = 4096;
 // at most double the text, leaving 128 KiB for the roster, IDs and framing.
 const MAX_TOTAL_TEXT: usize = 448 * 1024;
 
-pub(super) fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

@@ -39,6 +39,7 @@ use crate::support::{self, Harness, TestDb, TestServer, create_bot, request, req
 
 mod accounts;
 mod friends_tools;
+mod reads;
 
 /// Longest wait for one frame; covers the revocation poll.
 const WAIT: Duration = Duration::from_secs(15);
