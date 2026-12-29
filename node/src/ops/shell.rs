@@ -1,4 +1,8 @@
-//! Bounded shell command execution. See the parent module for the trust model.
+//! Shell command execution: [`run`] waits for one short command, and
+//! [`background`] keeps long ones running. Both start it with [`spawn`]. See
+//! the parent module for the trust model.
+
+pub(super) mod background;
 
 use std::io;
 use std::path::Path;
@@ -7,7 +11,7 @@ use std::time::Duration;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
+use tokio::process::{ChildStderr, ChildStdout, Command};
 
 use super::MAX_OUTPUT;
 
@@ -25,6 +29,18 @@ const TRAILER_ROOM: usize = 128;
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 pub(super) async fn run(root: &Path, line: &str, limit: Duration) -> Result<String, &'static str> {
+    let (mut group, stdout, stderr) = spawn(root, line).await?;
+    match tokio::time::timeout(limit, finish(&mut group, stdout, stderr)).await {
+        Ok(Ok((status, output))) => Ok(report(status, &output)),
+        Ok(Err(_)) => Err("command failed"),
+        Err(_) => Err("command timed out after 10 s"),
+    }
+}
+
+/// Starts `line` through the platform shell in `root`, in a process group
+/// (Unix) or job (Windows) of its own, with a cleared environment and closed
+/// stdin; answers it with its stdout and stderr.
+async fn spawn(root: &Path, line: &str) -> Result<(Group, ChildStdout, ChildStderr), &'static str> {
     if line.trim().is_empty() {
         return Err("command is empty");
     }
@@ -55,15 +71,9 @@ pub(super) async fn run(root: &Path, line: &str, limit: Duration) -> Result<Stri
         child: wrap.spawn().map_err(|_| "command could not start")?,
         live: true,
     };
-    let (Some(stdout), Some(stderr)) = (group.child.stdout().take(), group.child.stderr().take())
-    else {
-        return Err("command could not start");
-    };
-
-    match tokio::time::timeout(limit, finish(&mut group, stdout, stderr)).await {
-        Ok(Ok((status, output))) => Ok(report(status, &output)),
-        Ok(Err(_)) => Err("command failed"),
-        Err(_) => Err("command timed out after 10 s"),
+    match (group.child.stdout().take(), group.child.stderr().take()) {
+        (Some(stdout), Some(stderr)) => Ok((group, stdout, stderr)),
+        _ => Err("command could not start"),
     }
 }
 
@@ -118,9 +128,23 @@ impl Drop for Group {
     }
 }
 
+/// The first bytes of an output, up to [`MAX_OUTPUT`] with room for the
+/// status lines.
+#[derive(Default)]
 struct Output {
     bytes: Vec<u8>,
     truncated: bool,
+}
+
+impl Output {
+    fn keep(&mut self, chunk: &[u8]) {
+        let room = MAX_OUTPUT - TRAILER_ROOM - self.bytes.len();
+        if chunk.len() > room {
+            self.truncated = true;
+        }
+        self.bytes
+            .extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
 }
 
 async fn finish(
@@ -128,45 +152,37 @@ async fn finish(
     stdout: impl AsyncRead + Unpin,
     stderr: impl AsyncRead + Unpin,
 ) -> io::Result<(ExitStatus, Output)> {
-    let drain = drain(stdout, stderr);
-    tokio::pin!(drain);
-    let mut output = None;
-    let status = loop {
-        tokio::select! {
-            captured = &mut drain, if output.is_none() => output = Some(captured?),
-            status = group.child.wait() => break status?,
+    let mut output = Output::default();
+    let status = {
+        let drain = drain(stdout, stderr, |chunk| output.keep(chunk));
+        tokio::pin!(drain);
+        let mut open = true;
+        let status = loop {
+            tokio::select! {
+                drained = &mut drain, if open => {
+                    drained?;
+                    open = false;
+                }
+                status = group.child.wait() => break status?,
+            }
+        };
+        // Background processes left behind would keep the pipes open.
+        group.kill();
+        if open {
+            drain.await?;
         }
-    };
-    // Background processes left behind would keep the pipes open.
-    group.kill();
-    let output = match output {
-        Some(output) => output,
-        None => drain.await?,
+        status
     };
     Ok((status, output))
 }
 
-/// Reads stdout and stderr concurrently in arrival order, keeping the first
-/// bytes up to the limit and discarding the rest so the command never blocks
-/// on a full pipe.
+/// Reads stdout and stderr concurrently and hands every chunk to `keep` in
+/// arrival order, to their end, so the command never blocks on a full pipe.
 async fn drain(
     mut stdout: impl AsyncRead + Unpin,
     mut stderr: impl AsyncRead + Unpin,
-) -> io::Result<Output> {
-    let cap = MAX_OUTPUT - TRAILER_ROOM;
-    let mut output = Output {
-        bytes: Vec::new(),
-        truncated: false,
-    };
-    let mut keep = |chunk: &[u8]| {
-        let room = cap - output.bytes.len();
-        if chunk.len() > room {
-            output.truncated = true;
-        }
-        output
-            .bytes
-            .extend_from_slice(&chunk[..chunk.len().min(room)]);
-    };
+    mut keep: impl FnMut(&[u8]),
+) -> io::Result<()> {
     let mut out_buf = [0_u8; 4096];
     let mut err_buf = [0_u8; 4096];
     let (mut out_open, mut err_open) = (true, true);
@@ -182,7 +198,7 @@ async fn drain(
             },
         }
     }
-    Ok(output)
+    Ok(())
 }
 
 fn report(status: ExitStatus, output: &Output) -> String {
@@ -230,7 +246,7 @@ mod tests {
 
     const QUICK: Duration = Duration::from_secs(5);
 
-    fn root() -> tempfile::TempDir {
+    pub(super) fn root() -> tempfile::TempDir {
         tempfile::tempdir().expect("temporary root")
     }
 
@@ -240,7 +256,7 @@ mod tests {
 
     /// True once the process from `root/pid` is gone; killed processes may
     /// stay visible briefly until they are reaped.
-    async fn gone(root: &Path) -> bool {
+    pub(super) async fn gone(root: &Path) -> bool {
         let pid = std::fs::read_to_string(root.join("pid")).expect("pid file");
         let probe = format!(
             "kill -0 {} 2>/dev/null && echo alive || echo gone",

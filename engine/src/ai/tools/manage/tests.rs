@@ -284,6 +284,7 @@ impl Engine {
                 turn,
                 approval_mode: ApprovalMode::Auto,
                 calls: None,
+                call: None,
             };
             execute_channel(&context, &action).await
         })
@@ -322,6 +323,7 @@ impl Engine {
             turn: self.turn,
             approval_mode: ApprovalMode::Auto,
             calls: None,
+            call: None,
         };
         let waited = signed_in(&context, self.person.id, ended);
         tokio::time::timeout(WAIT, waited)
@@ -350,6 +352,7 @@ impl Engine {
                 turn,
                 approval_mode: ApprovalMode::Auto,
                 calls: None,
+                call: None,
             };
             let action = format!("/manage {request}");
             tools::execute(&context, &Focus::default(), &action)
@@ -753,6 +756,7 @@ async fn a_sign_in_asked_for_in_a_channel_waits_for_the_person_and_its_end() {
         turn: engine.turn,
         approval_mode: ApprovalMode::Auto,
         calls: None,
+        call: None,
     };
     let app = tools::execute(&context, &Focus::default(), &format!("/manage {start}")).await;
     assert_eq!(app.err(), Some(Fault::Forbidden));

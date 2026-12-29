@@ -255,6 +255,7 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
                 },
                 "image_count",
             )?;
+            check(event.call_id >= 0, "call_id")?;
             bounded_text(&event.text)
         }
         Some(Payload::Error(error)) => check(is_name(&error.code), "code"),
@@ -402,6 +403,14 @@ mod tests {
         }))
     }
 
+    fn event_call(call_id: i64) -> Envelope {
+        envelope(Payload::Event(Event {
+            kind: "result".to_owned(),
+            call_id,
+            ..event()
+        }))
+    }
+
     fn send_with(provider: &str, model: &str) -> Envelope {
         send_override(chat_model(provider, model))
     }
@@ -447,6 +456,7 @@ mod tests {
             actor_id: 1,
             created_at_ms: 1_797_759_000_000,
             image_count: 0,
+            call_id: 0,
         }
     }
 
@@ -815,6 +825,8 @@ mod tests {
             (event_images("assistant_images", 7), invalid("image_count")),
             (event_images("assistant", 1), invalid("image_count")),
             (event_images("ai_tool", 1), invalid("image_count")),
+            (event_call(i64::MAX), Ok(())),
+            (event_call(-1), invalid("call_id")),
             (
                 envelope(Payload::Error(Error {
                     code: "unauthorized".to_owned(),
@@ -886,6 +898,7 @@ mod tests {
             actor_id: -1,
             created_at_ms: -1,
             image_count: u32::MAX,
+            call_id: -1,
         }));
         // Negative IDs and times and this many images are invalid but encode
         // to the longest varints, so this bounds the size of every valid

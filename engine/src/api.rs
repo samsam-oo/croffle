@@ -69,14 +69,15 @@
 //!   which a fresh `/ws` replay leaves out beyond its newest ones. It
 //!   answers `{"events":[{"cursor":n,"actor_id":n,"kind":"…","bot_id":n,
 //!   "session_id":n,"approval_id":n,"text":"…","created_at_ms":ms,
-//!   "image_count":n}],"more":bool}` with up to 40 of the session's events
-//!   with a cursor below `before` (positive) or above `after` (not
+//!   "image_count":n,"call_id":n}],"more":bool}` with up to 40 of the
+//!   session's events with a cursor below `before` (positive) or above `after` (not
 //!   negative), the ones closest to it, oldest first;
 //!   `more` tells whether the session has further events in that
 //!   direction. `created_at_ms` is when the engine stored the event or
 //!   the source time of an imported message, in Unix milliseconds, or 0
-//!   when unknown. `image_count` is how many images the event has. Exactly one
-//!   of `before` and `after` is given; an unknown session is `invalid`.
+//!   when unknown. `image_count` is how many images the event has. `call_id`
+//!   is the cursor of the `ai_tool` event a `result` or `error` answers, or 0
+//!   where it names none. Exactly one of `before` and `after` is given; an unknown session is `invalid`.
 //!
 //! The node routes in [`crate::nodes`] reuse `device`, `read_json`, and
 //! `respond` from here.
@@ -242,6 +243,7 @@ struct HistoryEvent {
     text: String,
     created_at_ms: i64,
     image_count: u32,
+    call_id: i64,
 }
 
 impl From<v1::Event> for HistoryEvent {
@@ -256,6 +258,7 @@ impl From<v1::Event> for HistoryEvent {
             text: event.text,
             created_at_ms: event.created_at_ms,
             image_count: event.image_count,
+            call_id: event.call_id,
         }
     }
 }

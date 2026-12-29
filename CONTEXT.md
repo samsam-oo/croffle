@@ -1731,11 +1731,24 @@ tied to a single bot: one node holds separate sessions for several bots.
   `report` turn on their results, without polling. Each send or
   delegate is one approval in manual mode, recipients see only their
   brief, results are untrusted data, automatic turns cannot start
-  handoffs or schedules, and revoking the approving device drops what
+  handoffs or schedules (except a delegated job, see the next item), and
+  revoking the approving device drops what
   has not started. One worker launches every automatic turn, at most 4
   at once per workspace; the app shows the four event kinds as
   expandable plain-text entries ("Reminder", "Message from another
   bot", "Delegated task", "Task results").
+- Several tool calls at once, background commands, and resumed and nested
+  delegation (all directed by the owner on 2026-12-29; every number and
+  detail drafted in the proposed
+  [0302](docs/adr/0302-parallel-tool-calls.md),
+  [0303](docs/adr/0303-background-commands.md), and
+  [0304](docs/adr/0304-resumed-and-nested-delegation.md)): calls of one
+  reply that cannot affect each other run at the same time, not in Discord
+  and Slack replies. With `/job` a bot starts a command on a node that
+  goes on after its turn, for up to 60 minutes, and the chat takes one
+  automatic turn when it ends unread. Work between bots that an engine
+  restart cut starts once more, and a delegated job may delegate parts of
+  itself.
 - Automatic approval by default, engine only (owner direction,
   2026-12-20: keep the approval system but allow everything by default
   without asking; the event shapes are drafted in the
@@ -1760,7 +1773,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   proposed [0053](docs/adr/0053-approval-settings-per-bot.md);
   reference in [docs/security.md](docs/security.md#approval-mode)):
   each bot has one policy of nine fields, all required, each `auto` or
-  `manual`: `commands` (risky `/run`, `/read`, `/write`), `mcp` (every
+  `manual`: `commands` (risky `/run`, `/read`, `/write`, and since the
+  proposed 0303 `/job start`), `mcp` (every
   `/mcp call`, connected accounts included, and `/mcp tools` of a server
   entered as a command) and `mcp_setup` (MCP server setup, integration
   settings lookup and app account renaming),
@@ -2311,8 +2325,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   calls; these were `pnpm dev` engine restarts during the reply, which
   startup recovery recorded as `unavailable`, not the AI provider. A
   turn an earlier engine process left open now fails with `interrupted`
-  at startup (tool calls are not repeated; handoff jobs record
-  `interrupted`), and `unavailable` keeps its other meanings. After a
+  at startup (tool calls are not repeated; since the proposed
+  [0304](docs/adr/0304-resumed-and-nested-delegation.md) work between bots
+  starts once more), and `unavailable` keeps its other meanings. After a
   successful build, `pnpm dev` now sends the engine `SIGUSR1` and waits:
   the engine keeps serving, answers what is pending and messages sent
   meanwhile, starts no scheduled or automatic turn, and exits once
@@ -2406,7 +2421,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   hold private text its checks do not recognize. The chat shows, for
   example, "Ran tests" or "Ran a command", then the purpose or else the
   programs, and hides the command and output of older steps, which stay
-  general, as far as it can match them. Steps that overlapped
+  general, as far as it can match them. In logs without
+  `call_id`, steps that overlapped
   a command read "outcome unknown", without their results, since the app
   cannot match these. The command runs as before, and the AI gets its
   output as before. A `/run` typed by the user, one that waits for an
@@ -3441,8 +3457,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   recalling MEMORY,
   but no Codex review, fresh sign-in, or prompt-injection test), Capture,
   Consolidation, Dream, Skill Learning, and `/thread` with any real CLI, the
-  agent tools of 0039 and the active skill index with any real CLI or
-  node, scheduled, check-back, bot message, assignment, report, and
+  agent tools of 0039, `/job`, several tool calls at once, and the active
+  skill index with any real CLI or
+  node, scheduled, check-back, background command, bot message, assignment
+  (resumed and nested ones included), report, and
   group chat turns (the lead bringing others in, questions between
   members, concurrent replies, guests, and
   their tools and approvals included), chat
@@ -3717,6 +3735,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0141](docs/adr/0141-stop-in-place-of-send-and-with-escape.md);
   the AI continuing after an MCP sign-in is in the proposed
   [0142](docs/adr/0142-the-ai-continues-after-an-mcp-sign-in.md);
+  several tool calls at once, background commands, and resumed and nested
+  delegation are in the proposed
+  [0302](docs/adr/0302-parallel-tool-calls.md),
+  [0303](docs/adr/0303-background-commands.md), and
+  [0304](docs/adr/0304-resumed-and-nested-delegation.md);
   security boundaries of the code are in
   [docs/security.md](docs/security.md#implementation-boundaries).
 
@@ -3925,7 +3948,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Schedules repeat from every minute | proposed | Asked for by the user on 2026-12-22 ([0110](docs/adr/0110-schedules-repeat-from-every-minute.md)): the shortest interval of a recurring schedule lowered from 15 minutes to 1 minute (`every_seconds` from 60). Drafted, not owner-approved: the same minimum for reminders and prompts, and no further limit for short intervals. Open: whether short intervals need a limit on turns or an end. Amends 0044 item 3 in part. |
 | Cron expressions for schedules | proposed | Asked for by the user on 2026-12-22 ([0120](docs/adr/0120-cron-expressions-for-schedules.md)): cron jobs, after a comparison with OpenMausBot. Drafted, not owner-approved: prompts and reminders in the same chat only, no shell commands and no UI, `repeat` `cron` with `cron` in `/schedule`, exactly five fields in at most 128 ASCII bytes with `L`, `W`, and `#`, either day field matching, UTC unless a zone is given, daylight saving as in `croner`, missed runs delivered once, and migration `0069`. Open: shell commands or an app view for cron jobs, showing the next runs in words, and a limit or end for frequent runs. Amends 0044 items 3, 5, and 8 in part. |
 | Cancel reminders of finished work | proposed | Owner direction, 2026-12-29: reminders come, but the bot does not cancel them for work already finished; put clear rules into the built-in skills. [0286](docs/adr/0286-cancel-reminders-of-finished-work.md) drafts the rules and lets the turn of a repeating schedule cancel that one schedule. Not tried with a real AI CLI. Open: acceptance, and an end date or number of runs. Supersedes 0044 item 6, 0045 item 7 and 0046 item 4 in part. |
-| Check-back reminders and work between bots | proposed | Asked for by the user on 2026-12-20 as the third phase ([0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md)): messages between bots, delegation, parallel work and gathering the results, and reminders that come back to the work instead of only posting their text. Drafted, not owner-approved: `wake` and `original_turn` (migration `0025`), `check_back` turns with the original request quoted as reference, earlier reminders left without AI until an approved `/schedule upgrade`, the `/bots` ops and limits (1 to 4 distinct other bots, briefs up to 2048 bytes, 4 open handoffs per chat), one approval per handoff in manual mode with the approving device as actor, `bot_message`, `assignment`, and `report` turns in the targets' primary chats and the source chat, no handoffs or schedule changes from automatic turns, one shared launcher of at most 4 automatic turns per engine process, and the report's bounds. Open: acceptance, the limits, an app view, and nested or multi-stage delegation. Amends 0044 items 2, 5, 7, and 10. |
+| Check-back reminders and work between bots | proposed | Asked for by the user on 2026-12-20 as the third phase ([0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md)): messages between bots, delegation, parallel work and gathering the results, and reminders that come back to the work instead of only posting their text. Drafted, not owner-approved: `wake` and `original_turn` (migration `0025`), `check_back` turns with the original request quoted as reference, earlier reminders left without AI until an approved `/schedule upgrade`, the `/bots` ops and limits (1 to 4 distinct other bots, briefs up to 2048 bytes, 4 open handoffs per chat), one approval per handoff in manual mode with the approving device as actor, `bot_message`, `assignment`, and `report` turns in the targets' primary chats and the source chat, no handoffs or schedule changes from automatic turns, one shared launcher of at most 4 automatic turns per engine process, and the report's bounds. Open: acceptance, the limits, and an app view. Amends 0044 items 2, 5, 7, and 10; amended in part by 0304 (proposed): one more start after a restart, and delegation from a delegated job. |
 | Chat explorer and group chats | proposed | Directed by the owner on 2026-12-20 ([0047](docs/adr/0047-chat-explorer-and-group-chats.md)): several conversations per bot with bots opening their chats like folders, folders inside folders, group chats, and a left pane like VS Code's Explorer without the Activity Bar; from the offered scopes the owner chose several chats per bot, nested folders, search, pins, archiving, and moving plus group chats where a lead bot answers by default and an `@` mention names another bot, with private memory never shared into a group automatically, no top tabs, and real engine changes. The owner agreed to archiving instead of deleting, and later that day asked for a simpler folder design with no Move button, menu, or dialog, chats and folders dragged directly on desktop and mobile. Drafted, not owner-approved: migration `0026` with one primary "General" chat per bot, `GET`/`POST /api/chat/tree` and the `chat_tree` event, titles of 1 to 80 characters and "New chat" shown as the first message, 8 folder levels, fixed scopes, 4096 chats and 1024 folders, 2 to 64 fixed members, case-sensitive longest-name and `@#<id>` mentions, one answer per message, a fresh session per group turn with SOUL and at most 40 room messages (24 KiB) but no MEMORY, documents, skills, or tools other than group `/history`, no chat model choice in groups, the explorer layout, menus, keys, and drag rules, and stopping older engines before use. Open: bots answering each other beyond the one question of [0054](docs/adr/0054-one-visible-question-between-group-members.md), changing members, opting a group in to a bot's memory, deleting chats, and the transcript bounds. Amends 0016 item 2, 0023, 0027 items 2 and 3, 0029, 0031 items 10 and 11, 0035 items 2 and 4, 0038, 0039 items 1 and 2, 0040, and 0044. Group turn tools, approvals, and typed commands amended by the proposed [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md); the lead bringing in others and the SOUL excerpts it gets for that by the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md), which also keeps groups without a model choice, undoing 0063 there; the tree of bots and nested folders superseded by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). |
 | Questions between group members | proposed | Asked for by the user on 2026-12-20 ([0054](docs/adr/0054-one-visible-question-between-group-members.md)) after a group chat's bot said it could not ask another member: a bot in a group can ask another member there itself. Drafted, not owner-approved: the answering bot asks by starting its finished reply with the member's `@Name` or `@#<id>` and a question (anything else, including its own name or a bare mention, is ordinary text); exactly one asked member's turn per user message, which asks nobody further; the same room, device, prompt, and group limits, with the question as the newest transcript entry; `ai_started` naming the user's `user` event under the asked member's `bot_id`, no new event, wire field, or migration. Open: asking back, several members, longer exchanges, and turning it off per group. Amends 0047 items 9 and 12 and 0037 item 4. |
 | Group chat bots with direct chat tools | proposed | Directed by the owner on 2026-12-20 ([0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md)) after group chat bots had almost no features: a bot in a group has exactly the permissions it has in a direct chat, with no separate handling; the owner's earlier direction that private memory never enters a group automatically stands. Drafted, not owner-approved: one turn path with every `croffle` tool, the built-in guidance, memory skill, and active skill index; each acting bot's own approval policy, never blanket approval; typed commands after a leading mention for that member; an account and model choice for the addressed bot, removed again by the owner's direction in the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md); schedules delivered in the group as the bot that made them and `/bots` handoffs reporting back as the delegating bot, separate from the visible question of 0054; a fresh session with SOUL, members, and the room transcript but no MEMORY, USER, other documents, or direct chats as context, with explicit tool use still possible and visible; no migration. Open: whether a group may restrict a member below its direct chat policy. Amends 0047 items 10, 12, and 13, 0054 item 5, 0060 items 5 and 7, 0023, 0029, 0031, 0038, 0039, 0040, 0044, 0045, 0053 item 4, 0055 item 5, and 0062 item 8. |
@@ -3964,6 +3987,9 @@ These items are not decided. Do not treat any of them as a requirement.
 | Tool calls always counted and listed | proposed | Asked for by the user on 2026-12-22 ([0096](docs/adr/0096-tool-calls-always-counted-and-listed.md)): three or more tool calls no longer hidden, their number always shown, and changing and reading memory easy to see among them. Drafted, not owner-approved: the count also above one or two calls, a list open from the start that the user may close and that stays as left while it grows, `/memory link` and `/doc context` shown too, and fixed words that never tell what was read or saved; display only, with how bots speak, approvals, and the quiet `/room call` unchanged. Open: whether very long runs need a limit. Supersedes 0073 items 1, 2, and 5 and 0067 item 6 in part and amends 0048 items 3 and 5. The list open from the start superseded by 0108 (proposed). |
 | Tool call lists closed until opened | proposed | Asked for by the user on 2026-12-22 ([0108](docs/adr/0108-tool-call-lists-closed-until-opened.md)): every list of tool calls closed by default, and one opened by hand closed again after leaving the chat and coming back. Drafted, not owner-approved: what counts as leaving, namely another or a new chat, the chat list on a narrow screen, Settings, and the app or tab in the background, but not losing only the focus; and the user's choice holding while the chat stays in view, continued from 0096. Display only. Supersedes 0096 item 2 and 0100 item 6 in part. That pictures of steps stay visible superseded by 0154 (proposed). |
 | AI screenshots inside their tool call | proposed | Directed by the user on 2026-12-24 ([0154](docs/adr/0154-ai-screenshots-inside-their-tool-call.md)): a screenshot the AI takes no longer shows openly in the chat, but inside the tooling once that is opened, even if it takes opening twice. Drafted, not owner-approved: a closed line in the approval card for an approved call, and pictures hidden again when a list or step is closed. Display only; who receives the pictures, how long a page keeps them, images in chat, and approvals unchanged. Supersedes 0086 item 10 and 0108 item 4 in part and amends 0081 items 3 and 4. |
+| Several tool calls at once | proposed | Owner direction, 2026-12-29: run read-only tools in parallel and allow several `croffle` calls of one reply at once (OpenMausBot is a methodology reference only). [0302](docs/adr/0302-parallel-tool-calls.md) drafts, not owner-approved: lanes per node, screen, browser, platform and tool, at most 8 calls at once and 3 per node, and `call_id` on outcomes (migration `0132`). Every gate stays per call. In the app each step shows its own result and time in any order, and several show as running at once; outcomes without `call_id`, from older logs, are matched by order as before. Extends 0021, 0116 and 0158. Open: the numbers and lanes, Discord and Slack replies, and use with real CLIs. |
+| Background commands | proposed | Directed by the owner on 2026-12-29 ([0303](docs/adr/0303-background-commands.md)): a bot runs a command on a node while its turn goes on. Drafted, not owner-approved: the `/job` tool, 60 minutes per command, 4 at a time per bot and 8 per node, one automatic turn when a command ends unread, shown in the app as a one-line note, stopping when access is withdrawn, and the table `croffle.background_commands` (migration `0134`). Extends 0039 and 0045. Open: a list with Stop in the app, the limits, and channels. |
+| Resumed and nested delegation | proposed | Directed by the owner on 2026-12-29 ([0304](docs/adr/0304-resumed-and-nested-delegation.md)): delegated work resumes after an engine restart, and a bot that received delegated work may delegate again. Drafted, not owner-approved: one more start with a note, which the app shows too, at most 4 levels and 24 jobs per tree, no bot the work came through, the `waiting` state, the inherited sponsor, cancelling whole subtrees, and nested reports without notes, push or inbox (migration `0133`). Amends 0045 items 5 to 7. Open: the limits, and whether the app shows the tree. |
 | Stop replies that run away with tool calls | proposed | Directed by the user on 2026-12-24 ([0156](docs/adr/0156-stop-replies-that-run-away-with-tool-calls.md)), after one reply made 138 `/run` calls in 24 seconds: stop runaway replies whatever the cause. Drafted: refuse excess calls without a tool event, end with `ai_failed` `runaway`, count refusals toward 200 attempts per reply, and exclude denials from faults. Limits and display timing superseded in part by 0158. Open: a way to continue a long reply that was ended. |
 | Tool call bursts and chat rendering | proposed | The user wants both excessive calls and chat stutter fixed ([0158](docs/adr/0158-tool-call-bursts-and-chat-rendering.md)). Drafted, not owner-approved: 8 calls at once across tools, one more every 2 seconds; end on the third refusal, fourth consecutive fault or 201st attempt. Render rows only in open lists and group consecutive live tool updates about every 200 ms without delaying urgent events. Superseded in part by 0283 for native web operations. Open: the timing and limits, especially for legitimate quick batches. |
 | Native web operations outside the burst limit | proposed | Approved by the owner on 2026-12-29 ([0283](docs/adr/0283-native-web-operations-outside-the-burst-limit.md)): searches and reads by the AI CLI's own web tools are exempt from the burst limit and stay in the total of 200 calls per reply, since they have already run when the engine sees them and the first excess ended legitimate research. Drafted, not confirmed separately: their outcomes neither add to nor break a row of faults. A runaway of web operations alone stops only after 200. |
@@ -4201,7 +4227,7 @@ These items are not decided. Do not treat any of them as a requirement.
   several answering the same group message, names that
   message's `user` cursor in its `ai_started` text, and an automatic
   turn the cursor of the event that caused it (`scheduled`,
-  `check_back`, `bot_message`, `assignment`, or `report`). The app
+  `check_back`, `bot_message`, `assignment`, `report`, or `job_done`). The app
   shows a turn that called tools or took in steering as several
   messages with its tool steps or the steering message between them;
   it is still one turn.
@@ -4251,10 +4277,13 @@ These items are not decided. Do not treat any of them as a requirement.
   [0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
   proposed).
 - **automatic turn**: A turn no user message started: a scheduled
-  prompt, a check-back, a bot message, an assignment, or a report. It
+  prompt, a check-back, a bot message, an assignment, a report, or the
+  end of a **background command**. It
   cannot create, upgrade, or cancel schedules or start or cancel
-  handoffs
-  ([0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md),
+  handoffs, except that the turn that starts a delegated job may delegate
+  parts of it and cancel those
+  ([0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md) and
+  [0304](docs/adr/0304-resumed-and-nested-delegation.md),
   proposed), except cancel the repeating schedule that started it
   ([0286](docs/adr/0286-cancel-reminders-of-finished-work.md), proposed).
 - **follow-up**: A chat message sent while an earlier message of the
@@ -4495,7 +4524,13 @@ These items are not decided. Do not treat any of them as a requirement.
   is the actor of those turns, and revoking it drops what has not
   started
   ([0045](docs/adr/0045-check-back-reminders-and-work-between-bots.md),
-  proposed).
+  proposed). A delegated job may delegate parts of itself, so handoffs can
+  form a tree of at most 4 levels; the job is **waiting** until those have
+  ended ([0304](docs/adr/0304-resumed-and-nested-delegation.md), proposed).
+- **background command**: A shell command a bot starts on a node with
+  `/job`. It goes on after the turn, for up to 60 minutes, and ends with
+  the croffle program on that node. Not a **handoff** job
+  ([0303](docs/adr/0303-background-commands.md), proposed).
 - **document**: One note of one bot (USER, of no bot, is the one
   exception), stored as a row in the database:
   a Markdown body with front matter in separate fields (title, summary,

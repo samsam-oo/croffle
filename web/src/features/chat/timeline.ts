@@ -138,7 +138,8 @@ export type Item =
         | "scheduled"
         | "assignment"
         | "bot_message"
-        | "report";
+        | "report"
+        | "job_done";
       readonly text: string;
       /** Reveal the trigger when its automatic reply failed. */
       readonly replyFailed: boolean;
@@ -156,7 +157,7 @@ export type Item =
       readonly outcome: Outcome | null;
       /**
        * Milliseconds from its event to that of its outcome; left out when
-       * either has no time or the outcome may be another step's.
+       * either has no time or the outcome, naming no step, may be another's.
        */
       readonly elapsedMs?: number;
       /**
@@ -171,7 +172,7 @@ export type Item =
       readonly interrupted: "stopped" | "failed" | null;
       /**
        * It ran, or may have, at the same time as a shell command or as one
-       * itself, so which outcome is its own is not known.
+       * itself, so which outcome is its own is not known: none named it.
        */
       readonly unclear: boolean;
     }
@@ -202,10 +203,10 @@ interface Segment {
 }
 
 /**
- * The steps of a bot's turn that still owe a result. A result does not name
- * its step, so while a shell command runs alongside another step none is
- * attributed: the output of an old `/run` could show as another step's, or
- * a failure as a success.
+ * The steps of a bot's turn that still owe a result. A result of an older
+ * log does not name its step, so while a shell command runs alongside
+ * another step none is attributed: the output of an old `/run` could show as
+ * another step's, or a failure as a success.
  */
 interface Owed {
   /** Where the steps are among the items; `QUIET` for a quiet one. */
@@ -227,9 +228,9 @@ interface Owed {
 
 /**
  * Times the latest step of a bot's turn, and keeps the outcomes of steps that
- * overlapped. Outcomes do not name their step, so one is timed only when no
- * earlier step could still have logged it: after steps that overlapped, not
- * until each of them has answered.
+ * overlapped, in older logs, whose outcomes do not name their step: one is
+ * timed only when no earlier step could still have logged it, so after steps
+ * that overlapped, not until each of them has answered.
  */
 interface Clock {
   /** Where the steps are that ran since none owed an outcome, or `QUIET`. */
@@ -248,6 +249,22 @@ interface Clock {
 
 /** Stands for the place of a quiet step, which is not among the items. */
 const QUIET = -1;
+
+/** A step as logged, for the outcome that names it. */
+interface Call {
+  /** Without an outcome. */
+  readonly step: Tool;
+  /** Where it is among the items, or `QUIET`. */
+  readonly index: number;
+  /** When it was logged, or 0 when it cannot be timed from there. */
+  readonly began: bigint;
+}
+
+/** Whether the engine logs what became of `step` also when it succeeded. */
+function answers({ action, detail }: Tool): boolean {
+  // A memory step answers only where the engine names its scope.
+  return !toolKind(action).silent || detail?.scope !== undefined;
+}
 
 /**
  * An open AI turn of the session being built. A group's members addressed
@@ -280,8 +297,12 @@ interface Turn {
   slot: number;
   /** Cursor of its latest `ai_delta` piece, or "" before one. */
   lastDelta: string;
-  /** Its tool calls without an outcome that may still get one. */
+  /** Its tool calls without an outcome that may still get one, in order. */
   readonly pending: number[];
+  /** How many of `pending`, the first ones, another step was logged after. */
+  passed: number;
+  /** Whether an outcome named its step, so its steps may run side by side. */
+  named: boolean;
   /**
    * Its latest quiet step still waiting, not yet in the conversation: it
    * splits nothing unless it fails or the turn ends before it answers.
@@ -308,6 +329,14 @@ interface Reader {
  * pieces did; a turn logged before those markers splits at the pieces that
  * had arrived. In a group chat, with its `participants`, a command is read
  * after the leading mentions, the way the engine reads it.
+ *
+ * Steps of one turn may run at the same time. An outcome with a `call_id`
+ * answers the step at that cursor, in whatever order they come in and
+ * whatever was logged since; when that step lies before the log, it shows
+ * nothing. One without, from an older engine, answers a step by their order,
+ * where that tells which. A step shows as running until its outcome, words
+ * after it or the end of its turn, but one that logs no success only until
+ * the next step.
  *
  * An open turn always has exactly one `streaming` message, its latest: below
  * a tool call or approval it waits there, empty, from the moment the step is
@@ -371,6 +400,10 @@ function readLog(
   const owing = new Map<bigint, Owed>();
   // Each bot's clock, kept as long as what its steps owe.
   const clocks = new Map<bigint, Clock>();
+  // Every step by its cursor, for the outcome that names it.
+  const calls = new Map<bigint, Call>();
+  // Each bot's steps logged outside any turn since its last one.
+  const loose = new Map<bigint, number[]>();
   // The empty place right below each chat message, by its cursor, and the
   // bot it asked: a turn that takes the message in goes on there.
   const below = new Map<string, { index: number; readonly botId: bigint }>();
@@ -417,6 +450,13 @@ function readLog(
     fallbacks: [],
     beforeStep: false,
   });
+  /** Marks the call at `index` as one no outcome is coming for. */
+  const rest = (index: number, interrupted: Tool["interrupted"]) => {
+    const call = items[index];
+    if (call?.type === "tool" && call.outcome === null) {
+      items[index] = { ...call, settled: true, interrupted };
+    }
+  };
   const begin = (
     key: string,
     started: bigint,
@@ -424,13 +464,12 @@ function readLog(
     aligned: boolean,
     cause: number,
   ): Turn => {
-    // A call logged outside any turn of the bot gets no outcome once the
-    // bot goes on.
-    const loose = tools.get(botId);
-    const call = loose === undefined ? undefined : items[loose];
-    if (loose !== undefined && call?.type === "tool" && call.outcome === null) {
-      items[loose] = { ...call, settled: true };
+    // Calls logged outside any turn of the bot get no outcome once the bot
+    // goes on.
+    for (const index of loose.get(botId) ?? []) {
+      rest(index, null);
     }
+    loose.delete(botId);
     items.push(reply(key, { turn: started, botId }));
     const first: Segment = { index: items.length - 1, start: 0, end: null };
     const current: Turn = {
@@ -448,6 +487,8 @@ function readLog(
       slot: -1,
       lastDelta: "",
       pending: [],
+      passed: 0,
+      named: false,
       quiet: null,
     };
     turns.set(botId, current);
@@ -470,17 +511,35 @@ function readLog(
     current.base = base;
     current.aligned = true;
   };
-  // An earlier tool call gets no outcome once its turn went on or ended; a
-  // quiet step that went on answered, and stays out of sight.
-  const settle = (current: Turn, interrupted: Tool["interrupted"] = null) => {
+  /**
+   * An earlier tool call gets no outcome once its turn ended or went on to
+   * `words`; a quiet step that went on answered, and stays out of sight.
+   * Past another `step`, or past words where outcomes name their step, one
+   * that logs its success still runs.
+   */
+  const settle = (
+    current: Turn,
+    by: "step" | "words" | "end",
+    interrupted: Tool["interrupted"] = null,
+  ) => {
     current.quiet = null;
-    for (const index of current.pending) {
+    const running = current.pending.filter((index) => {
       const call = items[index];
-      if (call?.type === "tool" && call.outcome === null) {
-        items[index] = { ...call, settled: true, interrupted };
+      return (
+        by !== "end" &&
+        (by === "step" || current.named) &&
+        call?.type === "tool" &&
+        call.outcome === null &&
+        answers(call)
+      );
+    });
+    for (const index of current.pending) {
+      if (!running.includes(index)) {
+        rest(index, interrupted);
       }
     }
-    current.pending.length = 0;
+    current.pending.splice(0, Infinity, ...running);
+    current.passed = running.length;
   };
   /**
    * Starts timing the step at `index`, logged at `began`; `answers` tells
@@ -689,6 +748,63 @@ function readLog(
     }
     return at !== QUIET;
   };
+  /**
+   * Gives the step that `event` names its outcome, whichever others run. The
+   * bot's outcomes need no telling apart then, so what its steps owe by
+   * their order is let go.
+   */
+  const finish = (
+    { text, actorId, botId, callId, createdAtMs: ended }: ChatEvent,
+    kind: Outcome["kind"],
+  ) => {
+    const current = turns.get(botId);
+    if (current !== undefined) {
+      current.named = true;
+    }
+    for (const index of owing.get(botId)?.steps ?? []) {
+      const owed = items[index];
+      if (owed?.type === "tool") {
+        items[index] = { ...owed, unclear: false };
+      }
+    }
+    owing.delete(botId);
+    clocks.delete(botId);
+    const call = calls.get(callId);
+    if (call === undefined) {
+      return;
+    }
+    const { step, index, began } = call;
+    const channel = parseChannelCommand(step.action) !== null;
+    const answered: Tool = {
+      ...step,
+      outcome: { kind, text, actorId, channel },
+      ...(began > 0n && ended >= began
+        ? { elapsedMs: Number(ended - began) }
+        : {}),
+    };
+    if (index === QUIET) {
+      calls.delete(callId);
+      if (current?.quiet?.key === step.key) {
+        current.quiet = null;
+      }
+      if (kind === "error") {
+        if (current === undefined) {
+          items.push(answered);
+        } else {
+          separate(current, answered);
+        }
+      }
+      return;
+    }
+    if (tools.get(botId) === index) {
+      tools.delete(botId);
+    }
+    const shown = items[index];
+    if (shown?.type === "tool") {
+      const { settled, interrupted } = shown;
+      items[index] = { ...answered, settled, interrupted };
+    }
+  };
   // A split with no tool call or approval after it (the call was invalid and
   // logged nothing, or is a quiet step that shows nothing) joins its words
   // back to the message before.
@@ -735,7 +851,7 @@ function readLog(
   const separate = (current: Turn, item: Item | null): number => {
     // Images and questions may come in while a step still runs.
     if (item !== null && item.type !== "images" && item.type !== "ask") {
-      settle(current);
+      settle(current, "step");
     }
     const segment = current.last;
     if (current.split === null && !current.splitBefore) {
@@ -821,9 +937,10 @@ function readLog(
         : null;
     // A quiet step its turn ended before shows, as any call cut short does.
     if (current.quiet !== null && interrupted !== null) {
+      calls.delete(BigInt(current.quiet.key));
       separate(current, { ...current.quiet, settled: true, interrupted });
     }
-    settle(current, interrupted);
+    settle(current, "end", interrupted);
     const whole = done ? current.parts + stored : null;
     let source = current.streamed;
     let from = current.base;
@@ -920,6 +1037,7 @@ function readLog(
       case "assignment":
       case "bot_message":
       case "report":
+      case "job_done":
         items.push({ type: "automation", key, kind, text, replyFailed: false });
         break;
       case "ai_started":
@@ -943,7 +1061,7 @@ function readLog(
         break;
       case "ai_delta": {
         const current = open(key, botId);
-        settle(current);
+        settle(current, "words");
         current.streamed += text;
         current.lastDelta = key;
         if (current.split !== null && arrived(current) > current.split.start) {
@@ -957,7 +1075,7 @@ function readLog(
         }
         const offset = Number(text);
         const current = open(key, botId);
-        settle(current);
+        settle(current, "words");
         if (!current.aligned) {
           // Held-back words may still be on their way; at most they shift
           // where a turn cut at the front starts.
@@ -1098,13 +1216,14 @@ function readLog(
           items.push(call);
           index = items.length - 1;
           tools.set(botId, index);
+          loose.set(botId, [...(loose.get(botId) ?? []), index]);
           if (quiet(action)) {
             silent.add(key);
           }
         } else if (quiet(action)) {
           // A quiet step splits nothing while it runs or once it answers:
           // the words go on in the same message.
-          settle(current);
+          settle(current, "step");
           current.quiet = call;
           tools.delete(botId);
         } else {
@@ -1112,14 +1231,12 @@ function readLog(
           tools.set(botId, index);
           current.pending.push(index);
         }
-        const kind = toolKind(action);
-        // A memory step answers only where the engine names its scope.
-        const answers = !kind.silent || detail?.scope !== undefined;
         // Providers report web steps at completion. Match their outcomes,
         // but the log has no start time from which to measure a duration.
         const began = action.startsWith("/web ") ? 0n : event.createdAtMs;
-        start(botId, index, answers, began);
-        owe(botId, index, action, kind);
+        calls.set(event.cursor, { step: call, index, began });
+        start(botId, index, answers(call), began);
+        owe(botId, index, action, toolKind(action));
         break;
       }
       case "approval_requested": {
@@ -1186,10 +1303,20 @@ function readLog(
       }
       case "result":
       case "error": {
-        // An outcome answers the latest call of the bot that ran it. A
-        // quiet step that failed shows like any call; one that answered
-        // stays out of sight.
+        if (approvalId === 0n && event.callId !== 0n) {
+          finish(event, kind);
+          break;
+        }
+        // Without a name, an outcome answers the latest call of the bot that
+        // ran it. A quiet step that failed shows like any call; one that
+        // answered stays out of sight.
         const step = approvalId === 0n ? turns.get(botId) : undefined;
+        if (step !== undefined && !step.named) {
+          for (const index of step.pending.splice(0, step.passed)) {
+            rest(index, null);
+          }
+          step.passed = 0;
+        }
         const at = approvalId === 0n ? tools.get(botId) : undefined;
         const call = at === undefined ? undefined : items[at];
         const waiting = (step?.quiet ?? null) === null ? at : QUIET;

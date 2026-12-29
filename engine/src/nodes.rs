@@ -82,6 +82,8 @@
 //! [`mcp`] has a node call the MCP servers registered for it. Only the
 //! final answer of such a call may be an `mcp_result` frame; one for any
 //! other task ends the link.
+//! [`commands`] starts, reads, and stops commands that a node runs in the
+//! background; stopping one is the only call that needs no grant.
 //! [`Hub::approved`] and [`Hub::tools`] tell the agent which approved
 //! nodes its bot can reach and which known [`TOOLS`] they offer, the latter by
 //! an MCP `tools/list` task with the same checks and bounds as a
@@ -129,6 +131,7 @@ mod import;
 pub(crate) use import::bot_import;
 
 pub mod browser;
+pub(crate) mod commands;
 pub(crate) mod mcp;
 pub(crate) mod observe;
 mod providers;
@@ -181,8 +184,11 @@ pub const SCOPES_HEADER: &str = "x-croffle-scopes";
 
 /// The MCP tools a node may offer, with the scopes each needs, in the
 /// order [`Hub::tools`] answers them. Other tool names are ignored.
-pub const TOOLS: [(&str, u32); 6] = [
+pub const TOOLS: [(&str, u32); 9] = [
     ("shell", SHELL),
+    ("shell_start", SHELL),
+    ("shell_poll", SHELL),
+    ("shell_stop", SHELL),
     ("read_file", FILES),
     ("write_file", FILES),
     ("computer", SCREEN),

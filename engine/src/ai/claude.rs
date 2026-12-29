@@ -54,6 +54,14 @@
 //! model; tool calls are answered while the output is still read, so
 //! steering and the rest of the reply never wait for an approval.
 //!
+//! The CLI runs the tool calls of one message at the same time only where
+//! each tool is annotated with `readOnlyHint`, so the `croffle` tool of an
+//! app chat turn carries it. It is a hint for the CLI's scheduling and says
+//! nothing about what an action does: the engine alone orders the calls
+//! that could affect each other and gates every one of them. Its only other
+//! documented effects concern permission modes and transports no turn uses
+//! (see ADR 0302).
+//!
 //! A call's answer is one MCP `text` block and, for a screen or browser
 //! action that captured one, an `image` block (base64 `data` and
 //! `mimeType`) after it, moved into the reply rather than copied. The CLI
@@ -502,7 +510,14 @@ async fn mcp(message: &Value, turn: &Turn<'_>) -> Value {
             "capabilities": {"tools": {}},
             "serverInfo": {"name": SERVER, "version": "1.0.0"},
         }),
-        Some("tools/list") => json!({"tools": [turn.offered(SERVER)]}),
+        Some("tools/list") => {
+            let mut tool = turn.offered(SERVER);
+            if turn.app_context() {
+                // Lets the CLI send calls together; see the module docs.
+                tool["annotations"] = json!({"readOnlyHint": true});
+            }
+            json!({"tools": [tool]})
+        }
         Some("tools/call") => call(&message["params"], turn).await,
         Some("ping") => json!({}),
         // Notifications and responses carry no id and get a bare
@@ -857,6 +872,7 @@ mod tests {
         assert_eq!(tools.as_array().map(Vec::len), Some(1));
         assert_eq!(tools[0]["name"], "croffle");
         assert_eq!(tools[0]["description"], crate::ai::APP_DESCRIPTION);
+        assert_eq!(tools[0]["annotations"], json!({"readOnlyHint": true}));
 
         let mut channel = Turn::new("hi", "", None, &tx, crate::ai::IDLE);
         channel.channel = true;
@@ -869,6 +885,7 @@ mod tests {
             list["result"]["tools"][0]["description"],
             crate::ai::CHANNEL_DESCRIPTION
         );
+        assert!(list["result"]["tools"][0]["annotations"].is_null());
 
         let other = control(
             &json!({"type": "control_request", "request_id": "r2", "request": {

@@ -250,6 +250,7 @@ impl Caller {
             turn: self.turn,
             approval_mode: ApprovalMode::Manual,
             calls: None,
+            call: None,
         }
     }
 }

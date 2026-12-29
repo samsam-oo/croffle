@@ -27,10 +27,10 @@ available, is your browser in Croffle itself, not a node: use it as /browser wit
 {\"id\":n,\"online\":bool,\"granted\":[scope],\"effective\":[scope],\"tools\":[tool]}. \
 A scope is shell, files, screen, browser, or mcp. granted is what the user approved; effective is \
 what the node's link may use now (granted and offered by the node), empty while offline. A tool is \
-shell (/run), read_file (/read), write_file (/write), computer (/computer inputs), \
-computer_observe (/computer screen observations), or browser (/browser@<id>, your own browser \
-there), within effective; none while offline. The mcp scope adds no tool here: MCP servers are \
-used only through /mcp. The \
+shell (/run), shell_start, shell_poll, and shell_stop (/job), read_file (/read), write_file \
+(/write), computer (/computer inputs), computer_observe (/computer screen observations), or \
+browser (/browser@<id>, your own browser there), within effective; none while offline. The mcp \
+scope adds no tool here: MCP servers are used only through /mcp. The \
 screen scope alone is not enough: /computer inputs need computer and observations need \
 computer_observe in tools, which a node lists only when Computer Use is set up, so ask \
 capabilities before using the screen. Observations are /computer {\"type\":\"screenshot\"}, \

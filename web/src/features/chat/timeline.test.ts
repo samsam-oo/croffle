@@ -26,6 +26,8 @@ function event(
     botId?: bigint;
     approvalId?: bigint;
     actorId?: bigint;
+    /** The step an outcome names; 0 for none, as in older logs. */
+    callId?: number;
     /** When it was logged; 0 when not known. */
     at?: number;
   } = {},
@@ -37,6 +39,7 @@ function event(
     sessionId: SESSION,
     actorId: fields.actorId ?? 3n,
     approvalId: fields.approvalId ?? 0n,
+    callId: BigInt(fields.callId ?? 0),
     createdAtMs: BigInt(fields.at ?? 0),
     text,
   });
@@ -383,10 +386,7 @@ describe("buildTimeline", () => {
   });
 
   it("settles a call that logs no outcome once its turn goes on or ends", () => {
-    const start = [
-      event(1, "ai_started"),
-      event(2, "ai_tool", "/doc read notes"),
-    ];
+    const start = [event(1, "ai_started"), event(2, "ai_tool", "/doc read")];
     const tool = (items: readonly Item[]) =>
       items.find((item) => item.type === "tool");
     expect(tool(timeline(start))).toMatchObject({
@@ -1765,6 +1765,246 @@ describe("buildTimeline with tool times", () => {
         ["/mcp call", "ok", 400],
       ]);
     });
+  });
+});
+
+describe("buildTimeline with outcomes that name their step", () => {
+  /** Each step's outcome, time, and whether it still shows as running. */
+  const steps = (items: readonly Item[]) =>
+    items.flatMap((item) =>
+      item.type === "tool"
+        ? [
+            [
+              item.key,
+              item.outcome?.text ?? null,
+              item.elapsedMs,
+              item.outcome === null && !item.settled,
+            ],
+          ]
+        : [],
+    );
+  const memory = '/memory read {"scope":"user"}';
+
+  it("gives overlapping steps their own outcomes and times in any order", () => {
+    const both = [
+      event(1, "ai_started"),
+      event(2, "ai_tool", "/shell tests", { at: 1000 }),
+      event(3, "ai_tool", "/read notes.txt", { at: 1100 }),
+    ];
+    expect(steps(timeline(both))).toEqual([
+      ["2", null, undefined, true],
+      ["3", null, undefined, true],
+    ]);
+    const one = [...both, event(4, "result", "milk", { callId: 3, at: 1300 })];
+    expect(steps(timeline(one))).toEqual([
+      ["2", null, undefined, true],
+      ["3", "milk", 200, false],
+    ]);
+    expect(activityOf(timeline(one))).toBe("running");
+    // A step or words that come in meanwhile end neither.
+    const more = [
+      ...one,
+      event(5, "ai_tool", "/task list", { at: 1400 }),
+      event(6, "ai_delta", "Still testing."),
+    ];
+    expect(steps(timeline(more))).toEqual([
+      ["2", null, undefined, true],
+      ["3", "milk", 200, false],
+      ["5", null, undefined, true],
+    ]);
+    const all = [
+      ...more,
+      event(7, "result", "ok", { callId: 5, at: 1500 }),
+      event(8, "result", "Command succeeded", { callId: 2, at: 4000 }),
+    ];
+    const ending = event(9, "assistant", "Still testing.");
+    for (const log of [all, [...all, ending], compacted(all, ending)]) {
+      const items = timeline(log);
+      expect(steps(items)).toEqual([
+        ["2", "Command succeeded", 3000, false],
+        ["3", "milk", 200, false],
+        ["5", "ok", 100, false],
+      ]);
+      expect(items.some((item) => item.type === "outcome")).toBe(false);
+      expect(items.some((item) => item.type === "tool" && item.unclear)).toBe(
+        false,
+      );
+    }
+  });
+
+  it("keeps a failure among overlapping steps on the step that failed", () => {
+    const items = timeline([
+      event(1, "ai_started"),
+      event(2, "ai_tool", "/shell build", { at: 1000 }),
+      event(3, "ai_tool", "/mcp call", { at: 1010 }),
+      event(4, "ai_tool", "/read notes.txt", { at: 1020 }),
+      event(5, "error", "forbidden", { callId: 3, at: 1050 }),
+      event(6, "result", "milk", { callId: 4, at: 1100 }),
+      event(7, "result", "Command succeeded", { callId: 2, at: 1900 }),
+      event(8, "assistant", "Done."),
+    ]);
+    expect(
+      items.flatMap((item) =>
+        item.type === "tool"
+          ? [[item.outcome?.kind, item.outcome?.text, item.elapsedMs]]
+          : [],
+      ),
+    ).toEqual([
+      ["result", "Command succeeded", 900],
+      ["error", "forbidden", 40],
+      ["result", "milk", 80],
+    ]);
+  });
+
+  it("keeps quiet memory and document steps apart from a shell command", () => {
+    const items = timeline([
+      event(1, "ai_started"),
+      event(2, "ai_tool", "/shell tests", { at: 1000 }),
+      event(3, "ai_tool", memory, { at: 1010 }),
+      event(4, "ai_tool", "/doc read", { at: 1020 }),
+      event(5, "error", "conflict", { callId: 4, at: 1030 }),
+      event(6, "result", "Command failed", { callId: 2, at: 1500 }),
+      event(7, "result", "ok", { callId: 3, at: 1600 }),
+      event(8, "assistant", "Done."),
+    ]);
+    expect(steps(items)).toEqual([
+      ["2", "Command failed", 500, false],
+      ["3", "ok", 590, false],
+      ["4", "conflict", 10, false],
+    ]);
+  });
+
+  it("shows a refused call of other members beside a running step", () => {
+    const start = [
+      event(1, "ai_started"),
+      event(2, "ai_tool", "/shell tests"),
+      event(3, "ai_tool", "/room call 2"),
+    ];
+    const refused = timeline([
+      ...start,
+      event(4, "error", "forbidden", { callId: 3 }),
+    ]);
+    expect(steps(refused)).toEqual([
+      ["2", null, undefined, true],
+      ["3", "forbidden", undefined, false],
+    ]);
+    const answered = timeline([
+      ...start,
+      event(4, "result", "ok", { callId: 3 }),
+      event(5, "ai_cancelled"),
+    ]);
+    // It answered, so the stop does not bring it into sight.
+    expect(shown(answered)).toEqual([
+      ["2", "tool", "/shell tests"],
+      ["1", "stopped", ""],
+    ]);
+    expect(answered[0]).toMatchObject({ interrupted: "stopped" });
+  });
+
+  it("shows no outcome whose step is not loaded, and each once it is", () => {
+    const log = [
+      event(1, "ai_started"),
+      event(2, "ai_tool", "/shell tests", { at: 1000 }),
+      event(3, "ai_tool", "/read notes.txt", { at: 1100 }),
+      event(4, "error", "unavailable", { callId: 2, at: 1200 }),
+      event(5, "result", "milk", { callId: 3, at: 1300 }),
+      event(6, "assistant", "Done."),
+    ];
+    // Never given to the one step that is loaded.
+    expect(steps(timeline(log.slice(2, 4)))).toEqual([
+      ["3", null, undefined, true],
+    ]);
+    expect(shown(timeline(log.slice(2)))).toEqual([
+      ["3", "tool", "/read notes.txt"],
+      ["6", "done", "Done."],
+    ]);
+    expect(shown(timeline(log.slice(3)))).toEqual([["6", "done", "Done."]]);
+    expect(steps(timeline(log))).toEqual([
+      ["2", "unavailable", 200, false],
+      ["3", "milk", 200, false],
+    ]);
+  });
+
+  it("clips every step of a stretch whose outcomes are past it", () => {
+    const log = [
+      event(1, "ai_started"),
+      event(2, "ai_tool", "/shell tests"),
+      event(3, "ai_tool", "/read notes.txt"),
+    ];
+    const { clipped } = settleArchive(timeline(log), []);
+    expect([...clipped]).toEqual(["2", "3"]);
+  });
+
+  it("stops every step still running with its turn", () => {
+    const items = timeline([
+      event(1, "ai_started"),
+      event(2, "ai_tool", "/shell tests"),
+      event(3, "ai_tool", "/read notes.txt"),
+      event(4, "ai_cancelled"),
+    ]);
+    expect(
+      items.flatMap((item) => (item.type === "tool" ? item.interrupted : [])),
+    ).toEqual(["stopped", "stopped"]);
+  });
+
+  it("reads turns of older logs beside newer ones by their order as before", () => {
+    /** Two overlapping steps, their outcomes the other way around. */
+    const turn = (first: number, named: boolean) => [
+      event(first, "ai_started"),
+      event(first + 1, "ai_tool", "/shell tests", { at: 1000 }),
+      event(first + 2, "ai_tool", "/read notes.txt", { at: 1100 }),
+      event(first + 3, "result", "milk", {
+        callId: named ? first + 2 : 0,
+        at: 1200,
+      }),
+      event(first + 4, "result", "Command succeeded", {
+        callId: named ? first + 1 : 0,
+        at: 1300,
+      }),
+      event(first + 5, "ai_tool", "/task list", { at: 2000 }),
+      event(first + 6, "result", "ok", {
+        callId: named ? first + 5 : 0,
+        at: 2100,
+      }),
+      event(first + 7, "assistant", "Done."),
+    ];
+    const old = steps(timeline(turn(1, false)));
+    // Which of the two an old result is of cannot be told.
+    expect(old).toEqual([
+      ["2", null, undefined, false],
+      ["3", null, undefined, false],
+      ["6", "ok", 100, false],
+    ]);
+    const items = timeline([
+      ...turn(1, false),
+      ...turn(11, true),
+      ...turn(21, false),
+    ]);
+    expect(steps(items)).toEqual([
+      ...old,
+      ["12", "Command succeeded", 300, false],
+      ["13", "milk", 100, false],
+      ["16", "ok", 100, false],
+      ...old.map(([key, ...rest]) => [String(Number(key) + 20), ...rest]),
+    ]);
+  });
+
+  it("answers each bot's steps while members answer at once", () => {
+    const [ada, bo] = [{ botId: 2n }, { botId: 3n }];
+    const items = timeline([
+      event(1, "ai_started", "", ada),
+      event(2, "ai_started", "", bo),
+      event(3, "ai_tool", "/shell tests", ada),
+      event(4, "ai_tool", "/shell build", bo),
+      event(5, "ai_tool", "/task list", ada),
+      event(6, "result", "Command failed", { ...bo, callId: 4 }),
+      event(7, "result", "Command succeeded", { ...ada, callId: 3 }),
+    ]);
+    expect(steps(items)).toEqual([
+      ["3", "Command succeeded", undefined, false],
+      ["4", "Command failed", undefined, false],
+      ["5", null, undefined, true],
+    ]);
   });
 });
 

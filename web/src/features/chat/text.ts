@@ -158,6 +158,37 @@ export function parseCall(text: string): Action | null {
     : { verb: "browser", node: node ?? null, target, contents: null };
 }
 
+/**
+ * The command an `approval_requested` text asks to run in the background, as
+ * a node action; null when it is something else. The text must read exactly
+ * as the engine writes it, so that nothing in it goes unshown.
+ */
+export function parseJobStart(text: string): Action | null {
+  const [, json] = /^\/job (\{.*\})$/su.exec(text) ?? [];
+  if (json === undefined) {
+    return null;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("node" in value && "command" in value)
+  ) {
+    return null;
+  }
+  const { node, command } = value;
+  return Number.isSafeInteger(node) &&
+    typeof command === "string" &&
+    JSON.stringify({ op: "start", node, command }) === json
+    ? { verb: "run", node: String(node), target: command, contents: null }
+    : null;
+}
+
 /** Whether `action` runs in the default browser, which is on no node. */
 export function onDefaultBrowser(action: Action | null): boolean {
   return action?.verb === "browser" && action.node === null;
@@ -225,10 +256,15 @@ export function parseChannelCommand(text: string): ChannelCommand | null {
     : null;
 }
 
-/** How the engine names the other bot at the start of a handoff's text. */
+/**
+ * How the engine names the other bot at the start of a handoff's text, which
+ * follows a line of its own when a restart cut the work off (`isResumed`).
+ */
 const HANDOFF: Readonly<Record<string, RegExp>> = {
-  bot_message: /^(Message from bot )(.+) \(#([1-9]\d*)\)(?=:(?:\n|$))/u,
-  assignment: /^(Assigned by bot )(.+) \(#([1-9]\d*)\)(?=; )/u,
+  bot_message:
+    /^((?:Resumed after a restart\.\n\n)?Message from bot )(.+) \(#([1-9]\d*)\)(?=:(?:\n|$))/u,
+  assignment:
+    /^((?:Resumed after a restart\.\n\n)?Assigned by bot )(.+) \(#([1-9]\d*)\)(?=; )/u,
   // One line per bot; what each answered is quoted below it, after `> `.
   report: /^(\d+\. )(.+) \(#([1-9]\d*)\)(?=: )/gmu,
 };
@@ -251,6 +287,18 @@ export function handoffText(
         (_written, lead: string, name: string, id: string) =>
           `${lead}${labels.get(Number(id)) ?? name}`,
       );
+}
+
+/**
+ * Whether an automatic turn's `text` is of work between bots that an engine
+ * restart cut off and that started once more. Every other kind may hold the
+ * same words as the user's own.
+ */
+export function isResumed(kind: string, text: string): boolean {
+  return (
+    Object.hasOwn(HANDOFF, kind) &&
+    /^Resumed after a restart\.(?:\n|$)/u.test(text)
+  );
 }
 
 /** How many images a message has: "1 image", "3 images". */

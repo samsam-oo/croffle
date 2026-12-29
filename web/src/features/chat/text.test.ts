@@ -5,6 +5,7 @@ import {
   byteLength,
   errorMessage,
   handoffText,
+  isResumed,
   parseAction,
   parseCall,
   parseChannelCommand,
@@ -186,6 +187,29 @@ describe("handoffText", () => {
     ).toBe(
       "Results of the work delegated to 2 bots:\n\n1. Ada (1): done\n> 1. Bug (#2): fixed\n\n2. Ada (2): failed (limited)",
     );
+  });
+
+  it("names the bot of work that a restart cut off", () => {
+    const resumed = "Resumed after a restart.\n\n";
+    for (const [kind, written, read] of [
+      [
+        "bot_message",
+        "Message from bot Ada (#3):\n\nHi",
+        "Message from bot Ada (2):\n\nHi",
+      ],
+      [
+        "assignment",
+        "Assigned by bot Ada (#2); the result goes back to its chat.\n\nFix",
+        "Assigned by bot Ada (1); the result goes back to its chat.\n\nFix",
+      ],
+      ["report", "1. Ada (#2): done", "1. Ada (1): done"],
+    ] as const) {
+      expect(handoffText(kind, resumed + written, labels)).toBe(resumed + read);
+      expect(isResumed(kind, resumed + written)).toBe(true);
+      expect(isResumed(kind, written)).toBe(false);
+    }
+    expect(isResumed("check_back", resumed)).toBe(false);
+    expect(isResumed("report", "Resumed after a restart. Not so.")).toBe(false);
   });
 
   it("leaves the user's own notes alone", () => {

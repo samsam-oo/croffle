@@ -275,7 +275,7 @@ development container without credentials and are fixed in M7
   ([0065](adr/0065-steering-a-running-reply.md), proposed) is sent, once
   `turn/start` has returned the turn's ID, as `turn/steer` with the
   thread, `expectedTurnId` set to that turn, and the text as input, one
-  at a time, also while a croffle call waits for approval. A result
+  at a time, also while croffle calls run or wait for approval. A result
   naming that turn means taken; any JSON-RPC error (no active turn, a
   stale turn ID) means refused, and the reply is unaffected; a result
   naming another or no turn, or the process ending or going idle before
@@ -463,6 +463,13 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   or while Codex reports that it is generating an image, does
   not count as silence. There is no size cap below 4 MiB
   per reply; long replies are stored as several events.
+- **Several calls at once.** Calls the CLI sends together run at the same
+  time when they cannot affect each other, such as reads or changes on
+  different nodes. The others run in the order they came. At most 8 run at
+  once, 3 of them on one node. Claude Code sends calls together because the
+  tool carries `readOnlyHint`, which is only a scheduling hint; Codex does
+  so by itself. Replies in Discord and Slack still run one call at a time
+  ([0302](adr/0302-parallel-tool-calls.md), proposed).
 - **Too many tool calls.** A reply starts with room for 8 `croffle` calls
   across all tools and regains one every 2 seconds, up to 8.
   An excess `croffle` call does not run or leave a tool event; the CLI
@@ -479,7 +486,7 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   operation leaves no step
   ([ADR 0283](adr/0283-native-web-operations-outside-the-burst-limit.md),
   proposed). When a reply ends this way, the engine
-  stops the CLI as "Stop" does, drops the calls still waiting, keeps the
+  stops the CLI as "Stop" does, drops the calls running or still waiting, keeps the
   text written so far, tries no other account, and answers your next
   message. The app says "The reply was stopped because it called tools too
   many times." Each reply counts for itself, also in a group, a schedule,
@@ -571,7 +578,9 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   `/history`, `/task`, `/skill`, `/nodes`, and the safe use of node and
   channel tools, and, since
   [ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md),
-  check-back reminders and `/bots`; it is guidance the model may still
+  check-back reminders and `/bots`, and, since
+  [ADR 0303](adr/0303-background-commands.md), `/job`; it is guidance the
+  model may still
   not follow ([documents.md](documents.md#built-in-memory-skill)). Since
   [ADR 0135](adr/0135-built-in-guides-read-when-needed.md) (proposed) this
   text and the `croffle` tool's description are short in app chats, and the
@@ -657,9 +666,15 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   with `/bots` ([documents.md](documents.md#agent-tool-bots)). Each
   target runs a turn in its primary chat on its own model order and
   accounts; once all delegated turns have ended, the source chat runs
-  one report turn. A delegation therefore costs up to five turns of
-  quota. At most 4 automatic turns of all kinds (scheduled prompts,
-  check-backs, and bot work) run at once per workspace.
+  one report turn. A delegation costs up to five turns, or more when a
+  target delegates parts of its job: up to 24 jobs and their report turns
+  per request ([ADR 0304](adr/0304-resumed-and-nested-delegation.md),
+  proposed). A turn cut by an engine restart is run once more
+  unless it may have sent something outside. At most 4
+  automatic turns of all kinds (scheduled prompts,
+  check-backs, bot work, and ended
+  [background commands](documents.md#agent-tool-job)) run at once per
+  workspace.
 
 ### Context in long chats
 
@@ -1332,7 +1347,7 @@ when you press Enter or leave it
    the defaults, shows "Custom" ([ADR 0241](adr/0241-approval-mode-for-all-nine-categories.md),
    proposed). Directly below it is one Auto or
    Manual choice each for "Commands and files" (risky `/run`, `/read`,
-   `/write`), "MCP tools" (every `/mcp call`, app accounts included, and
+   `/write`, `/job start`), "MCP tools" (every `/mcp call`, app accounts included, and
    listing the tools of a server entered as a command), "MCP setup" (adding
    MCP servers, choosing their bots, reading integration settings and
    renaming app accounts; see [which requests skip the card](documents.md#mcp-setup-without-a-card),
@@ -1605,7 +1620,8 @@ Every turn writes events to `croffle.events`, which every device receives:
 | Kind | Text | When |
 | --- | --- | --- |
 | `user` | your message; empty for images without text (`image_count` is their number) | you send |
-| `ai_started` | empty, the cursor of its `user` event for a follow-up, a group batch, or a group member brought in or asked by a reply, or of the event that started an automatic turn (`scheduled`, `check_back`, `bot_message`, `assignment`, or `report`) | the turn starts; its cursor identifies the turn |
+| `ai_started` | empty, the cursor of its `user` event for a follow-up, a group batch, or a group member brought in or asked by a reply, or of the event that started an automatic turn (`scheduled`, `check_back`, `bot_message`, `assignment`, `report`, or `job_done`) | the turn starts; its cursor identifies the turn |
+| `job_done` | `Background command <id> succeeded`, `… failed`, `… was stopped`, or `… was lost` | a background command ended and its bot had not read that yet; an automatic turn follows |
 | `ai_fallback` | `codex:<id>` or `claude:<id>` | the engine starts the next step's account (a step skipped as signed out writes none) |
 | `ai_delta` | a piece of the reply (≤ 16 KiB) | while the CLI writes |
 | `ai_steered` | `<user cursor>:<offset>`: the steering message's `user` cursor and the reply's UTF-16 length at that point, counted like `ai_boundary` below | the CLI took a steering message into the running turn |
@@ -1623,7 +1639,7 @@ minutes, or ran for 1 hour), `interrupted` (the engine process stopped,
 crashed, or was killed during the turn; written when the next engine
 starts, without running any tool call again,
 [0048](adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md),
-proposed),
+proposed; bot work then starts once more in a new turn),
 `unauthorized` (the bot is not connected, no signed-in account in the
 order, or the device was
 revoked), `limited` (every account rate limited or out of quota, or the
@@ -1666,8 +1682,14 @@ that turn's `ai_started`, with the approving device as actor
 (proposed) a waking reminder writes `check_back` (its note) and work
 between bots writes `bot_message` or `assignment` (the brief, in the
 target's chat) and `report` (in the source chat), each followed by its
-turn's `ai_started`, with the handoff's approving device as actor. A
+turn's `ai_started`, with the handoff's approving device as actor. The
+text of bot work that starts once more after a restart begins with the line
+`Resumed after a restart.`
+([0304](adr/0304-resumed-and-nested-delegation.md), proposed). A
 `reminder` comes only from a reminder created before migration `0025`.
+The end of a background command that the bot has not read writes
+`job_done`, then its turn's `ai_started`, with the device the command ran
+for as actor ([0303](adr/0303-background-commands.md), proposed).
 
 croffle tool calls interleave with these:
 
@@ -1682,6 +1704,17 @@ croffle tool calls interleave with these:
 | `result` | the node's output; for a `/run` logged as `/shell <op>` only `Command succeeded`, `Command failed`, or `Command finished` (no recognized exit status); for a `/computer` input to a window only `Window input done` or `error: action failed` ([0086](adr/0086-continue-work-in-the-same-window-and-tab.md), proposed); for JSON tools a fixed text such as `ok`, or `MCP tool failed` when an MCP tool reports a failure of its own | the command ran |
 | `ai_screen` | `<ai_started cursor>:<node id>`, both decimal; for the default browser `<ai_started cursor>:browser`, for one on a node `<ai_started cursor>:<node id>:browser` | right after the task of a `/computer` input or screen observation, or of a `/browser` action, was written to that node's link or to the browser service, before its `result` or `error` ([0071](adr/0071-nodes-in-settings-and-a-floating-screen.md) and, for the browser, [0082](adr/0082-one-screen-for-computer-and-browser.md), both proposed) |
 | `error` | a fault code | the command failed |
+
+Calls of one turn may run at the same time, so their outcomes can come in
+any order, and a `result` or `error` need not follow its own `ai_tool`
+([0302](adr/0302-parallel-tool-calls.md), proposed). That of a call without
+an approval names the event in `call_id`, that of an approved call has
+`approval_id`. With both 0, as in older logs, it belongs to the call before
+it. The app shows each step as running until its own outcome, and an outcome
+whose step is not loaded shows nothing until that step is.
+
+`/job` calls are logged as `/job start`, `/job list`, `/job read` or
+`/job stop`, then `ok` or a fault code.
 
 `ai_screen` names the node the call went to, also when the command named
 none, except for the default browser, which has no node; its `bot_id` is
@@ -1720,7 +1753,8 @@ logged (malformed or credential-shaped) can leave a boundary with no
 tool event after it, so a boundary counts only where `ai_tool`, a bot's
 `approval_requested`, `assistant_images`, or the `result` or `error` of a
 call refused before it was logged follows it before the next boundary or the
-turn's ending. It holds no command, arguments, or
+turn's ending. An outcome with a `call_id` or `approval_id` never counts.
+It holds no command, arguments, or
 reply text, and the joined `assistant_part` and `assistant` texts are
 unchanged. The app splits the final reply at these offsets to show the
 text after a tool as a new message, each tool call as one line in plain

@@ -1,7 +1,7 @@
 //! Leased AI turns for connected channel conversations.
 
 use crate::Fault;
-use crate::ai::tools::{self, Context};
+use crate::ai::tools::{self, Call, Context};
 use crate::auth::Kind;
 use crate::chat::runaway::Limits;
 use crate::chat::{self, Lease, event, leave};
@@ -79,9 +79,9 @@ impl Turn {
         }
     }
 
-    /// Tool context for this turn. It deliberately carries no chat-call
-    /// collection and has no app-chat message content.
-    pub(crate) fn context(&self) -> Context<'_> {
+    /// Tool context for `call` of this turn. It deliberately carries no
+    /// chat-call collection and has no app-chat message content.
+    pub(crate) fn context<'a>(&'a self, call: &'a Call) -> Context<'a> {
         Context {
             pool: &self.pool,
             events: &self.events,
@@ -93,6 +93,7 @@ impl Turn {
             turn: self.turn,
             approval_mode: self.approval_mode,
             calls: None,
+            call: Some(call),
         }
     }
 

@@ -47,6 +47,12 @@ const SYNTAX: [char; 13] = [
     ';', '|', '&', '<', '>', '`', '$', '(', ')', '\\', '%', '^', '#',
 ];
 
+/// How the options of `git diff`, `git grep`, and `rg` start that write a
+/// file or run a program: `--output`, `--ext-diff`, `--textconv`, and
+/// `--open-files-in-pager` as short as git takes them, `--pre`, and
+/// `--hostname-bin`.
+const WRITING: [&str; 7] = ["--ou", "--op", "-O", "--ext", "--textc", "--pre", "--host"];
+
 /// Builds [`PROGRAMS`]: each program with its subcommands, spelled out as
 /// `<program> <subcommand>`.
 macro_rules! programs {
@@ -614,6 +620,18 @@ fn kind(command: &str) -> &'static str {
     if differs { OTHER } else { known }
 }
 
+/// Whether `command` only reads, so that it may run beside other reads: a
+/// known look at files or a repository, without an option that writes a file
+/// or runs another program. Whatever this cannot tell does not.
+pub(super) fn reads(command: &str) -> bool {
+    let command = split(command).map_or(command, |(_, command)| command);
+    matches!(kind(command), STATUS | DIFF | SEARCH | LIST)
+        && !command
+            .split_ascii_whitespace()
+            .map(|word| word.trim_start_matches(['"', '\'']))
+            .any(|word| WRITING.iter().any(|option| word.starts_with(option)))
+}
+
 /// Whether `word` makes `program` do something else than `label` says:
 /// print its help or version, only list or compile the tests, or change
 /// the files it checks.
@@ -688,6 +706,37 @@ mod tests {
             ("ls -l -h *.rs", LIST),
         ] {
             assert_eq!(kind(command), expected, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn only_looks_without_a_writing_option_read() {
+        for command in [
+            "git status --short",
+            "git --no-pager diff HEAD~1",
+            "rg \"fn main\" src",
+            "grep -h TODO notes.txt",
+            "rg --files src",
+            "ls -la",
+            "# Look at the files\nls -la",
+        ] {
+            assert!(reads(command), "{command:?}");
+        }
+        for command in [
+            "cargo test",
+            "cargo build",
+            "ruff check .",
+            "git commit -m x",
+            "ls; rm x",
+            "ls > files",
+            "# Look at the files\nrm -r files",
+            "git diff --output=patch",
+            "git diff \"--output\" patch",
+            "git diff --ext-diff",
+            "git grep -Oless TODO",
+            "rg --pre ./convert TODO",
+        ] {
+            assert!(!reads(command), "{command:?}");
         }
     }
 

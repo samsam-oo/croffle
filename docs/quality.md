@@ -79,7 +79,7 @@ prints a summary of the gates that passed. Gates, in order:
 | 8 | Type check, Rust | `cargo check --workspace --all-targets --locked` |
 | 9 | Type check, web | `pnpm --dir web run typecheck` |
 | 10 | Tests, Rust (unit, PostgreSQL integration, WebSocket, AI runs against fake Codex and Claude Code CLIs (with ordered account and model steps across providers, each step's effort and Fast mode, per-message model, effort, and Fast mode overrides on the first step, model lists read from the fake CLIs, and bots without a chosen account), AI accounts, login, the first-sign-in switch, renaming, settings and the migrations from Echo and to steps, tool calls, and the channel helper, the secret guard, wire interop, node link and screen relay, the AI's screenshots for the open chat, images in chat in both directions, node program, device routes and web UI serving, native shell origin and command checks, channel adapters, intake, settings, agent channel tools, and room binding, notification delivery, telemetry, all against loopback mocks) | `cargo test --workspace --locked` |
-| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, sent messages before and after the engine confirms them, following a reply, which entries an event renders, phone pane slides and dialog exits, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, and attaching, sending, and showing images in chat, plus design rule tests) | `pnpm --dir web run test` |
+| 11 | Tests, web (Vitest for the app, connection, storage, chat with streamed AI replies, Stop, tool calls, and channel messages left out, sent messages before and after the engine confirms them, following a reply, which entries an event renders, phone pane slides and dialog exits, AI settings with the ordered steps (account, model, effort, and Fast mode in compact cards, offered from synthetic per-account model lists, and the "Choose an account" step), the button to Settings while no account is signed in, "Select model" and its dialog while none answers the bot, the account and model of a new bot, the sign-in dialog, and the per-chat account and model picker (accounts, then that account's models, pinning the account) and effort and Fast mode choices from the model lists, the Settings window (pages, search, phone layout, and saving each change as it is made), telemetry, notification opt-in, previews and permission handling, adding a node, the Nodes page (approval, scopes, withdraw, and revoke) with its badge for waiting nodes, the narrow panes ("Back to chats"), and the floating screen (a computer or a browser, chosen with its switch, opened by hand or by a live `ai_screen` event, never by a replayed one, and closed with its chat), the AI's screenshots at their tool calls and approvals, attaching, sending, and showing images in chat, and overlapping tool steps with outcomes in any order, across a page border, and beside older logs, background command labels, notes and approval, and bot work resumed after a restart, plus design rule tests) | `pnpm --dir web run test` |
 | 12 | Tests, image scripts and CLI installer (offline) | `bash image/tests/run.sh`, then `sh deploy/test-install-cli.sh` |
 | 13 | Build, Rust release | `cargo build --workspace --release --locked` |
 | 14 | Build, web | `pnpm --dir web run build` |
@@ -106,6 +106,21 @@ prints a summary of the gates that passed. Gates, in order:
   tests (`nodes.rs`, `viewer.rs`, `browser_viewer.rs`, `browser_tools.rs`)
   use mock nodes on loopback and, for the default browser, a mock service
   on a temporary Unix socket.
+- **Bot work tests.** `handoffs.rs` and `delegation.rs`, nested in
+  `schedules.rs`, run delegation against the fake CLIs. `delegation.rs`
+  cuts turns by dropping their engine and running startup recovery, and
+  covers one more start, three levels of reports, cancellation, and bot
+  deletion. `bots_tools.rs` covers depth, ancestors, and the job limit under
+  concurrent delegation.
+- **Background command tests.** Unit tests in the node's
+  `ops::shell::background` and `mcp`, `node/tests/client.rs`, and the engine
+  integration modules `job_tools` (mock nodes) and `jobs` (the automatic
+  turn). The integration modules need `DATABASE_URL`.
+- **Parallel call tests.** `ai/parallel.rs` covers calls sent together by
+  both fake CLIs against mock nodes that answer only when told: overlapping
+  reads, a write between reads, writes on two nodes, more reads than a node
+  takes, an approval beside a read, Stop, and the runaway limit, with the
+  `call_id` of the outcomes.
 - **M6 AI tests.** `ai.rs` runs the engine against fake `codex` and
   `claude` executables (`fakes.rs`) in temporary directories that speak
   the app-server and stream-json formats of the pinned versions:

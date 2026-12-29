@@ -910,7 +910,8 @@ function int64(value: Json | undefined, min: bigint): bigint {
 /**
  * One logged event of `sessionId`, held to the same rules as on `/ws`. An
  * absent `created_at_ms`, from an engine before event times, is unknown (0),
- * and an absent `image_count`, from one before images, is none.
+ * an absent `image_count`, from one before images, is none, and an absent
+ * `call_id`, from one that did not name the call an outcome answers, is 0.
  */
 function chatEvent(value: Json, sessionId: bigint): ChatEvent {
   const fields = record(value);
@@ -933,6 +934,7 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
     sessionId,
     text: body,
     approvalId: int64(fields["approval_id"], 0n),
+    callId: int64(fields["call_id"] ?? 0n, 0n),
     actorId: int64(fields["actor_id"], 1n),
     createdAtMs: createdAtMs === undefined ? 0n : unixMs(createdAtMs),
     imageCount,

@@ -336,7 +336,7 @@ async fn show(
     super::active(context, allowed.device).await?;
     let mut tx = context.pool.begin().await?;
     super::running(&mut *tx, context).await?;
-    let done = context.event("result", allowed.approval, "ok");
+    let done = context.outcome("result", allowed.approval, "ok");
     events::append_in(&mut tx, allowed.device, done).await?;
     let gallery = v1::Event {
         image_count: u32::try_from(pictures.len()).map_err(|_| Fault::Invalid)?,

@@ -58,6 +58,8 @@
 - Note (2026-12-24): the proposed [0139](0139-notification-quick-actions.md)
   amends item 11: some single questions can be answered from a Mac alert or
   a notice in an HTTP tab. Item 2 and the rest of item 6 stay as they are.
+- Extended by [0302](0302-parallel-tool-calls.md) (proposed): not only a
+  waiting card but other calls of a reply too can run beside each other.
 
 ## Context
 

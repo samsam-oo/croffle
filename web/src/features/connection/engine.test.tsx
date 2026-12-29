@@ -2658,8 +2658,11 @@ describe("live notifications", () => {
     socket.receive(event(11n, "scheduled"));
     socket.receive(event(12n, "ai_started", { text: "11" }));
     socket.receive(event(13n, "assistant", { text: "scheduled answer" }));
+    socket.receive(event(14n, "job_done"));
+    socket.receive(event(15n, "ai_started", { text: "14" }));
+    socket.receive(event(16n, "assistant", { text: "command answer" }));
     published();
-    expect(notify.mock.calls).toEqual([[10n], [13n]]);
+    expect(notify.mock.calls).toEqual([[10n], [13n], [16n]]);
   });
 });
 
@@ -5356,6 +5359,39 @@ describe("chat history", () => {
       row(1, { kind: "import_assistant_part", image_count: 1 }),
     ]) {
       route("POST", HISTORY, 200, reply([bad]));
+      await expect(engine.history(1n, { after: 0n })).rejects.toMatchObject({
+        code: "invalid",
+      });
+    }
+  });
+
+  it("reads the step an outcome names, none from older engines", async () => {
+    const { engine } = await online();
+    route(
+      "POST",
+      HISTORY,
+      200,
+      `{"events":[${[
+        JSON.stringify(row(1, { kind: "ai_tool" })),
+        JSON.stringify(row(2, { kind: "result" })),
+        JSON.stringify(row(3, { kind: "result", call_id: 0 })),
+        JSON.stringify(row(4, { kind: "error", call_id: 1 })),
+        JSON.stringify(row(5, { kind: "result", call_id: 1 })).replace(
+          '"call_id":1',
+          '"call_id":9007199254740993',
+        ),
+      ].join(",")}],"more":false}`,
+    );
+    const { events } = await engine.history(1n, { after: 0n });
+    expect(events.map(({ callId }) => callId)).toEqual([
+      0n,
+      0n,
+      0n,
+      1n,
+      9007199254740993n,
+    ]);
+    for (const bad of [-1, "1", 1.5]) {
+      route("POST", HISTORY, 200, reply([row(1, { call_id: bad })]));
       await expect(engine.history(1n, { after: 0n })).rejects.toMatchObject({
         code: "invalid",
       });

@@ -26,8 +26,9 @@
 //! person's message on Discord, the reply posted to it, and the tool events
 //! logged between the two. A turn that listed channels, read messages
 //! outside this chat, or worked with other bots is left out whole: its reply
-//! may repeat them. A step is a tool call followed by its `result` event,
-//! unless that says it failed; what the bot does with its own documents and
+//! may repeat them. A step is a tool call with its `result` event, which
+//! names the call since several may run at the same time (`steps`), unless
+//! that says it failed; what the bot does with its own documents and
 //! skills is no step.
 //!
 //! A review sends at most [`MAX_TURNS`] turns with steps, oldest first: the
@@ -698,7 +699,7 @@ async fn load(
     // The text of an outcome stays in the database; only whether it reports
     // a failure is read.
     let calls: Vec<Call> = sqlx::query_as(
-        "SELECT e.cursor, \
+        "SELECT e.cursor, e.approval_id, e.call_id, \
              CASE WHEN e.kind IN ('ai_tool', 'approval_requested') THEN left(e.text, $4) END \
                  AS action, \
              e.kind = 'error' OR e.text LIKE 'error: %' OR e.text = ANY($5) \
@@ -750,10 +751,15 @@ async fn load(
     Ok((turns, end))
 }
 
-/// A tool call, or the outcome of the one before it.
-#[derive(sqlx::FromRow)]
+/// A tool call or the outcome of one.
+#[derive(Default, sqlx::FromRow)]
 struct Call {
     cursor: i64,
+    /// The approval it asked for or belongs to, or 0.
+    approval_id: i64,
+    /// The cursor of the call an outcome without an approval answers; 0
+    /// where the log does not tell.
+    call_id: i64,
     /// The start of the action text; `None` for an outcome.
     action: Option<String>,
     failed: bool,
@@ -761,30 +767,57 @@ struct Call {
 
 /// The step names of one turn's `calls` in order, repeats in a row counted
 /// (`/shell search x3`) and failures marked, and how many succeeded. `None`
-/// without a successful one, or when the turn is [`Kind::Foreign`]. The
-/// engine runs a turn's calls one at a time, so an outcome belongs to the
-/// call before it; a call without one, such as a denied one, is left out.
+/// without a successful one, or when the turn is [`Kind::Foreign`]. An
+/// outcome belongs to the call it names, or to its approval's; one that names
+/// neither, as in older logs, whose calls ran one at a time, to the call right
+/// before it. A call without an outcome, such as a denied one, is left out.
 fn steps(calls: &[Call]) -> Option<(Vec<String>, i64)> {
-    let mut found: Vec<(String, usize)> = Vec::new();
-    let mut done = 0;
-    let mut open = None;
+    // Each call with its name, if it is a step, and whether it failed.
+    let mut steps: Vec<(&Call, Option<String>, Option<bool>)> = Vec::new();
     for call in calls {
         if let Some(action) = &call.action {
-            open = match classify(action) {
+            let name = match classify(action) {
                 Kind::Work(name) => Some(name),
                 Kind::Own => None,
                 Kind::Foreign => return None,
             };
-        } else if let Some(mut name) = open.take() {
-            if call.failed {
-                name.push_str(" failed");
-            } else {
-                done += 1;
-            }
-            match found.last_mut() {
-                Some((last, count)) if *last == name => *count += 1,
-                _ => found.push((name, 1)),
-            }
+            steps.push((call, name, None));
+            continue;
+        }
+        let answers = |asked: &Call| match (call.call_id, call.approval_id) {
+            (0, 0) => true,
+            (0, approval) => asked.approval_id == approval,
+            (cursor, _) => asked.cursor == cursor,
+        };
+        // Without a name only the last call can be meant.
+        let reach = if call.call_id == 0 && call.approval_id == 0 {
+            1
+        } else {
+            steps.len()
+        };
+        if let Some((.., outcome)) = steps
+            .iter_mut()
+            .rev()
+            .take(reach)
+            .find(|(asked, ..)| answers(asked))
+        {
+            outcome.get_or_insert(call.failed);
+        }
+    }
+    let mut found: Vec<(String, usize)> = Vec::new();
+    let mut done = 0;
+    for (_, name, outcome) in steps {
+        let (Some(mut name), Some(failed)) = (name, outcome) else {
+            continue;
+        };
+        if failed {
+            name.push_str(" failed");
+        } else {
+            done += 1;
+        }
+        match found.last_mut() {
+            Some((last, count)) if *last == name => *count += 1,
+            _ => found.push((name, 1)),
         }
     }
     if done == 0 {
@@ -835,8 +868,8 @@ fn classify(action: &str) -> Kind {
         // What follows is a command or a path.
         ("/run" | "/read" | "/write", _) => Kind::Work(verb.to_owned()),
         (
-            "/shell" | "/computer" | "/browser" | "/mcp" | "/task" | "/schedule" | "/nodes"
-            | "/say" | "/react" | "/discord" | "/slack" | "/webhook",
+            "/shell" | "/job" | "/computer" | "/browser" | "/mcp" | "/task" | "/schedule"
+            | "/nodes" | "/say" | "/react" | "/discord" | "/slack" | "/webhook",
             operation,
         ) => Kind::Work(operation.map_or_else(
             || verb.to_owned(),
@@ -1171,6 +1204,7 @@ mod tests {
                 cursor,
                 action: action.map(str::to_owned),
                 failed: *failed,
+                ..Call::default()
             })
             .collect()
     }
@@ -1209,6 +1243,35 @@ mod tests {
             ])),
             None
         );
+    }
+
+    #[test]
+    fn an_outcome_belongs_to_the_call_it_names() {
+        let asked = |cursor, approval_id, action: &str| Call {
+            cursor,
+            approval_id,
+            action: Some(action.to_owned()),
+            ..Call::default()
+        };
+        let ended = |approval_id, call_id, failed| Call {
+            approval_id,
+            call_id,
+            failed,
+            ..Call::default()
+        };
+        let log = [
+            asked(1, 0, "/shell search"),
+            asked(2, 0, "/shell tests"),
+            asked(3, 7, "/run rm x"),
+            asked(4, 0, "/doc read"),
+            ended(0, 2, true),
+            ended(7, 0, false),
+            // Names nothing, and the last call is no step.
+            ended(0, 0, true),
+            ended(0, 1, false),
+        ];
+        let names = ["/shell search", "/shell tests failed", "/run"];
+        assert_eq!(steps(&log), Some((names.map(str::to_owned).to_vec(), 2)));
     }
 
     fn skill(id: i64, title: &str) -> Skill {

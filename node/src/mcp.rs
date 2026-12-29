@@ -9,6 +9,9 @@
 //! | Tool         | Arguments                 | Scope           |
 //! |--------------|---------------------------|-----------------|
 //! | `shell`      | `{command}`               | [`SHELL`]       |
+//! | `shell_start` | `{id, command}`          | [`SHELL`]       |
+//! | `shell_poll` | `{id, tail}`              | [`SHELL`]       |
+//! | `shell_stop` | `{id}`                    | none            |
 //! | `read_file`  | `{path}`                  | [`FILES`]       |
 //! | `read_file_chunk` | `{path, offset, length}` | [`FILES`]   |
 //! | `discover_bot_import` | `{}`             | [`FILES`]      |
@@ -19,6 +22,17 @@
 //! | `computer`   | `{action}` (see below)    | [`SCREEN`]      |
 //! | `computer_observe` | `{action}` (see below) | [`SCREEN`]   |
 //! | `browser`    | `{bot_id, action}`        | [`BROWSER`]     |
+//!
+//! `shell_start` runs a command in the background under an `id` the engine
+//! made up, 32 random lowercase hex digits. `shell_poll` answers the JSON
+//! `{"state","code"?,"signal"?,"output","cut"}`: `state` is `running`,
+//! `exited` (with `code`), `signaled` (with `signal` where known),
+//! `stopped`, or `timed_out`, `output` the latest at most `tail` bytes, at
+//! most 12 KiB and less where the response would not hold them, and `cut`
+//! whether older output is left out. `shell_stop` kills the command and
+//! answers the same without output; it only takes away, so it works without
+//! the scope. An `id` this process does not know is the tool error
+//! `no such command`. A link without [`SHELL`] stops them all.
 //!
 //! `computer` and `computer_observe` additionally need the operator to
 //! configure cua-driver through [`DRIVER_ENV`], or on macOS to start with
@@ -53,7 +67,7 @@ pub use cua::{Computer, DRIVER_ENV, NOT_MACOS};
 pub use driver::{App, NEEDS_PERMISSIONS, SIGNED_APP};
 pub(crate) use driver::{DriverState, Step, setup};
 
-use crate::ops::{MAX_OUTPUT as MAX_TOOL_TEXT, Root};
+use crate::ops::{MAX_OUTPUT as MAX_TOOL_TEXT, Report, Root, State};
 use crate::wire::{BROWSER, FILES, MAX_IMAGE, MAX_TEXT as MAX_MESSAGE, SCREEN, SHELL, image_mime};
 use cua::{Driver, Reply};
 
@@ -211,6 +225,33 @@ impl Answer {
         })
     }
 
+    /// The answer to `shell_poll`, with only as much of the end of the
+    /// output as the response can hold: it is escaped twice there, which can
+    /// make it seven times as long.
+    fn polled(report: Report) -> Self {
+        let Report {
+            state,
+            mut output,
+            mut cut,
+        } = report;
+        loop {
+            let mut answer = ended(state);
+            answer["output"] = output.as_str().into();
+            answer["cut"] = cut.into();
+            let text = answer.to_string();
+            if output.is_empty() || tool_result_len(&text) <= MAX_MESSAGE {
+                return Self::Tool {
+                    text,
+                    error: false,
+                    image: Vec::new(),
+                    limit: MAX_MESSAGE,
+                };
+            }
+            output.drain(..output.ceil_char_boundary(output.len().div_ceil(2)));
+            cut = true;
+        }
+    }
+
     /// The answer to an observation. A successful one that is `imaged` must
     /// carry a valid image; any other and failed calls never carry one.
     fn observed(imaged: bool, reply: Reply, image: Vec<u8>) -> Self {
@@ -356,6 +397,25 @@ fn tools(scopes: u32, computer_configured: bool, browser_configured: bool) -> Ve
             "name": "shell",
             "description": "Run a shell command in the node's root directory (10 s limit, 12 KiB output). Not a sandbox.",
             "inputSchema": object(json!({"command": text("Shell command")}), &["command"]),
+        }));
+        let id = json!({"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Name of the background command, random and used once"});
+        tools.push(json!({
+            "name": "shell_start",
+            "description": "Start a shell command in the background in the node's root directory (60 min limit, 8 at a time). Not a sandbox.",
+            "inputSchema": object(json!({"id": id, "command": text("Shell command")}), &["id", "command"]),
+        }));
+        tools.push(json!({
+            "name": "shell_poll",
+            "description": "Read the state and the latest output of a background command.",
+            "inputSchema": object(
+                json!({"id": id, "tail": {"type": "integer", "minimum": 0, "maximum": MAX_TOOL_TEXT}}),
+                &["id", "tail"],
+            ),
+        }));
+        tools.push(json!({
+            "name": "shell_stop",
+            "description": "Kill a background command.",
+            "inputSchema": object(json!({"id": id}), &["id"]),
         }));
     }
     if scopes & FILES != 0 {
@@ -509,7 +569,11 @@ async fn call(
 ) -> Result<Answer, Fault> {
     let (name, arguments) = tool(params)?;
     let (scope, denied) = match name {
-        "shell" => (SHELL, "shell scope is not granted on this node"),
+        "shell" | "shell_start" | "shell_poll" => {
+            (SHELL, "shell scope is not granted on this node")
+        }
+        // Whoever may no longer use the shell can still end what it started.
+        "shell_stop" => (0, ""),
         "read_file"
         | "read_bot_import_chunk"
         | "read_file_chunk"
@@ -521,13 +585,32 @@ async fn call(
         "browser" => (BROWSER, "browser scope is not granted on this node"),
         _ => return Err(UNKNOWN_TOOL),
     };
-    if scopes & scope == 0 {
+    if scopes & scope != scope {
         return Ok(Answer::failure(denied));
     }
     match name {
         "shell" => {
             let [command] = strings(arguments, ["command"])?;
             Ok(Answer::tool(crate::ops::run(root, command).await))
+        }
+        "shell_start" => {
+            let [id, command] = strings(arguments, ["id", "command"])?;
+            let started = crate::ops::start(root, id, command).await;
+            Ok(Answer::tool(
+                started.map(|()| ended(State::Running).to_string()),
+            ))
+        }
+        "shell_poll" => {
+            let (id, tail) = poll_arguments(arguments)?;
+            Ok(match crate::ops::poll(root, id, tail) {
+                Ok(report) => Answer::polled(report),
+                Err(message) => Answer::failure(message),
+            })
+        }
+        "shell_stop" => {
+            let [id] = strings(arguments, ["id"])?;
+            let stopped = crate::ops::stop(root, id).await;
+            Ok(Answer::tool(stopped.map(|state| ended(state).to_string())))
         }
         "read_file" => {
             let [path] = strings(arguments, ["path"])?;
@@ -692,6 +775,48 @@ fn browser_arguments(arguments: &Map<String, Value>) -> Result<(i64, &Value), Fa
     Ok((bot_id, action))
 }
 
+/// The arguments of `shell_poll`: `id` and `tail`.
+fn poll_arguments(arguments: &Map<String, Value>) -> Result<(&str, usize), Fault> {
+    if arguments.len() != 2 {
+        return Err(Fault::Params("expected exactly id and tail"));
+    }
+    let id = arguments
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or(Fault::Params("id must be a string"))?;
+    let tail = arguments
+        .get("tail")
+        .and_then(Value::as_u64)
+        .and_then(|tail| usize::try_from(tail).ok())
+        .filter(|tail| *tail <= MAX_TOOL_TEXT)
+        .ok_or(Fault::Params("tail must be 0 to 12288"))?;
+    Ok((id, tail))
+}
+
+/// How far a background command got, without its output.
+fn ended(state: State) -> Value {
+    match state {
+        State::Running => json!({"state": "running"}),
+        State::Stopped => json!({"state": "stopped"}),
+        State::TimedOut => json!({"state": "timed_out"}),
+        State::Ended(status) => match status.code() {
+            Some(code) => json!({"state": "exited", "code": code}),
+            None => json!({"state": "signaled", "signal": signal(status)}),
+        },
+    }
+}
+
+#[cfg(unix)]
+fn signal(status: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn signal(_: std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
 /// Extracts exactly the named string arguments, rejecting any other member.
 fn strings<'a, const N: usize>(
     arguments: &'a Map<String, Value>,
@@ -708,6 +833,13 @@ fn strings<'a, const N: usize>(
             .ok_or(Fault::Params("arguments must be strings"))?;
     }
     Ok(values)
+}
+
+/// Most bytes [`tool_result`] takes for the whole of `text`.
+fn tool_result_len(text: &str) -> usize {
+    /// Everything but the text, with the longest ID.
+    const ENVELOPE: usize = 128;
+    ENVELOPE + Value::from(text).to_string().len()
 }
 
 /// Serializes a `tools/call` result whose text fits `limit` and the response.
@@ -936,7 +1068,10 @@ mod tests {
     async fn tools_list_follows_scopes_and_backend() {
         let list = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"});
         assert!(names(&ask(0, list.clone(), None).await).is_empty());
-        assert_eq!(names(&ask(SHELL, list.clone(), None).await), ["shell"]);
+        assert_eq!(
+            names(&ask(SHELL, list.clone(), None).await),
+            ["shell", "shell_start", "shell_poll", "shell_stop"]
+        );
         assert_eq!(
             names(&ask(FILES, list.clone(), None).await),
             [
@@ -956,6 +1091,9 @@ mod tests {
             names(&ask(scopes, list.clone(), None).await),
             [
                 "shell",
+                "shell_start",
+                "shell_poll",
+                "shell_stop",
                 "discover_bot_import",
                 "discover_openmausbot",
                 "list_bot_import",
@@ -970,6 +1108,9 @@ mod tests {
             names(&ask(scopes, list.clone(), Some(&driver)).await),
             [
                 "shell",
+                "shell_start",
+                "shell_poll",
+                "shell_stop",
                 "discover_bot_import",
                 "discover_openmausbot",
                 "list_bot_import",
@@ -999,6 +1140,9 @@ mod tests {
             names(&ask(SHELL | FILES, list.clone(), Some(&driver)).await),
             [
                 "shell",
+                "shell_start",
+                "shell_poll",
+                "shell_stop",
                 "discover_bot_import",
                 "discover_openmausbot",
                 "list_bot_import",
@@ -1015,6 +1159,9 @@ mod tests {
     fn the_browser_needs_its_scope_and_backend() {
         let files = [
             "shell",
+            "shell_start",
+            "shell_poll",
+            "shell_stop",
             "discover_bot_import",
             "discover_openmausbot",
             "list_bot_import",
@@ -1127,6 +1274,84 @@ mod tests {
             read["result"],
             json!({"content": [{"type": "text", "text": "hello"}], "isError": false})
         );
+    }
+
+    /// The text of the tool answer to `name` and whether it is an error.
+    async fn tool_text(root: &Root, scopes: u32, name: &str, arguments: Value) -> (String, bool) {
+        let request = tools_call(name, arguments).to_string();
+        let answer = parse(&respond(root, scopes, 7, &request, None).await.text);
+        let result = &answer["result"];
+        (
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            result["isError"] == true,
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_command_is_started_polled_and_stopped() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        let id = "0123456789abcdef0123456789abcdef";
+        let start = json!({"id": id, "command": "printf 'a\\033b\\n'; sleep 60"});
+        let denied = tool_text(&root, FILES, "shell_start", start.clone()).await;
+        assert_eq!(
+            denied,
+            ("shell scope is not granted on this node".to_owned(), true)
+        );
+        let stop = || tool_text(&root, 0, "shell_stop", json!({"id": id}));
+        assert_eq!(stop().await, ("no such command".to_owned(), true));
+
+        let started = tool_text(&root, SHELL, "shell_start", start).await;
+        assert_eq!(started, (r#"{"state":"running"}"#.to_owned(), false));
+        let poll = json!({"id": id, "tail": 100});
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let (text, error) = tool_text(&root, SHELL, "shell_poll", poll.clone()).await;
+            assert!(!error, "{text}");
+            if parse(&text) == json!({"state": "running", "output": "a\u{1b}b\n", "cut": false}) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{text}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // Its output needs the scope; ending it does not.
+        assert!(tool_text(&root, FILES, "shell_poll", poll).await.1);
+        assert_eq!(stop().await, (r#"{"state":"stopped"}"#.to_owned(), false));
+
+        for arguments in [
+            json!({"id": id}),
+            json!({"id": id, "tail": 12 * 1024 + 1}),
+            json!({"id": id, "tail": -1}),
+            json!({"id": id, "tail": 1, "extra": 1}),
+        ] {
+            let request = tools_call("shell_poll", arguments);
+            assert_eq!(ask(SHELL, request, None).await["error"]["code"], -32602);
+        }
+    }
+
+    #[test]
+    fn a_poll_answer_stays_whole_json_however_much_its_output_grows() {
+        for (output, whole) in [
+            ("a".repeat(MAX_TOOL_TEXT), true),
+            ("\u{1}".repeat(MAX_TOOL_TEXT), false),
+        ] {
+            let answer = Answer::polled(Report {
+                state: State::TimedOut,
+                output: output.clone(),
+                cut: false,
+            });
+            let sent = parse(&encode(u64::MAX, Ok(answer)).text);
+            let text = sent["result"]["content"][0]["text"].as_str();
+            let report = parse(text.expect("tool text"));
+            assert_eq!(report["state"], "timed_out");
+            let kept = report["output"].as_str().expect("output");
+            assert!(!kept.is_empty() && output.ends_with(kept));
+            assert_eq!((kept == output, report["cut"] == false), (whole, whole));
+        }
     }
 
     #[tokio::test]

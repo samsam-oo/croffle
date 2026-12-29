@@ -63,6 +63,7 @@ fn turn_event(cursor: i64, kind: &str, text: &str) -> Payload {
         actor_id: 9,
         created_at_ms: 0,
         image_count: 0,
+        call_id: 0,
     })
 }
 
@@ -73,6 +74,14 @@ fn images_event(cursor: i64, kind: &str, text: &str, image_count: u32) -> Payloa
             image_count,
             ..event
         }),
+        other => other,
+    }
+}
+
+/// [`turn_event`] that answers the call whose event is at `call_id`.
+fn call_event(cursor: i64, kind: &str, text: &str, call_id: i64) -> Payload {
+    match turn_event(cursor, kind, text) {
+        Payload::Event(event) => Payload::Event(Event { call_id, ..event }),
         other => other,
     }
 }
@@ -90,6 +99,7 @@ fn timed_event(created_at_ms: i64) -> Payload {
         actor_id: 9,
         created_at_ms,
         image_count: 0,
+        call_id: 0,
     })
 }
 
@@ -208,6 +218,7 @@ fn expected(name: &str) -> Envelope {
             actor_id: 9,
             created_at_ms: 0,
             image_count: 0,
+            call_id: 0,
         }),
         "event-max-ids" => Payload::Event(Event {
             cursor: i64::MAX,
@@ -219,6 +230,7 @@ fn expected(name: &str) -> Envelope {
             actor_id: i64::MAX,
             created_at_ms: 0,
             image_count: 0,
+            call_id: 0,
         }),
         "event-ai-started" => turn_event(301, "ai_started", ""),
         "event-ai-delta" => turn_event(302, "ai_delta", "hel"),
@@ -236,12 +248,14 @@ fn expected(name: &str) -> Envelope {
             actor_id: 9,
             created_at_ms: 0,
             image_count: 0,
+            call_id: 0,
         }),
         // 2026-12-20T09:30:00Z.
         "event-created-at" => timed_event(1_797_759_000_000),
         "event-created-at-max" => timed_event(MAX_CREATED_AT_MS),
         "event-user-images" => images_event(309, "user", "", 6),
         "event-assistant-images" => images_event(310, "assistant_images", "hi", 2),
+        "event-call" => call_event(312, "result", "ok", 311),
         "error" => Payload::Error(Error {
             code: "unauthorized".to_owned(),
         }),
@@ -284,7 +298,7 @@ fn valid_vectors_round_trip_byte_for_byte() {
         .into_iter()
         .filter(|v| v.kind == "valid")
         .collect();
-    assert_eq!(valid.len(), 39, "every expected message has a vector");
+    assert_eq!(valid.len(), 40, "every expected message has a vector");
     for vector in valid {
         let message = expected(vector.name);
         assert_eq!(
@@ -358,7 +372,7 @@ fn invalid_vectors_are_rejected_by_field() {
         .into_iter()
         .filter(|v| v.kind == "invalid")
         .collect();
-    assert_eq!(invalid.len(), 15);
+    assert_eq!(invalid.len(), 16);
     for vector in invalid {
         let field = match vector.name {
             "send-chat-model-provider" => "provider",
@@ -375,6 +389,7 @@ fn invalid_vectors_are_rejected_by_field() {
             "event-user-images-many"
             | "event-assistant-images-none"
             | "event-assistant-image-count" => "image_count",
+            "event-call-negative" => "call_id",
             other => panic!("no expected field for invalid vector {other:?}"),
         };
         assert_eq!(

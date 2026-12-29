@@ -84,6 +84,36 @@ async fn only_the_latest_visible_outcome_per_chat_and_schedule_is_previewed() {
     h.finish().await;
 }
 
+/// Calls may overlap, so an outcome can follow the mark of a call that was
+/// refused without an event. It belongs to an earlier call and splits nothing.
+#[tokio::test]
+async fn the_outcome_of_an_earlier_call_does_not_split_a_reply() {
+    let h = Harness::start().await;
+    let d = Device::owner(&h).await;
+    let (session, bot) = create_chat(&d, "Scout").await;
+    let send = async |kind, text: &str| event(&h, &d, session, bot, kind, text).await;
+    send("user", "Question").await;
+    send("ai_started", "").await;
+    let call = send("ai_tool", "/nodes list").await;
+    send("ai_boundary", "5").await;
+    let outcome = v1::Event {
+        kind: "result".to_owned(),
+        bot_id: bot,
+        session_id: session,
+        text: "ok".to_owned(),
+        call_id: call,
+        ..v1::Event::default()
+    };
+    Events::new(h.pool.clone())
+        .append(d.number, outcome)
+        .await
+        .expect("append the outcome");
+    send("assistant", "Hello there").await;
+    let feed = d.get(INBOX).await;
+    assert_eq!(entry(&feed, "reply")["body"], "Hello there");
+    h.finish().await;
+}
+
 #[tokio::test]
 async fn a_question_is_addressable_until_answered_and_a_stop_invalidates_the_poll() {
     let h = Harness::start().await;

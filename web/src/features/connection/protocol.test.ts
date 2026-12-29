@@ -34,6 +34,7 @@ function event(fields: {
   kind?: string;
   actorId?: bigint;
   createdAtMs?: bigint;
+  callId?: bigint;
 }) {
   return frame({
     case: "event",
@@ -214,6 +215,7 @@ describe("frames", () => {
     expect(decode(event({ cursor: 0n }))).toBeNull();
     expect(decode(event({ kind: "Bad Kind" }))).toBeNull();
     expect(decode(event({ createdAtMs: -1n }))).toBeNull();
+    expect(decode(event({ callId: -1n }))).toBeNull();
     expect(decode(event({ createdAtMs: MAX_TIME_MS + 1n }))).toBeNull();
     expect(decode(new Uint8Array())).toBeNull();
     expect(decode(new Uint8Array([0xff, 0xff]))).toBeNull();

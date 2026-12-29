@@ -258,6 +258,7 @@ impl Engine {
                 turn: turn.cursor,
                 approval_mode: mode,
                 calls: None,
+                call: None,
             };
             let output = tools::execute(&context, &focus, &action).await?;
             Ok(output.text)

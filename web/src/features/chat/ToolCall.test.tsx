@@ -170,6 +170,34 @@ describe("ToolCall", () => {
     expectPlain(show([["ai_tool", action]]), expected);
   });
 
+  it.each([
+    [
+      "/job start",
+      "Starting a background command…",
+      "Started a background command",
+    ],
+    ["/job list", "Listing background commands…", "Listed background commands"],
+    [
+      "/job read",
+      "Checking a background command…",
+      "Checked a background command",
+    ],
+    [
+      "/job stop",
+      "Stopping a background command…",
+      "Stopped a background command",
+    ],
+  ])("labels %s", (action, doing, done) => {
+    expectPlain(show([["ai_tool", action]]), doing);
+    expectPlain(
+      show([
+        ["ai_tool", action],
+        ["result", "ok"],
+      ]),
+      done,
+    );
+  });
+
   it("reads an agent tool as what it does, then what it did", () => {
     expectPlain(show([["ai_tool", "/schedule now"]]), "Checking time…");
     // The engine logs only `ok`, which adds nothing to the line.
@@ -304,6 +332,7 @@ describe("ToolCall", () => {
     const details = show([
       ["ai_tool", "/read notes.txt"],
       ["ai_tool", "/doc read"],
+      ["ai_delta", "Here it is."],
     ]);
     expect(summary(details).textContent).toBe(
       "Read file notes.txt · no result",

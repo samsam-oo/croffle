@@ -20,6 +20,8 @@
 //! approval as ever. The approval of a sign-in is the user's own tap that
 //! opens the provider's page, so it is needed in every mode.
 
+use croffle_proto::v1;
+
 use super::super::{Context, refused, running};
 use super::{Origin, PREFIX, Plan, permitted, told};
 use crate::config::ApprovalMode;
@@ -82,9 +84,14 @@ pub(super) async fn alone(
             return Err(fault);
         }
     };
-    for (kind, text) in [("ai_tool", action.as_str()), ("result", "ok")] {
-        events::append_in(&mut tx, context.device, context.event(kind, 0, text)).await?;
-    }
+    let call = context.event("ai_tool", 0, &action);
+    let outcome = v1::Event {
+        call_id: events::append_in(&mut tx, context.device, call)
+            .await?
+            .cursor,
+        ..context.event("result", 0, "ok")
+    };
+    events::append_in(&mut tx, context.device, outcome).await?;
     tx.commit().await?;
     context.events.notify();
     Ok(Some(answer))

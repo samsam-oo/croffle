@@ -71,11 +71,13 @@ macro_rules! turn {
 }
 
 // The report back to the person belongs here, not the messages between
-// bots or the delegated work itself. Never include a channel's reply.
+// bots or the delegated work itself, nor a report on what that handed on.
+// Never include a channel's reply.
 macro_rules! personal {
     () => {
         " (t.text = '' OR (c.session_id = e.session_id \
-            AND c.kind IN ('user', 'scheduled', 'check_back', 'report'))) "
+            AND c.kind IN ('user', 'scheduled', 'check_back', 'report', 'job_done') \
+            AND NOT (c.kind = 'report' AND croffle.nested_report(t.cursor)))) "
     };
 }
 
@@ -180,7 +182,8 @@ const REPLIES: &str = concat!(
     JOIN croffle.events p ON p.session_id = r.session_id AND p.bot_id = r.bot_id \
         AND p.cursor > coalesce(r.turn, r.cursor - 1) AND p.cursor <= r.cursor \
         AND (p.cursor = r.cursor OR p.kind IN ('ai_boundary', 'ai_steered', 'ai_tool', \
-            'approval_requested', 'result', 'error', 'ask_requested', 'assistant_images', 'assistant_part')) \
+            'approval_requested', 'ask_requested', 'assistant_images', 'assistant_part') \
+            OR p.kind IN ('result', 'error') AND p.call_id = 0 AND p.approval_id = 0) \
     ORDER BY r.cursor DESC, p.cursor"
 );
 

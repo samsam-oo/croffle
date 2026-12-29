@@ -126,6 +126,7 @@ impl Engine {
             turn: self.turn,
             approval_mode: mode,
             calls: None,
+            call: None,
         };
         tools::execute(&context, focus, action)
             .await

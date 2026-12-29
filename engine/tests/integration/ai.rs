@@ -49,6 +49,7 @@ use crate::support::{RawResponse, TestDb, TestServer, create_bot, request, reque
 
 mod asking;
 mod compact;
+mod parallel;
 mod runaway;
 mod steering;
 
@@ -454,6 +455,25 @@ impl Turn {
             .iter()
             .filter(|event| event.kind == kind)
             .map(|event| event.text.as_str())
+            .collect()
+    }
+
+    /// The outcome of each call without an approval, as they came: the call's
+    /// text by the event it names, and its own.
+    fn outcomes(&self) -> Vec<(&str, &str)> {
+        self.events
+            .iter()
+            .filter(|event| matches!(event.kind.as_str(), "result" | "error"))
+            .filter(|event| event.approval_id == 0)
+            .map(|outcome| {
+                let call = self
+                    .events
+                    .iter()
+                    .find(|event| event.cursor == outcome.call_id)
+                    .unwrap_or_else(|| panic!("a call for {outcome:?}"));
+                assert_eq!(call.kind, "ai_tool");
+                (call.text.as_str(), outcome.text.as_str())
+            })
             .collect()
     }
 
@@ -2047,6 +2067,7 @@ async fn native_web_steps_follow_computer_approval_on_start_and_resume() {
             "{provider}"
         );
         assert!(turn.events.iter().all(|event| event.approval_id == 0));
+        assert_eq!(turn.outcomes()[2], ("/web search", "unavailable"));
 
         // Claude's usage reading also makes the session eligible for a
         // prepared next process. Its old allowlist must not survive.

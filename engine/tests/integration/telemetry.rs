@@ -261,6 +261,7 @@ fn changed(actor: i64) -> v1::Event {
         actor_id: actor,
         created_at_ms: 0,
         image_count: 0,
+        call_id: 0,
     }
 }
 

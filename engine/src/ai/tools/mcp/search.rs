@@ -92,6 +92,8 @@ enum End {
 /// The projected tools of a server.
 struct Catalog {
     tools: Vec<Tool>,
+    /// The names of those that only read, as the server says.
+    reads: Vec<String>,
     end: End,
 }
 
@@ -116,6 +118,15 @@ impl Catalogs {
             .iter()
             .find(|kept| kept.server == *server && kept.grant.as_deref() == grant)
             .map(|kept| Arc::clone(&kept.catalog))
+    }
+
+    /// Whether the kept tools of the server `id` have a `tool` that only
+    /// reads. Its server says so: enough to order calls by, for nothing else.
+    pub(in crate::ai::tools) fn reads(&self, id: &str, tool: &str) -> bool {
+        self.kept()
+            .iter()
+            .find(|kept| kept.server.id == id)
+            .is_some_and(|kept| kept.catalog.reads.iter().any(|name| name == tool))
     }
 
     fn keep(&self, server: Server, grant: Option<String>, catalog: Arc<Catalog>) {
@@ -182,6 +193,7 @@ async fn walk(
     let room = room(None);
     let mut left = MAX_CATALOG;
     let mut tools = Vec::new();
+    let mut reads = Vec::new();
     let mut cursors: Vec<String> = Vec::new();
     let end = loop {
         let params = match cursors.last() {
@@ -202,6 +214,7 @@ async fn walk(
             }
             Err(_) => break End::Interrupted,
         };
+        reads.extend(items.iter().filter_map(read_only));
         if !hold(&mut tools, &mut left, &items, room) {
             break End::Bounded;
         }
@@ -221,7 +234,16 @@ async fn walk(
         }
         cursors.push(next);
     };
-    Ok(Catalog { tools, end })
+    Ok(Catalog { tools, reads, end })
+}
+
+/// The name of `tool` when its server says that it only reads.
+fn read_only(tool: &Value) -> Option<String> {
+    (tool["annotations"]["readOnlyHint"] == true)
+        .then(|| tool["name"].as_str())
+        .flatten()
+        .filter(|name| name.len() <= MAX_NAME)
+        .map(str::to_owned)
 }
 
 /// Adds the tools of a page to `tools` while they fit in `left` bytes;
@@ -683,6 +705,7 @@ mod tests {
         let empty = || {
             Arc::new(Catalog {
                 tools: Vec::new(),
+                reads: Vec::new(),
                 end: End::Complete,
             })
         };

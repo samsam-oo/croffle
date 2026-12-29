@@ -178,6 +178,7 @@ impl Setup {
             turn,
             approval_mode: ApprovalMode::default(),
             calls: None,
+            call: None,
         };
         let action = format!("/history {request}");
         let answer = tools::execute(&context, &Focus::default(), &action).await?;

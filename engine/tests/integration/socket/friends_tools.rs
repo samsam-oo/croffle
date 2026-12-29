@@ -365,6 +365,7 @@ async fn ask_from_a_channel(
         bot,
         approval_mode: ApprovalMode::Auto,
         calls: None,
+        call: None,
     };
     let question = "Are you free at noon?";
     let ask = json!({"op":"ask", "target":target, "text":question});
@@ -486,6 +487,7 @@ async fn only_a_private_user_turn_can_discover_or_ask_friends() {
             bot,
             approval_mode: ApprovalMode::Auto,
             calls: None,
+            call: None,
         };
         for action in [
             LIST,

@@ -949,7 +949,8 @@ pub(super) use channel_person;
 /// this one by name. A turn started by anything else, such as a `scheduled`
 /// prompt, a reminder's `check_back`, or bot work, creates, upgrades, and
 /// cancels nothing ([`may_cancel`] has the one exception), and dispatches no
-/// bot work. The `CASE` checks the pattern, then the range, before casting,
+/// bot work, except what a delegated
+/// job's turn delegates (`super::bots`). The `CASE` checks the pattern, then the range, before casting,
 /// so other text matches nothing rather than failing.
 pub(super) async fn interactive(context: &super::Context<'_>) -> Result<(), Fault> {
     let user: bool = sqlx::query_scalar(

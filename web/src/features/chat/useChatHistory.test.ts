@@ -517,6 +517,39 @@ describe("useChatHistory", () => {
     expect(result.current.events[5]?.text).toBe("20");
   });
 
+  it("joins outcomes to the steps they name across a page border", async () => {
+    const log = [
+      event(1, "session"),
+      event(2, "user"),
+      event(3, "ai_started"),
+      event(4, "ai_tool"),
+      event(5, "ai_tool"),
+      create(EventSchema, { ...event(6, "error"), callId: 5n }),
+      create(EventSchema, { ...event(7, "result"), callId: 4n }),
+      event(8, "assistant"),
+      ...Array.from({ length: 98 }, (_, index) =>
+        event(index + 9, "user", OTHER),
+      ),
+    ];
+    const history = serve(log);
+    const { result } = mount(engineWith({ ...recent(log), history }));
+    // The live tail starts between the steps and what came of them.
+    expect(cursors(result.current.events)).toEqual([7, 8]);
+    expect(
+      buildTimeline(result.current.events, OWN).map(({ type }) => type),
+    ).toEqual(["reply"]);
+    await settle();
+
+    expect(
+      buildTimeline(result.current.events, OWN).flatMap((item) =>
+        item.type === "tool" ? [[item.key, item.outcome?.text]] : [],
+      ),
+    ).toEqual([
+      ["4", "result 7"],
+      ["5", "error 6"],
+    ]);
+  });
+
   it("keeps a pending approval from before the tail ahead of the live window, once, until decided", async () => {
     const log = [
       event(1, "session"),

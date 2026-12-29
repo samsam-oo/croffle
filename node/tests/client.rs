@@ -453,7 +453,9 @@ async fn tool(socket: &mut Socket, id: u64, name: &str, arguments: Value) -> (Va
     send_task(socket, id, "tools/call", params).await;
     let frame = next_frame(socket).await;
     let kind = match name {
-        "read_file" | "write_file" | "shell" => "result",
+        "read_file" | "write_file" | "shell" | "shell_start" | "shell_poll" | "shell_stop" => {
+            "result"
+        }
         _ => "file_result",
     };
     assert_eq!((frame.kind.as_str(), frame.id), (kind, id));
@@ -536,6 +538,77 @@ async fn run_starts_in_the_home_and_keeps_the_state_and_hidden_files_private() {
     for name in private {
         assert_eq!(std::fs::read(home.join(name)).expect("file"), b"private");
     }
+}
+
+/// A background command goes on while the link is down, ends when the
+/// engine's grant no longer has the shell, and ends with the program.
+#[cfg(unix)]
+#[tokio::test]
+async fn background_commands_outlive_the_link_but_not_the_grant_or_the_node() {
+    let paths = paths();
+    let (listener, origin) = bind().await;
+    let (stop, node) = start(&paths, &origin, wire::SHELL).await;
+    let link = async |scopes| {
+        let mut socket = accept(&listener).await;
+        expect_auth(&mut socket, wire::SHELL).await;
+        send(&mut socket, frame("ready", 0, "", scopes)).await;
+        socket
+    };
+    let alive = |name: &str| {
+        let pid = std::fs::read_to_string(paths.home.path().join(name)).expect("pid");
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("kill")
+            .success()
+    };
+    let state = |answer: &Value| {
+        let text = answer["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        serde_json::from_str::<Value>(text).expect("json")["state"].clone()
+    };
+    let begin = |id: &str, name: &str| json!({"id": id, "command": format!("echo $$ > {name}.new && mv {name}.new {name}; sleep 60")});
+    let written = async |name: &str| {
+        let path = paths.home.path().join(name);
+        timeout(WAIT, async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("pid file");
+    };
+
+    let mut socket = link(wire::SHELL).await;
+    let first = "1".repeat(32);
+    tool(&mut socket, 1, "shell_start", begin(&first, "first")).await;
+    written("first").await;
+    drop(socket);
+    let mut socket = link(wire::SHELL).await;
+    let poll = json!({"id": first, "tail": 0});
+    let (answer, _) = tool(&mut socket, 2, "shell_poll", poll).await;
+    assert_eq!(state(&answer), "running");
+    assert!(alive("first"));
+
+    drop(socket);
+    let mut socket = link(wire::FILES).await;
+    let (answer, _) = tool(&mut socket, 3, "shell_stop", json!({"id": first})).await;
+    assert_eq!(state(&answer), "stopped");
+    assert!(!alive("first"));
+
+    drop(socket);
+    let mut socket = link(wire::SHELL).await;
+    let second = "2".repeat(32);
+    tool(&mut socket, 4, "shell_start", begin(&second, "second")).await;
+    written("second").await;
+    assert!(alive("second"));
+    drop(stop);
+    while let Some(Ok(_)) = timeout(WAIT, socket.next()).await.expect("node closes") {}
+    drop(socket);
+    assert_eq!(exit_code(node).await, Some(0));
+    assert!(!alive("second"));
 }
 
 #[tokio::test]

@@ -1141,7 +1141,7 @@ fn answered(text: String) -> ToolOutput {
 
 /// The browser on the node with a positive ID, written as in other node
 /// actions.
-fn selector(node: &str) -> Result<Target, Fault> {
+pub(super) fn selector(node: &str) -> Result<Target, Fault> {
     node.parse()
         .ok()
         .filter(|&id| id > 0 && node.starts_with(|c: char| c.is_ascii_digit()))

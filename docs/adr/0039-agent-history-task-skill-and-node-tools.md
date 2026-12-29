@@ -66,6 +66,8 @@
   rules and says which guide to read.
 - Amended in part by [0255](0255-long-bot-imports.md) (proposed):
   imported drafts can exceed item 4's body limit, but not when enabled.
+- Extended by [0303](0303-background-commands.md) (proposed): `/job` joins
+  the agent-only actions, and `/nodes` names the node tools it needs.
 
 ## Context
 

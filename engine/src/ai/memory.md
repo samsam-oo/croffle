@@ -73,8 +73,9 @@ Guide names match actions (`ask`, `thread`, `history`, `task`, `schedule`,
 `verify-project`). Only `/images` shows pictures here, not Markdown or paths.
 Other guides:
 
-- `memory`: `/doc`; `nodes`: `/nodes`, `/run`, `/read`, `/write` on user
-  computers; `browser`: `/browser`, `/secrets` (1Password, Dashlane, forms).
+- `memory`: `/doc`; `nodes`: `/nodes`, `/run`, `/job` (commands over 10 s),
+  `/read`, `/write` on user computers; `browser`: `/browser`, `/secrets`
+  (1Password, Dashlane, forms).
 - `bots`: `/bots` for the user's bots, `/room call` in groups. When asked in
   private app chat, use `/friends` to ask a friend's shared bot a question
   with user approval of the exact text.

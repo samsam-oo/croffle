@@ -6,8 +6,9 @@
 //! `bot_message` event and reads only the brief, never the source chat.
 //! Once every job of a `delegate` has ended, the source chat takes exactly
 //! one `report` turn with each outcome and the quoted original request.
-//! No turn started this way is a `user` message, can hand off work again,
-//! or runs twice, also across engines and restarts. A busy chat waits for
+//! No turn started this way is a `user` message or runs twice across
+//! engines; work cut by a restart and work handed on further are in
+//! `delegation.rs`. A busy chat waits for
 //! a later pass. Cancelling stops what has not started and the report, and
 //! revoking the sponsor drops its handoffs. A group member, addressed by
 //! name or asked by the lead, schedules and delegates as in its own chat,
@@ -25,6 +26,9 @@ use tokio::task::JoinHandle;
 
 use super::{Env, POLL, WAIT, joined, kinds, wait_runs};
 use crate::fakes::{TOKEN_A, TOKEN_B};
+
+#[path = "delegation.rs"]
+mod delegation;
 
 /// Name of the first bot, the source of every handoff here.
 const SOURCE: &str = "croffle";

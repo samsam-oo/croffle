@@ -1191,6 +1191,7 @@ async fn fresh_connections_load_only_the_recent_tail() {
                     actor_id: 0,
                     created_at_ms: 0,
                     image_count: 0,
+                    call_id: 0,
                 },
             )
             .await

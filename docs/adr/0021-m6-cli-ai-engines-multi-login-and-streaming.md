@@ -10,6 +10,8 @@
 - Amended in part by [0199](0199-provider-web-search.md) (proposed):
   item 10's disabled web tools have an exception for provider search
   and source reading in eligible app chats.
+- Extended by [0302](0302-parallel-tool-calls.md) (proposed): the tool
+  calls of item 11 may overlap within one reply.
 - Note: on 2026-12-20 the project owner tested the M2 AI design in the
   running Compose stack, rejected it, and directed the following
   (summarized; owner-directed, not drafted defaults):

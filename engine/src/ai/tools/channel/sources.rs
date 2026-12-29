@@ -493,6 +493,7 @@ mod tests {
             turn,
             approval_mode: crate::config::ApprovalMode::Auto,
             calls: None,
+            call: None,
         };
 
         assert_eq!(
@@ -574,6 +575,7 @@ mod tests {
             turn: 1,
             approval_mode: crate::config::ApprovalMode::Auto,
             calls: None,
+            call: None,
         };
         let shot = source(json!({"name":"screen.png", "screenshot":123})).expect("screenshot");
         let loaded = shot.load(&context, &Focus::default(), 1).await;

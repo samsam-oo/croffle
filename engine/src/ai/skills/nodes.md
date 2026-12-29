@@ -9,7 +9,8 @@ granted or a node added, use `/manage` (guide `manage`).
 
 Node actions: `/run <command>`, `/read <path>`, `/write <path>` followed by a
 newline and the contents, and `/computer <JSON action>` for its desktop (guide
-`computer`). `/run`, `/read`, and `/write` take plain text, not JSON:
+`computer`). `/job <JSON>` runs a longer command in the background. `/run`,
+`/read`, and `/write` take plain text, not JSON:
 
 ```
 /run@3 # Check for unsaved changes in the shop project
@@ -34,6 +35,25 @@ of text. `/write` replaces the whole file, and its directory must exist: read
 an existing file first and keep what should stay. `/browser@3 <JSON action>` is
 your own browser on node 3; `/browser` without an id is your default browser,
 which is not on any node (guide `browser`).
+
+Use `/run` for a command that ends within 10 seconds, and `/job` for one that may
+take longer, such as a build, a test suite, an install, or a download:
+
+```
+/job {"op":"start","node":3,"command":"cd app && cargo test"}
+/job {"op":"read","id":7}
+/job {"op":"stop","id":7}
+```
+
+`start` answers an `id` at once and the command goes on, for up to 60 minutes,
+also after your turn ended. Do other work meanwhile, or tell the user what you
+started and end your turn. When the command ends, this chat takes a turn by
+itself with the outcome and the end of the output, so never poll it in a loop,
+sleep, or set a reminder for it. `read` once when you need the output so far;
+after you read how it ended, no turn follows. A node without the tool
+`shell_start` cannot do this until croffle is updated there. Never work around
+the time limit of `/run` with `nohup` or `&`: what a command leaves behind is
+killed.
 
 - Never move a larger file in pieces with `/run`, `/read`, or `/write`, as text
   or base64, and never call actions in a loop without a small fixed number of

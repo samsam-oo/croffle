@@ -51,6 +51,7 @@ function event(
     /** Local time it was logged, in milliseconds; 0 for unknown. */
     at?: number;
     imageCount?: number;
+    callId?: bigint;
   } = {},
 ): ChatEvent {
   cursor += 1n;
@@ -61,6 +62,7 @@ function event(
     sessionId: fields.sessionId ?? bot.sessionId,
     text: fields.text ?? "",
     approvalId: fields.approvalId ?? 0n,
+    callId: fields.callId ?? 0n,
     actorId: fields.actorId ?? SELF,
     createdAtMs: BigInt(fields.at ?? 0),
     imageCount: fields.imageCount ?? 0,
@@ -420,6 +422,71 @@ describe("Conversation", () => {
     });
     rerender(<Conversation engine={failed} bot={bot} />);
     expect(chat.getByText("Review the release")).toBeVisible();
+  });
+
+  it.each(["succeeded", "failed", "was stopped", "was lost"])(
+    "says on one line above the reply that a background command %s",
+    (end) => {
+      const text = `Background command 7 ${end}`;
+      const done = event("job_done", { text });
+      const events = [done, event("ai_started", { text: String(done.cursor) })];
+      const answered = render(
+        <Conversation
+          engine={engineWith({
+            events: [...events, event("assistant", { text: "All is well." })],
+          })}
+          bot={bot}
+        />,
+      );
+      const [note, reply] = within(log()).getAllByRole("listitem");
+      expect(note).toHaveTextContent(new RegExp(`^${text}$`, "u"));
+      expect(note?.querySelector("details")).toBeNull();
+      expect(reply).toHaveTextContent("All is well.");
+      answered.unmount();
+
+      const failed = event("ai_failed", { text: "unavailable" });
+      render(
+        <Conversation
+          engine={engineWith({ events: [...events, failed] })}
+          bot={bot}
+        />,
+      );
+      expect(within(log()).getAllByRole("listitem")[0]).toHaveTextContent(
+        new RegExp(`^${text} · reply failed$`, "u"),
+      );
+    },
+  );
+
+  it("says that work between bots started once more after a restart", async () => {
+    const user = userEvent.setup();
+    const resumed = "Resumed after a restart.\n\n";
+    const notes = [
+      ["bot_message", "Message from another bot", "Message from bot Ada (#9):"],
+      ["assignment", "Delegated task", "Assigned by bot Ada (#9); go."],
+      ["report", "Task results", "Results of the work delegated to 1 bot:"],
+    ] as const;
+    const engine = engineWith({
+      events: notes.flatMap(([kind, , text]) => [
+        event(kind, { text }),
+        event(kind, { text: resumed + text }),
+      ]),
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+    const lines = Array.from(log().querySelectorAll("summary"));
+    expect(lines.map((line) => line.textContent)).toEqual(
+      notes.flatMap(([, title]) => [
+        title,
+        `${title} · resumed after a restart`,
+      ]),
+    );
+    const [, line] = lines;
+    if (line === undefined) {
+      throw new Error("no note of the resumed message");
+    }
+    await user.click(line);
+    expect(line.parentElement).toHaveTextContent(
+      "Resumed after a restart. Message from bot Ada:",
+    );
   });
 
   it("shows an old notification without a click or an assistant reply", () => {
@@ -1031,6 +1098,38 @@ describe("Conversation", () => {
     expect(screen.getByText("Replying")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Stop the reply" })).toBeNull();
     expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+  });
+
+  it("asks to run a command in the background as that exact command", () => {
+    const ask = (command: string, more = "") => {
+      const { unmount } = render(
+        <Conversation
+          engine={engineWith({
+            events: [
+              event("ai_started"),
+              event("approval_requested", {
+                approvalId: 3n,
+                text: `/job ${JSON.stringify({ op: "start", node: 7, command })}${more}`,
+              }),
+            ],
+          })}
+          bot={bot}
+        />,
+      );
+      const card = screen.getByRole("article", { name: "Approval needed" });
+      const { textContent } = card;
+      unmount();
+      return textContent;
+    };
+    const plain = ask('make "all"');
+    expect(plain).toContain("Run command in the background on an unknown node");
+    expect(plain).toContain('make "all"');
+    expect(plain).not.toContain("/job");
+    expect(ask("rm a\u0007b")).toContain("U+0007");
+    // Whatever does not read as the engine writes it shows as it is.
+    expect(ask("make", " ")).toContain(
+      '/job {"op":"start","node":7,"command":"make"}',
+    );
   });
 
   it("links an approval to who asked, who decided, and the result", async () => {
@@ -2616,6 +2715,27 @@ describe("Conversation with tool calls in a row", () => {
       "Checked time",
       "Listed schedules",
       "Read file disk.txt",
+    ]);
+  });
+
+  it("shows steps of one turn running at once, each with its own end", async () => {
+    const user = userEvent.setup();
+    const build = event("ai_tool", { text: "/shell build" });
+    const notes = event("ai_tool", { text: "/read notes.txt" });
+    const show = growing([event("ai_started"), build, notes]);
+    expect(runTexts()).toEqual(["2 tool calls · 2 running…"]);
+    await openRuns(user);
+    expect(shownCalls()).toEqual([
+      "Building the project…",
+      "Reading file… notes.txt",
+    ]);
+    show(event("error", { text: "unavailable", callId: notes.cursor }));
+    expect(runTexts()).toEqual(["2 tool calls · 1 failed · Running…"]);
+    show(event("result", { text: "Command succeeded", callId: build.cursor }));
+    expect(runTexts()).toEqual(["2 tool calls · 1 failed"]);
+    expect(shownCalls()).toEqual([
+      "Built the project",
+      "Couldn't read file notes.txt",
     ]);
   });
 

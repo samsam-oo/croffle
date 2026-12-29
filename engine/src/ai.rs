@@ -232,6 +232,7 @@ const CHILD_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// [`context::Context::prompt`] also quotes it, and short, since every
 /// request to the model carries it.
 const APP_DESCRIPTION: &str = "One croffle action string per call: verb then arguments. \
+Send independent calls together, max 8; first await any result or effect a call needs. \
 In user-started app chats ask the user via /ask, not prose: JSON card without op; op remember \
 only for answered preferences in the same private direct turn. \
 Never ask for passwords, keys, tokens or recovery codes in chat or /ask; in private direct chats \
@@ -241,13 +242,17 @@ catalog lists live 1Password or Dashlane metadata. For other secure fills or for
 browser guide. Never ask for login permission or account choice in chat or /ask. \
 To type a saved value into a node's desktop app read the computer guide, then use op \
 desktop_items and op type_desktop. \
-JSON with op: /doc, /thread, /history, /task, /schedule, /bots, /friends, /skill, /nodes, /mcp, \
-/discord, /slack, /webhook, /manage. Never add bot_id or session_id beside op. JSON with type: \
-/computer, /browser; neither: /images. Also /run # <purpose> (a short sentence in the user's \
-language, shown in chat, no secrets), newline, <shell command>; /read <path>; /write <path> then \
-newline and contents; /room call <bot id>... or all; /say <platform> <text>; /react <platform> \
-<message-id> <emoji>; /recent <platform>. @<node-id> after /run, /read, /write, /computer or \
-/browser picks a node. Max 16 KiB; /ask 64 KiB; other op JSON or /images 128 KiB. \
+JSON with op: /doc, /thread, /history, /task, /schedule, /bots, /friends, /skill, /nodes, /job, \
+/mcp, /discord, /slack, /webhook, /manage. Never add bot_id or session_id beside op. JSON with \
+type: /computer, /browser; neither: /images. Also /run # <purpose> (a short sentence in the user's \
+language, shown in chat, no secrets), newline, <shell command>, 10 s at most, longer ones \
+with /job (guide nodes); /read <path>; /write <path> then \
+newline and contents; \
+/room call <bot id>... or all; /say <platform> <text>; /react <platform> \
+<message-id> <emoji>; \
+/recent <platform>. @<node-id> after /run, /read, /write, /computer or \
+/browser picks a node. \
+Max 16 KiB; /ask 64 KiB; other op JSON or /images 128 KiB. \
 Before unfamiliar actions or after invalid, read the built-in guide: /skill {\"op\":\"read\",\
 \"name\":\"ask\"}. Follow content_next with content_offset until null. Never guess fields. \
 Try /mcp before browser or screen for services. Risky actions may await approval. Never bypass \
@@ -283,7 +288,7 @@ repeatable way to run and check a project; history for /history recall, your oth
 manage for /manage, every change to Croffle itself. @<node-id> right after /run, /read, /write, \
 /computer, or /browser picks a node. \
 The guides also cover the app; where they differ, your channel instructions and this text count, \
-above all on targets and identity. /ask, /thread, /images, /notify, and /room are for chats in the \
+above all on targets and identity. /ask, /thread, /images, /job, /notify, and /room are for chats in the \
 app: here ask in your reply, and send a picture or file with upload. No form opens here either: \
 /secrets {\"op\":\"login\"}, in the browser guide, works only when a saved login fits by itself. \
 In /discord and /slack a request without channel means this conversation and the message you \

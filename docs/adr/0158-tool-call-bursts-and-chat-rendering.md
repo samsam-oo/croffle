@@ -8,6 +8,8 @@
   not owner-approved.
 - Supersedes, in part: [0156](0156-stop-replies-that-run-away-with-tool-calls.md)
   items 1 and 7 and the examples based on those numbers.
+- Extended by [0302](0302-parallel-tool-calls.md) (proposed): several calls
+  can run at once, and item 2 drops all of them.
 - Superseded in part by
   [0283](0283-native-web-operations-outside-the-burst-limit.md) (proposed):
   native web operations count only toward the total of 200.

@@ -283,6 +283,7 @@ async fn request(context: &Context<'_>, prompt: &Value) -> Result<Option<String>
     events::append_in(&mut tx, context.device, event).await?;
     tx.commit().await?;
     context.events.notify();
+    context.began(0);
     Ok(Some(request))
 }
 

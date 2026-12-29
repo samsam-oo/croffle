@@ -174,6 +174,12 @@ async fn invalid_events_are_rejected_before_storage() {
         ..user("x")
     };
     assert_eq!(events.append(actor, negative).await, Err(Fault::Invalid));
+    let nameless = v1::Event {
+        kind: "result".to_owned(),
+        call_id: -1,
+        ..user("x")
+    };
+    assert_eq!(events.append(actor, nameless).await, Err(Fault::Invalid));
     // Only a user's message and a gallery of the AI have images, at most 6,
     // and a gallery is never without.
     for (kind, image_count) in [

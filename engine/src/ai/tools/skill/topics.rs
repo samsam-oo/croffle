@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::Fault;
 use crate::ai::tools::asking::schema;
 use crate::ai::tools::{
-    bots, browser, channel, friends, history, images, mcp, nodes, page, room, schedule, task,
+    bots, browser, channel, friends, history, images, job, mcp, nodes, page, room, schedule, task,
     thread,
 };
 use crate::documents;
@@ -72,8 +72,8 @@ static TOPICS: [Topic; 16] = [
     ),
     topic!(
         "nodes",
-        "Find nodes with /nodes and run actions on them.",
-        [nodes::HELP]
+        "Find nodes with /nodes and run actions on them, long commands in the background with /job.",
+        [nodes::HELP, job::HELP]
     ),
     topic!(
         "computer",

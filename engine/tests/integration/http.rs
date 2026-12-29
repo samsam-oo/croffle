@@ -485,9 +485,13 @@ async fn chat_session(pool: &PgPool, device: i64, name: &str) -> (i64, i64) {
 /// stored time, as chat history answers it.
 async fn store(pool: &PgPool, mut event: Value) -> Value {
     let id = |field: &str| event[field].as_i64().expect("an ID field");
-    let (cursor, created_at_ms, image_count): (i64, i64, i32) = sqlx::query_as(
-        "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING cursor, created_at_ms, image_count",
+    // An outcome of a tool call that names it, as the engine stores one.
+    let call: i64 = if event["kind"] == "result" { 1 } else { 0 };
+    let (cursor, created_at_ms, image_count, call_id): (i64, i64, i32, i64) = sqlx::query_as(
+        "INSERT INTO croffle.events \
+             (actor_id, kind, bot_id, session_id, approval_id, text, call_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) \
+         RETURNING cursor, created_at_ms, image_count, call_id",
     )
     .bind(id("actor_id"))
     .bind(event["kind"].as_str().expect("a kind"))
@@ -495,12 +499,14 @@ async fn store(pool: &PgPool, mut event: Value) -> Value {
     .bind(id("session_id"))
     .bind(id("approval_id"))
     .bind(event["text"].as_str().expect("a text"))
+    .bind(call)
     .fetch_one(pool)
     .await
     .expect("store an event");
     event["cursor"] = json!(cursor);
     event["created_at_ms"] = json!(created_at_ms);
     event["image_count"] = json!(image_count);
+    event["call_id"] = json!(call_id);
     event
 }
 
@@ -516,6 +522,7 @@ fn answered(event: &v1::Event) -> Value {
         "text": event.text,
         "created_at_ms": event.created_at_ms,
         "image_count": event.image_count,
+        "call_id": event.call_id,
     })
 }
 

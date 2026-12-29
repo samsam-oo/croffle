@@ -540,6 +540,29 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
       "Check node capabilities",
     ),
   },
+  // Commands that run on while the reply goes on; each ends in a `job_done`.
+  job: {
+    start: phrase(
+      "Starting a background command",
+      "Started a background command",
+      "Start a background command",
+    ),
+    list: phrase(
+      "Listing background commands",
+      "Listed background commands",
+      "List background commands",
+    ),
+    read: phrase(
+      "Checking a background command",
+      "Checked a background command",
+      "Check a background command",
+    ),
+    stop: phrase(
+      "Stopping a background command",
+      "Stopped a background command",
+      "Stop a background command",
+    ),
+  },
   bots: {
     list: phrase("Listing bots", "Listed bots", "List bots"),
     send: phrase("Messaging bot", "Messaged bot", "Message bot"),

@@ -156,7 +156,9 @@ message Event {
   // units of the whole streamed reply before the call, including text still
   // held back, written only when the reply grew since the last one. A
   // client splits the reply there only when a tool event or
-  // "assistant_images" follows before the next "ai_boundary" or the ending.
+  // "assistant_images" follows before the next "ai_boundary" or the ending. A
+  // "result" or "error" with a call_id or approval_id is none: it may answer
+  // a call from before the boundary.
   // "assistant_images" is a gallery the AI shows during its turn: it has
   // image_count images and an optional caption as its text, and is no part
   // of the reply's text.
@@ -204,6 +206,11 @@ message Event {
   // 0 to 6 for "user", "import_user" and "import_assistant", 1 to 6 for
   // "assistant_images", and 0 for every other kind (including all parts).
   uint32 image_count = 9;
+  // For a "result" or "error" of a tool call that needed no approval: the
+  // cursor of the "ai_tool" event it answers, since calls of one turn may
+  // run at the same time. Zero otherwise, when not known, and in older logs.
+  // Must not be negative.
+  int64 call_id = 10;
 }
 
 // Reports a failed request.

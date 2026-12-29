@@ -569,7 +569,10 @@ const NOTES: readonly (readonly [State, (count: number) => string])[] = [
     (count) =>
       `${String(count)} ${count === 1 ? "result" : "results"} not loaded`,
   ],
-  ["running", () => "Running…"],
+  [
+    "running",
+    (count) => (count === 1 ? "Running…" : `${String(count)} running…`),
+  ],
 ];
 
 /**

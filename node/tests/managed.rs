@@ -416,6 +416,9 @@ async fn every_scope_is_served_in_the_home_folder() {
         names,
         [
             "shell",
+            "shell_start",
+            "shell_poll",
+            "shell_stop",
             "discover_bot_import",
             "discover_openmausbot",
             "list_bot_import",
@@ -516,7 +519,10 @@ async fn a_wider_grant_adds_nothing_to_the_chosen_scopes() {
     let mut socket = accept_offer(&listener, wire::SHELL | wire::BROWSER).await;
     grant(&mut socket, wire::ALL).await;
     node.expect_state("ready").await;
-    assert_eq!(tools(&mut socket, 1).await, ["shell"]);
+    assert_eq!(
+        tools(&mut socket, 1).await,
+        ["shell", "shell_start", "shell_poll", "shell_stop"]
+    );
     let write = json!({"path": "note", "content": "x"});
     let refused = call(&mut socket, 2, "write_file", write).await;
     assert_eq!(refused["result"]["isError"], true, "{refused}");

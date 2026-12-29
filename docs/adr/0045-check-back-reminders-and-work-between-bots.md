@@ -36,6 +36,14 @@
   where the target's primary chat ever had notes of its own, the turn of a
   message or job runs in a separate AI session, without the notes and
   without `/history`.
+- Amended in part by:
+  [0304](0304-resumed-and-nested-delegation.md) (proposed; the owner
+  directed on 2026-12-29 that delegated work resumes after a restart and
+  that a bot may delegate work it received again): items 5 to 7. A cut job,
+  message, or report starts once more, and a delegated job's turn may
+  `delegate` within limits.
+- Extended by [0303](0303-background-commands.md) (proposed): the launcher
+  of item 5 also starts a turn when a background command ended unread.
 - Superseded in part by:
   [0286](0286-cancel-reminders-of-finished-work.md) (proposed), only item 7:
   a scheduled prompt or check-back of a repeating schedule may cancel that

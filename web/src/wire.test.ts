@@ -279,6 +279,20 @@ const expected: Record<string, Envelope> = {
   "event-created-at-max": timedEvent(8640000000000000n),
   "event-user-images": imagesEvent(309n, "user", "", 6),
   "event-assistant-images": imagesEvent(310n, "assistant_images", "hi", 2),
+  "event-call": create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor: 312n,
+        kind: "result",
+        botId: 1n,
+        sessionId: 2n,
+        text: "ok",
+        actorId: 9n,
+        callId: 311n,
+      },
+    },
+  }),
   error: create(EnvelopeSchema, {
     payload: { case: "error", value: { code: "unauthorized" } },
   }),
@@ -329,7 +343,7 @@ describe("croffle.v1.Envelope wire interop", () => {
     expect(malformed).toHaveLength(2);
     expect(noncanonical).toHaveLength(2);
     expect(retired).toHaveLength(1);
-    expect(invalid).toHaveLength(15);
+    expect(invalid).toHaveLength(16);
     expect(
       valid.length +
         malformed.length +

@@ -1265,6 +1265,7 @@ async fn restarted(order: &str) {
         turn: number("turn"),
         approval_mode: ApprovalMode::Auto,
         calls: None,
+        call: None,
     };
     let hi = json!({ "text": "hi" });
     for grant in grants {

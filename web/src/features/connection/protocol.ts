@@ -232,6 +232,7 @@ function valid(payload: Payload): boolean {
         event.botId >= 0n &&
         event.sessionId >= 0n &&
         event.approvalId >= 0n &&
+        event.callId >= 0n &&
         event.actorId > 0n &&
         event.createdAtMs >= 0n &&
         event.createdAtMs <= MAX_TIME_MS &&

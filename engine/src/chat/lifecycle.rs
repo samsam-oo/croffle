@@ -3,6 +3,7 @@
 
 use sqlx::{Postgres, Transaction};
 
+use super::handoff;
 use crate::{Fault, channels, events, integrations, mcp, settings};
 
 /// Take the same locks, in order, as learning, automatic MCP setup and
@@ -65,15 +66,14 @@ pub(super) async fn retire(
         .bind(sessions)
         .execute(&mut **tx)
         .await?;
-    // As with /bots cancel, stop the whole handoff, not a partial report.
-    // Jobs already running in other chats keep their own endings.
+    handoff::retire(tx, sessions).await?;
+
+    // The next pass of `super::job` stops these on their nodes, which needs
+    // neither the chat nor the grant that go away here.
     sqlx::query(
-        "WITH stopped AS (UPDATE croffle.handoffs h SET state = 'cancelled' \
-             WHERE state = 'open' AND (session_id = ANY($1) OR EXISTS ( \
-                 SELECT 1 FROM croffle.handoff_jobs j \
-                 WHERE j.handoff_id = h.id AND j.session_id = ANY($1))) RETURNING id) \
-         UPDATE croffle.handoff_jobs SET state = 'cancelled', ended_at = now() \
-         WHERE state = 'pending' AND handoff_id IN (SELECT id FROM stopped)",
+        "UPDATE croffle.background_commands SET settled = true, output = NULL, \
+             reason = CASE WHEN ended_at IS NULL THEN coalesce(reason, 'access') ELSE reason END \
+         WHERE session_id = ANY($1)",
     )
     .bind(sessions)
     .execute(&mut **tx)

@@ -24,7 +24,7 @@ use base64::engine::general_purpose::STANDARD;
 use croffle_engine::Fault;
 use croffle_engine::ai::Ai;
 use croffle_engine::ai::tools::{
-    self, AI_SCREEN, Context, EXPIRED, Focus, INPUT_DONE, INPUT_FAILED, OBSERVATION_FAILED,
+    self, AI_SCREEN, Call, Context, EXPIRED, Focus, INPUT_DONE, INPUT_FAILED, OBSERVATION_FAILED,
     OBSERVED,
 };
 use croffle_engine::auth::{Auth, Credentials, Kind};
@@ -55,6 +55,8 @@ mod bots_tools;
 mod browser_tools;
 #[path = "focus_tools.rs"]
 mod focus_tools;
+#[path = "job_tools.rs"]
+mod job_tools;
 #[path = "manage_tools.rs"]
 mod manage_tools;
 #[path = "mcp_oauth.rs"]
@@ -233,11 +235,17 @@ impl Setup {
             turn: self.turn,
             approval_mode: self.mode,
             calls: None,
+            call: None,
         }
     }
 
     async fn execute(&self, action: &str) -> Result<String, Fault> {
-        tools::execute(&self.context(), &self.focus, action)
+        let call = Call::default();
+        let context = Context {
+            call: Some(&call),
+            ..self.context()
+        };
+        tools::execute(&context, &self.focus, action)
             .await
             .map(|output| output.text)
     }
@@ -286,6 +294,7 @@ impl Setup {
         };
         let action = action.to_owned();
         async move {
+            let call = Call::default();
             let context = Context {
                 pool: &pool,
                 events: &events,
@@ -297,27 +306,42 @@ impl Setup {
                 turn,
                 approval_mode,
                 calls: None,
+                call: Some(&call),
             };
             tools::execute(&context, &focus, &action).await
         }
     }
 
     /// Events of the session after the turn started: kind, approval ID,
-    /// actor, and text.
+    /// actor, and text. An outcome right after an `ai_tool` event names that
+    /// one, if any, and that of an approval none.
     async fn log(&self) -> Vec<(String, i64, i64, String)> {
         let mut log = Vec::new();
         let mut after = self.start;
+        let mut tool = 0;
         loop {
             let page = self.events.page(after).await.expect("read events");
             let Some(last) = page.last() else {
                 return log;
             };
             after = last.cursor;
-            log.extend(
-                page.into_iter()
-                    .filter(|event| event.session_id == self.session)
-                    .map(|event| (event.kind, event.approval_id, event.actor_id, event.text)),
-            );
+            for event in page {
+                if event.session_id != self.session {
+                    continue;
+                }
+                let outcome = matches!(event.kind.as_str(), "result" | "error");
+                if !outcome || event.approval_id != 0 {
+                    assert_eq!(event.call_id, 0, "{event:?}");
+                } else if tool != 0 && event.call_id != 0 {
+                    assert_eq!(event.call_id, tool, "{event:?}");
+                }
+                tool = if event.kind == "ai_tool" {
+                    event.cursor
+                } else {
+                    0
+                };
+                log.push((event.kind, event.approval_id, event.actor_id, event.text));
+            }
         }
     }
 
@@ -461,7 +485,7 @@ impl Setup {
     }
 }
 
-async fn pair(pool: &PgPool, kind: Kind, host: u8) -> Credentials {
+pub(crate) async fn pair(pool: &PgPool, kind: Kind, host: u8) -> Credentials {
     let auth = Auth::new(pool.clone());
     let token = auth.issue(kind).await.expect("issue pairing token");
     auth.redeem(&token, kind, IpAddr::from([127, 0, 0, host]))
@@ -534,10 +558,10 @@ impl Adapter for Room {
 }
 
 /// A mock node speaking the node wire protocol.
-struct Node(Ws);
+pub(crate) struct Node(Ws);
 
 impl Node {
-    async fn connect(addr: SocketAddr, key: &str) -> Self {
+    pub(crate) async fn connect(addr: SocketAddr, key: &str) -> Self {
         let (ws, _) = connect_async(format!("ws://{addr}/node"))
             .await
             .expect("upgrade accepted");
@@ -579,7 +603,7 @@ impl Node {
     }
 
     /// The next MCP `tools/call`: its ID, tool name, and arguments.
-    async fn task(&mut self) -> (u64, String, Value) {
+    pub(crate) async fn task(&mut self) -> (u64, String, Value) {
         let task = self.next().await;
         assert_eq!(task.kind, "task", "{task:?}");
         let call: Value = serde_json::from_str(&task.text).expect("task is JSON");
@@ -591,7 +615,7 @@ impl Node {
         (task.id, name, call["params"]["arguments"].clone())
     }
 
-    async fn answer(&mut self, id: u64, text: &str, is_error: bool) {
+    pub(crate) async fn answer(&mut self, id: u64, text: &str, is_error: bool) {
         self.answer_with(id, text, is_error, Vec::new()).await;
     }
 
@@ -653,6 +677,13 @@ async fn allowed_actions_run_on_the_node_and_are_logged() {
             entry("error", 0, device, "invalid"),
         ]
     );
+    let nameless: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.events WHERE kind IN ('result', 'error') AND call_id = 0",
+    )
+    .fetch_one(setup.pool())
+    .await
+    .expect("count outcomes");
+    assert_eq!(nameless, 0, "each outcome names its call");
     let approvals: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.approvals")
         .fetch_one(setup.pool())
         .await

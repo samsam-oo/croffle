@@ -348,6 +348,7 @@ async fn run_leased(
                         }
                         typing.step(Step::Check);
                         let verb = action.split_whitespace().next();
+                        let call = tools::Call::default();
                         let mut tool_poll = tokio::time::interval(Duration::from_secs(1));
                         tool_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                         let mut execute = pin!(async {
@@ -358,7 +359,7 @@ async fn run_leased(
                             }
                             if let Some(request) = as_in_app(source, &action) {
                                 once(&mut writes, &request)?;
-                                return tools::execute(&lease.context(), &focus, &request).await;
+                                return tools::execute(&lease.context(&call), &focus, &request).await;
                             }
                             if action == crate::ai::lookup::ACTION || scoped_history(source, &action) {
                                 return lookups.action(source, typing, &action).await.map(Into::into);
@@ -366,12 +367,12 @@ async fn run_leased(
                             readable_file_request(source, &action, lookups.platform())?;
                             once(&mut writes, &action)?;
                             if verb == Some("/manage") {
-                                return tools::manage::execute_channel(&lease.context(), &action)
+                                return tools::manage::execute_channel(&lease.context(&call), &action)
                                     .await
                                     .map(Into::into);
                             }
                             if let Some(output) = scoped_documents(
-                                &lease.context(),
+                                &lease.context(&call),
                                 source,
                                 &focus,
                                 &action,
@@ -382,7 +383,7 @@ async fn run_leased(
                             }
                             if matches!(verb, Some("/slack" | "/discord"))
                                 && let Some(output) = tools::platform_action(
-                                    &lease.context(),
+                                    &lease.context(&call),
                                     &focus,
                                     &action,
                                     &tools::PlatformDestination {
@@ -398,7 +399,7 @@ async fn run_leased(
                             {
                                 return Ok(output);
                             }
-                            tools::execute(&lease.context(), &focus, &action).await
+                            tools::execute(&lease.context(&call), &focus, &action).await
                         });
                         let result = loop {
                             tokio::select! {

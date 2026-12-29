@@ -461,6 +461,7 @@ impl Engine {
                 turn: turn.cursor,
                 approval_mode: turn.mode,
                 calls: None,
+                call: None,
             };
             let output = tools::execute(&context, &Focus::default(), &action).await?;
             Ok(serde_json::from_str(&output.text).expect("a JSON answer"))

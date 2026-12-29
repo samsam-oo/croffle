@@ -814,11 +814,23 @@ enum Outcome {
 /// back off from [`BACKOFF_MIN`] doubling to [`BACKOFF_MAX`]; a link that
 /// reached `ready` resets the backoff, so a grant change, which makes the
 /// engine close the link, is picked up after [`BACKOFF_MIN`].
+///
+/// Background commands go on while the link is down and are killed before
+/// this returns.
 pub async fn run(config: Config, mut shutdown: watch::Receiver<bool>) -> Result<(), &'static str> {
     let config = Arc::new(config);
+    let ended = keep_linked(&config, &mut shutdown).await;
+    crate::ops::close(&config.root).await;
+    ended
+}
+
+async fn keep_linked(
+    config: &Arc<Config>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Result<(), &'static str> {
     let mut backoff = BACKOFF_MIN;
     loop {
-        let delay = match session(&config, &mut shutdown).await {
+        let delay = match session(config, shutdown).await {
             Outcome::Shutdown => return Ok(()),
             Outcome::Rejected => {
                 config.reports.status(Status::Rejected);
@@ -844,7 +856,7 @@ pub async fn run(config: Config, mut shutdown: watch::Receiver<bool>) -> Result<
         config.reports.status(Status::Connecting);
         tokio::select! {
             () = sleep(delay) => {}
-            () = stopped(&mut shutdown) => return Ok(()),
+            () = stopped(shutdown) => return Ok(()),
         }
     }
 }
@@ -929,6 +941,9 @@ async fn session(config: &Arc<Config>, shutdown: &mut watch::Receiver<bool>) -> 
             .log("mcp is off: this engine does not support it; update the engine");
     }
     let effective = granted & offered;
+    if effective & wire::SHELL == 0 {
+        crate::ops::stop_all(&config.root);
+    }
     config.reports.connected(&config.engine, effective);
     let (sink, mut stream) = socket.split();
     let (tx, rx) = mpsc::channel(OUTBOUND_QUEUE);

@@ -10,16 +10,19 @@ use sqlx::{PgPool, Row as _};
 use super::{Source, text};
 use crate::Fault;
 
-/// Event order puts all markers before the canonical ending. Fetch no tool
+/// Event order puts all markers before the canonical ending. An outcome that
+/// names its call or approval marks nothing: that one may be from before the
+/// boundary. One that names neither is of a call refused before it logged
+/// anything else, or follows its call in an older log. Fetch no tool
 /// inputs, tool results, approval text or user messages, even for a split.
 const REPLY: &str = "\
     SELECT kind, CASE WHEN kind IN ('ai_boundary', 'ai_steered', 'assistant_part', 'assistant') \
                       THEN text ELSE '' END AS text \
     FROM croffle.events \
     WHERE session_id = $1 AND bot_id = $2 AND cursor > $3 AND cursor <= $4 \
-        AND kind IN ('ai_boundary', 'ai_steered', 'ai_tool', 'approval_requested', \
-                     'result', 'error', 'ask_requested', 'assistant_images', \
-                     'assistant_part', 'assistant') \
+        AND (kind IN ('ai_boundary', 'ai_steered', 'ai_tool', 'approval_requested', \
+                      'ask_requested', 'assistant_images', 'assistant_part', 'assistant') \
+            OR kind IN ('result', 'error') AND call_id = 0 AND approval_id = 0) \
     ORDER BY cursor";
 
 pub(super) async fn body(pool: &PgPool, source: &Source) -> Result<String, Fault> {

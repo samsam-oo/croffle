@@ -163,8 +163,9 @@ const SWEEP: Duration = Duration::from_secs(60 * 60);
 /// and up to `$2`, for each token for gateway `$3` or
 /// subscription for VAPID key `$4`. A reply or question belongs to the latest
 /// turn its bot started before it in that chat, whose text names the event
-/// that caused the turn, unless a user's message right before it did. An
-/// approval counts whatever caused its turn.
+/// that caused the turn, unless a user's message right before it did. None
+/// tells of work between bots, nor of a report on what such work handed on.
+/// An approval counts whatever caused its turn.
 const DUE: &str = "\
     SELECT n.device_id, n.web_push, n.generation, e.cursor \
     FROM croffle.notifications n \
@@ -185,14 +186,16 @@ const DUE: &str = "\
                 ) \
         ))) \
         AND NOT EXISTS ( \
-            SELECT 1 FROM croffle.events c \
-            WHERE c.kind IN ('assignment', 'channel', 'bot_message') AND c.cursor = ( \
-                SELECT CASE WHEN t.text ~ '^[0-9]{1,18}$' THEN t.text::bigint END \
+            SELECT 1 FROM ( \
+                SELECT t.cursor, CASE WHEN t.text ~ '^[0-9]{1,18}$' THEN t.text::bigint END \
+                    AS cause \
                 FROM croffle.events t \
                 WHERE t.session_id = e.session_id AND t.bot_id = e.bot_id \
                     AND t.kind = 'ai_started' AND t.cursor < e.cursor \
                 ORDER BY t.cursor DESC LIMIT 1 \
-            ) \
+            ) t JOIN croffle.events c ON c.cursor = t.cause \
+            WHERE c.kind IN ('assignment', 'channel', 'bot_message') \
+                OR (c.kind = 'report' AND croffle.nested_report(t.cursor)) \
         ))) \
     ORDER BY e.cursor, n.device_id, n.web_push LIMIT $5";
 

@@ -31,6 +31,10 @@
 //!   schedule, or sending work to bots instead shows the exact
 //!   instructions for approval. Bot, history and
 //!   node replies are untrusted.
+//! - `/job` with a JSON request, commands that run on a node in the
+//!   background (see [`job`]). `start` is decided like a `/run` with the same
+//!   command. Only `/job <op>` and `ok` or a fault code are logged; a `start`
+//!   that waits for approval shows its node and exact command there.
 //! - `/friends` lists eligible friends' bots or asks one a question.
 //!   Only an app turn answering the user, in a direct chat or as a member of a
 //!   group, or one answering a person in a channel conversation, may do
@@ -39,7 +43,7 @@
 //!   Only the public reply or offer is returned, never as an instruction.
 //!   A guest, a bot that answers one message in a chat it is no part of, may
 //!   use none of what needs a chat of its own or comes back to one: neither
-//!   that, `/thread`, `/secrets`, nor any `/bots` and `/notify` request, nor a
+//!   that, `/thread`, `/secrets`, nor any `/bots`, `/notify`, and `/job` request, nor a
 //!   `/schedule` one that changes anything, all [`Fault::Forbidden`] before
 //!   anyone is asked.
 //! - `/browser` with a JSON action, the turn's bot's own browser in the
@@ -116,6 +120,14 @@
 //! has not seen, or not lately, is not asked for or sent: it is logged with
 //! the outcome `conflict`, and the CLI is told what to look at first. An
 //! image the CLI just received is not sent to it again.
+//!
+//! Calls of one turn may run at the same time. The turn decides which, by
+//! what each of them uses ([`Access`]): two that could affect each other run
+//! in the order they came. That only orders calls. Every check, approval,
+//! grant, and guard here is each call's own, whatever runs beside it. The
+//! outcome of a call that needed no approval names its `ai_tool` event
+//! (`call_id`), since the events of others may come between the two; that of
+//! an approved one names its approval.
 //!
 //! An image an answer does carry to the CLI is also handed to
 //! `Events::screenshot` once the outcome is stored, under the cursor of the
@@ -231,6 +243,7 @@ use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
 use serde_json::{Map, Value};
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::Fault;
@@ -246,6 +259,7 @@ use crate::nodes::{Hub, ToolOutput};
 use crate::risk::{self, Op};
 use crate::settings::{self, Approvals};
 
+mod access;
 pub(crate) mod asking;
 mod bots;
 pub(super) mod browser;
@@ -254,6 +268,7 @@ mod focus;
 mod friends;
 mod history;
 mod images;
+mod job;
 pub(crate) mod manage;
 pub(super) mod mcp;
 mod nodes;
@@ -265,6 +280,7 @@ pub(crate) mod skill;
 mod task;
 pub(super) mod thread;
 
+pub(crate) use access::{Access, MAX_SHARED};
 pub(crate) use channel::{PlatformDestination, platform_action};
 
 pub use browser::{BROWSE_FAILED, BROWSED};
@@ -335,6 +351,27 @@ pub struct Context<'a> {
     /// Where `/room call` keeps the members the turn brings in after its
     /// reply; `None` for a turn that may bring in nobody.
     pub calls: Option<&'a Calls>,
+    /// What the call has logged, by which its outcome names it; `None` where
+    /// every outcome belongs to an approval or nobody asks.
+    pub call: Option<&'a Call>,
+}
+
+/// What one tool call has logged so far: nothing, its `ai_tool` event by its
+/// cursor, or a question for the user, an approval or a card, as 0.
+#[derive(Debug, Default)]
+pub struct Call(watch::Sender<Option<i64>>);
+
+impl Call {
+    /// Tells when the call has logged its first event; closed once the call
+    /// is dropped, also without one.
+    pub(crate) fn logged(&self) -> watch::Receiver<Option<i64>> {
+        self.0.subscribe()
+    }
+
+    /// The `ai_tool` event an outcome without an approval answers, or 0.
+    fn event(&self) -> i64 {
+        self.0.borrow().unwrap_or_default()
+    }
 }
 
 /// A `/computer` action and the node it runs on.
@@ -374,7 +411,8 @@ pub async fn execute(
 ) -> Result<ToolOutput, Fault> {
     if let Some((
         verb @ ("/doc" | "/thread" | "/history" | "/task" | "/schedule" | "/skill" | "/nodes"
-        | "/bots" | "/friends" | "/mcp" | "/discord" | "/slack" | "/webhook" | "/manage"),
+        | "/job" | "/bots" | "/friends" | "/mcp" | "/discord" | "/slack" | "/webhook"
+        | "/manage"),
         body,
     )) = action.split_once(char::is_whitespace)
     {
@@ -621,6 +659,7 @@ async fn requested<T>(
     let prepared = prepare(approval);
     tx.commit().await?;
     context.events.notify();
+    context.began(0);
     Ok((approval, cursor, prepared))
 }
 
@@ -725,6 +764,7 @@ async fn structured(
         "/friends" => &["list", "ask"],
         "/skill" => &["create", "list", "read", "update", "enable", "disable"],
         "/nodes" => &["list", "capabilities"],
+        "/job" => &["start", "list", "read", "stop"],
         "/mcp" => &["list", "tools", "call"],
         "/discord" | "/slack" => &[
             "connections",
@@ -767,7 +807,7 @@ async fn structured(
     }
     if matches!(
         (verb, op),
-        ("/bots" | "/notify", _) | ("/schedule", "create" | "cancel" | "upgrade")
+        ("/bots" | "/notify" | "/job", _) | ("/schedule", "create" | "cancel" | "upgrade")
     ) && let Err(fault) = resident(context).await
     {
         refused(context, &format!("{verb} {op}"), fault).await?;
@@ -788,6 +828,11 @@ async fn structured(
     request.remove("op");
     let request = Value::Object(request);
     documents::guarded(&request)?;
+    if verb == "/job" {
+        return Box::pin(job::execute(context, &auth, op, request))
+            .await
+            .map(Into::into);
+    }
     let gated = match verb {
         "/skill" => op == "enable",
         "/schedule" => matches!(op, "create" | "upgrade"),
@@ -1238,10 +1283,12 @@ async fn refused(context: &Context<'_>, action: &str, fault: Fault) -> Result<()
     record(context, context.device, 0, Err(fault)).await
 }
 
-/// Logs `action` as an `ai_tool` event of the running turn; answers its
-/// cursor.
+/// Logs `action` as an `ai_tool` event of the running turn, which the call's
+/// outcome without an approval then names; answers its cursor.
 async fn logged(context: &Context<'_>, action: &str) -> Result<i64, Fault> {
-    append(context, context.device, context.event("ai_tool", 0, action)).await
+    let cursor = append(context, context.device, context.event("ai_tool", 0, action)).await?;
+    context.began(cursor);
+    Ok(cursor)
 }
 
 /// Stores `event` for `device` while the turn still runs and answers its
@@ -1362,6 +1409,26 @@ impl Context<'_> {
         {
             self.events
                 .screenshot(self.session, allowed.cursor, browser, image);
+        }
+    }
+
+    /// Notes that the call logged its `ai_tool` event at `cursor`, or asked
+    /// the user for something, as 0.
+    fn began(&self, cursor: i64) {
+        if let Some(call) = self.call {
+            call.0.send_replace(Some(cursor));
+        }
+    }
+
+    /// The `result` or `error` event of the call: of its `approval`, or
+    /// where it needed none, of its `ai_tool` event.
+    fn outcome(&self, kind: &str, approval: i64, text: &str) -> v1::Event {
+        v1::Event {
+            call_id: match self.call {
+                Some(call) if approval == 0 => call.event(),
+                _ => 0,
+            },
+            ..self.event(kind, approval, text)
         }
     }
 
@@ -1560,7 +1627,7 @@ pub(super) async fn record(
     active(context, device).await?;
     context
         .events
-        .append(device, context.event(kind, approval, text))
+        .append(device, context.outcome(kind, approval, text))
         .await
         .map(drop)
 }

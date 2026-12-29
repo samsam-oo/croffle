@@ -130,7 +130,10 @@ const FILING: readonly (readonly [title: string, chats: readonly number[]])[] =
 
 type Draft = Pick<ChatEvent, "kind" | "sessionId"> &
   Partial<
-    Pick<ChatEvent, "text" | "actorId" | "approvalId" | "botId" | "createdAtMs">
+    Pick<
+      ChatEvent,
+      "text" | "actorId" | "approvalId" | "callId" | "botId" | "createdAtMs"
+    >
   >;
 
 /** Appends events; each answers as its chat's owner or lead unless it names its bot. */
@@ -572,6 +575,8 @@ type Line = readonly [
   botId?: bigint | undefined,
   /** Milliseconds after the line before; a second when left out. */
   after?: number,
+  /** How many lines up the step is that this outcome names. */
+  up?: number,
 ];
 
 /** A tool call the engine logged, and its result `ms` later. */
@@ -779,11 +784,23 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
         "assistant",
         "Erase it first, then take it to an electronics recycler. See the [disposal guide](https://example.com/guide).",
       ],
+      ["user", "Check the whole disk for errors, but don't wait for it."],
+      ["ai_started"],
+      ...step("/job start", 84),
+      ["assistant", "It's running. I'll tell you once it's done."],
+      ["job_done", "Background command 7 succeeded"],
+      ["ai_started"],
+      ...step("/job read", 46),
+      ["assistant", "The disk check is done and found no errors."],
       ["user", "How much disk is left?"],
       ["ai_started"],
       ...step("/nodes list", 31),
-      ...step("/nodes capabilities", 212),
-      ["ai_tool", "/run@2 df -h /"],
+      ["ai_tool", "/nodes capabilities"],
+      ["ai_tool", "/shell search"],
+      ["ai_tool", "/read@2 reports/disk.txt"],
+      ["error", "unavailable", SELF, undefined, 40, 1],
+      ["result", "ok", SELF, undefined, 172, 4],
+      ["ai_tool", "/shell command"],
     ],
   ],
   [
@@ -850,9 +867,10 @@ interface Demo
 /**
  * Juniper waits on approval 1; Maple replies; Atlas runs a tool; Wren is
  * done; Quill failed; Sage has no message yet. Every run of tool calls shows
- * under its count: three show running in Atlas, done in Wren, and with a
- * failure in Quill; a single call shows in Juniper and Wren. Atlas also has
- * a run that reads and updates each kind of memory, and one that pages
+ * under its count: five show in Atlas, two of them still running side by side
+ * and one that failed meanwhile, three done in Wren, and three with a failure
+ * in Quill; a single call shows in Juniper and Wren. Atlas also has a command
+ * that ran in the background and the note of its end, a run that reads and updates each kind of memory, and one that pages
  * through Gmail's tools, calls two, and opens a site, then a web search
  * with one successful and one failed page read. Each chat of `MANAGED`
  * waits for its change to be approved.
@@ -975,9 +993,11 @@ const DEMO: Demo = {
   ],
   events: SCRIPT.reduce<readonly ChatEvent[]>((events, [sessionId, lines]) => {
     let time = SCRIPTED;
+    const first = (events.at(-1)?.cursor ?? 0n) + 1n;
     return append(
       events,
-      lines.map(([kind, text = "", actorId = SELF, botId, after = 1000]) => {
+      lines.map((line, index) => {
+        const [kind, text = "", actorId = SELF, botId, after = 1000, up] = line;
         time += after;
         return {
           kind,
@@ -990,6 +1010,7 @@ const DEMO: Demo = {
               : isManaged(sessionId)
                 ? sessionId
                 : 1n,
+          callId: up === undefined ? 0n : first + BigInt(index - up),
           createdAtMs: BigInt(time),
           ...(botId === undefined ? {} : { botId }),
         };
@@ -1144,7 +1165,14 @@ function createDemo() {
         );
         add([
           ...(last?.kind === "ai_tool"
-            ? [{ kind: "error", sessionId, text: "unavailable" }]
+            ? [
+                {
+                  kind: "error",
+                  sessionId,
+                  text: "unavailable",
+                  callId: last.cursor,
+                },
+              ]
             : []),
           { kind: "ai_cancelled", sessionId },
           ...(isWaiting(state.events, sessionId)

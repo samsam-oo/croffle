@@ -4,8 +4,10 @@ import {
   ClipboardCheck,
   type LucideIcon,
   Send,
+  SquareTerminal,
   Zap,
 } from "lucide-react";
+import { Fragment } from "react";
 
 import { cn } from "../../ui";
 import { Arrival } from "./Arrival";
@@ -13,7 +15,7 @@ import { Disclosure } from "./Disclosure";
 import { Lane } from "./Lane";
 import { PlainText } from "./PlainText";
 import { ReceiptTime } from "./ReceiptTime";
-import { reveal } from "./text";
+import { isResumed, reveal } from "./text";
 import type { Item } from "./timeline";
 
 type Kind = Extract<Item, { type: "automation" }>["kind"];
@@ -22,7 +24,8 @@ const KINDS: Readonly<
   Record<
     Kind,
     {
-      readonly title: string;
+      /** Null where the whole note is one line that says it all. */
+      readonly title: string | null;
       readonly Icon: LucideIcon;
       /** The note is the user's own words, so its start names it. */
       readonly subject: boolean;
@@ -39,6 +42,7 @@ const KINDS: Readonly<
     subject: false,
   },
   report: { title: "Task results", Icon: ClipboardCheck, subject: false },
+  job_done: { title: null, Icon: SquareTerminal, subject: false },
 };
 
 /** Preview up to 48 code points without repeating a short, one-line note. */
@@ -54,10 +58,12 @@ function subjectOf(text: string): string | null {
 /**
  * An event that started or fed an automatic turn, in the bot's lane with the
  * same disclosure as a tool call and a rule running on to the edge: what it
- * is, the start of a reminder or scheduled prompt, and when it arrived.
- * Opened, it shows the whole note as plain text. It opens by itself when
- * its automatic reply failed, and a reminder from before check-backs, which
- * nothing answers, is open from the start.
+ * is, the start of a reminder or scheduled prompt, that work between bots
+ * started once more after a restart, and when it arrived. Opened, it shows the
+ * whole note as plain text. It opens by itself when its automatic reply
+ * failed, and a reminder from before check-backs, which nothing answers, is
+ * open from the start. How a background command ended is a line of its own,
+ * with nothing more to open.
  */
 export function AutomationNote({
   kind,
@@ -80,9 +86,13 @@ export function AutomationNote({
   /** Came in in sight, so it arrives softly, once. */
   readonly arriving: boolean;
 }) {
-  const { title, Icon, subject: named } = KINDS[kind];
-  const subject = named ? subjectOf(text) : null;
-  const suffix = failed ? "· reply failed" : null;
+  const { title: named, Icon, subject: quoted } = KINDS[kind];
+  const title = named ?? text;
+  const subject = quoted ? subjectOf(text) : null;
+  const suffixes = [
+    ...(isResumed(kind, text) ? ["· resumed after a restart"] : []),
+    ...(failed ? ["· reply failed"] : []),
+  ];
   // The whole line, hidden characters spelled out, for a pointer on a cut one.
   const line = [
     title,
@@ -93,8 +103,41 @@ export function AutomationNote({
             .map((segment) => (segment.hidden ? segment.code : segment.text))
             .join(""),
         ]),
-    ...(suffix === null ? [] : [suffix]),
+    ...suffixes,
   ].join(" ");
+  const icon = <Icon aria-hidden="true" className="size-4 shrink-0" />;
+  const summary = (
+    <>
+      <span
+        className={cn(
+          "min-w-0 font-medium text-foreground",
+          named === null ? "wrap-break-word" : "truncate",
+        )}
+      >
+        <PlainText text={title} />
+      </span>
+      {subject === null ? null : (
+        <>
+          {" "}
+          <span className="min-w-0 truncate">
+            <PlainText text={subject} />
+          </span>
+        </>
+      )}
+      {suffixes.map((suffix) => (
+        <Fragment key={suffix}>
+          {" "}
+          <span className="min-w-0 truncate">{suffix}</span>
+        </Fragment>
+      ))}
+      {time === undefined ? null : (
+        <span className="shrink-0 truncate">
+          <span aria-hidden="true">·</span>
+          <ReceiptTime time={time} />
+        </span>
+      )}
+    </>
+  );
   return (
     <li
       className="
@@ -107,51 +150,37 @@ export function AutomationNote({
         arriving={arriving}
         className="flex min-w-0 flex-1 items-center gap-3"
       >
-        <Disclosure
-          quiet
-          className="peer"
-          open={failed || kind === "reminder"}
-          icon={<Icon aria-hidden="true" className="size-4 shrink-0" />}
-          title={line}
-          summary={
-            <>
-              <span className="min-w-0 truncate font-medium text-foreground">
-                {title}
-              </span>
-              {subject === null ? null : (
-                <>
-                  {" "}
-                  <span className="min-w-0 truncate">
-                    <PlainText text={subject} />
-                  </span>
-                </>
-              )}
-              {suffix === null ? null : (
-                <>
-                  {" "}
-                  <span className="min-w-0 truncate">{suffix}</span>
-                </>
-              )}
-              {time === undefined ? null : (
-                <span className="shrink-0 truncate">
-                  <span aria-hidden="true">·</span>
-                  <ReceiptTime time={time} />
-                </span>
-              )}
-            </>
-          }
-        >
+        {named === null ? (
           <p
-            tabIndex={linked ? -1 : undefined}
-            aria-current={linked || undefined}
-            className={cn(
-              "text-sm wrap-break-word whitespace-pre-wrap text-foreground",
-              linked && "outline-2 outline-ring",
-            )}
+            className="
+              flex min-h-8 max-w-full min-w-0 items-center gap-2 px-3 py-1
+              text-xs text-muted-foreground
+            "
           >
-            <PlainText text={text} />
+            {icon}
+            {summary}
           </p>
-        </Disclosure>
+        ) : (
+          <Disclosure
+            quiet
+            className="peer"
+            open={failed || kind === "reminder"}
+            icon={icon}
+            title={line}
+            summary={summary}
+          >
+            <p
+              tabIndex={linked ? -1 : undefined}
+              aria-current={linked || undefined}
+              className={cn(
+                "text-sm wrap-break-word whitespace-pre-wrap text-foreground",
+                linked && "outline-2 outline-ring",
+              )}
+            >
+              <PlainText text={text} />
+            </p>
+          </Disclosure>
+        )}
         <span
           aria-hidden="true"
           className="

@@ -28,6 +28,7 @@ import {
   parseCall,
   parseChannelCommand,
   parseConnectionWrite,
+  parseJobStart,
   platformNames,
   reveal,
 } from "./text";
@@ -59,12 +60,15 @@ function ActionSummary({
   readonly text: string;
   readonly nodes: readonly NodeInfo[];
 }) {
-  const action = parseCall(text);
+  const job = parseJobStart(text);
+  const action = job ?? parseCall(text);
   if (action) {
     return (
       <p className="text-sm wrap-anywhere text-muted-foreground">
         <span className="font-medium text-foreground">
-          {actionLabels[action.verb]}
+          {job === null
+            ? actionLabels[action.verb]
+            : "Run command in the background"}
         </span>{" "}
         <PlainText text={placeOf(action, nodes)} strict />
       </p>
@@ -92,8 +96,12 @@ function ActionSummary({
 
 /** The action awaiting a decision, exactly as it will run, hidden characters shown. */
 function ActionDetails({ text }: { readonly text: string }) {
-  const action = parseCall(text);
-  const hidden = reveal(text, true).some((segment) => segment.hidden);
+  const job = parseJobStart(text);
+  const action = job ?? parseCall(text);
+  // JSON spells control characters out; the command shows them itself.
+  const hidden = reveal(job?.target ?? text, true).some(
+    (segment) => segment.hidden,
+  );
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <ExactText>{action ? action.target : text}</ExactText>

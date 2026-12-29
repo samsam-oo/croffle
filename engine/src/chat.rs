@@ -45,8 +45,13 @@
 //!   after its boundary, so the reply splits there only when a tool event
 //!   follows before the next `ai_boundary` or the ending. Images split the
 //!   reply the same way;
-//! - tool events of [`tools::execute`] for each tool call; calls run one at
-//!   a time, except that a question card (`tools::asking`) waits beside them;
+//! - tool events of [`tools::execute`] for each tool call. Calls that cannot
+//!   affect each other run at the same time, up to 8, and the others in the
+//!   order they came, as the `calls` module describes; a question card
+//!   (`tools::asking`) waits beside them. The first event of each call comes
+//!   in the order of the calls, their outcomes as they finish: the `result`
+//!   or `error` of a call names its `ai_tool` event as `call_id`, or its
+//!   approval;
 //! - `ai_tool` and `result` or `error` together for each provider-reported
 //!   web operation, with the same reply boundaries and tool budget;
 //! - `assistant_images` for images the provider itself answers with, as
@@ -69,11 +74,12 @@
 //! longer than [`MAX_TURN`] (`unavailable`), its text looks like a
 //! credential (`invalid`), its device is revoked (`unauthorized`), or it
 //! runs away with tool calls (`runaway`, see [`runaway`]), which drops the
-//! running call and every waiting one; nothing is truncated. A call refused
+//! running calls and every waiting one; nothing is truncated. A call refused
 //! by those limits writes no event.
 //! A device asks to cancel with [`Chat::cancel`];
 //! the turn checks for that and for revocation every [`CANCEL_POLL`] and
-//! then drops the adapter, which kills the CLI. A cancellation recorded
+//! then drops the adapter, which kills the CLI, and every running call, none
+//! of which logs anything after that. A cancellation recorded
 //! before the ending wins over a finished reply, and a reply that finishes
 //! after its device was revoked fails with `unauthorized`. A turn left open by a
 //! dropped run is failed with `unavailable`, together with every other turn
@@ -81,6 +87,8 @@
 //! because the engine stopped mid-turn is
 //! failed on the next startup by [`recover`] with [`INTERRUPTED`], so it is
 //! never mistaken for a provider failure; its tool calls are not repeated.
+//! Only bot work ([`handoff`]) starts once more after such a cut, in a new
+//! turn that is told so.
 //! A development reload drains first (see [`Drain`]): replies, follow-ups,
 //! and approvals finish before the engine restarts, and no automatic turn
 //! starts meanwhile.
@@ -121,8 +129,8 @@
 //! or the turn stopped before `ai_steered` was stored, it leaves the line,
 //! is never offered or answered again, and its send fails with that fault.
 //!
-//! A turn whose run panics after `ai_started`, while streaming, running a
-//! tool call, or storing its ending, ends with `ai_failed` (`unavailable`)
+//! A turn whose run panics after `ai_started`, while streaming, running
+//! tool calls, or storing its ending, ends with `ai_failed` (`unavailable`)
 //! like any other failure: the run is dropped first, which kills the CLI,
 //! and the ending is stored as above, so pending approvals expire, a
 //! cancellation recorded meanwhile still wins, and the session's lease is
@@ -240,7 +248,9 @@
 //!
 //! [`schedule`] runs reminders, scheduled prompts, bot messages, delegated
 //! work and reports. Each turn names its cause by event cursor in
-//! `ai_started`, never by adding a `user` event. A legacy notification-only
+//! `ai_started`, never by adding a `user` event. A job's turn that ended
+//! while work it delegated is open goes on in the turn that reports on that
+//! work ([`handoff`]). A legacy notification-only
 //! reminder still posts `reminder` without starting a turn.
 
 use std::collections::VecDeque;
@@ -253,9 +263,8 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use croffle_proto::{MAX_CHAT_TEXT_BYTES, v1};
+use futures_util::FutureExt;
 use futures_util::future::join_all;
-use futures_util::stream::FuturesUnordered;
-use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use tokio::sync::{mpsc, oneshot};
@@ -264,7 +273,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use crate::Fault;
 use crate::ai::compact::Completion;
 use crate::ai::data::{self, BotModel};
-use crate::ai::tools::{self, Context, asking};
+use crate::ai::tools::{self, Access, Context, asking};
 use crate::ai::{Ai, ModelOverride, Piece, Steered, steer};
 use crate::api;
 use crate::auth::{Auth, Kind};
@@ -279,11 +288,13 @@ use crate::nodes::{Hub, ToolOutput};
 use crate::risk;
 use crate::settings;
 
+mod calls;
 pub(crate) mod channel;
 mod connected;
 mod delete;
 mod drain;
 pub(crate) mod handoff;
+pub mod job;
 mod lifecycle;
 mod queue;
 pub(crate) mod read;
@@ -293,6 +304,7 @@ pub mod schedule;
 mod title;
 pub(crate) mod tree;
 
+use calls::Calls;
 use connected::Connection;
 pub(crate) use connected::connected;
 pub(crate) use delete::delete_bot;
@@ -1115,9 +1127,9 @@ impl Chat {
     }
 
     /// Runs the adapter for `running`, storing its streamed text in `reply`
-    /// and as `ai_delta` events, executing its tool calls one at a time,
-    /// except that a question card waits beside the calls after it, and
-    /// storing its images in order with them, each after its `ai_boundary`,
+    /// and as `ai_delta` events, starting its tool calls in order, each as
+    /// soon as those before it let it ([`Calls`]), and storing its images
+    /// and web operations in order with them, each after its `ai_boundary`,
     /// and marking each message it took from `inbox` with `ai_steered`,
     /// until it finishes or the turn has to stop.
     async fn drive(
@@ -1176,45 +1188,57 @@ impl Chat {
         // What the turn's calls saw; it ends with the turn.
         let focus = tools::Focus::default();
         let mut limits = Limits::new(Instant::now());
-        let mut call: Option<(ToolCall<'_>, Answer)> = None;
-        // Question cards that wait for the user.
-        let mut asks = FuturesUnordered::new();
+        // Everything the turn awaits below while they run goes on beside them.
+        let mut calls = Calls::default();
         let mut outcome: Option<Result<Option<Completion>, Fault>> = None;
         let mut open = true;
         loop {
             if !open && outcome.is_some() {
                 // Completed web operations and images are still stored below.
-                call = None;
-                asks.clear();
+                calls.clear();
             }
-            while call.is_none()
+            while calls.settled()
+                && steps.front().is_some_and(|(step, _)| match step {
+                    Step::Tool {
+                        access: Some(access),
+                        ..
+                    } => outcome.is_some() || calls.admits(access),
+                    _ => true,
+                })
                 && let Some((step, at)) = steps.pop_front()
             {
                 match step {
                     // Nobody waits for it once the adapter returned.
                     Step::Tool { .. } if outcome.is_some() => {}
-                    Step::Tool { action, answer } => {
-                        if let Err(fault) = self.boundary(running, reply, at).await {
+                    Step::Tool {
+                        action,
+                        access,
+                        answer,
+                    } => {
+                        if let Err(fault) = calls.beside(self.boundary(running, reply, at)).await {
                             return End::Failed(fault);
                         }
-                        let asks_user = asking::split(&action).is_some();
-                        let tool = self.tool(running, &focus, action);
-                        if asks_user {
-                            asks.push(async move { (tool.await, answer) });
-                        } else {
-                            call = Some((tool, answer));
-                        }
+                        let call = tools::Call::default();
+                        let logged = call.logged();
+                        let tool = self.tool(running, &focus, call, action);
+                        calls.start(tool, access, logged, answer);
                     }
                     Step::Web { label, failed } => {
                         let result = (!failed).then_some(()).ok_or(Fault::Unavailable);
-                        match self.web(running, reply, at, label, result).await {
+                        match calls
+                            .beside(self.web(running, reply, at, label, result))
+                            .await
+                        {
                             Ok(()) => {}
                             Err(Fault::Unauthorized) => return End::Revoked,
                             Err(fault) => return End::Failed(fault),
                         }
                     }
                     Step::Images(pictures) => {
-                        match self.gallery(running, reply, at, &pictures).await {
+                        match calls
+                            .beside(self.gallery(running, reply, at, &pictures))
+                            .await
+                        {
                             Ok(None) => {}
                             Ok(Some(end)) => return end,
                             Err(fault) => return End::Failed(fault),
@@ -1241,7 +1265,7 @@ impl Chat {
                         Some(Piece::Text(text)) => match reply.push(&text) {
                             Ok(()) if reply.unstored().len() >= MAX_CHAT_TEXT_BYTES => {
                                 flush_at = None;
-                                self.flush(running, reply).await
+                                calls.beside(self.flush(running, reply)).await
                             }
                             Ok(()) => {
                                 if flush_at.is_none() && !reply.unstored().is_empty() {
@@ -1253,11 +1277,11 @@ impl Chat {
                         },
                         Some(Piece::Fallback(next)) => {
                             flush_at = None;
-                            self.fallback(running, reply, &next).await
+                            calls.beside(self.fallback(running, reply, &next)).await
                         }
                         Some(Piece::Steered(steered)) => {
                             flush_at = None;
-                            self.steered(running, reply, steered).await
+                            calls.beside(self.steered(running, reply, steered)).await
                         }
                         Some(Piece::Tool { action, reply: answer }) => {
                             match limits.arrived(Instant::now()) {
@@ -1267,26 +1291,38 @@ impl Chat {
                                     // is safe prose.
                                     flush_at = None;
                                     reply.pause();
-                                    steps.push_back((Step::Tool { action, answer }, reply.units));
-                                    self.flush(running, reply).await
+                                    let access = asking::split(&action)
+                                        .is_none()
+                                        .then(|| Access::of(&action, &focus));
+                                    let step = Step::Tool {
+                                        action,
+                                        access,
+                                        answer,
+                                    };
+                                    steps.push_back((step, reply.units));
+                                    calls.beside(self.flush(running, reply)).await
                                 }
                                 Verdict::Refuse => {
                                     let _ = answer.send(Err(Fault::Runaway));
                                     Ok(())
                                 }
-                                Verdict::End => Err(self.overrun(running, reply, &limits).await),
+                                Verdict::End => {
+                                    calls.clear();
+                                    Err(self.overrun(running, reply, &limits).await)
+                                }
                             }
                         }
                         Some(Piece::Web { label, failed }) => {
                             // It has already run, so it cannot be refused
                             // and counts only toward the turn's total.
                             if limits.web_ran() {
+                                calls.clear();
                                 return End::Failed(self.overrun(running, reply, &limits).await);
                             }
                             flush_at = None;
                             reply.pause();
                             steps.push_back((Step::Web { label, failed }, reply.units));
-                            self.flush(running, reply).await
+                            calls.beside(self.flush(running, reply)).await
                         }
                         Some(Piece::Images(_)) if !running.app_chat => Ok(()),
                         Some(Piece::Images(pictures)) => {
@@ -1294,44 +1330,36 @@ impl Chat {
                             flush_at = None;
                             reply.pause();
                             steps.push_back((Step::Images(pictures), reply.units));
-                            self.flush(running, reply).await
+                            calls.beside(self.flush(running, reply)).await
                         }
                     };
                     if let Err(fault) = stored {
                         return End::Failed(fault);
                     }
                 }
-                done = async {
-                    match call.as_mut() {
-                        Some((future, _)) => future.await,
-                        None => std::future::pending().await,
-                    }
-                }, if call.is_some() => {
-                    if limits.finished(&done) {
-                        return End::Failed(self.overrun(running, reply, &limits).await);
-                    }
-                    if let Some((_, answer)) = call.take() {
-                        // The adapter may have stopped waiting for it.
-                        let _ = answer.send(done);
-                    }
-                }
-                Some((done, answer)) = asks.next(), if !asks.is_empty() => {
-                    // A waiting card may notice a stop before the poll above
-                    // does; the CLI must not go on with that failure.
+                ended = calls.next(), if !calls.is_empty() => {
+                    let Some((done, answer)) = ended else {
+                        // The step after the call that began may be next.
+                        continue;
+                    };
+                    // A call may notice a stop before the poll above does;
+                    // neither the CLI nor the limits go on with that failure.
                     if done.is_err()
-                        && let Some(end) = check().await
+                        && let Some(end) = calls.beside(check()).await
                     {
                         return end;
                     }
                     if limits.finished(&done) {
+                        calls.clear();
                         return End::Failed(self.overrun(running, reply, &limits).await);
                     }
+                    // The adapter may have stopped waiting for it.
                     let _ = answer.send(done);
                 }
                 done = &mut run, if outcome.is_none() => outcome = Some(done),
                 () = time::sleep_until(flush_at.unwrap_or_else(Instant::now)), if flush_at.is_some() => {
                     flush_at = None;
-                    if let Err(fault) = self.flush(running, reply).await {
+                    if let Err(fault) = calls.beside(self.flush(running, reply)).await {
                         return End::Failed(fault);
                     }
                 }
@@ -1358,6 +1386,7 @@ impl Chat {
         &'a self,
         running: &'a Running<'_>,
         focus: &'a tools::Focus,
+        call: tools::Call,
         action: String,
     ) -> ToolCall<'a> {
         Box::pin(async move {
@@ -1381,6 +1410,7 @@ impl Chat {
                 turn: running.turn,
                 approval_mode: self.approval_mode,
                 calls: running.calls,
+                call: Some(&call),
             };
             tools::execute(&context, focus, &action).await
         })
@@ -1448,7 +1478,12 @@ impl Chat {
             Ok(()) => running.event("result", "ok"),
             Err(fault) => running.event("error", fault.code()),
         };
-        events::append_in(&mut tx, running.device, call).await?;
+        let outcome = v1::Event {
+            call_id: events::append_in(&mut tx, running.device, call)
+                .await?
+                .cursor,
+            ..outcome
+        };
         events::append_in(&mut tx, running.device, outcome).await?;
         self.commit(tx).await
     }
@@ -1823,8 +1858,9 @@ pub(crate) async fn cancel(State(state): State<AppState>, request: Request) -> R
 
 /// Fails every AI turn left open by an engine that stopped, every turn of
 /// a group batch included, with `ai_failed` [`INTERRUPTED`], and frees
-/// every session lease. Call once on startup, before serving: it assumes
-/// no other engine instance runs turns on the same database.
+/// every session lease. Bot work of those turns is set to start once more
+/// in the same transaction ([`handoff`]). Call once on startup, before
+/// serving: it assumes no other engine instance runs turns on the same database.
 pub async fn recover(pool: &PgPool) -> Result<(), Fault> {
     let open: Vec<i64> =
         sqlx::query_scalar("SELECT id FROM croffle.sessions WHERE ai_turn IS NOT NULL ORDER BY id")
@@ -1832,6 +1868,7 @@ pub async fn recover(pool: &PgPool) -> Result<(), Fault> {
             .await?;
     for session in open {
         let mut tx = pool.begin().await?;
+        handoff::cut(&mut tx, session).await?;
         fail_open(&mut tx, session, INTERRUPTED).await?;
         tx.commit().await?;
     }
@@ -2203,8 +2240,17 @@ type Answer = oneshot::Sender<Result<ToolOutput, Fault>>;
 
 /// What a turn does in the order the adapter sent it.
 enum Step {
-    Tool { action: String, answer: Answer },
-    Web { label: String, failed: bool },
+    Tool {
+        action: String,
+        /// What it uses; `None` for a question card, which waits beside
+        /// everything.
+        access: Option<Access>,
+        answer: Answer,
+    },
+    Web {
+        label: String,
+        failed: bool,
+    },
     Images(Vec<Picture>),
 }
 

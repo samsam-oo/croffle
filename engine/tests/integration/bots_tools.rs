@@ -2,7 +2,8 @@
 //! listed bots, the exact recipients and briefs a device approves, denied
 //! and ended approvals, revoked sponsors, malformed, self, duplicate,
 //! unknown, and over-budget requests, handoffs of other chats, and
-//! automatic turns that may neither hand work off nor cancel it, and
+//! automatic turns that may neither hand work off nor cancel it, the limits
+//! within which a delegated job's turn may, and
 //! handoffs decided by their own category of the bot's saved approval
 //! policy. Delivery of the handed-off work is left to the handoff tests.
 //! Nested in [`super`] for its [`Setup`].
@@ -119,6 +120,7 @@ fn spawn_in(setup: &Setup, thread: Thread, request: &Value) -> JoinHandle<Result
             turn: thread.turn,
             approval_mode,
             calls: None,
+            call: None,
         };
         tools::execute(&context, &Focus::default(), &action)
             .await
@@ -803,6 +805,250 @@ async fn automatic_turns_neither_hand_off_nor_cancel() {
         unasked(&setup, ordinary, &cancel(kept)).await,
         Ok(json!({"id": kept, "cancelled": true}))
     );
+    setup.harness.finish().await;
+}
+
+/// A stored `delegate` with one job that runs: the job's turn as the
+/// [`Thread`] that may hand it on.
+#[derive(Clone, Copy)]
+struct Level {
+    root: i64,
+    handoff: i64,
+    job: i64,
+    depth: i16,
+    thread: Thread,
+}
+
+/// Stores a handoff of `mode` from `source` to a new bot `name`, below
+/// `parent` if there is one, and starts its job's turn.
+async fn level(
+    setup: &Setup,
+    mode: &str,
+    source: Thread,
+    parent: Option<Level>,
+    name: &str,
+) -> Level {
+    let (bot, session) = add_bot(setup, name).await;
+    let cause = if mode == "send" {
+        "bot_message"
+    } else {
+        "assignment"
+    };
+    let turn = caused(setup, bot, session, cause, "Work on this.").await;
+    let depth = parent.map_or(1, |parent| parent.depth + 1);
+    let handoff: i64 = sqlx::query_scalar(
+        "WITH a AS (INSERT INTO croffle.approvals \
+             (session_id, requested_by, action, ai_turn, state, decided_by, decided_at) \
+             VALUES ($2, $5, '/bots', $4, 'approved', $5, now()) RETURNING id) \
+         INSERT INTO croffle.handoffs (mode, session_id, bot_id, source_turn, device_id, \
+             approval_id, root_id, parent_job, depth) \
+         SELECT $1, $2, $3, $4, $5, a.id, $6, $7, $8 FROM a RETURNING id",
+    )
+    .bind(mode)
+    .bind(source.session)
+    .bind(source.bot)
+    .bind(source.turn)
+    .bind(setup.device.id)
+    .bind(parent.map(|parent| parent.root))
+    .bind(parent.map(|parent| parent.job))
+    .bind(depth)
+    .fetch_one(setup.pool())
+    .await
+    .expect("store handoff");
+    let job = sqlx::query_scalar(
+        "INSERT INTO croffle.handoff_jobs \
+             (handoff_id, position, bot_id, session_id, brief, state, turn) \
+         VALUES ($1, 1, $2, $3, 'Work on this.', 'running', $4) RETURNING id",
+    )
+    .bind(handoff)
+    .bind(bot)
+    .bind(session)
+    .bind(turn)
+    .fetch_one(setup.pool())
+    .await
+    .expect("store job");
+    Level {
+        root: parent.map_or(handoff, |parent| parent.root),
+        handoff,
+        job,
+        depth,
+        thread: Thread { bot, session, turn },
+    }
+}
+
+/// The turn of a delegated job may delegate again, down to the fourth level
+/// and never to a bot the work came through; it cancels only what it handed
+/// on, and sends nothing. The recipient of a `send` may do none of it.
+#[tokio::test]
+async fn a_delegated_job_hands_on_within_its_chain_and_depth() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let main = Thread::main(&setup);
+    let (spare, _) = add_bot(&setup, "spare").await;
+    let first = level(&setup, "delegate", main, None, "first").await;
+    let second = level(&setup, "delegate", first.thread, Some(first), "second").await;
+    let third = level(&setup, "delegate", second.thread, Some(second), "third").await;
+    let fourth = level(&setup, "delegate", third.thread, Some(third), "fourth").await;
+
+    let before = stored(&setup).await;
+    for target in [main.bot, first.thread.bot, second.thread.bot] {
+        assert_eq!(
+            unasked(&setup, second.thread, &delegate(&[(target, "Back.")])).await,
+            Err(Fault::Invalid),
+            "a bot the work came through"
+        );
+    }
+    assert_eq!(
+        unasked(&setup, fourth.thread, &delegate(&[(spare, "Deeper.")])).await,
+        Err(Fault::Limited),
+        "a fifth level"
+    );
+    for request in [send(spare, "Hi."), cancel(second.handoff)] {
+        assert_eq!(
+            unasked(&setup, second.thread, &request).await,
+            Err(if request["op"] == "send" {
+                Fault::Forbidden
+            } else {
+                Fault::Invalid
+            }),
+            "{request}"
+        );
+    }
+    assert_eq!(stored(&setup).await, before);
+
+    let own = unasked(&setup, third.thread, &delegate(&[(spare, "Fourth level.")]))
+        .await
+        .expect("the last level");
+    let place: (i64, i64, i16) =
+        sqlx::query_as("SELECT root_id, parent_job, depth FROM croffle.handoffs WHERE id = $1")
+            .bind(id(&own))
+            .fetch_one(setup.pool())
+            .await
+            .expect("read place");
+    assert_eq!(place, (first.root, third.job, 4));
+    assert_eq!(
+        unasked(&setup, third.thread, &cancel(id(&own))).await,
+        Ok(json!({"id": id(&own), "cancelled": true}))
+    );
+
+    // What the chat's user asked for earlier is not the job's to cancel.
+    let turn = appended(
+        &setup,
+        third.thread.bot,
+        third.thread.session,
+        "user",
+        "Mine.",
+    )
+    .await;
+    let users = Thread {
+        turn,
+        ..third.thread
+    };
+    let users = level(&setup, "delegate", users, None, "helper").await;
+    assert_eq!(
+        unasked(&setup, third.thread, &cancel(users.handoff)).await,
+        Err(Fault::Forbidden)
+    );
+
+    // Once the first delegation is cancelled, nothing is handed on below it.
+    assert_eq!(
+        unasked(&setup, main, &cancel(first.handoff)).await,
+        Ok(json!({"id": first.handoff, "cancelled": true}))
+    );
+    let open: Vec<i64> = sqlx::query_scalar("SELECT id FROM croffle.handoffs WHERE state = 'open'")
+        .fetch_all(setup.pool())
+        .await
+        .expect("read open handoffs");
+    assert_eq!(open, [users.handoff]);
+    assert_eq!(
+        unasked(&setup, third.thread, &delegate(&[(spare, "Too late.")])).await,
+        Err(Fault::Conflict)
+    );
+
+    let message = level(&setup, "send", main, None, "reader").await;
+    for request in [
+        delegate(&[(spare, "On.")]),
+        send(spare, "On."),
+        cancel(message.handoff),
+    ] {
+        assert_eq!(
+            unasked(&setup, message.thread, &request).await,
+            Err(Fault::Forbidden),
+            "{request}"
+        );
+    }
+    setup.harness.finish().await;
+}
+
+/// A tree takes at most 24 jobs, ended ones included, also when two of its
+/// jobs hand on work at the same moment.
+#[tokio::test]
+async fn jobs_of_one_tree_are_counted_across_concurrent_delegations() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let main = Thread::main(&setup);
+    let (alpha, _) = add_bot(&setup, "alpha").await;
+    let (beta, _) = add_bot(&setup, "beta").await;
+    let root = level(&setup, "delegate", main, None, "root").await;
+    let one = level(&setup, "delegate", root.thread, Some(root), "one").await;
+    let two = level(&setup, "delegate", root.thread, Some(root), "two").await;
+    // With the three above, 22 jobs.
+    for _ in 0..19 {
+        let bots = "WITH a AS (INSERT INTO croffle.approvals \
+                 (session_id, requested_by, action, ai_turn, state, decided_by, decided_at) \
+                 VALUES ($1, $2, '/bots', $3, 'approved', $2, now()) RETURNING id), \
+             h AS (INSERT INTO croffle.handoffs (mode, session_id, bot_id, source_turn, \
+                 device_id, approval_id, root_id, parent_job, depth, state) \
+                 SELECT 'delegate', $1, $4, $3, $2, a.id, $5, $6, 2, 'cancelled' FROM a \
+                 RETURNING id) \
+             INSERT INTO croffle.handoff_jobs \
+                 (handoff_id, position, bot_id, session_id, brief, state, ended_at) \
+             SELECT h.id, 1, s.bot_id, s.id, 'Gone.', 'cancelled', now() \
+             FROM h, croffle.sessions s WHERE s.bot_id = $7";
+        sqlx::query(bots)
+            .bind(root.thread.session)
+            .bind(setup.device.id)
+            .bind(root.thread.turn)
+            .bind(root.thread.bot)
+            .bind(root.root)
+            .bind(root.job)
+            .bind(alpha)
+            .execute(setup.pool())
+            .await
+            .expect("store ended work");
+    }
+    assert_eq!(stored(&setup).await.1, 22);
+
+    // Both have passed the early check when they wait for the tree.
+    let mut held = setup.pool().begin().await.expect("begin");
+    sqlx::query("SELECT 1 FROM croffle.handoffs WHERE id = $1 FOR UPDATE")
+        .bind(root.root)
+        .execute(&mut *held)
+        .await
+        .expect("hold the tree");
+    let request = delegate(&[(alpha, "Half."), (beta, "Half.")]);
+    let calls = [one, two].map(|level| spawn_in(&setup, level.thread, &request));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(setup.pool())
+        .await
+        .expect("read waits");
+        if waiting == 2 {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{waiting} wait");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    held.commit().await.expect("free the tree");
+    let mut outcomes = Vec::new();
+    for call in calls {
+        outcomes.push(parsed(finished(call).await).map(drop));
+    }
+    outcomes.sort_by_key(Result::is_err);
+    assert_eq!(outcomes, [Ok(()), Err(Fault::Limited)]);
+    assert_eq!(stored(&setup).await.1, 24);
     setup.harness.finish().await;
 }
 

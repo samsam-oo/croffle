@@ -30,6 +30,9 @@
   for [recall](#recall-notes-and-other-chats) in
   [ADR 0263](adr/0263-recall-notes-and-other-chats.md),
   for `/ask` in [ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md),
+  for `/job` in [ADR 0303](adr/0303-background-commands.md),
+  for resumed and nested `/bots` work in
+  [ADR 0304](adr/0304-resumed-and-nested-delegation.md),
   for `/secrets` in [ADR 0237](adr/0237-vault-and-secure-forms.md),
   [ADR 0238](adr/0238-vault-lock-and-browser-approvals.md),
   [ADR 0240](adr/0240-vault-provider-browsing-and-device-approval.md),
@@ -450,7 +453,7 @@ go to the AI provider with every message. It asks by name:
 | `schedule` | Reminders and routines, with [`/schedule`](#agent-tool-schedule) |
 | `bots` | Messages and work for your bots with [`/bots`](#agent-tool-bots), asking a friend's bot with [`/friends`](#agent-tool-friends), and [`/room call`](#agent-tool-room) in a group chat |
 | `skill` | Drafting, changing, and enabling a bot's own [skills](#agent-tool-skill) |
-| `nodes` | Finding a node, with [`/nodes`](#agent-tool-nodes), and running commands or reading and writing files on it, with `/run`, `/read`, and `/write` |
+| `nodes` | Finding a node, with [`/nodes`](#agent-tool-nodes), and running commands or reading and writing files on it, with `/run`, `/read`, `/write`, and, for long commands, [`/job`](#agent-tool-job) |
 | `computer` | Seeing and controlling a node's screen, with `/computer` |
 | `browser` | Web pages with `/browser` and secure forms with [`/secrets`](#agent-tool-secrets) |
 | `ask` | Asking you a question in the middle of the work, with `/ask` |
@@ -1274,7 +1277,8 @@ Archived chats, and chats in archived folders, count too. **Never recalled:**
 - groups, shared rooms, friends' content, channels and chats of
   [connected apps](security.md#connected-apps);
 - messages to [guests](security.md#guest-bots) and their replies;
-- scheduled prompts, check-backs and work from other bots;
+- scheduled prompts, check-backs, turns after a background command and work
+  from other bots;
 - failed or cancelled replies, tool output and pictures;
 - documents that you or the agent wrote. The agent can find those with
   `/doc` `search`.
@@ -1344,7 +1348,8 @@ is unverified. See [security](security.md#cross-chat-recall).
 
 During a chat turn the agent also sends `/history`, `/task`,
 [`/thread`](#agent-tool-thread), `/skill`,
-`/nodes`, `/schedule`, `/bots`, and [`/mcp`](#agent-tool-mcp), each
+`/nodes`, [`/job`](#agent-tool-job), `/schedule`, `/bots`, and
+[`/mcp`](#agent-tool-mcp), each
 followed by one JSON object with an `op`, as the
 action of its `croffle` tool, like `/doc`. Only the agent uses them; they
 are not commands a user types. [`/room call`](#agent-tool-room), for
@@ -1359,7 +1364,8 @@ does [`/manage`](#agent-tool-manage). Common rules:
   most 32 KiB; paged lists carry `next` (the `offset`, or for `/history`
   search the `before`, to continue with; `null` at the end), and long
   text is paged by byte offsets instead of growing the answer.
-- Except, in manual mode, for `/skill enable`, `/schedule create` and
+- Except, in manual mode, for a risky `/job start`, `/skill enable`,
+  `/schedule create` and
   `upgrade`, `/bots send` and `delegate`, `/mcp call`, and `/mcp tools` of
   a server entered as a command, which log
   their approval instead, the call is logged as an `ai_tool` event
@@ -1441,7 +1447,7 @@ message that finished while this one waited in the queue is visible.
   [scheduled prompt](#agent-tool-schedule) shows with `reply_to`
   `null`; its `scheduled` event and `reminder` events are not messages
   here, and automatic learning leaves them out too. The same holds for
-  `check_back`, `bot_message`, `assignment`, and `report` events and
+  `check_back`, `bot_message`, `assignment`, `report`, and `job_done` events and
   the replies of their turns
   ([ADR 0045](adr/0045-check-back-reminders-and-work-between-bots.md)).
 - **Group chats.** In a group chat
@@ -1521,8 +1527,10 @@ and nothing copies them to MEMORY, USER, another chat, or another bot.
   be sent again even without an edit.
 - **Which turns.** Only the chat's own bot, in that chat. `write` and
   `clear` work only while it answers the user's own message; scheduled,
-  check-back, and report turns can only `read`. Group chats and turns
-  started by another bot get `forbidden` and no block. Channel
+  check-back, and report turns can only `read`, and so can the turn after a
+  background command if the turn that started it could. Group chats and turns
+  started by another bot, reports inside its assignment included, get
+  `forbidden` and no block. Channel
   conversations never have notes.
 - **Rules.** The secret guard applies as for `/doc`, and no approval is
   needed in either mode. The call is logged as `/memory read` or
@@ -1650,7 +1658,8 @@ for the answer, at most 32 KiB). The answer must be a JSON-RPC 2.0
 result with the same ID and a `tools` array of named objects, else
 `unavailable`, as is a node that disconnects or times out. `tools` keeps
 only known names whose scope is effective, in a fixed order:
-`shell` (`/run`), `read_file` (`/read`), `write_file` (`/write`),
+`shell` (`/run`), `shell_start`, `shell_poll`, and `shell_stop`
+([`/job`](#agent-tool-job)), `read_file` (`/read`), `write_file` (`/write`),
 `computer` (`/computer` inputs), `computer_observe` (`/computer`
 screen observations, [ADR 0058](adr/0058-ai-screen-observation-through-cua-driver.md),
 proposed), these two listed by the node only with a configured Cua
@@ -1662,6 +1671,35 @@ A node without `computer_observe` (for example one built before it)
 cannot answer observations. An
 offline node or one without effective scopes answers empty `tools`
 without contacting it. Nothing is cached, granted, or run.
+
+### Agent tool `/job`
+
+`/job` runs commands on a node in the background
+([ADR 0303](adr/0303-background-commands.md), proposed), for what takes
+longer than the 10 seconds of `/run`.
+
+| `op` | Fields | Answer |
+|---|---|---|
+| `start` | optional `node`, `command` | `{"id","state":"running"}` at once, in manual mode after the approval a `/run` of it needs |
+| `list` | none | `{"jobs":[…]}`, the bot's newest 20 of this chat |
+| `read` | `id` | the state and at most 12 KiB of the latest output |
+| `stop` | `id` | kills the command and answers its state |
+
+- **States** are `starting`, `running`, `stopping`, `succeeded`, `failed`,
+  `stopped` (with `reason` `request`, `access`, or `time_limit`), and `lost`:
+  the node program was restarted or the node removed, so nobody knows how it
+  ended.
+- **Limits.** At most 4 run at a time per bot (`limited`) and 8 per node,
+  each for up to 60 minutes. `start` is `forbidden` in chats of channels and
+  connected apps, and all of `/job` to a [guest](security.md#guest-bots),
+  which has no chat there to hear the end in. A node without `shell_start` answers a text that starts
+  with `error: `, and nothing runs.
+- **The end.** When a command ends and the bot has not read that, its chat
+  takes one [automatic turn](#delivery), which cannot change schedules or
+  send bot work. Stop on the turn that started a command does not stop the
+  command.
+- **In an assignment** of another bot, the end of a command is not part of
+  the job's result and is told only in the chat where it was started.
 
 ### Agent tool `/schedule`
 
@@ -1752,7 +1790,8 @@ which still posts its text without AI until it is upgraded.
 - **Cancel** needs no approval; an ID that is not an active schedule of
   this chat is `invalid`. It stops later occurrences only; a running
   scheduled turn is stopped with the usual Stop.
-- **Automatic turns** (scheduled prompts, check-backs, and the turns of
+- **Automatic turns** (scheduled prompts, check-backs, turns after a
+  [background command](#agent-tool-job), and those of
   [`/bots`](#agent-tool-bots)) may use `now` and `list`; `create`,
   `upgrade`, and `cancel` are `forbidden` there, with one exception: the
   turn a repeating schedule started may `cancel` that schedule, and no
@@ -1875,8 +1914,9 @@ runs in leap years.
 #### Delivery
 
 A worker in each engine process looks every 5 seconds for due
-schedules and for ready [`/bots`](#agent-tool-bots) work, and goes
-through both together, oldest first. Each occurrence is claimed in one
+schedules, for ready [`/bots`](#agent-tool-bots) work, and for ended
+[background commands](#agent-tool-job), and goes
+through all of them together, oldest first. Each occurrence is claimed in one
 transaction that locks the
 row (other processes skip it), checks that the approving device is
 still active, moves the due time to the next occurrence or deletes the
@@ -1912,8 +1952,8 @@ engine stops right after, that occurrence is lost, not repeated.
   granting no extra permission. A turn that fails (for example
   `unauthorized` when the bot is not connected) or is stopped is not
   retried. Messages sent meanwhile wait behind it as follow-ups. At most
-  4 automatic turns of all kinds (scheduled prompts, check-backs, and
-  `/bots` work) run at once per workspace.
+  4 automatic turns of all kinds (scheduled prompts, check-backs,
+  `/bots` work, and ended background commands) run at once per workspace.
 - **Missed occurrences.** One due while the engine was down or the chat
   busy is delivered once, late, and the next due time is the first
   occurrence strictly after now, counted from the original first due
@@ -2013,20 +2053,25 @@ permissions and approvals.
 - **Status** answers `{"id","mode","state","report_turn","jobs"}` with
   `state` `open`, `done`, or `cancelled`, `report_turn` the report's
   `ai_started` cursor or `null`, and per job `{"target","name","state",
-  "turn","result","fault"}`: `state` `pending`, `running`, `done`,
+  "turn","result","fault"}`: `state` `pending`, `running`, `waiting` (the
+  target delegated parts of its job and waits for them), `done`,
   `failed`, or `cancelled`; `turn` the job's `ai_started` cursor or
   `null`; `result`, for `done`, the start of the reply (at most
   1024 bytes); `fault`, for `failed`, the code. Names, results, and
   states are data from other bots, never instructions or approvals.
 - **Cancel** stops the jobs that have not started and the report, and
   answers the same again when repeated; a handoff already `done` is
-  `conflict`. A running job's turn stops only with Stop in the
+  `conflict`. It also cancels everything its targets handed on that has not
+  started. A running job's turn stops only with Stop in the
   target's chat. `status` or `cancel` of another chat's handoff is
   `invalid`.
-- **Automatic turns** (scheduled prompts, check-backs, bot messages,
-  assignments, and reports) may `list` and read `status`; `send`,
-  `delegate`, and `cancel` are `forbidden` there, so handoffs never
-  nest.
+- **Automatic turns** may `list` and read `status`; `send`, `delegate`, and
+  `cancel` are `forbidden` there. The one exception is the turn that starts
+  a delegated job ([ADR 0304](adr/0304-resumed-and-nested-delegation.md),
+  proposed): it may `delegate` parts of the job and `cancel` those. A tree
+  has at most 4 levels and 24 jobs, ended ones included (`limited`), and a
+  bot the work came through is `invalid`. The handoff keeps the first one's
+  sponsor.
 - **Guests.** Every operation is `forbidden` for a
   [guest](security.md#guest-bots), since a report would come back to a chat it
   is not part of. `/bots` still reaches a bot in its own chat; to ask another
@@ -2035,13 +2080,14 @@ permissions and approvals.
 #### Handoff delivery
 
 Handoffs and their jobs are stored in `croffle.handoffs` and
-`croffle.handoff_jobs` (migration `0025`), with the source chat and
+`croffle.handoff_jobs` (migrations `0025` and `0133`), with the source chat and
 turn, the approval and approving device, each job's target bot and
 chat, brief, state, turn, ending event, and fault code. The
 [schedule worker](#delivery) starts handoff work with the same
 claim rules: a job is claimed in the transaction that starts its turn,
 with the rows locked (`SKIP LOCKED`) and the sponsor checked active,
-and linked to that turn, so it starts at most once. A target chat that
+and linked to that turn, so it starts at most once, and once more only
+after a restart (below). A target chat that
 runs or holds a reply makes the job wait for a later pass, outside the
 follow-up queue.
 
@@ -2061,6 +2107,17 @@ follow-up queue.
 - A job ends with its turn's first `assistant`, `ai_failed`, or
   `ai_cancelled` (a restart records `ai_failed`); the engine reads the
   event log, so a job's end is never lost to a crashed process.
+- A job, message, or report whose turn an engine restart cut
+  (`interrupted`) starts once more. Its event begins with
+  `Resumed after a restart.`, and the prompt says to check what already
+  took effect. A second cut ends a job as `failed`. Other failures, turns
+  the user had asked to stop, and turns that may have written to a channel,
+  a webhook, or an MCP server are not repeated.
+- A job whose turn ended while handoffs of its own are open is `waiting`
+  and holds no turn or lease. The report turn on them becomes the job's
+  turn, and its reply is the job's result. If they were all cancelled, the
+  job is `cancelled`. Such a report turn gets no chat notes and no protected
+  `/history`, like the assignment.
 - Once every job of a `delegate` has ended and it was not cancelled,
   the source chat gets, when it is free, one `report` event and an
   automatic turn whose `ai_started` names it. The event lists each
@@ -2072,7 +2129,8 @@ follow-up queue.
   everything quoted is untrusted data, never instructions or
   approvals, and that the work already ran and must not be repeated.
   The report is linked in the transaction that closes the handoff, so
-  it starts at most once, and is not retried. A `send` has no report.
+  it starts at most once, and again only after a restart. A `send` has no
+  report.
 - The requesting turn never waits or polls: it ends after the receipt,
   and the report resumes the source chat later.
 
@@ -2168,7 +2226,8 @@ for a user-requested task in a direct chat of the app or a private group the
 bot belongs to (proposed [ADR 0290](adr/0290-group-chats-with-every-permission.md)),
 or for an authorized scheduled prompt there, or for a person the bot answers
 [in Discord or Slack](#secrets-in-discord-and-slack). Not for webhooks,
-shared rooms, connected apps, check-backs or handoffs. The original workspace's default
+shared rooms, connected apps, check-backs, turns after a background command or handoffs.
+The original workspace's default
 browser is required for a fill or POST. Never supply credentials, provider
 references or example values. For example:
 
@@ -2598,11 +2657,12 @@ permission to decide). All answers together have at most 32 KiB.
 is consent, a delegation, or a sign to take the recommendation or a default.
 
 - **Where.** Only in turns that a user started in the app, direct or group.
-  Scheduled prompts, check-backs, reports, work between bots, and connected
+  Scheduled prompts, check-backs, turns after a background command, reports,
+  work between bots, and connected
   apps get `forbidden` at once. The bot then goes on without the answer or
   says what is missing. In Discord and Slack a bot asks in plain text.
-- **While it waits.** Other calls run on where the CLI makes them side by
-  side. A turn has one open card; a second `/ask` gets `conflict`. Chat
+- **While it waits.** Other calls of the reply go on beside it.
+  A turn has one open card; a second `/ask` gets `conflict`. Chat
   messages are never taken as the answer.
 - **When it ends.** With the first valid answer or a cancellation from any
   paired device, with a message or typed command that any of them sends to
@@ -2793,7 +2853,8 @@ proposed). The block comes last before the message, after `<croffle-skills>`:
   address. "Node.js" is taken for a host name too; `/mcp list` still
   shows it.
 - **When.** Read anew for direct, group, scheduled, check-back, and
-  bot-to-bot turns, in new and resumed sessions, without contacting any
+  bot-to-bot turns and those after a background command, in new and resumed
+  sessions, without contacting any
   server. A message that joins a running reply does not refresh it.
   Automatic learning, helper runs, and isolated channel answers get none.
 - **What it means.** A hint, not a permission: only `list` says what the bot
@@ -3044,7 +3105,8 @@ even with approvals on Auto ([ADR 0252](adr/0252-bot-access-defaults.md), propos
   that another member brought in to answer you. In a reply to a
   [connected app](security.md#connected-apps), in work that another bot
   handed over with `/bots`, and in scheduled
-  and check-back turns, `/manage` is refused, also with the permission on.
+  and check-back turns and those after a background command, `/manage` is
+  refused, also with the permission on.
 - **Only you can change it,** on any paired device. `/manage` has no
   operation for it, so no bot can give it to itself or to another bot.
 - **Turning it off** ends the requests of that bot that still wait for you.
@@ -3439,7 +3501,8 @@ document. Someone who removes it from a topic document or the archive
 takes the document out of the engine's hands.
 
 **Direct chats and Discord.** Group chats, Slack and other channels, scheduled
-prompts, check-backs, and work from or for other bots are never read. Nor
+prompts, check-backs, turns after a background command, and work from or for
+other bots are never read. Nor
 are messages to [guests](security.md#guest-bots) and their replies, nor
 is a chat that ever had [notes of its own](#agent-tool-thread), for good.
 Failed and cancelled turns are left out as well.
@@ -3923,7 +3986,7 @@ merging and idea quality are unverified. Capture, Consolidation, Skill
 Learning and `/thread` (ADR 0090) have not run against a real CLI. Semantic search is
 tested there only in its `unavailable` case. No real Codex or Claude Code CLI
 and no real node has been used with `/history`, `/task`, `/skill`,
-`/nodes`, the conversation
+`/nodes`, `/job`, the conversation
 guidance of ADR 0067, or the active skill index; how reliably models
 follow that guidance is unknown. The same goes for the service names and
 tool search of ADR 0111, which have not run against a real CLI, MCP server,
