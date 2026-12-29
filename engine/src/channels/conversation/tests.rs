@@ -60,7 +60,9 @@ const SENSITIVE: &str = "the password is changed on Friday";
 /// A signed-in Claude Code that takes only an isolated run, with no tool or
 /// with nothing but the engine's own server, and records its prompt in
 /// `@DIR@/prompts` and which of the two it was, `isolated` or `scoped`, in
-/// `@DIR@/modes`. It thinks while there is a `@DIR@/hold`, calls the tool
+/// `@DIR@/modes`. Only a scoped one may have the web tools of the CLI, which
+/// it records as a line in `@DIR@/web`; it says the lines of `@DIR@/frames`
+/// before its answer, if there are any. It thinks while there is a `@DIR@/hold`, calls the tool
 /// with each line of `@DIR@/lookup`, if there is one, keeping the replies in
 /// `@DIR@/replies`, thinks on while there is a `@DIR@/pause`, and answers
 /// `@ANSWER@`, or what `@DIR@/answer` holds, escaped as within a string of
@@ -71,13 +73,15 @@ if [ "$1 $2 $3" = 'auth status --json' ]; then
   say '{"loggedIn":true}'
   exit 0
 fi
-unsaved= strict= bare= allowed= server= replay=
+unsaved= strict= bare= allowed= server= replay= web=
 for arg; do
   case $arg in
     --no-session-persistence) unsaved=1 ;;
     --strict-mcp-config) strict=1 ;;
     --tools=) bare=1 ;;
-    --allowedTools=mcp__croffle__croffle) allowed=1 ;;
+    --tools=WebSearch,WebFetch) bare=1 web=1 ;;
+    --allowedTools=mcp__croffle__croffle | \
+      --allowedTools=mcp__croffle__croffle,WebSearch,WebFetch) allowed=1 ;;
     '--mcp-config={"mcpServers":{"croffle":{"type":"sdk","name":"croffle"}}}') server=1 ;;
     --replay-user-messages) replay=1 ;;
     --tools* | --allowedTools* | --mcp-config* | --resume* | --settings* | *system-prompt*) exit 3 ;;
@@ -85,7 +89,7 @@ for arg; do
 done
 [ "$unsaved$strict$bare" = 111 ] || exit 3
 case "$allowed$server" in
-  '') [ -z "$replay" ] || exit 3; mode=isolated ;;
+  '') [ -z "$replay$web" ] || exit 3; mode=isolated ;;
   11) mode=scoped ;;
   *) exit 3 ;;
 esac
@@ -94,6 +98,7 @@ id=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
 say "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\",\"response\":{}}}"
 IFS= read -r line || exit 3
 printf '%s\n' "$mode" >> '@DIR@/modes'
+[ -z "$web" ] || printf 'web\n' >> '@DIR@/web'
 printf '%s\n' "$line" >> '@DIR@/prompts'
 while [ -e '@DIR@/hold' ]; do sleep 0.02; done
 if [ -e '@DIR@/lookup' ]; then
@@ -107,6 +112,7 @@ if [ -e '@DIR@/lookup' ]; then
 fi
 while [ -e '@DIR@/pause' ]; do sleep 0.02; done
 if [ -e '@DIR@/fail' ]; then exit 3; fi
+if [ -e '@DIR@/frames' ]; then cat '@DIR@/frames'; fi
 answer='@ANSWER@'
 if [ -e '@DIR@/answer' ]; then answer=$(cat '@DIR@/answer'); fi
 say "{\"type\":\"stream_event\",\"parent_tool_use_id\":null,\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"$answer\"}}}"

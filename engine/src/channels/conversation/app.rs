@@ -311,12 +311,14 @@ async fn run_leased(
     registry::current(pool, c).await?;
     lease.check().await?;
     let (pieces, mut rx) = mpsc::channel(1);
-    let mut run =
-        pin!(
-            state
-                .ai
-                .run_channel(pool, c.config.owner, turn.place.session_id, prompt, pieces)
-        );
+    let mut run = pin!(state.ai.run_channel(
+        pool,
+        c.config.owner,
+        turn.place.session_id,
+        prompt,
+        lease.context(&tools::Call::default()).approval_mode,
+        pieces,
+    ));
     let focus = tools::Focus::default();
     let mut limits = Limits::new(Instant::now());
     let mut text = String::new();
@@ -429,7 +431,18 @@ async fn run_leased(
                         let _ = reply.send(result);
                         typing.step(Step::Answer);
                     }
-                    Some(Piece::Images(_) | Piece::Steered(_) | Piece::Web { .. }) => {
+                    Some(Piece::Web { label, failed }) => {
+                        // It has already run, so it cannot be refused and
+                        // counts only toward the turn's total.
+                        acted = true;
+                        text.clear();
+                        if limits.web_ran() {
+                            return Err(lease.overrun(&limits));
+                        }
+                        let outcome = (!failed).then_some(()).ok_or(Fault::Unavailable);
+                        lease.web(&label, outcome).await?;
+                    }
+                    Some(Piece::Images(_) | Piece::Steered(_)) => {
                         return Err(Fault::Forbidden);
                     }
                     None => {

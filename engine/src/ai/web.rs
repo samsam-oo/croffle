@@ -16,7 +16,8 @@ const MAX_QUERY: usize = 200;
 const MAX_SOURCES: usize = 5;
 
 /// Only called for a paired user's turn in the app, including at checkout of
-/// a speculative CLI. A launch never inherits another attempt's permission.
+/// a speculative CLI, and for a channel turn, which always answers a person.
+/// A launch never inherits another attempt's permission.
 pub(super) async fn enabled(
     pool: &PgPool,
     bot: i64,

@@ -119,7 +119,8 @@
 //! them all, and only such a turn lets Codex generate images.
 //!
 //! Provider web search and source reading are available only in a paired
-//! user's app chat with automatic Computer use at launch. The CLI does not
+//! user's app chat and in a channel turn ([`Ai::run_channel`]), with
+//! automatic Computer use at launch. The CLI does not
 //! wait for approval, so a [`Piece::Web`] reports a completed operation,
 //! never a request to execute one (module `web`).
 //!
@@ -172,6 +173,7 @@ use tokio::time::Instant;
 use crate::Fault;
 use crate::ai::data::{Profile, Provider};
 use crate::ai::lookup::Lookup;
+use crate::config::ApprovalMode;
 use crate::guard;
 use crate::images::{MAX_BYTES, MAX_IMAGES, MAX_TOTAL, Picture};
 use crate::nodes::ToolOutput;
@@ -492,8 +494,9 @@ enum Source {
     /// and the bot's skill index and service names, in a new provider session
     /// every time.
     Group(group::Room),
-    /// A channel prompt with caller-supplied context and a fresh provider session.
-    Channel,
+    /// A channel prompt with caller-supplied context and a fresh provider
+    /// session, for a bot without an approval policy under this mode.
+    Channel(ApprovalMode),
 }
 
 /// A prepared run shared by direct, group, and channel turns.
@@ -598,14 +601,16 @@ impl Ai {
             .map(drop)
     }
 
-    /// Answers a channel prompt with the bot's selected provider, without
-    /// resuming or saving a provider session or injecting app context.
+    /// Answers a person's channel prompt with the bot's selected provider,
+    /// without resuming or saving a provider session or injecting app
+    /// context. `approvals` is the mode of a bot without a stored policy.
     pub(crate) async fn run_channel(
         &self,
         pool: &PgPool,
         bot: i64,
         session: i64,
         prompt: &str,
+        approvals: ApprovalMode,
         tx: mpsc::Sender<Piece>,
     ) -> Result<(), Fault> {
         if prompt.len() > MAX_PROMPT {
@@ -626,7 +631,7 @@ impl Ai {
                 query: "",
                 attempts: data::choices(pool, bot).await?,
                 overridden: None,
-                source: Source::Channel,
+                source: Source::Channel(approvals),
                 stream,
             },
         )
@@ -819,7 +824,7 @@ impl Ai {
                             .await?
                     }
                     Source::Group(room) => Cow::Owned(room.prompt(&prompt)),
-                    Source::Channel => Cow::Borrowed(prompt.as_ref()),
+                    Source::Channel(_) => Cow::Borrowed(prompt.as_ref()),
                 };
                 let remote = resume.remote(recovering);
                 let mut turn = Turn::new(&text, model, remote, &tx, self.settings.idle);
@@ -831,8 +836,12 @@ impl Ai {
                 turn.group = matches!(source, Source::Group(_));
                 turn.detached = resume.detached()
                     || matches!(&source, Source::Direct(context) if context.detached());
-                turn.channel = matches!(source, Source::Channel);
-                if let Some(fallback) = app_fallback {
+                turn.channel = matches!(source, Source::Channel(_));
+                let web_fallback = match source {
+                    Source::Channel(approvals) => Some(approvals),
+                    _ => app_fallback,
+                };
+                if let Some(fallback) = web_fallback {
                     turn.web = web::enabled(pool, bot, fallback).await?;
                 }
                 let run = async {

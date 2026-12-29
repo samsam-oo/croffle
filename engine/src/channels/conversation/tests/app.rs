@@ -786,6 +786,59 @@ async fn an_answer_that_runs_away_is_ended_and_the_next_one_posted() {
     live.db.drop().await;
 }
 
+/// Searches of the CLI's own have already run, so a quick batch of them, even
+/// after a full burst of tool calls and with failures in a row, leaves the
+/// answer to be posted. Only the total of 200 ends it.
+#[tokio::test]
+async fn a_fast_batch_of_web_searches_is_answered_up_to_the_total() {
+    let live = with_setup(false, "auto").await;
+    let search = |searches: usize| {
+        let frames: String = (0..searches)
+            .flat_map(|n| {
+                [
+                    json!({"type": "assistant", "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "id": format!("s{n}"), "name": "WebSearch",
+                            "input": {"query": format!("page {n}")}},
+                    ]}}),
+                    json!({"type": "user", "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": format!("s{n}"),
+                            "is_error": n < 5, "content": "found"},
+                    ]}}),
+                ]
+            })
+            .map(|frame| format!("{frame}\n"))
+            .collect();
+        fs::write(live.dir.path().join("frames"), frames).expect("search the web");
+    };
+    let logged = async |kind: &str| -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM croffle.events WHERE kind = $1")
+            .bind(kind)
+            .fetch_one(&live.db.pool)
+            .await
+            .expect("the log")
+    };
+
+    live.look_up(&[READ_GUIDE; 8]);
+    search(20);
+    live.process(&live.state, &connect_request("710"))
+        .await
+        .expect("an answer after the searches");
+    assert_eq!(live.replies().len(), 8);
+    assert!(live.replies().iter().all(Result::is_ok));
+    assert_eq!(logged("ai_tool").await, 28);
+    assert_eq!(logged("error").await, 5);
+    let posts = live.calls().len();
+    assert_eq!(live.calls().pop().expect("a post").1["content"], "Done.");
+
+    fs::remove_file(live.dir.path().join("lookup")).expect("no more tool calls");
+    search(201);
+    let ended = live.process(&live.state, &connect_request("711")).await;
+    assert_eq!(ended.err(), Some(Fault::Runaway));
+    assert_eq!(logged("ai_tool").await, 28 + 200);
+    assert_eq!(live.calls().len(), posts, "nothing is posted");
+    live.db.drop().await;
+}
+
 /// A manual screen decision is bound to the channel turn and its explicit
 /// node. Denying it dispatches no action and releases the hidden turn lease.
 #[tokio::test]
@@ -1154,5 +1207,53 @@ async fn channel_document_tools_deny_access_when_private_context_is_off() {
     let data = live.asked().pop().expect("prompt data");
     assert!(data.get("memory").is_none());
     assert!(data.get("user_profile").is_none());
+    live.db.drop().await;
+}
+
+/// The CLI's own web search is there with Computer use on Auto, as in the
+/// app, and is logged like a tool call; on Manual it is not.
+#[tokio::test]
+async fn web_search_follows_computer_use_and_does_not_end_the_answer() {
+    let live = with_setup(false, "auto").await;
+    let used = [
+        json!({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "s", "name": "WebSearch", "input": {"query": "seasons"}},
+        ]}}),
+        json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "s", "content": "found"},
+        ]}, "tool_use_result": {"results": [
+            {"content": [{"title": "Seasons", "url": "https://example.com/a"}]},
+        ]}}),
+    ];
+    let frames = live.dir.path().join("frames");
+    fs::write(&frames, format!("{}\n{}\n", used[0], used[1])).expect("search the web");
+    live.process(&live.state, &connect_request("600"))
+        .await
+        .expect("an answer after a search");
+    let offered = || {
+        let web = fs::read_to_string(live.dir.path().join("web")).unwrap_or_default();
+        web.lines().count()
+    };
+    assert_eq!(offered(), 1);
+    let logged: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind, text FROM croffle.events \
+         WHERE kind IN ('ai_tool', 'result', 'error') ORDER BY cursor",
+    )
+    .fetch_all(&live.db.pool)
+    .await
+    .expect("the log");
+    let label = r#"/web search {"query":"seasons","sources":["example.com"]}"#;
+    let entry = |kind: &str, text: &str| (kind.to_owned(), text.to_owned());
+    assert_eq!(logged, [entry("ai_tool", label), entry("result", "ok")]);
+    let posted = live.calls().pop().expect("a post");
+    assert_eq!(posted.1["content"], "Done.");
+
+    fs::remove_file(&frames).expect("no more searches");
+    approve(&live, "computer", "manual").await;
+    live.process(&live.state, &connect_request("601"))
+        .await
+        .expect("answer");
+    assert_eq!(live.modes(), ["scoped", "scoped"]);
+    assert_eq!(offered(), 1);
     live.db.drop().await;
 }

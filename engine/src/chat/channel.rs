@@ -118,6 +118,24 @@ impl Turn {
         }
     }
 
+    /// Logs a web operation the CLI has already run as `label` with its
+    /// `outcome`, like the turn's tool calls. Fails once the turn has to stop.
+    pub(crate) async fn web(&self, label: &str, outcome: Result<(), Fault>) -> Result<(), Fault> {
+        let logged = |kind, text| event(kind, self.bot, self.session, 0, text);
+        let ending = match outcome {
+            Ok(()) => logged("result", "ok"),
+            Err(fault) => logged("error", fault.code()),
+        };
+        let mut tx = self.pool.begin().await?;
+        tools::schedule::lock_devices(&mut tx, &[self.device]).await?;
+        tools::turn_runs(&mut *tx, self.session, self.bot, self.turn).await?;
+        events::append_in(&mut tx, self.device, logged("ai_tool", label)).await?;
+        events::append_in(&mut tx, self.device, ending).await?;
+        tx.commit().await?;
+        self.events.notify();
+        Ok(())
+    }
+
     /// Logs that the turn ends for its tool calls; answers the fault to
     /// [finish](Self::finish) it with.
     pub(crate) fn overrun(&self, limits: &Limits) -> Fault {
