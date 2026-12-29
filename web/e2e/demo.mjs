@@ -348,7 +348,7 @@ async function until(description, probe, timeout = STEP_TIMEOUT_MS) {
     if (Date.now() > deadline) {
       throw new Error(`timed out waiting for ${description}`);
     }
-    await sleep(200);
+    await sleep(50);
   }
 }
 
@@ -922,6 +922,11 @@ function chatRows(page, title) {
     : rows.filter({ has: page.locator(`[title^="${LEAD}, ${title}"]`) });
 }
 
+/** The row of the open chat in the chat list. */
+function openChatRow(page) {
+  return chatList(page).locator('button[aria-current="true"]');
+}
+
 /** The chat list's New bot action, enabled only while the engine is connected. */
 function newBot(page) {
   return chatList(page).getByRole("button", { name: "New bot", exact: true });
@@ -946,9 +951,13 @@ async function ready(page, { draft = false } = {}) {
   await visible(messageField(page));
 }
 
-/** The draft of a new chat, in place of a chat. */
-function newChatDraft(page) {
-  return page.getByRole("region", { name: "New chat", exact: true });
+/** The draft of a new chat, in place of a chat; also under a dialog if asked. */
+function newChatDraft(page, { includeHidden = false } = {}) {
+  return page.getByRole("region", {
+    name: "New chat",
+    exact: true,
+    includeHidden,
+  });
 }
 
 /** Creation occupies the main pane, leaving workspace navigation available. */
@@ -1174,7 +1183,7 @@ async function checkPhoneSearch(page, title) {
   await tab("Chats").click();
   await visible(chatList(page));
   await chatList(page).getByRole("searchbox").fill("");
-  await chatList(page).locator('button[aria-current="true"]').click();
+  await openChatRow(page).click();
   await visible(conversation(page));
   await page.setViewportSize(DESKTOP);
   await ready(page);
@@ -1409,8 +1418,8 @@ async function assertNoScreenshots(page, label, stage) {
   );
   await countIs(
     `${stage}: pictures in the chat`,
-    // Avatars, beside messages on a phone, are drawings.
-    conversation(page).locator('img:not([src^="data:image/svg+xml"])'),
+    // Only an avatar's picture is directly in something hidden.
+    conversation(page).locator(':not([aria-hidden="true"]) > img'),
     0,
   );
 }
@@ -2668,7 +2677,7 @@ async function checkScreenNav(
     }
   };
   await countIs(`${stage}: a viewer`, screenViewer(page).mounted, 0);
-  const row = chatList(page).locator('button[aria-current="true"]');
+  const row = openChatRow(page);
   await row.press("Enter");
   const chat = await visible(conversation(page));
   const label = (await chat.getAttribute("aria-label")) ?? "";
@@ -2836,7 +2845,8 @@ async function checkPendingNarrow(page, shots) {
     name: "Settings",
     exact: true,
   });
-  const count = button.getByText("1", { exact: true });
+  // Beside the button, whose name is Settings alone.
+  const count = button.locator("..").getByText("1", { exact: true });
   await visible(count, NODE_TIMEOUT_MS);
   await button.click();
   const pending = await visible(
@@ -2858,8 +2868,9 @@ async function checkPendingNarrow(page, shots) {
   await screenshot(page, shots, "nodes-pending-narrow");
   await approveNode(page, nodes, stage, shots, "node-review-narrow");
   await close();
-  await until(`${stage}: focus on Settings after closing it`, () =>
-    focused(button),
+  // Leaving the Settings tab goes back to the list, on the open chat's row.
+  await until(`${stage}: focus on the open chat after leaving Settings`, () =>
+    focused(openChatRow(page)),
   );
   await gone(count);
   log("a phone opened the pending node from its badge and approved it");
@@ -2950,7 +2961,7 @@ async function backToChats(page) {
  * back to the list.
  */
 async function fromChatList(page, action) {
-  await chatList(page).locator('button[aria-current="true"]').click();
+  await openChatRow(page).click();
   await visible(conversation(page));
   await action();
   await backToChats(page);
@@ -2999,12 +3010,27 @@ async function settled(dialog, stage) {
   );
 }
 
-/** Neither the dialog nor its scrolling overlay scrolls sideways. */
+/**
+ * Neither the dialog nor its scrolling overlay scrolls sideways. The Settings
+ * tab cannot scroll at all, and a phone keeps its page moved off to the side
+ * while the list shows: there each pane has to fit, wherever it is moved to.
+ */
 async function assertDialogFits(dialog, stage) {
   const overflow = await dialog.evaluate((element) => {
     const scrim = element.closest('[data-slot="dialog-overlay"]');
+    const clips =
+      globalThis.getComputedStyle(element).overflowX === "clip" &&
+      element.children.length > 0;
+    const width = clips
+      ? Math.max(
+          ...Array.from(
+            element.children,
+            (pane) => pane.offsetLeft + pane.scrollWidth,
+          ),
+        )
+      : element.scrollWidth;
     return Math.max(
-      element.scrollWidth - element.clientWidth,
+      width - element.clientWidth,
       scrim === null ? 0 : scrim.scrollWidth - scrim.clientWidth,
     );
   });
@@ -3019,6 +3045,7 @@ const SETTINGS_SECTIONS = [
   "General",
   "AI Accounts",
   "Integrations",
+  "Vault",
   "Nodes",
   "Devices",
   "Channels",
@@ -3396,14 +3423,14 @@ async function openSettings(page) {
         // The arrow keys walk directly into the next group.
         const children = bots.getByRole("button");
         const count = await children.count();
-        await entry("Integrations").focus();
+        await entry("Vault").focus();
         for (let moves = 0; moves < count && !(await focused(child));) {
           await page.keyboard.press("ArrowDown");
           moves += 1;
           if (moves === 1) {
             check(
               await focused(children.first()),
-              "ArrowDown from Integrations does not reach the first bot",
+              "ArrowDown from Vault does not reach the first bot",
             );
           }
         }
@@ -5705,7 +5732,7 @@ async function connectAi(page, context, origin, aiHome, shots) {
     await assertNoHorizontalOverflow(page, stage);
   }
   await backToChats(page);
-  await chatList(page).locator('button[aria-current="true"]').click();
+  await openChatRow(page).click();
   await visible(conversation(page));
   await axe(page, "a chat without an AI (narrow)");
   await screenshot(page, shots, "ai-sign-in-narrow");
@@ -6505,7 +6532,7 @@ async function removeAccount(
 /**
  * Opens the dialog "Select model" from the draft to the bot `name`: it opens
  * over the draft, on the same address, fits the screen with its buttons in
- * view, takes the focus, names the bot, and lists the models of the one
+ * view, takes the focus, and lists the models of the one
  * signed-in account, CODEX_ACCOUNT, under its name with none chosen, so
  * nothing to save. Returns the dialog and its controls.
  */
@@ -6538,7 +6565,16 @@ async function openModelDialog(page, name, stage) {
     labels.length,
   );
   await countIs(`${stage}: accounts in the dialog`, list.getByRole("group"), 1);
-  await visible(dialog.getByText(name).first());
+  // The dialog is about the bot the draft under it is to.
+  await countIs(
+    `${stage}: the bot under the dialog`,
+    newChatDraft(page, { includeHidden: true }).getByRole("button", {
+      name: `To ${name}`,
+      exact: true,
+      includeHidden: true,
+    }),
+    1,
+  );
   await until(`${stage}: focus in the dialog`, () =>
     dialog.evaluate((element) =>
       element.contains(element.ownerDocument.activeElement),

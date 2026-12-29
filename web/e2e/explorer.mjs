@@ -146,7 +146,7 @@ async function until(description, probe, timeout = STEP_TIMEOUT_MS) {
     if (Date.now() > deadline) {
       throw new Error(`explorer: timed out waiting for ${description}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 
@@ -1319,6 +1319,8 @@ export async function checkChatExplorer(page, kit) {
     name: "Confirm organize",
     exact: true,
   });
+  // It grows as it opens; `inView` waits until it rests.
+  await kit.inView(page, "the open list options", { Options: options });
   const optionsBox = await boxOf(options, "Chat list options");
   const openerBox = await boxOf(optionsButton, "the list options' button");
   check(
@@ -1893,15 +1895,11 @@ export async function checkChatExplorer(page, kit) {
   const narrowSuggested = await visible(
     page.getByRole("listbox", { name: "Participants", exact: true }),
   );
+  // The chat may still slide in after its details; `inView` waits for that.
+  await kit.inView(page, "a leading @ (narrow)", {
+    "the participant suggestions": narrowSuggested,
+  });
   const box = await narrowSuggested.boundingBox();
-  check(
-    box !== null &&
-      box.x >= 0 &&
-      box.y >= 0 &&
-      box.x + box.width <= NARROW.width &&
-      box.y + box.height <= NARROW.height,
-    "the participant suggestions leave a phone's screen",
-  );
   // Not squeezed: at least the first option shows whole inside the list.
   const first = await narrowSuggested.getByRole("option").first().boundingBox();
   check(
