@@ -1444,10 +1444,10 @@ mod tests {
     async fn a_browser_is_not_inactive_while_an_action_runs_in_it() {
         const NODE: Target = Target::Node(1);
         let hub = Hub::default();
-        let start = Instant::now();
         let running = hub.use_browser(NODE, 2);
         // Those of other bots and in other places have a clock of their own.
         for (target, bot) in [(NODE, 3), (Target::Node(2), 2), (Target::Default, 2)] {
+            let start = Instant::now();
             hub.browser_inactive(target, bot).await;
             assert_eq!(start.elapsed(), INACTIVE_AFTER, "{target:?} {bot}");
         }

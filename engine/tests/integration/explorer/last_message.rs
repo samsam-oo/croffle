@@ -115,13 +115,15 @@ async fn a_reply_in_parts_reads_from_its_start() {
 /// is previewed, with the reply's own cursor and time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_split_reply_shows_its_last_message() {
+    /// What the reply holds, its events as kind and text, and the preview.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
     let env = Env::start().await;
     let long = "가\u{1F600} ".repeat(1500);
     let units = long.encode_utf16().count();
     let (whole, half) = (units.to_string(), (units / 2).to_string());
     let steered = format!("1:{}", units + 3);
     let after = (units + 3).to_string();
-    let cases: &[(&str, &[(&str, &str)], &str)] = &[
+    let cases: &[Case<'_>] = &[
         (
             "a tool call between two messages",
             &[
