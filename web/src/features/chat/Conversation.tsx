@@ -1527,6 +1527,12 @@ export function Conversation({
   // The replies open at once: one per bot a message went to.
   const replies = openReplies(live);
   const reply = replies.at(-1) ?? null;
+  // The chat's own bots can ask for a secret there, a guest cannot.
+  const ownReplies = replies.filter(({ botId }) =>
+    participants === undefined
+      ? speaker(botId) === bot
+      : participants.some(({ id }) => id === Number(botId)),
+  );
   const state =
     asks.length > 0 && activity !== "waiting"
       ? { label: "Needs your answer", dot: "bg-waiting" }
@@ -2699,15 +2705,20 @@ export function Conversation({
           sm:px-6
         "
       >
-        {visible && online && engine.key !== "" && !group && reply !== null ? (
-          <SecretRequest
-            key={`${String(bot.sessionId)}:${String(reply.turn)}`}
-            engineKey={engine.key}
-            session={bot.sessionId}
-            bot={bot.id}
-            name={bot.name}
-          />
-        ) : null}
+        {visible && online && engine.key !== ""
+          ? ownReplies.map(({ botId, turn }) => {
+              const { id, name } = speaker(botId);
+              return (
+                <SecretRequest
+                  key={`${String(bot.sessionId)}:${String(turn)}`}
+                  engineKey={engine.key}
+                  session={bot.sessionId}
+                  bot={id}
+                  name={name}
+                />
+              );
+            })
+          : null}
         <Composer
           key={prefills}
           ref={composer}

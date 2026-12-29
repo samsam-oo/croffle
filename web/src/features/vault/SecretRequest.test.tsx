@@ -93,7 +93,7 @@ function serve(
         requests: [
           { ...request, session: 11, id: "other-chat" },
           { ...request, bot: 2, id: "other-bot" },
-          pending,
+          ...(pending === null ? [] : [pending]),
         ],
       }),
     );
@@ -161,17 +161,6 @@ describe("private secure forms", () => {
     const view = render(
       <Conversation engine={engine} bot={bot} visible={false} />,
     );
-    const group = {
-      id: 10,
-      botId: 1,
-      members: [1, 2],
-      title: "Group",
-      folderId: null,
-      pinned: false,
-      archived: false,
-      activity: 0,
-    };
-    view.rerender(<Conversation engine={engine} bot={bot} room={group} />);
     view.rerender(
       <Conversation engine={{ ...engine, status: "offline" }} bot={bot} />,
     );
@@ -199,6 +188,53 @@ describe("private secure forms", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(fetch.mock.calls[0]?.[1].signal?.aborted).toBe(true);
     expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a member", [1, 2], true],
+    ["no guest", [1, 3], false],
+  ])("shows the form of %s of a group", async (_, members, shown) => {
+    const { fetch } = serve(null);
+    const engine = liveEngine();
+    const bot = { id: chat.bot, name: chat.name, sessionId: chat.session };
+    const room = {
+      id: 10,
+      botId: 1,
+      members,
+      title: "Group",
+      folderId: null,
+      pinned: false,
+      archived: false,
+      activity: 0,
+    };
+    const started = (cursor: bigint, botId: bigint) =>
+      create(EventSchema, {
+        cursor,
+        kind: "ai_started",
+        botId,
+        sessionId: chat.session,
+      });
+    render(
+      <Conversation
+        engine={{
+          ...engine,
+          bots: [...engine.bots, { id: 2, name: "Bea", sessionId: 12n }],
+          events: [started(1n, 1n), started(2n, 2n)],
+        }}
+        bot={bot}
+        room={room}
+      />,
+    );
+    // The served list has a request of bot 2 in this chat.
+    if (shown) {
+      const dialog = await screen.findByRole("dialog", { name: request.title });
+      expect(within(dialog).getAllByText("Bea")[0]).toBeVisible();
+    } else {
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalled();
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
   });
 
   it("opens a new request once, not on polls, changed choices or recovery after dismissal", async () => {
