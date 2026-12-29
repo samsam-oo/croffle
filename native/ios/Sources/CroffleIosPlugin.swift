@@ -232,9 +232,9 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
   private static let light = UIColor(red: 1, green: 1, blue: 1, alpha: 1)
   private static let dark = UIColor(red: 21 / 255, green: 21 / 255, blue: 21 / 255, alpha: 1)
 
-  /// Shortest time between two haptics, in seconds; one asked for sooner is
-  /// dropped, not queued.
-  private static let hapticInterval: TimeInterval = 0.1
+  /// Shortest time between two haptics; one asked for sooner is dropped, not
+  /// queued.
+  private static let hapticInterval: DispatchTimeInterval = .milliseconds(100)
 
   private weak var webView: WKWebView?
   private weak var viewController: UIViewController?
@@ -251,7 +251,7 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
   private let lift = UIImpactFeedbackGenerator(style: .rigid)
   private let impact = UIImpactFeedbackGenerator(style: .light)
   private let notification = UINotificationFeedbackGenerator()
-  private var lastHaptic = -TimeInterval.infinity
+  private var lastHaptic: DispatchTime?
 
   init(webView: WKWebView, viewController: UIViewController?) {
     self.webView = webView
@@ -405,8 +405,8 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
   /// not tell whether the device then plays it.
   func play(_ haptic: Haptic) -> Bool {
     guard webView?.window?.windowScene?.activationState == .foregroundActive else { return false }
-    let now = ProcessInfo.processInfo.systemUptime
-    guard now - lastHaptic >= Self.hapticInterval else { return false }
+    let now = DispatchTime.now()
+    if let lastHaptic, now < lastHaptic + Self.hapticInterval { return false }
     lastHaptic = now
 
     switch haptic {
