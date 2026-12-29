@@ -175,7 +175,9 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::{OnceCell, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, mpsc, oneshot};
+use tokio::sync::{
+    OnceCell, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, Semaphore, mpsc, oneshot,
+};
 use tokio::time::Instant;
 
 use crate::Fault;
@@ -494,6 +496,8 @@ struct Settings {
     max: Duration,
     /// Where Claude Code compacts a session during a turn.
     autocompact: claude::AutoCompact,
+    /// Bounds the CLIs prepared for a next turn; see module `warm`.
+    spares: Arc<Semaphore>,
 }
 
 /// What a chat turn tells the model besides the user's message.
@@ -543,6 +547,7 @@ impl Ai {
             idle: IDLE,
             max: MAX,
             autocompact: claude::AutoCompact::default(),
+            spares: warm::SLOTS.clone(),
         })
     }
 
@@ -557,6 +562,7 @@ impl Ai {
             idle: settings.idle,
             max: settings.max,
             autocompact: settings.autocompact,
+            spares: settings.spares.clone(),
         }))
     }
 
@@ -604,6 +610,13 @@ impl Ai {
     /// absolute paths.
     pub fn with_bins(mut self, codex: PathBuf, claude: PathBuf) -> Self {
         Arc::make_mut(&mut self.settings).bins = Some((codex, claude));
+        self
+    }
+
+    /// Counts the CLIs prepared for a next turn, here and in all workspaces,
+    /// against `spares` instead of the limit of the whole process.
+    pub fn with_spares(mut self, spares: Arc<Semaphore>) -> Self {
+        Arc::make_mut(&mut self.settings).spares = spares;
         self
     }
 

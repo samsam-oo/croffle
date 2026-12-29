@@ -121,9 +121,13 @@ impl Env {
         let pool = db.pool().await;
         let fakes = Fakes::new();
         fakes.install();
+        // One engine per process: tests that run at the same time must not
+        // use up each other's prepared CLIs.
+        let spares = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
         let ai = Ai::new(fakes.home())
             .with_bins(fakes.codex(), fakes.claude())
-            .with_limits(idle, max);
+            .with_limits(idle, max)
+            .with_spares(spares);
         let events = Events::new(pool.clone());
         let chat = Chat::new(pool.clone(), events.clone(), ai.clone(), Hub::default())
             .with_approval_mode(mode);

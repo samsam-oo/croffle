@@ -4,12 +4,12 @@
 
 use std::future::poll_fn;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, ReadBuf};
-use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::{self, JoinHandle};
 use tokio::time::{Instant, sleep_until};
 
@@ -19,7 +19,7 @@ use super::{Ai, Process, Settings, Turn, claude, codex};
 use crate::Fault;
 
 /// Count launches too, across all workspaces. Never queue speculative work.
-static SLOTS: Semaphore = Semaphore::const_new(2);
+pub(super) static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 const LIFETIME: Duration = Duration::from_secs(180);
 
 /// Each workspace has its own entries, even when account numbers repeat.
@@ -58,7 +58,7 @@ struct Entry {
     expires: Instant,
     child: Process,
     helper: Helper,
-    _slot: SemaphorePermit<'static>,
+    _slot: OwnedSemaphorePermit,
     watch: Watch,
 }
 
@@ -128,7 +128,7 @@ impl Pool {
         key: Key,
         child: Process,
         helper: Helper,
-        slot: SemaphorePermit<'static>,
+        slot: OwnedSemaphorePermit,
         expires: Instant,
     ) {
         let mut entries = self.entries();
@@ -162,7 +162,7 @@ impl Ai {
         remote: &str,
         web: bool,
     ) {
-        let Ok(slot) = SLOTS.try_acquire() else {
+        let Ok(slot) = self.settings.spares.clone().try_acquire_owned() else {
             return;
         };
         let expires = Instant::now() + LIFETIME;
@@ -323,7 +323,7 @@ mod tests {
         assert!(!matches(&turn));
     }
 
-    fn waiting(ai: &Ai, program: &str, slots: &'static Semaphore, lifetime: Duration) -> PathBuf {
+    fn waiting(ai: &Ai, program: &str, slots: &Arc<Semaphore>, lifetime: Duration) -> PathBuf {
         let helper = Helper::with_program(&std::env::current_exe().expect("binary"), 7, 8)
             .expect("private helper");
         let bin = helper.bin().to_owned();
@@ -334,7 +334,7 @@ mod tests {
             key(ai),
             child,
             helper,
-            slots.try_acquire().expect("free slot"),
+            slots.clone().try_acquire_owned().expect("free slot"),
             Instant::now() + lifetime,
         );
         bin
@@ -342,10 +342,10 @@ mod tests {
 
     #[tokio::test]
     async fn checkout_is_one_use_and_login_and_opt_out_reclaim_capacity() {
-        static LIMIT: Semaphore = Semaphore::const_new(1);
+        let limit = Arc::new(Semaphore::new(1));
         let ai = Ai::new(PathBuf::new());
-        let bin = waiting(&ai, "/bin/cat", &LIMIT, LIFETIME);
-        assert!(LIMIT.try_acquire().is_err());
+        let bin = waiting(&ai, "/bin/cat", &limit, LIFETIME);
+        assert!(limit.try_acquire().is_err());
         assert!(ai.warm.take(9).is_none());
         let (tx, _) = mpsc::channel(1);
         let mut turn = Turn::new("next prompt", "model", Some("remote"), &tx, IDLE);
@@ -358,31 +358,31 @@ mod tests {
         drop(running);
         assert!(!bin.exists());
 
-        let bin = waiting(&ai, "/bin/cat", &LIMIT, LIFETIME);
+        let bin = waiting(&ai, "/bin/cat", &limit, LIFETIME);
         ai.warm.evict(6);
         assert!(bin.exists());
         let lock = ai.exclusive(5).expect("idle CLI cannot block removal");
         assert!(!bin.exists());
         drop(lock);
-        let bin = waiting(&ai, "/bin/cat", &LIMIT, LIFETIME);
+        let bin = waiting(&ai, "/bin/cat", &limit, LIFETIME);
         ai.warm.evict_bot(7);
         assert!(!bin.exists());
-        let bin = waiting(&ai, "/bin/cat", &LIMIT, LIFETIME);
+        let bin = waiting(&ai, "/bin/cat", &limit, LIFETIME);
         drop(ai);
         assert!(!bin.exists());
-        assert!(LIMIT.try_acquire().is_ok());
+        assert!(limit.try_acquire().is_ok());
     }
 
     #[tokio::test]
     async fn expired_dead_or_talking_children_free_their_slot_without_a_checkout() {
-        static LIMIT: Semaphore = Semaphore::const_new(1);
+        let limit = Arc::new(Semaphore::new(1));
         let ai = Ai::new(PathBuf::new());
         for (program, lifetime) in [
             ("/bin/cat", Duration::ZERO),
             ("/bin/true", LIFETIME),
             ("/bin/cat", LIFETIME),
         ] {
-            let bin = waiting(&ai, program, &LIMIT, lifetime);
+            let bin = waiting(&ai, program, &limit, lifetime);
             // Keep stdin open: the last child must be discarded for its
             // unsolicited output alone, not because it saw EOF and exited.
             let _input = if program == "/bin/cat" && !lifetime.is_zero() {
@@ -392,7 +392,7 @@ mod tests {
             } else {
                 None
             };
-            let _available = timeout(Duration::from_secs(3), LIMIT.acquire())
+            let _available = timeout(Duration::from_secs(3), limit.acquire())
                 .await
                 .expect("reclaimed before the next turn")
                 .expect("open");
