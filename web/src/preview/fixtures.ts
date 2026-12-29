@@ -157,9 +157,9 @@ function append(
 }
 
 /**
- * The bots that answer a message in `chat`: the direct chat's own bot, or in
- * a group those its leading mentions name, else the lead. Null where a
- * leading mention names no single participant, which the engine refuses.
+ * The bots that answer a message in `chat`: those its leading mentions name,
+ * else the direct chat's own bot or the lead. Null where a leading mention in
+ * a group names no single bot, which the engine refuses.
  */
 function addressees(
   chat: ChatRoom,
@@ -167,9 +167,6 @@ function addressees(
   text: string,
 ): readonly bigint[] | null {
   const participants = participantsOf(chat.botId, chat.members, bots);
-  if (participants === undefined) {
-    return [BigInt(chat.botId)];
-  }
   return recipientsOf(text, participants)?.map(({ id }) => BigInt(id)) ?? null;
 }
 

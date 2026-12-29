@@ -7104,6 +7104,10 @@ describe("what a bot was allowed to do on this page", () => {
     for (const body of [
       { op: "draft", chat_id: 21, text: "  /run rm -r ." },
       { op: "draft", chat_id: 31, text: "@Research /run rm -r ." },
+      // To another bot in a one-to-one chat, open or new.
+      { op: "draft", chat_id: 21, text: "@Inbox /run rm -r ." },
+      { op: "draft", chat_id: 21, text: "@#2 @Research /run rm -r ." },
+      { op: "draft", text: "@#2 /run rm -r ." },
     ]) {
       await expectRefused(body, "command");
     }

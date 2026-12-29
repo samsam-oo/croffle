@@ -1505,10 +1505,7 @@ export function Workspace({
     if (drafts.texts.has(sessionId)) {
       throw new Error("Your unsent message there was kept. Send or clear it.");
     }
-    const participants =
-      recipients.length > 1
-        ? participantsOf(leaderId, recipients, bots)
-        : undefined;
+    const participants = participantsOf(leaderId, recipients, bots);
     const said = unmentioned(
       shownMentions(action.text, participants),
       participants,
