@@ -89,8 +89,7 @@ export function FieldEditor({
       )}
       {customize && (
         <p className="text-sm text-muted-foreground">
-          Bots can see labels and IDs. Use unique IDs starting with a letter,
-          then letters, digits, _ or -.
+          Start IDs with a letter, then letters, digits, _ or -.
         </p>
       )}
       {rows.length > 0 && <HttpNote />}
@@ -215,7 +214,7 @@ export function FieldEditor({
             )}
             {!provider && field.kind === "otp" && (
               <p className="text-xs text-muted-foreground">
-                Base32 setup key, not a code (SHA-1, 6 digits, 30 seconds).
+                Base32 setup key, not a code.
               </p>
             )}
           </div>

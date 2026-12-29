@@ -279,13 +279,13 @@ function RequestForm({
   const wide = useWide();
   const destination = useId();
   const question = useId();
-  const hint = useId();
   const chosen = useId();
   const lasting = useId();
   const consequence = useId();
   const warning = useId();
   const direct = request.direct === true;
   const submits = direct && request.submits === true;
+  const effect = direct ? ` ${consequence}` : "";
   const suggested = request.item_id ? undefined : request.account;
   const usernames =
     suggested === undefined ? [] : request.fields.filter(isUsername);
@@ -569,7 +569,7 @@ function RequestForm({
         : "Submission unconfirmed. Check the site before retrying.";
       setProblem(
         choice.trust_site
-          ? `${unconfirmed} Trust may be saved. Check Settings → Vault → Trusted sites.`
+          ? `${unconfirmed} Trust may be saved. Check Vault → Trusted sites.`
           : unconfirmed,
       );
     }
@@ -715,7 +715,6 @@ function RequestForm({
                       ? "Search other logins"
                       : "Search logins"
                   }
-                  aria-describedby={hint}
                   placeholder="Name or email"
                   autoCapitalize="none"
                   autoCorrect="off"
@@ -744,19 +743,11 @@ function RequestForm({
                   Search
                 </Button>
               </div>
-              {other === "search" && (
-                <p id={hint} className="text-sm text-muted-foreground">
-                  Type a name or email, then search.
-                </p>
-              )}
               {loading && (
                 <p role="status" className="text-sm text-muted-foreground">
                   {other === "approved"
                     ? "Looking for this login…"
-                    : suggested === undefined
-                      ? "Looking for logins from other sites…"
-                      : "Looking for logins…"}{" "}
-                  This can take a while.
+                    : "Looking for logins…"}
                 </p>
               )}
               {other === "error" && (
@@ -824,38 +815,30 @@ function RequestForm({
             </bdi>
           )}
           {!busy && foreign && (
-            <div id={warning} dir="ltr" className="text-sm wrap-anywhere">
-              <p className="font-medium text-warning">
-                {selected.origin ? (
-                  <>
-                    Saved for <bdi className="font-mono">{selected.origin}</bdi>
-                    , not this site.
-                  </>
-                ) : (
-                  "This login has a different site or no site listed."
-                )}
-              </p>
-              <p>Only continue if you trust the destination with this login.</p>
-            </div>
+            <p
+              id={warning}
+              dir="ltr"
+              className="text-sm font-medium wrap-anywhere text-warning"
+            >
+              {selected.origin ? (
+                <>
+                  Saved for <bdi className="font-mono">{selected.origin}</bdi>,
+                  not this site.
+                </>
+              ) : (
+                "This login has a different site or no site listed."
+              )}
+            </p>
           )}
           {!busy && direct && (
             <div id={consequence} className="text-sm wrap-anywhere">
-              <p>
-                {submits
-                  ? "This fills the fields and submits them."
-                  : "This fills the fields without submitting."}{" "}
-                Site scripts can read the values immediately.
-              </p>
               {covers && (
                 <p>
-                  This also covers the next steps of this sign-in here for 10
-                  minutes, such as a password or one-time code.
+                  Also covers the next sign-in steps for 10 minutes, including
+                  passwords and codes.
                 </p>
               )}
               <FieldMapping fields={request.fields} selected={selected} />
-              <p className="text-muted-foreground">
-                The bot can act as you while signed in.
-              </p>
             </div>
           )}
           {!busy && manual && <HttpNote />}
@@ -913,9 +896,6 @@ function RequestForm({
                   >
                     Field details
                   </summary>
-                  <p id={consequence}>
-                    The bot can act as you while signed in.
-                  </p>
                   <FieldMapping fields={request.fields} selected={selected} />
                 </details>
               )}
@@ -944,11 +924,7 @@ function RequestForm({
                 className="self-start"
               />
               <p id={lasting} className="text-muted-foreground">
-                Optional. With Computer use on Auto, <bdi>{name}</bdi> can use
-                this login at <bdi dir="ltr">{request.origin}</bdi> later
-                without asking. This covers any compatible field, including
-                passwords and one-time codes, not just those requested now.
-                Revoke in Settings → Vault.
+                The bot can use it here later without asking.
               </p>
             </div>
           )}
@@ -979,7 +955,7 @@ function RequestForm({
             // Its own element, so a second press can't reach the submit button.
             <Button
               key="ask"
-              aria-describedby={`${destination} ${question} ${consequence}`}
+              aria-describedby={`${destination} ${question}${effect}`}
               onClick={() => {
                 approve(suggested);
               }}
@@ -991,9 +967,9 @@ function RequestForm({
               key="submit"
               aria-describedby={
                 selected
-                  ? `${destination} ${chosen} ${consequence}${foreign ? ` ${warning}` : ""}${trusting ? ` ${lasting}` : ""}`
+                  ? `${destination} ${chosen}${effect}${foreign ? ` ${warning}` : ""}${trusting ? ` ${lasting}` : ""}`
                   : manual && !busy
-                    ? `${destination} ${consequence}`
+                    ? `${destination}${effect}`
                     : destination
               }
               disabled={!complete || busy}

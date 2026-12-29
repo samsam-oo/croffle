@@ -1,10 +1,4 @@
-import {
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { Button, Checkbox } from "../../ui";
 import { ConnectionDialog } from "../settings/ConnectionDialog";
@@ -144,7 +138,6 @@ function EditDialog({
   onClose: () => void;
   returnFocus: RefObject<HTMLElement | null>;
 }) {
-  const warning = useId();
   const [title, setTitle] = useState("");
   const [website, setWebsite] = useState("");
   const [rows, setRows] = useState(() => replacementRows(fields));
@@ -205,7 +198,7 @@ function EditDialog({
       setProblem(
         error instanceof VaultError && [400, 413, 415].includes(error.status)
           ? "Edit rejected. Close this editor and refresh before making changes."
-          : "Save not confirmed. Check the item in 1Password, then close this editor and refresh.",
+          : "Save not confirmed. Check the item in 1Password.",
       );
       return;
     }
@@ -238,11 +231,6 @@ function EditDialog({
           </p>
         )}
       </div>
-      <p className="text-sm text-muted-foreground">
-        This changes the original item in 1Password, not your account on the
-        website. Leave fields blank to keep their values. Bots with access can
-        see the title and login username.
-      </p>
       <HttpNote />
       <fieldset
         disabled={disabled}
@@ -266,8 +254,7 @@ function EditDialog({
         )}
         {website && (
           <p role="status" className="text-sm text-warning">
-            Bots with access to this connection may be able to sign in
-            automatically on the new HTTPS origin.
+            Bots with access may sign in there without asking.
           </p>
         )}
         {rows.map(({ field, value, key }) => (
@@ -286,12 +273,7 @@ function EditDialog({
             }}
           />
         ))}
-        <p id={warning} className="text-sm text-warning">
-          Editing 1Password JSON can erase a passkey even when the CLI cannot
-          detect it. Check the item in 1Password before saving.
-        </p>
         <Checkbox
-          aria-describedby={warning}
           label="I verified this item has no passkey"
           checked={confirmed}
           disabled={disabled}
@@ -301,7 +283,7 @@ function EditDialog({
       <Problem>{problem}</Problem>
       {busy && (
         <p role="status" className="text-sm text-muted-foreground">
-          Saving… Closing now may not cancel the change.
+          Saving…
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">

@@ -485,22 +485,12 @@ export function VaultPage({
               )}
             </div>
           }
-          description={
-            data.locked
-              ? "Secure forms, saves and protected browsers are blocked."
-              : "Locking blocks secure forms, saves and protected browsers. It won’t end site sessions or undo fills or submissions."
-          }
           control={null}
         />
         {review && (
           <SettingsRow
             label={
               review === "unlock" ? "Unlock Vault?" : "Rotate encryption key?"
-            }
-            description={
-              review === "unlock"
-                ? "Restores access to protected browsers and lets bots fill or submit values under existing grants. Site scripts can read values filled on the page."
-                : "Re-encrypt saved values and provider credentials. Website passwords, the engine secret and backups stay unchanged."
             }
             control={
               <div className="flex flex-wrap justify-end gap-2">
@@ -529,19 +519,11 @@ export function VaultPage({
           <SettingsRow
             label="Protected default browsers"
             description={
-              <>
-                <p className="wrap-anywhere">
-                  {data.protected_bots
-                    .map((id) => botNames.get(id) ?? `Bot ${String(id)}`)
-                    .join(" · ")}
-                </p>
-                <p>
-                  Private direct chats and eligible schedules only. Auto can act
-                  as you on signed-in sites and fill or submit authorized logins
-                  without asking. Site scripts can read values filled on the
-                  page. Manual asks per action.
-                </p>
-              </>
+              <span className="wrap-anywhere">
+                {data.protected_bots
+                  .map((id) => botNames.get(id) ?? `Bot ${String(id)}`)
+                  .join(" · ")}
+              </span>
             }
             control={null}
           />
@@ -709,11 +691,6 @@ export function VaultPage({
         title="Trusted sites"
         id="vault-trusted-sites"
         href="/settings/vault/items/vault-trusted-sites"
-        description={
-          trusted.length
-            ? "With Computer use on Auto, the listed bot can use the login at the trusted site without asking, including passwords and one-time codes. Revoking won’t end site sessions."
-            : undefined
-        }
       >
         <SettingsGroup>
           {!trusted.length && (
@@ -833,8 +810,7 @@ export function VaultPage({
             }}
           >
             <p className="text-sm wrap-anywhere">
-              Permanently remove “{subject.entry.name}” from Vault. Site
-              sessions and provider data stay intact.
+              Permanently remove “{subject.entry.name}” from Vault.
             </p>
             <div className="flex justify-end gap-2">
               <Button

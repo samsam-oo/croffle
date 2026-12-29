@@ -218,9 +218,9 @@ export function SecretValueInput({
           password
         </Button>
       )}
-      {kind === "file" && (
+      {kind === "file" && placeholder && (
         <p className="text-xs wrap-anywhere text-muted-foreground">
-          {placeholder ? `${placeholder} · ` : ""}Up to 96 KB
+          {placeholder}
         </p>
       )}
     </div>

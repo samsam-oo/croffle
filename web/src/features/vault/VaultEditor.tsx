@@ -58,11 +58,12 @@ function BotAccess({
   return (
     <fieldset className="flex min-w-0 flex-col gap-1">
       <legend className="text-sm font-medium">Bot access</legend>
-      {allowed && bots.size > 0 && (
-        <p className="text-xs text-muted-foreground">
-          Bots need provider access first.
-        </p>
-      )}
+      {allowed &&
+        Array.from(bots.keys()).some((id) => !allowed.includes(id)) && (
+          <p className="text-xs text-muted-foreground">
+            Bots need provider access first.
+          </p>
+        )}
       <div
         className="
           flex flex-col rounded-lg bg-input p-1
@@ -303,9 +304,7 @@ export function VaultEditor({
       return;
     }
     if (!origin && access.length > 0 && !typing && !linked) {
-      setProblem(
-        "Without a website, choose Allow automatic use and Allow desktop typing, or remove bot access.",
-      );
+      setProblem("Without a website, allow automatic use and desktop typing.");
       return;
     }
     const granted = origin !== "" || typing;
@@ -362,7 +361,6 @@ export function VaultEditor({
         >
           <TextField
             label="Name"
-            help="Keep secrets out of names."
             problem={null}
             required
             maxLength={120}
@@ -412,11 +410,6 @@ export function VaultEditor({
               )}
               <TextField
                 label="Website origin"
-                help={
-                  item
-                    ? "Without a website, bots can only use desktop typing. Re-enter all fields if you change the site or source."
-                    : "Without a website, bots can only use desktop typing."
-                }
                 problem={null}
                 placeholder="https://example.com"
                 type="url"
@@ -463,7 +456,7 @@ export function VaultEditor({
                 <p className="text-sm text-muted-foreground">
                   {schema?.kind === "op"
                     ? "Delete existing Vault links before replacing credentials."
-                    : "To replace credentials, move linked items to a new provider. Re-enter references and review bot access."}
+                    : "To replace credentials, move linked items to a new provider."}
                 </p>
               ) : (
                 connection &&
@@ -478,20 +471,10 @@ export function VaultEditor({
                   />
                 )
               )}
-              {replace && rows.length > 0 && (
-                <p className="text-xs text-muted-foreground">
-                  The selected engine or node receives these credentials.{" "}
-                  {schema?.kind === "dcli"
-                    ? "Use a dedicated Dashlane account with only the logins you need. The keys contain the encoded master password."
-                    : schema?.kind === "op"
-                      ? "Limit which vaults this account can access."
-                      : "Use a restricted account."}
-                </p>
-              )}
               {replace && schema?.kind === "dcli" && (
                 <p className="text-sm wrap-anywhere">
                   Run <code>dcli devices register croffle</code>. Paste only the{" "}
-                  <code>dls_</code> value, not your master password.
+                  <code>dls_</code> value.
                 </p>
               )}
               {replace && rows.length > 0 && <HttpNote />}
@@ -514,10 +497,7 @@ export function VaultEditor({
             </>
           ) : linked ? (
             <p className="text-sm wrap-anywhere text-muted-foreground">
-              Linked to <bdi className="text-foreground">{linked.name}</bdi>.{" "}
-              {access.length > 0
-                ? "Bot access and automatic use come from this connection."
-                : "No bots have access to this connection."}
+              Linked to <bdi className="text-foreground">{linked.name}</bdi>
             </p>
           ) : (
             <FieldEditor
@@ -538,76 +518,24 @@ export function VaultEditor({
               }}
             />
           )}
-          {type === "provider" &&
-          schema &&
-          liveKinds.includes(schema.kind) &&
-          access.length > 0 ? (
-            <p className="text-sm text-warning">
-              {schema.kind === "dcli"
-                ? "Selected bots can see all Dashlane login names and field labels without asking."
-                : "Selected bots can see names and field labels across all accessible 1Password vaults without asking."}{" "}
-              With Computer use on Auto, they can fill or submit a login without
-              asking in private direct chats if it’s the only match for the
-              exact HTTPS site. If several accounts match, you choose.
-              {schema.kind === "op" &&
-                inUse &&
-                " Auto also lets them use linked items on saved sites without approval."}
-              {data.items.some(
-                (other) => other.provider === connection?.id && other.desktop,
-              ) &&
-                " They can type linked items that allow desktop typing into any app on computers they can use."}{" "}
-              Site scripts can read values filled on the page.
-            </p>
-          ) : (
-            connection &&
-            inUse &&
-            access.some((id) => !connection.bots.includes(id)) && (
-              <p className="text-sm text-warning">
-                Adding bots may restore automatic fill or submission for linked
-                items. Site scripts can read values filled on the page.
-              </p>
-            )
-          )}
           {type === "item" && (origin !== "" || access.length > 0) && (
             <>
               {access.length > 0 && !linked && (
-                <div className="flex min-w-0 flex-col gap-1">
-                  <Choice
-                    label="Approval"
-                    value={auto ? "auto" : "ask"}
-                    options={approvalOptions}
-                    onChange={(value) => {
-                      setAuto(value === "auto");
-                    }}
-                  />
-                  {auto && origin !== "" && (
-                    <p className="text-sm text-warning">
-                      With Computer use on Auto, selected bots can fill or
-                      submit this item at{" "}
-                      <bdi dir="ltr" className="font-mono wrap-anywhere">
-                        {origin}
-                      </bdi>{" "}
-                      without asking. Site scripts can read values filled on the
-                      page.
-                    </p>
-                  )}
-                </div>
+                <Choice
+                  label="Approval"
+                  value={auto ? "auto" : "ask"}
+                  options={approvalOptions}
+                  onChange={(value) => {
+                    setAuto(value === "auto");
+                  }}
+                />
               )}
               {automatic && (
-                <div className="flex min-w-0 flex-col gap-1">
-                  <Checkbox
-                    label="Allow desktop typing"
-                    checked={desktop}
-                    onCheckedChange={setDesktop}
-                  />
-                  {desktop && (
-                    <p className="text-sm text-warning">
-                      Bots with access can type these values into any app on
-                      computers they can use, without asking. A bot can see a
-                      value typed into a visible field.
-                    </p>
-                  )}
-                </div>
+                <Checkbox
+                  label="Allow desktop typing"
+                  checked={desktop}
+                  onCheckedChange={setDesktop}
+                />
               )}
               {!linked && (
                 <div className="flex min-w-0 flex-col gap-2">
@@ -617,11 +545,6 @@ export function VaultEditor({
                     step="1"
                     min="1970-01-02T00:00"
                     max="9999-12-30T23:59:59"
-                    help={
-                      expiry === null
-                        ? "Local time. Blank means no expiry."
-                        : "Local time for all selected bots. Expiry doesn’t sign them out."
-                    }
                     problem={null}
                     value={
                       typeof expiry === "string" ? expiry : localTime(expiry)
@@ -672,8 +595,6 @@ export function VaultEditor({
             <>
               <p role="alert" className="text-sm wrap-anywhere">
                 Permanently delete “{entry.name}” from Vault?
-                {(type === "provider" || item?.provider) &&
-                  " Provider data stays intact."}
               </p>
               <div className="flex justify-end gap-2">
                 <Button

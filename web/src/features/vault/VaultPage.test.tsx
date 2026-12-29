@@ -439,7 +439,6 @@ describe("Vault", () => {
   it("warns before rotation and displays the new key version only after confirmation", async () => {
     const { user, changes } = openVault();
     await user.click(await screen.findByRole("button", { name: "Rotate key" }));
-    expect(screen.getByText(/Website passwords.*unchanged/u)).toBeVisible();
     expect(changes).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Confirm rotation" }));
     expect(await screen.findByText("Unlocked · Key v3")).toBeVisible();
@@ -465,9 +464,6 @@ describe("Vault", () => {
     expect(editor.getByLabelText("Provider and location")).toHaveTextContent(
       "Dashlane · Engine",
     );
-    expect(editor.getByText(/dedicated Dashlane account/)).toHaveTextContent(
-      /encoded master password/,
-    );
     expect(editor.getByText(/dcli devices register/)).toBeVisible();
     expect(editor.getByRole("note")).toHaveTextContent(/\bHTTP\b/u);
     const keys = editor.getByLabelText("Service device keys");
@@ -481,9 +477,6 @@ describe("Vault", () => {
     await user.clear(keys);
     await user.type(keys, "dls_fake_example");
     await user.click(editor.getByRole("checkbox", { name: "First" }));
-    expect(editor.getByText(/all Dashlane login names/)).toHaveTextContent(
-      /Computer use on Auto.*fill or submit a login without asking.*only match.*exact HTTPS site.*Site scripts can read/,
-    );
     await user.click(add);
     expect(changes).toEqual([
       {
@@ -759,7 +752,6 @@ describe("Vault", () => {
     const { user, password, confirm, save, changes, browse } =
       await editProviderItem();
     expect(screen.getByRole("note")).toHaveTextContent(/\bHTTP\b/u);
-    expect(document.body).toHaveTextContent(/JSON.*erase.*passkey.*detect/i);
     expect(password).toHaveAttribute("type", "password");
     expect(password).toHaveValue("");
     const pin = screen.getByLabelText("New PIN");
@@ -962,17 +954,6 @@ describe("Vault", () => {
     expect(changes[0]).toMatchObject({
       item: { bots: [], approval: "ask", desktop: false },
     });
-  });
-
-  it("warns that a new bot on a 1Password connection can also type linked items", async () => {
-    const { user } = openVault({
-      ...connected,
-      items: linkedItems.map((item) => ({ ...item, desktop: true })),
-    });
-    await user.click(await screen.findByRole("button", { name: "Edit Work" }));
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      /type linked items that allow desktop typing into any app/,
-    );
   });
 
   it("keeps healthy results on partial failure, redacts diagnostics and refreshes the live inventory", async () => {
@@ -1308,9 +1289,6 @@ describe("Vault", () => {
       screen.getByRole("combobox", { name: "Approval" }),
       "Allow automatic use",
     );
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      /fill or submit this item at https:\/\/example\.com without asking.*Site scripts can read/,
-    );
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     const item = { ...data.items[0], approval: "auto" };
     await waitFor(() => {
@@ -1347,9 +1325,6 @@ describe("Vault", () => {
     };
     expect(typing()).toBeNull();
     await allow();
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      /type these values into any app on computers they can use, without asking.*see a value typed into a visible field/,
-    );
     await pickOption(
       user,
       screen.getByRole("combobox", { name: "Approval" }),
@@ -1389,7 +1364,7 @@ describe("Vault", () => {
     const add = editor.getByRole("button", { name: "Add item" });
     await user.click(add);
     expect(editor.getByRole("alert")).toHaveTextContent(
-      /Without a website.*Allow desktop typing, or remove bot access/,
+      /Without a website.*desktop typing/,
     );
     await pickOption(
       user,
@@ -1464,9 +1439,6 @@ describe("Vault", () => {
     const { user, changes } = openVault();
     await user.click(await screen.findByRole("button", { name: "Edit Work" }));
     await user.click(screen.getByRole("checkbox", { name: "First" }));
-    expect(screen.getByText(/accessible 1Password vaults/)).toHaveTextContent(
-      /Computer use on Auto.*fill or submit a login without asking.*only match.*exact HTTPS site.*Site scripts can read/,
-    );
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     const expanded = { ...data.providers[0], bots: [2, 1] };
     expect(changes).toEqual([
