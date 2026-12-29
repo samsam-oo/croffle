@@ -351,8 +351,8 @@ fn no_prompt_holds_or_asks_for_a_credential() {
         "Password",
         "What is your API key?",
         "Enter the GitHub token for the server",
-        "Verification code",
-        "Paste the one-time code",
+        "Device code",
+        "Paste the pairing code",
     ] {
         assert_eq!(titled("text", title), Err(Fault::Invalid), "{title}");
     }
@@ -390,8 +390,8 @@ fn a_credential_is_recognized_by_its_english_or_korean_name() {
         "비밀번호를 입력하세요",
         "서버 비밀번호가 무엇인가요?",
         "비밀번호 (서버용)",
-        "인증 번호를 알려주세요",
-        "인증번호 입력",
+        "보안 코드를 알려주세요",
+        "복구 코드 입력",
         "API 키",
         "GitHub API 키를 여기에 붙여 넣어 주세요",
         "액세스 토큰 값을 입력해 주세요",
@@ -420,10 +420,110 @@ fn a_credential_is_recognized_by_its_english_or_korean_name() {
         json!({ "placeholder": "비밀번호를 입력하세요" }),
     );
     assert_eq!(one(hinted), Err(Fault::Invalid));
-    // A code can be typed as a number; tokens are counted.
-    assert_eq!(titled("number", "인증번호"), Err(Fault::Invalid));
+    // A PIN can be typed as a number; tokens are counted.
+    assert_eq!(titled("number", "핀번호"), Err(Fault::Invalid));
     assert!(titled("number", "토큰").is_ok());
     assert!(titled("number", "Tokens").is_ok());
+}
+
+#[test]
+fn a_one_time_code_may_be_asked_for_but_no_other_code_and_nothing_beside_it() {
+    let asks = |text: &str| {
+        [
+            one(question("text", json!({ "title": text }))).map(drop),
+            one(question(
+                "text",
+                json!({ "title": "Value", "description": text }),
+            ))
+            .map(drop),
+        ]
+    };
+    for text in [
+        "One-time code",
+        "One-time code for example.com",
+        "one time codes",
+        "OTP",
+        "What is your OTP?",
+        "Verification code",
+        "Enter the verification code from the text message",
+        "Login code",
+        "Sign-in code",
+        "Sign in code",
+        "Authentication code",
+        "Paste your 2FA code here",
+        "인증번호",
+        "인증 번호를 알려주세요",
+        "example.com 인증번호 입력",
+        "인증 코드를 입력하세요",
+        "확인 코드",
+        "로그인 코드가 무엇인가요?",
+        "일회용 코드를 여기에 적어 주세요",
+        "OTP를 입력하세요",
+        "OTP 코드를 입력해 주세요",
+        "비밀번호는 이미 입력했습니다. 문자로 받은 인증번호를 알려 주세요.",
+        "The saved login filled the password. Enter the code from the text message.",
+    ] {
+        assert_eq!(asks(text), [Ok(()), Ok(())], "{text}");
+    }
+    assert!(one(question("number", json!({ "title": "인증번호" }))).is_ok());
+    for id in ["otp", "code", "verification_code"] {
+        assert!(one(question("text", json!({ "id": id }))).is_ok(), "{id}");
+    }
+
+    for text in [
+        "Enter your passcode",
+        "PIN",
+        "Enter your 4-digit PIN",
+        "What is the PIN code?",
+        "Security code",
+        "Enter the CVC",
+        "Device code",
+        "User code",
+        "Authorization code",
+        "Pairing code",
+        "One-time device code",
+        "Recovery code",
+        "Enter one of your backup codes",
+        "Login token",
+        "One-time password",
+        "OTP secret",
+        "OTP secret key",
+        "Paste the OTP seed",
+        "Enter the seed for the OTP",
+        "Authenticator setup key",
+        "보안 코드",
+        "카드의 보안코드를 입력하세요",
+        "페어링 코드",
+        "복구 코드를 알려주세요",
+        "OTP 시크릿을 입력하세요",
+        "OTP 시드",
+        "OTP 비밀 키",
+        "Enter your password/OTP",
+        "Enter your password, email, and verification code",
+        "Enter your OTP and password for example.com",
+        "비밀번호와 인증번호를 입력하세요",
+        "비밀번호, 이메일, 인증번호를 입력하세요",
+        "비밀번호를 입력하고 인증번호를 입력하세요",
+        "인증번호와 비밀번호를 입력하세요",
+        "비밀번호 / OTP",
+    ] {
+        let refused = Err(Fault::Invalid);
+        assert_eq!(asks(text), [refused, refused], "{text}");
+    }
+    for title in [
+        "Password and one-time code",
+        "Password / one-time code",
+        "Password, email, verification code",
+        "Verification code and password for example.com",
+        "Password (and OTP)",
+    ] {
+        let named = one(question("text", json!({ "title": title })));
+        assert_eq!(named, Err(Fault::Invalid), "{title}");
+    }
+    for id in ["password_otp", "otp_secret", "otp_seed"] {
+        let named = one(question("text", json!({ "id": id, "title": "Value" })));
+        assert_eq!(named, Err(Fault::Invalid), "{id}");
+    }
 }
 
 #[test]

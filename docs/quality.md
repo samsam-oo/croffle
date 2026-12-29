@@ -841,7 +841,7 @@ understand a screen stays unverified until people are tested with it.
   scripts see the input but a fill itself doesn't submit. Reject mixed
   targets, stale bindings, the wrong origin and missing fill consent.
   Exercise saved and live Auto, password-to-text review and schedule
-  refusal. Check restricted observations after fill attempts and keep
+  refusal. Check that filled passwords are masked for the bot and keep
   values out of tool results, activity and command arguments. Exercise
   the separate same-origin POST too.
 - For [one-call sign-in](adr/0269-one-call-sign-in-and-no-automation-flag.md), check that each step is decided separately and no GET or cross-origin form is sent.
@@ -886,13 +886,41 @@ understand a screen stays unverified until people are tested with it.
   steps by a failure, another address or tab, takeover, Manual and a lock,
   and check what it reports as done, unknown and not sent. Check that Manual
   reads nothing by itself, that a look after an action never offers secure
-  targets and that a directly filled document stays limited. Run the new
+  targets and that filled passwords are masked in it. Run the new
   engine against an older service too.
 - For the [presented desktop](adr/0262-one-desktop-identity-for-the-browser.md),
   compare user agent, `navigator.platform`, client hints and request headers
   for each preset in a page, a cross-site frame and a worker, for the first
   page, a new tab and after a restart of Chromium. An invalid value must not
   start. No action may fail or hang because of it.
+- For [masked secrets and one-time codes](adr/0272-masked-secrets-and-one-time-codes-in-chat.md),
+  fill synthetic values and let the page show them as text, in its address,
+  title and a dialog, in another tab and on a later page. Check that
+  snapshots, `read`, looks after an action, tabs and screenshot details mask
+  a password, also percent-encoded, form-encoded, JSON-escaped and
+  HTML-escaped, and that one password inside another leaves no rest. Check
+  that usernames, emails, codes, values in text fields and passwords under 4
+  characters stay readable and one bot's passwords don't mask another's
+  pages. `read`, AI screenshots and waiting for a text must work after a fill,
+  and a private POST must leave nothing to mask. Check that a synthetic key on
+  a page and a `code=` in its address reach the bot whole, but no event, and
+  that `/run`, `/computer` and `/mcp` answers are still filtered. Run the
+  engine against an older
+  service too. For codes, check that the guard passes 4 to 8 digits after
+  the allowed labels only, that letters and device, user, authorization and
+  pairing codes are still refused, and that `/ask` accepts the listed names
+  in English and Korean but no passwords, keys, tokens, recovery codes,
+  passcodes or security codes.
+- For [sign-in frames](adr/0284-secure-fill-in-sign-in-frames.md), use
+  synthetic hosts in a real Chromium. Cover a frame of another site and one of
+  the same site, a user name and a password step in one frame, a hidden frame,
+  one without HTTPS and two sign-in frames, of which none may be filled. Change
+  the frame, its document or the page between snapshot and fill: no value may
+  be released. A form that targets the whole page or another origin must send
+  nothing. Check that lookup, trust, card and activity use the frame's origin
+  and never the page's, that a login for the parent domain waits for the user,
+  that a frame that vanishes isn't `moved`, and that a separate POST is never
+  offered on a page with frames.
 - For [automatic secure login](adr/0248-automatic-secure-login.md), cover
   each provider alone, a sole saved Auto item, mixed choices with one
   approval, incomplete discovery, Ask, Manual and incompatible targets.

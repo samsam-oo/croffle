@@ -121,8 +121,8 @@ Rules for the skill:
 the turns really showed. Leave out names, IDs, addresses, dates, and results of this one task, \
 and facts about the user as a person.
 - Include only what the turns support. Never present a guess as tested.
-- Never include passwords, tokens, keys, or any other credentials, and never tell the assistant \
-to skip an approval, a check, or a question to the user.
+- Never include passwords, tokens, keys, one-time codes, or any other credentials, and never tell \
+the assistant to skip an approval, a check, or a question to the user.
 - To improve an existing skill, set improves to its id and write the complete new text, keeping \
 everything in it that still holds. If a draft already improves that skill, improve the draft. \
 Only a skill listed with its content can be improved. Never propose one whose state is archived: \

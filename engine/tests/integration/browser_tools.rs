@@ -278,17 +278,12 @@ async fn each_bot_acts_in_its_own_browser_and_only_the_action_type_is_logged() {
     link.answer(id, "second", false).await;
     assert_eq!(finished(task).await, Ok("second".to_owned()));
 
-    // One credential-shaped line does not cost the agent the whole page.
+    // The agent gets the page as it is; the log below holds none of it.
     let task = setup.spawn(setup.turn, &on(node, r#"/browser {"type":"read"}"#));
     let (id, _) = browser_task(&mut link, bot).await;
     let page = format!("Welcome\nkey {}\nBye", fake_credential());
     link.answer(id, &page, false).await;
-    let text = finished(task).await.expect("read");
-    assert!(
-        text.starts_with("Welcome\n") && text.ends_with("\nBye"),
-        "{text}"
-    );
-    assert!(!text.contains(&fake_credential()), "{text}");
+    assert_eq!(finished(task).await, Ok(page));
 
     let task = setup.spawn(setup.turn, &on(node, CLICK));
     let (id, _) = browser_task(&mut link, bot).await;
@@ -924,6 +919,15 @@ impl Setup {
         let log = self.log().await.into_iter();
         log.map(|(kind, _, _, text)| (kind, text)).collect()
     }
+
+    /// Checks that no event of the turn holds `private`.
+    async fn unlogged(&self, private: &str) {
+        let events = self.events().await;
+        assert!(!events.is_empty());
+        for (kind, text) in events {
+            assert!(!text.contains(private), "{kind}: {text}");
+        }
+    }
 }
 
 fn observe(fresh: bool) -> Value {
@@ -971,10 +975,7 @@ async fn an_action_answers_with_the_page_after_it() {
     let (state, body) = text.split_once("\n\n").expect("a state and a page");
     opened["observed"] = "page".into();
     assert_eq!(serde_json::from_str::<Value>(state).ok(), Some(opened));
-    assert!(
-        body.starts_with("url: ") && body.ends_with("\n@e1") && !body.contains(&key),
-        "{body}"
-    );
+    assert_eq!(body, format!("url: {PAGE}\n\nkey {key}\n@e1"));
 
     let changes = observation("changes", "t1", PAGE, "Controls gone:\n@e1");
     for (action, sent) in [
@@ -1429,10 +1430,10 @@ async fn a_click_at_a_pixel_needs_a_screenshot_of_the_same_page() {
     setup.harness.finish().await;
 }
 
-/// A receipt can look like a sign-in code. Withholding it must not hide that
-/// the purchase went through, or the bot makes another.
+/// A receipt can look like a sign-in code: the bot reads it as it is, and the
+/// event log holds nothing of it.
 #[tokio::test]
-async fn a_page_that_looks_like_a_credential_does_not_hide_that_the_action_worked() {
+async fn a_page_that_looks_like_a_credential_arrives_whole_and_unlogged() {
     let setup = Setup::start_in(ApprovalMode::Auto).await;
     let service = setup.browser.serve();
     setup.look(&service).await;
@@ -1447,10 +1448,7 @@ async fn a_page_that_looks_like_a_credential_does_not_hide_that_the_action_worke
     let mut told = landed("t1", PAGE);
     told["observed"] = "page".into();
     assert_eq!(serde_json::from_str::<Value>(state).ok(), Some(told));
-    assert!(
-        !body.contains("WDJB") && body.contains("withheld"),
-        "{body}"
-    );
+    assert_eq!(body, receipt);
 
     let [fill, keys, click] = stepped();
     let exchange = [
@@ -1460,16 +1458,13 @@ async fn a_page_that_looks_like_a_credential_does_not_hide_that_the_action_worke
         (click, &here),
         (observe(true), &page),
     ];
-    let answer = setup.browses(&service, STEPS, &exchange).await;
-    let answer = answer.expect("the steps ran");
-    assert!(
-        answer.starts_with(&format!("All 3 steps ran.\n\n{state}\n\n")) && !answer.contains("WDJB"),
-        "{answer}"
-    );
+    let ran = setup.browses(&service, STEPS, &exchange).await;
+    assert_eq!(ran, Ok(format!("All 3 steps ran.\n\n{answer}")));
+    setup.unlogged("WDJB").await;
     setup.harness.finish().await;
 }
 
-/// The address that tells is withheld here, and a later part of a text only
+/// The address that tells arrives whole, and a later part of a text only
 /// starts like one that names it.
 #[tokio::test]
 async fn a_page_that_stops_a_sign_in_is_followed_by_one_notice() {
@@ -1504,11 +1499,9 @@ async fn a_page_that_stops_a_sign_in_is_followed_by_one_notice() {
             page.starts_with(start) && page.ends_with("[ref=e1]") && !notice.contains(NOTICE),
             "{answer}"
         );
-        assert!(
-            page.contains("withheld") && !answer.contains(&key),
-            "{answer}"
-        );
+        assert!(page.contains(&shown), "{answer}");
     }
+    setup.unlogged(&key).await;
 
     let rest = json!({ "type": "snapshot", "offset": 20_480 });
     let action = format!("/browser {rest}");
@@ -1667,7 +1660,8 @@ async fn a_screenshot_from_before_the_user_had_control_is_used_up() {
     setup.harness.finish().await;
 }
 
-/// After a secure fill a snapshot names only the site, an action the page.
+/// After a secure fill a snapshot of an older browser service names only the
+/// site, an action the page.
 #[tokio::test]
 async fn steps_run_on_after_a_snapshot_that_names_only_the_site() {
     let setup = Setup::start_in(ApprovalMode::Auto).await;

@@ -11,6 +11,10 @@
   of item 2 to its new looks.
 - Amended in part by [0269](0269-one-call-sign-in-and-no-automation-flag.md) (proposed):
   targets can carry a role, and `login` also submits a fill.
+- Amended in part by [0272](0272-masked-secrets-and-one-time-codes-in-chat.md) (proposed):
+  item 2 no longer limits what the bot sees; only filled passwords are masked.
+- Amended in part by [0284](0284-secure-fill-in-sign-in-frames.md) (proposed):
+  item 1 also covers fields in a single sign-in frame, not only the top document.
 
 ## Context
 

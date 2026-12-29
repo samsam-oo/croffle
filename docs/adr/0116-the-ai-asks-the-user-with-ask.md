@@ -5,6 +5,8 @@
   (proposed): how to ask and who chooses which answers to remember.
 - Date: 2026-12-22
 - Deciders: project owner
+- Amended in part by [0272](0272-masked-secrets-and-one-time-codes-in-chat.md)
+  (proposed), only item 2: a card may ask for a one-time code.
 - Agreed by the user on 2026-12-22 as a design (summarized from Korean),
   after a written proposal:
   - an `/ask` action of croffle's own, the same for Codex and Claude Code,

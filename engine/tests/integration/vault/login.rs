@@ -7,6 +7,8 @@ use super::*;
 
 const LOGIN: &str = r#"/secrets {"op":"login"}"#;
 const OTHER: &str = "https://other.example.com";
+/// The page around a sign-in frame.
+const AROUND: &str = "https://www.example.org";
 
 fn username(target: u8) -> Value {
     json!({"target":format!("@fill:{target}"), "type":"text", "name":"login", "role":"username"})
@@ -41,9 +43,9 @@ pub(super) async fn waited(service: &BrowserService) {
     call.answer(r#"{"ok":true}"#, false, &[]).await;
 }
 
-/// The one open card, with what it asks for and whether it will submit.
-async fn card(setup: &Setup, fields: &[&str], submits: bool) -> Value {
-    let card = tokio::time::timeout(WAIT, async {
+/// The one open card.
+async fn opened(setup: &Setup) -> Value {
+    tokio::time::timeout(WAIT, async {
         loop {
             let mut open = device(setup, REQUESTS, None).await;
             if let Some(card) = open["requests"].as_array_mut().expect("requests").pop() {
@@ -53,7 +55,12 @@ async fn card(setup: &Setup, fields: &[&str], submits: bool) -> Value {
         }
     })
     .await
-    .expect("card in time");
+    .expect("card in time")
+}
+
+/// The one open card, with what it asks for and whether it will submit.
+async fn card(setup: &Setup, fields: &[&str], submits: bool) -> Value {
+    let card = opened(setup).await;
     assert_eq!(card["title"], "Sign in to signin.example.com");
     assert_eq!(card["origin"], SITE);
     assert_eq!(card["direct"], true);
@@ -207,6 +214,75 @@ async fn a_change_of_site_ends_the_call_with_nothing_sent_there() {
     .await;
 }
 
+/// Answers the engine's snapshot with the page [`AROUND`] and `direct` in a
+/// frame of `origin`.
+async fn show_frame(service: &BrowserService, origin: &str, direct: &[Value]) {
+    let header = json!({"binding":BINDING, "origin":origin, "targets":[], "direct":direct,
+        "submit":true});
+    let page = format!("Croffle-private-form/1 {header}\nurl: {AROUND}/account");
+    show_text(service, &page).await;
+}
+
+#[tokio::test]
+async fn signs_in_in_a_frame_with_the_login_of_its_site() {
+    isolated(
+        "login::signs_in_in_a_frame_with_the_login_of_its_site",
+        async |setup| {
+            let service = setup.browser.serve();
+            save(setup, "Work", &[setup.bot], "auto", true).await;
+            let call = setup.spawn(setup.turn, LOGIN);
+            show_frame(&service, SITE, &[username(1)]).await;
+            let args = filled_in(&json!([["@fill:1", "example"]]), setup, true);
+            service.submitted(&args, "submitted").await;
+            // The frame is gone for a moment while the page stays.
+            waited(&service).await;
+            show_text(&service, &format!("url: {AROUND}/account")).await;
+            waited(&service).await;
+            show_frame(&service, SITE, &[secret(1)]).await;
+            let args = filled_in(&json!([["@fill:1", SAVED]]), setup, true);
+            service.submitted(&args, "submitted").await;
+            waited(&service).await;
+            show_text(&service, &format!("url: {AROUND}/account\n\n@e1 Welcome")).await;
+            let (status, page) = ended(call).await;
+            assert_eq!(status, "advanced");
+            assert!(page.contains("@e1 Welcome"), "{page}");
+            let step = (true, "submitted".to_owned());
+            assert_eq!(uses(setup).await, [step.clone(), step]);
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_frame_gets_no_login_of_the_page_around_it() {
+    isolated(
+        "login::a_frame_gets_no_login_of_the_page_around_it",
+        async |setup| {
+            let service = setup.browser.serve();
+            save(setup, "Work", &[setup.bot], "auto", false).await;
+            let call = setup.spawn(setup.turn, LOGIN);
+            let header = json!({"binding":BINDING, "origin":OTHER, "targets":[],
+                "direct":[secret(1)], "submit":true});
+            let page = format!("Croffle-private-form/1 {header}\nurl: {SITE}");
+            show_text(&service, &page).await;
+            let card = opened(setup).await;
+            assert_eq!(
+                card["title"],
+                "Sign in to other.example.com on signin.example.com"
+            );
+            assert_eq!(card["origin"], OTHER);
+            assert_eq!(card["items"], json!([]));
+            let cancel = json!({"action":"cancel", "id":card["id"]});
+            device(setup, REQUESTS, Some(&cancel)).await;
+            assert_eq!(ended(call).await.0, "cancelled");
+            assert!(uses(setup).await.is_empty());
+            service.idle().await;
+        },
+    )
+    .await;
+}
+
 /// Neither an older browser service nor a user who was not told that the
 /// browser also submits leads to a submission.
 #[tokio::test]
@@ -314,7 +390,7 @@ async fn a_blocked_page_ends_with_what_to_do_and_asks_for_nothing() {
         async |setup| {
             let service = setup.browser.serve();
             let call = setup.spawn(setup.turn, LOGIN);
-            // The address looks like it holds a credential, so it is withheld.
+            // The address arrives as it is, whatever it looks like.
             let key = format!("sk-proj-{}", "Ab1".repeat(14));
             let blocked = format!("url: https://accounts.google.com/v3/signin/rejected?x={key}");
             show_text(&service, &blocked).await;
@@ -327,10 +403,7 @@ async fn a_blocked_page_ends_with_what_to_do_and_asks_for_nothing() {
                 next.starts_with("Sign-in blocked, from croffle: "),
                 "{next}"
             );
-            assert!(
-                !page.contains("google.com/") && !page.contains(&key),
-                "{page}"
-            );
+            assert!(page.starts_with(&blocked), "{page}");
             assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
             assert!(uses(setup).await.is_empty());
             service.idle().await;

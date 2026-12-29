@@ -1,7 +1,7 @@
 // Called only in the isolated world. Arguments are CDP values, never source.
 // Only discovery may wait for rendering. Dispatch stays synchronous through
 // the last DOM write or the start of the detached POST.
-async function privateForm(expected, href, reviewed, inputs, submit) {
+async function privateForm(expected, href, reviewed, inputs, submit, framed) {
   "use strict";
   // Chrome keeps the named isolated world across debugger connections.
   // Keep references there, not markers in the site's DOM. A new world,
@@ -73,7 +73,7 @@ async function privateForm(expected, href, reviewed, inputs, submit) {
   const page = new URL(href);
   function samePage() {
     return (
-      window === window.top &&
+      framed === (window !== window.top) &&
       document.visibilityState === "visible" &&
       window.isSecureContext &&
       page.protocol === "https:" &&
@@ -115,7 +115,7 @@ async function privateForm(expected, href, reviewed, inputs, submit) {
     return names;
   }
 
-  // Only the top document's own controls, in document order. Never use
+  // Only this very document's own controls, in document order. Never use
   // caller text as a selector, a property name or a script.
   function* visibleFields() {
     let ordinal = 0;
@@ -158,8 +158,9 @@ async function privateForm(expected, href, reviewed, inputs, submit) {
 
   // Sees what becomes of the values, from before the first write. When the
   // page leaves a form to the browser, only a POST to this very site in this
-  // tab may go out: never values in a URL, to another site, or in a tab that
-  // nothing guards. The page's own handlers always run undisturbed.
+  // tab or frame may go out: never values in a URL, to another site, or in a
+  // tab or frame that nothing guards. The page's own handlers always run
+  // undisturbed.
   function watchSubmission() {
     const controller = new AbortController();
     const { signal } = controller;
@@ -200,8 +201,8 @@ async function privateForm(expected, href, reviewed, inputs, submit) {
           document.querySelector("base[target]")?.target ??
           "";
         // The navigation of another tab or frame is not seen below.
-        if (!["", "_self", "_top", "_parent"].includes(place.toLowerCase()))
-          block(event);
+        const own = framed ? ["", "_self"] : ["", "_self", "_top", "_parent"];
+        if (!own.includes(place.toLowerCase())) block(event);
       },
       true,
     );
@@ -357,8 +358,13 @@ async function privateForm(expected, href, reviewed, inputs, submit) {
       button.click();
       return outcome();
     }
-    // In a textarea, Enter is text.
-    if (!(last instanceof HTMLInputElement) || document.activeElement !== last)
+    // In a textarea, Enter is text. Without the focus of the whole page, the
+    // key would reach whatever has it outside this frame.
+    if (
+      !(last instanceof HTMLInputElement) ||
+      document.activeElement !== last ||
+      (framed && !document.hasFocus())
+    )
       return answer(false);
     window.addEventListener(
       "keydown",
@@ -485,6 +491,7 @@ async function privateForm(expected, href, reviewed, inputs, submit) {
   // Only the detached POST needs a page without frames, base URLs or a
   // controlling service worker. Direct fill never sends a request itself.
   const allowPost =
+    !framed &&
     window.length === 0 &&
     !document.querySelector(
       "frame, iframe, fencedframe, object, embed, base, input[type=image]",
@@ -610,8 +617,16 @@ async function privateForm(expected, href, reviewed, inputs, submit) {
     }
     // Two candidates, as in two forms, leave it unclear.
     for (const [hint, entry] of roles) if (entry) entry.role = hint;
-    globalThis[slot] = { binding, href, fields };
-    return { binding, targets, direct, signature };
+    // For the service, which finds out what is in them. It needs no more
+    // than one too many. A border alone shows nothing.
+    const frames = Array.from(document.querySelectorAll("iframe, frame"))
+      .filter(
+        (frame) =>
+          rendered(frame) && frame.clientWidth >= 1 && frame.clientHeight >= 1,
+      )
+      .slice(0, 9);
+    globalThis[slot] = { binding, href, fields, frames };
+    return { binding, targets, direct, signature, frames: frames.length };
   }
   if (reviewed !== signature) return false;
 

@@ -23,10 +23,10 @@
 //! the target and the action type, with the site that `open` and `new_tab`
 //! go to only where [`public_host`] allows its name, an approval shows the
 //! action as [`shown`] writes it, and an outcome is [`BROWSED`],
-//! [`BROWSE_FAILED`], or a fault code. Page text reaches the CLI alone, each
-//! credential-shaped line of it replaced by [`guard::WITHHELD`] instead of
-//! refusing a page that was already acted on. A screenshot is never logged
-//! either, only shown live beside its call as [`super`] says.
+//! [`BROWSE_FAILED`], or a fault code. What a browser answers of a page, its
+//! address and title included, reaches the CLI alone, and as it is. A
+//! screenshot is never logged either, only shown live beside its call as
+//! [`super`] says.
 //!
 //! Under `Auto`, the answer to an action that worked is the page as it is
 //! after it, or what changed on a page the turn already saw: the engine
@@ -134,8 +134,13 @@ fresh snapshot; on a node by asking them to take control there. \
 The user can watch this browser and take control. \
 Your calls wait meanwhile; conflict then means nothing was done and the page may have changed, \
 so take a new snapshot first, also before open or new_tab; another current tab does not mean \
-your work is lost. Never type credentials or ask for them in chat or /ask. To sign in in the \
-default browser, in private direct chat, open the sign-in page and call /secrets \
+your work is lost. Never type passwords, keys, tokens or recovery codes or ask for them in chat \
+or /ask. An email, user name, name, address, URL or other value that is no secret you enter \
+yourself with fill or type, never with /secrets, also when Vault has it. \
+In a chat of the app you may ask for a one-time code where /secrets login has none, \
+and fill it on the site it is for. If a page asks how to verify, click the way that fits \
+yourself. A filled password shows as \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}. \
+To sign in in the default browser, in a chat of the app, open the sign-in page and call /secrets \
 {\"op\":\"login\",\"account\"?:s,\"choose_login\"?:true}: it fills and submits step by step, with a \
 card for the user where needed, and answers with status, next and mostly the page. Do what next \
 says. No status proves a sign-in. Call it directly, without asking permission or which account to \
@@ -583,9 +588,8 @@ impl Run<'_> {
             return Ok(answered(OUTCOME_UNKNOWN.to_owned()));
         }
         if let Ok(output) = &mut outcome {
-            let text = std::mem::take(&mut output.text);
-            // Before credential-shaped text is withheld, which an address may
-            // be. A later part of a text starts with the page's own words, and
+            let mut text = std::mem::take(&mut output.text);
+            // A later part of a text starts with the page's own words, and
             // what follows an action on Auto has its own note.
             let wall = if call.action.get("offset").is_some() || (acted && approval == 0) {
                 None
@@ -602,7 +606,7 @@ impl Run<'_> {
                     };
                     self.follow(before, text).await
                 } else {
-                    clean_state(text)
+                    text
                 }
             } else {
                 if !text.starts_with(FAILED) {
@@ -612,7 +616,6 @@ impl Run<'_> {
                         _ => {}
                     }
                 }
-                let mut text = clean(text);
                 if text.starts_with(SLOW) && !call.looks() && call.kind != "wait" {
                     remind(&mut text, PERHAPS);
                 }
@@ -750,7 +753,7 @@ impl Run<'_> {
             );
             stop = match (outcome, failure) {
                 (Err(fault), _) => Some(Stop::interrupted(fault, carried.into_inner())),
-                (Ok(_), Some(why)) => Some(Stop::Failed(clean(why))),
+                (Ok(_), Some(why)) => Some(Stop::Failed(why)),
                 (Ok(output), None) => {
                     done += 1;
                     state = output.text;
@@ -850,19 +853,17 @@ impl Run<'_> {
 
     /// What an action that worked answers: the page as it is after it, or the
     /// action's own `state` with a note when that could not be read. Never a
-    /// fault, since the action was carried out. Credential-shaped text is
-    /// withheld from each part on its own, so that none of a page can take
-    /// the state with it.
+    /// fault, since the action was carried out.
     async fn follow(&self, before: Before, state: String) -> String {
         let fault = match self.observe(&before, &state).await {
             Ok(Some((state, page, wall))) => {
-                let mut text = format!("{}\n\n{}", clean_state(state), clean(page));
+                let mut text = format!("{state}\n\n{page}");
                 if let Some(wall) = wall {
                     remind(&mut text, wall);
                 }
                 return text;
             }
-            Ok(None) => return clean_state(state),
+            Ok(None) => return state,
             Err(fault) => fault,
         };
         self.focus.unobserved(self.target, fault);
@@ -870,7 +871,7 @@ impl Run<'_> {
             // A lock or revocation since then also withholds what the action
             // itself answered of the page.
             Fault::Forbidden | Fault::Unauthorized if !state.is_empty() => DONE.to_owned(),
-            _ => clean_state(state),
+            _ => state,
         };
         remind(&mut text, UNSEEN);
         text
@@ -1124,7 +1125,7 @@ fn observation(text: &str, state: &str) -> Option<(Observed, String, String)> {
     ))
 }
 
-/// The output of an action with the checked `text`.
+/// The output of an action with `text`.
 fn answered(text: String) -> ToolOutput {
     ToolOutput {
         text,
@@ -1374,63 +1375,6 @@ fn handle(part: &str) -> bool {
     })
 }
 
-/// The `state` an action that worked answers with, without credential-shaped
-/// text. Whatever a page's title, address, or dialog says, it still tells
-/// that the action worked.
-fn clean_state(state: String) -> String {
-    if guard::check(&state).is_ok() {
-        return state;
-    }
-    let Ok(Value::Object(mut fields)) = serde_json::from_str(&state) else {
-        return DONE.to_owned();
-    };
-    // First each text on its own, then, as two may be one credential
-    // together, every one but what the engine itself reads.
-    for whole in [false, true] {
-        for (name, value) in &mut fields {
-            if let Value::String(text) = value
-                && name != "observed"
-            {
-                *text = if whole {
-                    guard::WITHHELD.to_owned()
-                } else {
-                    guard::withhold(std::mem::take(text))
-                };
-            }
-        }
-        let cleaned = Value::Object(fields.clone()).to_string();
-        if guard::check(&cleaned).is_ok() {
-            return cleaned;
-        }
-    }
-    DONE.to_owned()
-}
-
-/// `text` with every credential-shaped line withheld, or all of it when a
-/// credential spans lines. Of a line that is a JSON object, such as the
-/// `ok`, `url`, and `title` of an action, only the strings are withheld, so
-/// a sign-in redirect does not hide that the action worked.
-fn clean(text: String) -> String {
-    if guard::check(&text).is_ok() {
-        return text;
-    }
-    let lines: Vec<String> = text
-        .split('\n')
-        .map(|line| match serde_json::from_str(line) {
-            Ok(Value::Object(mut fields)) => {
-                for value in fields.values_mut() {
-                    if let Value::String(text) = value {
-                        *text = guard::withhold(std::mem::take(text));
-                    }
-                }
-                guard::withhold(Value::Object(fields).to_string())
-            }
-            _ => guard::withhold(line.to_owned()),
-        })
-        .collect();
-    guard::withhold(lines.join("\n"))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1652,32 +1596,18 @@ mod tests {
     }
 
     #[test]
-    fn whatever_a_page_says_its_state_tells_that_the_action_worked() {
+    fn a_page_is_observed_whole_whatever_it_looks_like() {
         let key = fake_key();
-        for (state, told) in [
-            (
-                json!({ "ok": true, "title": "Shop", "observed": "same" }),
-                json!({ "ok": true, "title": "Shop", "observed": "same" }),
-            ),
-            (
-                json!({ "ok": true, "title": key, "url": "https://example.com/" }),
-                json!({ "ok": true, "title": guard::WITHHELD, "url": "https://example.com/" }),
-            ),
-        ] {
-            assert_eq!(clean_state(state.to_string()), told.to_string());
-        }
-        // A label in one field and its code in another, or no JSON at all.
-        for state in [
-            r#"{"dialog":"authorization code:","index":482913,"ok":true,"observed":"page"}"#
-                .to_owned(),
-            json!({ "ok": true, "nested": { "key": key } }).to_string(),
-            format!("done {key}"),
-        ] {
-            let told = clean_state(state);
-            let fields: Value = serde_json::from_str(&told).expect("a state");
-            assert_eq!(fields["ok"], true, "{told}");
-            assert!(!told.contains(&key), "{told}");
-        }
+        let state = json!({
+            "dialog": "authorization code:", "observed": "page", "ok": true, "title": key,
+            "url": format!("https://example.com/back?code={}", "Ab1".repeat(8)),
+        })
+        .to_string();
+        let page = format!("Welcome\nkey {key}\ndevice code:\nWDJB-MJHT");
+        assert_eq!(
+            observation(&format!("{state}\n\n{page}"), "{}"),
+            Some((Observed::Page, state, page))
+        );
     }
 
     #[test]
@@ -1879,24 +1809,5 @@ mod tests {
         ] {
             assert_eq!(logged_site("open", url), "", "{url}");
         }
-    }
-
-    #[test]
-    fn only_credential_shaped_lines_of_a_page_are_withheld() {
-        let key = fake_key();
-        assert_eq!(
-            clean(format!("Welcome\nkey {key}\nBye")),
-            format!("Welcome\n{}\nBye", guard::WITHHELD)
-        );
-        let landed = format!("https://example.com/back?code={}", "Ab1".repeat(8));
-        assert_eq!(
-            clean(json!({ "ok": true, "url": landed }).to_string()),
-            json!({ "ok": true, "url": guard::WITHHELD }).to_string()
-        );
-        // A label and its code on the next line are one credential.
-        assert_eq!(
-            clean("Hello\ndevice code:\nWDJB-MJHT".to_owned()),
-            guard::WITHHELD
-        );
     }
 }

@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 use tokio::time::{Duration, Instant, sleep, timeout_at};
 
 use super::{
-    BAD_WAIT, Browser, CHANGING, DIALOG, LOST, NO_ELEMENT, NOT_APPEARED, PRIVATE, SLOW,
-    STILL_LOADING, STILL_THERE, Turn, UNAVAILABLE, element, flag, guard, phrase,
+    BAD_WAIT, Browser, CHANGING, DIALOG, LOST, NO_ELEMENT, NOT_APPEARED, SLOW, STILL_LOADING,
+    STILL_THERE, Turn, UNAVAILABLE, element, flag, guard, phrase,
 };
 
 /// Longest wait and the default for a condition, in milliseconds. It leaves
@@ -174,37 +174,14 @@ impl Browser {
         }
     }
 
-    /// Whether `text` is on the page. Of a document that received a direct
-    /// fill, the answers would give the text away bit by bit. One look counts
-    /// only between two documents known not to be such; a wait may well end
-    /// on another page than it began.
+    /// Whether `text` is on the page.
     async fn text(&self, bot: i64, text: &str, guard: &guard::Guard) -> Result<Look, &'static str> {
-        if !self.open_document(bot, guard).await? {
-            return Ok(Look::NotYet(PRIVATE));
-        }
         // Without time left it still looks once.
         let command = json!(["wait", "--text", text, "--timeout", "0"]);
-        let result = self.act(bot, vec![command], guard).await;
-        if !self.open_document(bot, guard).await? {
-            return Ok(Look::NotYet(PRIVATE));
-        }
-        match result {
+        match self.act(bot, vec![command], guard).await {
             Ok((_, answer)) => Ok(Look::Done(answer)),
             Err(NOT_APPEARED | CHANGING) => Ok(Look::NotYet(NOT_APPEARED)),
             Err(message) => Err(message),
-        }
-    }
-
-    /// Whether the active document is known not to have received a direct
-    /// fill. One that did is an error.
-    async fn open_document(&self, bot: i64, guard: &guard::Guard) -> Result<bool, &'static str> {
-        if !guard.active() {
-            return Ok(true);
-        }
-        match self.active_loader(bot).await {
-            Ok(document) if guard.protected(&document) => Err(PRIVATE),
-            Err(DIALOG) => Err(DIALOG),
-            document => Ok(document.is_ok()),
         }
     }
 

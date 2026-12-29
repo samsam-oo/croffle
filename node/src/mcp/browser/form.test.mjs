@@ -50,6 +50,107 @@ function tls() {
   return { key: pem.subarray(0, cert), cert: pem.subarray(cert) };
 }
 
+// Trust just the fixture's ephemeral key, also for a worker script, which is
+// fetched outside the page's debugging session.
+async function launch(t, credentials, args = []) {
+  const key = new X509Certificate(credentials.cert).publicKey.export({
+    type: "spki",
+    format: "der",
+  });
+  const spki = createHash("sha256").update(key).digest("base64");
+  const browser = await chromium.launch({
+    args: [`--ignore-certificate-errors-spki-list=${spki}`, ...args],
+  });
+  t.after(() => browser.close());
+  return browser.newPage();
+}
+
+// One operation in the document of `frame`, as the service does it.
+async function operate(
+  client,
+  frame,
+  href,
+  { inputs, expected, change, reviewed, submit, framed, entered },
+) {
+  const contexts = new Map();
+  client.on("Runtime.executionContextCreated", ({ context }) =>
+    contexts.set(context.id, context),
+  );
+  await client.send("Runtime.enable");
+  const { executionContextId } = await client.send("Page.createIsolatedWorld", {
+    frameId: frame.id,
+    worldName: "croffle-private-form",
+  });
+  const context = contexts.get(executionContextId);
+  assert.equal(context.auxData.isDefault, false);
+  assert.equal(context.auxData.frameId, frame.id);
+  assert.equal(context.name, "croffle-private-form");
+  if (inputs && !inputs.some(([target]) => target.startsWith("@fill:"))) {
+    await client.send("Network.setBypassServiceWorker", { bypass: true });
+  }
+  const run = (inputs, submit) =>
+    client.send("Runtime.callFunctionOn", {
+      uniqueContextId: context.uniqueId,
+      functionDeclaration: script,
+      arguments: [
+        { value: expected },
+        { value: href },
+        { value: reviewed },
+        { value: inputs },
+        { value: submit },
+        { value: framed },
+      ],
+      awaitPromise: true,
+      returnByValue: true,
+      silent: true,
+    });
+  const pending = run(inputs, submit);
+  // Commands on this session run in order. Change the page in its default
+  // world after the synchronous scan, without waiting for discovery to end.
+  if (change) {
+    const result = await client.send("Runtime.evaluate", {
+      expression: `(${change})()`,
+    });
+    assert.ok(!result.exceptionDetails, "the page transition must run");
+  }
+  const response = await pending;
+  assert.ok(
+    !response.exceptionDetails,
+    "the isolated form function must complete",
+  );
+  if (response.result.value !== "enter") return response.result.value;
+  // As the service does with this answer.
+  const enter = {
+    key: "Enter",
+    code: "Enter",
+    windowsVirtualKeyCode: 13,
+  };
+  await client.send("Input.dispatchKeyEvent", {
+    ...enter,
+    type: "keyDown",
+    text: "\r",
+  });
+  await client.send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
+  entered.count += 1;
+  try {
+    const { result } = await run(null, "entered");
+    return result.value;
+  } catch {
+    const { frameTree } = await client.send("Page.getFrameTree");
+    assert.notEqual(find(frameTree, frame.id).loaderId, frame.loaderId);
+    return "submitted";
+  }
+}
+
+function find({ frame, childFrames = [] }, id) {
+  if (frame.id === id) return frame;
+  for (const child of childFrames) {
+    const found = find(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
 async function fixture(t) {
   const posts = [];
   const gets = [];
@@ -100,18 +201,7 @@ async function fixture(t) {
   await once(server, "listening");
   t.after(() => server.close());
   const origin = `https://127.0.0.1:${server.address().port}`;
-  // Trust just this fixture's ephemeral key, also for the worker script
-  // which is fetched outside the page's debugging session.
-  const key = new X509Certificate(credentials.cert).publicKey.export({
-    type: "spki",
-    format: "der",
-  });
-  const spki = createHash("sha256").update(key).digest("base64");
-  const browser = await chromium.launch({
-    args: [`--ignore-certificate-errors-spki-list=${spki}`],
-  });
-  t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await launch(t, credentials);
   await page.goto(origin);
   const observer = await page.context().newCDPSession(page);
   const events = [];
@@ -135,74 +225,15 @@ async function fixture(t) {
         frameTree: { frame },
       } = await client.send("Page.getFrameTree");
       assert.equal(frame.securityOrigin, origin);
-      const contexts = new Map();
-      client.on("Runtime.executionContextCreated", ({ context }) =>
-        contexts.set(context.id, context),
-      );
-      await client.send("Runtime.enable");
-      const { executionContextId } = await client.send(
-        "Page.createIsolatedWorld",
-        { frameId: frame.id, worldName: "croffle-private-form" },
-      );
-      const context = contexts.get(executionContextId);
-      assert.equal(context.auxData.isDefault, false);
-      assert.equal(context.auxData.frameId, frame.id);
-      assert.equal(context.name, "croffle-private-form");
-      if (inputs && !inputs.some(([target]) => target.startsWith("@fill:"))) {
-        await client.send("Network.setBypassServiceWorker", { bypass: true });
-      }
-      const href = page.url();
-      const run = (inputs, submit) =>
-        client.send("Runtime.callFunctionOn", {
-          uniqueContextId: context.uniqueId,
-          functionDeclaration: script,
-          arguments: [
-            { value: expected },
-            { value: href },
-            { value: reviewed },
-            { value: inputs },
-            { value: submit },
-          ],
-          awaitPromise: true,
-          returnByValue: true,
-          silent: true,
-        });
-      const pending = run(inputs, submit);
-      // Commands on this session run in order. Change the page in its default
-      // world after the synchronous scan, without waiting for discovery to end.
-      if (change) {
-        const result = await client.send("Runtime.evaluate", {
-          expression: `(${change})()`,
-        });
-        assert.ok(!result.exceptionDetails, "the page transition must run");
-      }
-      const response = await pending;
-      assert.ok(
-        !response.exceptionDetails,
-        "the isolated form function must complete",
-      );
-      if (response.result.value !== "enter") return response.result.value;
-      // As the service does with this answer.
-      const enter = {
-        key: "Enter",
-        code: "Enter",
-        windowsVirtualKeyCode: 13,
-      };
-      await client.send("Input.dispatchKeyEvent", {
-        ...enter,
-        type: "keyDown",
-        text: "\r",
+      return await operate(client, frame, page.url(), {
+        inputs,
+        expected,
+        change,
+        reviewed,
+        submit,
+        framed: false,
+        entered,
       });
-      await client.send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
-      entered.count += 1;
-      try {
-        const { result } = await run(null, "entered");
-        return result.value;
-      } catch {
-        const { frameTree } = await client.send("Page.getFrameTree");
-        assert.notEqual(frameTree.frame.loaderId, frame.loaderId);
-        return "submitted";
-      }
     } finally {
       await client.detach();
     }
@@ -1036,4 +1067,192 @@ test("submitting keeps the checks of a direct fill and never lets Enter reach an
   assert.deepEqual(await page.evaluate(() => window.log), []);
   assert.ok(entered.count <= 1);
   assert.equal(posts.length, 0);
+});
+
+// A page that shows sign-in pages of `idp.sign.test` in frames. `documents`
+// has a body for each host and path.
+async function framing(t, documents) {
+  const credentials = tls();
+  const requests = [];
+  const server = createServer(credentials, async (req, res) => {
+    let body = "";
+    for await (const bytes of req) body += bytes;
+    const [host] = req.headers.host.split(":");
+    requests.push({ method: req.method, url: host + req.url, body });
+    if (req.method === "POST") {
+      res.writeHead(303, { Location: "/welcome" });
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end(`<!doctype html>${documents[host + req.url] ?? "Hello"}`);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const { port } = server.address();
+  const page = await launch(t, credentials, [
+    "--site-per-process",
+    `--host-resolver-rules=MAP *.test:443 127.0.0.1:${port}`,
+  ]);
+  const entered = { count: 0 };
+  return {
+    page,
+    requests,
+    entered,
+    frame: () => page.frames().find((frame) => /idp/.test(frame.url())),
+    // Whether that frame has a process of its own, and the operation there.
+    async invoke(inputs = null, options = {}) {
+      const frame = this.frame();
+      const url = new URL(frame.url());
+      let own = true;
+      const client = await page
+        .context()
+        .newCDPSession(frame)
+        .catch(() => {
+          own = false;
+          return page.context().newCDPSession(page);
+        });
+      this.own = own;
+      try {
+        const { frameTree } = await client.send("Page.getFrameTree");
+        const places = own
+          ? [frameTree]
+          : frameTree.childFrames.filter(({ frame }) => frame.url === url.href);
+        assert.equal(places.length, 1);
+        return await operate(client, places[0].frame, url.href, {
+          inputs,
+          expected: url.origin,
+          reviewed: null,
+          submit: null,
+          framed: true,
+          entered,
+          ...options,
+        });
+      } finally {
+        await client.detach();
+      }
+    },
+    async submit(inputs) {
+      const { binding } = await this.invoke();
+      return this.invoke(inputs, { reviewed: binding, submit: "submit" });
+    },
+  };
+}
+
+const embed = (path = "/", attributes = "") =>
+  `<iframe src="https://idp.sign.test${path}" ${attributes}></iframe>`;
+const around = `<input id="top"><script>
+  window.keys = 0;
+  addEventListener("keydown", () => (window.keys += 1));
+  addEventListener("message", () => document.querySelector("#top").focus());
+</script>`;
+
+test("both steps of a sign-in work in a frame, whichever process it is in", async (t) => {
+  const steps = `<form method="post" action="/login">
+      <input name="account" type="email"><button type="button">Continue</button>
+    </form>
+    <script>
+      const form = document.forms[0];
+      document.querySelector("button").onclick = () => {
+        form.innerHTML = '<input name="pwd" type="password">';
+      };
+    </script>`;
+  const documents = {
+    "idp.sign.test/": steps,
+    "www.page.test/": around + embed(),
+    "account.sign.test/": around + embed(),
+  };
+  const place = await framing(t, documents);
+  const { page, requests, entered } = place;
+  for (const [host, own] of [
+    ["www.page.test", true],
+    ["account.sign.test", false],
+  ]) {
+    requests.length = entered.count = 0;
+    await page.goto(`https://${host}/`);
+    const first = await place.invoke();
+    assert.equal(place.own, own, host);
+    assert.deepEqual(first.targets, []);
+    assert.deepEqual(first.direct, [
+      { target: "@fill:1", type: "email", name: "account", role: "username" },
+    ]);
+    // It must be told where it is, and never sends a POST itself from there.
+    assert.equal(await place.invoke(null, { framed: false }), false);
+    const inputs = [["account", "fixture@example.org"]];
+    const { signature } = first;
+    assert.equal(await place.invoke(inputs, { reviewed: signature }), false);
+
+    const { binding } = await place.invoke();
+    const account = [["@fill:1", "fixture@example.org"]];
+    assert.equal(await place.invoke(account, { reviewed: binding }), true);
+    await place.frame().click("button");
+    const second = await place.invoke();
+    assert.equal(second.direct[0].role, "password");
+    // Without a button, so by the Enter key.
+    assert.equal(await place.submit([["@fill:1", "private"]]), "submitted");
+    assert.equal(entered.count, 1);
+    await place.frame().waitForURL("https://idp.sign.test/welcome");
+    const posts = requests.filter(({ method }) => method === "POST");
+    assert.deepEqual(posts, [
+      { method: "POST", url: "idp.sign.test/login", body: "pwd=private" },
+    ]);
+    assert.equal(page.url(), `https://${host}/`);
+    assert.equal(await page.evaluate(() => window.keys), 0);
+  }
+});
+
+test("a page counts only the frames in sight", async (t) => {
+  const { page, invoke } = await fixture(t);
+  await page.setContent(`<iframe hidden></iframe><iframe width="0"></iframe>
+    <iframe style="visibility:hidden"></iframe><div inert><iframe></iframe></div>
+    <iframe style="border:0;height:0"></iframe><iframe style="opacity:0"></iframe>`);
+  assert.equal((await invoke(null)).frames, 0);
+  await page.setContent("<iframe></iframe>".repeat(20));
+  assert.equal((await invoke(null)).frames, 9);
+  await page.setContent("<input>");
+  assert.equal((await invoke(null)).frames, 0);
+});
+
+test("a frame that navigated, sends elsewhere or lost the focus never submits", async (t) => {
+  const post = 'method="post" action="/login"';
+  const documents = {
+    "idp.sign.test/": form(post),
+    "www.page.test/": around + embed(),
+    "account.sign.test/": around + embed(),
+  };
+  const place = await framing(t, documents);
+  const { page, requests, entered } = place;
+  for (const host of ["www.page.test", "account.sign.test"]) {
+    const top = `https://${host}/`;
+    await page.goto(top);
+    const { binding } = await place.invoke();
+    await place.frame().goto("https://idp.sign.test/");
+    assert.equal(await place.invoke(values, { reviewed: binding }), false);
+
+    for (const body of [
+      form(`${post} target="_top"`),
+      form(`${post} target="_parent"`),
+      `<base target="_top">${form(post)}`,
+      form(post, '<button formtarget="_top">Go</button>'),
+      form(`method="post" action="${top}login"`),
+      form('action="/login"'),
+      // The page around takes the focus before the key.
+      `${form(post, "<button disabled>Go</button>")}<script>
+        document.querySelector("[name=pwd]").onchange = () =>
+          parent.postMessage("", "*");
+      </script>`,
+    ]) {
+      documents["idp.sign.test/"] = body;
+      await page.goto(top);
+      requests.length = 0;
+      assert.equal(await place.submit(values), "filled", body);
+      await page.waitForTimeout(100);
+      assert.equal(page.url(), top, body);
+      assert.deepEqual(requests, [], body);
+    }
+    documents["idp.sign.test/"] = form(post);
+    assert.equal(await page.evaluate(() => window.keys), 0);
+  }
+  assert.equal(entered.count, 0);
 });

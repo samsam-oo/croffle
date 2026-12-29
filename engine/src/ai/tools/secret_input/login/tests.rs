@@ -14,15 +14,26 @@ fn input(role: Role, name: Option<&str>) -> Input {
 fn page(origin: &str, roles: &[Role]) -> Page {
     Page {
         text: format!("url: {origin}"),
+        site: Some(origin.into()),
         origin: Some(origin.into()),
         inputs: roles.iter().map(|role| input(*role, None)).collect(),
         submit: true,
     }
 }
 
+/// The page at `site` with these inputs in a frame of `origin`.
+fn framed(site: &str, origin: &str, roles: &[Role]) -> Page {
+    Page {
+        site: Some(site.into()),
+        ..page(origin, roles)
+    }
+}
+
 fn after(entered: &[Role]) -> Progress {
+    let site = (!entered.is_empty()).then(|| SITE.to_owned());
     Progress {
-        site: (!entered.is_empty()).then(|| SITE.into()),
+        site: site.clone(),
+        origin: site,
         entered: entered.to_vec(),
     }
 }
@@ -85,6 +96,42 @@ fn another_site_or_an_unread_page_ends_the_sign_in() {
     };
     assert_eq!(after(&[]).next(&failed).err(), Some(Stop::Unread));
     assert_eq!(progress.next(&failed).err(), Some(Stop::Unseen));
+}
+
+#[test]
+fn a_frame_moves_a_sign_in_only_with_fields_of_another_origin() {
+    use Role::{Password, Username};
+    const AROUND: &str = "https://www.example.org";
+    const OTHER: &str = "https://other.example.com";
+    let progress = |entered: &[Role]| Progress {
+        site: Some(AROUND.into()),
+        ..after(entered)
+    };
+    let next = |page: &Page| {
+        let step = progress(&[Username]).next(page)?;
+        Ok(step.len())
+    };
+    assert_eq!(next(&framed(AROUND, SITE, &[Password])), Ok(1));
+    for moved in [
+        framed(AROUND, OTHER, &[Password]),
+        framed(OTHER, SITE, &[Password]),
+        // Fields of the page itself, after those of its frame.
+        page(AROUND, &[Password]),
+        page(OTHER, &[]),
+    ] {
+        assert_eq!(next(&moved), Err(Stop::Moved), "{}", moved.text);
+        assert!(!progress(&[Username]).pending(&moved));
+    }
+    // The frame is gone, or only another one has something to say.
+    let gone = Page {
+        origin: None,
+        ..page(AROUND, &[])
+    };
+    for page in [gone, framed(AROUND, OTHER, &[])] {
+        assert_eq!(next(&page), Err(Stop::Advanced));
+        assert!(progress(&[Username]).pending(&page));
+        assert!(!progress(&[Username, Password]).pending(&page));
+    }
 }
 
 #[test]
@@ -164,7 +211,7 @@ fn fields_are_the_ones_the_sites_saved_items_have() {
 }
 
 #[test]
-fn a_card_is_titled_from_the_host_alone() {
+fn a_card_is_titled_from_the_hosts_alone() {
     let caller = Caller {
         session: 1,
         bot: 2,
@@ -174,19 +221,22 @@ fn a_card_is_titled_from_the_host_alone() {
     };
     let word = input(Role::Password, None);
     let long = format!("https://{0}.{0}.example.com", "a".repeat(60));
-    for (origin, title) in [
-        (
-            "https://signin.example.com:8443",
-            "Sign in to signin.example.com",
-        ),
-        (&long, "Sign in"),
+    let port = "https://signin.example.com:8443";
+    let around = "https://www.example.org";
+    let on = "Sign in to signin.example.com on www.example.org";
+    for (origin, site, title) in [
+        (port, None, "Sign in to signin.example.com"),
+        (port, Some(SITE), "Sign in to signin.example.com"),
+        (port, Some(around), on),
+        (port, Some(&*long), "Sign in to signin.example.com"),
+        (&long, None, "Sign in"),
     ] {
-        let form = form(caller, origin, &[&word], &[], None, true).expect("form");
+        let form = form(caller, origin, site, &[&word], &[], None, true).expect("form");
         assert_eq!((form.title.as_str(), form.origin.as_str()), (title, origin));
         assert!(form.submits && !form.allow_save);
     }
     let account = Some(" alex".to_owned());
-    assert!(form(caller, SITE, &[&word], &[], account, true).is_err());
+    assert!(form(caller, SITE, None, &[&word], &[], account, true).is_err());
 }
 
 #[test]
@@ -195,7 +245,8 @@ fn an_answer_is_its_status_then_the_page() {
     assert_eq!(
         Stop::Advanced.answer(Some(shown)).expect("answer"),
         "{\"status\":\"advanced\",\"next\":\"No sign-in fields are left, which does not prove \
-         that you are signed in: check the page.\"}\n\nurl: https://signin.example.com"
+         that you are signed in: check the page. If it asks how to verify, click the way that \
+         fits and call login again.\"}\n\nurl: https://signin.example.com"
     );
     let notice = "Sign-in blocked, from croffle: ask the user.";
     let text = Stop::NeedsUser(notice).answer(None).expect("answer");

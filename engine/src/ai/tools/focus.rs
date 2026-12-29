@@ -52,13 +52,14 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use super::mcp::Catalogs;
 use crate::Fault;
 use crate::nodes::ToolOutput;
 use crate::nodes::browser::Target;
 use crate::nodes::observe::{Action, Observation, Window};
-use crate::vault::Role;
+use crate::vault::{self, Role};
 
 /// How long a look at a window or the desktop holds for inputs.
 const FRESH: Duration = Duration::from_secs(120);
@@ -99,6 +100,8 @@ struct State {
 #[serde(deny_unknown_fields)]
 struct FormReview {
     binding: String,
+    /// That of the document with the inputs, which may be a frame of the
+    /// page that the `url: ` line names.
     origin: String,
     targets: Vec<FormTarget>,
     #[serde(default)]
@@ -191,6 +194,12 @@ impl FormReview {
         }
         let header_end = text.len() - page.len();
         let mut shown = Vec::with_capacity(json.len());
+        if site(page).is_some_and(|page| page != review.origin) {
+            vault::validate_origin(&review.origin).map_err(|_| Fault::Unavailable)?;
+            shown.extend_from_slice(b"Secure fill origin: ");
+            shown.extend_from_slice(review.origin.as_bytes());
+            shown.push(b'\n');
+        }
         if !review.targets.is_empty() {
             shown.extend_from_slice(b"Secure form targets: ");
             serde_json::to_writer(&mut shown, &review.targets).map_err(|_| Fault::Unavailable)?;
@@ -317,8 +326,8 @@ pub(super) struct Place {
 
 impl Place {
     fn new(tab: Option<Tab>, url: &str) -> Self {
-        // After a secure fill a snapshot names only the site, where any whole
-        // address has at least the path `/`.
+        // An older browser service names only the site after a secure fill,
+        // where any whole address has at least the path `/`.
         let whole = url
             .split_once("://")
             .is_some_and(|(_, rest)| rest.contains('/'));
@@ -970,12 +979,18 @@ fn landed(text: &str) -> Option<(Option<Tab>, Option<Place>)> {
 }
 
 /// The page's address in a snapshot, on its first line after those with the
-/// targets of a secure form, which [`FormReview::extract`] wrote.
-pub(super) fn shown(snapshot: &str) -> Option<&str> {
+/// origin and targets of a secure form, which [`FormReview::extract`] wrote.
+fn shown(snapshot: &str) -> Option<&str> {
     snapshot
         .lines()
         .find(|line| !line.starts_with("Secure f"))?
         .strip_prefix("url: ")
+}
+
+/// The origin of the page a snapshot shows, not of a frame in it.
+pub(super) fn site(snapshot: &str) -> Option<String> {
+    let url = Url::parse(shown(snapshot)?).ok()?;
+    Some(url.origin().ascii_serialization())
 }
 
 #[cfg(test)]
@@ -1482,6 +1497,39 @@ mod tests {
     }
 
     #[test]
+    fn fields_in_a_frame_are_bound_to_its_origin_and_the_snapshot_names_it() {
+        let focus = Focus::default();
+        let (page, frame) = ("https://www.example.com", "https://signin.example.net");
+        let snapshot = |origin: &str| {
+            let header = json!({"origin":origin, "binding":"private", "targets":[], "direct":[
+                {"target":"@fill:1", "type":"password", "role":"password"}
+            ], "submit":true});
+            let text = format!("Croffle-private-form/1 {header}\nurl: {page}/account\n\n@e1");
+            let mut result = Ok(output(&text, None));
+            focus.settle_browser(Target::Default, "snapshot", 1, 3, None, &mut result);
+            result.map(|output| output.text)
+        };
+        let form = |origin| focus.take_form(origin, [("@fill:1", "password")], 3);
+
+        let shown = snapshot(frame).expect("snapshot");
+        assert!(shown.starts_with(&format!(
+            "Secure fill origin: {frame}\nSecure fill targets: "
+        )));
+        assert_eq!(site(&shown).as_deref(), Some(page));
+        assert!(matches!(form(page), Err(Fault::Conflict)));
+        snapshot(frame).expect("snapshot");
+        assert!(form(frame).is_ok());
+
+        let shown = snapshot(page).expect("snapshot");
+        assert!(shown.starts_with("Secure fill targets: "), "{shown}");
+        assert!(form(page).is_ok());
+        for odd in ["https://a.example\nurl: x", "http://a.example", ""] {
+            assert_eq!(snapshot(odd), Err(Fault::Unavailable), "{odd}");
+            assert!(form(odd).is_err());
+        }
+    }
+
+    #[test]
     fn invalid_or_ambiguous_browser_metadata_cannot_authorize_a_fill() {
         let direct = json!({"target":"@fill:1","type":"text","name":"user"});
         let post = json!({"target":"user","type":"text","form":0});
@@ -1701,7 +1749,7 @@ mod tests {
         let mut known = place(&turn).expect("the snapshot names its page");
         assert!(known.stays(&state("t1", "https://example.com/a?b#d")));
         assert!(!known.stays(&state("t2", "https://example.com/a?b")), "tab");
-        // After a secure fill a snapshot tells only the site.
+        // An older browser service tells only the site after a secure fill.
         turn.browsed("snapshot", "url: https://example.com\n\nSecure fill");
         let mut site = place(&turn).expect("the snapshot names the site");
         assert!(site.stays(&state("t1", "https://example.com/login")));

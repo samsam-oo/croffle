@@ -135,8 +135,10 @@ the sign-in prompt is unverified until the
   browser is now. `snapshot` and `read` answer at most 20 KiB at a time and
   name the `offset` that continues. `steps` runs 2 to 10 actions on
   one page in one call of at most 100 s, only on Auto, and says how far it
-  went. Credential-shaped lines are
-  withheld; a `screenshot` also carries one image,
+  went. Page text isn't filtered for credentials; only passwords that croffle
+  filled in are masked
+  ([ADR 0272](adr/0272-masked-secrets-and-one-time-codes-in-chat.md),
+  proposed). A `screenshot` also carries one image,
   delivered like the screen images below. While the user has control of
   the browser the call waits; `conflict` means that nothing was done and
   the agent has to look at the page again. The event log records only

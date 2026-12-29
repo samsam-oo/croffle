@@ -4,7 +4,7 @@
 //! action's state, or else the `url: ` line that starts a snapshot or a text.
 //! Any later line may be the page's own words and is never read as an
 //! address. An address also works in every language, and on a page whose text
-//! is withheld after a secure fill.
+//! an older browser service withholds after a secure fill.
 //!
 //! What a page says or shows counts in two cases only: Google's wording on
 //! Google's own sign-in host, and the widget of a human check among the
@@ -46,8 +46,9 @@ const MICROSOFT: [&str; 4] = [
 ];
 
 /// What starts the lines of a snapshot before the one with its address.
-const FORMS: [&str; 3] = [
+const FORMS: [&str; 4] = [
     "Croffle-private-form/1 ",
+    "Secure fill origin: ",
     "Secure form targets: ",
     "Secure fill targets: ",
 ];
@@ -99,8 +100,7 @@ pub(in crate::ai::tools) fn notice(page: &str) -> Option<&'static str> {
     challenged(answer.controls()).then_some(HUMAN)
 }
 
-/// The notice that ends `text`, an answer the browser tool already checked.
-/// It also tells where the address that led to it is withheld by now.
+/// The notice that ends `text`, an answer of the browser tool.
 pub(in crate::ai::tools) fn noted(text: &str) -> Option<&'static str> {
     [REFUSED, PASSKEY, HUMAN]
         .into_iter()
@@ -291,6 +291,7 @@ mod tests {
             json!({ "ok": true, "url": url }).to_string(),
             json!({ "url": url, "tabs": [] }).to_string(),
             format!("Secure form targets: []\nSecure fill targets: []\n{snapshot}"),
+            format!("Secure fill origin: https://a.example\nSecure fill targets: []\n{snapshot}"),
             format!("Croffle-private-form/1 {{}}\n{snapshot}"),
             snapshot,
         ] {
@@ -344,7 +345,7 @@ mod tests {
             "https://accounts.google.com.example.com/v3/signin/rejected",
             "https://login.microsoft.com.example.com/common/fido/get",
             "https://accounts.google.com@example.com/v3/signin/rejected",
-            // After a secure fill a snapshot names only the site.
+            // An older browser service names only the site after a secure fill.
             "https://accounts.google.com",
         ] {
             at(url, None);

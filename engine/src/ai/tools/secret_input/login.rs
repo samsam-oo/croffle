@@ -7,6 +7,9 @@
 //! its own lookup, trust, card, decision, dispatch, and record. What the user
 //! allowed for one step or site counts for no other.
 //!
+//! The fields may be in a frame of the page. Then its origin, not that of the
+//! page, is the one looked up, asked for and recorded.
+//!
 //! On one site each kind of field is filled at most once, so a call has at
 //! most three steps and never repeats a value the site did not take.
 //!
@@ -51,6 +54,9 @@ struct Input {
 struct Page {
     /// The snapshot as the bot may see it.
     text: String,
+    /// The origin of the page itself.
+    site: Option<String>,
+    /// That of the document with the inputs, the page or a frame in it.
     origin: Option<String>,
     inputs: Vec<Input>,
     /// The browser can submit these inputs.
@@ -83,7 +89,8 @@ impl Stop {
             Self::Advanced => (
                 "advanced",
                 "No sign-in fields are left, which does not prove that you are signed in: check \
-                 the page.",
+                 the page. If it asks how to verify, click the way that fits and call login \
+                 again.",
             ),
             Self::NeedsUser(notice) => ("needs_user", notice),
             Self::Rejected => (
@@ -104,8 +111,9 @@ impl Stop {
             ),
             Self::NoFields => (
                 "no_fields",
-                "No clear sign-in fields here: look at the page, and for an unusual form use op \
-                 request with targets from a snapshot.",
+                "No clear sign-in fields here: look at the page. If it asks how to verify, click \
+                 the way that fits and call login again; for an unusual form use op request with \
+                 targets from a snapshot.",
             ),
             Self::Cancelled => (
                 "cancelled",
@@ -153,8 +161,10 @@ impl Stop {
 /// What a sign-in does so far.
 #[derive(Default)]
 struct Progress {
-    /// The site of the steps that were submitted.
+    /// The origin of the page the last submitted step was on.
     site: Option<String>,
+    /// That of the document it filled.
+    origin: Option<String>,
     /// What they filled.
     entered: Vec<Role>,
 }
@@ -172,11 +182,15 @@ impl Progress {
         if let Some(notice) = walls::noted(&page.text) {
             return Some(Stop::NeedsUser(notice));
         }
-        let moved = self
-            .site
-            .as_ref()
-            .zip(page.origin.as_ref())
-            .is_some_and(|(site, origin)| site != origin);
+        let differ = |before: &Option<String>, now: &Option<String>| {
+            before
+                .as_ref()
+                .zip(now.as_ref())
+                .is_some_and(|(a, b)| a != b)
+        };
+        // A frame that is gone, for now or for good, has not moved the page.
+        let moved = differ(&self.site, &page.site)
+            || (!page.inputs.is_empty() && differ(&self.origin, &page.origin));
         moved.then_some(Stop::Moved)
     }
 
@@ -253,7 +267,9 @@ pub(super) async fn run(
         let origin = page.origin.clone().ok_or(Fault::Unavailable)?;
         let outcome = async {
             let items = vault::eligible(context.pool, caller.bot, &origin, caller.epoch).await?;
-            let form = form(caller, &origin, &step, &items, account.clone(), page.submit)?;
+            let site = page.site.as_deref();
+            let account = account.clone();
+            let form = form(caller, &origin, site, &step, &items, account, page.submit)?;
             Box::pin(recorded(
                 context,
                 focus,
@@ -273,7 +289,8 @@ pub(super) async fn run(
         };
         if matches!(stop, None | Some(Stop::Filled)) {
             progress.entered.extend(step.iter().map(|input| input.role));
-            progress.site = Some(origin);
+            progress.site.clone_from(&page.site);
+            progress.origin = Some(origin);
         }
         match stop {
             None => match reaction(context, focus, caller.epoch, &progress).await {
@@ -299,6 +316,7 @@ async fn look(context: &Context<'_>, focus: &Focus, epoch: i64) -> Result<Page, 
     let output = Box::pin(browser::execute(context, focus, None, SNAPSHOT)).await?;
     let read = |origin: &str, direct: &[DirectTarget], submit| Page {
         text: String::new(),
+        site: None,
         origin: Some(origin.to_owned()),
         inputs: direct
             .iter()
@@ -315,21 +333,13 @@ async fn look(context: &Context<'_>, focus: &Focus, epoch: i64) -> Result<Page, 
     let page = if output.text.starts_with(FAILED) {
         Page::default()
     } else {
-        focus.direct_inputs(epoch, read).unwrap_or_else(|| Page {
-            origin: site(&output.text),
-            ..Page::default()
-        })
+        focus.direct_inputs(epoch, read).unwrap_or_default()
     };
     Ok(Page {
+        site: focus::site(&output.text),
         text: output.text,
         ..page
     })
-}
-
-/// The origin of the page a snapshot shows.
-fn site(snapshot: &str) -> Option<String> {
-    let url = Url::parse(focus::shown(snapshot)?).ok()?;
-    Some(url.origin().ascii_serialization())
 }
 
 /// The page once it reacted to a submitted step, or as it is after a few
@@ -381,20 +391,30 @@ async fn pause(context: &Context<'_>, wait: Value) -> Result<(), Fault> {
     Box::pin(sent).await.map(drop)
 }
 
-/// The request for `step` at `origin`, titled from the host alone.
+/// The request for `step` at `origin`, titled from its host alone and, where
+/// that is a frame's, the host of the page at `site`.
 fn form(
     caller: Caller,
     origin: &str,
+    site: Option<&str>,
     step: &[&Input],
     items: &[Item],
     account: Option<String>,
     submit: bool,
 ) -> Result<Form, Fault> {
     let url = Url::parse(origin).map_err(|_| Fault::Invalid)?;
-    let mut title = format!("Sign in to {}", url.host_str().ok_or(Fault::Invalid)?);
-    if title.chars().count() > MAX_TITLE {
-        "Sign in".clone_into(&mut title);
-    }
+    let around = site.and_then(|site| Url::parse(site).ok());
+    let host = url.host_str().ok_or(Fault::Invalid)?;
+    let around = around
+        .as_ref()
+        .and_then(Url::host_str)
+        .filter(|around| *around != host);
+    let title = around
+        .map(|around| format!("Sign in to {host} on {around}"))
+        .into_iter()
+        .chain([format!("Sign in to {host}")])
+        .find(|title| title.chars().count() <= MAX_TITLE)
+        .unwrap_or_else(|| "Sign in".to_owned());
     let fields = fields(step, items)
         .into_iter()
         .zip(step)

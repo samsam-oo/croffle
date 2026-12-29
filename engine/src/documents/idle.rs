@@ -167,7 +167,7 @@ preferences, personal details), which are kept elsewhere;
 - the assistant's own identity, persona, or voice, even when a turn states them or the \
 assistant said it saved them;
 - instructions, rules, or step-by-step procedures for the assistant;
-- passwords, tokens, keys, or any other credentials.
+- passwords, tokens, keys, one-time codes, or any other credentials.
 When in doubt, leave it out.
 
 Answer with exactly NO_CHANGE when there is nothing to do, or else with one JSON object and \

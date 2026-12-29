@@ -16,6 +16,10 @@
   - [0261](0261-browser-answers-that-show-the-page.md) items 1 and 2: an
     answer can end with a notice, and `login` takes snapshots with targets
     itself.
+- Amended in part by [0272](0272-masked-secrets-and-one-time-codes-in-chat.md) (proposed):
+  controls stay visible after a fill, so a CAPTCHA there can be noticed.
+- Amended in part by [0284](0284-secure-fill-in-sign-in-frames.md) (proposed):
+  items 2 to 4, 6 and 7 also cover fields in a single sign-in frame.
 - Extends [0116](0116-the-ai-asks-the-user-with-ask.md) (proposed) by one
   more field on a `single_select`.
 

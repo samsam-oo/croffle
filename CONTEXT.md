@@ -55,13 +55,16 @@ tied to a single bot: one node holds separate sessions for several bots.
   doesn't change the exact HTTPS origin required for website logins.
   Secure forms need the original workspace's default browser. In private
   direct chat, `/secrets` can fill visible editable fields on the top
-  HTTPS page, including JavaScript sign-in steps, or send a separate
+  HTTPS page or in a single sign-in frame (proposed 0284, below),
+  including JavaScript sign-in steps, or send a separate
   same-origin POST. Neither requires saving. `filled` doesn't mean
   `submitted`: page scripts can read values immediately, but the bot
   must act separately to continue, except with `login` (proposed 0269,
   below). Neither status returns the entries
   or proves sign-in. Passwords to non-password fields require review
   even on Auto. Schedules need an explicit saved item eligible for Auto.
+  After a fill the bot sees the page with only filled passwords masked
+  (proposed 0272, below).
   Secure fill or POST attempts and taking control protect that bot's
   entire default browser. Upgrade protects all existing bots' default
   browsers. Only private direct chats and eligible scheduled prompts
@@ -141,7 +144,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   Chromium's sandbox requires unprivileged user namespaces. The
   [desktop shown to sites](README.md#browser-for-bots) is `windows` by
   default here. The browser image the template pins includes proposed 0261,
-  0262 (next entry) and 0269; older images lack them. Only
+  0262 (next entry) and 0269, but predates 0272 and 0284; older images
+  lack them all. Only
   the engine shares its [control socket](docs/security.md#browsers-for-bots).
   Protect the bots' saved sign-ins and restrict the browser network's
   LAN access with a host firewall.
@@ -180,10 +184,43 @@ tied to a single bot: one node holds separate sessions for several bots.
   still tell. **Google sign-in isn't shown to work**: use
   [Integrations](README.md#integrations-composio) for Gmail, Calendar and
   Drive. Update engine, browser service image and web client
-  together; the image pinned in the Dokploy template predates this. Engine and
+  together; the image pinned in the Dokploy template includes this. Engine and
   service were tested together with a stored login on a local test site. Not
   tested that way: one-time codes, the approval card, live 1Password and
   Dashlane logins, real sites, Google included, a real AI model and arm64.
+
+- **Masked secrets and one-time codes in chat** (owner direction in chat,
+  2026-12-29: treat a page after a secure fill as OpenMausBot does,
+  methodology reference only, let one-time codes typed in chat work, and
+  don't hide so much from the AI; details drafted in proposed
+  [0272](docs/adr/0272-masked-secrets-and-one-time-codes-in-chat.md)): after
+  a direct fill the bot sees the page, including `read`, screenshots and
+  waiting for a text. The browser service shows only what it filled into
+  password fields as `••••••` in the text the bot gets, until it restarts.
+  Codes, usernames and secrets filled into plain text fields stay readable.
+  The engine no longer withholds credential-shaped text from what a browser
+  answers, so an API key on a page the bot reads reaches the AI provider.
+  Screenshots aren't masked. The bot picks the way to verify itself. In a
+  private direct chat it may ask for a one-time code, also with `/ask`, and
+  type it into the site it is for. The code stays in the chat history.
+  Passwords, API keys, tokens, recovery codes, card security codes and
+  pairing codes stay out of chat and cards. Seeing filled pages needs a new
+  browser service image, which the Dokploy template doesn't pin yet, the rest
+  a new engine, in either order. Not
+  tried with a real site, Google included, or a real AI model. See the
+  [limits](docs/security.md#after-a-direct-fill).
+
+- **Secure fill in sign-in frames** (the owner reported in chat on 2026-12-29
+  that a sign-in at Apple ends with `no_fields` and asked to fix it; details
+  drafted in proposed [0284](docs/adr/0284-secure-fill-in-sign-in-frames.md)):
+  if the page itself has no sign-in fields and exactly one visible HTTPS frame
+  does, `login` and `request` fill that frame. Lookup, trust and the card go by
+  the frame's origin, not the page's. A login saved for another host, such as
+  `apple.com` against `idmsa.apple.com`, still needs the user to pick it once
+  or to trust it. Not filled are two sign-in frames on one page, frames that
+  aren't HTTPS and closed shadow roots. The separate POST still refuses pages
+  with frames. Needs a new engine and browser service image, which the Dokploy
+  template doesn't pin yet. Real Apple pages are not tested.
 
 - **Public web research** (proposed [0199](docs/adr/0199-provider-web-search.md)):
   in direct and group chats a paired user starts with their own bots,
@@ -3554,7 +3591,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Vault readers per workspace | proposed | Owner direction, 2026-12-28: each local account connects installed 1Password and Dashlane with its own credentials, items and bot grants. No sharing operator-configured programs. [0247](docs/adr/0247-vault-readers-per-workspace.md) amends 0239 item 3. |
 | Automatic secure login | proposed | Owner direction, 2026-12-28: skip the permission prompt on Computer use Auto for a single matching login. [0248](docs/adr/0248-automatic-secure-login.md) proposes the private chat, grant and matching rules; schedules still require an explicit saved item. |
 | 1Password usernames and item edits | proposed | [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md): show Login usernames to paired users and authorized bots. Only paired users can edit originals, with a fresh no-passkey confirmation. Amends 0240, 0243 and 0244. |
-| Direct secure fill | proposed | [0258](docs/adr/0258-direct-secure-fill.md): allow visible editable fields on the top HTTPS page alongside private POST. Page scripts can read direct fills. Passwords to non-password fields require user review. Amends 0237 and 0248. |
+| Direct secure fill | proposed | [0258](docs/adr/0258-direct-secure-fill.md): allow visible editable fields on the top HTTPS page alongside private POST. Page scripts can read direct fills. Passwords to non-password fields require user review. Amends 0237 and 0248. Amended in part by 0272 (proposed): the bot sees the filled page with only passwords masked, and by 0284 (proposed): also fields in a single sign-in frame. |
 | One-time login for another site | proposed | [0259](docs/adr/0259-one-time-login-for-another-site.md): only a paired user can choose a nonmatching login and confirm one use on the actual HTTPS site. Amends 0237, 0244, 0245, 0248 and 0258. |
 | Trusted sites for secure input | proposed | Owner direction, 2026-12-28: allow consent in advance and manage trust separately. [0260](docs/adr/0260-trusted-sites-for-secure-input.md) drafts the scope per bot, exact site and login revision. Amends 0248 and 0259. |
 | Typing Vault values on a node's desktop | proposed | Owner direction: plain automatic input with Computer Use, without hiding the screen afterwards. [0266](docs/adr/0266-typing-vault-values-on-a-nodes-desktop.md) drafts the setting per item, the two `/secrets` operations and their limits. Amends 0237 items 2 and 5 for desktop typing only. |
@@ -3634,7 +3671,9 @@ These items are not decided. Do not treat any of them as a requirement.
 | Per-bot approval defaults | proposed | [0229](docs/adr/0229-per-bot-approval-defaults.md): remove the environment fallback. [0252](docs/adr/0252-bot-access-defaults.md): owner requested all nine Auto and Manage croffle on by default. Preserve saved choices independently. |
 | Approval mode for all nine categories | proposed | [0241](docs/adr/0241-approval-mode-for-all-nine-categories.md): show Custom for every mix. Choosing Auto includes MCP setup. Warn that with Manage croffle and app tools on, people the bot answers in Discord or Slack can add remote servers for it without review. |
 | Browser action approvals | proposed | [0242](docs/adr/0242-browser-action-approvals.md): use the bot's Computer use setting for ordinary actions even on protected profiles. Keep secure submissions separate. Amends 0238 item 3 and 0240 item 4. |
-| Browser answers that show the page | proposed | Owner direction, 2026-12-28: improve browsing. [0261](docs/adr/0261-browser-answers-that-show-the-page.md) drafts the page or its changes after each action on Auto, new actions, up to ten steps in one call, clicks at a pixel and long texts in pages. Amends 0079, 0086, 0238, 0240, 0242 and 0258 in part. |
+| Browser answers that show the page | proposed | Owner direction, 2026-12-28: improve browsing. [0261](docs/adr/0261-browser-answers-that-show-the-page.md) drafts the page or its changes after each action on Auto, new actions, up to ten steps in one call, clicks at a pixel and long texts in pages. Amends 0079, 0086, 0238, 0240, 0242 and 0258 in part. Amended in part by 0272 (next row). |
+| Masked secrets and one-time codes in chat | proposed | Owner direction, 2026-12-29: treat a page after a secure fill as OpenMausBot does (methodology reference only), let one-time codes typed in chat work, and don't hide so much from the AI. [0272](docs/adr/0272-masked-secrets-and-one-time-codes-in-chat.md) drafts masking only filled passwords, browser answers without withheld lines, which codes a bot may ask for and what stays forbidden in chat and on cards. Amends 0079, 0116, 0258, 0261 and 0269 in part. |
+| Secure fill in sign-in frames | proposed | Owner direction, 2026-12-29: fix the sign-in at Apple, whose fields are in a separate frame. [0284](docs/adr/0284-secure-fill-in-sign-in-frames.md) drafts filling the only sign-in frame of a page, by the frame's origin. Amends 0258 and 0269 in part. Open: whether Apple accepts a sign-in in this browser. |
 | One desktop identity for the browser | proposed | Owner direction, 2026-12-28: improve browsing. [0262](docs/adr/0262-one-desktop-identity-for-the-browser.md) drafts one consistent Linux, Windows or Mac desktop per `CROFFLE_BROWSER_PLATFORM`. Amends 0236 item 3. Superseded in part by 0269 (next row). Open: correcting the first request of a tab opened without an opener. |
 | One-call sign-in and no automation flag | proposed | Owner direction, 2026-12-29: hide the automation flag and add sign-in behavior like OpenMausBot (methodology reference only). [0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md) drafts `/secrets` `login`, what submitting may send, sign-in notices and a take-control card. Consent stays per step. Supersedes 0262 item 4 in part; amends 0258 and 0261 in part; extends 0116. Open: whether Google accepts a sign-in at all, and using the user's own Chrome. |
 | Bots in the Settings sidebar | proposed | Owner correction on 2026-12-20 after a screenshot showed the bots as full cards in the right pane ([0056](docs/adr/0056-bots-in-the-settings-sidebar.md)): the bots of "Bot settings" are a branch under it in the left Settings sidebar, not an intermediate list on the right. Drafted, not owner-approved: the collapsed disclosure that opens no page, compact avatar-and-name entries with visible ID and description for duplicate names (numbered instead per the proposed [0083](docs/adr/0083-names-instead-of-internal-ids.md)), choosing a bot showing its page directly with no "Back to bots", the phone's "Back to settings" returning to the expanded list, and search expanding the branch. Amends 0053 item 7 and 0026 item 1 only there; the branch's "Group chats" entry and each bot's "Archived chats" section added by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md) and removed by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted as drafted. |
@@ -3737,7 +3776,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Natural replies and quiet memory steps | proposed | Directed by the owner on 2026-12-20 ([0067](docs/adr/0067-natural-replies-and-quiet-memory-steps.md)) after replies announced saves as using croffle's memory feature or profile and then confirmed them again: introductions and a new name or character for the bot answered naturally and remembered quietly, one short confirmation only after an explicit request to remember succeeded, remembered facts used without naming their source, quick actions unannounced and long work reported in the user's terms, failures said honestly, how it works explained when asked, and routine memory actions quiet in the chat. Drafted, not owner-approved: the guidance text and its examples, no filtering or rewriting of replies, `ai_tool` `/memory read`, `edit`, and `link` for the bot's own SOUL or MEMORY or the shared USER by ID (`/doc context` and every other `/doc` label unchanged), and the app hiding those steps and `/doc context` while running or after success while failures, stopped turns, approvals, and ordinary document steps still show. Not verified with real CLIs. Superseded in part by 0096 (proposed): memory steps show again. |
 | Node names | proposed | Asked for by the owner on 2026-12-22 ([0072](docs/adr/0072-node-names.md)): the host name by default, changeable. Drafted, not owner-approved: sent only in the authenticated `auth` frame to an engine that announces it, migration `0034`, `POST /api/nodes/{id}/name`, and renaming in Settings → Nodes and Settings → Devices. Open: whether the agent should see names, and whether a node may withhold its host name. |
 | Ready-to-run Mac bundle | proposed | Directed by the owner on 2026-12-22 ([0080](docs/adr/0080-ready-to-run-mac-bundle-with-cua-driver.md)): one folder with the compiled node and the intact, signed `CuaDriver.app`, nothing to install, macOS permissions held by Cua Driver, and Cua's AI cursor visible. Drafted, not owner-approved: one bundle per processor type, the checks and the app beside the node before `/Applications`, how the driver's service runs, the shared 20-second input session, the manual workflow, and the "Add node" steps. Open: a run on a real Mac, an Apple Developer ID and notarization for `croffle`, where bundles are published, and acting without moving the real pointer. |
-| A browser for each bot | proposed | Approved by the owner as a direction on 2026-12-22 ([0079](docs/adr/0079-browser-for-bots-on-a-node.md)): a browser apart from the desktop, agent-browser, `/browser` in the `croffle` tool, persistent profiles per bot, take and return of control, and Docker Compose. Corrected by the owner that day: the default browser is not a node; a real node may still offer its own under the scope `browser`, with Chrome installed there. Drafted, not owner-approved: a service of its own reached over a Unix socket instead of the engine container, `/browser` for the default browser only and `/browser@<node>` for a node's, no fallback between them, action and message shapes, limits, the "Computer use" approval category, what is logged, the container's settings, and the labels. Open: an approval category of its own, blocking private addresses, clearing a profile in the app, stronger separation between bots, and the OLLO VM image. Amended in part by 0261 (proposed). |
+| A browser for each bot | proposed | Approved by the owner as a direction on 2026-12-22 ([0079](docs/adr/0079-browser-for-bots-on-a-node.md)): a browser apart from the desktop, agent-browser, `/browser` in the `croffle` tool, persistent profiles per bot, take and return of control, and Docker Compose. Corrected by the owner that day: the default browser is not a node; a real node may still offer its own under the scope `browser`, with Chrome installed there. Drafted, not owner-approved: a service of its own reached over a Unix socket instead of the engine container, `/browser` for the default browser only and `/browser@<node>` for a node's, no fallback between them, action and message shapes, limits, the "Computer use" approval category, what is logged, the container's settings, and the labels. Open: an approval category of its own, blocking private addresses, clearing a profile in the app, stronger separation between bots, and the OLLO VM image. Amended in part by 0261 and 0272 (proposed). |
 | One Screen for computer and browser | proposed | Asked for by the owner on 2026-12-22 ([0082](docs/adr/0082-one-screen-for-computer-and-browser.md)): Browser Use and Computer Use in one screen in the Computer Use design, with a switch below the picture, the screen the AI is working on by default, a later moment to hide a view that opened on its own, the header's "Screen" button as a pin toggle, a small view that can be resized and is nearly full width on a phone, the same view before and after "Preview", movable before it too, a large view without a border that zooms from the small one and back, a small view that rests at any place where it is let go, taking over only in the large view (asked for in the small one too, then dropped), choosing another bot or browser from the title of a live browser, "Stop preview" back to the view before "Preview" and "Close screen" on every `×`, choosing a computer's node while connected, a better large view on a phone, and something to see in an empty browser tab. Drafted, not owner-approved: the labels, the `:browser` suffix of `ai_screen`, a browser opening on its own, following the last action sent, what the pin does in each state, what an unavailable source shows, the margins and arrow keys of a moved view, what ends control, 30 seconds instead of 5, the resize handle, its keys and limits, a chosen width lasting only while the chat is open, what the view shows before it connects, where the large view's controls sit, its layout on a phone, and the start screen of an empty tab. Open: whether 30 seconds feels right, whether a chosen width should be remembered longer, and a setting that turns opening on its own off, perhaps for the browser alone. Supersedes 0079 item 9 and parts of its item 6 and of 0071 items 4 and 8, and amends 0071 items 4 to 9. |
 | Names instead of internal IDs | proposed | Directed by the owner on 2026-12-22 ([0083](docs/adr/0083-names-instead-of-internal-ids.md)): the app need not show IDs, in every feature. Drafted, not owner-approved: which IDs still appear (those of other services that Settings asks for, custom model IDs, message text, commands, and approval requests), numbers for equal names, the words for something without a name, mentions by name, and stored titles of new channel chats without platform IDs (the app does not list these chats, per the proposed 0087); the API, wire format, agent tools, and operator commands unchanged. Open: node names in typed commands and in `croffle-engine devices`. Supersedes 0042 item 11, 0047 item 10, 0056 item 1, 0057 item 1, 0071 item 1, and 0072 items 1 and 3 in part. |
 | Grouped tool steps | proposed | Suggested by the user on 2026-12-22 ([0073](docs/adr/0073-grouped-tool-steps.md)): three or more tool calls grouped automatically, and a click that lists them. Drafted, not owner-approved: only steps of one bot with nothing visible between them, approvals never grouped, a closed line that tells the number of calls and any running or failed one without a false success, the same steps inside, and an opened group staying open as it grows; display only. Amends 0048 item 5. Superseded in part by 0096 (proposed): a count for every run, listed from the start; closed at first again by 0108 (proposed). |

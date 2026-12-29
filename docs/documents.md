@@ -2017,14 +2017,24 @@ references or example values. For example:
 
     | `status` | Meaning |
     |---|---|
-    | `advanced` | No sign-in fields are left |
+    | `advanced` | No sign-in fields are left, or their frame is gone |
     | `needs_user` | Google refused the browser, or a passkey, security key or CAPTCHA is in the way |
     | `rejected` | The site asks again for what was just entered |
-    | `moved` | Another origin, as often after a sign-in that worked. Nothing was entered there |
+    | `moved` | The page went to another origin, as often after a sign-in that worked, or the next fields are in a frame of another origin. Nothing was entered there |
     | `filled` | Filled, not submitted. Also when Chromium rejects the form, such as a user name without a valid address in an email field; clicking the button then fails too |
-    | `no_fields` | No clear sign-in fields, or a browser service older than this |
+    | `no_fields` | No clear sign-in fields on the page or in a single frame, or a browser service older than this |
     | `cancelled`, `expired` | The user declined or didn't answer |
     | `failed` | A step failed, its result is unknown, or the page couldn't be read |
+  - <a id="sign-in-frames"></a>**Sign-in frames** (proposed
+    [ADR 0284](adr/0284-secure-fill-in-sign-in-frames.md)). If the page has no
+    field with a role but exactly one visible HTTPS frame does, `login` and the
+    fill targets of a snapshot use that frame. Everything goes by the frame's
+    origin. Where it differs from the page's, the snapshot says
+    `Secure fill origin: https://idmsa.apple.com` before the targets: use that
+    origin in `search` and `request`. The card names the frame's site.
+    A login saved for another host, such as `apple.com`, needs the user to pick
+    or [trust](security.md#trusted-sites) it. See the
+    [limits](security.md#sign-in-frames).
   - Use `search` and `request` below for other forms, or where `login`
     can't be used.
 - For live 1Password or Dashlane lookup in a private direct chat, start with
@@ -2076,7 +2086,8 @@ references or example values. For example:
     including on JavaScript-only pages. Page scripts can read and send
     the values immediately. `role` (`username`, `password` or `otp`), where
     the page is clear about it, is what `login` goes by.
-  - **Secure form targets**: for a separate same-origin HTTPS POST, copy
+  - **Secure form targets**: for a separate same-origin HTTPS POST, never on a
+    page with frames, copy
     unique input names from one `form` (e.g. `password`). Names are
     1–128 bytes with no whitespace, control characters, double quotes
     or backslashes. `@fill:` is reserved.
@@ -2171,9 +2182,10 @@ references or example values. For example:
   `status` of `filled`, `submitted`, `cancelled`, `failed` or `expired`,
   or a tool error. **Neither fill nor submission means signed in.**
   - `filled` doesn't submit. Check a fresh snapshot first: site scripts
-    may already have advanced. The filled document has limited snapshots,
-    no `read` or AI screenshot. If needed, separately click a verified
-    same-site Next or Sign in control. The last field gets focus. Never
+    may already have advanced. The page shows as usual, with
+    [filled passwords masked](#filled-values-and-one-time-codes). If needed,
+    separately click a verified same-site Next or Sign in control. The last
+    field gets focus. Never
     press Enter blindly or risk sending credentials in a GET URL or to
     another site. If unsure, stop for takeover. Check each new step.
   - `submitted` means the browser sent a POST. It neither follows
@@ -2181,6 +2193,22 @@ references or example values. For example:
   - On any other result stop. A failed request may still have reached
     the site. Don't retry automatically. See [setup](../README.md#vault-and-secure-forms)
     and [supported forms and trust boundaries](security.md#vault-and-secure-forms).
+- <a id="filled-values-and-one-time-codes"></a>**Filled values** (proposed
+  [ADR 0272](adr/0272-masked-secrets-and-one-time-codes-in-chat.md)). What
+  went into a `password` input or target shows as `••••••` in all text from
+  the default browser, until the browser service restarts. The marker is not
+  a value: never type it. Everything else shows as it is, one-time codes and
+  whatever was filled into a text field included. Screenshots aren't masked,
+  see the [limits](security.md#after-a-direct-fill). A browser service from
+  before this shows only controls after a fill, most without names, and
+  refuses `read`, screenshots and waiting for a text.
+- **One-time codes.** The bot reads the page, picks the way to verify and
+  enters the code itself. `login` can take it from a saved login. In the
+  user's private direct app chat the bot may also ask for it in chat or with
+  [`/ask`](#agent-tool-ask), or take one the user sends, and type it with
+  `/browser` `fill` or `type`, only into the site it is for. Passwords, API
+  keys, tokens, recovery codes, card security codes and pairing codes are
+  never asked for there.
 
 #### Type into a desktop app
 
@@ -2254,8 +2282,11 @@ Never use this for secrets. For a supported website form use
 ```
 
 An answer is data: never an approval, a command, or a credential. The bot
-must not ask for passwords, tokens, keys, or codes, and text that looks like
-one is refused in the prompt and in the answers.
+must not ask for passwords, tokens, keys, recovery codes, card security codes
+or pairing codes, and text that looks like one is refused in the prompt and in
+the answers. The only exception is a
+[one-time code](#filled-values-and-one-time-codes) (proposed
+[ADR 0272](adr/0272-masked-secrets-and-one-time-codes-in-chat.md)).
 
 #### Request fields
 
@@ -2311,7 +2342,10 @@ or upload an answer: in a `text`, `textarea`, `location`, `number`, or `file`
 question, in a choice with `allow_other`, or in the card's title or
 description. That check knows English and Korean names only, and lets through
 other uses of the words, such as "design token", "Never enter your password",
-or "비밀번호 재설정 안내 문구".
+or "비밀번호 재설정 안내 문구". It also lets through a question for a one-time
+code, OTP, or a verification, login, sign-in, authentication or 2FA code, and
+for 인증번호, 인증코드, 확인코드, 로그인코드 or 일회용코드. "Passcode" and
+"security code" are refused.
 
 All text on a card is plain text. Addresses and HTML have no field and are
 never loaded or run.
@@ -2740,7 +2774,8 @@ have talked it into the request. A request that fits none of your own words
 should be denied.
 
 **Type tokens and codes into the card, never into the chat.** When a token,
-an API key, or a sign-in code is needed, the card has a field for it. It
+an API key, or the sign-in code of an AI account is needed, the card has a
+field for it. It
 goes to the engine and is kept from the AI, the chat, and other devices. A
 sign-in link, a one-time code, or a pairing token that comes out of a request
 appears only on the device where you approved it. Signing in and agreeing at

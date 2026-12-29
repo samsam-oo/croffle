@@ -509,8 +509,9 @@ only adding a server for the answering bot skips the card, for everyone
 the bot answers. **Approval mode** never turns on **Manage croffle**.
 Read the card before you approve, and deny what you did not ask for: a
 web page or mail that the bot read can have caused it. Tokens, API keys, and
-sign-in codes are typed into the card, **never into the chat**. Signing in at
-another service, and approving, stay with you; for an MCP server see
+the sign-in codes of AI accounts are typed into the card, **never into the
+chat**. Signing in at another service, and approving, stay with you; for an
+MCP server see
 [Sign in to an MCP server](#sign-in-to-an-mcp-server). Proposed
 ([ADR 0104](docs/adr/0104-the-ai-manages-croffle-itself.md),
 [ADR 0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md),
@@ -1564,9 +1565,11 @@ for a card: "Ask me before you choose the colors."
   ask the bot again then.
 - **It is not an approval.** Your answer never allows an action.
   [Approvals](docs/security.md#approval-mode) stay separate.
-- **Never enter a password, key, or code in such a card,** also if the bot asks
-  for it. croffle refuses what looks like one but cannot recognize them all.
-  Use a [secure form](#vault-and-secure-forms) for website credentials.
+- **Never enter a password, API key, token, recovery code or card security code
+  in such a card,** also if the bot asks for it. croffle refuses what looks
+  like one but cannot recognize them all. Use a
+  [secure form](#vault-and-secure-forms) for website credentials. A
+  [one-time code](#one-time-codes-in-chat) is the only exception.
 - **Files** can be text, CSV, or Excel (`.xlsx`, up to 2 MiB), with at most 16
   KiB of text in them. An Excel file is turned into CSV on your device: hidden
   sheets are left out, but **hidden rows and columns are sent**. Open "Text the
@@ -1614,6 +1617,9 @@ saving. Never put secrets in chat or an ordinary question card.
 Every workspace has a Vault, but only the **original workspace** has the
 default browser needed for secure forms. A node's browser can't replace it.
 
+Of all sign-in secrets, only a [one-time code](#one-time-codes-in-chat) may
+go in chat or on a question card.
+
 **Where do the values go?** The bot can request one of these:
 
 - **Fill and sign in.** Fills the sign-in fields on the page and presses the
@@ -1621,7 +1627,8 @@ default browser needed for secure forms. A node's browser can't replace it.
   handling can only send a POST to the same HTTPS site. **Scripts on the
   page aren't limited**: they can read and send the values anywhere.
 - **Fill on the page** (`filled`). This works with visible, editable text
-  fields in the main page, including JavaScript sign-ins that ask for
+  fields in the main page or a [sign-in frame](#sign-in-frames),
+  including JavaScript sign-ins that ask for
   one field at a time. **Scripts on the page can read and send the values
   immediately**, even masked passwords. Filling doesn't click or submit.
   The site may advance on its own, or the bot can choose Next or Sign in
@@ -1741,9 +1748,26 @@ of the site.
 **No matching secure form fields?** This is about the current page, not
 whether you have a saved login. A snapshot can wait briefly for fields
 to appear or become usable. The bot can check the sign-in tab or popup
-and take a fresh snapshot without reloading. A field inside an embedded
-frame or a site passkey prompt isn't supported. An unrelated frame
-doesn't prevent filling fields on the main page.
+and take a fresh snapshot without reloading. A site passkey prompt isn't
+supported. An unrelated frame doesn't prevent filling fields on the main page.
+
+<a id="sign-in-frames"></a>
+**Sign-in inside a frame.** Some pages show the sign-in of another address in
+a frame, as `www.icloud.com` does with `idmsa.apple.com`. If the page itself
+has no sign-in fields and exactly one visible HTTPS frame does, croffle fills
+that one (proposed
+[ADR 0284](docs/adr/0284-secure-fill-in-sign-in-frames.md)). The form then says
+`Sign in to idmsa.apple.com on www.icloud.com`. **Check the first name: that
+site gets your password.**
+
+- **A login saved for another host isn't found by itself,** such as one for
+  `apple.com`. Pick it with **Choose from other sites** on the form, once, or
+  [trust it](#trusted-sites) for that site.
+- **Two sign-in frames** on one page aren't filled, nor are frames without
+  HTTPS and some fields that a site closes off from the outside. Take control
+  there.
+- This needs a new engine and browser service image. The image pinned in the
+  Dokploy template doesn't have it yet. Real Apple pages weren't tested.
 
 **Does a step need you?** For a CAPTCHA, a passkey or an approval on your
 phone the bot can show a question card with **Open browser**, only in your
@@ -1757,11 +1781,36 @@ Without such a card, if the step still has no matching fields, open
 Expand the live picture and choose **Take control**. Check the site,
 sign in there, never in chat, then choose **Return control**.
 
-After a direct fill attempt the bot gets a limited snapshot of that
-document, not page text or screenshots. **Paired viewers can still see
-the page.** The site can retain the values or show them to the bot
-elsewhere. The bot can stay signed in **even if you saved nothing**.
-Only sign in to accounts you trust the bot to use.
+<a id="one-time-codes-in-chat"></a>
+**Got a one-time code?** In a direct chat or a private group you can send it to the
+bot in a message, or enter it on a question card if the bot asks (proposed
+[ADR 0272](docs/adr/0272-masked-secrets-and-one-time-codes-in-chat.md)). The
+bot chooses the way to verify on the page and types the code in. A saved login
+with a code can supply it without you.
+
+- **Check the site.** Give a code only for a sign-in you started, and only
+  for the site that sent it. A malicious page can make the bot ask for one.
+- **It isn't secret in chat.** The code stays in the chat history and its
+  backups, reaches your paired devices and goes to your AI provider. Use it
+  before it expires. A [secure form](#vault-and-secure-forms) keeps it out of
+  the chat, but the bot can still read it on the page.
+- **Codes only.** Never send passwords, API keys, tokens, recovery codes, card
+  security codes or croffle pairing codes. croffle can still refuse a code
+  with letters in it. Enter that one on a secure form or take control.
+
+<a id="after-a-fill"></a>
+**What does the bot see after a fill?** The page, so that it can go on. Only
+what went into a password field shows as `••••••` in its text. It can read
+everything else you filled in: usernames, codes, and **a password or API key
+in an ordinary text field**. **Screenshots aren't masked**, so a page that
+shows a password as text shows it to the bot and your AI provider. A site can
+also change a password so that it isn't recognized, and a restart of the
+browser service ends the masking. See the
+[limits](docs/security.md#after-a-direct-fill).
+
+**Paired viewers see the page unmasked.** The site can keep the values. The
+bot can stay signed in **even if you saved nothing**. Only sign in to
+accounts you trust the bot to use.
 
 **What happens to the browser?** Sending a secure form (even if it
 fails) or taking control protects that bot's **whole default browser**,
@@ -5241,11 +5290,16 @@ stops early, the steps before stay done, and the last one may have gone
 through. On Manual the bot sees a page only after you approve a look, and
 sends one action at a time (proposed
 [ADR 0261](docs/adr/0261-browser-answers-that-show-the-page.md)).
+croffle doesn't filter page text: **an API key or token on a page the bot
+reads goes to your AI provider too** (proposed
+[ADR 0272](docs/adr/0272-masked-secrets-and-one-time-codes-in-chat.md)). Only
+[passwords that croffle filled in](#after-a-fill) are masked.
 
 **Signing in.** In the default browser, ask the bot to sign in: it uses a
 [secure form](#vault-and-secure-forms) for supported sites. Otherwise, over
 HTTPS, make the view large, take control and sign in yourself. Other paired
-devices can see the page. Do not send passwords or codes in chat.
+devices can see the page. Never send passwords in chat; a
+[one-time code](#one-time-codes-in-chat) can go there.
 **Google may refuse this browser**, also when you sign in yourself; no
 sign-in there has been shown to work. For Gmail, Calendar and Drive use
 [Integrations](#integrations-composio) instead. One-call sign-in was tested

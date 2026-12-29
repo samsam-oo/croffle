@@ -26,7 +26,11 @@
 //! - links to OAuth sign-in and code pages (`/oauth/authorize`,
 //!   `/oauth/code/callback`) whose query carries any value, keyed or bare;
 //! - sign-in codes after "device code", "user code", "one-time code", and
-//!   similar labels, also past a short parenthesized note and a line break.
+//!   similar labels, also past a short parenthesized note and a line break,
+//!   except a one-time code a person passes on: 4 to 8 digits, also as
+//!   `G-123456`, after "one-time code", "verification code", "login code",
+//!   or "sign-in code". One with letters, and any after another label, may
+//!   sign in a device or an app and stays refused.
 //!
 //! A value counts only when it looks real: at least eight characters, not a
 //! placeholder (`<...>`, `$VAR`, `example`, `xxxx`, `redacted`, ...), and
@@ -143,16 +147,16 @@ const SECRET_PARAMS: [&str; 17] = [
 /// besides those and [`SECRET_PARAMS`].
 const SECRET_FLAGS: [&str; 3] = ["bearer", "pat", "pwd"];
 
-/// Labels a sign-in code follows.
-const CODE_LABELS: [&str; 8] = [
-    "one-time code",
-    "device code",
-    "user code",
-    "verification code",
-    "login code",
-    "sign-in code",
-    "authorization code",
-    "pairing code",
+/// Labels a sign-in code follows, and whether a [`numeric`] one passes there.
+const CODE_LABELS: [(&str, bool); 8] = [
+    ("one-time code", true),
+    ("device code", false),
+    ("user code", false),
+    ("verification code", true),
+    ("login code", true),
+    ("sign-in code", true),
+    ("authorization code", false),
+    ("pairing code", false),
 ];
 
 /// Path endings of OAuth sign-in and code pages; any value in their query
@@ -409,7 +413,7 @@ fn value_expected(context: &str) -> bool {
                 .is_none_or(|c| !c.is_ascii_alphanumeric())
         });
     bearer
-        || CODE_LABELS.iter().any(|label| {
+        || CODE_LABELS.iter().any(|(label, _)| {
             lower.match_indices(label).any(|(at, _)| {
                 let after = &context[at + label.len()..];
                 let note = after.trim_start_matches([' ', '\t', ':', '=']);
@@ -681,7 +685,7 @@ fn bearer(text: &str, lower: &str) -> bool {
 
 /// A sign-in code after a label such as "device code: ABCD-1234".
 fn codes(text: &str, lower: &str) -> bool {
-    CODE_LABELS.iter().any(|label| {
+    CODE_LABELS.iter().any(|&(label, passes)| {
         lower.match_indices(label).any(|(at, _)| {
             let rest = code_start(window(&text[at + label.len()..]));
             let code = &rest[..rest
@@ -693,8 +697,16 @@ fn codes(text: &str, lower: &str) -> bool {
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-')
                 && code.bytes().any(|c| c.is_ascii_digit() || c == b'-')
                 && !code.starts_with('-')
+                && !(passes && numeric(code))
         })
     })
+}
+
+/// Whether `code` is of the kind a site sends a person: 4 to 8 digits, with
+/// or without Google's `G-`.
+fn numeric(code: &str) -> bool {
+    let digits = code.strip_prefix("G-").unwrap_or(code);
+    (4..=8).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The text after a code label from where its code starts: past `:` or `=`,
@@ -1005,6 +1017,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_numeric_one_time_code_passes_after_its_label() {
+        for label in [
+            "one-time code",
+            "verification code",
+            "Login code",
+            "sign-in code",
+        ] {
+            for code in ["1234", "123456", "12345678", "G-123456", "123 456"] {
+                for text in [
+                    format!("the {label} is {code}"),
+                    format!("{label}: {code}."),
+                    format!("{label} (expires soon)\n{code}"),
+                ] {
+                    assert_eq!(check(&text), Ok(()), "{text:?}");
+                    let pieces: Vec<&str> = text.split_inclusive(['3', ' ']).collect();
+                    assert_eq!(stream(&pieces), Ok(text.clone()));
+                }
+            }
+            for code in [
+                "8F3K2Q",
+                "WDJB-MJHT",
+                "12345A",
+                "123456789",
+                "G-123456789",
+                "G-12345A",
+                "1234-56789",
+            ] {
+                let text = format!("the {label} is {code}");
+                assert_eq!(check(&text), Err(Fault::Invalid), "{text:?}");
+                let (head, tail) = text.split_at(text.len() - 3);
+                assert_eq!(stream(&[head, tail]), Err(Fault::Invalid), "{text:?}");
+            }
+        }
+        for label in [
+            "device code",
+            "user code",
+            "authorization code",
+            "pairing code",
+            "one-time device code",
+        ] {
+            for code in ["123456", "12345678", "G-123456"] {
+                let text = format!("{label}: {code}");
+                assert_eq!(check(&text), Err(Fault::Invalid), "{text:?}");
+            }
+        }
+    }
+
     /// Composio keys in mixed case, without digits, in one case, and with
     /// letters only.
     fn composio_fakes() -> Vec<String> {
@@ -1184,6 +1244,7 @@ mod tests {
             "Authorization: Basic dXNl".to_owned(),
             "curl -H Bearer Ab1Ab1".to_owned(),
             "Enter the device code: WDJB".to_owned(),
+            "the verification code is 123456".to_owned(),
             "one-time code (expires soon)\nWD".to_owned(),
             "open https://example.org/a?q".to_owned(),
             format!("key {}", &format!("sk-{}-{mixed}", "proj")[..12]),

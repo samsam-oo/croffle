@@ -3,10 +3,11 @@
 //! One look runs a single `agent-browser batch` for the controls, the text,
 //! and which document they belong to. The latest one a bot was shown stays in
 //! memory as the baseline [`Seen`], so that `observe` can answer with the
-//! difference instead of the whole page. A document that received a direct
-//! fill is never kept: [`Browser::glance`] is the only way to a look, and it
-//! applies the same rules as every other observation.
+//! difference instead of the whole page. [`Browser::glance`] is the only way
+//! to a look, and it masks filled passwords at once: neither a baseline nor a
+//! difference ever holds one.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -15,7 +16,7 @@ use tokio::time::{Duration, Instant, sleep};
 use url::{Position, Url};
 
 use super::page::{MAX_PAGE, page};
-use super::{Browser, CHANGING, DIALOG, FAILED, PRIVATE, State, Turn, cut, forms, guard};
+use super::{Browser, CHANGING, DIALOG, FAILED, State, Turn, cut, forms, guard, page_text};
 
 /// When `observe` looks first, when it looks again until the page has reacted
 /// and come to rest, and when it stops doing so.
@@ -40,7 +41,7 @@ const UNSEEN: &str = "the page could not be read; take a snapshot to see it";
 const NO_CONTROLS: &str = "(no interactive elements)";
 
 /// The page a bot was shown last. `document` holds the tab's target and its
-/// loader, `url` has no fragment.
+/// loader, `url` has no fragment. All of it is masked.
 #[derive(Debug, PartialEq)]
 pub(super) struct Seen {
     document: (String, String),
@@ -53,26 +54,22 @@ pub(super) struct Seen {
 
 /// The answers of one look.
 struct View {
-    /// The answers to `snapshot`, `tab list`, `dialog status`, and
-    /// `get cdp-url`.
+    /// The URL and the controls in the answer to `snapshot`, and the visible
+    /// text, all masked.
+    url: String,
+    controls: String,
+    text: Option<String>,
+    /// The rest of that answer, and those to `tab list`, `dialog status`,
+    /// `get cdp-url`, and `get title`, as they came.
     page: Value,
     tabs: Value,
     dialog: Value,
     endpoint: Value,
-    text: Option<String>,
-    /// The answer to `get title`.
     title: Value,
     document: Option<(String, String)>,
-    /// Only the controls of the document may be shown.
-    limited: bool,
 }
 
 impl View {
-    /// The whole text of the snapshot.
-    fn controls(&self, guard: &guard::Guard) -> String {
-        guard::snapshot(&self.page, guard.active().then_some(self.limited))
-    }
-
     /// The tab moved on while the look was taken.
     fn torn(&self) -> bool {
         let active = self.tabs["tabs"]
@@ -89,22 +86,16 @@ impl View {
             && self.text.as_ref().is_none_or(|text| text.trim().is_empty())
     }
 
-    /// The baseline of this look: none for a limited or unknown document.
-    fn seen(&mut self) -> Option<Seen> {
-        if self.limited {
-            return None;
-        }
-        let document = self.document.take()?;
-        let url = Url::parse(self.page["origin"].as_str()?).ok()?;
-        let Value::String(controls) = self.page["snapshot"].take() else {
-            return None;
-        };
-        let text = self.text.take();
-        (controls.len() + text.as_ref().map_or(0, String::len) <= MAX_SEEN).then(|| Seen {
+    /// The baseline of this look: none for an unknown document.
+    fn seen(self) -> Option<Seen> {
+        let document = self.document?;
+        let url = Url::parse(&self.url).ok()?;
+        let size = self.controls.len() + self.text.as_ref().map_or(0, String::len);
+        (size <= MAX_SEEN).then(|| Seen {
             document,
             url: url[..Position::AfterQuery].to_owned(),
-            controls,
-            text,
+            controls: self.controls,
+            text: self.text,
         })
     }
 }
@@ -119,13 +110,12 @@ impl Browser {
         offset: usize,
         state: &mut State,
     ) -> Result<String, &'static str> {
-        let mut view = self.glance(bot, state).await?;
-        let text = view.controls(&state.guard);
+        let view = self.glance(bot, &state.guard).await?;
+        let text = page_text(&view.url, &view.controls);
         let mut header = String::new();
         if offset == 0 {
-            let loader = view.document.as_ref().map(|(_, loader)| loader.as_str());
             if forms
-                && (view.limited || loader.is_some())
+                && let Some((_, loader)) = &view.document
                 && let Some((line, review)) =
                     forms::review(&view.page, &view.tabs, &view.endpoint, loader).await
             {
@@ -156,7 +146,7 @@ impl Browser {
             let (mut state, _acting) = self.enter(bot, turn).await;
             let state = &mut *state;
             let last = start.elapsed() + AGAIN > SETTLE;
-            let mut view = match self.glance(bot, state).await {
+            let mut view = match self.glance(bot, &state.guard).await {
                 Ok(view) => view,
                 Err(CHANGING) if !last => continue,
                 Err(DIALOG) => {
@@ -171,12 +161,11 @@ impl Browser {
                 Err(FAILED) => return Err(UNSEEN),
                 Err(message) => return Err(message),
             };
-            if !last && !view.limited && (view.torn() || view.empty()) {
+            let torn = view.torn();
+            if !last && (torn || view.empty()) {
                 continue;
             }
-            let full = view.controls(&state.guard);
-            // Redaction clears it again for a tab that received a fill.
-            let torn = view.torn();
+            let full = page_text(&view.url, &view.controls);
             let (mut tabs, dialog) = (super::tabs(&mut view.tabs), view.dialog.take());
             if let Value::String(title) = view.title["title"].take()
                 && !torn
@@ -227,81 +216,52 @@ impl Browser {
         }
     }
 
-    /// One look, limited to the controls when the active document received a
-    /// direct fill or cannot be identified while the guard is active. Drops
-    /// the baseline then, and also the review if the document changed on the
-    /// way.
-    async fn glance(&self, bot: i64, state: &mut State) -> Result<View, &'static str> {
-        if !state.guard.active() {
-            return self.view(bot, false).await;
-        }
-        // The state excludes other callers, not page-driven tab changes or
-        // history traversals. Check both ends of an ordinary look. On
-        // unknown identity only the limited snapshot is safe, and can still
-        // refresh refs for the next step.
-        let document = match self.active_loader(bot).await {
-            Ok(id) if !state.guard.protected(&id) => id,
-            Err(DIALOG) => return Err(DIALOG),
-            _ => {
-                state.seen = None;
-                return self.view(bot, true).await;
-            }
-        };
-        let view = self.view(bot, false).await?;
-        let after = self.active_loader(bot).await;
-        let ids = [view.document.as_ref(), after.as_ref().ok()];
-        if after.is_ok() && ids.into_iter().flatten().all(|id| *id == document) {
-            return Ok(view);
-        }
-        state.review = None;
-        state.seen = None;
-        // An ordinary navigation is worth another look.
-        let known = after.is_ok()
-            && !ids
-                .into_iter()
-                .flatten()
-                .any(|id| state.guard.protected(id));
-        Err(if known { CHANGING } else { PRIVATE })
-    }
-
-    async fn view(&self, bot: i64, limited: bool) -> Result<View, &'static str> {
-        let mut commands = vec![
+    /// One look.
+    async fn glance(&self, bot: i64, guard: &guard::Guard) -> Result<View, &'static str> {
+        let commands = [
             json!(["snapshot", "-i"]),
             json!(["tab", "list"]),
             json!(["dialog", "status"]),
             json!(["get", "cdp-url"]),
+            // Last, since the first failure ends the batch. `read` would also
+            // give hidden text, and miss it becoming visible. The tab list
+            // keeps the title a page had early on.
+            json!(["get", "text", "body"]),
+            json!(["get", "title"]),
         ];
-        // Last, since the first failure ends the batch. `read` would also
-        // give hidden text, and miss it becoming visible. The tab list keeps
-        // the title a page had early on.
-        if !limited {
-            commands.push(json!(["get", "text", "body"]));
-            commands.push(json!(["get", "title"]));
-        }
         let mut answers = self.batch(bot, &commands, 1).await?.into_iter();
         let mut next = || answers.next().unwrap_or_default();
-        let (page, tabs, dialog, endpoint) = (next(), next(), next(), next());
+        let (mut page, tabs, dialog, endpoint) = (next(), next(), next(), next());
         let (mut body, title) = (next(), next());
         let text = match body["text"].take() {
             // Otherwise the tab moved on after the snapshot.
-            Value::String(text) if body["origin"] == page["origin"] => Some(text),
+            Value::String(text) if body["origin"] == page["origin"] => Some(masked(text, guard)),
             _ => None,
         };
-        let document = if limited {
-            None
-        } else {
-            forms::document(&page, &tabs, &endpoint).await
+        let controls = match page.get_mut("snapshot").map(Value::take) {
+            Some(Value::String(controls)) => masked(controls, guard),
+            _ => String::new(),
         };
+        let url = guard.mask(page["origin"].as_str().unwrap_or_default());
         Ok(View {
+            url: url.into_owned(),
+            controls,
+            text,
+            document: forms::document(&page, &tabs, &endpoint).await,
             page,
             tabs,
             dialog,
             endpoint,
-            text,
             title,
-            document,
-            limited,
         })
+    }
+}
+
+/// [`guard::Guard::mask`] without a copy of a text that holds no password.
+fn masked(text: String, guard: &guard::Guard) -> String {
+    match guard.mask(&text) {
+        Cow::Owned(masked) => masked,
+        Cow::Borrowed(_) => text,
     }
 }
 
@@ -560,21 +520,21 @@ mod tests {
     }
 
     #[test]
-    fn a_limited_or_unknown_document_is_never_a_baseline() {
-        let view = |limited, document| View {
-            page: json!({"origin": "https://example.com/?a#b", "snapshot": "- a"}),
+    fn an_unknown_document_is_never_a_baseline() {
+        let view = |document| View {
+            url: "https://example.com/?a#b".into(),
+            controls: "- a".into(),
+            text: Some("x".into()),
+            page: Value::Null,
             tabs: Value::Null,
             dialog: Value::Null,
             endpoint: Value::Null,
-            text: Some("private".into()),
             title: Value::Null,
             document,
-            limited,
         };
         let document = Some(("t".to_owned(), "l".to_owned()));
-        let kept = view(false, document.clone()).seen().expect("baseline");
+        let kept = view(document).seen().expect("baseline");
         assert_eq!(kept.url, "https://example.com/?a");
-        assert!(view(true, document).seen().is_none());
-        assert!(view(false, None).seen().is_none());
+        assert!(view(None).seen().is_none());
     }
 }

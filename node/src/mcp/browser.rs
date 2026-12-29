@@ -38,9 +38,10 @@
 //! `agent-browser eval`, which shares the page's JavaScript environment and
 //! broadcasts the command. Values never enter a CLI command. Private POST
 //! keeps them out of the DOM; direct fill deliberately exposes them to the
-//! page and live viewer. [`guard`] limits subsequent AI observations. A
-//! direct fill can also submit its form. Meanwhile the browser's own form
-//! handling may only POST to the same site.
+//! page and live viewer. From then on [`guard`] masks the passwords among
+//! them in every text the AI gets from this bot's browser, but not in a
+//! screenshot. A direct fill can also submit its form. Meanwhile the
+//! browser's own form handling may only POST to the same site.
 
 mod forms;
 mod guard;
@@ -49,6 +50,7 @@ mod observe;
 mod page;
 mod wait;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -206,11 +208,11 @@ const NO_TAB: &str = "there is no tab with that index";
 const LAST_TAB: &str = "the last tab cannot be closed";
 const TOO_LARGE: &str = "the page is too large";
 const FAILED: &str = "the browser could not do that";
-const PRIVATE: &str = "page hidden after secure fill; take a snapshot for controls";
 
 /// Only the latest default-browser snapshot can authorize one private
-/// operation. No form entries are retained between calls. The page seen last
-/// is never one that received a direct fill, and never leaves the memory.
+/// operation. Of its values only the passwords of a direct fill are kept, to
+/// mask them. The page seen last is kept masked. Nothing here leaves the
+/// memory.
 #[derive(Default)]
 struct State {
     pointed: bool,
@@ -224,9 +226,14 @@ struct State {
 }
 
 impl State {
-    fn protect(&mut self, review: &forms::Review) {
-        self.guard.protect(review);
-        self.seen = None;
+    /// Has the passwords that `inputs` puts into the page masked from now on.
+    /// A private POST puts nothing there and changes nothing.
+    fn protect(&mut self, review: &forms::Review, inputs: &Value) {
+        if forms::Review::filled(inputs).next().is_some() {
+            self.guard.hold(review, inputs);
+            // It may show what is a secret only now.
+            self.seen = None;
+        }
     }
 }
 
@@ -272,11 +279,9 @@ pub(super) async fn submit_secrets(
         let _order = turn.order.lock().await;
         let mut state = turn.state.lock().await;
         let review = forms::Review::claim(&mut state.review, request.binding)?;
-        // Mark before dispatch: a timeout, a lost reply or a partial fill
-        // doesn't mean the page never received any values.
-        if review.direct(request.inputs) {
-            state.protect(&review);
-        }
+        // Before dispatch: a timeout, a lost reply or a partial fill doesn't
+        // mean the page never received any values.
+        state.protect(&review, request.inputs);
         browser.submit(request, review).await
     })
     .await
@@ -623,30 +628,7 @@ impl Browser {
                 Action::Frame => None,
                 _ => Some(turn.order.lock().await),
             };
-            // The order excludes other callers, not page-driven tab changes
-            // or history traversals, so both ends are checked. `snapshot`,
-            // `observe`, and `wait` do so at every look; these two have no
-            // limited form.
-            let mut document = None;
-            if matches!(action, Action::Read { .. } | Action::Screenshot) {
-                let (state, _acting) = self.enter(bot, &turn).await;
-                if state.guard.active() {
-                    document = match self.active_loader(bot).await {
-                        Ok(id) if !state.guard.protected(&id) => Some(id),
-                        Err(DIALOG) => return Err(DIALOG),
-                        _ => return Err(PRIVATE),
-                    };
-                }
-            }
-            let result = self.perform(bot, action, &turn).await;
-            if let Some(document) = document {
-                let (mut state, _acting) = self.enter(bot, &turn).await;
-                if self.active_loader(bot).await != Ok(document) {
-                    state.review = None;
-                    return Err(PRIVATE);
-                }
-            }
-            result
+            self.perform(bot, action, &turn).await
         })
         .await
         .map_err(|_| SLOW)?
@@ -705,12 +687,16 @@ impl Browser {
                 // `read` alone does not start the browser; `tab list` does.
                 let commands = [json!(["tab", "list"]), json!(["read"])];
                 let answers = self.batch(bot, &commands, 2).await?;
-                let text = page_text(&answers[1], "finalUrl", "content", state.guard.active());
+                let part = |name: &str| {
+                    let text = answers[1][name].as_str().unwrap_or_default();
+                    state.guard.mask(text)
+                };
+                let text = page_text(&part("finalUrl"), &part("content"));
                 return Ok((page::page("", &text, *offset), Vec::new()));
             }
             Action::Tabs => {
                 let mut tabs = self.tabs(bot).await?;
-                state.guard.redact(&mut tabs);
+                state.guard.mask_tabs(&mut tabs);
                 return Ok((lines(&tabs), Vec::new()));
             }
             Action::Tab(index) => {
@@ -1177,12 +1163,9 @@ fn unreachable_page(reason: &str) -> &'static str {
     }
 }
 
-/// The text of a page below its URL.
-fn page_text(page: &Value, url: &str, body: &str, redact: bool) -> String {
-    let part = |name: &str| page[name].as_str().unwrap_or_default();
-    let url = part(url);
-    let url = if redact { guard::public_url(url) } else { url };
-    format!("url: {}\n\n{}", cut(url, MAX_ACTIVE_URL), part(body))
+/// The text of a page below its URL, both already masked.
+fn page_text(url: &str, body: &str) -> String {
+    format!("url: {}\n\n{body}", cut(url, MAX_ACTIVE_URL))
 }
 
 /// The tabs in the answer to `tab list`.
@@ -1196,7 +1179,7 @@ fn tabs(list: &mut Value) -> Vec<Tab> {
 /// answer to `dialog status`.
 fn whereabouts(tabs: &mut [Tab], status: Option<&Value>, guard: &guard::Guard) -> Value {
     let mut state = json!({"ok": true});
-    let private = guard.redact(tabs);
+    guard.mask_tabs(tabs);
     if let Some((index, tab)) = tabs.iter().enumerate().find(|(_, tab)| tab.active) {
         state["url"] = cut(&tab.url, MAX_ACTIVE_URL).into();
         state["title"] = cut(&tab.title, MAX_TITLE).into();
@@ -1204,24 +1187,28 @@ fn whereabouts(tabs: &mut [Tab], status: Option<&Value>, guard: &guard::Guard) -
         state["index"] = index.into();
     }
     if let Some(message) = status.and_then(dialog) {
-        if !private {
-            state["dialog"] = cut(message, MAX_TITLE).into();
-        }
+        state["dialog"] = cut(&guard.mask(message), MAX_TITLE).into();
         state["note"] = DIALOG.into();
     }
     state
 }
 
 /// The URL and tabs beside a picture. It does not show a dialog, so the
-/// active tab's title does. `guard` limits what the AI gets.
+/// active tab's title does. `guard` masks what the AI gets.
 fn overview(mut tabs: Vec<Tab>, status: Option<&Value>, guard: Option<&guard::Guard>) -> String {
-    let private = guard.is_some_and(|guard| guard.redact(&mut tabs));
+    let message = status.and_then(dialog).map(|message| match guard {
+        Some(guard) => guard.mask(message),
+        None => Cow::Borrowed(message),
+    });
+    if let Some(guard) = guard {
+        guard.mask_tabs(&mut tabs);
+    }
     let url = tabs
         .iter()
         .find(|tab| tab.active)
         .map(|tab| cut(&tab.url, MAX_ACTIVE_URL))
         .unwrap_or_default();
-    let list = listing(&tabs, status.and_then(dialog).filter(|_| !private));
+    let list = listing(&tabs, message.as_deref());
     json!({"url": url, "tabs": list}).to_string()
 }
 
@@ -1601,52 +1588,134 @@ mod tests {
             }
         }
 
+        const PASSWORD: &str = "p&ss \"word\"/1";
+        const OTP: &str = "493817";
+
+        /// Has `password`, the code `OTP` and the account `ann-user` filled
+        /// into a page of `bot`.
+        async fn fill(bot: i64, password: &str) {
+            let review = forms::Review::fixture_of(&json!([
+                {"target": "@fill:1", "type": "text", "role": "username"},
+                {"target": "@fill:2", "type": "password", "role": "password"},
+                {"target": "@fill:3", "type": "text", "role": "otp"}
+            ]));
+            let inputs = json!([
+                ["@fill:1", "ann-user"],
+                ["@fill:2", password],
+                ["@fill:3", OTP]
+            ]);
+            turn(bot).state.lock().await.protect(&review, &inputs);
+        }
+
+        /// Whether `text` holds some of `PASSWORD`, in any form.
+        fn leaks(text: &str) -> bool {
+            ["p&", "p%", "word", "/1"]
+                .iter()
+                .any(|part| text.contains(part))
+        }
+
         #[tokio::test]
-        async fn missing_identity_hides_observations_not_the_viewer_or_next_step() {
-            let page =
-                ok(r#"{"snapshot":"private","refs":{"e2":{"role":"button","name":"Next"}}}"#);
-            let list = ok(
-                r#"{"tabs":[{"active":true,"tabId":"t2","title":"private","url":"https://example.com/?private"}]}"#,
-            );
-            let dialog = ok(r#"{"hasDialog":true,"message":"private"}"#);
-            let acted = format!("[{},{list},{dialog}]", ok("{}"));
-            let framed = format!("[{},{},{list},{dialog}]", ok("{}"), ok("{}"));
-            let fake = Fake::new(
-                "printf 'jpeg' > \"$AGENT_BROWSER_SESSION.jpg\"",
-                &[
-                    failed("missing CDP"),
-                    failed("missing CDP"),
-                    failed("missing CDP"),
-                    format!("[{page}]"),
-                    framed,
-                    acted,
-                ],
-            );
-            turn(113)
-                .state
-                .lock()
-                .await
-                .guard
-                .protect(&forms::Review::fixture());
-            for kind in ["read", "screenshot"] {
-                assert_eq!(fake.run(113, json!({"type":kind})).await, Err(PRIVATE));
+        async fn a_filled_page_is_shown_but_for_the_password() {
+            let said = format!("ann-user {PASSWORD} {OTP}");
+            let url = "https://example.com/?u=ann-user&p=p%26ss+%22word%22%2F1&c=493817";
+            let list = json!({"tabs": [
+                {"tabId": "t1", "targetId": "a", "title": said, "url": url},
+                {"tabId": "t2", "targetId": "b", "title": said, "url": url, "active": true}
+            ]});
+            let list = ok(&list.to_string());
+            let dialog = ok(&json!({"hasDialog": true, "message": said}).to_string());
+            let read = json!({"finalUrl": url, "content": format!("Google Authenticator {said}")});
+            let page = json!({"origin": url, "refs": {}, "snapshot": format!(
+                "- link \"Google Authenticator\" [ref=e1]\n- textbox \"ann-user\" [ref=e2]: {}\n\
+                 - textbox \"Code\" [ref=e3]: {OTP}",
+                json!(PASSWORD)
+            )});
+            let (read, page, empty) = (ok(&read.to_string()), ok(&page.to_string()), ok("{}"));
+            let picture = format!("[{empty},{empty},{list},{dialog}]");
+            let acted = format!("[{empty},{list},{dialog}]");
+            fill(113, PASSWORD).await;
+            for (action, answer) in [
+                (json!({"type": "read"}), format!("[{list},{read}]")),
+                (json!({"type": "snapshot"}), format!("[{page},{list}]")),
+                (
+                    json!({"type": "observe"}),
+                    format!("[{page},{list},{dialog}]"),
+                ),
+                (json!({"type": "tabs"}), format!("[{list}]")),
+                (json!({"type": "press", "key": "a"}), acted.clone()),
+                (json!({"type": "wait", "text": OTP}), acted),
+                (json!({"type": "screenshot"}), picture.clone()),
+                (json!({"type": "frame"}), picture),
+            ] {
+                let kind = action["type"].as_str().expect("type");
+                let fake = Fake::new(
+                    "printf 'jpeg' > \"$AGENT_BROWSER_SESSION.jpg\"",
+                    &vec![answer; 12],
+                );
+                let (text, image) = fake.run(113, action.clone()).await.expect(kind);
+                assert!(
+                    text.contains("ann-user") && text.contains(OTP),
+                    "{kind}: {text}"
+                );
+                // The viewer sees the page as it is.
+                assert_eq!(leaks(&text), kind == "frame", "{kind}: {text}");
+                assert_eq!(text.contains("••••••"), kind != "frame", "{kind}: {text}");
+                let pictured = matches!(kind, "frame" | "screenshot");
+                assert_eq!(image, if pictured { &b"jpeg"[..] } else { b"" });
+                if matches!(kind, "read" | "snapshot" | "observe") {
+                    assert!(text.contains("Google Authenticator"), "{kind}: {text}");
+                }
+                // Nothing was filled into a page of this bot.
+                let (text, _) = fake.run(114, action.clone()).await.expect(kind);
+                assert!(leaks(&text) && !text.contains('•'), "{kind}: {text}");
             }
-            let (text, _) = fake
-                .run(113, json!({"type":"snapshot"}))
-                .await
-                .expect("limited");
-            assert!(!text.contains("private") && text.contains("Next") && text.contains("e2"));
-            let (text, image) = fake
-                .run(113, json!({"type":"frame"}))
-                .await
-                .expect("viewer");
-            assert!(text.contains("private"));
-            assert_eq!(image, b"jpeg");
-            let (text, _) = fake
-                .run(113, json!({"type":"press","key":"Enter"}))
-                .await
-                .expect("pressed");
-            assert!(!text.contains("private") && text.contains(DIALOG));
+        }
+
+        #[tokio::test]
+        async fn a_cut_leaves_no_part_of_a_password() {
+            let secret = "777777";
+            fill(115, secret).await;
+            for before in (0..MAX_ACTIVE_URL).step_by(5) {
+                let url = format!("https://example.com/{}{secret}", "a".repeat(before));
+                let mut tabs = vec![Tab {
+                    id: "t1".into(),
+                    target: String::new(),
+                    title: format!("{}{secret}", "a".repeat(before % 200)),
+                    url: url.clone(),
+                    active: true,
+                }];
+                let dialog = json!({"hasDialog": true, "message": tabs[0].title});
+                let turn = turn(115);
+                let state = turn.state.lock().await;
+                let page = page_text(&state.guard.mask(&url), "");
+                let place = whereabouts(&mut tabs, Some(&dialog), &state.guard);
+                let list = lines(&tabs);
+                let picture = overview(tabs, Some(&dialog), Some(&state.guard));
+                for text in [page, place.to_string(), list, picture] {
+                    assert!(!text.contains('7'), "{text}");
+                }
+            }
+
+            // One long line, cut wherever a page is full.
+            let content = format!("{secret} ").repeat(12_000);
+            let data = json!({"finalUrl": "https://two.example/", "content": content});
+            let answer = format!("[{TABS},{}]", ok(&data.to_string()));
+            let fake = Fake::new("", &vec![answer; 20]);
+            let mut offset = Some(0);
+            let mut pages = 0;
+            while let Some(at) = offset {
+                let action = json!({"type": "read", "offset": at});
+                let (text, _) = fake.run(115, action).await.expect("page");
+                let (page, next) = text
+                    .split_once("\n[more: use offset ")
+                    .map_or((text.as_str(), None), |(page, next)| {
+                        (page, next.trim_end_matches(']').parse::<usize>().ok())
+                    });
+                assert!(!page.contains('7'), "{page}");
+                offset = next;
+                pages += 1;
+            }
+            assert!(pages > 3);
         }
 
         /// A stand-in for Chrome's debugger, which names the next of
@@ -1659,7 +1728,7 @@ mod tests {
 
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
             let address = listener.local_addr().expect("local address");
-            let target = forms::Review::fixture().target().to_owned();
+            let target = "abcdef0123456789abcdef0123456789";
             let tabs = json!({"tabs": [{
                 "tabId": "t1", "targetId": target, "active": true, "type": "page",
                 "url": "https://example.com/"
@@ -1691,37 +1760,6 @@ mod tests {
                 .await
                 .expect("all identities checked")
                 .expect("served");
-        }
-
-        #[tokio::test]
-        async fn navigation_restores_observation_but_a_history_return_even_mid_read_blocks_it() {
-            let review = forms::Review::fixture();
-            turn(114).state.lock().await.guard.protect(&review);
-            let old = review.loader();
-            let (serve, tabs, endpoint) = chrome(&["new", "new", "new", old, old]).await;
-            let identity = format!("[{tabs},{endpoint}]");
-            let read = |text| {
-                let data = json!({"finalUrl": "https://example.com/?private", "content": text});
-                format!("[{TABS},{}]", ok(&data.to_string()))
-            };
-            let fake = Fake::new(
-                "",
-                &[
-                    identity.clone(),
-                    read("Welcome"),
-                    identity.clone(),
-                    identity.clone(),
-                    read("private"),
-                    identity.clone(),
-                    identity,
-                ],
-            );
-            let action = json!({"type":"read"});
-            let (text, _) = fake.run(114, action.clone()).await.expect("new page");
-            assert_eq!(text, "url: https://example.com/\n\nWelcome");
-            assert_eq!(fake.run(114, action.clone()).await, Err(PRIVATE));
-            assert_eq!(fake.run(114, action).await, Err(PRIVATE));
-            served(serve).await;
         }
 
         /// The answers of one look at the page of [`chrome`].
@@ -1871,19 +1909,9 @@ mod tests {
                 )
             };
             let action = json!({"type": "open", "url": "https://example.com/"});
-            for (bot, target, title) in [
-                (136, "abc", "Shop"),
-                (136, "def", "example.com"),
-                // No other one is known of a tab that received a fill.
-                (137, "abc", ""),
-            ] {
-                if title.is_empty() {
-                    let turn = turn(bot);
-                    let mut state = turn.state.lock().await;
-                    state.guard.protect(&forms::Review::fixture_on("abc"));
-                }
+            for (target, title) in [("abc", "Shop"), ("def", "example.com")] {
                 let fake = Fake::new("", &[opened(target)]);
-                let (text, _) = fake.run(bot, action.clone()).await.expect("opened");
+                let (text, _) = fake.run(136, action.clone()).await.expect("opened");
                 let state: Value = serde_json::from_str(&text).expect("json");
                 assert_eq!(state["title"], title);
             }
@@ -1946,79 +1974,39 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_filled_document_never_yields_changes_or_a_baseline() {
-            let review = forms::Review::fixture();
-            let old = review.loader();
-            // Baseline, then the filled document, then one it returns to
-            // between the two checks.
-            let loaders = ["a", "a", old, old, "new", "new", old];
-            let (serve, tabs, endpoint) = chrome(&loaders).await;
-            let identity = format!("[{tabs},{endpoint}]");
-            let private = view(&tabs, &endpoint, "- textbox [ref=e2]: private", "private");
-            let fake = Fake::new(
-                "",
-                &[
-                    private.clone(),
-                    private.clone(),
-                    identity.clone(),
-                    private.clone(),
-                    identity.clone(),
-                    private.clone(),
-                    identity.clone(),
-                    private,
-                    identity,
-                ],
+        async fn changes_on_a_filled_page_name_controls_and_codes_but_no_password() {
+            let (serve, tabs, endpoint) = chrome(&["a"; 3]).await;
+            let before = view(
+                &tabs,
+                &endpoint,
+                &format!("- textbox \"Secret\" [ref=e1]: {PASSWORD}"),
+                &format!("Sent {PASSWORD}"),
             );
-            let observe = json!({"type": "observe", "fresh": true});
-            assert!(fake.run(125, observe.clone()).await.is_ok());
-            {
-                let turn = turn(125);
-                let mut state = turn.state.lock().await;
-                assert!(state.seen.is_some());
-                state.protect(&review);
-                assert!(state.seen.is_none());
-                state.seen = Some(observe::Seen::fixture());
-            }
-            let (text, _) = fake.run(125, observe.clone()).await.expect("limited");
-            let (report, body) = observed(&text);
-            assert_eq!(report["observed"], "page");
-            assert!(!text.contains("private") && body.contains("button \"Next\" [ref=e1]"));
-            assert!(turn(125).state.lock().await.seen.is_none());
-            // Nor is its text even asked for.
-            assert_eq!(fake.input(4).as_array().map(Vec::len), Some(4));
-
+            let after = view(
+                &tabs,
+                &endpoint,
+                "- button \"Google Authenticator\" [ref=e2]",
+                &format!("Not {PASSWORD}\nCode {OTP}"),
+            );
+            let fake = Fake::new("", &[before, after.clone(), after]);
             turn(125).state.lock().await.seen = Some(observe::Seen::fixture());
-            assert_eq!(fake.run(125, observe).await, Err(PRIVATE));
+            fill(125, PASSWORD).await;
             assert!(turn(125).state.lock().await.seen.is_none());
-            served(serve).await;
-        }
-
-        #[tokio::test]
-        async fn waiting_for_a_text_does_not_probe_a_filled_document() {
-            let review = forms::Review::fixture();
-            let old = review.loader();
-            turn(128).state.lock().await.protect(&review);
-            let (serve, tabs, endpoint) = chrome(&[old, "a", "b", "a", old]).await;
-            let identity = format!("[{tabs},{endpoint}]");
-            let done = format!("[{},{TABS},{NO_DIALOG}]", ok("{}"));
-            let fake = Fake::new(
-                "",
-                &[
-                    identity.clone(),
-                    identity.clone(),
-                    done,
-                    identity.clone(),
-                    identity.clone(),
-                    failed("Wait timed out after 300ms"),
-                    identity,
-                ],
+            let snapshot = fake.run(125, json!({"type": "snapshot"})).await;
+            assert!(!leaks(&snapshot.expect("page").0));
+            let (text, _) = fake
+                .run(125, json!({"type": "observe", "fresh": true}))
+                .await
+                .expect("observed");
+            let (report, body) = observed(&text);
+            assert_eq!(report["observed"], "changes");
+            assert_eq!(
+                body,
+                "Controls added or changed:\n- button \"Google Authenticator\" [ref=e2]\n\n\
+                 Controls gone:\n- textbox \"Secret\" [ref=e1]: ••••••\n\n\
+                 Text that appeared:\nNot ••••••\nCode 493817\n\n\
+                 Text that disappeared:\nSent ••••••"
             );
-            let wait = json!({"type": "wait", "text": "private"});
-            assert_eq!(fake.run(128, wait.clone()).await, Err(PRIVATE));
-            // It may end on another page, but not tell that a text is absent
-            // from the filled one.
-            assert!(fake.run(128, wait.clone()).await.is_ok());
-            assert_eq!(fake.run(128, wait).await, Err(PRIVATE));
             served(serve).await;
         }
 
@@ -2178,6 +2166,8 @@ mod tests {
             let fake = Fake::new("", &[navigated.clone(), paused(url)]);
             let state = run(&fake, 138).await;
             assert_eq!(state["url"], "https://two.example/");
+            // What the page itself says goes nowhere.
+            assert!(!state.to_string().contains("private"));
             assert_eq!(
                 fake.input(2),
                 json!([
@@ -2188,14 +2178,6 @@ mod tests {
                     ["dialog", "status"]
                 ])
             );
-            // What the page itself says goes nowhere, also after a fill.
-            turn(139)
-                .state
-                .lock()
-                .await
-                .protect(&forms::Review::fixture());
-            let state = run(&Fake::new("", &[paused(url)]), 139).await;
-            assert!(!state.to_string().contains("private"));
 
             // The pause is over even if the page does not say where it is,
             // but no page is named then.
@@ -2232,97 +2214,28 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_filled_document_that_shows_up_between_two_looks_stays_private() {
-            let review = forms::Review::fixture();
-            let old = review.loader();
-            turn(132).state.lock().await.protect(&review);
-            // A wait: one look without the text, then the filled document.
-            let (serve, tabs, endpoint) = chrome(&["a", "a", old]).await;
-            let identity = format!("[{tabs},{endpoint}]");
-            let fake = Fake::new(
-                "",
-                &[
-                    identity.clone(),
-                    failed("Wait timed out after 0ms"),
-                    identity.clone(),
-                    identity,
-                ],
-            );
-            let wait = json!({"type": "wait", "text": "private"});
-            assert_eq!(fake.run(132, wait).await, Err(PRIVATE));
-            assert_eq!(fake.read("starts"), "xxxx");
-            served(serve).await;
-
-            // `observe`: a look that finds nothing new, then the same.
-            let loaders = ["a", "a", "a", "a", "a", "a", old, old];
-            let (serve, tabs, endpoint) = chrome(&loaders).await;
-            let identity = format!("[{tabs},{endpoint}]");
-            let page = view(&tabs, &endpoint, "- button \"Next\" [ref=e1]", "Hello");
-            let filled = view(&tabs, &endpoint, "- textbox [ref=e2]: private", "private");
-            let look = [identity.clone(), page, identity.clone()];
-            let limited = [identity, filled];
-            let fake = Fake::new("", &[&look[..], &look, &limited, &limited].concat());
-            let first = fake.run(132, json!({"type": "snapshot"})).await;
-            assert!(first.expect("page").0.contains("Next"));
-            assert!(turn(132).state.lock().await.seen.is_some());
+        async fn a_dialog_after_a_direct_fill_is_reported() {
+            fill(133, PASSWORD).await;
+            let blocked = failed(&format!(
+                "A JavaScript confirm dialog is blocking the page: \"{PASSWORD}\"."
+            ));
+            let open = ok(&json!({"hasDialog": true, "message": PASSWORD}).to_string());
+            let fake = Fake::new("", &[blocked.clone(), format!("[{TABS},{open}]")]);
             let (text, _) = fake
-                .run(132, json!({"type": "observe", "fresh": true}))
+                .run(133, json!({"type": "observe", "fresh": true}))
                 .await
-                .expect("limited");
-            assert_eq!(observed(&text).0["observed"], "page");
-            assert!(text.contains("Secure fill") && !text.contains("private"));
-            assert!(turn(132).state.lock().await.seen.is_none());
-            served(serve).await;
-        }
-
-        #[tokio::test]
-        async fn a_dialog_after_a_direct_fill_is_reported_at_once() {
-            // Chrome takes connections, but names no document meanwhile.
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
-            let address = listener.as_ref().expect("listen").local_addr();
-            let address = address.expect("local address");
-            let review = forms::Review::fixture();
-            let tabs = ok(&json!({"tabs": [{
-                "tabId": "t1", "targetId": review.target(), "active": true, "type": "page",
-                "title": "private", "url": "https://example.com/"
-            }]})
-            .to_string());
-            let url = format!("ws://{address}/devtools/browser/test");
-            let endpoint = ok(&json!({"cdpUrl": url}).to_string());
-            let open = ok(r#"{"hasDialog":true,"message":"private"}"#);
-            let blocked = failed("A JavaScript confirm dialog is blocking the page: \"private\".");
-            let state = format!("[{tabs},{open}]");
-            turn(133).state.lock().await.protect(&review);
-            // Whether the dialog is known by then or opens a moment later.
-            for (identity, limit, refused) in [
-                (format!("[{tabs},{endpoint},{open}]"), 1_500, DIALOG),
-                (format!("[{tabs},{endpoint}]"), 4_000, PRIVATE),
+                .expect("dialog");
+            let (report, _) = observed(&text);
+            assert_eq!(report["note"], DIALOG);
+            assert_eq!(report["dialog"], "••••••");
+            for action in [
+                json!({"type": "wait", "text": "x", "timeout_ms": 1}),
+                json!({"type": "read"}),
+                json!({"type": "snapshot"}),
+                json!({"type": "screenshot"}),
             ] {
-                // The first answer is only asked for when it is not known yet.
-                let known = refused == DIALOG;
-                let answers = [identity.clone(), blocked.clone(), state.clone()];
-                let answers = if known {
-                    vec![identity.clone(), state.clone()]
-                } else {
-                    answers.to_vec()
-                };
-                let fake = Fake::new("", &answers);
-                let start = std::time::Instant::now();
-                let (text, _) = fake
-                    .run(133, json!({"type": "observe", "fresh": true}))
-                    .await
-                    .expect("dialog");
-                assert!(start.elapsed() < Duration::from_millis(limit));
-                assert_eq!(observed(&text).0["note"], DIALOG);
-                assert!(!text.contains("private"));
-
-                for action in [
-                    json!({"type": "wait", "text": "private", "timeout_ms": 1}),
-                    json!({"type": "read"}),
-                ] {
-                    let fake = Fake::new("", std::slice::from_ref(&identity));
-                    assert_eq!(fake.run(133, action).await, Err(refused));
-                }
+                let fake = Fake::new("", std::slice::from_ref(&blocked));
+                assert_eq!(fake.run(133, action).await, Err(DIALOG));
             }
         }
 

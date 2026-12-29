@@ -22,6 +22,9 @@
     targets, and what the new looks may show of a filled document.
 - Amended in part by [0269](0269-one-call-sign-in-and-no-automation-flag.md) (proposed):
   sign-in notices at the end of answers, and targets that `login` takes itself.
+- Amended in part by [0272](0272-masked-secrets-and-one-time-codes-in-chat.md) (proposed):
+  item 7 no longer limits looks or waiting for a text on a filled document,
+  and lines that look like credentials are no longer withheld.
 
 ## Context
 

@@ -2,6 +2,11 @@
 //! what it calls its answer ([`named`]) and by what the text around it asks
 //! for ([`asked`], [`described`]).
 //!
+//! A one-time sign-in code, such as an OTP or a verification code, may be
+//! asked for: it is good once and for minutes only. Not together with a
+//! credential, nor may what makes such codes, the seed of an OTP. The codes
+//! of a card, a device, a recovery, or a pairing stay credentials.
+//!
 //! English names are those [`guard::check`] refuses a value for, at the end
 //! of the text or before a word such as "for". Korean puts the request
 //! after the name, so there a name counts only where the text ends or goes
@@ -15,14 +20,30 @@ use crate::guard;
 
 /// No credential, only shaped like one to the guard.
 const PROBE: &str = "A1B2C3D4E5F6";
-/// Codes the guard has no label for.
-const CODES: [&str; 5] = [
-    "otp",
+/// A code the guard refuses except after the name of a one-time one.
+const CODE_PROBE: &str = "123456";
+/// Credentials the guard has no name for, also with "code" or "number"
+/// behind.
+const NAMES: [&str; 13] = [
     "passcode",
-    "2fa code",
-    "authentication code",
     "security code",
+    "recovery code",
+    "backup code",
+    "cvc",
+    "cvv",
+    // "Pin" alone is mostly one on a map or a message.
+    "the pin",
+    "your pin",
+    "card pin",
+    "digit pin",
+    "setup key",
+    "otp key",
+    "totp key",
 ];
+/// Words that make a "seed" that of one-time codes.
+const SEEDED: [&str; 4] = ["otp", "totp", "2fa", "authenticator"];
+/// Words that may end the name of a one-time code.
+const ONE_TIME: [&str; 5] = ["code", "codes", "otp", "otps", "totp"];
 /// Words after which a phrase only says more about what it asked for.
 const CONNECTORS: [&str; 12] = [
     "for", "of", "to", "from", "on", "with", "and", "or", "here", "below", "please", "used",
@@ -126,19 +147,20 @@ const SHORT: usize = 3;
 const REACH: usize = 16;
 
 /// Korean names of credentials, without spaces and in lower case.
-const KOREAN: [&str; 23] = [
+const KOREAN: [&str; 24] = [
     "비밀번호",
     "비번",
     "패스워드",
     "패스프레이즈",
     "암호",
     "핀번호",
-    "인증번호",
-    "인증코드",
-    "확인코드",
     "보안코드",
-    "로그인코드",
-    "일회용코드",
+    "복구코드",
+    "백업코드",
+    "페어링코드",
+    "cvc번호",
+    "otp키",
+    "otp시드",
     "시크릿",
     "자격증명",
     "api키",
@@ -163,6 +185,27 @@ const PLAIN_KOREAN: [&str; 10] = [
     "최소",
     "입력",
     "출력",
+];
+/// Ends of the names of one-time codes, as [`KOREAN`].
+const KOREAN_ONE_TIME: [&str; 5] = ["인증번호", "코드", "자리", "otp", "code"];
+/// What joins a name to the next of a list.
+const JOINERS: [&str; 16] = [
+    ",",
+    "/",
+    "+",
+    "&",
+    "·",
+    "와",
+    "과",
+    "랑",
+    "이랑",
+    "하고",
+    "및",
+    "그리고",
+    "또는",
+    "혹은",
+    "이나",
+    "나",
 ];
 /// Particles that may follow a name.
 const PARTICLES: [&str; 8] = ["을", "를", "은", "는", "이", "가", "도", "좀"];
@@ -235,29 +278,40 @@ fn hangul(text: &str) -> bool {
 }
 
 /// Whether the Korean `text` names a credential and goes on to ask for it,
-/// or, as a `label`, ends there.
+/// or, as a `label`, ends there. A list that ends with a one-time code asks
+/// for all of it: "비밀번호와 인증번호를 입력하세요".
 fn korean(text: &str, label: bool) -> bool {
-    text.char_indices()
-        .map(|(at, _)| at)
-        .chain([text.len()])
-        .any(|at| requested(&text[at..], label) && ends_with_name(&text[..at]))
+    let any = |found: fn(&str, &str, bool) -> bool| {
+        text.char_indices()
+            .map(|(at, _)| at)
+            .chain([text.len()])
+            .any(|at| found(&text[..at], &text[at..], label))
+    };
+    any(|head, rest, label| requested(rest, label) && ends_with_name(head))
+        || (any(|head, rest, label| requested(rest, label) && ends_with_code(head))
+            && any(|head, rest, _| listed(rest) && ends_with_name(head)))
 }
 
 /// Whether the lower-case `sentence` asks for a credential in English:
 /// "paste your API key", "what is your password", "I need your token".
 fn request(sentence: &str) -> bool {
-    // Each word, and whether a clause starts with it.
-    let words: Vec<(&str, bool)> = sentence
+    // Each word, whether a clause starts with it, and whether an item of a
+    // list such as "password/code" does.
+    let words: Vec<(&str, bool, bool)> = sentence
         .split([',', ';', ':', '(', ')'])
         .flat_map(|clause| {
             clause
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|word| !word.is_empty())
+                .split(['/', '+', '&'])
+                .flat_map(|item| {
+                    item.split(|c: char| !c.is_alphanumeric())
+                        .filter(|word| !word.is_empty())
+                        .enumerate()
+                })
                 .enumerate()
-                .map(|(index, word)| (word, index == 0))
+                .map(|(index, (place, word))| (word, index == 0, place == 0))
         })
         .collect();
-    let plain: Vec<&str> = words.iter().map(|(word, _)| *word).collect();
+    let plain: Vec<&str> = words.iter().map(|(word, ..)| *word).collect();
     if plain
         .first()
         .is_some_and(|word| matches!(*word, "should" | "does" | "how" | "why" | "when"))
@@ -267,7 +321,7 @@ fn request(sentence: &str) -> bool {
     (0..plain.len()).any(|at| {
         let from = words[..=at]
             .iter()
-            .rposition(|(_, starts)| *starts)
+            .rposition(|(_, starts, _)| *starts)
             .unwrap_or(0);
         let before = &plain[from..at];
         let rest = &plain[at + 1..];
@@ -285,8 +339,8 @@ fn request(sentence: &str) -> bool {
         }
         (1..=rest.len().min(REACH)).any(|end| {
             let object = &rest[..end];
-            let ends = words.get(at + 1 + end).is_none_or(|(word, starts)| {
-                *starts || CONNECTORS.contains(word) || AFTER.contains(word)
+            let ends = words.get(at + 1 + end).is_none_or(|(word, _, item)| {
+                *item || CONNECTORS.contains(word) || AFTER.contains(word)
             });
             let yours = object.contains(&"your");
             ends && (yours || !(need || object.contains(&"what")))
@@ -309,14 +363,32 @@ fn english(text: &str) -> bool {
     {
         return false;
     }
-    let head = words
-        .iter()
-        .position(|word| CONNECTORS.contains(word))
-        .map_or(&words[..], |at| &words[..at]);
-    if head.len() < words.len() && head.last().is_some_and(|word| ABOUT.contains(word)) {
+    let first = head(&words);
+    if first.len() < words.len() && first.last().is_some_and(|word| ABOUT.contains(word)) {
         return false;
     }
-    phrase(&words) || phrase(head)
+    phrase(&words)
+        || phrase(first)
+        // A one-time code at the end does not cover what is listed before it.
+        || (words.iter().any(|word| ONE_TIME.contains(word)) && lists(text))
+}
+
+/// `words` before the first of [`CONNECTORS`].
+fn head<'a, 'b>(words: &'b [&'a str]) -> &'b [&'a str] {
+    words
+        .iter()
+        .position(|word| CONNECTORS.contains(word))
+        .map_or(words, |at| &words[..at])
+}
+
+/// Whether an item of the list `text` names a credential.
+fn lists(text: &str) -> bool {
+    text.split([',', '/', '+', '&', ';', ':', '|', '_', '(', ')'])
+        .any(|part| {
+            words(part)
+                .split(|word| matches!(*word, "and" | "or" | "with" | "then" | "plus"))
+                .any(|item| phrase(item) || phrase(head(item)))
+        })
 }
 
 fn words(text: &str) -> Vec<&str> {
@@ -339,21 +411,28 @@ fn phrase(words: &[&str]) -> bool {
     {
         return false;
     }
+    if words.contains(&"seed") && words.iter().any(|word| SEEDED.contains(word)) {
+        return true;
+    }
     let joined = |between: &str| {
         let mut words = before.to_vec();
         words.push(last);
         words.join(between)
     };
-    // The guard's labels for these codes have a hyphen.
-    let spoken = joined(" ")
-        .replace("one time", "one-time")
-        .replace("sign in", "sign-in");
-    CODES.iter().any(|code| {
-        spoken
-            .strip_suffix(code)
-            .is_some_and(|before| before.is_empty() || before.ends_with(' '))
-    }) || guard::check(&format!("{}={PROBE}", joined("_"))).is_err()
-        || guard::check(&format!("{spoken}: {PROBE}")).is_err()
+    let spoken = joined(" ");
+    let short = spoken
+        .strip_suffix(" code")
+        .or_else(|| spoken.strip_suffix(" number"))
+        .unwrap_or(&spoken);
+    short == "pin"
+        || NAMES.iter().any(|name| {
+            [spoken.as_str(), short].iter().any(|text| {
+                text.strip_suffix(name)
+                    .is_some_and(|before| before.is_empty() || before.ends_with(' '))
+            })
+        })
+        || guard::check(&format!("{}={PROBE}", joined("_"))).is_err()
+        || guard::check(&format!("{spoken}: {CODE_PROBE}")).is_err()
 }
 
 /// Whether the Korean text `head` ends with the name of a credential, in
@@ -379,6 +458,26 @@ fn ends_with_name(head: &str) -> bool {
     }
     let latin = head.rsplit(|c: char| !c.is_ascii()).next().unwrap_or(head);
     KOREAN.iter().any(|name| compact.ends_with(name)) || phrase(&words(latin))
+}
+
+/// Whether the Korean text `head` ends with the name of a one-time code.
+fn ends_with_code(head: &str) -> bool {
+    let compact: String = head.chars().filter(|c| !c.is_whitespace()).collect();
+    let compact = compact.strip_suffix('값').unwrap_or(&compact);
+    KOREAN_ONE_TIME.iter().any(|name| compact.ends_with(name))
+}
+
+/// Whether `rest`, the text after a name, goes on with the next of a list,
+/// also as "비밀번호를 입력하고".
+fn listed(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix(['을', '를']).unwrap_or(rest).trim_start();
+    let rest = ACTIONS
+        .iter()
+        .find_map(|word| rest.strip_prefix(word))
+        .unwrap_or(rest)
+        .trim_start();
+    JOINERS.iter().any(|word| rest.starts_with(word))
 }
 
 /// Whether `rest`, the text after a name, asks for what was named or, after
