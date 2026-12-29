@@ -2,10 +2,10 @@ import type { ReactNode, Ref } from "react";
 
 import { cn } from "../../ui";
 import type { Engine, SentImage } from "../connection";
-import { Arrival } from "./Arrival";
 import { bubble } from "./bubble";
 import { ImageGallery } from "./ImageGallery";
 import type { Participant } from "./mention";
+import { MessageRow, Sender } from "./MessageRow";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
 
 /**
@@ -58,70 +58,40 @@ export function UserMessage({
   readonly children: ReactNode;
 }) {
   return (
-    <li
+    <MessageRow
       ref={ref}
-      className={cn(
-        `
-          pl-8
-          sm:pl-24
-        `,
-        start && "mt-4",
-        start && "sm:max-lg:mt-6",
-      )}
+      mine
+      start={start}
+      arriving={arriving}
+      effect={from === null ? "send" : "rise"}
     >
-      <Arrival
-        arriving={arriving}
-        effect={from === null ? "send" : "rise"}
-        className="flex flex-col items-end gap-1"
-      >
-        {start ? (
-          from === null ? (
-            <>
-              <span className="sr-only">You</span>
-              {to === null ? null : (
-                <span
-                  className="
-                    px-3 text-xs text-muted-foreground
-                    lg:px-4
-                  "
-                >
-                  To {to}
-                </span>
-              )}
-            </>
-          ) : (
-            <span
-              className="
-                px-3 text-xs text-muted-foreground
-                lg:px-4
-              "
-            >
-              From {from}
-              {to === null ? null : ` to ${to}`}
-            </span>
-          )
-        ) : null}
-        {images === 0 ? null : (
-          <ImageGallery
-            engine={engine}
-            cursor={cursor}
-            count={images}
-            previews={previews}
-            linked={linked && text === null}
-          />
-        )}
-        {text === null ? null : (
-          <MessageText
-            text={text}
-            literal={literal}
-            participants={participants}
-            linked={linked}
-            onQuickActions={onQuickActions}
-            className={cn(bubble(true, end), command ? "font-mono" : null)}
-          />
-        )}
-        {children}
-      </Arrival>
-    </li>
+      {start && from === null ? <span className="sr-only">You</span> : null}
+      {start && (from !== null || to !== null) ? (
+        <Sender mine>
+          {from === null ? null : `From ${from}`}
+          {to === null ? null : from === null ? `To ${to}` : ` to ${to}`}
+        </Sender>
+      ) : null}
+      {images === 0 ? null : (
+        <ImageGallery
+          engine={engine}
+          cursor={cursor}
+          count={images}
+          previews={previews}
+          linked={linked && text === null}
+        />
+      )}
+      {text === null ? null : (
+        <MessageText
+          text={text}
+          literal={literal}
+          participants={participants}
+          linked={linked}
+          onQuickActions={onQuickActions}
+          className={cn(bubble(true, end), command ? "font-mono" : null)}
+        />
+      )}
+      {children}
+    </MessageRow>
   );
 }

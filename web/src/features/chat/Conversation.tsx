@@ -92,6 +92,7 @@ import {
   shownMentions,
   type Participant,
 } from "./mention";
+import { MessageRow, Sender } from "./MessageRow";
 import { MessageSkeleton } from "./MessageSkeleton";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
 import { NoticeStack, type Place } from "./NoticeStack";
@@ -694,65 +695,42 @@ const Entry = memo(function Entry({
       const named = group || by !== bot;
       const caption = original ? item.text !== "" : worded(item);
       return (
-        <li
-          className={cn(
-            `
-              flex gap-2 pr-8
-              sm:gap-3 sm:pr-24
-              lg:gap-2 lg:pr-10
-            `,
-            start && (prompted ? "mt-1" : "mt-4"),
-            start && !prompted && "sm:max-lg:mt-6",
-          )}
+        <MessageRow
+          mine={false}
+          start={start}
+          prompted={prompted}
+          named={named}
+          avatar={<BotAvatar name={by.name} botId={by.id} size="thread" />}
+          arriving={arriving}
+          effect="rise"
         >
-          <Lane
-            named={named}
-            arriving={arriving}
-            className="
-              pt-1
-              lg:pt-0
-            "
-          >
-            {start ? (
-              <BotAvatar name={by.name} botId={by.id} size="thread" />
-            ) : null}
-          </Lane>
-          <Arrival
-            arriving={arriving}
-            className="flex min-w-0 flex-1 flex-col items-start gap-1"
-          >
-            {start ? (
-              <span
-                className={cn(
-                  named ? "px-1 text-xs text-muted-foreground" : "sr-only",
-                )}
-              >
-                {nameOf(item.botId)}
-              </span>
-            ) : null}
-            {item.images === 0 ? null : (
-              <ImageGallery
-                engine={engine}
-                cursor={BigInt(item.key)}
-                count={item.images}
-                linked={linked && !caption}
-              />
-            )}
-            {caption ? (
-              <MessageText
-                text={item.text}
-                literal={original}
-                participants={participants}
-                linked={linked}
-                onQuickActions={openActions}
-                className={cn(bubble(false, end))}
-              />
-            ) : null}
-            {(original || end) && time !== undefined ? (
-              <ReceiptTime time={time} original={original} />
-            ) : null}
-          </Arrival>
-        </li>
+          {start ? (
+            <Sender mine={false} shown={named}>
+              {nameOf(item.botId)}
+            </Sender>
+          ) : null}
+          {item.images === 0 ? null : (
+            <ImageGallery
+              engine={engine}
+              cursor={BigInt(item.key)}
+              count={item.images}
+              linked={linked && !caption}
+            />
+          )}
+          {caption ? (
+            <MessageText
+              text={item.text}
+              literal={original}
+              participants={participants}
+              linked={linked}
+              onQuickActions={openActions}
+              className={cn(bubble(false, end))}
+            />
+          ) : null}
+          {(original || end) && time !== undefined ? (
+            <ReceiptTime time={time} original={original} />
+          ) : null}
+        </MessageRow>
       );
     }
     // Everything else sits in the bot's lane, past the avatars' (Lane). A tool

@@ -4,10 +4,9 @@ import type { Bot, Engine } from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
 import { cn } from "../../ui";
 import { actorName } from "./actors";
-import { Arrival } from "./Arrival";
 import { bubble } from "./bubble";
-import { Lane } from "./Lane";
 import type { Participant } from "./mention";
+import { MessageRow, Sender } from "./MessageRow";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
 import { usePacedLength } from "./paced";
 import { ReceiptTime } from "./ReceiptTime";
@@ -170,96 +169,69 @@ export function Reply({
   // Of a reply that failed, all that arrived shows.
   const wordless = reply.text.trim() === "";
   return (
-    <li
-      className={cn(
-        `
-          flex gap-2 pr-8
-          sm:gap-3 sm:pr-24
-          lg:gap-2 lg:pr-10
-        `,
-        start && (prompted ? "mt-1" : "mt-4"),
-        start && !prompted && "sm:max-lg:mt-6",
-      )}
+    // The thread that glides up to it is its only motion.
+    <MessageRow
+      mine={false}
+      start={start}
+      prompted={prompted}
+      named={named}
+      avatar={<BotAvatar name={bot.name} botId={bot.id} size="thread" />}
+      arriving={arriving}
+      effect="fade"
     >
-      {/* Centered on a one-line bubble. */}
-      <Lane
-        named={named}
-        arriving={arriving}
-        className="
-          pt-1
-          lg:pt-0
-        "
-      >
-        {start ? (
-          <BotAvatar name={bot.name} botId={bot.id} size="thread" />
-        ) : null}
-      </Lane>
-      {/* The thread that glides up to it is its only motion. */}
-      <Arrival
-        arriving={arriving}
-        effect="fade"
-        className="flex min-w-0 flex-col items-start gap-1"
-      >
-        {start ? (
-          <span
-            className={cn(
-              named ? "px-1 text-xs text-muted-foreground" : "sr-only",
-            )}
-          >
-            {name}
-            {streaming ? <span className="sr-only"> · replying</span> : null}
+      {start ? (
+        <Sender mine={false} shown={named}>
+          {name}
+          {streaming ? <span className="sr-only"> · replying</span> : null}
+        </Sender>
+      ) : null}
+      {reply.fallbacks.map((fallback, index) => (
+        <p
+          // Fallbacks only ever grow at the end, so the index is stable.
+          key={index}
+          className="flex items-center gap-1 px-1 text-xs text-muted-foreground"
+        >
+          <ArrowRightLeft aria-hidden="true" className="size-4 shrink-0" />
+          Switched to{" "}
+          {accounts?.get(Number(fallback.account)) ??
+            `another ${providerNames[fallback.provider]} account`}
+        </p>
+      ))}
+      <Words
+        reply={reply}
+        end={end}
+        participants={participants}
+        live={live}
+        linked={linked}
+        onQuickActions={onQuickActions}
+      />
+      {reply.state === "stopped" ? (
+        <p
+          className={cn(
+            "flex items-center gap-1 px-1 text-sm text-muted-foreground",
+          )}
+        >
+          <CircleStop aria-hidden="true" className="size-4 shrink-0" />
+          Reply stopped by {actorName(reply.actorId, engine)}
+        </p>
+      ) : null}
+      {reply.state === "failed" ? (
+        <p
+          aria-current={(linked && wordless) || undefined}
+          tabIndex={linked && wordless ? -1 : undefined}
+          className={cn(
+            "flex items-start gap-2 px-1 text-sm text-destructive",
+            linked && wordless && "outline-2 outline-ring",
+          )}
+        >
+          <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+          <span>
+            <span className="font-medium">Reply failed</span> ·{" "}
+            {replyErrorMessage(reply.code)}
           </span>
-        ) : null}
-        {reply.fallbacks.map((fallback, index) => (
-          <p
-            // Fallbacks only ever grow at the end, so the index is stable.
-            key={index}
-            className="
-              flex items-center gap-1 px-1 text-xs text-muted-foreground
-            "
-          >
-            <ArrowRightLeft aria-hidden="true" className="size-4 shrink-0" />
-            Switched to{" "}
-            {accounts?.get(Number(fallback.account)) ??
-              `another ${providerNames[fallback.provider]} account`}
-          </p>
-        ))}
-        <Words
-          reply={reply}
-          end={end}
-          participants={participants}
-          live={live}
-          linked={linked}
-          onQuickActions={onQuickActions}
-        />
-        {reply.state === "stopped" ? (
-          <p
-            className="
-              flex items-center gap-1 px-1 text-sm text-muted-foreground
-            "
-          >
-            <CircleStop aria-hidden="true" className="size-4 shrink-0" />
-            Reply stopped by {actorName(reply.actorId, engine)}
-          </p>
-        ) : null}
-        {reply.state === "failed" ? (
-          <p
-            aria-current={(linked && wordless) || undefined}
-            tabIndex={linked && wordless ? -1 : undefined}
-            className={cn(
-              "flex items-start gap-2 px-1 text-sm text-destructive",
-              linked && wordless && "outline-2 outline-ring",
-            )}
-          >
-            <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
-            <span>
-              <span className="font-medium">Reply failed</span> ·{" "}
-              {replyErrorMessage(reply.code)}
-            </span>
-          </p>
-        ) : null}
-        {time === undefined ? null : <ReceiptTime time={time} />}
-      </Arrival>
-    </li>
+        </p>
+      ) : null}
+      {time === undefined ? null : <ReceiptTime time={time} />}
+    </MessageRow>
   );
 }
