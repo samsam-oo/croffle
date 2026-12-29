@@ -13,6 +13,8 @@
   only that `navigator.webdriver` stays `true` in item 4.
 - Superseded in part by [0299](0299-the-default-browser-says-linux-everywhere.md) (proposed):
   only that Dokploy defaults to `windows` in item 2.
+- Amended in part by [0305](0305-real-time-live-browser-view.md) (proposed),
+  item 3: while somebody watches, one more connection captures the page.
 
 ## Context
 

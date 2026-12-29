@@ -945,6 +945,13 @@ understand a screen stays unverified until people are tested with it.
   reads nothing by itself, that a look after an action never offers secure
   targets and that filled passwords are masked in it. Run the new
   engine against an older service too.
+- For the [live browser view](adr/0305-real-time-live-browser-view.md), use a
+  real Chromium. Cover an animated page, one that does not change, one that
+  loads for seconds, scrolling, two viewers of which one is slow, a hidden app
+  window and a restart of the service. A click after opening, switching or
+  zooming must meet the page shown. Lock the Vault and revoke the device while
+  a page moves: no picture may follow. Run the new engine against an older
+  service too.
 - For the [presented desktop](adr/0262-one-desktop-identity-for-the-browser.md),
   compare user agent, `navigator.platform`, client hints and request headers
   for each preset in a page, a cross-site frame and a worker, for the first

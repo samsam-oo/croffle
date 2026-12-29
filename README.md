@@ -5491,6 +5491,12 @@ typing on a phone are there too; the small view is only for watching.
 "Return control" or Shift+Esc gives the browser back, as does minimizing,
 switching, stopping, or closing the view.
 
+**Live picture.** The view follows the page as it changes, at up to about 30
+pictures per second, also while a page loads or the bot works. A slow
+connection gets fewer pictures, but always the latest. After you open or switch
+a page, clicks wait until you see it (proposed
+[ADR 0305](docs/adr/0305-real-time-live-browser-view.md)).
+
 **Zoom.** While you have control and the picture has the focus (click it
 once), ⌘ or Ctrl with `+` and `-` zooms the page between 50 and 200 %, and
 with `0` back to 100 %. This changes the page's real resolution: zoomed out,
@@ -5547,8 +5553,7 @@ sites can still tell that it is automated and may refuse it. With another
 value the browser doesn't start.
 
 **Limits.** Only `http` and `https` pages; no uploads, downloads, local
-files or scripts from the bot; no sound, and only a few pictures per
-second. A browser
+files or scripts from the bot; no sound. A browser
 closes after 10 minutes without use; its profile stays, its open tabs may
 not. A site can still end a sign-in on its own.
 
@@ -5559,6 +5564,8 @@ themselves, long pages are cut, most new actions fail, and the bot has to
 sign in field by field. If only the browser is new, snapshots of pages with
 fields to fill fail. [Zoom](docs/adr/0296-zoom-in-the-live-browser-view.md)
 needs both; with an older one the view says "The browser could not do that."
+With an older browser the [live picture](docs/adr/0305-real-time-live-browser-view.md)
+is slower, about 10 per second, and stops while a page loads.
 A browser service from before the
 [masking](#after-a-fill) still hides a page after a secure fill, as does the
 image pinned in the Dokploy template. A node that offers a browser needs the

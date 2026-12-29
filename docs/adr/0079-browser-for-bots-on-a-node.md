@@ -78,6 +78,10 @@
   pages.
 - Amended in part by: [0296](0296-zoom-in-the-live-browser-view.md)
   (proposed), only item 7: a viewer in control can also zoom the page.
+- Amended in part by: [0305](0305-real-time-live-browser-view.md)
+  (proposed): item 7, pictures are pushed instead of asked for; the rejected
+  video stream; and no CDP engine of our own, except fixed requests that
+  capture the page for viewers.
 - Builds on: [0001](0001-product-scope-and-architecture.md) (nodes
   provide the browser and per-bot sessions),
   [0008](0008-screen-control-and-viewing.md) and
