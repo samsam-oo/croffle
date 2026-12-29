@@ -235,12 +235,16 @@ fn guarded(mut listing: Listing, browse: &Browse) -> Option<Listing> {
             | Browse::AllLogins
             | Browse::Usernames { .. }
     );
+    let untitled = match browse {
+        Browse::Items { .. } => Some("Untitled item"),
+        _ => logins.then_some("Untitled login"),
+    };
     let before = listing.entries.len();
     listing.entries.retain_mut(|entry| {
-        if logins {
+        if let Some(untitled) = untitled {
             entry.username.take_if(|name| !safe(name));
             if !safe(&entry.label) {
-                "Untitled login".clone_into(&mut entry.label);
+                untitled.clone_into(&mut entry.label);
             }
         }
         safe(&entry.id)
@@ -251,7 +255,7 @@ fn guarded(mut listing: Listing, browse: &Browse) -> Option<Listing> {
     });
     let dropped = listing.entries.len() < before;
     listing.partial |= dropped;
-    (logins || !dropped).then_some(listing)
+    (untitled.is_some() || !dropped).then_some(listing)
 }
 
 fn node_listing(
@@ -524,19 +528,31 @@ mod tests {
         let browse = Browse::Items {
             vault: "a".repeat(26),
         };
-        for username in [
-            "Bearer abcdef1234567890",
-            r"prefix-private\u002dfixture",
-            r"login\nname",
-        ] {
-            let raw = format!(
-                r#"{{"entries":[{{"id":"{}","label":"Site","username":"{username}"}}]}}"#,
+        let raw = |label: &str, username: &str| {
+            format!(
+                r#"{{"entries":[{{"id":"{}","label":"{label}","username":"{username}"}}]}}"#,
                 "b".repeat(26)
-            );
+            )
+        };
+        for username in [r"prefix-private\u002dfixture", r"login\nname"] {
             assert!(matches!(
-                node_listing(raw, "op", &config, &browse),
+                node_listing(raw("Site", username), "op", &config, &browse),
                 Err(Failure::Unreadable)
             ));
+        }
+        // What looks like one is left out and doesn't hide the item.
+        let credential = "Bearer abcdef1234567890";
+        for (label, username, shown) in [
+            ("Site", credential, ("Site", None)),
+            (
+                "password: hunter2hunter2",
+                "alex",
+                ("Untitled item", Some("alex")),
+            ),
+        ] {
+            let list = node_listing(raw(label, username), "op", &config, &browse).expect("item");
+            let row = &list.entries[0];
+            assert_eq!((row.label.as_str(), row.username.as_deref()), shown);
         }
     }
 

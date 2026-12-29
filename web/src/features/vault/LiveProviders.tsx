@@ -274,8 +274,11 @@ async function loadInventory(
         signal,
       );
       if (signal.aborted) return;
-      if (page.action === "items" && page.entries.length)
-        batches = [...batches, { vault, items: page.entries }];
+      if (page.action === "items") {
+        failed ||= page.partial;
+        if (page.entries.length)
+          batches = [...batches, { vault, items: page.entries }];
+      }
     } catch {
       if (signal.aborted) return;
       failed = true;

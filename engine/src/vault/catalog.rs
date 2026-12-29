@@ -136,7 +136,8 @@ pub(crate) async fn catalog(
         _ => return Err(Fault::Invalid),
     };
     let listing = providers::browse(pool, nodes, device, epoch, Some(bot), id, &browse).await?;
-    Ok(options.page(
+    let partial = listing.partial;
+    let mut page = options.page(
         listing.entries,
         |row| (&row.label, row.username.as_deref()),
         |row| match (row.kind, row.username) {
@@ -144,5 +145,9 @@ pub(crate) async fn catalog(
             (None, Some(username)) => json!({"id":row.id,"label":row.label,"username":username}),
             (None, None) => json!({"id":row.id,"label":row.label}),
         },
-    ))
+    );
+    if partial {
+        page["partial"] = json!(true);
+    }
+    Ok(page)
 }

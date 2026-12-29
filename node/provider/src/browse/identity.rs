@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::{
-    Browse, Choice, Id, Listing, Object, UNTITLED, Website, label, locator, object_id, present,
-    username,
+    Browse, Choice, Id, Listing, Object, UNTITLED, UNTITLED_ITEM, Website, label, locator,
+    object_id, present, username, version,
 };
 use crate::{Config, Failure, command, edit};
 
@@ -140,14 +140,32 @@ impl Pending {
         self.0.is_empty()
     }
 
-    pub(super) fn items(&mut self, vault: &str, bytes: &[u8]) -> Option<Vec<Choice>> {
-        let items: Vec<Object<Item>> = serde_json::from_slice(bytes).ok()?;
-        if items.iter().any(|Object(item)| item.vault.0.id != vault) {
-            return None;
-        }
-        let mut entries = Vec::with_capacity(items.len());
-        for Object(item) in items {
-            let mut row = Choice::named(item.id, item.title);
+    /// The items of `vault`, and whether any were left out. As in `logins`,
+    /// a row that can't be read never hides the rest.
+    pub(super) fn items(&mut self, vault: &str, bytes: &[u8]) -> Option<(Vec<Choice>, bool)> {
+        let rows: Vec<&RawValue> = serde_json::from_slice(bytes).ok()?;
+        let total = rows.len();
+        let mut seen = HashSet::with_capacity(total);
+        let mut entries = Vec::with_capacity(total);
+        for row in rows {
+            let Ok(Object(item)) = serde_json::from_str::<Object<Item>>(row.get()) else {
+                continue;
+            };
+            if item.vault.0.id != vault {
+                return None;
+            }
+            if !object_id(&item.id)
+                || item.version.is_some_and(|number| !version(number.get()))
+                || !seen.insert(item.id.clone())
+            {
+                continue;
+            }
+            let title = if label(&item.title) {
+                item.title
+            } else {
+                UNTITLED_ITEM.into()
+            };
+            let mut row = Choice::named(item.id, title);
             let active = matches!(item.state, None | Some("ACTIVE"));
             if active && let Some(category) = item.category.filter(|c| edit::supported(c)) {
                 row.version = item.version.map(NonZeroU64::get);
@@ -169,7 +187,8 @@ impl Pending {
             }
             entries.push(row);
         }
-        Some(entries)
+        let partial = entries.len() < total;
+        Some((entries, partial))
     }
 
     /// The logins that `browse` asks for, and whether any were left out that

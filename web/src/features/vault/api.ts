@@ -192,7 +192,12 @@ export const editableKinds: readonly Field["kind"][] = [
 
 export type Catalog =
   | { action: "test" }
-  | { action: "vaults" | "items"; entries: CatalogEntry[] }
+  | {
+      action: "vaults" | "items";
+      entries: CatalogEntry[];
+      /** Some items could not be read or did not fit. */
+      partial: boolean;
+    }
   | { action: "fields"; entries: CatalogField[] };
 
 export type BrowseProvider = (
@@ -275,7 +280,10 @@ export async function browseProvider(
   browse: Browse,
   signal: AbortSignal,
 ): Promise<Catalog> {
-  const response = await vaultRequest<{ entries: unknown[] } | null>(
+  const response = await vaultRequest<{
+    entries: unknown[];
+    partial?: unknown;
+  } | null>(
     engineKey,
     "/api/vault",
     { op: "browse_provider", epoch, id, browse },
@@ -326,7 +334,7 @@ export async function browseProvider(
     )
   )
     throw new VaultError(502);
-  return { action, entries };
+  return { action, entries, partial: response?.partial === true };
 }
 
 export async function vaultOverview(

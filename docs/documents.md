@@ -2632,7 +2632,8 @@ references or example values. For example:
 - For live 1Password or Dashlane lookup in a private direct chat, start with
   `/secrets {"op":"catalog"}`. It lists authorized connections as
   `{id,name}`. For 1Password, `name` is the brand, not the user's
-  connection label. Add `provider_id` to list vaults, then `vault` to
+  connection label. With `partial:true`, some items of the vault are
+  missing from the list. Add `provider_id` to list vaults, then `vault` to
   list items, keeping the earlier IDs. Both lists return `{id,label}`;
   1Password Login items can also include `username`. An absent username
   can mean ambiguous fields or a large listing. Don't infer one from

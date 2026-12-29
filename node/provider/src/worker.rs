@@ -203,7 +203,8 @@ pub(super) async fn edit(entry: &Entry, config: &Config, edit: &Edit) -> Option<
 // Losing a row can turn an ambiguous login into an apparent unique match.
 // On overflow only, measure the exact savings (including JSON escapes) in
 // the existing buffer. Each row is visited at most once per metadata tier.
-// Only a list of all logins may lose rows: it says so and selects nothing.
+// Only lists that select nothing may lose rows, and they say so: all logins,
+// and the items of a vault.
 fn encode_listing(mut listing: Listing, browse: &Browse) -> Option<Zeroizing<Vec<u8>>> {
     let max = browse.max_reply();
     let mut bytes = Zeroizing::new(serde_json::to_vec(&listing).ok()?);
@@ -236,7 +237,7 @@ fn encode_listing(mut listing: Listing, browse: &Browse) -> Option<Zeroizing<Vec
             }
         }
     }
-    if !matches!(browse, Browse::AllLogins) {
+    if !matches!(browse, Browse::AllLogins | Browse::Items { .. }) {
         return None;
     }
     listing.partial = true;
@@ -351,7 +352,7 @@ pub async fn smoke() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MAX_LOGINS, MAX_VALUE};
+    use crate::MAX_LOGINS;
 
     #[test]
     fn oversized_catalog_keeps_every_match_and_prefers_usernames_to_edit_controls() {
@@ -395,7 +396,7 @@ mod tests {
                 }
             };
             let bytes = encode_listing(input, &browse).expect("legacy rows fit");
-            assert!(bytes.len() <= MAX_VALUE);
+            assert!(bytes.len() <= browse.max_reply());
             let output: Listing = serde_json::from_slice(&bytes).expect("listing");
             assert!(output.valid_for("op", &browse));
             assert_eq!(output.entries.len(), 100);
@@ -404,15 +405,30 @@ mod tests {
             if logins {
                 assert!(first.username.is_some() && last.username.is_none());
             } else {
-                assert!(output.entries.iter().all(|row| row.username.is_some()));
-                assert!(first.version.is_some() && last.version.is_none());
+                let whole = |row: &Choice| row.username.is_some() && row.version.is_some();
+                assert!(output.entries.iter().all(whole));
             }
         }
         let one_site = Browse::Logins {
             origin: "https://example.com".into(),
         };
         assert!(encode_listing(listing(true, 130), &one_site).is_none());
-        // All logins have more room, and past it a list that says it is cut.
+        // A vault has more room. Its edit controls go before its usernames,
+        // and past that the list says that it is cut.
+        let items = Browse::Items {
+            vault: vault.into(),
+        };
+        for (count, cut) in [(1650, false), (3000, true)] {
+            let bytes = encode_listing(listing(false, count), &items).expect("fits");
+            assert!(bytes.len() <= MAX_LOGINS);
+            let output: Listing = serde_json::from_slice(&bytes).expect("listing");
+            assert!(output.valid_for("op", &items));
+            assert_eq!(output.partial, cut);
+            assert_eq!(output.entries.len() < count, cut);
+            let last = output.entries.last().expect("rows");
+            assert!(last.version.is_none() && last.username.is_none() == cut);
+        }
+        // All logins have the same room.
         for (count, cut) in [(130, false), (3000, true)] {
             let bytes = encode_listing(listing(true, count), &Browse::AllLogins).expect("fits");
             assert!(bytes.len() <= MAX_LOGINS);

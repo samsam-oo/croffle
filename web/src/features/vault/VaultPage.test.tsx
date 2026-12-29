@@ -979,6 +979,22 @@ describe("Vault", () => {
     expect(changes).toEqual([]);
   });
 
+  it("shows the items of a list that says it is not whole, and a note", async () => {
+    const { browse, viewItems } = openVault(connected);
+    browse
+      .mockResolvedValueOnce(entries(engineering))
+      .mockResolvedValueOnce(
+        Response.json({ entries: [staging], partial: true }),
+      );
+    await viewItems();
+    expect(
+      await screen.findByRole("button", { name: staging.label }),
+    ).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Could not load all 1Password items.",
+    );
+  });
+
   it("rejects unexpected field references without rendering the payload", async () => {
     const { user, browse, changes, viewItems } = openVault(connected);
     browse

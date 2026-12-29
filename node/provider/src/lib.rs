@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::time::Instant;
 use zeroize::{Zeroize, Zeroizing};
 
 pub type Config = BTreeMap<String, String>;
@@ -39,6 +40,15 @@ const DCLI_SUPPORTED: bool = cfg!(all(
     any(target_arch = "x86_64", target_arch = "aarch64")
 ));
 static SLOTS: Semaphore = Semaphore::const_new(4);
+
+/// Waits for one of the places in order of arrival. One screen asks for
+/// several lists at once, beside lookups in the background.
+async fn place(deadline: Instant) -> Result<SemaphorePermit<'static>, Failure> {
+    match tokio::time::timeout_at(deadline, SLOTS.acquire()).await {
+        Ok(Ok(place)) => Ok(place),
+        _ => Err(Failure::Busy),
+    }
+}
 #[cfg(target_os = "macos")]
 static PROMPT: Semaphore = Semaphore::const_new(1);
 
@@ -48,7 +58,7 @@ static PROMPT: Semaphore = Semaphore::const_new(1);
 pub enum Failure {
     /// Not something this reader is set up to do.
     Refused,
-    /// Too many readers run already.
+    /// No place became free among the readers that run.
     Busy,
     Timeout,
     TooLarge,
@@ -442,14 +452,15 @@ impl Registry {
     /// No CLI, Keychain call or provider network client runs in this process.
     pub async fn resolve(&self, kind: &str, config: &Config, reference: &str) -> Option<String> {
         let entry = self.authorized(kind, config, reference)?;
-        let _slot = SLOTS.try_acquire().ok()?;
+        let started = Instant::now();
+        let _slot = place(started + LIMIT).await.ok()?;
         #[cfg(target_os = "macos")]
         let _prompt = if matches!(entry.reader, Reader::Keychain) {
             Some(PROMPT.try_acquire().ok()?)
         } else {
             None
         };
-        tokio::time::timeout(LIMIT, worker::lookup(entry, config, reference))
+        tokio::time::timeout_at(started + LIMIT, worker::lookup(entry, config, reference))
             .await
             .ok()?
     }
@@ -473,8 +484,9 @@ impl Registry {
         let entry = self
             .discoverable(kind, config, browse)
             .ok_or(Failure::Refused)?;
-        let _slot = SLOTS.try_acquire().map_err(|_| Failure::Busy)?;
-        tokio::time::timeout(browse.limit(), worker::browse(entry, config, browse))
+        let deadline = Instant::now() + browse.limit();
+        let _slot = place(deadline).await?;
+        tokio::time::timeout_at(deadline, worker::browse(entry, config, browse))
             .await
             .map_err(|_| Failure::Timeout)?
     }
@@ -491,8 +503,9 @@ impl Registry {
 
     pub async fn edit(&self, kind: &str, config: &Config, edit: &Edit) -> Option<()> {
         let entry = self.editable(kind, config, edit)?;
-        let _slot = SLOTS.try_acquire().ok()?;
-        tokio::time::timeout(LIMIT, worker::edit(entry, config, edit))
+        let deadline = Instant::now() + LIMIT;
+        let _slot = place(deadline).await.ok()?;
+        tokio::time::timeout_at(deadline, worker::edit(entry, config, edit))
             .await
             .ok()?
     }

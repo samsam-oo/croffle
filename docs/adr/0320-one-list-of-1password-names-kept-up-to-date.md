@@ -142,7 +142,8 @@ nothing about it.
 - Filling a login still lists its site's logins twice. On an account whose
   list takes 30 seconds, that is a minute.
 - **View items** in Settings and the bot's `catalog` aren't changed. A vault
-  whose items don't fit 512 KiB still fails there.
+  whose items don't fit 512 KiB still fails there. (Changed by
+  [0333](0333-view-items-of-large-and-odd-vaults.md), proposed.)
 - **Not tried with a real 1Password account.**
 
 See [setup](../../README.md#vault-and-secure-forms) and the security notes on

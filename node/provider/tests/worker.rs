@@ -347,7 +347,7 @@ esac
 set -eu
 vault=aaaaaaaaaaaaaaaaaaaaaaaaaa
 case "$*" in
-    'item list --categories Login --format=json')
+    'item list --categories Login --format=json' | "item list --vault $vault --format=json")
         awk -v n="$OP_SERVICE_ACCOUNT_TOKEN" -v vault="$vault" 'BEGIN {
             printf "["
             for (i = 0; i < n; i++) {
@@ -443,6 +443,21 @@ esac
                 );
                 let answer = registry.browse("op", &large, &names(&[6, 7, 8])).await;
                 assert!(answer.err() == Some(Failure::Exit));
+                // A vault of any size, and more vaults at once than readers.
+                let items = Browse::Items {
+                    vault: VAULT.into(),
+                };
+                let list = registry
+                    .browse("op", &large, &items)
+                    .await
+                    .expect("a large vault");
+                assert!(!list.partial && list.entries.len() == 1200);
+                let few = account(3);
+                let ask = || registry.browse("op", &few, &items);
+                let lists = tokio::join!(ask(), ask(), ask(), ask(), ask(), ask(), ask(), ask());
+                for list in <[_; 8]>::from(lists) {
+                    assert!(list.expect("every vault").entries.len() == 3);
+                }
                 let absent = registry
                     .browse("op", &large, &Browse::Usernames { logins: Vec::new() })
                     .await;

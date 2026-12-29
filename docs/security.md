@@ -1571,13 +1571,17 @@ In a list of logins one bad entry doesn't hide the others. A title that is an
 address, not printable or looks like a credential is shown as "Untitled
 login", and such a username is left out. A row without a valid ID, version or
 website list, and a second one with the same ID, is dropped and the listing
-marked `partial`. Nothing is then chosen without the user.
+marked `partial`. Nothing is then chosen without the user. The items of a
+vault ([ADR 0333](adr/0333-view-items-of-large-and-odd-vaults.md), proposed)
+follow the same rules, with "Untitled item"; there an address stays as title.
 
 The 1Password reader disables CLI caching and filters output in its worker. Allow
 up to 15 seconds and 512 KiB of CLI output per call, with a 64 KiB limit
-on the resulting listing. Calls that list or name logins may take 60 seconds,
-`op item list` for them may print 8 MiB, and the answer to `all_logins` may
-have 1 MiB; what doesn't fit is left out and marked `partial`. To fit that limit, the reader can omit optional
+on the resulting listing. Calls that list a vault's items or list or name
+logins may take 60 seconds, `op item list` for them may print 8 MiB, and the
+answer to `items` and `all_logins` may have 1 MiB; what doesn't fit is left
+out and marked `partial`. At most four readers run at once on a host; the next
+waits for a place within its own limit. To fit that limit, the reader can omit optional
 usernames and editing details, not login candidates. If the remaining
 list is still too large, lookup fails rather than returning a partial
 page. **`op item get` can emit the entire selected

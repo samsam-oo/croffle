@@ -206,8 +206,9 @@ impl Browse {
     /// The longest that a reader may take. Whoever waits may give up sooner.
     pub fn limit(&self) -> Duration {
         match self {
-            Self::Test | Self::Vaults | Self::Items { .. } | Self::Fields { .. } => LIMIT,
-            Self::Logins { .. }
+            Self::Test | Self::Vaults | Self::Fields { .. } => LIMIT,
+            Self::Items { .. }
+            | Self::Logins { .. }
             | Self::OtherLogins { .. }
             | Self::AllLogins
             | Self::Usernames { .. } => LIST_LIMIT,
@@ -217,7 +218,7 @@ impl Browse {
     /// The longest answer, in bytes.
     pub fn max_reply(&self) -> usize {
         match self {
-            Self::AllLogins => MAX_LOGINS,
+            Self::Items { .. } | Self::AllLogins => MAX_LOGINS,
             _ => MAX_VALUE,
         }
     }
@@ -297,6 +298,7 @@ pub struct Choice {
 
 /// Stands for a title that is no safe name, such as an address.
 const UNTITLED: &str = "Untitled login";
+const UNTITLED_ITEM: &str = "Untitled item";
 
 pub(super) fn label(text: &str) -> bool {
     text.len() <= 512
@@ -608,7 +610,11 @@ fn project(browse: &Browse, bytes: &[u8]) -> Option<(Listing, identity::Pending)
                 .map(|Object(v)| Choice::named(v.id, v.name))
                 .collect()
         }
-        Browse::Items { vault } => pending.items(vault, bytes)?,
+        Browse::Items { vault } => {
+            let items;
+            (items, partial) = pending.items(vault, bytes)?;
+            items
+        }
         Browse::Logins { .. } | Browse::OtherLogins { .. } | Browse::AllLogins => {
             let logins;
             (logins, partial) = pending.logins(browse, bytes)?;
@@ -666,7 +672,10 @@ async fn discover_until(
     let mut max_output = MAX_OUTPUT;
     match browse {
         Browse::Test | Browse::Vaults => cli.args(["vault", "list"]),
-        Browse::Items { vault } => cli.args(["item", "list", "--vault", vault]),
+        Browse::Items { vault } => {
+            max_output = MAX_LIST;
+            cli.args(["item", "list", "--vault", vault])
+        }
         Browse::Logins { .. } | Browse::OtherLogins { .. } | Browse::AllLogins => {
             max_output = MAX_LIST;
             cli.args(["item", "list", "--categories", "Login"])
@@ -1063,13 +1072,35 @@ mod tests {
         let items = Browse::Items {
             vault: VAULT.into(),
         };
-        for answer in [
-            json!([{"id":ITEM,"title":"Example"}]),
-            json!([{"id":ITEM,"title":"Example","vault":{"id":ITEM}}]),
-            json!([[ITEM,{"id":VAULT},"private"]]),
-            json!([{"id":ITEM,"title":"Example","vault":[VAULT]}]),
+        let misdirected = json!([{"id":ITEM,"title":"Example","vault":{"id":ITEM}}]);
+        assert!(project(&items, misdirected.to_string().as_bytes()).is_none());
+        let other = "cccccccccccccccccccccccccc";
+        for bad in [
+            json!({"id":ITEM,"title":"Example"}),
+            json!([ITEM,{"id":VAULT},"private"]),
+            json!({"id":ITEM,"title":"Example","vault":[VAULT]}),
+            json!({"id":"private","title":"Example","vault":{"id":VAULT}}),
+            json!({"id":other,"title":"Twice","vault":{"id":VAULT}}),
         ] {
-            assert!(project(&items, answer.to_string().as_bytes()).is_none());
+            let answer = json!([
+                {"id":other,"title":"Good","vault":{"id":VAULT}},
+                bad
+            ]);
+            let (listing, _) =
+                project(&items, answer.to_string().as_bytes()).expect("the readable item");
+            assert_eq!(
+                json!(listing),
+                json!({"entries":[{"id":other,"label":"Good"}],"partial":true})
+            );
+        }
+        for title in ["", "  ", "bad\nname", "bad\u{202e}name"] {
+            let answer = json!([{"id":ITEM,"title":title,"vault":{"id":VAULT}}]);
+            let (listing, _) =
+                project(&items, answer.to_string().as_bytes()).expect("an unusable title");
+            assert_eq!(
+                json!(listing),
+                json!({"entries":[{"id":ITEM,"label":"Untitled item"}]})
+            );
         }
         let fields = Browse::Fields {
             vault: VAULT.into(),
