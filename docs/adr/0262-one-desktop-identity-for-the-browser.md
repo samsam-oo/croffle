@@ -11,6 +11,8 @@
   what `CROFFLE_BROWSER_PLATFORM` changes, and its value outside Dokploy.
 - Superseded in part by [0269](0269-one-call-sign-in-and-no-automation-flag.md) (proposed):
   only that `navigator.webdriver` stays `true` in item 4.
+- Superseded in part by [0299](0299-the-default-browser-says-linux-everywhere.md) (proposed):
+  only that Dokploy defaults to `windows` in item 2.
 
 ## Context
 

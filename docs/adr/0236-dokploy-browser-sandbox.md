@@ -9,6 +9,8 @@
 - Proposed amendment: [0262](0262-one-desktop-identity-for-the-browser.md)
   replaces only item 3: the setting also covers `navigator.platform` and
   client hints, and `linux` is the default outside Dokploy.
+- Proposed amendment: [0299](0299-the-default-browser-says-linux-everywhere.md)
+  makes `linux` the default on Dokploy too.
 
 ## Context
 

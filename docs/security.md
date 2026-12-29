@@ -2454,7 +2454,10 @@ risks:
   ([ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md), proposed).
   Nothing else is disguised: rendering, IP address and, with
   Windows or Mac, a few remaining values still tell. Sites may refuse the
-  browser. It isolates nothing.
+  browser, and human checks can refuse a Windows or Mac claim even when a
+  person solves them, so `linux` is the default, also on Dokploy
+  ([ADR 0299](adr/0299-the-default-browser-says-linux-everywhere.md),
+  proposed). It isolates nothing.
 - **Sign-in notices** ([ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md),
   proposed). An answer that shows a Google refusal, a passkey step at Google
   or Microsoft, or a waiting CAPTCHA ends with a fixed notice from croffle.

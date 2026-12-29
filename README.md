@@ -349,8 +349,10 @@ Caddy stack with an isolated engine network instead.
    that pulls the images. Keep registry tokens out of Compose.
 
    `CROFFLE_BROWSER_PLATFORM` selects the
-   [desktop the browser presents](#browser-for-bots): `windows` (Dokploy
-   default), `macos` or `linux`. The browser image this template pins
+   [desktop the browser presents](#browser-for-bots). Leave it unset for
+   `linux`, the default. Older templates used `windows`, with which
+   Cloudflare's check refused even a person: if you still have an older
+   Raw file or that value, set `linux`. The browser image this template pins
    has the whole desktop identity and the newer
    [page views and actions](#browser-for-bots); older images don't.
 
@@ -5466,10 +5468,15 @@ doesn't approve pending cards or grant access to Vault items.
 
 **Desktop shown to sites.** Set `CROFFLE_BROWSER_PLATFORM` to `linux`,
 `windows` or `macos` in the stack's environment (for `pnpm dev`, in your
-shell). The default is `linux`, on Dokploy `windows`. User agent,
+shell). The default is `linux`. User agent,
 `navigator.platform` and client hints then name the same desktop (proposed
 [ADR 0262](docs/adr/0262-one-desktop-identity-for-the-browser.md)). It is
-still Chromium on Linux. Only its automation flag, `navigator.webdriver`, is
+still Chromium on Linux, so only `linux` holds in every place a site can
+look. **With `windows` and `macos`, "are you human" checks can fail however
+often you solve them yourself**: choose one only for a site that turns Linux
+away (proposed
+[ADR 0299](docs/adr/0299-the-default-browser-says-linux-everywhere.md)).
+Only its automation flag, `navigator.webdriver`, is
 off (proposed [ADR 0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md)):
 sites can still tell that it is automated and may refuse it. With another
 value the browser doesn't start.
@@ -5518,6 +5525,7 @@ Prefer the default browser: there it is apart from your own files.
 | "The node allowed to use Browser does not offer one." | Besides the service above: `CROFFLE_NODE_SCOPES` on that node lacks `browser`, or the paths it needs are not set. |
 | "No node allowed to use Browser is online." | Besides the service above: that node is not running or not connected. |
 | The view never shows a page | Chromium may not start where the host forbids unprivileged user namespaces, which its sandbox needs. |
+| Cloudflare or another "are you human" check keeps failing, also when you take control and solve it | Set `CROFFLE_BROWSER_PLATFORM` to `linux` and redeploy the browser. Then open Cloudflare's [Turnstile Troubleshooter](https://debug.challenges.cloudflare.com/) in the bot's browser, take control and solve the check there. If it passes there but not on your site, that site wants more. If it fails there too, the server's network address may be the reason. croffle doesn't get around such checks, and Cloudflare [doesn't support automated browsers](https://developers.cloudflare.com/cloudflare-challenges/reference/supported-browsers/). Use an [integration](#integrations-composio) or the service's API, your own browser on a [computer the bot may use](#share-this-computer-from-the-desktop-app), or run the browser on [a node](#browser-for-bots) in another network. |
 
 ### OLLO Linux VM image (definition only)
 
