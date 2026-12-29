@@ -46,6 +46,8 @@
   built-in guides in
   [ADR 0135](adr/0135-built-in-guides-read-when-needed.md) and
   [ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md).
+  What a bot may do in answers to people in Discord and Slack is in
+  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md).
   For configurable approvals, "manual mode" and "auto mode" below mean
   the acting bot's setting for that category
   ([ADR 0053](adr/0053-approval-settings-per-bot.md)). Without saved
@@ -450,8 +452,7 @@ go to the AI provider with every message. It asks by name:
 | `images` | Showing pictures in the chat, with `/images` |
 | `channels` | Channels in general, with [`/discord`, `/slack`, and `/webhook`](#agent-tools-discord-slack-and-webhook): when the provider is unclear, for files and other special operations, and for rooms linked through the environment. For ordinary reading and posting the provider's guide below is enough |
 | `mcp` | Connected services, with [`/mcp`](#agent-tool-mcp) |
-| `manage` | Setting up croffle itself from the app, with [`/manage`](#the-guide-and-the-live-state) |
-| `channel-setup` | Connecting an MCP server when someone asks for it [in Discord or Slack](#mcp-setup-from-discord-and-slack) |
+| `manage` | Setting up croffle itself, with [`/manage`](#the-guide-and-the-live-state) |
 
 - **Same for every bot.** A guide is a fixed text of the engine, in the
   version you run. Nobody can edit, enable, or disable it. It holds nothing
@@ -463,11 +464,11 @@ go to the AI provider with every message. It asks by name:
   the [active skill index](#active-skill-index) do not name them.
 - **It allows nothing.** Every bot can read these guides without asking you.
   What an action needs, such as your approval, a node or channel grant, or a
-  permission, stays the same, whether or not the guide was read. The guides
-  `manage` and `channel-setup`, for example, do not let a bot manage croffle.
+  permission, stays the same, whether or not the guide was read. The guide
+  `manage`, for example, does not let a bot manage croffle.
 - **Long guides come in pages.** An answer with a `content_next` was cut. The
   agent reads on with the same `name` and that number as `content_offset`.
-  Only `manage` and `channel-setup` always come whole.
+  Only `manage` always comes whole.
 - **In the chat** reading one shows as a "Read skill" step.
 
 `discord`, `slack`, `webhook`, and `telegram` are guides too, one for each
@@ -483,11 +484,17 @@ that always apply
 ([ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md),
 proposed). For a plain answer it reads none.
 
-- **What holds in the channel comes first.** Guides also describe things that
-  only work in the app. The bot still answers only where it was asked, and
-  `/ask` and `/friends` stay unavailable.
-- **`channel-setup` instead of `manage`.** From a channel a bot can only
-  connect an MCP server, so that has a guide of its own.
+- **The same permissions as in the app** (proposed
+  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)). The bot
+  may do for a person there what it may do for you in a private direct chat,
+  `/manage` with its guide included
+  ([for users](channels.md#what-people-can-have-the-bot-do)).
+- **What needs the app's chat does not work there:** `/ask`, `/images`,
+  `/room`, `/thread`, and a secure request that would need a form
+  ([more](channels.md#what-stays-different)). Guides also describe these; what
+  holds in the channel comes first.
+- **The answer goes only where the bot was asked.** To post in another channel,
+  it needs the permission for that.
 - **Without app tools there are no guides.** The bot then has only the few
   lookups for channel messages, if any. Webhooks and other platform bots never
   get app tools.
@@ -1088,8 +1095,9 @@ In a device-initiated private direct chat, the agent may also set
 `bot_name` on an `edit` of its own SOUL, for example
 `/doc {"op":"edit","id":7,"version":2,"bot_name":"Bell","content":"Answer in short sentences."}`
 with the actual SOUL ID and version. The name is explicit, not parsed
-from the body. The same SOUL approval policy applies. This does not give
-the agent the [profile API](#bot-profile-api), or allow a group, channel,
+from the body. The same SOUL approval policy applies. An answer to a person in
+Discord or Slack with app tools may do this too. It does not give
+the agent the [profile API](#bot-profile-api), or allow a group,
 connected app or background turn to rename the bot in the roster.
 
 
@@ -1225,8 +1233,15 @@ Archived chats, and chats in archived folders, count too. **Never recalled:**
 - documents that you or the agent wrote. The agent can find those with
   `/doc` `search`.
 
-Another bot's notes and chats are out of reach. Groups, channels, connected
-apps and automatic turns get no recall.
+Another bot's notes and chats are out of reach of recall.
+Connected apps and automatic turns get no recall. In a private group (proposed
+[ADR 0290](adr/0290-group-chats-with-every-permission.md)) and in an answer to a person in
+Discord or Slack the engine quotes nothing by itself, but the bot can look with
+`/history` `recall`, unless the connection's
+[Memory and profile](channels.md#memory-and-profile) keeps MEMORY or USER from
+that person (proposed
+[ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)). Everyone who
+reads the channel then sees what it repeats.
 
 **Forgetting a note is not enough.** [Forget](#check-or-correct-a-memory),
 or asking the bot to forget something, leaves the original messages in
@@ -1342,8 +1357,10 @@ message that finished while this one waited in the queue is visible.
   other private direct chats, imported or held in croffle, under the same
   restrictions as [automatic recall](#recall-notes-and-other-chats). It
   never returns notes; `/doc` `search` finds those. Only a user's message
-  in an active private direct app chat allows this, and it is `forbidden`
-  while the bot's recall is off. `date` is the UTC day, left out if unknown.
+  in an active private direct app chat, or a person's in Discord or Slack with
+  app tools on, allows this. It is `forbidden`
+  while the bot's recall is off, and where the connection withholds MEMORY or
+  USER from the sender. `date` is the UTC day, left out if unknown.
   An optional `reply` quotes the assistant message that came next, not proof
   that it answered the match. No paging or `read` by ID.
 
@@ -1849,7 +1866,11 @@ device can also confirm a recurring prompt from a [Dream idea](#ideas).
 
 ### Agent tool `/friends`
 
-Only in a person's private app chat with one bot. Unlike `/bots`, this
+Only in a person's private app chat with one bot, in a private group the bot
+belongs to (proposed [ADR 0290](adr/0290-group-chats-with-every-permission.md)),
+or in an answer to a person in Discord or Slack with app tools on (proposed
+[ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)); there the
+request waits under "Channel approvals". Unlike `/bots`, this
 contacts a friend's bot, including on a [federated engine](security.md#federation).
 For example, when asked
 “Ask Jisu if she's free tomorrow evening,” the bot can use:
@@ -2070,9 +2091,11 @@ To send one to Discord or Slack instead, see
 ### Agent tool `/secrets`
 
 Only the bot uses `/secrets`; typing it in chat sends a message. Use it
-for a user-requested task in a private direct app chat, or for an
-authorized scheduled prompt there. Not for groups, channels, shared rooms,
-connected apps, check-backs or handoffs. The original workspace's default
+for a user-requested task in a direct chat of the app or a private group the
+bot belongs to (proposed [ADR 0290](adr/0290-group-chats-with-every-permission.md)),
+or for an authorized scheduled prompt there, or for a person the bot answers
+[in Discord or Slack](#secrets-in-discord-and-slack). Not for webhooks,
+shared rooms, connected apps, check-backs or handoffs. The original workspace's default
 browser is required for a fill or POST. Never supply credentials, provider
 references or example values. For example:
 
@@ -2093,7 +2116,8 @@ references or example values. For example:
   of one step [can cover the next ones](#one-approval-for-later-steps).
   With `choose_login` the user chooses at the first step, and that choice can
   cover the rest of the call.
-  Only in a private direct user turn with Computer use on Auto. On Manual
+  Only in a private direct user turn, or an answer to a person in Discord or
+  Slack, with Computer use on Auto. On Manual
   and in scheduled prompts the answer is an error that names `request`.
   - The answer is `{"status","next"}`, a blank line and the page as a
     snapshot shows it, except after `cancelled`, `expired` or a step that
@@ -2263,7 +2287,8 @@ references or example values. For example:
   item and can't ask.
 - After a secure fill or POST attempt or the user taking control, the
   bot's entire default browser stays [protected](security.md#protected-browser-profiles).
-  In a private direct chat or eligible scheduled prompt, Computer use
+  In a private direct chat, an eligible scheduled prompt,
+  or an answer to a person in Discord or Slack, Computer use
   on Auto allows ordinary `/browser` actions without asking, including
   on signed-in sites. Manual asks for each action, including reads.
   Neither replaces `/secrets` consent or a grant. An action on an
@@ -2307,6 +2332,23 @@ references or example values. For example:
   keys, tokens, recovery codes, card security codes and pairing codes are
   never asked for there.
 
+#### Secrets in Discord and Slack
+
+In an answer to a person there with app tools (proposed
+[ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)),
+`catalog`, `search`, `login`, `request` and desktop typing follow the same
+rules as in a private direct chat, except that there is no form:
+
+- A request runs only where it needs nobody: Computer use on Auto and exactly
+  one login that the bot may use at this origin without asking, or a named item
+  with automatic approval.
+- Whatever would open a form is `forbidden`, `choose_login:true` included. No
+  form is shown and nothing waits in the app.
+- On Manual no Vault value is entered. Ordinary `/browser` actions wait under
+  "Channel approvals".
+- The bot does not ask for one-time codes there. Everyone in the channel could
+  read them.
+
 #### Type into a desktop app
 
 Two more operations type a saved Vault field on a node's desktop with
@@ -2346,8 +2388,9 @@ Unknown fields are refused.
   value. `typed` means the driver accepted it, not that the right field
   received it or that sign-in worked. `failed` may still have typed
   something. Nothing is retried automatically: look before trying again.
-- It works for the same callers as the rest of `/secrets`: a private direct
-  chat, or an eligible scheduled prompt. It needs
+- It works for the same callers as the rest of `/secrets`: a direct chat or
+  private group, an eligible scheduled prompt, or a person the bot answers in Discord or
+  Slack. It needs
   Computer use on Auto, an unlocked Vault, and a node the bot may use with
   `screen` access. On Manual, while Vault is locked, for an outdated
   `item_id`, or for an item without desktop typing, automatic approval or a
@@ -2565,8 +2608,10 @@ operations that read older messages from Discord and Slack
 instead of an `id` returns a read-only guide that is part of the engine,
 for providers the bot may use; `/skill list` names them under `builtin`.
 The general guide `channels` and the [other built-in
-guides](#built-in-guides), `manage` and `channel-setup` included, are for every
-bot and are not in that list.
+guides](#built-in-guides), `manage` included, are for every
+bot and are not in that list. In an answer to a person in Discord or Slack a
+request without `connection_id` means the connection of the question
+([more](channels.md#commands-for-the-agent)).
 
 ### Agent tool `/mcp`
 
@@ -2919,9 +2964,10 @@ even with approvals on Auto ([ADR 0252](adr/0252-bot-access-defaults.md), propos
   approve every single request, also one that only reads. The exceptions are
   the bot list, which runs at once whatever the approvals say, and those
   [below](#mcp-setup-without-a-card).
-- **It counts only for your own messages in the app** (and, for two MCP
-  requests, [in Discord and Slack](#mcp-setup-from-discord-and-slack)), in direct and group
-  chats. In a group, the bot that makes the request needs it itself, also one
+- **It counts for your own messages in the app,** in direct and group
+  chats, and for people the bot answers
+  [in Discord and Slack](#manage-in-discord-and-slack) with app tools on.
+  In a group, the bot that makes the request needs it itself, also one
   that another member brought in to answer you. In a reply to a
   [connected app](security.md#connected-apps), in work that another bot
   handed over with `/bots`, and in scheduled
@@ -2953,7 +2999,7 @@ and [ADR 0235](adr/0235-use-assigned-app-accounts-by-id.md), proposed).
 It defaults to Auto and does nothing without "Manage Croffle".
 Choosing Auto for [Approval mode](security.md#approval-mode) also sets
 **MCP setup** and **MCP tools** to Auto. This can let people in
-[Discord and Slack](#mcp-setup-from-discord-and-slack) connect the bot
+[Discord and Slack](#manage-in-discord-and-slack) connect the bot
 to their own server and have it send data there without review.
 
 | Request | "MCP setup" on Auto | On Manual |
@@ -2970,50 +3016,42 @@ to their own server and have it send data there without review.
 | `bots` (the bot list; needs only "Manage Croffle") | Runs at once | Runs at once |
 | All other requests, including account assignment, removal, sign-in and credentials | Asks | Asks |
 
-The two integration requests are for your own direct or group chat in
-the app only. They use the same settings access as your device, not the
-bot's `/mcp` assignment list. A rename changes neither the account ID nor
-which bots can call it.
+The two integration requests use the same settings access as your device, not
+the bot's `/mcp` assignment list. A rename changes neither the account ID nor
+which bots can call it. The table also holds for people the bot answers in
+Discord or Slack.
 
 **You still sign in yourself.** The button on the sign-in card starts the
 sign-in, without another question from croffle, and you agree at the provider.
 What a bot may then do with the server's tools follows "MCP tools", a
 separate choice ([`/mcp`](#agent-tool-mcp)).
 
-#### MCP setup from Discord and Slack
+#### Manage in Discord and Slack
 
 An allowed person can ask the answering bot in ordinary words, such as
-"connect the MCP server https://mcp.example.com/mcp". Steps for users are in
-[channels.md](channels.md#connect-an-mcp-server-from-the-channel). The engine
-accepts only these two requests there, and only with app tools and "Manage
-croffle" on. Another operation is `forbidden`, another field `invalid`:
+"connect the MCP server https://mcp.example.com/mcp". Steps for that are in
+[channels.md](channels.md#connect-an-mcp-server-from-the-channel). Every
+operation of the app is possible there, with app tools and "Manage Croffle" on
+(proposed [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)).
 
-```text
-/manage {"op":"change_mcp","body":{"op":"add","name":"Docs","url":"https://mcp.example.com/mcp"}}
-/manage {"op":"change_mcp_oauth","body":{"op":"start","id":"<id>"}}
-```
-
-The agent reads how to do this in the guide `channel-setup`, with
-`/skill {"op":"read","name":"channel-setup"}`. Like every
-[built-in guide](#built-in-guides), it allows nothing by itself.
-
-- `add` takes no `bot_ids`: the server is assigned to the answering bot alone.
-- `start` takes the ID from `/mcp list` and only a server assigned to that bot
-  which the engine calls (else `invalid`). The bot learns whether the sign-in
-  [succeeded](#request), not the link.
-- `add` follows "MCP setup" as in the app: on Auto it runs without an
-  approval, whoever may use the bot there
-  ([ADR 0144](adr/0144-discord-learning-without-account-linking.md),
-  proposed). On Manual it waits in the app under "Channel approvals", and the
-  engine posts one fixed notice of that in the conversation.
-- The same request twice in one answer is `conflict`.
+- **What asks in the app asks here too.** The request waits in the app under
+  "Channel approvals", and the engine posts one fixed notice of that in the
+  conversation, at most once per answer. What runs without a card
+  [on Auto](#mcp-setup-without-a-card) does so here, whoever may use the bot
+  there.
+- **Secrets** are typed only in that card. The bot learns whether an MCP
+  sign-in [succeeded](#request), not the link.
+- **`change_mcp` `add`** without `bot_ids` assigns the server to the answering
+  bot alone.
+- The same change twice in one answer is `conflict`.
+- Not for other bots and webhooks, nor for a scheduled prompt that began in a
+  channel.
 
 #### The guide and the live state
 
-In the app, the agent learns how to use `/manage` from a guide built into the
-engine, `/skill {"op":"read","name":"manage"}`; in Discord and Slack it uses
-[`channel-setup`](#mcp-setup-from-discord-and-slack) instead. The instructions
-of every turn in the app say only when to use `/manage` and where the guide is,
+The agent learns how to use `/manage` from a guide built into the
+engine, `/skill {"op":"read","name":"manage"}`, also in Discord and Slack. The
+instructions of every turn say only when to use `/manage` and where the guide is,
 so that its length does not count in every message. Every bot can read it,
 whole in one answer. Like the [other built-in guides](#built-in-guides), it is named
 neither by `/skill list` nor in the

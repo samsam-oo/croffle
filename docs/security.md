@@ -244,7 +244,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Dream | [ADR 0160](adr/0160-nightly-dream.md) and [ADR 0164](adr/0164-dream-evidence-and-ideas.md) (proposed). [Dream](documents.md#dream) requires `memory` and `dream` and applies Capture's exclusions to new and historical exchanges alike. Check the claim and learning policy before sending to the bot's AI and again before writing, with the usual actor, source and version checks. No tools, SOUL, USER or skills. Patterns and ideas require exact user quotes across episodes for one speaker including fresh evidence; a correction requires a fresh quoted change and the exact old MEMORY bullet. A merge can only replace traceable automatic notes with citations for that speaker. `croffle.dream_reviews` holds progress, reservations and ideas (`0084`, `0088`); `croffle.dream_strength` records provenance and note metrics (`0089`). |
 | Dream ideas | `GET` and `POST /api/ai/dreams` require an active paired device in this workspace. [Ideas](documents.md#ideas) are untrusted text, not instructions. No push or `/manage` access. The 24-hour limit concerns visibility, not erasure from storage or backups. An action must match the bot, visible text and expiry and cannot be replayed. A device can defer or dismiss an idea (`0090`), confirm a recurring AI prompt or save a disabled draft. The schedule request is itself explicit approval of that prompt, cron and zone in either approval mode; delivery is in the bot's primary direct chat, bound to the confirming device. A draft is not an activation, even with automatic learning and approval on. |
 | Bot permissions | [ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md) (proposed). `GET /api/ai/permissions` → `{"bots":[{"bot_id","permissions":{"manage"}}]}`: every bot in ID order, the stored `bot.<id>.permissions` or, without one, `true`, whatever its approvals say. `POST /api/ai/permissions` `{"bot_id","permissions":{"manage":true\|false}}` → `{"ok":true}` stores the whole object: an existing bot and exactly this one boolean; anything else is `invalid` (`400`), and nothing is saved. Both need an active device key (node keys `403`) and the usual JSON and `Origin` rules. No `/manage` operation reads or changes it. Turning `manage` off denies that bot's waiting `/manage` approvals in the same transaction, and turning it on again does not bring them back; a request already approved runs to its end. A damaged stored value grants nothing, and `GET` answers `503` |
-| AI management | [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md) (proposed; operations in [documents.md](documents.md#agent-tool-manage)). `/manage` is a `croffle` tool action only. It needs the acting bot's `manage` permission (Bot permissions, [ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md), proposed) and a turn that answers the user's own message in the app, in a direct or group chat; otherwise, so also in replies to connected apps and in turns started by a schedule, a check-back, or `/bots`, it is `forbidden` and adds no approval. A request that still waits when the permission is turned off is denied, so `review` and `approve` answer `conflict`. For Discord and Slack a turn answering an allowed person with app tools may send only `change_mcp` `add` with `name` and `url` (assigned to the answering bot) and `change_mcp_oauth` `start` with the `id` of an engine-called server assigned to it, both with session `0` toward the app ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md), proposed). With the bot's `mcp_setup` at `auto`, `mcp`, `mcp_oauth`, `integrations`, `change_integrations` `rename`, `change_mcp` `add` with a `url` and no `node_id` or `stdio`, and `change_mcp` `assign` of an engine-called server run without an approval as the turn's device, from a channel only `add`, for any sender whose request the bot may take, as the sponsor device ([ADR 0144](adr/0144-discord-learning-without-account-linking.md), proposed); policy, permission, turn, and device are checked again in the changing transaction, and the log holds `ai_tool` `/manage <op>` and `ok` or a fault code. Every other request, in every approval mode, adds an approval whose stored text is `/manage <op>`; the exact request waits in the memory of that engine process and is dropped when it ran, was denied, or its turn ended. `POST /api/manage` (active device key, JSON, at most 64 KiB) takes exactly `{"approval_id","action":"review"}` → `{"request":{"op","id"?,"body"?,"credentials"?},"fields":[…]}` with `fields` from `token`, `app_token`, `api_key`, and `code`, `{"approval_id","action":"approve","values":{…}}` → `{"ok":true,"private"?:{"url"?,"code"?,"token"?},"local"?:{…}}`, or, for a `local` action, `{"approval_id","action":"complete","applied":true\|false}` → `{"ok":true}`: once, within 15 s, and only from the device that approved it (another one is `forbidden`); without it, or with `false`, the call ends `unavailable`. `values` must hold exactly those fields, none blank, else `invalid` with the approval still open. Approving records the decision once and runs the request once, for that device and through the handler of its own route. For `change_mcp_oauth` `start` the device is answered at once, while the agent's call waits for that one flow ([ADR 0142](adr/0142-the-ai-continues-after-an-mcp-sign-in.md), proposed): `{"status":"connected"}` once the grant is saved, `unavailable` when it failed or ran out of time (10 minutes until the callback, then up to 60 s until the grant is saved; the call waits at most 665 s), `conflict` when it was cancelled, disconnected, or replaced or the server was removed, `unauthorized` when the turn's or the approving device was revoked, and in a channel `invalid` when the bot lost the server. The outcome event is written when that wait ends; a stopped turn leaves none, though the sign-in can still be finished and saved. An approval already decided, or whose turn or engine process is gone, is `conflict`; an unknown one `invalid`. The WebSocket can deny such an approval but never approve it. The agent gets at most 32 KiB, filtered for credential-shaped text; events hold `ok` or a fault code |
+| AI management | [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md) (proposed; operations in [documents.md](documents.md#agent-tool-manage)). `/manage` is a `croffle` tool action only. It needs the acting bot's `manage` permission (Bot permissions, [ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md), proposed) and a turn that answers the user's own message in the app, in a direct or group chat, or a person in Discord or Slack with app tools on ([ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md), proposed); otherwise, so also in replies to connected apps and in turns started by a schedule, a check-back, or `/bots`, it is `forbidden` and adds no approval. A request that still waits when the permission is turned off is denied, so `review` and `approve` answer `conflict`. A turn answering a person in Discord or Slack may send every operation, with session `0` toward the app; `change_mcp` `add` without `bot_ids` is assigned to the answering bot. With the bot's `mcp_setup` at `auto`, `mcp`, `mcp_oauth`, `integrations`, `change_integrations` `rename`, `change_mcp` `add` with a `url` and no `node_id` or `stdio`, and `change_mcp` `assign` of an engine-called server run without an approval as the turn's device, from a channel for any sender whose request the bot may take, as the sponsor device ([ADR 0144](adr/0144-discord-learning-without-account-linking.md), proposed); policy, permission, turn, and device are checked again in the changing transaction, and the log holds `ai_tool` `/manage <op>` and `ok` or a fault code. Every other request, in every approval mode, adds an approval whose stored text is `/manage <op>`; the exact request waits in the memory of that engine process and is dropped when it ran, was denied, or its turn ended. `POST /api/manage` (active device key, JSON, at most 64 KiB) takes exactly `{"approval_id","action":"review"}` → `{"request":{"op","id"?,"body"?,"credentials"?},"fields":[…]}` with `fields` from `token`, `app_token`, `api_key`, and `code`, `{"approval_id","action":"approve","values":{…}}` → `{"ok":true,"private"?:{"url"?,"code"?,"token"?},"local"?:{…}}`, or, for a `local` action, `{"approval_id","action":"complete","applied":true\|false}` → `{"ok":true}`: once, within 15 s, and only from the device that approved it (another one is `forbidden`); without it, or with `false`, the call ends `unavailable`. `values` must hold exactly those fields, none blank, else `invalid` with the approval still open. Approving records the decision once and runs the request once, for that device and through the handler of its own route. For `change_mcp_oauth` `start` the device is answered at once, while the agent's call waits for that one flow ([ADR 0142](adr/0142-the-ai-continues-after-an-mcp-sign-in.md), proposed): `{"status":"connected"}` once the grant is saved, `unavailable` when it failed or ran out of time (10 minutes until the callback, then up to 60 s until the grant is saved; the call waits at most 665 s), `conflict` when it was cancelled, disconnected, or replaced or the server was removed or got another address or caller, `unauthorized` when the turn's or the approving device was revoked, and in a channel `invalid` when the bot lost the server. The outcome event is written when that wait ends; a stopped turn leaves none, though the sign-in can still be finished and saved. An approval already decided, or whose turn or engine process is gone, is `conflict`; an unknown one `invalid`. The WebSocket can deny such an approval but never approve it. The agent gets at most 32 KiB, filtered for credential-shaped text; events hold `ok` or a fault code |
 | Settings | Table `croffle.settings` (migration `0010`): `key` (lowercase dotted name, at most 64 bytes), `value` (JSON, at most 16 KiB, `bot.<id>.ai` at most 96 KiB since migration `0018` and 128 KiB since migration `0019` ([ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md)); `null` only for `ai.default`, since migration `0013`), `updated_by` (device or `NULL`), `updated_at`. A fixed registry in the engine is the only writer, and there is no generic settings route: `telemetry` (boolean; any active device), `ai.default` (`"codex"`, `"claude"`, or `null` for not connected; no route writes it directly: seeded insert-only from `CROFFLE_AI` (`null` when unset or empty) with `updated_by` `NULL` and no event, then switched at most once by the first sign-in of [ADR 0025](adr/0025-m7-ai-sign-in-from-chat.md), written as the signing-in device with a `settings_changed` event `ai.default`, only while it is still that untouched seed, now `null` or absent with `updated_by` `NULL`), `ai.first_sign_in` (`true`, M7; internal: inserted once by the engine, `updated_by` `NULL`, no event, the first time any account is recorded signed in; never changed or removed, and a device write is `invalid`), `bot.<id>.ai` (`{"steps":[…]}` as in AI settings, at most 128 KiB, the only key above 16 KiB; any active device; the bot must exist; absent means it follows `ai.default` as one automatic step, or the unbound Auto step while `ai.default` is `null`; a stored unbound step is the bot's own choice, so the first sign-in never switches it), `bot.<id>.approvals` (the nine-field policy of Approval settings, at most 256 bytes; any active device; the bot must exist; absent means all nine are `auto`; never takes the AI lock; [ADR 0053](adr/0053-approval-settings-per-bot.md)), `bot.<id>.learning` (the six fields of Learning settings; any active device; the bot must exist; absent means the defaults), `bot.<id>.asking` (the mode of Questions to the user; any active device; the bot must exist; absent means `balanced`), `bot.<id>.permissions` (the one field of Bot permissions; any active device; the bot must exist; absent means `false`), `ai.helper` (`{"account_id","model"}` of the Helper model row, at most 256 bytes; any active device; absent means Automatic), and `channels` (`{"sponsor","slack","discord","telegram"}`, rooms `null` or 1 to 256 bytes without control characters, at most 2 KiB; written only at startup from the environment, with the sponsor as actor; see Channels). Unknown or non-canonical keys, wrong shapes, and values the secret guard refuses are `invalid`; the writer must be an active device (revoked or unknown `unauthorized`, a node `forbidden`), checked in the same transaction. Each write appends a `settings_changed` event in that transaction: text the key, `bot_id` the bot for `bot.<id>.ai`, `bot.<id>.approvals`, `bot.<id>.learning`, and `bot.<id>.permissions` and else `0`, the writer as actor, never the value. Since M7, writes of `ai.default` and `bot.<id>.ai` serialize on one transaction-scoped advisory lock, so an explicit save and the first-sign-in switch cannot interleave. Migration `0013_ai_no_echo.sql` rewrites every stored `echo` in `ai.default` and `bot.<id>.ai` to `null` in place, with no event and `updated_by` and `updated_at` unchanged, so a former Echo bot is never widened to other accounts and a device-written Echo default stays explicit. Migration `0018_ai_steps.sql` rewrites every stored `bot.<id>.ai` to steps in place, with no event and `updated_by` and `updated_at` unchanged, leaving `ai.default` and `ai.first_sign_in` alone: `provider` `null` becomes `[]`; a provider with `[]` accounts becomes one automatic step of it with the old model; an explicit order becomes one step per still-existing account in the same order, with the account's provider and the old model for accounts of the old provider, `""` for the others; an order left empty becomes `[]`, never wider; an order that would exceed 512 steps fails the migration instead of being truncated. Migration `0019_ai_auto.sql` then rewrites every stored `{"steps":[]}` to the unbound Auto step in place, with no event and `updated_by` and `updated_at` unchanged, never to an account. |
 | AI runs | Chat that is not a node action (`/run`, `/read`, `/write`, `/computer`), from an active device, starts a turn for the session's bot (see Shared conversation). The engine reads the bot's steps and expands them into attempts in order, an automatic step into every account of its provider, oldest first, each with that step's model, effort, and Fast mode ([ADR 0034](adr/0034-ordered-account-and-model-steps.md)). A bot whose only step is the unbound Auto step runs no attempt and gets `ai_started` and then `ai_failed` `unauthorized`, like a bot without a signed-in account, and is never routed to another account ([ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md)); nothing repeats the text (Echo removed, [ADR 0030](adr/0030-remove-echo-provider.md)). A valid `SendChat.model_override` whose provider equals the first step's provider replaces that step's model for that turn only (for every account of an automatic first step; `""` passes no model, never a literal `auto`; with `use_saved_model` the saved model stays), its effort when `effort` is present (`""` is Auto), and its Fast mode when `fast` is present (absent inherits the step's, except that an override naming another model does not inherit it); before an attempt that asks for Fast mode the engine checks that account's cached model discovery, and when the CLI does not report Fast mode for the attempt's model, the model is Auto, or discovery fails, Fast mode is not sent and the attempt runs at standard speed, without an error or fallback; every later step keeps its own model, effort, and Fast mode, even of the same provider, a later attempt the override makes identical to an earlier one (same account and model) is dropped, and an override for another provider, or for a bot with only the unbound step, is ignored. An override with `account_id` ([ADR 0040](adr/0040-account-and-model-for-this-chat.md)) instead replaces all of the bot's attempts with one attempt on that account, with exactly its provider, model (`""` passes none), effort (absent is Auto), and Fast mode (absent is off; still sent only where discovery reports it, as above), resuming that chat's session with that account; it never runs a saved step, never falls back, and appends no `ai_fallback`. When the bot has only the unbound step, or the account is missing, of another provider, signing in, or signed out, the turn gets `ai_started` and then `ai_failed` `unauthorized` (or the status probe's fault, for example `unavailable`) without reaching any other account; a failure of that attempt fails the turn. Automatic reviews never use an override. It never changes a setting. For each attempt in order it takes the account's lock, asks the CLI for its status (see AI accounts and login), and skips a signed-out account, together with that account's later attempts in the turn; before any attempt that starts after the first it appends an `ai_fallback` event with text `<provider>:<account id>` (skipped attempts announce nothing). An attempt that fails before any text or tool call (authentication, quota or rate limit, protocol) moves to the next attempt; after text or a tool call, or after a timeout, the turn fails. The CLI is the binary named `codex` or `claude` in the first absolute directory of the engine's own `PATH` that holds it, run directly (no shell) as a process-group leader with a cleared environment: `PATH` (its directory, then `/usr/local/bin:/usr/bin:/bin`), `HOME` and `TMPDIR` (the profile and its `tmp/`), `BROWSER=true`, `NO_COLOR=1`, and for Codex `CODEX_HOME`, for Claude Code `CLAUDE_CONFIG_DIR`, `DISABLE_AUTOUPDATER=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (except Fast mode runs, below); working directory `work/`; stdin and stdout piped, stderr discarded. A chat run (never a login or status probe) also gets the channel helper's variables and its directory first on `PATH` (see AI channel helper). The whole process group is killed when the attempt ends, is cancelled, times out, or is dropped. Prompts at most 64 KiB, images apart; JSON lines at most 2 MiB, or 12 MiB once the turn carried an image in either direction or Codex announced a generated one; a CLI that neither sends a line nor takes input for 120 s is stopped (paused while a tool call waits or Codex reports a running image generation), and an attempt lasts at most 1 hour. Codex: `codex app-server --listen stdio://` with 16 `--disable` feature flags (shell tool, unified exec, apps, plugins, remote plugins, browser use and external browser use, computer use, in-app browser, image generation (left on only in turns a paired device started in an app chat, so 15 flags there; see [Images in chat](#images-in-chat)), image viewing, multi-agent, tool suggestions, skill dependency installs, hooks, and workspace dependencies); the code-mode host stays on. `initialize` with the experimental API, `account/read` (no account is `unauthorized`), `thread/resume` with the stored thread ID or else `thread/start` (sandbox `read-only`, approval policy `never`, the one dynamic tool `croffle`, and on start and resume `agents.enabled=false` to remove sub-agents and model listing, with `web_search` set to `live` only for [eligible app chats](#provider-web-search) and `disabled` otherwise), `turn/start` with no execution environment (`environments: []` on every turn, new or resumed), `effort` only when the attempt has one (or, for Auto on a resumed thread whose `thread/resume` reports a carried-over `reasoningEffort`, the resumed model's `defaultReasoningEffort` from a read-only `model/list` the engine itself sends, with hidden models, at most 16 pages, only in that case; no entry, no default, or a failed listing is `unavailable` before `turn/start`), and `serviceTierForTurn: "priority"` only for Fast mode (that turn only), text only from `item/agentMessage/delta`; command and file approval requests and elicitations are declined and every other server request gets a JSON-RPC error. In the pinned version the model sees dynamic tools only inside Codex's code-mode `exec` tool, an isolated JavaScript dispatcher that calls `tools.croffle({action})`, which reaches the engine as `item/tool/call`; with the code-mode host disabled `croffle` cannot be called at all, and that setting is saved with a thread when it is created, so threads started by an engine before this fix stay unable to call `croffle` even when resumed (start a new bot or session for them). Apart from search and image generation where enabled, what remains for the model: code-mode `exec` (a V8 isolate without `require`, `process`, `fetch`, file system imports, or workers, as reported by the implementers' tests), `wait`, `request_user_input_async` (its server request gets a JSON-RPC error), `send_message_to_user_async`, and a clock (`sleep`); inside `exec` also `croffle`, `apply_patch` (fails without an execution environment), the current time, MCP resource listing (no servers configured), and goals. The code-mode host process inherits the CLI's environment, the channel helper's variables included, though its JavaScript cannot read it. This is a restricted configuration, not a hard sandbox. Claude Code: `claude -p --verbose --input-format stream-json --output-format stream-json --include-partial-messages --setting-sources= --disable-slash-commands --permission-mode=dontAsk --tools= --allowedTools=mcp__croffle__croffle --strict-mcp-config --mcp-config=<one SDK-type server croffle>` (in [eligible app chats](#provider-web-search), enable and allow only `WebSearch` and `WebFetch` in addition to the croffle tool) plus `--model=`, `--effort=<level>`, and `--resume <stored session UUID>` when set and `--settings={"fastMode":true}` for Fast mode (setting files stay off through `--setting-sources=`); a Fast mode run drops `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` so the CLI can check Fast mode availability with its provider, and instead sets `DISABLE_AUTOUPDATER=1`, `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`, `DISABLE_FEEDBACK_COMMAND=1`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`, and `CLAUDE_CODE_DISABLE_FEATURE_FLAGS=1` (no `CLAUDE_CODE_SKIP_FAST_MODE_*`, so organization checks apply); every other run, login, and status probe keeps the umbrella variable; the engine answers the SDK server's MCP messages over the control channel of the same pipes, text comes only from top-level `text_delta` stream events, other permission requests are denied, and the turn ends at `result`, after which stdin closes and the group is killed after 5 s. Authentication failures (Codex `unauthorized` or HTTP 401/403; Claude `authentication_failed` or 401/403) are `unauthorized`; usage, rate, spend, or billing limits (Codex `usageLimitExceeded`, `rateLimitExceeded`, spend limits, HTTP 429; Claude `rate_limit`, `billing_error`, 402/429) are `limited`; anything else is `unavailable`. The remote session or thread ID (a canonical UUID) is kept per session and account in `croffle.ai_sessions`; when the CLI no longer knows it, that account is retried once with a new one. The engine records selected tool details, not raw CLI frames, diagnostics or provider web results. |
 | Tool call limits | [ADR 0156](adr/0156-stop-replies-that-run-away-with-tool-calls.md) and [ADR 0158](adr/0158-tool-call-bursts-and-chat-rendering.md) (proposed). The engine counts every `croffle` tool call of a turn, malformed ones and those of the channel helper included, as it arrives and before it is queued, run, or logged. All tools share room for 8 calls, restored at one every 2 s up to 8. An excess call is refused with `runaway` and leaves no tool event. The turn ends with `ai_failed` `runaway` on its third refusal, fourth consecutive fault (`forbidden` neither counts nor breaks the streak; any answer breaks it), or 201st attempt including refusals. The CLI's process group is killed as by Stop, the running call dropped, waiting ones never run, no other account or step is tried, and the log gets one warning with the session, the turn, and counts. It covers every turn that runs tools: direct and group chats, connected apps, automatic turns, and channel answers with app tools. One-shot runs keep their own cap of 8 calls. It bounds accidents, not intent: within the limits a call does whatever its permissions and approvals allow. |
@@ -305,7 +305,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 | Learning from Discord | [ADR 0144](adr/0144-discord-learning-without-account-linking.md) (proposed). When an answer to a person on a managed Discord connection is posted, the transaction that records it adds a row to `croffle.discord_turns` (migration `0080`): `reply_cursor` (primary key) and `request_cursor` (unique, earlier), both references to `channel` events, `sender` (the platform user ID, at most 128 bytes), and `memory`, whether the rules allowed MEMORY for that sender in that place. No row for Slack, webhooks, other bots, messages nobody was answered for, or failed, stopped, or held-back answers, and none for exchanges from before. Capture and Dream read only rows with `memory` `true`; Skill Learning reads them whatever it says. The bot's `learning` settings, quiet time, batches, and retries apply as to direct chats. The text stays in the `channel` events, which no device receives. |
 | Managed channel tool permissions and files | [ADR 0132](adr/0132-per-bot-channel-actions-and-file-transfer.md) (proposed; detailed operations and examples in [channels.md](channels.md#per-bot-tool-permissions)). New nodes are scoped to a croffle bot per managed Discord or Slack connection; exact, longest-prefix `.*`, `*`, then the operation fallback decides. Attachment uploads require both `files.upload` and the matching source node; combined inputs are at most 10 MiB. URL input must be public HTTPS with DNS addresses checked and pinned, no proxy or redirects, and bounded response. Node paths retain node scope and rooted-file checks; file bytes use dedicated `file_result` frames, raw and in chunks of at most 512 KiB (not base64), with checked total length capped at 10 MiB; existing node binaries must be updated to support this protocol. Chat image sources are limited to the current session. A `screenshot` source names one capture by number and works only for the newest picture the AI got in the same reply, else `conflict`; it needs `files.source.image` too, and is looked up after the approval ([ADR 0148](adr/0148-upload-a-screenshot-the-ai-just-took.md), proposed). File bodies, source data, and download URLs are never logged or included in shared events. Provider content and uploaded files are untrusted, and sending or reading them discloses data to the provider or AI vendor. |
 | Raw channel API | For the answering bot, API operations are allowed by default within the platform token's real scopes; `*` participates in normal matching with exact and longest-prefix rules. Other bots retain a denied fallback unless explicitly granted. The all-rooms connection with no blocked rooms remains required. Calls follow the bot's existing Channels approval mode (Auto runs without a prompt; Manual uses normal paired-device approval), not forced manual approval. Provider authority can extend beyond the linked channel to non-channel reads and administrative writes. `app_tools`, configured denies, provider scopes, and channel history opt-outs remain effective. The API has fixed endpoints, no caller-controlled host/URL/header/redirect, and sanitized provider errors. |
-| Older channel messages | [ADR 0115](adr/0115-read-older-discord-and-slack-messages.md) (proposed). The operations `history`, `thread`, `message`, `around`, and `search` of `/discord` and `/slack` read one page of at most 15 messages from the platform's API when the AI calls them. The rule `platform_history`, general and per room, and the grant `history` are `false` in the engine when absent, and allowed only for Discord and Slack. For a new connection the app sends the general rule as `true` and the grant for the answering bot alone ([ADR 0122](adr/0122-older-messages-readable-in-new-connections.md), proposed); saved ones keep theirs. A new owner sets the rule to `false` everywhere. For an answer to a person, with `context` above 0, the engine sets the room, thread, or direct message, a request that names one is `invalid`, and at most four reads count, failed ones included; nothing is read for a question in a thread whose answer also goes to the channel. With the grant, `channel` is required and must be allowed; direct messages, Slack's group ones included, and private Discord threads are `forbidden`. The connection's revision and sponsor are checked before and after the request. What the lists and rules would not take is left out, credential-shaped text is withheld, a message is cut at 600 bytes, and the answer at 16 KiB. Events hold only the action's name; nothing read is stored as a channel message. |
+| Older channel messages | [ADR 0115](adr/0115-read-older-discord-and-slack-messages.md) (proposed). The operations `history`, `thread`, `message`, `around`, and `search` of `/discord` and `/slack` read one page of at most 15 messages from the platform's API when the AI calls them. The rule `platform_history`, general and per room, and the grant `history` are `false` in the engine when absent, and allowed only for Discord and Slack. For a new connection the app sends the general rule as `true` and the grant for the answering bot alone ([ADR 0122](adr/0122-older-messages-readable-in-new-connections.md), proposed); saved ones keep theirs. A new owner sets the rule to `false` everywhere. For an answer to a person, with `context` above 0, a request without `channel` means the room, thread, or direct message of the question, set by the engine, and at most four of these reads count, failed ones included; nothing is read for a question in a thread whose answer also goes to the channel. With the grant, also in an answer to a person that names a `channel` ([ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md), proposed), `channel` must be allowed and there is no such limit; direct messages, Slack's group ones included, and private Discord threads are `forbidden`. The connection's revision and sponsor are checked before and after the request. What the lists and rules would not take is left out, credential-shaped text is withheld, a message is cut at 600 bytes, and the answer at 16 KiB. Events hold only the action's name; nothing read is stored as a channel message. |
 | Typing in channels | [ADR 0087](adr/0087-typing-shown-in-channels-and-channel-messages-kept-out-of-the-app.md) (proposed). The rule `typing` is allowed for Discord and Slack and `true` by default; migration `0051` set it to `true` once in every stored Discord and Slack configuration, rooms with own rules included. While an accepted message is being answered, Discord gets its typing call about every 7 s where the answer will be; a Slack thread gets `assistant.threads.setStatus` with "입력 중…" every 90 s, cleared with an empty status when no answer follows; elsewhere on Slack, or when the status is refused, `chat.postMessage` posts "입력 중…" and `chat.update` puts the answer in its place, or `chat.delete` removes it. An answer that needs a new message, or whose update is unclear, is posted normally after the deletion, in the unclear case only once Slack confirmed it. Only the engine uses these operations, never the agent; each checks the connection again and touches only the message it posted itself. Slack needs only `chat:write`. |
 | Memory in channel answers | [ADR 0089](adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md), [ADR 0129](adr/0129-open-memory-and-full-context-by-default.md), and [ADR 0144](adr/0144-discord-learning-without-account-linking.md) (proposed). The rules `memory` and `user_profile`, general and per room, are allowed only for Discord and Slack, `false` in the engine when absent, and `true` for new connections and once by migration `0074`. `memory_scope` is `all` (everyone who is answered, the default of new connections), `selected` (the IDs in `memory_users`), or `listed` (sender's ID in `users` and room in `rooms`; a role is not enough); the first two need `memory_in_rooms` outside direct messages. `owner` is refused; migration `0079` turned it into `selected` with the once linked ID or an empty list, and dropped the tables of linked accounts and codes. Where the rules cover the sender of the message to answer, the engine adds the owner bot's current SOUL and MEMORY and the one USER to the run's JSON as `soul`, `memory`, and `user_profile`; an empty one is left out, and credential-shaped text is withheld. The connection's revision and sponsor are checked again right before. `message.from` is the sender's platform ID and `message.name`, on Discord, the display name or else the user name: neither is checked against the user, and neither grants anything. |
 | Changing the answering bot | [ADR 0089](adr/0089-change-the-answering-bot-and-opt-in-memory-in-channels.md) (proposed). `save` with the connection's `id`, its `revision`, and another existing bot as `owner` changes the owner of a `discord`, `slack`, or `incoming` connection, without secrets; for `outgoing`, another provider, or another platform bot it is a `conflict`. In the same transaction the engine sets `platform_history` to `false` in all rules whatever was sent, keeps `memory`, `user_profile`, `memory_scope`, `memory_users`, and `memory_in_rooms` as configured ([ADR 0144](adr/0144-discord-learning-without-account-linking.md), proposed), ends the connection's follow-ups, removes its messages kept for quoting, and clears the text of waiting messages and deliveries while keeping their IDs and digests against repeats. Work begun under the older revision is refused. Grants, sponsor, secrets, events, and chats stay. |
@@ -455,7 +455,8 @@ handoffs" nor "Channel messages" controls it.
   Croffle" and app tools on, anyone the bot answers in Discord or Slack
   can have it add a remote server for itself and the bot can send data
   there without review. To review additions, set "MCP setup" on Manual
-  and change the other categories individually.
+  and change the other categories individually. The other categories hold for
+  those people too: on Auto [nobody is asked](#people-in-channels).
 - **Upgrading from a Manual installation, including Dokploy.** The old
   environment setting is ignored, not copied to bots. A bot that relied
   on it can now run risky commands and use connected accounts without
@@ -677,7 +678,8 @@ rules are in the [implementation table](#implementation-boundaries).
   if the item previously required approval or excluded those bots.
   **Review existing Dashlane and 1Password bot access too.** Even
   without saved links, these grants now let bots on Computer use Auto
-  sign in without asking in private direct chats. Review saved Auto
+  sign in without asking in direct chats, private groups and answers to
+  [people in Discord or Slack](#people-in-channels). Review saved Auto
   grants too. Both can now [fill the page directly](#which-forms-work),
   making the values available to scripts before any submission.
   If you named a custom reader `dcli`, [move it to a new kind](#browsing-dashlane)
@@ -888,7 +890,8 @@ rules are in the [implementation table](#implementation-boundaries).
   an eligible saved item explicitly and can't ask. Ask grants aren't
   upgraded. **With `login` an existing automatic grant or trusted site also
   submits** what it fills, up to three steps in one call, each checked again.
-- **Automatic selection.** Only in the user's private direct turn,
+- **Automatic selection.** Only in the user's private direct turn or an answer
+  to a [person in Discord or Slack](#people-in-channels),
   without `item_id` or `choose_login:true`, after complete discovery finds
   exactly one eligible match across saved items and live logins, including
   [trusted ones](#trusted-sites). This lookup is always fresh. With a proposed
@@ -899,7 +902,8 @@ rules are in the [implementation table](#implementation-boundaries).
   HTTPS origin, or a site trusted for that login, with compatible fields
   in the bound default-browser snapshot. A password requires a password
   input, not merely a plausible label. No automatic saving. Otherwise
-  ask the user; an exact match needs no second approval. A page can
+  ask the user; an exact match needs no second approval. In Discord and Slack
+  there is no form, so the request is `forbidden` and nothing waits. A page can
   steer a bot into exercising a grant. Restrict bots, sites and lifetimes.
   Revocation can't recall values already sent or end a site session.
 - **Storage.** The [engine key](#engine-secret-key) protects saved local
@@ -951,8 +955,10 @@ retained history can't be ruled out. New bots start unprotected.
 
 - While locked, neither the bot nor a viewer can use a protected profile.
   This doesn't stop the site, close tabs or clear cookies.
-- Otherwise the bot needs the user's own private direct chat or an
-  eligible scheduled prompt there.
+- Otherwise the bot needs the user's own private direct chat, an
+  eligible scheduled prompt there, or an answer to a person in Discord or Slack
+  with app tools on. **Those people can so reach whatever the bot is signed in
+  to**, on Auto without anyone being asked.
 - **Computer use** governs every ordinary `/browser` action. Auto lets
   the bot navigate, click, fill and scroll without asking, even on
   signed-in sites. Manual asks for each action, including reads. Switching
@@ -994,8 +1000,9 @@ computer.
   from the connection at each use. With the setting on, **a bot added to the
   connection later can type the item too**, and a removed one no longer can.
   Review the linked items before you add a bot.
-- **What each use needs.** The user's private direct chat or an eligible
-  scheduled prompt, Computer use on Auto, an unlocked
+- **What each use needs.** The user's private direct chat, an eligible
+  scheduled prompt, or an answer to a person in Discord or Slack with app tools
+  on, Computer use on Auto, an unlocked
   Vault, an unexpired item with the setting on and granted to this bot, and
   the node's `screen` scope and bot access. Linked items also need their
   provider checks. There is no approval card: without these it is refused,
@@ -1091,7 +1098,8 @@ Targets must be visible, enabled, editable `text`, `password`, `email`,
   check covers where the values are filled, not where they end up.
 - <a id="fill-and-submit"></a>**Fill and submit** (`/secrets` `login`,
   [ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md), proposed).
-  Only in the user's private direct turn with Computer use on Auto, on fill
+  Only in the user's private direct turn, or in an answer to a person in Discord
+  or Slack where no form is needed, with Computer use on Auto, on fill
   targets that the service marks as `username`, `password` or `otp`. These
   marks are a heuristic from names, labels and addresses, in English and
   Korean. Each is filled at most once per call, and a call ends when the
@@ -1341,7 +1349,8 @@ browsing, including field discovery by ID.
 Without that restriction, any paired device in the workspace and any
 bot granted access to the connection can see metadata across the service
 account's vaults, including unlinked items. Scope the account accordingly.
-In a private direct chat, [bot `catalog` lookups](documents.md#agent-tool-secrets)
+In a private direct chat or an answer to a person in Discord or Slack,
+[bot `catalog` lookups](documents.md#agent-tool-secrets)
 return paged names and IDs, then only labels and kinds for fields.
 Both item lists can disclose a Login's uniquely identified username,
 even if identical to the connection label. Never substitute that label,
@@ -1729,14 +1738,18 @@ rules below are drafted. Operations and examples are in
   restart drops them. A change has the same records as one from the app,
   such as `settings_changed`.
 - **Who can cause a request.** Only a permitted bot, in a turn that answers
-  your own message in the app, in a direct or a group chat. In a group the
+  your own message in the app, in a direct or a group chat, or a person in
+  Discord or Slack on a connection with app tools on. In a group the
   bot that asks needs the permission itself. One that another member brought
   in to answer you may ask too if it has it, and what that member wrote can
   influence it. The engine refuses it in replies
   to connected apps, in scheduled and check-back turns, and in work another
-  bot handed over with `/bots`. People on Discord or Slack can cause the two
-  requests under [MCP setup](#mcp-setup-without-a-card) and no others;
-  platform bots and webhook senders none. Within your own turn, the AI is
+  bot handed over with `/bots`. **Everyone the bot answers in Discord or Slack
+  can cause every request that you can** (proposed
+  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)); what
+  asks waits under "Channel approvals". Platform bots and webhook senders can
+  cause none. The answer to a request you approve can reach everyone in the
+  channel. Within your own turn, the AI is
   told to ask only for what you
   want in your current message. That is guidance, which text it reads there
   can get around; the approval is what stands against it.
@@ -1744,10 +1757,7 @@ rules below are drafted. Operations and examples are in
   `/manage` with `/skill` without asking. It is a fixed text of the engine
   with nothing from your setup in it. A bot without the permission can read
   it too and gains nothing by it. What is really set up it learns only
-  through an approved read. The same holds for `channel-setup`, the guide to
-  the two requests that are possible from Discord and Slack
-  ([ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md),
-  proposed): the engine checks those requests whether or not it was read.
+  through a read that was approved or needs no card.
 - **Actions in the app** (`local`) run only in the page that approved, from
   a fixed list, such as the theme, the layout of the chat list, the model
   for a chat on that page, the floating screen, or opening a chat or a
@@ -1783,7 +1793,8 @@ settings, and that connecting work from Discord too. The limits are drafted.
   can steer later calls to the wrong ID. Set **MCP setup** to Manual to
   review each request. No other integration operation skips approval:
   assigning bots, removing accounts, sign-in and credentials still ask.
-  No channel can request these reads or renames.
+  People the bot answers in Discord or Slack can have it do both as well, and
+  read the result there.
 - **Set to Auto before ADR 0144?** Then it counted in Discord and Slack only
   for your confirmed account. Since the upgrade it counts there for everyone
   the bot answers; set it to Manual if you do not want that.
@@ -1798,12 +1809,13 @@ settings, and that connecting work from Discord too. The limits are drafted.
   request waits for that one sign-in, and once it is saved the same reply may
   use the server's tools at once, under the "MCP tools" approval. To prevent
   that, stop the reply before you sign in.
-- **From Discord and Slack** an allowed person can have the answering bot ask
-  to add a server for that bot alone, and to sign in to one it already has.
-  **On Auto, adding needs no card there either, whoever asks**
-  ([ADR 0144](adr/0144-discord-learning-without-account-linking.md),
+- **From Discord and Slack** the same runs without a card, **whoever asks**
+  ([ADR 0144](adr/0144-discord-learning-without-account-linking.md) and
+  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md),
   proposed): anyone the bot answers can then connect it to a server of their
-  own, and with "MCP tools" on Auto it may send that server what it knows.
+  own, or give your servers to other bots, and with "MCP tools" on Auto the bot
+  may send a server what it knows. A server added without naming bots is for
+  the answering bot alone.
   Set "MCP setup" on Manual for a bot that strangers can write to. On Manual
   such requests wait for you under "Channel approvals": read who may be asking
   before you approve, and turn "Manage Croffle" off for a bot in a channel
@@ -3621,9 +3633,15 @@ users see is in [documents.md](documents.md#recall-notes-and-other-chats).
   after clearing them. This doesn't affect continuation or history lookup
   in that chat. Archiving is no protection.
 - **Who gets it.** Only the turn of a user's message in such a chat. Groups,
-  shared rooms, channels, connected apps, schedules and handoffs get
+  shared rooms, webhooks, connected apps, schedules and handoffs get
   neither automatic excerpts nor `recall`. `/history` `search` and `read`
   stay in the current chat.
+- **People in Discord and Slack can have the bot use `recall`** (proposed
+  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)), with app
+  tools on. No excerpts come by themselves there. What the bot repeats from
+  your private chats is then read by everyone in the channel, and stays at
+  Discord or Slack. It is `forbidden` for a sender from whom the connection
+  withholds MEMORY or USER, and for everyone while the bot's switch is off.
 - **Learned notes can hold others' words.** Capture also learns from
   [answered Discord conversations](channels.md#what-the-bot-learns-from-discord)
   and from chats of connected apps, so a topic note can carry text from
@@ -3677,7 +3695,8 @@ or keep every secret out of the log.
 
 ### Provider web search
 
-- **Before launch.** Only paired users' own direct and bot group chats
+- **Before launch.** Only paired users' own direct and bot group chats and
+  answers to [people in Discord or Slack](#people-in-channels) with app tools on
   qualify, and only with the acting bot's effective Computer use on Auto
   ([scope and fallback](ai-engines.md#provider-web-search)). Manual
   disables the provider tools. They do not pass through the engine's
@@ -4022,7 +4041,8 @@ Chat notes) and in [documents.md](documents.md).
   something it read can still propose a harmful identity, so read the
   approval before granting it. In auto mode the change is written at
   once. A SOUL edit can also explicitly [rename the bot](documents.md#agent-tool-doc)
-  in response to a device user's own private direct chat, under the
+  in response to a device user's own private direct chat, or to a person the
+  bot answers in Discord or Slack with app tools on, under the
   same policy. The model judges intent. Other turns with SOUL access
   can change the persona but cannot use that field to change the bot's
   display name.
@@ -5211,8 +5231,11 @@ multi-bot rosters or batches through `/api/people/exchange`.
 ### Asking a bot
 
 - **From a private turn.** The [`/friends` tool](documents.md#agent-tool-friends)
-  is for a person's direct app turn with one bot, not a group, handoff,
-  scheduled turn, channel, connected app or shared-room generation.
+  is for a person's direct app turn with one bot, a turn of a member of a
+  private group, or an answer to a person in
+  Discord or Slack with app tools on, where the question waits under "Channel
+  approvals". Not for a guest, handoff,
+  scheduled turn, webhook, connected app or shared-room generation.
   Listing targets can disclose eligible contacts and bot identities
   to the sending model. Each bot must be shared with the other person
   in Friends. Check both identities and the exact question before
@@ -5863,17 +5886,42 @@ that webhooks are one-off channels; the rules below are drafted. Setup
 and commands are in [channels.md](channels.md). The rooms set through the
 environment ([M5 services](#m5-services)) are separate and unchanged.
 
-- **Who may talk to the bot can act through it.** For a person in Discord or
-  Slack, the owner bot's AI runs in a fresh session with the bot's normal app
-  tools, SOUL, MEMORY, and the USER profile, as long as the connection's
-  settings leave these on, which they do at first
-  ([ADR 0129](adr/0129-open-memory-and-full-context-by-default.md), proposed).
-  What limits prompt injection then is the bot's grants and approvals, not the
-  wording of the prompt. With app tools off, the answer has no tools but the
-  lookups below. Webhooks and other bots never get tools, SOUL, MEMORY, or
-  USER, and no answer gets the bot's other chats as context. The engine posts
-  the answer to a place fixed by the rules, not by the model; an injected bot
-  can still write something wrong or rude in that room.
+- <a id="people-in-channels"></a>**Everyone the Access tab lets in acts with
+  the bot's full reach** (proposed
+  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)). A person
+  in Discord or Slack can have the bot do what it may do for you in a private
+  direct chat in the app, as long as app tools are on for the connection, which
+  they are at first. **All nine approvals are Auto by default, so nobody is
+  asked.** With **Everyone** on, this includes guests, people of other
+  companies in shared Slack channels, and whoever joins the Discord server.
+  Existing connections with app tools on get this with the upgrade.
+  - *What they can cause:* commands and files on your nodes, control of a
+    screen, the browser with its sign-ins, sign-ins with a Vault login that is
+    allowed without asking, MCP servers and app accounts, changes to croffle,
+    schedules, work for other bots, reads of every channel the connection
+    allows, and a search in your other private chats with the bot.
+  - *Who sees the result:* everyone who can read the channel. An answer can
+    show there what was said in another channel or in your private chats.
+  - *Prompt injection:* text the bot reads, such as a customer's email in an
+    alert, a web page or an older message, can try to steer it, now with more
+    within its reach. Telling the bot to treat it as data is guidance. What
+    limits it is the bot's grants and approvals.
+  - *[Narrow it](channels.md#narrow-it):* list people under **Access**, set the
+    bot's approvals to Manual, turn off app tools, or take away grants: nodes,
+    MCP servers, app accounts, Vault items, other channels, "Manage Croffle",
+    and memory and profile. On Manual a request waits under "Channel
+    approvals", and one fixed notice per answer says so in the conversation
+    without naming it. Read who may be asking before you approve.
+- **What stays different in channels** (same ADR). Webhooks and other bots
+  never get tools, SOUL, MEMORY, or USER. `/ask`, forms, `/images`, `/room` and
+  `/thread` need the app's chat; a secure request that would need a form is
+  `forbidden`. What a schedule or another bot brings later is not posted by
+  itself. Direct messages and private threads of others stay unreadable.
+  With app tools off, an answer has no tools but the lookups below. No answer
+  gets the bot's other chats as context by itself. The AI runs in a fresh
+  session, and the engine posts the answer to a place fixed by the rules, not
+  by the model; an injected bot can still write something wrong or rude there,
+  or in another channel where it has **Send**.
 - **One read-only lookup in Slack**
   ([ADR 0106](adr/0106-progress-in-slack-and-early-threads-in-discord.md),
   proposed). While it answers a person in Slack with **Keep up while
@@ -5883,8 +5931,8 @@ environment ([M5 services](#m5-services)) are separate and unchanged.
   The engine checks the connection again and returns only what that answer
   may quote anyway, as untrusted text, without MEMORY or USER, at most
   twice per answer. Text that looks like it holds a credential is not
-  returned. Any other action is refused before it reaches the tools of the
-  app, and a run that keeps calling is ended. Turn the setting off to leave
+  returned. With app tools off, any other action is refused before it reaches the
+  tools of the app, and a run that keeps calling is ended. Turn the setting off to leave
   only the next item, if you turned that on. Discord, webhooks, and other
   bots never have it.
 - **Platform history and stored messages**
@@ -5898,24 +5946,30 @@ environment ([M5 services](#m5-services)) are separate and unchanged.
   available without a grant to the current answering bot on existing and new
   managed Discord and Slack connections; no other bot can use it, even if
   allowed to send, react, or read platform history:
-  - **Read platform history**, for answers to people there. The engine fixes
-    the place to the channel, thread, or direct conversation of the question;
-    a request that names a place is refused. If a question in a thread is
-    answered in the channel, nothing is read. At most four reads per answer,
-    and none for other bots or webhooks. New connections start with this
+  - **Read platform history**, for answers to people there that name no
+    channel. The engine fixes
+    the place to the channel, thread, or direct conversation of the question.
+    If a question in a thread is
+    answered in the channel, nothing is read. At most four such reads per
+    answer, and none for other bots or webhooks. New connections start with this
     on; existing settings stay as saved.
-  - **Read history**, for a bot you ask in the app: every channel the
+  - **Read history**, for a bot you ask in the app, and for people who ask it
+    in Discord or Slack with app tools on: every channel the
     connection allows, never direct messages or private threads on Discord,
-    and without asking you first. This is platform history, not `recent`.
+    and without asking you first. The limit of four does not count here. This is
+    platform history, not `recent`. **So someone in one channel can have the bot
+    tell what was said in another, also one they cannot open themselves.** The
+    same goes for `recent`, which no grant controls: keep such a channel out
+    under **Access**.
 
   *Think about the past before you add a connection,* and turn off what you
   do not want ([how](channels.md#read-older-messages)). In a channel the bot
   otherwise leaves out what other people asked it. These reads cover what
   everybody in that channel wrote, the bot's answers to them included, and
   hand it to your AI vendor. Anyone the bot answers there can ask about it,
-  also someone from whom the platform hides older messages. In the app the
+  also someone from whom the platform hides older messages. The
   text reaches a bot that has its other tools, so hidden instructions in it
-  matter more than in a channel; it is only marked as untrusted.
+  matter; it is only marked as untrusted.
 
   The **Access** lists and platform-history switches for other bots and
   webhooks hold for what is read too. Text that looks like a credential and
@@ -5943,8 +5997,9 @@ environment ([M5 services](#m5-services)) are separate and unchanged.
   only from retained croffle bot posts. These hints disclose where there was
   activity, not who wrote what. They grant no access. A changed connection
   stops delivery, including the fallback.
-  Isolated replies to outside messages cannot browse channels or follow
-  a thread from another question.
+  People who ask in Discord or Slack can have the bot do this too, with app
+  tools on. Answers without them, and those to other bots, cannot browse
+  channels or follow a thread from another question.
 - **Progress shows steps, not content.** In a Slack thread everybody sees
   the fixed step names of the engine, never the question, what was read, or
   unfinished text. The answer is added after the check for credentials and
@@ -5996,8 +6051,7 @@ environment ([M5 services](#m5-services)) are separate and unchanged.
   to get an answer also gets the answering bot's normal app tools, within its
   existing bot/node grants and approval settings. Prompt injection or misuse
   can cause costly or harmful actions; tools do not bypass grants or approvals.
-  App-only `/ask` and `/friends` remain unavailable, `/manage` too but for
-  [two MCP requests](#mcp-setup-without-a-card), and channel turns use a
+  Channel turns use a
   fresh provider session without replaying tools after the first non-lookup
   call. Gated actions show a normal approval card in the paired app, without
   exposing the channel transcript. Platform bots and webhooks never get app
@@ -6085,8 +6139,10 @@ environment ([M5 services](#m5-services)) are separate and unchanged.
 - **Alerts are outside text.** A new connection also reads other bots,
   webhooks, and edits. An alert can contain what a stranger wrote, such as
   a web address or an error text, and it can be wrong or made to mislead.
-  It is quoted as untrusted, starts no answer, gets no notes, and cannot
-  make the bot act. But the bot may repeat or believe it, so do not take
+  It is quoted as untrusted, starts no answer with tools, and gets no notes.
+  But when a person then writes to the bot, it reads the alert with
+  [its full reach](#people-in-channels), and hidden instructions can try to make
+  it act. It may also repeat or believe it, so do not take
   "it is resolved" as proof. Answering other bots is off, because two bots
   can keep each other busy at your cost. Even when it is on, only a mention
   counts, and the bots of other croffle connections are never answered.
@@ -6632,6 +6688,10 @@ owner decision or a requirement.
   ([ADR 0104](adr/0104-the-ai-manages-croffle-itself.md)).
 - Whether `CROFFLE_PUBLIC_HOOKS` stays
   ([ADR 0076](adr/0076-channel-connections-owned-by-one-bot.md)).
+- Whether chosen bots or webhooks may start an answer with tools, and whether
+  results of `/schedule` and `/bots` should be posted to the channel they were
+  asked in
+  ([ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)).
 - Whether notes from direct messages in Discord should stay out of shared
   channels, and whether people there should be told that the bot remembers
   ([ADR 0144](adr/0144-discord-learning-without-account-linking.md)).

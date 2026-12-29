@@ -576,8 +576,10 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   call, from [built-in guides](documents.md#built-in-guides). A
   Codex chat resumed from before keeps the longer description it was started
   with, which still holds. Discord and Slack answers with app tools do not get
-  the memory skill; their own short tool description names the guides
-  ([ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md),
+  the memory skill; their own short tool description names the guides, the same
+  as in the app
+  ([ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md) and
+  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md),
   proposed). Active skills
   of the bot travel separately, as a `<croffle-skills>` block before
   the user's message on every chat turn while one is active. After it, a
