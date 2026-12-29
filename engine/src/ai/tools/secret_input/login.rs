@@ -5,7 +5,8 @@
 //! It adds no permission of its own. Every look is an ordinary `/browser`
 //! snapshot, and every step is a request like one the bot makes itself, with
 //! its own lookup, trust, card, decision, dispatch, and record. What the user
-//! allowed for one step or site counts for no other.
+//! allowed for one step counts for the later ones only if they said so on its
+//! card, and never for another site.
 //!
 //! The fields may be in a frame of the page. Then its origin, not that of the
 //! page, is the one looked up, asked for and recorded.
@@ -24,7 +25,7 @@ use url::Url;
 
 use super::super::browser::{self, walls};
 use super::super::focus::{self, DirectTarget};
-use super::{Caller, Context, Focus, Form, Source, can_auto, private_browser, recorded};
+use super::{Caller, Context, Focus, Form, Pick, Source, can_auto, private_browser, recorded};
 use crate::Fault;
 use crate::nodes::browser::{Private, Target};
 use crate::vault::{self, Item, Role};
@@ -270,14 +271,13 @@ pub(super) async fn run(
             let site = page.site.as_deref();
             let account = account.clone();
             let form = form(caller, &origin, site, &step, &items, account, page.submit)?;
-            Box::pin(recorded(
-                context,
-                focus,
-                source,
-                Arc::new(form),
-                choose_login,
-            ))
-            .await
+            // The user chooses once if they let that count for the next steps.
+            let pick = match choose_login {
+                false => Pick::IfNeeded,
+                true if progress.entered.is_empty() => Pick::Now,
+                true => Pick::OncePerSignIn,
+            };
+            Box::pin(recorded(context, focus, source, Arc::new(form), pick)).await
         };
         let stop = match outcome.await {
             Ok("submitted") => None,

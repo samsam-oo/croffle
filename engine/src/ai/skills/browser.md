@@ -136,7 +136,8 @@ In a private direct app chat, for a task of the user's:
 
 Call it directly. Never ask for permission, an account or a password in
 chat or `/ask`. Usually send nothing else: on Auto one matching login can be
-used at once, otherwise the card asks the user.
+used at once, otherwise the card asks the user. After they approved an account,
+later steps there may go on without asking; do nothing different.
 
 **Propose the account** only when the user wants a particular or different one,
 or this chat, USER or MEMORY names one for this site: add

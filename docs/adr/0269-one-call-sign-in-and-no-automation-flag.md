@@ -22,6 +22,8 @@
   items 2 to 4, 6 and 7 also cover fields in a single sign-in frame.
 - Extends [0116](0116-the-ai-asks-the-user-with-ask.md) (proposed) by one
   more field on a `single_select`.
+- Proposed amendment: [0270](0270-one-approval-per-sign-in-and-cached-login-names.md)
+  lets consent for one step cover the next ones for 10 minutes (item 4).
 
 ## Context
 

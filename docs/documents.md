@@ -36,8 +36,9 @@
   [ADR 0245](adr/0245-live-dashlane-logins.md),
   [ADR 0248](adr/0248-automatic-secure-login.md),
   [ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md),
-  [ADR 0258](adr/0258-direct-secure-fill.md) and
+  [ADR 0258](adr/0258-direct-secure-fill.md),
   [ADR 0259](adr/0259-one-time-login-for-another-site.md),
+  [ADR 0270](adr/0270-one-approval-per-sign-in-and-cached-login-names.md),
   and for `/manage` in
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md), with its
   permission per bot in
@@ -2070,7 +2071,10 @@ references or example values. For example:
   `account` and `choose_login`, as in `request` below, for every step. It
   finds the fields, fills and submits them, and goes on with the next step
   at the same origin, each of username, password and code at most once. Each
-  step is a request of its own, with the same lookup, consent and limits.
+  step is a request of its own with the same limits, but the user's approval
+  of one step [can cover the next ones](#one-approval-for-later-steps).
+  With `choose_login` the user chooses at the first step, and that choice can
+  cover the rest of the call.
   Only in a private direct user turn with Computer use on Auto. On Manual
   and in scheduled prompts the answer is an error that names `request`.
   - The answer is `{"status","next"}`, a blank line and the page as a
@@ -2172,7 +2176,7 @@ references or example values. For example:
   as below. Live logins need connection access and compatible snapshot
   targets: `username` can go to a text input named `login`, but `password`
   only to a password input and `otp` only to a compatible code input.
-  Otherwise the user can enter values or choose a match for one request.
+  Otherwise the user can enter values or choose a match.
   For Dashlane, `username` is the login (`text`) or, if absent, the email
   (`email`). Use `password` for the password and `otp` for a current code.
   Never ask for service device keys or a master password.
@@ -2190,25 +2194,38 @@ references or example values. For example:
   /secrets {"op":"request","origin":"https://example.com","title":"Sign in","account":"alex@example.com","fields":[{"id":"password","label":"Password","kind":"password","target":"@fill:1"}]}
   ```
 
-  - The card opens at once, before any 1Password or Dashlane lookup, and
-    asks the user `Sign in as …?`. The one exception is a
+  - The card opens at once and asks the user `Sign in as …?`. The engine
+    looks for the account in 1Password and Dashlane in the background
+    meanwhile. There is no card if an earlier step of this sign-in
+    [covers it](#one-approval-for-later-steps), or for a
     [trusted login](security.md#trusted-sites) with that name: on Auto it
-    is checked first and can be used without asking, unless `choose_login`
-    is set. The card is the question: don't ask it in
+    is checked first and can be used without asking. `choose_login` always
+    asks. The card is the question: don't ask it in
     chat or `/ask` too. Don't browse `catalog` or repeat `search` just to
     find an account. If several are plausible, propose the likeliest.
-  - It is only a proposal. It selects and grants nothing. Apart from that
-    trusted login, nothing is submitted without the user's answer, not even
+  - It is only a proposal. It selects and grants nothing. Apart from those
+    two cases, nothing is submitted without the user's answer, not even
     a sole exact match on Auto. The bot learns neither the match nor the list.
   - 1–200 characters, no outer whitespace or controls. Never an invented
     address, a password, a code or a reference. Refused with `item_id` and
     on schedules. It can go with `choose_login` or `allow_save`.
-  - On a sign-in with several steps, send the same `account` each time.
+  - On a sign-in with several steps, send the same `account` each time. A
+    different one asks the user again.
   - Without a known account, omit it.
+- <a id="one-approval-for-later-steps"></a>**One approval for later steps**
+  (proposed
+  [ADR 0270](adr/0270-one-approval-per-sign-in-and-cached-login-names.md)).
+  When the user approves a login for a username or password step, the card
+  can cover the next steps on the same exact origin in this chat for 10
+  minutes, so a password or code step may open no card. Work as if there
+  were no such approval: the bot isn't told of it and can't ask for it.
+  Search, snapshot and request each step as usual. If it doesn't apply, the
+  card opens. See the [conditions and risks](security.md#next-steps).
 - If the user wants to choose and no account is known, add
   `"choose_login":true` to `request` and omit `item_id`. This opens the
   ordinary interactive form even on Auto with one exact match or a
-  trusted site. Only in a private direct user turn, never on schedules. Keep the
+  trusted site, and ends an approval from an earlier step. Only in a private
+  direct user turn, never on schedules. Keep the
   **actual** page's exact HTTPS origin and fresh targets, not a saved or
   guessed website. Don't set the flag to retry a refusal.
   In any pending form without a specified item, only the paired user

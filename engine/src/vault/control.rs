@@ -51,6 +51,7 @@ pub(super) async fn lock(state: &AppState, device: i64) -> Result<(), Fault> {
     .await?;
     tx.commit().await?;
     state.events.secret_input().cancel_all();
+    state.nodes.login_names().clear();
     Ok(())
 }
 
@@ -75,6 +76,7 @@ pub(super) async fn change(
             state.events.secret_input().cancel_all();
         }
     }
+    state.nodes.login_names().clear();
     Ok(())
 }
 

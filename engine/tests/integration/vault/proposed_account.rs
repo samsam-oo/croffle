@@ -1,6 +1,6 @@
 //! The bot may propose the account to sign in with. Unless the user trusts it
-//! for the site, the card opens before any password manager is asked, and
-//! only the user's own search finds logins.
+//! for the site, the card opens before any password manager has answered.
+//! What is looked up meanwhile shows only in the user's own search.
 
 use super::*;
 
@@ -16,6 +16,12 @@ fn searching(form: &Form) -> Value {
     let mut body = browse_others(form);
     body["query"] = json!(ACCOUNT);
     body
+}
+
+/// Answers the lookup that starts with the card.
+async fn ahead(link: &mut Node, rows: &Value) {
+    exact(link, rows).await;
+    others(link, Some(ACCOUNT), &json!({"entries":[]})).await;
 }
 
 /// The fixture login as the reader names it with this username.
@@ -53,7 +59,6 @@ async fn the_card_opens_without_a_reader_and_uses_an_exact_login_the_device_list
                 panic!("only the saved exact login");
             };
             assert_eq!(saved["name"], "Exact");
-            idle(&service, &mut link).await;
 
             // The whole site is listed, and only the proposed account shown.
             let mut rows = owned_by(ACCOUNT);
@@ -61,9 +66,16 @@ async fn the_card_opens_without_a_reader_and_uses_an_exact_login_the_device_list
                 "id":format!("{TEAM}/{SECOND_LOGIN}/1"),"label":"Fixture Login","username":SECOND_USER
             }));
             let search = searching(&form);
+            // The press waits for the lookup that began with the card.
             let (found, ()) =
                 tokio::join!(device(setup, REQUESTS, Some(&search)), exact(&mut link, &rows));
             assert_eq!(found["unavailable"], false);
+            idle(&service, &mut link).await;
+            // Pressing again asks again.
+            let (again, ()) =
+                tokio::join!(device(setup, REQUESTS, Some(&search)), exact(&mut link, &rows));
+            assert_ne!(again["items"][0]["id"], found["items"][0]["id"]);
+            let found = again;
             let [login] = found["items"].as_array().expect("logins").as_slice() else {
                 panic!("only the proposed account");
             };
@@ -100,6 +112,26 @@ async fn the_card_opens_without_a_reader_and_uses_an_exact_login_the_device_list
             });
             assert_eq!(flow::uses(setup).await, [(false, "submitted".to_owned())]);
             denied(setup, key, REQUESTS, &body).await;
+
+            // A known name can be out of date, but is then never filled.
+            let (form, _) = open(setup, &service).await;
+            let search = searching(&form);
+            let found = device(setup, REQUESTS, Some(&search)).await;
+            idle(&service, &mut link).await;
+            let body = json!({"action":"submit","id":form.id,
+                "item_id":found["items"][0]["id"],"once":true});
+            let mut newer = rows.clone();
+            newer["entries"][0]["id"] = json!(format!("{TEAM}/{LOGIN}/2"));
+            device(setup, REQUESTS, Some(&body)).await;
+            exact(&mut link, &newer).await;
+            assert_outcome(setup, form.call, "failed").await;
+            assert_eq!(flow::uses(setup).await.len(), 1);
+            // Nor is it known any longer.
+            let (form, _) = open(setup, &service).await;
+            exact(&mut link, &newer).await;
+            let cancel = json!({"action":"cancel","id":form.id});
+            device(setup, REQUESTS, Some(&cancel)).await;
+            assert_outcome(setup, form.call, "cancelled").await;
             idle(&service, &mut link).await;
         },
     )
@@ -119,6 +151,11 @@ async fn other_sites_follow_only_without_an_exact_login_and_still_need_confirmat
             let search = searching(&form);
             let theirs = owned_by(SECOND_USER);
             let mine = owned_by(ACCOUNT);
+            let (found, ()) = tokio::join!(
+                device(setup, REQUESTS, Some(&search)),
+                ahead(&mut link, &theirs)
+            );
+            assert_eq!(found, json!({"items":[],"unavailable":false}));
 
             // A failed exact lookup leaves the answer incomplete.
             let mut broken = theirs.clone();
@@ -170,6 +207,8 @@ async fn other_sites_follow_only_without_an_exact_login_and_still_need_confirmat
             // Cancelling during the first lookup never starts the second.
             let (form, _) = open(setup, &service).await;
             let search = searching(&form);
+            let found = device(setup, REQUESTS, Some(&search)).await;
+            assert_eq!(found["items"].as_array().expect("known logins").len(), 1);
             let cancel = json!({"action":"cancel","id":form.id});
             let action = json!({"action":"logins","origin":SITE});
             tokio::join!(
@@ -242,8 +281,6 @@ async fn a_sign_in_submits_the_login_the_user_found_on_the_card() {
             );
             assert_eq!(card["account"], ACCOUNT);
             assert_eq!(card["submits"], true);
-            idle(&service, &mut link).await;
-
             let rows = owned_by(ACCOUNT);
             let search = searching(&form);
             let (found, ()) =

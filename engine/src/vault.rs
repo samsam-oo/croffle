@@ -19,6 +19,7 @@ use crate::{Fault, guard};
 mod access;
 mod catalog;
 mod control;
+mod inventory;
 mod keys;
 mod logins;
 pub(crate) mod providers;
@@ -32,7 +33,8 @@ pub(crate) use access::{
 };
 pub(crate) use catalog::{Catalog, catalog};
 pub(crate) use control::{require_unlocked, unlocked};
-pub(crate) use logins::{Login, Logins, Role, logins, other_logins};
+pub(crate) use inventory::{Inventory, Names};
+pub(crate) use logins::{Login, Logins, Role, Search, logins, other_logins};
 pub(crate) use store::check_files;
 use store::{Entry, Writer};
 pub(crate) use values::{MAX_TOTAL, Values};

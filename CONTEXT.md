@@ -43,8 +43,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md),
   [0258](docs/adr/0258-direct-secure-fill.md),
   [0259](docs/adr/0259-one-time-login-for-another-site.md),
-  [0260](docs/adr/0260-trusted-sites-for-secure-input.md) and
-  [0265](docs/adr/0265-ask-for-the-account-first.md)):
+  [0260](docs/adr/0260-trusted-sites-for-secure-input.md),
+  [0265](docs/adr/0265-ask-for-the-account-first.md) and
+  [0270](docs/adr/0270-one-approval-per-sign-in-and-cached-login-names.md)):
   Settings → Vault manages items, provider references, grants, a persistent
   lock and Vault key rotation per workspace. Add item starts with Login;
   Item type selects the initial fields. Upgrading removes reusable templates
@@ -108,10 +109,16 @@ tied to a single bot: one node holds separate sessions for several bots.
   Otherwise the form asks; choosing once doesn't save a login.
   `choose_login:true` without an item forces the picker even on Auto.
   If in doubt, the bot proposes an email or username it already knows as
-  `account`. The form then opens before any lookup and asks the user about
+  `account`. The form then opens at once and asks the user about
   that account, even with a sole exact match. Only a matching login the
-  user already trusts can still be used on Auto without asking. After approval the engine looks
-  for that account at the exact site first, then at other sites. The
+  user already trusts, or approved at an earlier step of the same sign-in,
+  can still be used on Auto without asking. Meanwhile the engine looks in
+  the background for that account at the exact site first, then at other
+  sites. For these forms it keeps login names, never values, in memory and
+  reuses them for 5 minutes (proposed 0270). On Auto, one approval of a login can
+  cover the next steps on the same exact origin in that chat for 10 minutes,
+  each of username, password and code at most once. This is not a trusted
+  site, nothing is saved, and the bot isn't told. The
   1Password reader gets details only for logins that may match the search
   text. Not tried with a real 1Password account.
   Only a paired user can ask a pending form without a specified item
@@ -175,7 +182,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   proposed [0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md)):
   `/secrets {"op":"login"}` finds the sign-in fields of the page open in the
   default browser, fills and submits them and goes on with the next step on
-  the same origin. Each step keeps its own lookup, card or automatic use.
+  the same origin. Each step is still a request of its own, but one approval
+  can cover the next ones for 10 minutes (proposed
+  [0270](docs/adr/0270-one-approval-per-sign-in-and-cached-login-names.md)).
   Private direct turns with Computer use on Auto only; elsewhere and for
   unusual forms the bot uses `request` as before. The answer says what to do
   next and never proves a sign-in. Browser answers point out a Google
@@ -3697,7 +3706,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Masked secrets and one-time codes in chat | proposed | Owner direction, 2026-12-29: treat a page after a secure fill as OpenMausBot does (methodology reference only), let one-time codes typed in chat work, and don't hide so much from the AI. [0272](docs/adr/0272-masked-secrets-and-one-time-codes-in-chat.md) drafts masking only filled passwords, browser answers without withheld lines, which codes a bot may ask for and what stays forbidden in chat and on cards. Amends 0079, 0116, 0258, 0261 and 0269 in part. |
 | Secure fill in sign-in frames | proposed | Owner direction, 2026-12-29: fix the sign-in at Apple, whose fields are in a separate frame. [0284](docs/adr/0284-secure-fill-in-sign-in-frames.md) drafts filling the only sign-in frame of a page, by the frame's origin. Amends 0258 and 0269 in part. Open: whether Apple accepts a sign-in in this browser. |
 | One desktop identity for the browser | proposed | Owner direction, 2026-12-28: improve browsing. [0262](docs/adr/0262-one-desktop-identity-for-the-browser.md) drafts one consistent Linux, Windows or Mac desktop per `CROFFLE_BROWSER_PLATFORM`. Amends 0236 item 3. Superseded in part by 0269 (next row). Open: correcting the first request of a tab opened without an opener. |
-| One-call sign-in and no automation flag | proposed | Owner direction, 2026-12-29: hide the automation flag and add sign-in behavior like OpenMausBot (methodology reference only). [0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md) drafts `/secrets` `login`, what submitting may send, sign-in notices and a take-control card. Consent stays per step. Supersedes 0262 item 4 in part; amends 0258 and 0261 in part; extends 0116. Open: whether Google accepts a sign-in at all, and using the user's own Chrome. |
+| One-call sign-in and no automation flag | proposed | Owner direction, 2026-12-29: hide the automation flag and add sign-in behavior like OpenMausBot (methodology reference only). [0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md) drafts `/secrets` `login`, what submitting may send, sign-in notices and a take-control card. Consent per step is amended by 0270 (next row). Supersedes 0262 item 4 in part; amends 0258 and 0261 in part; extends 0116. Open: whether Google accepts a sign-in at all, and using the user's own Chrome. |
+| One approval per sign-in and cached login names | proposed | Owner direction, 2026-12-29: look up and cache login names ahead of time, and don't ask again at the password or code step after an account was approved. [0270](docs/adr/0270-one-approval-per-sign-in-and-cached-login-names.md) drafts names in memory reused for 5 minutes, a lookup that starts with the card, and an approval for the same chat, bot and exact site for 10 minutes. Not tried with a real 1Password account or site. Amends 0243, 0244, 0265 and 0269 in part; trusted sites (0260) unchanged. Open: whether both times suit real use. |
 | Bots in the Settings sidebar | proposed | Owner correction on 2026-12-20 after a screenshot showed the bots as full cards in the right pane ([0056](docs/adr/0056-bots-in-the-settings-sidebar.md)): the bots of "Bot settings" are a branch under it in the left Settings sidebar, not an intermediate list on the right. Drafted, not owner-approved: the collapsed disclosure that opens no page, compact avatar-and-name entries with visible ID and description for duplicate names (numbered instead per the proposed [0083](docs/adr/0083-names-instead-of-internal-ids.md)), choosing a bot showing its page directly with no "Back to bots", the phone's "Back to settings" returning to the expanded list, and search expanding the branch. Amends 0053 item 7 and 0026 item 1 only there; the branch's "Group chats" entry and each bot's "Archived chats" section added by the proposed [0061](docs/adr/0061-archived-chats-in-bot-settings.md) and removed by the proposed [0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md). Open: whether it is accepted as drafted. |
 | M4 app | proposed | Defaults used by the M4 code ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): the engine serves the web UI on one origin; the web client pairs, chats, approves, grants node scopes, views screens, and manages devices; the Tauri shell opens one configured engine origin. Directed by the owner on 2026-12-19: persistent device key storage as recorded in [0007](docs/adr/0007-pairing-and-authentication.md#owner-clarification-2026-12-19-persistent-device-keys). The rest is drafted; the ADR is not accepted. |
 | Device management in the app | proposed | Implemented in M4 as a default ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)): any active device lists devices and revokes any of them, itself included. Whether every device should hold that power is open. |

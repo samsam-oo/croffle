@@ -635,8 +635,11 @@ rules are in the [implementation table](#implementation-boundaries).
 [ADR 0257](adr/0257-onepassword-usernames-and-item-edits.md),
 [ADR 0258](adr/0258-direct-secure-fill.md),
 [ADR 0259](adr/0259-one-time-login-for-another-site.md),
-[ADR 0260](adr/0260-trusted-sites-for-secure-input.md) and
-[ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md) (all proposed)
+[ADR 0260](adr/0260-trusted-sites-for-secure-input.md),
+[ADR 0265](adr/0265-ask-for-the-account-first.md),
+[ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md) and
+[ADR 0270](adr/0270-one-approval-per-sign-in-and-cached-login-names.md)
+(all proposed)
 
 - **Device transport.** Prefer HTTPS. HTTP is allowed only for a local
   client address under [ingress](#implementation-boundaries): loopback,
@@ -683,7 +686,8 @@ rules are in the [implementation table](#implementation-boundaries).
   new listing fields, and snapshots with fill targets that can be submitted
   ([ADR 0269](adr/0269-one-call-sign-in-and-no-automation-flag.md), proposed).
   Older clients can't approve direct fills, or they approve them without
-  submitting. Older
+  submitting. They also ask at every step, since they can't confirm
+  [later steps](#next-steps). Older
   reader nodes don't support `other_logins`, or refuse one with a search
   text ([ADR 0265](adr/0265-ask-for-the-account-first.md), proposed). An
   incomplete list isn't evidence that no other accounts exist.
@@ -696,7 +700,9 @@ rules are in the [implementation table](#implementation-boundaries).
   persists across restarts. It doesn't hide saved metadata, prevent
   deletion, erase keys from memory or recall
   dispatched work. Lock, `unlock`, `rotate_key` and restart invalidate
-  pending forms. A new request needs a new decision.
+  pending forms, end approvals for [later steps](#next-steps) and drop
+  [kept login names](#login-names-in-memory). A new request then needs a
+  new decision.
   Use the current overview's `epoch` for `save_item`, `save_provider`,
   `browse_provider`, `edit_provider_item`, `unlock` and `rotate_key`.
   After a stale request, reload and review before acting.
@@ -706,7 +712,8 @@ rules are in the [implementation table](#implementation-boundaries).
   wait. An explicit item request permits only that item or cancellation.
   Otherwise choose matching item fields or type values. Using a
   saved item interactively requires `once:true` on approval. It
-  grants no future use. On `/api/vault/requests` a direct fill card
+  grants no use beyond the [next steps](#next-steps) of the same sign-in,
+  and those only if confirmed. On `/api/vault/requests` a direct fill card
   includes `direct:true` and each field's actual `input_type` and
   optional `input_name`. Only approval of a direct fill must include
   `direct:true`; omit it on cancellation and for POST cards. A missing
@@ -725,17 +732,21 @@ rules are in the [implementation table](#implementation-boundaries).
 - **Proposed account.** On a private direct user request without `item_id`,
   the bot can propose an `account` (1–200 characters, no outer whitespace
   or controls, checked for secrets).
-  The engine then opens the card without contacting any reader, and even a
-  sole exact match on Auto waits for the user. The only exception is a
-  matching [trusted login](#trusted-sites). `GET /api/vault/requests` shows the text as
+  The engine then opens the card at once, and even a sole exact match on
+  Auto waits for the user. **It starts looking for that account in the
+  background, so 1Password or Dashlane is asked before the user answers.**
+  The only exceptions to the card are a matching
+  [trusted login](#trusted-sites) and an approval from an
+  [earlier step](#next-steps). `GET /api/vault/requests` shows the text as
   `account`; its `items` has only saved exact matches. Schedules can't use
   it. **The text comes from the bot, which a page can mislead**: it proves
   neither that the account exists nor that it belongs to this site. Check
   the destination on the card. It selects and grants nothing, and the bot
   doesn't learn what matched.
 - **Approving the proposed account.** For a step with just a username field,
-  the app submits the approved text as entered by hand, without a lookup.
-  Otherwise it uses `other_logins` below with the account as `query`. On
+  the app submits the approved text as entered by hand, without waiting for
+  the lookup. Otherwise it uses `other_logins` below with the account as
+  `query`, which joins the lookup already running or uses its result. On
   such a card the engine looks for live logins at the exact origin first,
   with `origin` set to it in the reply, and at other sites only if it finds
   none. The app submits without another step only if the reply is complete
@@ -746,6 +757,48 @@ rules are in the [implementation table](#implementation-boundaries).
   without `other_site` or `trust_site`, and `direct:true` for a fill. Only
   the device that asked for the list can use it. A login from a different
   site always needs the separate confirmation below.
+- <a id="next-steps"></a>**Later steps of the same sign-in**
+  ([ADR 0270](adr/0270-one-approval-per-sign-in-and-cached-login-names.md),
+  proposed). One approval can cover the username, password and code of one
+  sign-in. A card offers it with `next_steps:true` in
+  `GET /api/vault/requests`, and says so to the user, only in the user's
+  private direct turn without `item_id`, with Computer use on Auto, for a
+  direct fill of only username and password fields, at most one of each,
+  that fit their inputs.
+  - The answer confirms it with `"next_steps":true`. Without it only this
+    step is covered. The engine refuses `false`, a confirmation that wasn't
+    offered, and one with anything but the proposed `account` on a step for
+    just the username, a live login, or an item saved for this exact site
+    with automatic approval. A login from another site needs the same
+    separate confirmation as below. Typed values are never covered.
+  - It counts only after the browser reported the step as filled or
+    submitted, and is bound to workspace, chat, bot, exact HTTPS origin,
+    Vault epoch and that account or login. It ends 10 minutes after
+    the answer, however many steps follow. Each of username, password and
+    code is used at most once. Later values are read and sent in the name of
+    the device that approved, which must stay active. The turn may come from
+    another paired device of the same person.
+  - A later request uses it without a card only on Auto, for a compatible
+    direct fill without `item_id`, with the same `account` or none. If only
+    a username was approved, the engine needs a complete lookup with exactly
+    one login, a live 1Password one at this exact origin with that verified
+    username, and then stays with it. If that or reading the login fails
+    before anything was sent, the card opens. The approval comes before
+    [site trust](#trusted-sites), which isn't used for that step then.
+  - With `login` a later step is also [submitted](#fill-and-submit), even if
+    the approved card only filled its fields. With `request` it is only filled.
+  - Any other answered form in that chat, approved or cancelled,
+    `choose_login:true`, Vault lock or rotation, a restart and revoking the
+    approving device end it.
+  - It is held in memory only and isn't a [trusted site](#trusted-sites):
+    nothing is saved or listed. Later uses count as automatic in Vault
+    activity and the Inbox notice. The bot isn't told.
+  - **The user doesn't see the later pages before they are filled.** Within
+    those 10 minutes the bot, or a page misleading it, can cause up to two
+    more kinds of field to be filled at that origin, also after another
+    message in that chat. Trust the whole origin, or choose
+    **Enter manually**. Locking Vault stops further use but can't recall
+    values already sent.
 - **Other logins.** `choose_login:true` on a private direct user request
   without `item_id` forces review even on Auto. It doesn't fetch other
   logins. For any pending request without a specified item, only a paired
@@ -770,7 +823,8 @@ rules are in the [implementation table](#implementation-boundaries).
   this request with `item_id`, `once:true`, `other_site` equal to the
   request's actual HTTPS origin, and `direct:true` only for a fill.
   No saving, changed grant, pinned request or schedule. Without separate
-  [site trust](#trusted-sites), no future automatic use.
+  [site trust](#trusted-sites), no automatic use beyond the
+  [next steps](#next-steps) of this sign-in.
   Recheck eligibility, grants and revisions; retain lock, expiry and
   snapshot checks. This overrides **only** the saved website match, not
   the browser destination. A phishing site can retain credentials sent
@@ -790,7 +844,7 @@ rules are in the [implementation table](#implementation-boundaries).
   origin, and its name must be the account or end with ` · ` and the
   account, ignoring case. The engine then makes the same check before
   showing a card and asks if it fails. In every other case with `account`
-  the card opens at once. The
+  the card opens at once, unless an [earlier step](#next-steps) covers it. The
   bot's current access and all field checks still apply. **Trust covers
   every later compatible field, including passwords and codes**, not just
   the fields first approved. If this bot has any trust record for the
@@ -837,8 +891,9 @@ rules are in the [implementation table](#implementation-boundaries).
 - **Automatic selection.** Only in the user's private direct turn,
   without `item_id` or `choose_login:true`, after complete discovery finds
   exactly one eligible match across saved items and live logins, including
-  [trusted ones](#trusted-sites). With a proposed `account`, only a trusted
-  login with that name qualifies. Saved items still need the checks above,
+  [trusted ones](#trusted-sites). This lookup is always fresh. With a proposed
+  `account`, only a trusted login with that name qualifies. An approval for
+  [later steps](#next-steps) is separate. Saved items still need the checks above,
   except that trust replaces the website match. For live 1Password or
   Dashlane logins the connection's bot grant permits use at the exact
   HTTPS origin, or a site trusted for that login, with compatible fields
@@ -1208,8 +1263,10 @@ configuration, **not a secret store**. Put only nonsecret references in
 - **In Settings → Vault**, refresh the list, check the provider and
   location, enter the credentials and grant access to the intended bots.
   Resolve only explicit saved references or fields from a live login
-  chosen for one submission. No background inventory query, sync or
-  import into croffle, cached copy or automatic fallback.
+  chosen for a sign-in. No inventory query on a schedule, sync, import into
+  croffle or automatic fallback. Only a card with a proposed account starts
+  a lookup in the background, and only
+  [login names](#login-names-in-memory) are kept, for a short time.
   The app can't pick a program or change a provider's kind, host or
   setup fields. Choose least privilege at the source; protect the host's
   configuration and installation paths from other users and bots.
@@ -1293,25 +1350,53 @@ item version. Treat titles, usernames and labels as sensitive, untrusted
 data that can reach the AI provider. Keep secrets out of them.
 
 Interactive `search` and secure forms without a specified item each
-check authorized connections on demand. For search, ordinary choices
+check authorized connections on demand, apart from the
+[names kept in memory](#login-names-in-memory). For search, ordinary choices
 and Auto without [site trust](#trusted-sites), a Login's website must
 match the exact HTTPS origin, not just a related domain. Search gives the
 bot matching titles with usernames when available, as in the paired
 user's picker, not identifiers. The paired user or the
 [automatic selection rules](#vault-and-secure-forms) can select a
-live Login for one fill or POST. The engine, not the bot,
+live Login for one fill or POST, and the user also for the
+[next steps](#next-steps) of that sign-in. The engine, not the bot,
 chooses the field references. It checks the selected item version,
 Vault epoch, provider revision and bot and reader access. Nothing is
-linked, imported or granted for future use. A reader failure can leave
+linked, imported or granted beyond that. A reader failure can leave
 the list incomplete. See proposed
 [ADR 0244](adr/0244-live-onepassword-logins-in-secure-forms.md).
+
+<a id="login-names-in-memory"></a>**Login names in memory**
+([ADR 0270](adr/0270-one-approval-per-sign-in-and-cached-login-names.md),
+proposed). For secure forms, the engine keeps the lists of logins it got
+from 1Password and Dashlane and reuses them for 5 minutes after the lookup.
+An older list is never used, but **stays in memory until the next lookup**,
+a lock or a restart. No timer removes it.
+
+- **What is kept.** For each login its internal locator, title and verified
+  username, per workspace, connection revision, Vault epoch, origin and
+  search text. Never values, field references or codes. The list is never
+  written to disk, the database or a log. Someone who can read the engine's
+  memory can read it.
+- **What uses it.** Only the form's own search and the lookup of an approved
+  account at a [next step](#next-steps). Repeating the same search on one
+  card asks the provider again. So do automatic selection, the check of a
+  trusted login, and the bot's `search` and `catalog`. A search that found
+  nothing and left out a 1Password username isn't reused.
+- **It permits nothing.** Bot and reader access, devices and the lock are
+  checked around each use. The provider is read again before and after the
+  values, so an outdated entry can't be filled. If that check finds a change
+  or the item is edited in croffle, the entries of that connection are
+  dropped; lock, unlock and key rotation drop all.
+- A login added or changed at the provider can be missing, or show its old
+  name, until the search is repeated or the 5 minutes are over.
 
 For both readers the private `other_logins` operation takes the same
 canonical HTTPS `origin` as `logins` but lists only active, versioned
 logins **without** an exact match, including a missing website. Neither
 `browse_provider` nor the bot's `catalog` exposes this operation. Only
 the [paired form](#vault-and-secure-forms) can request it, or the engine
-itself to check a [trusted site](#trusted-sites). The bot never sees the
+itself to check a [trusted site](#trusted-sites) or to find a proposed or
+approved account. The bot never sees the
 results. The same reader access rules, output validation and limits apply.
 
 | Field of `other_logins` | Value |

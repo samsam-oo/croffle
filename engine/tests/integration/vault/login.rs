@@ -10,7 +10,7 @@ const OTHER: &str = "https://other.example.com";
 /// The page around a sign-in frame.
 const AROUND: &str = "https://www.example.org";
 
-fn username(target: u8) -> Value {
+pub(super) fn username(target: u8) -> Value {
     json!({"target":format!("@fill:{target}"), "type":"text", "name":"login", "role":"username"})
 }
 

@@ -6,6 +6,9 @@
 - Amends 1Password discovery and grants in
   [0237](0237-vault-and-secure-forms.md) items 2 and 4 and
   [0240](0240-vault-provider-browsing-and-device-approval.md) items 1–4.
+- Proposed amendment: [0270](0270-one-approval-per-sign-in-and-cached-login-names.md)
+  keeps login names for secure forms in the engine's memory and reuses them
+  for 5 minutes. `catalog` stays live, and nothing is synced or imported.
 
 ## Context
 

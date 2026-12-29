@@ -1,6 +1,8 @@
 //! Private `/secrets` calls. A device sends a decision straight to the waiting
 //! call, never via the log. The workspace registry holds only form metadata and
 //! a single-use sender. Dropping the turn drops the registration and receiver.
+//! An answer counts for its own step, and for later ones of the same sign-in
+//! only if the user said so ([`next_steps`]).
 
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -23,14 +25,18 @@ use crate::auth::Auth;
 use crate::config::ApprovalMode;
 use crate::documents::Unique;
 use crate::http::{self, AppState};
+use crate::nodes::Hub;
 use crate::nodes::browser::Secrets;
 use crate::settings::{self, present};
 use crate::vault::trust::{self, Site};
-use crate::vault::{self, Field, Item, Values};
+use crate::vault::{self, Field, Item, Names, Role, Values};
 use crate::{Fault, api, documents, guard};
 
 mod desktop;
 mod login;
+mod next_steps;
+
+use next_steps::{Approval, Approvals};
 
 const WAIT: Duration = Duration::from_secs(300);
 const MAX_PENDING: usize = 32;
@@ -235,6 +241,15 @@ struct Form {
     submits: bool,
 }
 
+/// Whether `account` is the whole account, or the whole name, in the shown
+/// name of a login.
+fn names(login: &str, account: &str) -> bool {
+    login
+        .to_lowercase()
+        .strip_suffix(&account.to_lowercase())
+        .is_some_and(|title| title.is_empty() || title.ends_with(" · "))
+}
+
 fn live_id(id: &str) -> bool {
     id.split_once(':')
         .is_some_and(|(kind, _)| croffle_provider::is_live(kind))
@@ -341,12 +356,54 @@ impl Form {
 
     /// Whether any proposed account is the one this record's login has.
     fn proposes(&self, site: &Site) -> bool {
-        self.account.as_ref().is_none_or(|account| {
-            site.name
-                .to_lowercase()
-                .strip_suffix(&account.to_lowercase())
-                .is_some_and(|title| title.is_empty() || title.ends_with(" · "))
-        })
+        self.account
+            .as_ref()
+            .is_none_or(|account| names(&site.name, account))
+    }
+
+    fn search<'a>(&'a self, device: i64, query: &'a str, names: Names) -> vault::Search<'a> {
+        vault::Search {
+            device,
+            epoch: self.caller.epoch,
+            bot: self.caller.bot,
+            origin: &self.origin,
+            fields: &self.fields,
+            query,
+            names,
+        }
+    }
+
+    /// Whether an answer to this card may also count for the steps after
+    /// it. Nothing follows a code.
+    async fn offers_next_steps(
+        &self,
+        context: &Context<'_>,
+        bound: &FormBinding,
+    ) -> Result<bool, Fault> {
+        Ok(self.item_id.is_none()
+            && bound.compatible
+            && !bound.direct.is_empty()
+            && Role::all(&self.fields).is_some_and(|roles| !roles.contains(&Role::Otp))
+            && can_auto(context).await?)
+    }
+
+    /// Takes the user's earlier approval in this chat, if it covers this step.
+    async fn approval(
+        &self,
+        context: &Context<'_>,
+        bound: &FormBinding,
+    ) -> Result<Option<Approval>, Fault> {
+        if self.item_id.is_some() || !bound.compatible || bound.direct.is_empty() {
+            return Ok(None);
+        }
+        let Some(roles) = Role::all(&self.fields) else {
+            return Ok(None);
+        };
+        if !can_auto(context).await? {
+            return Ok(None);
+        }
+        let pending = context.events.secret_input();
+        Ok(pending.approvals().take(self, &roles))
     }
 
     /// Only the user's earlier trust in the proposed account is worth asking
@@ -395,11 +452,7 @@ impl Form {
             let (saved, live) = vault::other_logins(
                 context.pool,
                 context.nodes,
-                (caller.device, caller.epoch),
-                caller.bot,
-                &self.origin,
-                &self.fields,
-                &site.name,
+                self.search(caller.device, &site.name, Names::Fresh),
             )
             .await?;
             return Ok(self
@@ -494,6 +547,10 @@ enum Permission {
     Automatic(Source),
     /// Earlier consent to use one login from another site at this origin.
     Trusted(Box<Site>),
+    /// The user's choice at an earlier step of this sign-in.
+    Approved {
+        until: Instant,
+    },
     Interactive {
         deadline: Instant,
         /// Set only by a paired device's separate choice to trust the site.
@@ -508,6 +565,8 @@ struct Submission {
     /// The browser also submits what it fills: under an automatic permission
     /// as the form says, else only if the user was told so.
     submits: bool,
+    /// Kept for the steps after this one, once it is filled.
+    next_steps: Option<Box<Approval>>,
 }
 
 enum Reply {
@@ -546,6 +605,10 @@ enum Answer {
         other_site: Option<String>,
         #[serde(default, deserialize_with = "present")]
         trust_site: Option<bool>,
+        /// Also for the next steps of this sign-in. Only on a card that
+        /// offers it; an app that doesn't know it leaves it out.
+        #[serde(default, deserialize_with = "present")]
+        next_steps: Option<bool>,
     },
 }
 
@@ -621,19 +684,29 @@ impl OtherLogins {
     }
 }
 
+/// The user's own search on one card.
+#[derive(Default)]
+struct Picker {
+    /// What was last looked for, found or not.
+    query: Option<String>,
+    listed: Option<OtherLogins>,
+}
+
 struct Card {
     id: String,
     form: Arc<Form>,
     direct: Vec<DirectTarget>,
     logins: vault::Logins,
-    other: tokio::sync::Mutex<Option<OtherLogins>>,
+    /// Its answer may also count for the next steps of this sign-in.
+    next_steps: bool,
+    other: tokio::sync::Mutex<Picker>,
     deadline: Instant,
 }
 
 impl Card {
     /// Reject overlapping searches or an alternate approval during refresh.
     /// Cancellation and ordinary answers never wait on a provider.
-    fn other_choices(&self) -> Result<tokio::sync::MutexGuard<'_, Option<OtherLogins>>, Fault> {
+    fn other_choices(&self) -> Result<tokio::sync::MutexGuard<'_, Picker>, Fault> {
         if self.form.item_id.is_some() {
             return Err(Fault::Invalid);
         }
@@ -646,8 +719,14 @@ struct Waiting {
     send: oneshot::Sender<Reply>,
 }
 
+#[derive(Default)]
+struct Registry {
+    waiting: Mutex<Vec<Waiting>>,
+    approvals: Approvals,
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct Pending(Arc<Mutex<Vec<Waiting>>>);
+pub(crate) struct Pending(Arc<Registry>);
 
 struct Registration<'a> {
     pending: &'a Pending,
@@ -663,14 +742,23 @@ impl Drop for Registration<'_> {
 }
 
 impl Pending {
-    /// Dropping the senders wakes all waiters. Already-claimed answers
-    /// and requests on other workers still have to pass their epoch gates.
+    /// Dropping the senders wakes all waiters. Already-claimed answers,
+    /// approvals in use and requests on other workers still have to pass
+    /// their epoch gates.
     pub(crate) fn cancel_all(&self) {
         self.lock().clear();
+        self.approvals().clear();
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Waiting>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn approvals(&self) -> &Approvals {
+        &self.0.approvals
     }
 
     fn open(
@@ -678,6 +766,7 @@ impl Pending {
         form: Arc<Form>,
         direct: Vec<DirectTarget>,
         logins: vault::Logins,
+        next_steps: bool,
         send: oneshot::Sender<Reply>,
     ) -> Result<Registration<'_>, Fault> {
         let mut random = [0; 16];
@@ -688,6 +777,7 @@ impl Pending {
             form,
             direct,
             logins,
+            next_steps,
             other: Default::default(),
             deadline: Instant::now() + WAIT,
         });
@@ -718,12 +808,14 @@ impl Pending {
             .ok_or(Fault::Conflict)
     }
 
+    /// Whatever the answer, it ends an earlier approval in the chat.
     fn claim(&self, card: &Arc<Card>) -> Result<oneshot::Sender<Reply>, Fault> {
         let mut entries = self.lock();
         let index = entries
             .iter()
             .position(|entry| Arc::ptr_eq(&entry.card, card) && Instant::now() < card.deadline)
             .ok_or(Fault::Conflict)?;
+        self.approvals().end(card.form.caller.session);
         Ok(entries.swap_remove(index).send)
     }
 
@@ -733,6 +825,7 @@ impl Pending {
         form: Arc<Form>,
         direct: Vec<DirectTarget>,
         logins: vault::Logins,
+        next_steps: bool,
     ) -> Result<Option<Reply>, Fault> {
         let (sender, mut receiver) = oneshot::channel();
         let caller = form.caller;
@@ -744,7 +837,7 @@ impl Pending {
         if caller.lock_turn(&mut tx).await? != Source::User {
             return Err(Fault::Forbidden);
         }
-        let registration = self.open(form, direct, logins, sender)?;
+        let registration = self.open(form, direct, logins, next_steps, sender)?;
         tx.commit().await?;
         loop {
             tokio::select! {
@@ -796,6 +889,9 @@ struct View<'a> {
     /// A direct fill that is submitted, too.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     submits: bool,
+    /// The answer may also cover the next steps of this sign-in.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    next_steps: bool,
     allow_save: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     account: Option<&'a str>,
@@ -859,6 +955,7 @@ async fn list(state: &AppState, device: i64) -> Result<Response, Fault> {
             fields,
             direct: !card.direct.is_empty(),
             submits: form.submits,
+            next_steps: card.next_steps,
             allow_save: form.allow_save,
             account: form.account.as_deref(),
             item_id: form.item_id.as_deref(),
@@ -883,6 +980,49 @@ struct OtherListing<'a> {
     unavailable: bool,
 }
 
+/// Logins for a card's search: with a proposed account the site's own ones
+/// first, and only if there is none those of other sites. Readers have few
+/// slots, so never ask both at once. `wanted` tells before the second lookup
+/// whether anyone still waits for it.
+async fn find_logins(
+    pool: &PgPool,
+    nodes: &Hub,
+    search: vault::Search<'_>,
+    exact_first: bool,
+    wanted: impl Fn() -> Result<(), Fault>,
+) -> Result<(Vec<Item>, vault::Logins), Fault> {
+    let mut incomplete = false;
+    let mut unnamed = false;
+    if exact_first {
+        let exact = vault::logins(pool, nodes, search).await?;
+        if !exact.entries.is_empty() {
+            return Ok((Vec::new(), exact));
+        }
+        incomplete = exact.unavailable;
+        unnamed = exact.unnamed;
+        wanted()?;
+    }
+    let (saved, mut others) = vault::other_logins(pool, nodes, search).await?;
+    // A login without its username may be the one searched for. Don't
+    // claim that there is none.
+    unnamed |= others.unnamed;
+    others.unavailable |= incomplete || (unnamed && saved.is_empty() && others.entries.is_empty());
+    Ok((saved, others))
+}
+
+/// Looks for the proposed account while the user reads the card, which opens
+/// without a reader. Their search and the next step find what it found, so
+/// it goes on when the card closes. It permits nothing by itself.
+fn look_ahead(context: &Context<'_>, form: Arc<Form>) {
+    let (pool, nodes) = (context.pool.clone(), context.nodes.clone());
+    tokio::spawn(async move {
+        if let Some(account) = &form.account {
+            let search = form.search(form.caller.device, account, Names::Known);
+            let _ = find_logins(&pool, &nodes, search, true, || Ok(())).await;
+        }
+    });
+}
+
 async fn other_logins(
     state: &AppState,
     device: i64,
@@ -898,47 +1038,19 @@ async fn other_logins(
     }
     let pending = state.events.secret_input();
     pending.find(&card.id)?;
-    let device_epoch = (device, caller.epoch);
-    let lookup = async {
-        let mut incomplete = false;
-        let mut unnamed = false;
-        if form.account.is_some() {
-            // This card opened without asking any reader, so its own site
-            // comes first. Readers have few slots: never ask both at once.
-            let exact = vault::logins(
-                &state.pool,
-                &state.nodes,
-                device_epoch,
-                caller.bot,
-                &form.origin,
-                &form.fields,
-                query,
-            )
-            .await?;
-            if !exact.entries.is_empty() {
-                return Ok((Vec::new(), exact));
-            }
-            incomplete = exact.unavailable;
-            unnamed = exact.unnamed;
-            pending.find(&card.id)?;
-        }
-        let (saved, mut others) = vault::other_logins(
-            &state.pool,
-            &state.nodes,
-            device_epoch,
-            caller.bot,
-            &form.origin,
-            &form.fields,
-            query,
-        )
-        .await?;
-        // A login without its username may be the one searched for. Don't
-        // claim that there is none.
-        unnamed |= others.unnamed;
-        others.unavailable |=
-            incomplete || (unnamed && saved.is_empty() && others.entries.is_empty());
-        Ok::<_, Fault>((saved, others))
-    };
+    // Asking for the same again means that what was found is not enough.
+    let query = query.trim();
+    let again = choices.query.as_deref() == Some(query);
+    choices.query = Some(query.to_owned());
+    let names = if again { Names::Fresh } else { Names::Known };
+    // A card with a proposed account opened without its own site's logins.
+    let lookup = find_logins(
+        &state.pool,
+        &state.nodes,
+        form.search(device, query, names),
+        form.account.is_some(),
+        || pending.find(&card.id).map(drop),
+    );
     let (saved, logins) = time::timeout_at(card.deadline, lookup)
         .await
         .map_err(|_| Fault::Conflict)??;
@@ -956,7 +1068,7 @@ async fn other_logins(
     if !Arc::ptr_eq(&pending.find(&card.id)?, card) {
         return Err(Fault::Conflict);
     }
-    *choices = Some(OtherLogins {
+    choices.listed = Some(OtherLogins {
         device,
         saved: listing
             .items
@@ -1002,11 +1114,13 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                 submits,
                 other_site,
                 trust_site,
+                next_steps,
                 ..
             } => {
                 if direct != (!card.direct.is_empty()).then_some(true)
                     || submits.is_some_and(|submits| !submits || !card.form.submits)
                     || trust_site.is_some_and(|trust| !trust || other_site.is_none())
+                    || next_steps.is_some_and(|next| !next || !card.next_steps)
                 {
                     return Err(Fault::Invalid);
                 }
@@ -1025,7 +1139,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                         return Err(Fault::Invalid);
                     }
                     choices = card.other_choices()?;
-                    let listed = choices.as_ref().ok_or(Fault::Invalid)?;
+                    let listed = choices.listed.as_ref().ok_or(Fault::Invalid)?;
                     let id = item_id.ok_or(Fault::Invalid)?;
                     let selection = listed.select(device, id, other_site.is_some())?;
                     if trust_site.is_some() {
@@ -1035,15 +1149,17 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                 } else {
                     form.decision(&card.logins.entries, values, item_id, save, once)?
                 };
-                if let Decision::Use(Selection::Saved(id)) = &decision
-                    && !form
-                        .items(&state.pool)
-                        .await?
-                        .iter()
-                        .any(|item| item.id == *id)
-                {
-                    return Err(Fault::Invalid);
+                let mut items = Vec::new();
+                if let Decision::Use(Selection::Saved(id)) = &decision {
+                    items = form.items(&state.pool).await?;
+                    if !items.iter().any(|item| item.id == *id) {
+                        return Err(Fault::Invalid);
+                    }
                 }
+                let next_steps = match next_steps {
+                    Some(_) => Some(Approval::new(form, device, &decision, &items)?),
+                    None => None,
+                };
                 Reply::Submit(Submission {
                     device,
                     decision,
@@ -1052,6 +1168,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
                         remember,
                     },
                     submits: submits.is_some(),
+                    next_steps: next_steps.map(Box::new),
                 })
             }
         };
@@ -1133,11 +1250,15 @@ async fn search(
         vault::logins(
             context.pool,
             context.nodes,
-            (caller.device, caller.epoch),
-            caller.bot,
-            origin,
-            &[],
-            "",
+            vault::Search {
+                device: caller.device,
+                epoch: caller.epoch,
+                bot: caller.bot,
+                origin,
+                fields: &[],
+                query: "",
+                names: Names::Fresh,
+            },
         )
         .await?
     } else {
@@ -1206,6 +1327,15 @@ fn search_result(
     answer
 }
 
+/// How far a request got with the browser.
+#[derive(Default)]
+struct Dispatch {
+    /// The browser may have the values from here on.
+    begun: bool,
+    /// The activity record, once it does.
+    position: Option<i64>,
+}
+
 /// Whether the browser submitted the inputs it filled.
 async fn submit(
     context: &Context<'_>,
@@ -1213,26 +1343,27 @@ async fn submit(
     form: &Form,
     binding: &str,
     submission: Submission,
-    dispatched: &mut Option<i64>,
+    dispatch: &mut Dispatch,
 ) -> Result<bool, Fault> {
     let Submission {
         device,
         decision,
         permission,
         submits,
+        next_steps,
     } = submission;
     let pool = context.pool;
     let bot = context.bot;
-    let expected = match &permission {
-        Permission::Automatic(source) => *source,
-        Permission::Trusted(_) => Source::User,
-        Permission::Interactive { deadline, .. } => {
-            if Instant::now() >= *deadline {
-                return Err(Fault::Conflict);
-            }
-            Source::User
-        }
+    let (expected, deadline) = match &permission {
+        Permission::Automatic(source) => (*source, None),
+        Permission::Trusted(_) => (Source::User, None),
+        Permission::Approved { until } => (Source::User, Some(*until)),
+        Permission::Interactive { deadline, .. } => (Source::User, Some(*deadline)),
     };
+    let expired = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
+    if expired() {
+        return Err(Fault::Conflict);
+    }
     if form.caller.live(pool, device).await? != expected {
         return Err(Fault::Forbidden);
     }
@@ -1295,6 +1426,8 @@ async fn submit(
                             .await?
                     }
                     None => {
+                        // Only a pick without the user has to be the sole match.
+                        let automatic = matches!(permission, Permission::Automatic(_));
                         login
                             .resolve(
                                 pool,
@@ -1365,7 +1498,9 @@ async fn submit(
         Permission::Automatic(_) if form.item_id.is_none() => {
             trust::recheck_empty(&mut tx, bot, &form.origin).await?;
         }
-        Permission::Automatic(_) | Permission::Interactive { remember: None, .. } => {}
+        Permission::Automatic(_)
+        | Permission::Approved { .. }
+        | Permission::Interactive { remember: None, .. } => {}
     }
     // Roll back the use alert if the turn ended, the grant expired or
     // the browser couldn't accept the request.
@@ -1374,11 +1509,10 @@ async fn submit(
         return Err(Fault::Forbidden);
     }
     vault::check_expiry(expires_at)?;
-    if let Permission::Interactive { deadline, .. } = &permission
-        && Instant::now() >= *deadline
-    {
+    if expired() {
         return Err(Fault::Conflict);
     }
+    dispatch.begun = true;
     focus.submitted_form();
     let (written, sent) = oneshot::channel();
     let submitted = context.nodes.dispatch_secrets(
@@ -1401,7 +1535,7 @@ async fn submit(
     })
     .await
     .map_err(|_| Fault::Unavailable)??;
-    *dispatched = Some(position);
+    dispatch.position = Some(position);
     let submitted = submitted.await?;
     if save && !automatic {
         form.caller.live(pool, device).await?;
@@ -1419,7 +1553,22 @@ async fn submit(
         )
         .await?;
     }
+    if let Some(approval) = next_steps {
+        let pending = context.events.secret_input();
+        pending.approvals().keep(*approval, form);
+    }
     Ok(submitted)
+}
+
+/// Whether the user has to pick the login, even where one could be used
+/// without asking.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    IfNeeded,
+    /// Unless they already did at an earlier step of this sign-in.
+    OncePerSignIn,
+    /// Whatever they approved earlier in this chat, which ends.
+    Now,
 }
 
 async fn request(
@@ -1427,9 +1576,13 @@ async fn request(
     focus: &Focus,
     source: Source,
     form: Arc<Form>,
-    choose_login: bool,
-    dispatched: &mut Option<i64>,
+    pick: Pick,
+    dispatch: &mut Dispatch,
 ) -> Result<&'static str, Fault> {
+    let pending = context.events.secret_input();
+    if pick == Pick::Now {
+        pending.approvals().end(form.caller.session);
+    }
     let pinned = if form.item_id.is_some() {
         let items = form.items(context.pool).await?;
         Some(items.into_iter().next().ok_or(Fault::Forbidden)?)
@@ -1455,6 +1608,26 @@ async fn request(
     if auto.is_none() && !context.nodes.default_browser().await {
         return Err(Fault::Unavailable);
     }
+    // Neither provider failures nor browser output ever cross the tool boundary.
+    let told = |outcome| match outcome {
+        Ok(false) if direct => "filled",
+        Ok(_) => "submitted",
+        Err(_) => "failed",
+    };
+    let mut choose_login = pick != Pick::IfNeeded;
+    if source == Source::User
+        && let Some(approval) = form.approval(context, &bound).await?
+    {
+        // As long as the browser got nothing, the user can still choose,
+        // and nothing else is picked for them.
+        choose_login = true;
+        if let Some(submission) = approval.submission(context, &form, &bound).await {
+            let sent = submit(context, focus, &form, &bound.binding, submission, dispatch).await;
+            if sent.is_ok() || dispatch.begun {
+                return Ok(told(sent));
+            }
+        }
+    }
     // Only an unpinned, bound request from a user turn can discover live
     // logins. Reuse that listing if the user needs to choose an account.
     // Don't keep the user waiting to choose a proposed one, unless they
@@ -1467,11 +1640,7 @@ async fn request(
         logins = vault::logins(
             context.pool,
             context.nodes,
-            (form.caller.device, form.caller.epoch),
-            form.caller.bot,
-            &form.origin,
-            &form.fields,
-            "",
+            form.search(form.caller.device, "", Names::Fresh),
         )
         .await?;
         if !choose_login {
@@ -1488,11 +1657,15 @@ async fn request(
             decision: Decision::Use(selection),
             permission,
             submits: form.submits,
+            next_steps: None,
         },
         None => {
-            let pending = context.events.secret_input();
+            let next_steps = form.offers_next_steps(context, &bound).await?;
+            if form.account.is_some() {
+                look_ahead(context, form.clone());
+            }
             match pending
-                .wait(context.pool, form.clone(), bound.direct, logins)
+                .wait(context.pool, form.clone(), bound.direct, logins, next_steps)
                 .await?
             {
                 Some(Reply::Cancel) => return Ok("cancelled"),
@@ -1501,23 +1674,9 @@ async fn request(
             }
         }
     };
-    // Neither provider failures nor browser output ever cross the tool boundary.
-    Ok(
-        match submit(
-            context,
-            focus,
-            &form,
-            &bound.binding,
-            submission,
-            dispatched,
-        )
-        .await
-        {
-            Ok(false) if direct => "filled",
-            Ok(_) => "submitted",
-            Err(_) => "failed",
-        },
-    )
+    Ok(told(
+        submit(context, focus, &form, &bound.binding, submission, dispatch).await,
+    ))
 }
 
 /// Runs one [`request`] and records what came of it.
@@ -1526,20 +1685,12 @@ async fn recorded(
     focus: &Focus,
     source: Source,
     form: Arc<Form>,
-    choose_login: bool,
+    pick: Pick,
 ) -> Result<&'static str, Fault> {
-    let mut dispatched = None;
-    let outcome = request(
-        context,
-        focus,
-        source,
-        form.clone(),
-        choose_login,
-        &mut dispatched,
-    )
-    .await;
+    let mut dispatch = Dispatch::default();
+    let outcome = request(context, focus, source, form.clone(), pick, &mut dispatch).await;
     let status = outcome.unwrap_or("denied");
-    if let Some(position) = dispatched {
+    if let Some(position) = dispatch.position {
         // Activity tracks delivery to the browser, not a site's next step.
         let delivered = if status == "filled" {
             "submitted"
@@ -1573,7 +1724,7 @@ pub(super) async fn execute(
     }
     let caller = Caller::new(context, vault::unlocked(context.pool).await?);
     let source = caller.live(context.pool, context.device).await?;
-    let (form, choose_login) = match super::parse(value)? {
+    let (form, pick) = match super::parse(value)? {
         Action::Catalog {
             provider_id,
             vault,
@@ -1626,7 +1777,12 @@ pub(super) async fn execute(
                 return Err(Fault::Invalid);
             }
             let form = Form::new(caller, origin, title, fields, allow_save, account, item_id)?;
-            (Arc::new(form), choose_login)
+            let pick = if choose_login {
+                Pick::Now
+            } else {
+                Pick::IfNeeded
+            };
+            (Arc::new(form), pick)
         }
         Action::Login {
             choose_login,
@@ -1637,7 +1793,7 @@ pub(super) async fn execute(
             return Box::pin(login).await;
         }
     };
-    let status = recorded(context, focus, source, form, choose_login).await?;
+    let status = recorded(context, focus, source, form, pick).await?;
     super::answer(json!({"status": status}))
 }
 

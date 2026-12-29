@@ -200,7 +200,7 @@ fn exact_login(choice: Choice, kind: &str, fields: &[Field]) -> Login {
         origin: "https://example.com".into(),
     });
     logins
-        .add(choice, &connection(kind), &lookup, 7, fields, "")
+        .add(&choice, &connection(kind), &lookup, 7, fields, "")
         .expect("add");
     logins.entries.pop().expect("login")
 }
@@ -216,7 +216,7 @@ fn other_sites_require_consent_and_pin_the_destination_privately() {
     let provider = connection("op");
     let add = |logins: &mut Logins, row| {
         logins
-            .add(row, &provider, &lookup, 7, &fields, "alex@")
+            .add(&row, &provider, &lookup, 7, &fields, "alex@")
             .expect("add")
     };
     for index in 0..MAX_ITEMS {
@@ -278,7 +278,7 @@ fn trusted_lookup_requires_the_same_bot_destination_and_versioned_account() {
             query: Some("alex@example.com".into()),
         });
         logins
-            .add(row, &connection("op"), &lookup, 7, &fields, "")
+            .add(&row, &connection("op"), &lookup, 7, &fields, "")
             .expect("add");
         logins.entries.pop().expect("login")
     };
@@ -388,4 +388,54 @@ fn the_pending_choice_is_private_and_pinned_to_the_original_login() {
             }
         );
     }
+}
+
+#[test]
+fn known_names_answer_a_search_unless_a_missing_username_may_be_the_one() {
+    let unnamed = || Choice {
+        username: None,
+        ..choice(ITEM, 3, "Example")
+    };
+    for (kind, entries, query, enough) in [
+        ("op", vec![], "alex", true),
+        ("op", vec![choice(ITEM, 3, "Example")], "sam", true),
+        ("op", vec![unnamed()], "", true),
+        ("op", vec![unnamed()], "exam", true),
+        ("op", vec![unnamed()], "alex", false),
+        (
+            "op",
+            vec![unnamed(), choice(VAULT, 3, "Other")],
+            "alex",
+            true,
+        ),
+        // Dashlane never tells one, so asking again changes nothing.
+        ("dcli", vec![unnamed()], "alex", true),
+    ] {
+        let listing = Listing { entries };
+        assert_eq!(tells(&connection(kind), &listing, query), enough, "{query}");
+    }
+}
+
+#[test]
+fn a_login_is_an_account_only_here_and_by_its_whole_username() {
+    let fields = [field("pass", "password")];
+    let login = exact_login(choice(ITEM, 3, "Example"), "op", &fields);
+    for same in ["alex@example.com", "Alex@Example.com"] {
+        assert!(login.is_account(same));
+    }
+    for other in ["lex@example.com", "alex@example.co", "Example", ""] {
+        assert!(!login.is_account(other));
+    }
+    let code = login.for_fields(&[field("code", "otp")]).expect("a code");
+    assert_eq!(code.locator, login.locator);
+    assert_eq!(code.item.fields[0].id, "code");
+    assert!(login.for_fields(&[field("notes", "text")]).is_none());
+    let elsewhere = Login {
+        lookup: Arc::new(Browse::OtherLogins {
+            origin: "https://example.com".into(),
+            query: None,
+        }),
+        ..login
+    };
+    assert!(!elsewhere.is_account("alex@example.com"));
 }

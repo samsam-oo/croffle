@@ -45,6 +45,8 @@ interface Pending {
   readonly direct?: true;
   /** The browser also submits a direct fill, once the answer confirms it. */
   readonly submits?: true;
+  /** An approved login may also cover the next steps of this sign-in. */
+  readonly next_steps?: true;
   readonly fields: readonly RequestedField[];
   readonly items: readonly Item[];
   readonly live_logins_unavailable?: boolean;
@@ -95,6 +97,7 @@ interface Choice {
   readonly once?: true;
   readonly other_site?: string;
   readonly trust_site?: true;
+  readonly next_steps?: true;
 }
 
 // Only ever mounted by the user's own press on a button.
@@ -372,6 +375,17 @@ function RequestForm({
     foreign &&
     (liveKind(selected) !== undefined || selected.approval === "auto");
   const trusting = canTrust && confirmed && trust;
+  // Only a login the engine can use again without asking covers later steps.
+  // An approved lookup stays covered until it submits or needs a new choice.
+  const covers =
+    direct &&
+    request.next_steps === true &&
+    (asking ||
+      other === "approved" ||
+      (selected !== undefined &&
+        (liveKind(selected) !== undefined ||
+          (!foreign && selected.approval === "auto"))));
+  const coverage = covers ? { next_steps: true as const } : {};
   const canSave =
     manual &&
     request.allow_save === true &&
@@ -414,7 +428,7 @@ function RequestForm({
 
   function approve(account: string) {
     if (username && request.fields.length === 1) {
-      void respond({ values: { [username.id]: account } });
+      void respond({ values: { [username.id]: account }, ...coverage });
     } else {
       setQuery(account);
       void loadOther(account, true);
@@ -465,7 +479,8 @@ function RequestForm({
         sole.origin === request.origin &&
         sole.name.toLowerCase().endsWith(` · ${search.toLowerCase()}`)
       ) {
-        void respond({ item_id: sole.id, once: true });
+        // Coverage as shown when the user approved, before this lookup.
+        void respond({ item_id: sole.id, once: true, ...coverage });
         return;
       }
       setOther({ unavailable, items: listed });
@@ -488,6 +503,7 @@ function RequestForm({
             once: true,
             ...(foreign ? { other_site: request.origin } : {}),
             ...(trusting ? { trust_site: true } : {}),
+            ...coverage,
           },
     );
   }
@@ -830,6 +846,12 @@ function RequestForm({
                   : "This fills the fields without submitting."}{" "}
                 Site scripts can read the values immediately.
               </p>
+              {covers && (
+                <p>
+                  This also covers the next steps of this sign-in here for 10
+                  minutes, such as a password or one-time code.
+                </p>
+              )}
               <FieldMapping fields={request.fields} selected={selected} />
               <p className="text-muted-foreground">
                 The bot can act as you while signed in.

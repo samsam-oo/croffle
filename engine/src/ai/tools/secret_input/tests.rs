@@ -489,7 +489,13 @@ fn a_pinned_request_cannot_list_and_a_refresh_does_not_block_cancellation() {
     pinned.item_id = Some("saved".into());
     let (send, _rx) = oneshot::channel();
     let registration = pending
-        .open(Arc::new(pinned), vec![], vault::Logins::default(), send)
+        .open(
+            Arc::new(pinned),
+            vec![],
+            vault::Logins::default(),
+            false,
+            send,
+        )
         .expect("pending");
     assert!(matches!(
         registration.card.other_choices(),
@@ -503,6 +509,7 @@ fn a_pinned_request_cannot_list_and_a_refresh_does_not_block_cancellation() {
             Arc::new(form("password", false)),
             vec![],
             vault::Logins::default(),
+            false,
             send,
         )
         .expect("pending");
@@ -625,6 +632,10 @@ fn duplicate_value_keys_and_cancel_with_payload_are_not_decisions() {
         r#"{"action":"submit","id":"request","trust_site":"true"}"#,
         r#"{"action":"cancel","id":"request","trust_site":true}"#,
         r#"{"action":"other_logins","id":"request","trust_site":true}"#,
+        r#"{"action":"submit","id":"request","next_steps":null}"#,
+        r#"{"action":"submit","id":"request","next_steps":"true"}"#,
+        r#"{"action":"cancel","id":"request","next_steps":true}"#,
+        r#"{"action":"other_logins","id":"request","next_steps":true}"#,
         r#"{"action":"other_logins","id":"request","query":null}"#,
         r#"{"action":"other_logins","id":"request","item_id":"other"}"#,
         r#"{"action":"other_logins","id":"request","origin":"https://example.com"}"#,
@@ -639,7 +650,7 @@ fn claim_is_single_use_workspace_local_and_bound_to_the_waiting_call() {
     let form = Arc::new(form("text", false));
     let (send, mut rx) = oneshot::channel();
     let registration = pending
-        .open(form.clone(), vec![], vault::Logins::default(), send)
+        .open(form.clone(), vec![], vault::Logins::default(), false, send)
         .expect("pending");
     let card = &registration.card;
     assert!(matches!(
@@ -652,7 +663,7 @@ fn claim_is_single_use_workspace_local_and_bound_to_the_waiting_call() {
     assert!(matches!(rx.try_recv(), Ok(Reply::Cancel)));
     let (send, mut rx) = oneshot::channel();
     let next = pending
-        .open(form, vec![], vault::Logins::default(), send)
+        .open(form, vec![], vault::Logins::default(), false, send)
         .expect("next");
     let stale = next.card.clone();
     drop(next);
@@ -673,7 +684,13 @@ fn emergency_lock_closes_all_waiters_but_not_another_workspace() {
         let (send, rx) = oneshot::channel();
         (
             registry
-                .open(Arc::new(form), vec![], vault::Logins::default(), send)
+                .open(
+                    Arc::new(form),
+                    vec![],
+                    vault::Logins::default(),
+                    false,
+                    send,
+                )
                 .expect("form"),
             rx,
         )
@@ -700,6 +717,7 @@ fn expired_card_cannot_be_claimed_before_waiter_wakes() {
     let card = Arc::new(Card {
         id: "old".into(),
         logins: vault::Logins::default(),
+        next_steps: false,
         other: Default::default(),
         direct: vec![],
         form: Arc::new(form("text", false)),
@@ -713,4 +731,130 @@ fn expired_card_cannot_be_claimed_before_waiter_wakes() {
     });
     assert!(matches!(pending.find(&card.id), Err(Fault::Conflict)));
     assert!(matches!(pending.claim(&card), Err(Fault::Conflict)));
+}
+
+/// A step of a sign-in with the account ACCOUNT.
+fn step(kind: &str) -> Form {
+    let mut form = form(kind, false);
+    form.account = Some(ACCOUNT.into());
+    form
+}
+
+const ACCOUNT: &str = "alex@example.com";
+
+fn entering(value: &str, save: bool) -> Decision {
+    Decision::Enter {
+        values: Values(BTreeMap::from([("login".to_owned(), value.to_owned())])),
+        save,
+    }
+}
+
+#[test]
+fn only_the_proposed_account_or_an_automatic_login_counts_for_the_next_steps() {
+    let username = step("text");
+    let new = |form: &Form, decision: &Decision, items: &[Item]| {
+        Approval::new(form, 5, decision, items).is_ok()
+    };
+    assert!(new(&username, &entering(ACCOUNT, false), &[]));
+    assert!(!new(&username, &entering("sam@example.com", false), &[]));
+    assert!(!new(&username, &entering(ACCOUNT, true), &[]));
+    // A password is typed for one step, even if it looks like the account.
+    assert!(!new(&step("password"), &entering(ACCOUNT, false), &[]));
+    assert!(!new(&form("text", false), &entering(ACCOUNT, false), &[]));
+
+    let mut item = other_item("saved");
+    let saved = Decision::Use(Selection::Saved("saved".into()));
+    assert!(new(&username, &saved, std::slice::from_ref(&item)));
+    assert!(!new(&username, &saved, &[]));
+    item.approval = "ask".into();
+    assert!(!new(&username, &saved, &[item.clone()]));
+    item.approval = "auto".into();
+    let elsewhere = Decision::Use(Selection::OtherSaved {
+        id: item.id.clone(),
+        origin: item.origin.clone(),
+    });
+    assert!(!new(&username, &elsewhere, &[item]));
+}
+
+#[test]
+fn an_approval_covers_other_steps_of_the_same_sign_in_once_until_it_ends() {
+    use Role::{Otp, Password, Username};
+
+    let username = step("text");
+    let mut item = other_item("saved");
+    item.name = "Work · sam@example.com".into();
+    let pending = Pending::default();
+    let give = || {
+        let saved = Decision::Use(Selection::Saved("saved".into()));
+        let approval = Approval::new(&username, 5, &saved, std::slice::from_ref(&item));
+        pending
+            .approvals()
+            .keep(approval.expect("approval"), &username);
+    };
+    let taken = |form: &Form, role| {
+        let taken = pending.approvals().take(form, &[role]);
+        taken.map(|approval| pending.approvals().keep(approval, form))
+    };
+    give();
+    let password = step("password");
+    let mut other = step("password");
+    other.origin = "https://example.com:8443".into();
+    assert!(taken(&other, Password).is_none(), "another site");
+    let mut changes = [password.caller; 3];
+    changes[0].session += 1;
+    changes[1].bot += 1;
+    changes[2].epoch += 1;
+    for caller in changes {
+        let mut other = step("password");
+        other.caller = caller;
+        assert!(taken(&other, Password).is_none());
+    }
+    let mut unlike = step("password");
+    unlike.account = Some("pat@example.com".into());
+    assert!(taken(&unlike, Password).is_none(), "another account");
+    assert!(taken(&username, Username).is_none(), "already filled");
+    // As proposed on the card, as the chosen login is named, or not at all,
+    // and whatever turn of the chat asks.
+    unlike.account = Some("SAM@example.com".into());
+    unlike.caller.turn += 1;
+    assert!(taken(&unlike, Password).is_some());
+    assert!(taken(&password, Password).is_none(), "already filled");
+    assert!(taken(&form("otp", false), Otp).is_some());
+    assert!(taken(&step("otp"), Otp).is_none());
+
+    // A later step doesn't make it last longer.
+    give();
+    let approval = pending.approvals().take(&password, &[Password]);
+    let mut approval = approval.expect("current");
+    let until = approval.until;
+    assert!(until <= Instant::now() + Duration::from_secs(600));
+    pending.approvals().keep(approval, &password);
+    approval = pending
+        .approvals()
+        .take(&step("otp"), &[Otp])
+        .expect("kept");
+    assert_eq!(approval.until, until);
+    approval.until = Instant::now();
+    pending.approvals().keep(approval, &password);
+    assert!(taken(&step("otp"), Otp).is_none());
+
+    give();
+    pending.approvals().end(CALLER.session + 1);
+    pending.cancel_all();
+    assert!(taken(&password, Password).is_none());
+
+    // Any answer to a card of the chat ends it, a cancellation too.
+    give();
+    let (send, _rx) = oneshot::channel();
+    let registration = pending
+        .open(
+            Arc::new(step("otp")),
+            vec![],
+            vault::Logins::default(),
+            false,
+            send,
+        )
+        .expect("card");
+    pending.claim(&registration.card).expect("an answer");
+    assert!(taken(&password, Password).is_none());
 }

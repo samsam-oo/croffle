@@ -7,6 +7,9 @@
 - Proposed amendment: [0265](0265-ask-for-the-account-first.md) lets the
   bot propose an account. The form then asks before it looks up logins,
   except to check one the user already trusts for the site.
+- Proposed amendment: [0270](0270-one-approval-per-sign-in-and-cached-login-names.md)
+  keeps login names in the engine's memory, reuses them for 5 minutes and
+  lets one approval cover the next steps of the same sign-in.
 
 ## Context
 

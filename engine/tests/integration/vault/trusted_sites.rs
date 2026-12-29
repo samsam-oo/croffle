@@ -131,10 +131,21 @@ async fn read_portal(link: &mut Node, after: &Value, before_reply: impl Future<O
 async fn use_portal(setup: &Setup, service: &BrowserService, link: &mut Node, trust: bool) {
     let (form, ()) = tokio::join!(Form::open(setup, service, false, None), exact_empty(link));
     let id = pick(setup, &form, link).await;
+    approve_portal(setup, service, link, form, &id, trust).await;
+}
+
+async fn approve_portal(
+    setup: &Setup,
+    service: &BrowserService,
+    link: &mut Node,
+    form: Form,
+    id: &Value,
+    trust: bool,
+) {
     let body = if trust {
-        trusting(&form, &id)
+        trusting(&form, id)
     } else {
-        approve(&form, &id)
+        approve(&form, id)
     };
     let rows = portal(1);
     tokio::join!(
@@ -233,7 +244,14 @@ async fn live_trust_needs_valid_separate_consent_and_a_dispatch() {
             // Without the extra consent one use stays one use.
             use_portal(setup, &service, &mut link, false).await;
             assert_eq!(trusted(setup).await, json!([]));
-            use_portal(setup, &service, &mut link, true).await;
+            // The next card still knows the names, so the reader isn't asked.
+            let (form, ()) = tokio::join!(
+                Form::open(setup, &service, false, None),
+                exact_empty(&mut link)
+            );
+            let found = device(setup, REQUESTS, Some(&browse_others(&form))).await;
+            let id = named(&found["items"], PORTAL)["id"].clone();
+            approve_portal(setup, &service, &mut link, form, &id, true).await;
             let sites = trusted(setup).await;
             assert_eq!(
                 sites,
@@ -331,24 +349,27 @@ async fn a_proposed_account_is_used_without_a_card_only_where_it_is_the_trusted_
 
             // An exact match makes the choice unclear. It is neither used nor
             // shown before the user's own search.
-            let rows = json!({"entries":[{"id":format!("{TEAM}/{SECOND_LOGIN}/9"),"label":"Exact"}]});
+            let rows = json!({"entries":[{"id":format!("{TEAM}/{SECOND_LOGIN}/9"),
+                "label":"Exact","username":SECOND_USER}]});
             let exact = json!({"action":"logins","origin":SITE});
-            let (card, ()) = tokio::join!(
-                asks_here(setup, &service, &prompt),
-                reply(&mut link, &exact, &rows, async {})
-            );
+            let none = json!({"entries":[]});
+            let (card, ()) = tokio::join!(asks_here(setup, &service, &prompt), async {
+                reply(&mut link, &exact, &rows, async {}).await;
+                // The card is open. This only looks ahead for the account.
+                others(&mut link, Some("Alex@Example.com"), &none).await;
+            });
             assert_eq!(card["items"], json!([]));
             assert_eq!(card["account"], prompt["account"]);
 
-            // The rest asks at once, without a reader.
+            // The rest asks at once, whatever is still looked up for it.
             let mut other = prompt.clone();
             other["account"] = json!("sam@example.com");
             let mut forced = prompt.clone();
             forced["choose_login"] = json!(true);
-            for asking in [&other, &forced] {
-                asks_here(setup, &service, asking).await;
-                idle(&service, &mut link).await;
-            }
+            asks_here(setup, &service, &other).await;
+            others(&mut link, Some("sam@example.com"), &none).await;
+            asks_here(setup, &service, &forced).await;
+            idle(&service, &mut link).await;
             snapshot(setup, &service, BINDING).await;
             setup.store_approvals(setup.bot, &["computer"]).await;
             let (form, _) = Form::pending(setup, &prompt).await;
@@ -358,11 +379,10 @@ async fn a_proposed_account_is_used_without_a_card_only_where_it_is_the_trusted_
             setup.store_approvals(setup.bot, &[]).await;
 
             device(setup, VAULT, Some(&local(setup, "Second", OTHER, SAVED))).await;
-            let none = json!({"entries":[]});
-            tokio::join!(trust_saved(setup, &service, "Second", SAVED), async {
-                exact_empty(&mut link).await;
-                others(&mut link, None, &none).await;
-            });
+            tokio::join!(
+                trust_saved(setup, &service, "Second", SAVED),
+                exact_empty(&mut link)
+            );
             assert_eq!(trusted(setup).await.as_array().expect("sites").len(), 2);
             asks_here(setup, &service, &prompt).await;
             idle(&service, &mut link).await;

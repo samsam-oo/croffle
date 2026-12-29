@@ -123,6 +123,7 @@ use crate::node_wire::{
 };
 use crate::risk::{self, Op};
 use crate::settings;
+use crate::vault::Inventory;
 
 mod import;
 pub(crate) use import::bot_import;
@@ -617,6 +618,8 @@ struct Shared {
     table: Mutex<Table>,
     /// The default browser.
     service: browser::Service,
+    /// Names of live logins found lately.
+    login_names: Inventory,
 }
 
 #[derive(Default)]
@@ -853,6 +856,10 @@ impl Hub {
             .table
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn login_names(&self) -> &Inventory {
+        &self.shared.login_names
     }
 
     fn next_id(&self) -> u64 {

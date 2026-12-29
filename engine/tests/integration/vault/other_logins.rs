@@ -3,6 +3,8 @@
 
 use super::*;
 
+#[path = "next_steps.rs"]
+mod next_steps;
 #[path = "proposed_account.rs"]
 mod proposed_account;
 #[path = "trusted_sites.rs"]
@@ -135,9 +137,10 @@ async fn only_the_paired_picker_can_release_a_live_login_to_another_site() {
         let action = format!("/secrets {}", item_request(id));
         assert_eq!(setup.execute(&action).await, Err(Fault::Invalid));
         let (post, ()) = tokio::join!(Form::request(setup, false, None), exact_empty(&mut link));
-        let request = browse_others(&post);
-        let entries = account(1);
-        let (new, ()) = tokio::join!(device(setup, REQUESTS, Some(&request)), others(&mut link, None, &entries));
+        // The names found for the first card are still known, its IDs are not.
+        let mut request = browse_others(&post);
+        request["query"] = browse["query"].clone();
+        let new = device(setup, REQUESTS, Some(&request)).await;
         let next = &new["items"][0]["id"];
         assert_ne!(next, id);
         denied(setup, key, REQUESTS, &approve(&post, id)).await;

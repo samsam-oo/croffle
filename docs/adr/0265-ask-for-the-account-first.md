@@ -16,6 +16,9 @@
     isn't submitted automatically for such a request;
   - [0259](0259-one-time-login-for-another-site.md) (proposed): items 1
     and 2. The separate confirmation in item 3 stands.
+- Proposed amendment: [0270](0270-one-approval-per-sign-in-and-cached-login-names.md)
+  starts the lookup when the card opens, keeps login names in memory for a
+  short time and lets one approval cover the next steps (items 2, 5 and 6).
 - [0260](0260-trusted-sites-for-secure-input.md) (proposed) stands: the
   user already agreed to a trusted login, so item 3 below keeps using it.
 

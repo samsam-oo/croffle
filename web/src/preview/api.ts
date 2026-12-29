@@ -1267,7 +1267,9 @@ export function installFixtureApi(): void {
             title: "Sign in",
             origin: "https://example.com",
             ...(proposes ? { account: "alex@example.com" } : {}),
-            ...(options.has("direct") ? { direct: true } : {}),
+            ...(options.has("direct")
+              ? { direct: true, next_steps: true }
+              : {}),
             fields: login
               .filter(({ id }) => mode !== "account-name" || id === "username")
               .map((field, index) => ({

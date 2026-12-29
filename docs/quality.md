@@ -844,7 +844,7 @@ understand a screen stays unverified until people are tested with it.
   refusal. Check that filled passwords are masked for the bot and keep
   values out of tool results, activity and command arguments. Exercise
   the separate same-origin POST too.
-- For [one-call sign-in](adr/0269-one-call-sign-in-and-no-automation-flag.md), check that each step is decided separately and no GET or cross-origin form is sent.
+- For [one-call sign-in](adr/0269-one-call-sign-in-and-no-automation-flag.md), check that each step is a separate request, that approval of one covers the next only as [ADR 0270](adr/0270-one-approval-per-sign-in-and-cached-login-names.md) (proposed) allows, and that no GET or cross-origin form is sent.
 - For [one-time login on another site](adr/0259-one-time-login-for-another-site.md),
   cover a different saved origin and live logins with different, missing
   and matching websites. Keep search and Auto exact. Force a picker with
@@ -862,11 +862,13 @@ understand a screen stays unverified until people are tested with it.
   stale. Test revocation before dispatch, while locked and with the
   provider offline. Check the UI resets consent when the choice changes.
 - For a [proposed account](adr/0265-ask-for-the-account-first.md), check
-  that the card opens without a reader request, even on Auto with a sole
-  exact match, and that opening the search box asks for nothing. On Auto a
+  that the card opens without waiting for a reader, even on Auto with a sole
+  exact match, that one lookup starts in the background
+  ([ADR 0270](adr/0270-one-approval-per-sign-in-and-cached-login-names.md),
+  proposed) and that opening the search box starts no other. On Auto a
   sole trusted login with that name signs in without a card. A trusted login
   with another name, two trust records, `choose_login` and Manual ask
-  without a reader request; a failed trusted check asks too.
+  without waiting for a reader; a failed trusted check asks too.
   Refuse a blank, overlong or secret-like account, one with control
   characters, one with `item_id` and one on a schedule. Cover a step with
   only a username, exact logins before other sites, and automatic

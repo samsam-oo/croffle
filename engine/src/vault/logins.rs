@@ -10,6 +10,7 @@ use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 
+use super::inventory::{Lookup, Names};
 use super::{Field, Item, MAX_ITEMS, Values, access, catalog, providers, store, trust};
 use crate::{Fault, nodes::Hub};
 
@@ -66,6 +67,19 @@ impl Role {
         }
     }
 
+    /// The role of each field, unless one has none or two have the same.
+    pub(crate) fn all(fields: &[Field]) -> Option<Vec<Self>> {
+        let mut roles = Vec::with_capacity(fields.len());
+        for field in fields {
+            let role = Self::requested(field)?;
+            if roles.contains(&role) {
+                return None;
+            }
+            roles.push(role);
+        }
+        Some(roles)
+    }
+
     // Only standard Login fields, never a custom field with the same label.
     // Reader-specific validation binds each reference to the requested item
     // and field, and requires a generated code for OTPs.
@@ -83,27 +97,30 @@ impl Role {
 }
 
 fn mapped(fields: &[Field]) -> Option<Vec<Field>> {
-    let mut mapped = Vec::with_capacity(fields.len());
-    for (index, field) in fields.iter().enumerate() {
-        let role = Role::requested(field)?;
-        if fields[..index]
-            .iter()
-            .any(|f| Role::requested(f) == Some(role))
-        {
-            return None;
-        }
-        let label = match role {
+    let roles = Role::all(fields)?;
+    let mapped = fields.iter().zip(roles).map(|(field, role)| Field {
+        id: field.id.clone(),
+        kind: field.kind.clone(),
+        label: match role {
             Role::Username => "Username",
             Role::Password => "Password",
             Role::Otp => "One-time code",
-        };
-        mapped.push(Field {
-            id: field.id.clone(),
-            kind: field.kind.clone(),
-            label: label.into(),
-        });
-    }
-    Some(mapped)
+        }
+        .into(),
+    });
+    Some(mapped.collect())
+}
+
+/// Who looks for logins that fit a form, and which.
+#[derive(Clone, Copy)]
+pub(crate) struct Search<'a> {
+    pub device: i64,
+    pub epoch: i64,
+    pub bot: i64,
+    pub origin: &'a str,
+    pub fields: &'a [Field],
+    pub query: &'a str,
+    pub names: Names,
 }
 
 /// Empty fields are a metadata search, never a grant to resolve an item.
@@ -111,28 +128,17 @@ fn mapped(fields: &[Field]) -> Option<Vec<Field>> {
 pub(crate) async fn logins(
     pool: &PgPool,
     nodes: &Hub,
-    device_epoch: (i64, i64),
-    bot: i64,
-    origin: &str,
-    fields: &[Field],
-    query: &str,
+    search: Search<'_>,
 ) -> Result<Logins, Fault> {
-    super::validate_origin(origin)?;
-    if !fields.is_empty() {
-        super::validate_fields(fields)?;
+    super::validate_origin(search.origin)?;
+    if !search.fields.is_empty() {
+        super::validate_fields(search.fields)?;
     }
-    discover(
-        pool,
-        nodes,
-        device_epoch,
-        bot,
-        fields,
-        Browse::Logins {
-            origin: origin.into(),
-        },
-        &query.trim().to_lowercase(),
-    )
-    .await
+    let browse = Browse::Logins {
+        origin: search.origin.into(),
+    };
+    let query = search.query.trim().to_lowercase();
+    discover(pool, nodes, search, browse, &query).await
 }
 
 /// Private discovery for the paired picker or a destination's existing trust.
@@ -142,15 +148,19 @@ pub(crate) async fn logins(
 pub(crate) async fn other_logins(
     pool: &PgPool,
     nodes: &Hub,
-    device_epoch: (i64, i64),
-    bot: i64,
-    origin: &str,
-    fields: &[Field],
-    query: &str,
+    search: Search<'_>,
 ) -> Result<(Vec<Item>, Logins), Fault> {
+    let Search {
+        device,
+        epoch,
+        bot,
+        origin,
+        fields,
+        ..
+    } = search;
     super::validate_origin(origin)?;
     super::validate_fields(fields)?;
-    let query = query.trim();
+    let query = search.query.trim();
     let browse = Browse::OtherLogins {
         origin: origin.into(),
         query: (!query.is_empty()).then(|| query.into()),
@@ -159,8 +169,8 @@ pub(crate) async fn other_logins(
         return Err(Fault::Invalid);
     }
     let query = query.to_lowercase();
-    let mut live = discover(pool, nodes, device_epoch, bot, fields, browse, &query).await?;
-    let saved = access::other_items(pool, device_epoch, bot, origin, fields, &query).await?;
+    let mut live = discover(pool, nodes, search, browse, &query).await?;
+    let saved = access::other_items(pool, (device, epoch), bot, origin, fields, &query).await?;
     let remaining = MAX_ITEMS as usize - saved.len();
     if live.entries.len() > remaining {
         live.unavailable = true;
@@ -172,14 +182,19 @@ pub(crate) async fn other_logins(
 async fn discover(
     pool: &PgPool,
     nodes: &Hub,
-    (device, epoch): (i64, i64),
-    bot: i64,
-    fields: &[Field],
+    search: Search<'_>,
     browse: Browse,
     query: &str,
 ) -> Result<Logins, Fault> {
+    let Search {
+        device,
+        epoch,
+        bot,
+        names,
+        ..
+    } = search;
     let mut result = Logins::default();
-    let Some(fields) = mapped(fields) else {
+    let Some(fields) = mapped(search.fields) else {
         return Ok(result);
     };
     let connections = catalog::connections(pool, nodes, device, epoch, bot).await?;
@@ -193,16 +208,24 @@ async fn discover(
     let mut found = BTreeMap::new();
     let discover = async {
         let mut calls = stream::iter(connections)
-            .map(|catalog::Connection { id, .. }| async move {
-                let listing =
-                    providers::browse(pool, nodes, device, epoch, Some(bot), &id, lookup).await;
-                (id, listing)
+            .map(|connection| async move {
+                let revision = &connection.id;
+                let known = Lookup {
+                    epoch,
+                    revision,
+                    browse: lookup,
+                };
+                let ask =
+                    providers::browse(pool, nodes, device, epoch, Some(bot), revision, lookup);
+                let enough = |listing: &Listing| tells(&connection, listing, query);
+                let listing = nodes.login_names().find(known, names, enough, ask).await;
+                (connection.id, listing)
             })
             .buffer_unordered(4);
         while let Some((id, listing)) = calls.next().await {
             match listing {
                 Ok(listing) => {
-                    found.insert(id, listing.entries);
+                    found.insert(id, listing);
                 }
                 Err(_) => result.unavailable = true,
             }
@@ -218,12 +241,12 @@ async fn discover(
     // Earlier successes may have been revoked while another reader ran.
     // Recheck the device, epoch and all grants together in connection order.
     for connection in catalog::connections(pool, nodes, device, epoch, bot).await? {
-        let Some(entries) = found.remove(&connection.id) else {
+        let Some(listing) = found.remove(&connection.id) else {
             // A newly granted or revised connection was never queried.
             result.unavailable = true;
             continue;
         };
-        for choice in entries {
+        for choice in &listing.entries {
             if !result.add(choice, &connection, lookup, bot, &fields, query)? {
                 return Ok(result);
             }
@@ -232,25 +255,46 @@ async fn discover(
     Ok(result)
 }
 
+/// The account and full name of a listed login. Without its username a
+/// 1Password login has no account, never the connection's name instead.
+fn named<'a>(choice: &'a Choice, connection: &'a catalog::Connection) -> (Option<&'a str>, String) {
+    let account = match connection.kind.as_str() {
+        "op" => choice.username.as_deref(),
+        _ => Some(connection.name.as_str()),
+    };
+    let name = match account {
+        Some(account) => format!("{} · {account}", choice.label),
+        None => choice.label.clone(),
+    };
+    (account, name)
+}
+
+/// Whether a listing found earlier answers `query`. A reader that ran out
+/// of time for a username may tell it now, and it may be the one wanted.
+fn tells(connection: &catalog::Connection, listing: &Listing, query: &str) -> bool {
+    let mut unnamed = false;
+    for choice in &listing.entries {
+        let (account, name) = named(choice, connection);
+        if name.to_lowercase().contains(query) {
+            return true;
+        }
+        unnamed |= account.is_none();
+    }
+    !unnamed
+}
+
 impl Logins {
     // Only a matching choice beyond the cap makes the result incomplete.
     fn add(
         &mut self,
-        choice: Choice,
+        choice: &Choice,
         connection: &catalog::Connection,
         lookup: &Arc<Browse>,
         bot: i64,
         fields: &[Field],
         query: &str,
     ) -> Result<bool, Fault> {
-        let account = match connection.kind.as_str() {
-            "op" => choice.username.as_deref(),
-            _ => Some(connection.name.as_str()),
-        };
-        let name = match account {
-            Some(account) => format!("{} · {account}", choice.label),
-            None => choice.label.clone(),
-        };
+        let (account, name) = named(choice, connection);
         if !query.is_empty() && !name.to_lowercase().contains(query) {
             self.unnamed |= account.is_none();
             return Ok(true);
@@ -277,9 +321,9 @@ impl Logins {
                 expires_at: None,
                 provider: Some(connection.id.clone()),
             },
-            locator: choice.id,
-            title: choice.label,
-            username: choice.username,
+            locator: choice.id.clone(),
+            title: choice.label.clone(),
+            username: choice.username.clone(),
         });
         Ok(true)
     }
@@ -289,6 +333,24 @@ impl Login {
     /// Whether discovery matched the request's own origin, not another site.
     pub(crate) fn exact(&self) -> bool {
         matches!(*self.lookup, Browse::Logins { .. })
+    }
+
+    /// Whether it is this site's own login with that whole username, in any
+    /// case, as 1Password told it. No other reader tells one.
+    pub(crate) fn is_account(&self, account: &str) -> bool {
+        self.exact()
+            && self
+                .username
+                .as_ref()
+                .is_some_and(|name| name.to_lowercase() == account.to_lowercase())
+    }
+
+    /// The same login for the fields of another step at its destination.
+    pub(crate) fn for_fields(&self, fields: &[Field]) -> Option<Self> {
+        let fields = mapped(fields)?;
+        let mut login = self.clone();
+        login.item.fields = fields;
+        Some(login)
     }
 
     fn revision(&self, bot: i64) -> Result<&str, Fault> {
@@ -411,8 +473,14 @@ impl Login {
             return Err(Fault::Forbidden);
         }
         let lookup = self.lookup(bot, selection)?;
-        let list = || providers::browse(pool, nodes, device, epoch, Some(bot), revision, &lookup);
-        self.confirm(list().await?, selection)?;
+        let confirm = || async {
+            let listing =
+                providers::browse(pool, nodes, device, epoch, Some(bot), revision, &lookup).await?;
+            // Names found earlier are no better than this login's was.
+            self.confirm(listing, selection)
+                .inspect_err(|_| nodes.login_names().forget(revision))
+        };
+        confirm().await?;
         // The validated locator is vault ID / item ID / positive version.
         let (vault, rest) = self.locator.split_once('/').ok_or(Fault::Unavailable)?;
         let (item, _) = rest.split_once('/').ok_or(Fault::Unavailable)?;
@@ -462,7 +530,7 @@ impl Login {
         drop(config);
         // A reference names a field, not a version. Discard all values if
         // the Login changed or left the chosen site scope during the reads.
-        self.confirm(list().await?, selection)?;
+        confirm().await?;
         Ok(selected)
     }
 }

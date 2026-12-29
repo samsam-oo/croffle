@@ -1626,8 +1626,9 @@ chat, ask the bot to sign in to the site in its
 [default browser](#browser-for-bots). With Computer use on Auto it can find
 the fields, fill and submit them and go on with the password or code by
 itself (proposed [ADR 0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md)).
-Every step that isn't allowed in advance asks you on a form, without
-saving. Never put secrets in chat or an ordinary question card.
+A step that isn't allowed in advance asks you on a form, without saving.
+One approval can [cover the next steps](#next-sign-in-steps) too.
+Never put secrets in chat or an ordinary question card.
 Every workspace has a Vault, but only the **original workspace** has the
 default browser needed for secure forms. A node's browser can't replace it.
 
@@ -1673,9 +1674,10 @@ permission for automatic use or a request to choose, the form asks you:
    Choose **Cancel request** if unsure. Closing the form clears your
    entries but leaves the request pending. Choose **Open form** to reopen
    it before the request expires after five minutes.
-2. Choose a matching account and approve one fill or submission. This
-   doesn't save it or grant future use. If the bot named a saved item,
-   you can only use that item or cancel.
+2. Choose a matching account and approve. This doesn't save it. It covers
+   this step only, unless the form says that it also covers the
+   [next steps of this sign-in](#next-sign-in-steps). If the bot named a
+   saved item, you can only use that item or cancel.
 3. Otherwise enter your values and check whether you're filling the
    page or submitting to the site. A request without saving has **no
    save control**. If offered, **Save to Vault** is off unless selected.
@@ -1689,25 +1691,49 @@ the request to check.
 
 **“Sign in as alex@example.com?”** If the bot isn't sure which login to use
 but knows an email or username of yours, it proposes that on the form. The
-form opens right away, without waiting for 1Password. Check the address and
-the site: **the bot suggested the address and can be wrong or misled**.
+form opens right away and croffle starts looking in 1Password and Dashlane,
+even before you answer. Check the address and the site: **the bot suggested
+the address and can be wrong or misled**.
 
 - **Use this account** looks for that login. If the lookup is complete and
   finds just one, a 1Password login for this exact site with that username,
   the form uses it. Otherwise, and always for Dashlane, you confirm or
   choose from what was found. If the step only asks for a username or
-  email, the form uses the address as shown, without a lookup.
+  email, the form uses the address as shown, without waiting.
   When the bot signs in in one go, the form first says that this fills the
   fields and submits them.
 - **Use another account** opens a search by name or email.
 - **Enter manually** lets you type the values yourself.
 
-Nothing is used before you answer, even with Computer use on Auto, unless
-you already [trust that login](#trusted-sites) for this site. If the form
+Nothing is filled before you answer, even with Computer use on Auto, unless
+you already [trust that login](#trusted-sites) for this site or approved it
+at an [earlier step](#next-sign-in-steps). If the form
 says some logins may be missing, search by title or enter the values.
+croffle reuses the login names it found for 5 minutes, but never keeps
+passwords or codes for this. If you just added or changed a login, search
+again.
 Dashlane logins are found by title or connection name, not by login email.
 You can also ask for an account, for example: “Sign in with
 alex@example.com.”
+
+<a id="next-sign-in-steps"></a>
+**Asked once per sign-in.** With Computer use on Auto, approving a login for
+an email or password step can also cover the next steps on that exact site,
+such as the password and the one-time code (proposed
+[ADR 0270](docs/adr/0270-one-approval-per-sign-in-and-cached-login-names.md)).
+The form says so before you approve. This lasts **10 minutes** from your
+answer, in this chat with this bot, and fills each of username, password and
+code at most once. During that time **the bot can fill the remaining ones
+without asking**, also after another message from you. Nothing is saved, and
+it isn't a [trusted site](#trusted-sites). The form still opens if croffle
+can't find exactly your login or the login has no code.
+
+- **To be asked at each step**, choose **Enter manually** and type the
+  values, or set Computer use to Manual.
+- **To end it early**, lock Vault. That can't recall values already sent.
+
+Update the engine and the web client together: an older app asks at each
+step. This hasn't been tried with a real 1Password account or site.
 
 **Login missing or saved for a different site?** Before sign-in, ask
 the bot, for example: “Open the secure form and let me choose my Google
@@ -1726,9 +1752,10 @@ bot must already have access. Check the account and exact
 destination before confirming separately. **A lookalike site could steal
 your password.** A POST sends it to that site; a direct fill also exposes
 it to scripts immediately. Cancel if unsure. **Fill once**, **Fill and sign
-in** or **Submit once** authorizes just this step, not a new website, saved
-copy or automatic use. A request locked to one item or a schedule can't use
-this option.
+in** or **Submit once** authorizes this step and, if the form says so, the
+[next steps of this sign-in](#next-sign-in-steps). It doesn't add a website
+to the login or save a copy, and later sign-ins ask again. A request locked
+to one item or a schedule can't use this option.
 
 <a id="trusted-sites"></a>
 **Don't want to choose again?** After selecting the login and confirming
@@ -2058,8 +2085,9 @@ enter one [reference](docs/security.md#external-vault-providers) per
 field, not the value. Both the provider and item must allow the bot.
 
 A node reader must be online and allow the bot too. croffle encrypts
-connection credentials and saved references. It doesn't import, sync
-or cache provider entries. It resolves saved references at use time
+connection credentials and saved references. It doesn't import or sync
+provider entries. Only login names found for a form stay in the engine's
+memory and are reused for 5 minutes. It resolves saved references at use time
 with no offline fallback. **Last check OK** reflects a recent success,
 not a background check or a guarantee that a credential is still valid.
 

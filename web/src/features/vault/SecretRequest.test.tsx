@@ -64,6 +64,7 @@ const saved = { ...item, origin: "https://example.com" };
 const otherSites = "Choose from other sites";
 const trustSite = "Trust this site for this login";
 const useNow = `Use this login now at ${request.origin}`;
+const covers = /also covers the next steps of this sign-in/;
 
 function serve(
   pending: unknown,
@@ -761,6 +762,119 @@ describe("private secure forms", () => {
     },
   );
 
+  describe("with coverage of the next steps of a sign-in", () => {
+    const offering = { ...direct, next_steps: true };
+    const auto = { ...item, approval: "auto" };
+    const sent = { id: request.id, action: "submit", direct: true };
+
+    it.each([
+      { what: "a live login", choice: login, offer: true, covered: true },
+      { what: "a saved Auto item", choice: auto, offer: true, covered: true },
+      { what: "a saved Ask item", choice: item, offer: true, covered: false },
+      { what: "a live login", choice: login, offer: false, covered: false },
+      { what: "an Auto item", choice: auto, offer: false, covered: false },
+    ])(
+      "for $what at this site is $covered when offered is $offer",
+      async ({ choice, offer, covered }) => {
+        const { posts } = serve({
+          ...(offer ? offering : direct),
+          items: [choice],
+        });
+        render(<SecretRequest {...chat} />);
+        const { user, panel, submit } = await review("Fill once");
+        const live = choice === login;
+        if (!live) {
+          expect(panel.queryByText(covers)).toBeNull();
+          await pickOption(
+            user,
+            panel.getByRole("combobox"),
+            `${item.name} (Recommended)`,
+          );
+        }
+        if (covered) {
+          expect(panel.getByText(covers)).toBeVisible();
+          expect(submit).toHaveAccessibleDescription(covers);
+        } else expect(panel.queryByText(covers)).toBeNull();
+        await user.click(submit);
+        expect(posts).toEqual([
+          {
+            ...sent,
+            item_id: choice.id,
+            once: true,
+            ...(covered ? { next_steps: true } : {}),
+          },
+        ]);
+      },
+    );
+
+    it("never covers values typed after a live login was selected", async () => {
+      const { posts } = serve({ ...offering, items: [login] });
+      render(<SecretRequest {...chat} />);
+      const { user, panel, submit } = await review("Fill once");
+      expect(panel.getByText(covers)).toBeVisible();
+      await pickOption(user, panel.getByRole("combobox"), "Enter manually");
+      expect(panel.queryByText(covers)).toBeNull();
+      await user.type(panel.getByLabelText(field.label), "example");
+      await user.click(submit);
+      expect(posts).toEqual([{ ...sent, values: { password: "example" } }]);
+    });
+
+    it.each([
+      { what: "a live login", choice: alternate, covered: true },
+      {
+        what: "a saved Auto item",
+        choice: { ...saved, approval: "auto" },
+        covered: false,
+      },
+    ])(
+      "for $what from another site is $covered",
+      async ({ choice, covered }) => {
+        const { posts } = serve(offering, 200, () =>
+          Promise.resolve(
+            Response.json({ items: [choice], unavailable: false }),
+          ),
+        );
+        render(<SecretRequest {...chat} />);
+        const { user, panel, submit } = await review("Fill once");
+        await user.click(panel.getByRole("button", { name: otherSites }));
+        await user.click(panel.getByRole("button", { name: "Search" }));
+        await pickOption(
+          user,
+          await panel.findByRole("combobox"),
+          covered
+            ? `1Password · ${choice.name}`
+            : `Vault · ${choice.name} · ${choice.origin}`,
+        );
+        if (covered) {
+          expect(panel.getByText(covers)).toBeVisible();
+          expect(submit).toHaveAccessibleDescription(covers);
+        } else expect(panel.queryByText(covers)).toBeNull();
+        expect(submit).toBeDisabled();
+        await user.click(panel.getByRole("checkbox", { name: useNow }));
+        await user.click(submit);
+        expect(posts).toEqual([
+          browse,
+          {
+            ...sent,
+            item_id: choice.id,
+            once: true,
+            other_site: request.origin,
+            ...(covered ? { next_steps: true } : {}),
+          },
+        ]);
+      },
+    );
+
+    it("is never sent with a cancellation", async () => {
+      const { posts } = serve({ ...offering, items: [login] });
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review("Fill once");
+      expect(panel.getByText(covers)).toBeVisible();
+      await user.click(panel.getByRole("button", { name: "Cancel request" }));
+      expect(posts).toEqual([{ id: request.id, action: "cancel" }]);
+    });
+  });
+
   it("searches incomplete results explicitly and binds POST consent to one saved login and destination", async () => {
     const { posts } = serve({ ...request, items: [login] }, 200, () =>
       Promise.resolve(
@@ -1153,6 +1267,74 @@ describe("private secure forms", () => {
         ]);
       },
     );
+
+    it.each([
+      {
+        step: "a username",
+        fields: [{ ...email, target: "@fill:1" }],
+        sent: [{ values: { login: account } }],
+      },
+      {
+        step: "a sole exact login",
+        fields: [{ ...email, target: "@fill:1" }, directField],
+        sent: [lookedUp, { item_id: live.id, once: true }],
+      },
+    ])(
+      "says before the approval of $step that it covers the next steps, and sends that only when offered",
+      async ({ fields, sent }) => {
+        for (const offer of [true, false]) {
+          const { user, panel, approve, posts, unmount } = await ask(
+            {
+              ...proposed,
+              direct: true,
+              ...(offer ? { next_steps: true } : {}),
+              fields,
+            },
+            answer([live]),
+          );
+          if (offer) {
+            expect(panel.getByText(covers)).toBeVisible();
+            expect(approve).toHaveAccessibleDescription(covers);
+          } else expect(panel.queryByText(covers)).toBeNull();
+          await user.click(approve);
+          await waitFor(() => {
+            expect(screen.queryByRole("dialog")).toBeNull();
+          });
+          expect(posts).toEqual([
+            ...sent.slice(0, -1),
+            {
+              id: request.id,
+              action: "submit",
+              ...sent.at(-1),
+              direct: true,
+              ...(offer ? { next_steps: true } : {}),
+            },
+          ]);
+          unmount();
+        }
+      },
+    );
+
+    it("does not cover a prefilled manual entry", async () => {
+      const { user, panel, posts } = await ask({
+        ...proposed,
+        direct: true,
+        next_steps: true,
+        fields: [{ ...email, target: "@fill:1" }],
+      });
+      expect(panel.getByText(covers)).toBeVisible();
+      await user.click(panel.getByRole("button", { name: "Enter manually" }));
+      expect(panel.queryByText(covers)).toBeNull();
+      await user.click(panel.getByRole("button", { name: "Fill once" }));
+      expect(posts).toEqual([
+        {
+          id: request.id,
+          action: "submit",
+          values: { login: account },
+          direct: true,
+        },
+      ]);
+    });
 
     it.each([false, true])(
       "submits the sole exact login right after approval (direct: %s)",

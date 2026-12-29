@@ -294,9 +294,10 @@ pub(super) async fn edit(
     if let Some(website) = &edit.website {
         crate::guard::check(website)?;
     }
-    live(pool, nodes, device, epoch, id, Live::Edit { edit })
-        .await
-        .map(drop)
+    let edited = live(pool, nodes, device, epoch, id, Live::Edit { edit }).await;
+    // Even a lost or rejected receipt may follow a change.
+    nodes.login_names().forget(id);
+    edited.map(drop)
 }
 
 async fn live(
