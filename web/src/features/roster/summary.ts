@@ -3,7 +3,9 @@ import { replyHead } from "../connection/replyHead";
 import { actorName } from "../chat/actors";
 import { Kept, sameElements } from "../chat/kept";
 import {
+  oneToOne,
   participantsOf,
+  readersOf,
   shownMentions,
   unmentioned,
   type Participant,
@@ -23,7 +25,6 @@ import {
   type Activity,
   type Item,
 } from "../chat/timeline";
-import { botLabels } from "../labels";
 import type { ChatState } from "./explorer";
 
 /** Longest preview kept, in UTF-16 code units; the row truncates it visually. */
@@ -83,18 +84,19 @@ const verbLabels: Readonly<Record<string, string>> = actionLabels;
 
 /**
  * Labels a command instead of quoting it, so file contents or arguments
- * typed for a node never show in the explorer. A group's command is read
- * after the leading mentions of its `participants`. Where the whole command
- * cannot be read, its verb is enough: in a `partial` text, which may end
- * before what makes it a command, and after a mention that names no
+ * typed for a node never show in the explorer. A command is read after the
+ * leading mentions of `readers`. Where the whole command cannot be read, its
+ * verb is enough: in a `partial` text, which may end before what makes it a
+ * command, and, where a leading `@` is a `mention`, after one that names no
  * participant any more, such as a bot renamed since.
  */
 function commandLabel(
   text: string,
-  participants: readonly Participant[] | undefined,
+  readers: readonly Participant[] | undefined,
+  mention: boolean,
   partial: boolean,
 ): string | null {
-  const body = unmentioned(text, participants).trimStart();
+  const body = unmentioned(text, readers).trimStart();
   const action = parseAction(body);
   if (action !== null) {
     return actionLabels[action.verb];
@@ -103,7 +105,7 @@ function commandLabel(
   if (command !== null) {
     return channelLabels[command.verb];
   }
-  const unread = participants !== undefined && body.startsWith("@");
+  const unread = mention && body.startsWith("@");
   if (!partial && !unread) {
     return null;
   }
@@ -142,12 +144,11 @@ function stateOf(items: readonly Item[]): ChatState {
   return outcome.kind === "error" ? "blocked" : "done";
 }
 
-/** Who can speak in one chat, and what each is called. */
+/** Who can speak in one chat. */
 interface Speakers {
   readonly who: Pick<Engine, "deviceId">;
-  /** Names of the bots that lead a group's replies; null in a direct chat. */
-  readonly names: ReadonlyMap<number, string> | null;
-  readonly participants: readonly Participant[] | undefined;
+  /** The chat's bots and its possible guests; see `participantsOf`. */
+  readonly participants: readonly Participant[];
 }
 
 /** `line`, or how many images there are where it is empty but some are. */
@@ -156,20 +157,25 @@ function orImages(line: string, images: number): string {
 }
 
 /**
- * A device's message with `images` on one line, led by who sent it, or null
- * when nothing of it shows; a mention by ID shows the bot's name. `partial`
+ * A device's message to `botId` with `images` on one line, led by who sent
+ * it, or null when nothing of it shows; a mention by ID shows the bot's name. `partial`
  * when `text` may be only the start of the message.
  */
 function messageLine(
   text: string,
   images: number,
   actorId: bigint,
+  botId: bigint,
   { who, participants }: Speakers,
   partial: boolean,
 ): string | null {
+  const readers = readersOf(text, botId, participants);
+  // In a one-to-one chat only what went to a guest surely starts with one.
+  const mention =
+    !oneToOne(participants) || participants[0]?.id !== Number(botId);
   const line = orImages(
-    commandLabel(text, participants, partial) ??
-      oneLine(shownMentions(text, participants)),
+    commandLabel(text, readers, mention, partial) ??
+      oneLine(shownMentions(text, readers)),
     images,
   );
   if (line === "") {
@@ -181,20 +187,23 @@ function messageLine(
 
 /**
  * A bot's words, or the `images` it sent without any, on one line, led by
- * its name in a group; null without either.
+ * its name in a group or as a guest; null without either.
  */
 function replyLine(
   text: string,
   images: number,
   botId: bigint,
-  { names }: Speakers,
+  { participants }: Speakers,
 ): string | null {
   const line = orImages(oneLine(text), images);
   if (line === "") {
     return null;
   }
-  const name = names?.get(Number(botId));
-  return name === undefined ? line : `${oneLine(name)}: ${line}`;
+  const by = participants.find(({ id }) => id === Number(botId));
+  // One that is gone has no name.
+  return by === undefined || by.part === "own" || by.name === ""
+    ? line
+    : `${oneLine(by.label)}: ${line}`;
 }
 
 /** When the entry `key` was logged: the time of the event it is named by. */
@@ -213,7 +222,14 @@ function listed(message: ChatRoom["lastMessage"], speakers: Speakers): Latest {
   const images = message.imageCount ?? 0;
   const preview =
     message.kind === "user"
-      ? messageLine(message.text, images, message.actorId, speakers, true)
+      ? messageLine(
+          message.text,
+          images,
+          message.actorId,
+          message.botId,
+          speakers,
+          true,
+        )
       : replyLine(message.text, images, message.botId, speakers);
   return preview === null
     ? NOTHING
@@ -294,6 +310,7 @@ function latestOf(
                   item.text,
                   item.images,
                   item.actorId,
+                  item.botId,
                   speakers,
                   false,
                 )
@@ -305,6 +322,7 @@ function latestOf(
           item.text,
           item.images,
           item.actorId,
+          item.botId,
           speakers,
           false,
         );
@@ -465,12 +483,7 @@ export function summarize(
     (id, { events: own, botId, members, lastMessage }, timeline) => {
       const participants = participantsOf(botId, members, bots);
       const items = timeline.of(own, BigInt(id), participants);
-      const speakers: Speakers = {
-        who,
-        // In a group several bots answer; a reply names the one that spoke.
-        names: participants === undefined ? null : botLabels(bots),
-        participants,
-      };
+      const speakers: Speakers = { who, participants };
       const { preview, createdAtMs } =
         latestOf(own, items, lastMessage, speakers) ??
         listed(lastMessage, speakers);

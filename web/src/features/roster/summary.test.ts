@@ -399,7 +399,7 @@ describe("summarize a chat whose messages are not in the log", () => {
       preview: "Ada: All U+202Egood",
       createdAtMs: 500,
     });
-    expect(summary([], bots, { ...chat, members: [] })?.preview).toBe(
+    expect(summary([], bots, { ...chat, botId: 2, members: [] })?.preview).toBe(
       "All U+202Egood",
     );
   });
@@ -506,5 +506,33 @@ describe("summarize a chat whose messages are not in the log", () => {
       preview: null,
       createdAtMs: 0,
     });
+  });
+});
+
+describe("summarize a one-to-one chat with a guest", () => {
+  const chat: ChatRoom = { ...room, members: [] };
+
+  it("names the guest of a reply, never the chat's own bot", () => {
+    const own = [
+      event(1, "user", "Hello", 1n),
+      event(2, "assistant", "Hi", 1n),
+    ];
+    expect(summary(own, bots, chat)?.preview).toBe("Hi");
+    const asked = event(3, "user", "@#2 and you?", 2n);
+    expect(summary([...own, asked], bots, chat)?.preview).toBe(
+      "You: @Ada and you?",
+    );
+    expect(
+      summary([...own, asked, event(4, "assistant", "Me too", 2n)], bots, chat)
+        ?.preview,
+    ).toBe("Ada: Me too");
+  });
+
+  it("labels a command to a guest, also one renamed since, and quotes text", () => {
+    const preview = (text: string, botId: bigint) =>
+      summary([event(1, "user", text, botId)], bots, chat)?.preview;
+    expect(preview("@Ada /run ls", 2n)).toBe(`You: ${actionLabels.run}`);
+    expect(preview("@Bea /run ls", 2n)).toBe(`You: ${actionLabels.run}`);
+    expect(preview("@Ada /run ls", 1n)).toBe("You: @Ada /run ls");
   });
 });
