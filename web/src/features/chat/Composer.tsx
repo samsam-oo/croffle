@@ -1,12 +1,4 @@
-import {
-  ArrowUp,
-  AtSign,
-  ImagePlus,
-  LoaderCircle,
-  Square,
-  Type,
-  Users,
-} from "lucide-react";
+import { AtSign, ImagePlus, Users } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -17,27 +9,16 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type KeyboardEvent,
   type ReactNode,
   type Ref,
   type RefObject,
   type SubmitEvent,
 } from "react";
-import { flushSync } from "react-dom";
 
 import type { Bot, Engine, ModelOverride, PendingSend } from "../connection";
 import { haptic } from "../../ios";
 import { useWide } from "../shell/useWide";
-import {
-  Button,
-  cn,
-  composes,
-  Input,
-  modalOpen,
-  Textarea,
-  useQuickActions,
-  type Anchor,
-} from "../../ui";
+import { Button, cn, Input, modalOpen, useQuickActions } from "../../ui";
 import { attachmentsOf, IMAGE_TYPES } from "./attachments";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ChatContext, type ContextHandle } from "./ChatContext";
@@ -48,8 +29,7 @@ import {
   isLocalCommand,
   type Command,
 } from "./commands";
-import { blockquote, format, type Format } from "./format";
-import { FormatTools, shortcutFormat } from "./FormatTools";
+import { blockquote } from "./format";
 import {
   carryMentions,
   completeMention,
@@ -64,26 +44,18 @@ import {
   type MentionTarget,
   type Participant,
 } from "./mention";
-import { MentionBackdrop } from "./MentionBackdrop";
 import { MentionSuggestions, Suggestions } from "./MentionSuggestions";
+import {
+  FieldBox,
+  FieldHint,
+  FieldInput,
+  FieldOverlay,
+  FormattingButton,
+  SendButton,
+} from "./MessageField";
 import { byteLength, MAX_MESSAGE_BYTES, parseAction } from "./text";
 import { useFileDrop } from "./useFileDrop";
-
-/**
- * Whether the user agent is desktop macOS, not iOS or iPadOS.
- */
-function isDesktopMac(): boolean {
-  if (navigator.maxTouchPoints > 1) {
-    return false;
-  }
-  return (
-    /Macintosh|Mac OS X/u.test(navigator.userAgent) &&
-    !/iPhone|iPad|iPod/u.test(navigator.userAgent)
-  );
-}
-
-/** How long Safari's confirming Enter can follow compositionend. */
-const CONFIRM_WINDOW_MS = 100;
+import { useMessageField } from "./useMessageField";
 
 /** Controls among the messages, which keep their own Escape. */
 const CONTROL = "a, button, input, select, textarea, [contenteditable]";
@@ -117,6 +89,11 @@ function participantLabel(target: MentionTarget, lead: number | null): string {
     return "Everyone (@all)";
   }
   return target.id === lead ? `${target.label} (lead)` : target.label;
+}
+
+/** Whether a suggestion is a command; the others are whom to mention. */
+function isCommand(option: MentionTarget | Command): option is Command {
+  return typeof option === "string" && option !== "all";
 }
 
 /** An unsent message as the field shows it. */
@@ -164,44 +141,35 @@ export interface ComposerHandle {
 }
 
 /**
- * Message field and its main button. Enter sends and Shift+Enter adds a line,
- * also while a reply is on its way: the engine answers follow-ups after it,
- * in order. An on-screen keyboard labels its Enter key Send. An Enter that
- * confirms an input method's composition only confirms it, Safari's
- * included. A press on Send or Stop leaves focus, and with it the on-screen
- * keyboard, where it was. The draft is kept until the engine accepts the
- * message, and belongs to one session. The main button is Stop while an AI
- * turn is open and nothing is entered, neither text nor an image, and Send
- * otherwise; Enter in the field never stops. Escape stops too, whatever the
- * draft, which it keeps: from the field, the messages (`log`), or with
- * nothing focused, unless an input method or something open takes it. On a
- * phone, a group's buttons take a row under the field, as do a direct
- * chat's on the smallest ones. Ctrl or Command
- * with B or I, and the formatting tools, put Markdown into the draft, which
- * is sent as typed. The tools open just above
- * the field: at the pointer on a right-click in the field, which keeps its
- * selection, and at its start on Shift+F10, the ContextMenu key, or a
- * Formatting button shown on touch screens only; Shift+right-click and a
- * touch long-press keep the browser's own menu. Any edit to the draft
- * closes them. On a narrow screen the chat's model, effort, and Fast choices
- * and its context sit right under the field; from `lg` up the choices are in
- * the chat's header, and the context beside Send. In a group chat, "Mention a participant" addresses the draft
- * to one more of its bots, or everyone with `@all`, keeping the mentions
- * already there; without a mention it goes to the lead, which can bring in
- * others. A group's bots, and the account's other bots a draft names as
- * guests in any chat, answer with their own saved choices, so the row
- * under the field is empty, as tall as in a direct chat, unless the one bot
- * the draft goes to has no model set up.
+ * The message field of a chat with bots, as every kind of chat has it
+ * (useMessageField, MessageField.tsx), with what only bots take: images,
+ * commands, a model, and Stop. Enter sends also while a reply is on its way:
+ * the engine answers follow-ups after it, in order. A press on Send or Stop
+ * leaves focus, and with it the on-screen keyboard, where it was. The draft
+ * is kept until the engine accepts the message, and belongs to one session.
+ * The main button is Stop while an AI turn is open and nothing is entered,
+ * neither text nor an image, and Send otherwise; Enter in the field never
+ * stops. Escape stops too, whatever the draft, which it keeps: from the
+ * field, the messages (`log`), or with nothing focused, unless an input
+ * method or something open takes it. On a phone, a group's buttons take a row
+ * under the field, as do a direct chat's on the smallest ones. The message is
+ * sent as typed, Markdown included. On a narrow screen the chat's model,
+ * effort, and Fast choices and its context sit right under the field; from
+ * `lg` up the choices are in the chat's header, and the context beside Send.
+ * In a group chat, "Mention a participant" addresses the draft to one more of
+ * its bots, or everyone with `@all`, keeping the mentions already there;
+ * without a mention it goes to the lead, which can bring in others. A group's
+ * bots, and the account's other bots a draft names as guests in any chat,
+ * answer with their own saved choices, so the row under the field is empty,
+ * as tall as in a direct chat, unless the one bot the draft goes to has no
+ * model set up.
  * A node command to several cannot be sent, as it would run once per bot.
  * Typing or editing a leading `@`, also after earlier mentions, lists the
  * participants not mentioned yet that match it, then everyone, then the
- * guests, just above the field, focus staying in the field: the arrow keys
- * choose, Enter or a press puts the mention in, and Escape, a press outside,
- * or the formatting tools close the list until the next edit. In a group, a
- * mention of no one only keeps the message from being sent; in a direct chat
- * it is text, and lists nothing. Each valid mention is highlighted in the
- * field. A mention there never shows an ID; one the engine knows only by ID
- * becomes that in the message sent and in `drafts`.
+ * guests. In a group, a mention of no one only keeps the message from being
+ * sent; in a direct chat it is text, and lists nothing. A mention in the
+ * field never shows an ID; one the engine knows only by ID becomes that in
+ * the message sent and in `drafts`.
  * A leading slash offers commands in the same list. Enter, Tab or a press
  * fills in the command without sending. A complete local command instead
  * opens its controls on Enter.
@@ -304,29 +272,10 @@ export function Composer({
 }) {
   const wide = useWide();
   const hintId = useId();
-  const fieldId = useId();
-  const toolsId = useId();
-  const listId = useId();
-  const field = useRef<HTMLTextAreaElement>(null);
   const context = useRef<ContextHandle>(null);
   const chooser = useRef<HTMLInputElement>(null);
   /** Send, or Stop in its place. */
   const mainButton = useRef<HTMLButtonElement>(null);
-  /** The kind of pointer that last pressed the field. */
-  const pointer = useRef("");
-  /**
-   * Safari may report compositionend before the Enter keydown that confirmed
-   * it. Chromium can report the confirming Enter as composing, followed by a
-   * normal Enter keydown or only its keyup. A normal keydown may follow an
-   * Escape the input method took, at `escapedAt`, just as closely.
-   */
-  const composition = useRef({
-    active: false,
-    keyed: false,
-    endedAt: Number.NEGATIVE_INFINITY,
-    pendingSession: null as bigint | null,
-    escapedAt: Number.NEGATIVE_INFINITY,
-  });
   // A group's participants to mention, in a menu under its button.
   const mentions = useQuickActions();
   // Stands in for `drafts`, to which the images belong.
@@ -368,48 +317,7 @@ export function Composer({
   }, [attachments, bot.sessionId]);
   // The turn a stop was requested for; it is not asked for again.
   const [stopping, setStopping] = useState(0n);
-  // The open formatting tools; they belong to one session's draft.
-  const [tools, setTools] = useState<{
-    readonly sessionId: bigint;
-    readonly anchor: Anchor;
-    readonly keyboard: boolean;
-  } | null>(null);
-  const closeTools = () => {
-    setTools(null);
-  };
-  const openTools = (anchor: Anchor, keyboard: boolean) => {
-    setTools({ sessionId: bot.sessionId, anchor, keyboard });
-  };
-  const toolsOpen = tools?.sessionId === bot.sessionId;
-  // Where the caret is in the focused field and which suggestion is active.
-  const [composing, setComposing] = useState(false);
-  const [cursor, setCursor] = useState<{
-    readonly sessionId: bigint;
-    readonly at: number;
-    /** Null until one is chosen: the first that is not everyone. */
-    readonly active: number | null;
-  } | null>(null);
-  // Escape closed the suggestions; the next edit opens them again.
-  const [dismissed, setDismissed] = useState(false);
   const group = participants !== undefined && !oneToOne(participants);
-  // Only follow the caret in direct chats for a possible command or mention.
-  const follow = (input: HTMLTextAreaElement) => {
-    const at = input.selectionStart;
-    if (
-      !group &&
-      (at !== input.value.length || !/^[ \t]*\//u.test(input.value)) &&
-      (participants === undefined || !/^\p{White_Space}*@/u.test(input.value))
-    ) {
-      setCursor(null);
-      return;
-    }
-    setCursor((current) =>
-      current?.sessionId === bot.sessionId && current.at === at
-        ? current
-        : { sessionId: bot.sessionId, at, active: null },
-    );
-  };
-
   const text = textOf(draft, bot.sessionId, sent, participants, drafts);
   // What the engine gets, and so what its limits apply to.
   const message = wireText(text, participants);
@@ -503,146 +411,103 @@ export function Composer({
                   : (blocked ?? "Enter to send, Shift+Enter for a new line.")));
   // About images, where focus need not be in the field it describes.
   const alerting = hint === attached.problem;
-  const suggesting =
-    cursor?.sessionId === bot.sessionId && !dismissed && !toolsOpen && !busy;
+  const field = useMessageField<MentionTarget | Command>({
+    chat: bot.sessionId,
+    text,
+    onText: (next) => {
+      write(next);
+      clearProblem();
+    },
+    busy,
+    suggest: (caret, composing) => {
+      const commands =
+        caret === text.length &&
+        !composing &&
+        !hasImages &&
+        attached.reading === 0 &&
+        !several &&
+        !unknownMention &&
+        local === null
+          ? commandSuggestions(
+              text,
+              participants,
+              contextAccounts !== undefined,
+            )
+          : null;
+      return (
+        commands ??
+        (participants === undefined
+          ? null
+          : mentionSuggestions(text, caret, participants))
+      );
+    },
+    // Only in direct chats for a possible command or mention.
+    follows: (written, caret) =>
+      group ||
+      (caret === written.length && /^[ \t]*\//u.test(written)) ||
+      (participants !== undefined && /^\p{White_Space}*@/u.test(written)),
+    initial: (options) => options.findIndex((option) => option !== "all"),
+    tabPicks: isCommand,
+    complete: (target, caret) => {
+      if (isCommand(target)) {
+        const next = completeCommand(text, target);
+        return { text: next, caret: next.length };
+      }
+      return participants === undefined
+        ? { text, caret }
+        : completeMention(text, caret, target, participants);
+    },
+    nameOf: (target) =>
+      typeof target === "string" ? target : target.id.toString(),
+    onEnter: () => {
+      send();
+    },
+  });
+  const { options } = field;
   const commands =
-    suggesting &&
-    cursor.at === text.length &&
-    !composing &&
-    !hasImages &&
-    attached.reading === 0 &&
-    !several &&
-    !unknownMention &&
-    local === null
-      ? commandSuggestions(text, participants, contextAccounts !== undefined)
+    options !== null && options.length > 0 && options.every(isCommand)
+      ? options
       : null;
   const targets =
-    suggesting && commands === null && participants !== undefined
-      ? mentionSuggestions(text, cursor.at, participants)
-      : null;
-  const suggestions = commands ?? targets;
-  const active =
-    suggestions === null || cursor === null
-      ? -1
-      : Math.min(
-          cursor.active ??
-            Math.max(
-              0,
-              suggestions.findIndex((option) => option !== "all"),
-            ),
-          suggestions.length - 1,
-        );
-  const activeOption = suggestions?.[active];
-  const optionId = (target: MentionTarget | Command) =>
-    `${listId}-${typeof target === "string" ? target : target.id.toString()}`;
-  // Focus left the field and the suggestions.
-  const closeSuggestions = () => {
-    setCursor(null);
-    setDismissed(false);
-  };
+    options === null || commands !== null
+      ? null
+      : options.filter((option): option is MentionTarget => !isCommand(option));
   // Problems show. The keyboard hint, and waiting for the engine that the
   // connection strip at the top already shows, stay for assistive technology.
   const quiet = !invalid && !failed && !command && !refusedImages && !alerting;
 
-  useImperativeHandle(ref, () => {
-    /** Puts text before the draft and the caret after it, unless fixed. */
-    const prepend = (textBefore: (draft: string) => string): boolean => {
-      const { sending: fixed, sent: now } = attachments.get(bot.sessionId);
-      if (fixed) {
-        return false;
-      }
-      let caret = 0;
-      // Committed now, so the caret can be placed in the new text.
-      flushSync(() => {
-        setDraft((current) => {
-          const old = textOf(current, bot.sessionId, now, participants, drafts);
-          const prefix = textBefore(old);
-          caret = prefix.length;
-          return {
-            sessionId: bot.sessionId,
-            text: prefix + old,
-            participants,
-            sent: now,
-          };
-        });
-        clearProblem();
-        setTools(null);
-      });
-      field.current?.focus();
-      field.current?.setSelectionRange(caret, caret);
-      return true;
-    };
-    return {
-      // Quoted first, so a quote never becomes part of a command in the draft.
-      quote(quoted) {
-        prepend(() => blockquote(quoted));
-      },
-      restore({ text: returned, images: pictures }) {
-        const restored = prepend(
-          (old) =>
-            shownMentions(returned, participants) +
-            (returned === "" || old === "" ? "" : "\n\n"),
-        );
-        if (restored && pictures.length > 0) {
-          attachments.restore(bot.sessionId, pictures);
-        }
-        return restored;
-      },
-    };
-  }, [attachments, bot.sessionId, clearProblem, drafts, participants]);
-
-  // A completion edits the draft and places the caret without submitting.
-  const complete = (next: string, caret: number) => {
-    flushSync(() => {
-      write(next);
-      clearProblem();
-      setTools(null);
-      setCursor({ sessionId: bot.sessionId, at: caret, active: null });
-      setDismissed(false);
-    });
-    field.current?.focus();
-    field.current?.setSelectionRange(caret, caret);
-  };
-  const pick = (target: MentionTarget | Command) => {
+  /** Puts a text before the draft and the caret after it, unless fixed. */
+  const prepend = (textBefore: string): boolean => {
     if (busy) {
-      return;
+      return false;
     }
-    if (typeof target === "string" && target !== "all") {
-      const next = completeCommand(text, target);
-      complete(next, next.length);
-    } else if (participants !== undefined) {
-      const next = completeMention(
-        text,
-        field.current?.selectionStart ?? 0,
-        target,
-        participants,
-      );
-      complete(next.text, next.caret);
-    }
+    field.edit(textBefore + text, textBefore.length);
+    return true;
   };
-  const listProps = {
-    id: listId,
-    controls: fieldId,
-    active,
-    optionId,
-    onActive: (index: number) => {
-      setCursor((current) =>
-        current === null ? null : { ...current, active: index },
+  useImperativeHandle(ref, () => ({
+    // Quoted first, so a quote never becomes part of a command in the draft.
+    quote(quoted) {
+      prepend(blockquote(quoted));
+    },
+    restore({ text: returned, images: pictures }) {
+      const restored = prepend(
+        shownMentions(returned, participants) +
+          (returned === "" || text === "" ? "" : "\n\n"),
       );
+      if (restored && pictures.length > 0) {
+        attachments.restore(bot.sessionId, pictures);
+      }
+      return restored;
     },
-    onPick: pick,
-    onDismiss: () => {
-      setDismissed(true);
-    },
-    onClose: closeSuggestions,
-  };
+  }));
+
   // Everyone comes last, so a quick pick never reaches the whole group.
   const mentionActions = (list: readonly Participant[]) =>
     [...list, ...(list.length > 1 ? (["all"] as const) : [])].map((target) => ({
       label: participantLabel(target, bot.id),
       icon: target === "all" ? Users : AtSign,
       onSelect: () => {
-        pick(target);
+        field.pick(target);
       },
     }));
 
@@ -653,7 +518,7 @@ export function Composer({
     setFailed(false);
     void attachments.add(bot.sessionId, files);
     // Ready for a caption, or Enter.
-    field.current?.focus();
+    field.input.current?.focus();
   };
   const drop = useFileDrop(takesImages && !busy, attach);
 
@@ -665,7 +530,7 @@ export function Composer({
       context.current?.show(local);
       setFailed(false);
       write("");
-      setTools(null);
+      field.closeTools();
       return;
     }
     const { sessionId } = bot;
@@ -673,13 +538,13 @@ export function Composer({
     // Beside images, blank text is none.
     const body = hasImages && message.trim() === "" ? "" : message;
     if (onSend !== undefined) {
-      setTools(null);
+      field.closeTools();
       onSend(body, choice);
       return;
     }
     if (hasImages && uploadImage !== undefined) {
       setFailed(false);
-      setTools(null);
+      field.closeTools();
       void attachments.send(sessionId, uploadImage, (ids) => {
         const taken = engine.send(sessionId, body, choice, ids, images);
         if (taken) {
@@ -697,7 +562,7 @@ export function Composer({
     if (accepted) {
       haptic("impact");
       write("");
-      setTools(null);
+      field.closeTools();
     }
   };
   const stop = () => {
@@ -718,17 +583,14 @@ export function Composer({
       event.metaKey ||
       event.shiftKey ||
       event.defaultPrevented ||
-      composes(event) ||
-      composition.current.active ||
-      event.timeStamp - composition.current.escapedAt < CONFIRM_WINDOW_MS ||
-      toolsOpen ||
+      field.keeps(event) ||
       !(target instanceof Element)
     ) {
       return;
     }
     const ours =
       target === document.body ||
-      target === field.current ||
+      target === field.input.current ||
       target === mainButton.current ||
       (log?.current?.contains(target) === true &&
         target.closest(CONTROL) === null);
@@ -753,137 +615,11 @@ export function Composer({
   }, [escapeStops]);
   const onSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    composition.current.pendingSession = null;
     // A press on Send leaves focus in the field, where an input method may
-    // still compose the last syllable; committed first, it cannot come back
-    // into the cleared field.
-    const input = field.current;
-    if (
-      composition.current.active &&
-      input !== null &&
-      document.activeElement === input
-    ) {
-      input.blur();
-      input.focus({ preventScroll: true });
-      composition.current.keyed = false;
-      composition.current.endedAt = Number.NEGATIVE_INFINITY;
-      composition.current.pendingSession = null;
-    }
+    // still compose the last syllable.
+    field.settle();
     send();
   };
-  // The text and selection change together, so the caret lands in the new
-  // text and the field keeps focus. The tools close, as after any edit.
-  const applyFormat = (kind: Format) => {
-    setTools(null);
-    const input = field.current;
-    if (input === null || busy) {
-      return;
-    }
-    const next = format(
-      { text, start: input.selectionStart, end: input.selectionEnd },
-      kind,
-    );
-    if (next.text !== text) {
-      flushSync(() => {
-        write(next.text);
-        clearProblem();
-      });
-    }
-    input.focus();
-    input.setSelectionRange(next.start, next.end);
-  };
-  const activateEnter = () => {
-    if (activeOption !== undefined) {
-      pick(activeOption);
-    } else {
-      send();
-    }
-  };
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    const ime = composition.current;
-    const composingKey = event.nativeEvent.isComposing;
-    ime.pendingSession =
-      ime.active &&
-      composingKey &&
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !event.repeat
-        ? bot.sessionId
-        : null;
-    if (composingKey) {
-      ime.keyed = true;
-    }
-    const confirming = event.timeStamp - ime.endedAt < CONFIRM_WINDOW_MS;
-    ime.endedAt = Number.NEGATIVE_INFINITY;
-    const imeKey = composes(event.nativeEvent);
-    if (event.key === "Escape" && (confirming || imeKey)) {
-      ime.escapedAt = event.timeStamp;
-    }
-    if (
-      event.key === "ContextMenu" ||
-      (event.key === "F10" && event.shiftKey)
-    ) {
-      event.preventDefault();
-      openTools(event.currentTarget.getBoundingClientRect(), true);
-      return;
-    }
-    if (event.key === "Escape" && toolsOpen) {
-      event.preventDefault();
-      event.stopPropagation();
-      closeTools();
-      return;
-    }
-    const shortcut = shortcutFormat(event);
-    if (shortcut !== null) {
-      event.preventDefault();
-      // Held down, it formats once instead of toggling back and forth.
-      if (!event.repeat) {
-        applyFormat(shortcut);
-      }
-      return;
-    }
-    // Never take a key from an input method's composition.
-    if (imeKey || ime.active) {
-      return;
-    }
-    if (suggestions !== null) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setDismissed(true);
-        return;
-      }
-      const count = suggestions.length;
-      const plain =
-        !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-      if (commands !== null && plain && event.key === "Tab") {
-        event.preventDefault();
-        if (!event.repeat && activeOption !== undefined) {
-          pick(activeOption);
-        }
-        return;
-      }
-      if (
-        count > 0 &&
-        plain &&
-        (event.key === "ArrowDown" || event.key === "ArrowUp")
-      ) {
-        event.preventDefault();
-        const step = event.key === "ArrowDown" ? 1 : count - 1;
-        listProps.onActive((active + step) % count);
-        return;
-      }
-    }
-    // Enter that confirms the input method's text only confirms it, without
-    // a new line; the next Enter sends.
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      if (!confirming && !event.repeat) {
-        activateEnter();
-      }
-    }
-  };
-
   const attachButton = takesImages ? (
     <>
       <Input
@@ -943,24 +679,14 @@ export function Composer({
   ) : null;
 
   const problem = (
-    // An element of its own for an alert, or it would not be announced.
-    <p
-      key={alerting ? "alert" : "hint"}
+    <FieldHint
       id={hintId}
-      role={alerting ? "alert" : undefined}
-      className={cn(
-        `
-          text-base wrap-anywhere text-destructive
-          lg:text-xs
-        `,
-        large
-          ? "w-full px-1"
-          : "mb-2 max-w-full rounded-xl bg-surface-raised px-3 py-1 shadow-sm",
-        quiet && "sr-only",
-      )}
+      tone={quiet ? "quiet" : "problem"}
+      alert={alerting}
+      inline={large}
     >
       {hint}
-    </p>
+    </FieldHint>
   );
 
   return (
@@ -979,20 +705,7 @@ export function Composer({
       )}
     >
       {large ? problem : null}
-      <div
-        className={cn(
-          `
-            rounded-2xl bg-input composer-box
-            has-aria-invalid:inset-ring-2
-            has-aria-invalid:inset-ring-destructive
-            chat-flat:min-w-0 chat-flat:flex-1
-          `,
-          !takesImages && "lg:pl-3",
-          drop.over
-            ? "outline-2 outline-offset-2 outline-field-ring"
-            : "composer-focus",
-        )}
-      >
+      <FieldBox over={drop.over} bare={!takesImages}>
         {/* On a phone, a group's buttons would leave the field narrow, as a
             direct chat's do on the smallest ones, so they take a row of
             their own under it. A group's stands in for the empty one of the
@@ -1023,7 +736,7 @@ export function Composer({
                   setFailed(false);
                   attachments.remove(bot.sessionId, id);
                   if (keyboard) {
-                    field.current?.focus();
+                    field.input.current?.focus();
                   }
                 }}
               />
@@ -1033,11 +746,28 @@ export function Composer({
             </>
           ) : null}
           {wide ? attachButton : null}
-          {/* The highlight of a valid mention lies under the field's own
-              text, which stays a native field for typing and input methods. */}
-          <div
+          <FieldInput
+            field={field}
+            text={handed ? "" : text}
+            participants={participants}
+            large={large}
+            aria-label="Message"
+            aria-describedby={hintId}
+            aria-invalid={invalid}
+            autoFocus={autoFocus}
+            placeholder={`Message ${name}`}
+            maxLength={MAX_MESSAGE_BYTES + text.length - message.length}
+            onPaste={(event) => {
+              const { files, types } = event.clipboardData;
+              // Text copied from a document brings a picture of itself.
+              const rich =
+                types.includes("text/plain") && types.includes("text/html");
+              if (takesImages && files.length > 0 && !rich) {
+                event.preventDefault();
+                attach(Array.from(files));
+              }
+            }}
             className={cn(
-              "relative min-w-0 flex-1",
               large
                 ? `
                   basis-full
@@ -1051,170 +781,7 @@ export function Composer({
                     ? "composer-narrow:composer-strip-field"
                     : "composer-narrow:basis-full",
             )}
-          >
-            {participants === undefined ? null : (
-              <MentionBackdrop
-                text={handed ? "" : text}
-                participants={participants}
-                field={field}
-              />
-            )}
-            <Textarea
-              ref={field}
-              id={fieldId}
-              className={cn(
-                `
-                  relative w-full composer-placeholder bg-transparent px-1
-                  focus-visible:outline-none
-                  aria-invalid:inset-ring-transparent
-                  max-lg:text-lg
-                `,
-                large ? "composer-field-large" : "composer-field",
-              )}
-              data-workspace-shortcuts=""
-              aria-label="Message"
-              aria-describedby={hintId}
-              aria-autocomplete="list"
-              aria-controls={
-                suggestions === null || suggestions.length === 0
-                  ? undefined
-                  : listId
-              }
-              aria-activedescendant={
-                activeOption === undefined ? undefined : optionId(activeOption)
-              }
-              data-chat-composer=""
-              autoFocus={autoFocus}
-              readOnly={busy}
-              aria-invalid={invalid}
-              placeholder={`Message ${name}`}
-              rows={large ? 3 : 1}
-              maxLength={MAX_MESSAGE_BYTES + text.length - message.length}
-              enterKeyHint="send"
-              value={handed ? "" : text}
-              onCompositionStart={() => {
-                setComposing(true);
-                const ime = composition.current;
-                ime.active = true;
-                ime.keyed = false;
-                ime.endedAt = Number.NEGATIVE_INFINITY;
-                ime.pendingSession = null;
-              }}
-              onCompositionEnd={(event) => {
-                setComposing(false);
-                const ime = composition.current;
-                ime.active = false;
-                const macHangul =
-                  isDesktopMac() && /\p{Script=Hangul}/u.test(event.data);
-                if (!macHangul) {
-                  ime.pendingSession = null;
-                }
-                ime.endedAt =
-                  ime.keyed || macHangul
-                    ? Number.NEGATIVE_INFINITY
-                    : event.timeStamp;
-              }}
-              onKeyUp={(event) => {
-                const ime = composition.current;
-                const pendingSession = ime.pendingSession;
-                ime.keyed = false;
-                ime.endedAt = Number.NEGATIVE_INFINITY;
-                ime.pendingSession = null;
-                ime.escapedAt = Number.NEGATIVE_INFINITY;
-                if (
-                  !ime.active &&
-                  event.key === "Enter" &&
-                  !event.shiftKey &&
-                  pendingSession === bot.sessionId
-                ) {
-                  activateEnter();
-                }
-              }}
-              onChange={(event) => {
-                write(event.currentTarget.value);
-                clearProblem();
-                setTools(null);
-                setDismissed(false);
-                follow(event.currentTarget);
-              }}
-              onSelect={(event) => {
-                follow(event.currentTarget);
-              }}
-              onFocus={(event) => {
-                follow(event.currentTarget);
-              }}
-              onKeyDown={onKeyDown}
-              onPaste={(event) => {
-                const { files, types } = event.clipboardData;
-                // Text copied from a document brings a picture of itself.
-                const rich =
-                  types.includes("text/plain") && types.includes("text/html");
-                if (takesImages && files.length > 0 && !rich) {
-                  event.preventDefault();
-                  attach(Array.from(files));
-                }
-              }}
-              onPointerDown={(event) => {
-                pointer.current = event.pointerType;
-              }}
-              onMouseDown={(event) => {
-                // A right press keeps the selection for the tools to format;
-                // without one, the caret goes where the press lands.
-                const input = event.currentTarget;
-                if (
-                  event.button === 2 &&
-                  !event.shiftKey &&
-                  input.selectionStart !== input.selectionEnd
-                ) {
-                  event.preventDefault();
-                }
-              }}
-              onContextMenu={(event) => {
-                // Shift and a touch long-press keep the browser's menu.
-                if (event.shiftKey || pointer.current === "touch") {
-                  return;
-                }
-                event.preventDefault();
-                const input = event.currentTarget;
-                input.focus({ preventScroll: true });
-                // Above the whole field, so the selection stays in view.
-                const { top, bottom } = input.getBoundingClientRect();
-                const x = event.clientX;
-                openTools({ left: x, right: x, top, bottom }, false);
-              }}
-              onBlur={(event) => {
-                setComposing(false);
-                composition.current.active = false;
-                composition.current.keyed = false;
-                composition.current.endedAt = Number.NEGATIVE_INFINITY;
-                composition.current.pendingSession = null;
-                const next = event.relatedTarget;
-                // Focus may move into the suggestions, to scroll them.
-                if (
-                  next === null ||
-                  document.getElementById(listId)?.contains(next) !== true
-                ) {
-                  closeSuggestions();
-                }
-                if (
-                  next === null ||
-                  document.getElementById(toolsId)?.contains(next) !== true
-                ) {
-                  closeTools();
-                }
-              }}
-            />
-          </div>
-          {toolsOpen ? (
-            <FormatTools
-              id={toolsId}
-              controls={fieldId}
-              anchor={tools.anchor}
-              keyboard={tools.keyboard}
-              onFormat={applyFormat}
-              onClose={closeTools}
-            />
-          ) : null}
+          />
           <div
             className={cn(
               `
@@ -1232,38 +799,7 @@ export function Composer({
                   : "composer-narrow:grow",
             )}
           >
-            {/* Touch screens have no right-click; a long-press keeps the
-                system's selection controls. */}
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label="Formatting"
-              aria-expanded={toolsOpen}
-              aria-controls={toolsOpen ? toolsId : undefined}
-              onMouseDown={(event) => {
-                // Keep focus, and with it the selection, in the field.
-                event.preventDefault();
-              }}
-              onClick={(event) => {
-                if (toolsOpen) {
-                  closeTools();
-                } else {
-                  const input = field.current;
-                  if (input !== null) {
-                    openTools(
-                      input.getBoundingClientRect(),
-                      event.detail === 0,
-                    );
-                  }
-                }
-              }}
-              className="
-                hidden
-                pointer-coarse:inline-flex
-              "
-            >
-              <Type aria-hidden="true" className="size-4" />
-            </Button>
+            <FormattingButton field={field} />
             {group ? (
               <Button
                 size="icon"
@@ -1286,30 +822,19 @@ export function Composer({
             ) : null}
             {wide ? null : attachButton}
             {wide && modelShown ? contextMeter : null}
-            {/* Level with the last line. One element for Send and Stop, so
-                it keeps its place, and a keyboard's focus, as it changes. A
-                press keeps focus, and the on-screen keyboard, where it was. */}
-            <Button
+            <SendButton
               ref={mainButton}
-              type={showsStop ? "button" : "submit"}
-              size="icon"
-              aria-label={
+              label={
                 showsStop
                   ? replies > 1
                     ? "Stop all replies"
                     : "Stop the reply"
                   : "Send message"
               }
+              shows={
+                showsStop ? "stop" : hasImages && busy ? "sending" : "send"
+              }
               disabled={showsStop ? !canStop : !canSend}
-              onMouseDown={(event) => {
-                event.preventDefault();
-              }}
-              onKeyDown={(event) => {
-                // Enter held down on Send must not go on to press Stop.
-                if (event.key === "Enter" && event.repeat) {
-                  event.preventDefault();
-                }
-              }}
               onClick={
                 showsStop
                   ? (event) => {
@@ -1320,34 +845,10 @@ export function Composer({
                     }
                   : undefined
               }
-              className="
-                ml-auto
-                disabled:bg-foreground/10 disabled:text-muted-foreground
-                disabled:opacity-100
-                max-lg:mb-1
-                max-lg:pointer-coarse:mb-0
-              "
-            >
-              {showsStop ? (
-                <Square aria-hidden="true" className="size-4 fill-current" />
-              ) : hasImages && busy ? (
-                <LoaderCircle
-                  aria-hidden="true"
-                  className="size-4 sign-in-spinner"
-                />
-              ) : (
-                <ArrowUp
-                  aria-hidden="true"
-                  className="
-                    size-5
-                    lg:size-4
-                  "
-                />
-              )}
-            </Button>
+            />
           </div>
         </div>
-      </div>
+      </FieldBox>
       {wide ? null : modelShown ? (
         <div
           className={cn(
@@ -1376,19 +877,11 @@ export function Composer({
           )}
         />
       ) : null}
-      {/* A problem floats just above the field, over the end of the log, so
-          the field never moves when one comes or goes: this zero-height strip
-          at the top of the form stacks it upward from there. */}
-      <div
-        className="
-          absolute inset-x-0 top-0 z-sticky flex h-0 flex-col-reverse
-          items-start
-        "
-      >
+      <FieldOverlay>
         {large ? null : problem}
         {commands !== null ? (
           <Suggestions<Command>
-            {...listProps}
+            {...field.listProps}
             name="Commands"
             options={commands}
             labelOf={(verb) => verb}
@@ -1396,7 +889,7 @@ export function Composer({
           />
         ) : targets !== null ? (
           <MentionSuggestions
-            {...listProps}
+            {...field.listProps}
             name={group ? "Participants" : "Bots"}
             options={targets}
             labelOf={(target) =>
@@ -1404,7 +897,7 @@ export function Composer({
             }
           />
         ) : null}
-      </div>
+      </FieldOverlay>
       {group ? mentions.menu : null}
     </form>
   );

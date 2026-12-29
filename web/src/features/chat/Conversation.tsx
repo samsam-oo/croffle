@@ -92,6 +92,7 @@ import {
   shownMentions,
   type Participant,
 } from "./mention";
+import { FieldDock } from "./MessageField";
 import { MessageRow, Sender } from "./MessageRow";
 import { MessageSkeleton } from "./MessageSkeleton";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
@@ -2804,13 +2805,7 @@ export function Conversation({
         ) : null}
       </div>
 
-      <div
-        className="
-          flex shrink-0 flex-col px-3 pt-2 safe-bottom
-          sm:px-6
-          lg:pt-0
-        "
-      >
+      <FieldDock>
         {visible && online && engine.key !== ""
           ? ownReplies.map(({ botId, turn }) => {
               const { id, name } = speaker(botId);
@@ -2856,7 +2851,7 @@ export function Conversation({
           visible={visible && !details.open}
           log={scroller}
         />
-      </div>
+      </FieldDock>
       {actionsMenu}
       {linkFeedback}
     </section>

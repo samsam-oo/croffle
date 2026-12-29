@@ -1,0 +1,520 @@
+import {
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+  type SyntheticEvent,
+  type TextareaHTMLAttributes,
+} from "react";
+import { flushSync } from "react-dom";
+
+import { composes, type Anchor } from "../../ui";
+import { format, type Format } from "./format";
+import { shortcutFormat } from "./FormatTools";
+
+/**
+ * Whether the user agent is desktop macOS, not iOS or iPadOS.
+ */
+function isDesktopMac(): boolean {
+  if (navigator.maxTouchPoints > 1) {
+    return false;
+  }
+  return (
+    /Macintosh|Mac OS X/u.test(navigator.userAgent) &&
+    !/iPhone|iPad|iPod/u.test(navigator.userAgent)
+  );
+}
+
+/** How long Safari's confirming Enter can follow compositionend. */
+const CONFIRM_WINDOW_MS = 100;
+
+type FieldProps = TextareaHTMLAttributes<HTMLTextAreaElement>;
+
+/** What the list of suggestions needs besides how to show an option. */
+export interface SuggestionList<T> {
+  readonly id: string;
+  readonly controls: string;
+  readonly active: number;
+  readonly optionId: (target: T) => string;
+  readonly onActive: (index: number) => void;
+  readonly onPick: (target: T) => void;
+  readonly onDismiss: () => void;
+  readonly onClose: () => void;
+}
+
+/** The open formatting tools, as FormatTools takes them. */
+export interface OpenTools {
+  readonly id: string;
+  readonly controls: string;
+  readonly anchor: Anchor;
+  readonly keyboard: boolean;
+  readonly onFormat: (kind: Format) => void;
+  readonly onClose: () => void;
+}
+
+/** What MessageField.tsx draws a field with, and what a chat does with it. */
+export interface MessageFieldView<T> {
+  readonly input: RefObject<HTMLTextAreaElement | null>;
+  /** What the text field gets, besides its looks. */
+  readonly inputProps: FieldProps;
+  /** An input method is composing text in it. */
+  readonly composing: boolean;
+  /** Null while the tools are closed. */
+  readonly tools: OpenTools | null;
+  readonly toggleTools: (keyboard: boolean) => void;
+  readonly closeTools: () => void;
+  /** Null for no list; empty where nothing matches. */
+  readonly options: readonly T[] | null;
+  readonly listProps: SuggestionList<T>;
+  readonly pick: (target: T) => void;
+  /**
+   * Changes the text by other means than typing, and focuses the field with
+   * the caret at `caret`. Suggestions wait for the next edit if `quiet`.
+   */
+  readonly edit: (text: string, caret: number, quiet?: boolean) => void;
+  /** Focuses the field again; suggestions wait for the next edit. */
+  readonly focus: () => void;
+  /**
+   * Has an input method finish the last syllable in the field, before the
+   * text is sent, so it cannot come back into the cleared field.
+   */
+  readonly settle: () => void;
+  /** Whether an Escape is for an input method or the tools, not the chat. */
+  readonly keeps: (event: globalThis.KeyboardEvent) => boolean;
+}
+
+/**
+ * The behavior of a message field, in every kind of chat; MessageField.tsx
+ * has its looks. The text belongs to the chat, which decides what it may be
+ * and where it goes. Enter sends and Shift+Enter adds a line. An Enter that
+ * confirms an input method's composition only confirms it, Safari's included.
+ * Ctrl or Command with B or I, and the formatting tools, put Markdown into
+ * the text. The tools open just above the field: at the pointer on a
+ * right-click in the field, which keeps its selection, and at its start on
+ * Shift+F10, the ContextMenu key, or a Formatting button shown on touch
+ * screens only; Shift+right-click and a touch long-press keep the browser's
+ * own menu. Any edit closes them. What `suggest` offers for the caret's place
+ * is listed above the field, focus staying in the field: the arrow keys
+ * choose, Enter, a press, or where `tabPicks` Tab puts it in, and Escape, a
+ * press outside, or the formatting tools close the list until the next edit.
+ */
+export function useMessageField<T>({
+  chat,
+  text,
+  onText,
+  busy,
+  suggest,
+  follows,
+  initial,
+  tabPicks,
+  complete,
+  nameOf,
+  onEnter,
+}: {
+  /** Whose draft it is; what is open for another one's is let go. */
+  readonly chat: bigint | string;
+  readonly text: string;
+  /** Told each edit, whatever makes it. */
+  readonly onText: (text: string) => void;
+  /** The text can be neither edited nor sent. */
+  readonly busy: boolean;
+  /** What to suggest with the caret at `caret`; null for no list. */
+  readonly suggest: (caret: number, composing: boolean) => readonly T[] | null;
+  /** Whether the caret matters there; without it, always. */
+  readonly follows?: (text: string, caret: number) => boolean;
+  /** Which suggestion is active before one is chosen: the first. */
+  readonly initial?: (options: readonly T[]) => number;
+  /** Whether Tab puts that suggestion in, as Enter does. */
+  readonly tabPicks?: (target: T) => boolean;
+  /** The text with a suggestion put in, and where the caret goes. */
+  readonly complete: (
+    target: T,
+    caret: number,
+  ) => { readonly text: string; readonly caret: number };
+  /** Tells an option from the others. */
+  readonly nameOf: (target: T) => string;
+  readonly onEnter: () => void;
+}): MessageFieldView<T> {
+  const fieldId = useId();
+  const toolsId = useId();
+  const listId = useId();
+  const input = useRef<HTMLTextAreaElement>(null);
+  /** The kind of pointer that last pressed the field. */
+  const pointer = useRef("");
+  /**
+   * Safari may report compositionend before the Enter keydown that confirmed
+   * it. Chromium can report the confirming Enter as composing, followed by a
+   * normal Enter keydown or only its keyup. A normal keydown may follow an
+   * Escape the input method took, at `escapedAt`, just as closely.
+   */
+  const composition = useRef({
+    active: false,
+    keyed: false,
+    endedAt: Number.NEGATIVE_INFINITY,
+    pendingChat: null as bigint | string | null,
+    escapedAt: Number.NEGATIVE_INFINITY,
+  });
+  // The open formatting tools; they belong to one chat's draft.
+  const [tools, setTools] = useState<{
+    readonly chat: bigint | string;
+    readonly anchor: Anchor;
+    readonly keyboard: boolean;
+  } | null>(null);
+  const closeTools = () => {
+    setTools(null);
+  };
+  const openTools = (anchor: Anchor, keyboard: boolean) => {
+    setTools({ chat, anchor, keyboard });
+  };
+  const toolsOpen = tools?.chat === chat;
+  // Where the caret is in the focused field and which suggestion is active.
+  const [composing, setComposing] = useState(false);
+  const [cursor, setCursor] = useState<{
+    readonly chat: bigint | string;
+    readonly at: number;
+    /** Null until one is chosen. */
+    readonly active: number | null;
+  } | null>(null);
+  // Escape closed the suggestions; the next edit opens them again.
+  const [dismissed, setDismissed] = useState(false);
+  const follow = (field: HTMLTextAreaElement) => {
+    const at = field.selectionStart;
+    if (follows?.(field.value, at) === false) {
+      setCursor(null);
+      return;
+    }
+    setCursor((current) =>
+      current?.chat === chat && current.at === at
+        ? current
+        : { chat, at, active: null },
+    );
+  };
+
+  const options =
+    cursor?.chat === chat && !dismissed && !toolsOpen && !busy
+      ? suggest(cursor.at, composing)
+      : null;
+  const active =
+    options === null || cursor === null
+      ? -1
+      : Math.min(
+          cursor.active ?? Math.max(0, initial?.(options) ?? 0),
+          options.length - 1,
+        );
+  const activeOption = options?.[active];
+  const optionId = (target: T) => `${listId}-${nameOf(target)}`;
+  // Focus left the field and the suggestions.
+  const closeSuggestions = () => {
+    setCursor(null);
+    setDismissed(false);
+  };
+  const onActive = (index: number) => {
+    setCursor((current) =>
+      current === null ? null : { ...current, active: index },
+    );
+  };
+
+  const edit = (next: string, caret: number, quiet = false) => {
+    // Committed now, so the caret can be placed in the new text.
+    flushSync(() => {
+      onText(next);
+      setTools(null);
+      setCursor({ chat, at: caret, active: null });
+      setDismissed(quiet);
+    });
+    input.current?.focus();
+    input.current?.setSelectionRange(caret, caret);
+  };
+  // A completion edits the draft and places the caret without submitting.
+  const pick = (target: T) => {
+    if (busy) {
+      return;
+    }
+    const next = complete(target, input.current?.selectionStart ?? 0);
+    edit(next.text, next.caret);
+  };
+
+  // The text and selection change together, so the caret lands in the new
+  // text and the field keeps focus. The tools close, as after any edit.
+  const applyFormat = (kind: Format) => {
+    setTools(null);
+    const field = input.current;
+    if (field === null || busy) {
+      return;
+    }
+    const next = format(
+      { text, start: field.selectionStart, end: field.selectionEnd },
+      kind,
+    );
+    if (next.text !== text) {
+      flushSync(() => {
+        onText(next.text);
+      });
+    }
+    field.focus();
+    field.setSelectionRange(next.start, next.end);
+  };
+  const activateEnter = () => {
+    if (activeOption !== undefined) {
+      pick(activeOption);
+    } else {
+      onEnter();
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    const ime = composition.current;
+    const composingKey = event.nativeEvent.isComposing;
+    ime.pendingChat =
+      ime.active &&
+      composingKey &&
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.repeat
+        ? chat
+        : null;
+    if (composingKey) {
+      ime.keyed = true;
+    }
+    const confirming = event.timeStamp - ime.endedAt < CONFIRM_WINDOW_MS;
+    ime.endedAt = Number.NEGATIVE_INFINITY;
+    const imeKey = composes(event.nativeEvent);
+    if (event.key === "Escape" && (confirming || imeKey)) {
+      ime.escapedAt = event.timeStamp;
+    }
+    if (
+      event.key === "ContextMenu" ||
+      (event.key === "F10" && event.shiftKey)
+    ) {
+      event.preventDefault();
+      openTools(event.currentTarget.getBoundingClientRect(), true);
+      return;
+    }
+    if (event.key === "Escape" && toolsOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeTools();
+      return;
+    }
+    const shortcut = shortcutFormat(event);
+    if (shortcut !== null) {
+      event.preventDefault();
+      // Held down, it formats once instead of toggling back and forth.
+      if (!event.repeat) {
+        applyFormat(shortcut);
+      }
+      return;
+    }
+    // Never take a key from an input method's composition.
+    if (imeKey || ime.active) {
+      return;
+    }
+    if (options !== null) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setDismissed(true);
+        return;
+      }
+      const count = options.length;
+      const plain =
+        !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+      if (
+        plain &&
+        event.key === "Tab" &&
+        activeOption !== undefined &&
+        tabPicks?.(activeOption) === true
+      ) {
+        event.preventDefault();
+        if (!event.repeat) {
+          pick(activeOption);
+        }
+        return;
+      }
+      if (
+        count > 0 &&
+        plain &&
+        (event.key === "ArrowDown" || event.key === "ArrowUp")
+      ) {
+        event.preventDefault();
+        const step = event.key === "ArrowDown" ? 1 : count - 1;
+        onActive((active + step) % count);
+        return;
+      }
+    }
+    // Enter that confirms the input method's text only confirms it, without
+    // a new line; the next Enter sends.
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (!confirming && !event.repeat) {
+        activateEnter();
+      }
+    }
+  };
+  const onCaret = (event: SyntheticEvent<HTMLTextAreaElement>) => {
+    follow(event.currentTarget);
+  };
+
+  const inputProps: FieldProps = {
+    id: fieldId,
+    "aria-autocomplete": "list",
+    "aria-controls":
+      options === null || options.length === 0 ? undefined : listId,
+    "aria-activedescendant":
+      activeOption === undefined ? undefined : optionId(activeOption),
+    readOnly: busy,
+    onCompositionStart: () => {
+      setComposing(true);
+      const ime = composition.current;
+      ime.active = true;
+      ime.keyed = false;
+      ime.endedAt = Number.NEGATIVE_INFINITY;
+      ime.pendingChat = null;
+    },
+    onCompositionEnd: (event) => {
+      setComposing(false);
+      const ime = composition.current;
+      ime.active = false;
+      const macHangul = isDesktopMac() && /\p{Script=Hangul}/u.test(event.data);
+      if (!macHangul) {
+        ime.pendingChat = null;
+      }
+      ime.endedAt =
+        ime.keyed || macHangul ? Number.NEGATIVE_INFINITY : event.timeStamp;
+    },
+    onKeyUp: (event) => {
+      const ime = composition.current;
+      const { pendingChat } = ime;
+      ime.keyed = false;
+      ime.endedAt = Number.NEGATIVE_INFINITY;
+      ime.pendingChat = null;
+      ime.escapedAt = Number.NEGATIVE_INFINITY;
+      if (
+        !ime.active &&
+        event.key === "Enter" &&
+        !event.shiftKey &&
+        pendingChat === chat
+      ) {
+        activateEnter();
+      }
+    },
+    onChange: (event) => {
+      onText(event.currentTarget.value);
+      setTools(null);
+      setDismissed(false);
+      follow(event.currentTarget);
+    },
+    onSelect: onCaret,
+    onFocus: onCaret,
+    onKeyDown,
+    onPointerDown: (event) => {
+      pointer.current = event.pointerType;
+    },
+    onMouseDown: (event) => {
+      // A right press keeps the selection for the tools to format;
+      // without one, the caret goes where the press lands.
+      const field = event.currentTarget;
+      if (
+        event.button === 2 &&
+        !event.shiftKey &&
+        field.selectionStart !== field.selectionEnd
+      ) {
+        event.preventDefault();
+      }
+    },
+    onContextMenu: (event) => {
+      // Shift and a touch long-press keep the browser's menu.
+      if (event.shiftKey || pointer.current === "touch") {
+        return;
+      }
+      event.preventDefault();
+      const field = event.currentTarget;
+      field.focus({ preventScroll: true });
+      // Above the whole field, so the selection stays in view.
+      const { top, bottom } = field.getBoundingClientRect();
+      const x = event.clientX;
+      openTools({ left: x, right: x, top, bottom }, false);
+    },
+    onBlur: (event) => {
+      setComposing(false);
+      composition.current.active = false;
+      composition.current.keyed = false;
+      composition.current.endedAt = Number.NEGATIVE_INFINITY;
+      composition.current.pendingChat = null;
+      const next = event.relatedTarget;
+      // Focus may move into the suggestions, to scroll them.
+      if (
+        next === null ||
+        document.getElementById(listId)?.contains(next) !== true
+      ) {
+        closeSuggestions();
+      }
+      if (
+        next === null ||
+        document.getElementById(toolsId)?.contains(next) !== true
+      ) {
+        closeTools();
+      }
+    },
+  };
+
+  return {
+    input,
+    inputProps,
+    composing,
+    tools: toolsOpen
+      ? {
+          id: toolsId,
+          controls: fieldId,
+          anchor: tools.anchor,
+          keyboard: tools.keyboard,
+          onFormat: applyFormat,
+          onClose: closeTools,
+        }
+      : null,
+    toggleTools: (keyboard) => {
+      if (toolsOpen) {
+        closeTools();
+      } else if (input.current !== null) {
+        openTools(input.current.getBoundingClientRect(), keyboard);
+      }
+    },
+    closeTools,
+    options,
+    listProps: {
+      id: listId,
+      controls: fieldId,
+      active,
+      optionId,
+      onActive,
+      onPick: pick,
+      onDismiss: () => {
+        setDismissed(true);
+      },
+      onClose: closeSuggestions,
+    },
+    pick,
+    edit,
+    focus: () => {
+      input.current?.focus({ preventScroll: true });
+      setDismissed(true);
+    },
+    settle: () => {
+      const ime = composition.current;
+      ime.pendingChat = null;
+      const field = input.current;
+      if (ime.active && field !== null && document.activeElement === field) {
+        field.blur();
+        field.focus({ preventScroll: true });
+        ime.keyed = false;
+        ime.endedAt = Number.NEGATIVE_INFINITY;
+        ime.pendingChat = null;
+      }
+    },
+    keeps: (event) =>
+      composes(event) ||
+      composition.current.active ||
+      event.timeStamp - composition.current.escapedAt < CONFIRM_WINDOW_MS ||
+      toolsOpen,
+  };
+}

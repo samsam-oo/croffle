@@ -22,7 +22,7 @@ export interface MentionBackdropProps {
  * input method. It fills the box of the field's wrapper (`relative`), under
  * the field (`relative`, later in the wrapper, transparent), and lays out
  * the draft up to the mentions as the field does: the field's padding and
- * text classes (`px-1 max-lg:text-lg composer-field` from the Composer,
+ * text classes (`px-1 max-lg:text-lg composer-field` from MessageField.tsx,
  * `py-2 text-base pointer-coarse:text-lg` from Textarea), in transparent ink.
  * The rest of
  * the draft cannot move the mentions, so only that start is copied. It
