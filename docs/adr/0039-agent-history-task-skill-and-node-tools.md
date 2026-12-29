@@ -27,6 +27,8 @@
   [0275](0275-learned-and-imported-skills-on-by-default.md) (proposed), only
   item 5: a bot import and Skill Learning also enable skills, without
   `/skill enable`.
+- Note (2026-12-29): proposed [0318](0318-files-in-chat.md) adds `files`, the
+  number of files of a message, to `/history`, and `/files` to read them.
 - Amended in part by:
   [0312](0312-skill-and-service-lists-only-when-they-change.md) (proposed),
   only item 6: a resumed session gets the skill index only after a change or

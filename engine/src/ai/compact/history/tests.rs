@@ -12,6 +12,7 @@ fn message(turn: i64, role: &str, text: &str) -> Message {
         role: role.to_owned(),
         text: text.to_owned(),
         images: 0,
+        files: 0,
     }
 }
 
@@ -227,6 +228,8 @@ async fn only_the_named_question_and_accepted_steers_join_a_split_reply() {
         bot,
     } = chat().await;
     let event = async |kind: &str, text: &str, image_count: u32| {
+        // The question also has a file.
+        let file_count = u32::from(kind == "user" && image_count == 2);
         state
             .events
             .append(
@@ -237,6 +240,7 @@ async fn only_the_named_question_and_accepted_steers_join_a_split_reply() {
                     kind: kind.to_owned(),
                     text: text.to_owned(),
                     image_count,
+                    file_count,
                     ..v1::Event::default()
                 },
             )
@@ -280,7 +284,7 @@ async fn only_the_named_question_and_accepted_steers_join_a_split_reply() {
     assert_eq!(
         rows,
         [
-            serde_json::json!({"user":"which one?", "images":2}),
+            serde_json::json!({"user":"which one?", "images":2, "files":1}),
             serde_json::json!({"steered":"actually the first", "images":1}),
             serde_json::json!({"assistant":"blue sky", "images":3}),
         ]

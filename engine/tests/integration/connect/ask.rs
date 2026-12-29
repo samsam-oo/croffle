@@ -199,6 +199,7 @@ impl App {
             text: text.to_owned(),
             model_override: None,
             image_ids: Vec::new(),
+            file_ids: Vec::new(),
         }))
         .await;
     }

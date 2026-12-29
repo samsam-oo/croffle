@@ -22,6 +22,7 @@ pub mod db;
 pub mod documents;
 pub mod events;
 pub mod federation;
+mod files;
 pub mod guard;
 pub mod healthcheck;
 pub mod http;

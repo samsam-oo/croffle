@@ -20,7 +20,7 @@
 
 use sqlx::PgPool;
 
-use super::{Answered, Ending, Message, Ticket, check_text};
+use super::{Answered, Ending, Message, Ticket, Uploads, check_text};
 use crate::Fault;
 use crate::http::AppState;
 use crate::socket;
@@ -140,7 +140,7 @@ async fn answer(
 ) -> Result<ConnectedReply, Fault> {
     let message = Message {
         text,
-        uploads: &[],
+        uploads: Uploads::default(),
         model: None,
     };
     let (id, answered) = state

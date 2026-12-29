@@ -487,26 +487,28 @@ async fn store(pool: &PgPool, mut event: Value) -> Value {
     let id = |field: &str| event[field].as_i64().expect("an ID field");
     // An outcome of a tool call that names it, as the engine stores one.
     let call: i64 = if event["kind"] == "result" { 1 } else { 0 };
-    let (cursor, created_at_ms, image_count, call_id): (i64, i64, i32, i64) = sqlx::query_as(
-        "INSERT INTO croffle.events \
+    let (cursor, created_at_ms, image_count, call_id, file_count): (i64, i64, i32, i64, i32) =
+        sqlx::query_as(
+            "INSERT INTO croffle.events \
              (actor_id, kind, bot_id, session_id, approval_id, text, call_id) \
          VALUES ($1, $2, $3, $4, $5, $6, $7) \
-         RETURNING cursor, created_at_ms, image_count, call_id",
-    )
-    .bind(id("actor_id"))
-    .bind(event["kind"].as_str().expect("a kind"))
-    .bind(id("bot_id"))
-    .bind(id("session_id"))
-    .bind(id("approval_id"))
-    .bind(event["text"].as_str().expect("a text"))
-    .bind(call)
-    .fetch_one(pool)
-    .await
-    .expect("store an event");
+         RETURNING cursor, created_at_ms, image_count, call_id, file_count",
+        )
+        .bind(id("actor_id"))
+        .bind(event["kind"].as_str().expect("a kind"))
+        .bind(id("bot_id"))
+        .bind(id("session_id"))
+        .bind(id("approval_id"))
+        .bind(event["text"].as_str().expect("a text"))
+        .bind(call)
+        .fetch_one(pool)
+        .await
+        .expect("store an event");
     event["cursor"] = json!(cursor);
     event["created_at_ms"] = json!(created_at_ms);
     event["image_count"] = json!(image_count);
     event["call_id"] = json!(call_id);
+    event["file_count"] = json!(file_count);
     event
 }
 
@@ -523,6 +525,7 @@ fn answered(event: &v1::Event) -> Value {
         "created_at_ms": event.created_at_ms,
         "image_count": event.image_count,
         "call_id": event.call_id,
+        "file_count": event.file_count,
     })
 }
 

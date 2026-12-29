@@ -45,8 +45,8 @@ use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Request, State};
-use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::StatusCode;
+use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -614,6 +614,7 @@ impl Plan {
             Op::Models => catalog::look(state, Value::Object(body)).await,
             Op::Schedules => schedule::manage(pool, device, body).await,
             Op::ConnectedApps => connect::manage::get(pool, device, body).await,
+            Op::ChangeChannels => json_of(channels::api::test(pool, Value::Object(body)).await?),
             Op::ChangeIntegrations => integrations::api::look(state, &body).await,
             _ => Err(Fault::Unavailable),
         }

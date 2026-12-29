@@ -160,6 +160,17 @@
 //! ending: `assistant` still follows, empty when the reply is images alone.
 //! None are stored once the turn was cancelled or its device revoked.
 //!
+//! # Files
+//!
+//! A socket message may also carry files its device uploaded before (module
+//! `files`), under the same rules as images and at most 6 together with
+//! them; its `user` event tells their number, `file_count`. Every turn that
+//! gets the images gets what `files::block` says of the files right before
+//! the message's text, and a message without text is asked with a prompt
+//! that is never stored. That block is data: whatever is derived from the
+//! user's words, such as the title, recalled notes, and approvals, reads the
+//! stored text alone.
+//!
 //! # Chats and groups
 //!
 //! A bot may have many direct chats (sessions); its primary one is the
@@ -282,6 +293,7 @@ use crate::channels::Channels;
 use crate::config::ApprovalMode;
 use crate::documents::import::BotImport;
 use crate::events::{self, Events, import::Transcript};
+use crate::files;
 use crate::guard;
 use crate::http::{self, AppState};
 use crate::images::{self, Picture};
@@ -338,7 +350,9 @@ pub const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 /// Pieces buffered between the adapter and the turn.
 const PIECE_QUEUE: usize = 32;
 /// What the AI is asked when a message is images without text.
-pub(crate) const IMAGES_ONLY: &str = "Describe the attached images.";
+const IMAGES_ONLY: &str = "Describe the attached images.";
+/// The same when it has files, alone or beside images.
+const FILES_ONLY: &str = "Summarize what is attached to this message.";
 /// The `ai_failed` code [`recover`] stores for a turn that the engine
 /// stopped in the middle of (restart, reload, crash, or stop), as opposed
 /// to a [`Fault`] of the turn itself.
@@ -385,9 +399,21 @@ pub struct Action {
 pub(crate) struct Message<'a> {
     /// May be blank when it has `uploads`.
     pub(crate) text: &'a str,
-    /// IDs of the images its device uploaded for it, in order.
-    pub(crate) uploads: &'a [String],
+    pub(crate) uploads: Uploads<'a>,
     pub(crate) model: Option<&'a ModelOverride>,
+}
+
+/// IDs of what a device uploaded for one message, each kind in order.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Uploads<'a> {
+    pub(crate) images: &'a [String],
+    pub(crate) files: &'a [String],
+}
+
+impl Uploads<'_> {
+    fn is_empty(self) -> bool {
+        self.images.is_empty() && self.files.is_empty()
+    }
 }
 
 /// Whether live turn `$2` of session `$1` was cancelled, and whether it may
@@ -651,7 +677,7 @@ impl Chat {
             bots,
             guests,
             text,
-            uploads: &[],
+            uploads: Uploads::default(),
             command,
             request,
             model,
@@ -708,14 +734,14 @@ impl Chat {
     ) -> Result<Option<Action>, Fault> {
         let message = Message {
             text,
-            uploads: &[],
+            uploads: Uploads::default(),
             model,
         };
         self.send_message(ticket, device, message, channels).await
     }
 
-    /// [`Chat::send_queued`] for a message that may carry images, as the
-    /// module docs describe.
+    /// [`Chat::send_queued`] for a message that may carry images and files, as
+    /// the module docs describe.
     pub(crate) async fn send_message(
         &self,
         ticket: Ticket,
@@ -844,7 +870,7 @@ impl Chat {
     }
 
     /// Offers the waiting plain chat message `text`, stored as the `user`
-    /// event at cursor `user` with the images of `uploads`, to the running
+    /// event at cursor `user` with its `uploads`, to the running
     /// turn of the message right before it in `ticket`'s line, once that
     /// turn takes `want`, as the module docs describe. `true` once the turn
     /// took it; `false` when the message waits for a turn of its own: no
@@ -857,7 +883,7 @@ impl Chat {
         want: Want<'_>,
         user: i64,
         text: &str,
-        uploads: &[String],
+        uploads: Uploads<'_>,
     ) -> Result<bool, Fault> {
         let Some(turn) = ticket.steerable(want).await else {
             return Ok(false);
@@ -878,8 +904,8 @@ impl Chat {
         let (input, outcome) = if uploads.is_empty() {
             steer::Input::new(user, text)
         } else {
-            let images = pictures(&self.pool, user, uploads).await?;
-            steer::Input::with_images(user, text, images)
+            let Attached { images, files } = Attached::load(&self.pool, user, uploads).await?;
+            steer::Input::with_images(user, &format!("{files}{text}"), images)
         };
         if ticket.offer(want, turn, input).is_err() {
             return Ok(false);
@@ -955,7 +981,7 @@ impl Chat {
             }
             // A guest brings in nobody, nor do several bots.
             let calls = (bots.len() == 1 && guests.is_empty()).then(tools::Calls::default);
-            let images = pictures(&self.pool, user, uploads).await;
+            let attached = Attached::load(&self.pool, user, uploads).await;
             // Each turn checks the device before its adapter starts.
             let batch: Vec<Running<'_>> = bots
                 .iter()
@@ -965,8 +991,8 @@ impl Chat {
                     session,
                     bot,
                     turn,
-                    prompt: prompt(text),
-                    images: images.as_ref().map_err(|fault| *fault),
+                    prompt: prompt(text, uploads),
+                    attached: attached.as_ref().map_err(|fault| *fault),
                     app_chat: connection.is_none(),
                     kind: connection.map_or(ledger::Kind::Chat, |_| ledger::Kind::Connected),
                     model,
@@ -1157,8 +1183,8 @@ impl Chat {
         reply: &mut Reply,
         inbox: Option<steer::Inbox>,
     ) -> End {
-        let images = match running.images {
-            Ok(images) => Arc::clone(images),
+        let Attached { images, files } = match running.attached {
+            Ok(attached) => attached.clone(),
             Err(fault) => return End::Failed(fault),
         };
         let (sender, mut pieces) = mpsc::channel(PIECE_QUEUE);
@@ -1172,6 +1198,7 @@ impl Chat {
                 tx: sender,
                 inbox,
                 images,
+                files,
                 app_fallback: running.app_chat.then_some(self.approval_mode),
                 kind: running.kind,
                 turn: Some(running.turn),
@@ -1529,7 +1556,7 @@ impl Chat {
         }
         reply.mark(&mut tx, running, at).await?;
         let gallery = v1::Event {
-            image_count: image_count(pictures.len())?,
+            image_count: count(pictures.len())?,
             ..running.event("assistant_images", "")
         };
         let gallery = events::append_in(&mut tx, running.device, gallery).await?;
@@ -2013,42 +2040,70 @@ async fn stopped<'e>(
     })
 }
 
-/// Stores the `user` event of a message with `text` and makes the images
-/// `device` uploaded as `uploads` its own; returns its cursor.
+/// Stores the `user` event of a message with `text` and makes the images and
+/// files `device` uploaded as `uploads` its own; returns its cursor.
 async fn ask(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     bot: i64,
     session: i64,
     text: &str,
-    uploads: &[String],
+    uploads: Uploads<'_>,
 ) -> Result<i64, Fault> {
     let user = v1::Event {
-        image_count: image_count(uploads.len())?,
+        image_count: count(uploads.images.len())?,
+        file_count: count(uploads.files.len())?,
         ..event("user", bot, session, 0, text)
     };
     let cursor = events::append_in(tx, device, user).await?.cursor;
-    images::attach(tx, device, cursor, uploads).await?;
+    images::attach(tx, device, cursor, uploads.images).await?;
+    files::attach(tx, device, cursor, uploads.files).await?;
     Ok(cursor)
 }
 
-/// The images stored with the `user` event at cursor `user`, whose message
-/// had `uploads`.
-async fn pictures(pool: &PgPool, user: i64, uploads: &[String]) -> Result<Arc<[Picture]>, Fault> {
-    if uploads.is_empty() {
-        return Ok(Arc::default());
-    }
-    Ok(images::load(pool, user).await?.into())
+/// What a message gives its turns besides its text.
+#[derive(Clone, Default)]
+struct Attached {
+    images: Arc<[Picture]>,
+    /// The block on its files; empty without any.
+    files: Arc<str>,
 }
 
-/// `len` as an event's `image_count`, whose bounds the event log checks.
-fn image_count(len: usize) -> Result<u32, Fault> {
+impl Attached {
+    /// What is stored with the `user` event at cursor `user`, whose message
+    /// had `uploads`.
+    async fn load(pool: &PgPool, user: i64, uploads: Uploads<'_>) -> Result<Self, Fault> {
+        let mut attached = Self::default();
+        if !uploads.images.is_empty() {
+            attached.images = images::load(pool, user).await?.into();
+        }
+        if !uploads.files.is_empty() {
+            attached.files = files::block(pool, user).await?;
+        }
+        Ok(attached)
+    }
+}
+
+/// `len` as an event's `image_count` or `file_count`, whose bounds the event
+/// log checks.
+fn count(len: usize) -> Result<u32, Fault> {
     u32::try_from(len).map_err(|_| Fault::Invalid)
 }
 
-/// What a turn asks for a message with `text`, empty only beside images.
-fn prompt(text: &str) -> &str {
-    if text.is_empty() { IMAGES_ONLY } else { text }
+/// What a turn asks for a message with `text`, empty only beside `uploads`.
+fn prompt<'a>(text: &'a str, uploads: Uploads<'_>) -> &'a str {
+    if !text.is_empty() {
+        text
+    } else if uploads.files.is_empty() {
+        IMAGES_ONLY
+    } else {
+        FILES_ONLY
+    }
+}
+
+/// Whether `prompt` stands in for the text of a message without any.
+pub(crate) fn wordless(prompt: &str) -> bool {
+    matches!(prompt, IMAGES_ONLY | FILES_ONLY)
 }
 
 /// Stores `ai_started` of a new turn in `session` and makes it the
@@ -2153,7 +2208,7 @@ fn check_text(text: &str) -> Result<(), Fault> {
 
 impl<'a> Message<'a> {
     /// Its text as stored, once checked as by [`check_text`]; empty when it
-    /// is blank beside images.
+    /// is blank beside images or files.
     fn checked(&self) -> Result<&'a str, Fault> {
         if !self.uploads.is_empty() && self.text.trim().is_empty() {
             return Ok("");
@@ -2176,8 +2231,8 @@ struct Turn<'a> {
     /// The message as stored and answered by the AI; empty only with
     /// `uploads`.
     text: &'a str,
-    /// IDs of the images uploaded for it; none with a node action.
-    uploads: &'a [String],
+    /// None with a node action.
+    uploads: Uploads<'a>,
     /// `text` without its leading mentions: what a node action and
     /// its approval carry.
     command: &'a str,
@@ -2230,9 +2285,9 @@ struct Running<'a> {
     bot: i64,
     turn: i64,
     prompt: &'a str,
-    /// The images of the message it answers, or why they could not be read,
+    /// What came with the message it answers, or why that could not be read,
     /// which fails the turn.
-    images: Result<&'a Arc<[Picture]>, Fault>,
+    attached: Result<&'a Attached, Fault>,
     /// Whether it answers a message a device sent in the app, so that it may
     /// answer with images and use `/manage`: not an automatic turn or one for
     /// a connected app.

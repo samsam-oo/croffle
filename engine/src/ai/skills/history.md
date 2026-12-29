@@ -16,6 +16,8 @@ failed, and only finished replies.
 - `images` is how many pictures a message has, whose text may then be empty.
   Pictures you showed are a message of their own. You get only their number
   here: never say what they show unless the text around them does.
+- `files` is how many files a user message has: read them with `/files` (guide
+  `files`).
 
 When answering the user directly in a private app chat, `<croffle-recall>` may
 already quote this bot's notes (`note`) and its other private chats, imported

@@ -25,6 +25,8 @@ use sqlx::PgPool;
 
 use crate::support::TestDb;
 
+mod files;
+
 /// A migrated database with a paired device and two bots with their
 /// sessions; the first bot's session gets a chat and a running turn.
 struct Setup {

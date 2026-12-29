@@ -20,6 +20,7 @@ pub(super) struct Message {
     pub role: String,
     pub text: String,
     pub images: i64,
+    pub files: i64,
 }
 
 /// Imported messages have no account or pairing. Give each its own
@@ -33,7 +34,8 @@ pub(super) async fn imports(
     live: usize,
 ) -> Result<Vec<Message>, Fault> {
     Ok(sqlx::query_as(concat!(
-        "SELECT id AS turn, id AS event, role, right(text, $3) AS text, images::bigint AS images \
+        "SELECT id AS turn, id AS event, role, right(text, $3) AS text, images::bigint AS images, \
+             0::bigint AS files \
          FROM (",
         private_chat!(imports),
         ") imported ORDER BY id DESC LIMIT $4",
@@ -54,7 +56,8 @@ pub(super) async fn imports(
 /// A single reply can reach 4 MiB. Read only its final parts: two adjacent
 /// non-final chunks together exceed 16 KiB (chat::chunks), so nine cover
 /// more than even a 64 KiB prompt. Bound corrections per turn by their
-/// combined size, newest first. Images are counts, never bytes or uploads.
+/// combined size, newest first. Images and files are counts, never bytes,
+/// names or uploads.
 /// On a checkpoint, also sample the first request since the last one if
 /// it would fall outside the bounded page. Use the same eligibility test in
 /// both index directions; don't materialize the whole chat to find its start.
@@ -62,13 +65,13 @@ const TRANSCRIPT: &str = concat!(
     r#"
 WITH eligible AS NOT MATERIALIZED (
     SELECT c.turn_id AS turn, t.bot_id, t.actor_id, u.cursor AS question,
-           u.text AS request, u.image_count, a.cursor AS answer, a.text AS reply
+           u.text AS request, u.image_count, u.file_count, a.cursor AS answer, a.text AS reply
     FROM croffle.ai_context_turns c
     JOIN croffle.sessions s ON s.id = c.session_id
     JOIN croffle.events t ON t.cursor = c.turn_id AND t.session_id = s.id
         AND t.bot_id = s.bot_id AND t.kind = 'ai_started'
     JOIN LATERAL (
-        SELECT e.cursor, e.text, e.image_count FROM croffle.events e
+        SELECT e.cursor, e.text, e.image_count, e.file_count FROM croffle.events e
         WHERE e.session_id = s.id AND e.bot_id = t.bot_id AND e.actor_id = t.actor_id
           AND e.kind = 'user' AND e.cursor < t.cursor
           AND (t.text = '' OR t.text = e.cursor::text)
@@ -88,12 +91,14 @@ WITH eligible AS NOT MATERIALIZED (
 ), pairs AS (
     SELECT * FROM eligible ORDER BY turn DESC LIMIT $5 OFFSET $6
 )
-SELECT p.turn, m.position AS event, m.role, m.text, m.images FROM pairs p
+SELECT p.turn, m.position AS event, m.role, m.text, m.images, m.files FROM pairs p
 CROSS JOIN LATERAL (
-    SELECT p.question AS position, 'user' AS role, p.request AS text, p.image_count::bigint AS images
+    SELECT p.question AS position, 'user' AS role, p.request AS text, p.image_count::bigint AS images,
+           p.file_count::bigint AS files
     UNION ALL
-    SELECT steer.cursor, 'steered', steer.text, steer.image_count::bigint FROM (
-        SELECT u.cursor, u.text, u.image_count,
+    SELECT steer.cursor, 'steered', steer.text, steer.image_count::bigint, steer.file_count::bigint
+    FROM (
+        SELECT u.cursor, u.text, u.image_count, u.file_count,
                sum(octet_length(u.text) + 32) OVER (ORDER BY e.cursor DESC) AS bytes
         FROM croffle.events e JOIN croffle.events u
           ON u.cursor = split_part(e.text, ':', 1)::bigint AND u.kind = 'user'
@@ -114,10 +119,10 @@ CROSS JOIN LATERAL (
         SELECT sum(e.image_count) FROM croffle.events e
         WHERE e.session_id = $1 AND e.bot_id = p.bot_id AND e.kind = 'assistant_images'
           AND e.cursor > p.turn AND e.cursor < p.answer
-    ), 0)
+    ), 0), 0
 ) m
 UNION ALL
-(SELECT turn, question, 'opening_user', request, image_count::bigint
+(SELECT turn, question, 'opening_user', request, image_count::bigint, file_count::bigint
  FROM eligible WHERE $4 IS NULL AND turn < (SELECT min(turn) FROM pairs)
  ORDER BY turn LIMIT 1)
 ORDER BY turn DESC, event DESC
@@ -186,12 +191,14 @@ struct Line<'a> {
 }
 
 impl<'a> Line<'a> {
-    fn new(role: &str, text: &'a str, images: i64) -> Self {
-        let prefix = if images == 0 {
-            format!("{{\"{role}\":")
-        } else {
-            format!("{{\"images\":{images},\"{role}\":")
-        };
+    fn new(role: &str, text: &'a str, images: i64, files: i64) -> Self {
+        let mut prefix = "{".to_owned();
+        for (what, count) in [("images", images), ("files", files)] {
+            if count > 0 {
+                prefix.push_str(&format!("\"{what}\":{count},"));
+            }
+        }
+        prefix.push_str(&format!("\"{role}\":"));
         // Check before cutting. Also covers credentials spanning reply parts.
         let text = if guard::check(text).is_ok() {
             text
@@ -233,7 +240,7 @@ impl<'a> Line<'a> {
 pub(super) fn summary(text: &str, budget: usize) -> String {
     let mut out = String::new();
     if !text.is_empty() {
-        let line = Line::new("summary", text, 0);
+        let line = Line::new("summary", text, 0, 0);
         let share = budget.saturating_sub(line.overhead());
         if share >= '…'.len_utf8() {
             line.push(&mut out, share);
@@ -253,14 +260,19 @@ pub(super) fn render(messages: &[Message], budget: usize) -> String {
         // the latest correction, if any. Never leave out that correction
         // while showing the answer it changed.
         let (question, rest) = turn.split_last().expect("nonempty turn");
-        let question = Line::new(&question.role, &question.text, question.images);
+        let question = Line::new(
+            &question.role,
+            &question.text,
+            question.images,
+            question.files,
+        );
         let Some(left) = remaining.checked_sub(question.minimum()) else {
             break;
         };
         remaining = left;
         let start = lines.len();
         for msg in rest {
-            let line = Line::new(&msg.role, &msg.text, msg.images);
+            let line = Line::new(&msg.role, &msg.text, msg.images, msg.files);
             let Some(left) = remaining.checked_sub(line.minimum()) else {
                 break;
             };
