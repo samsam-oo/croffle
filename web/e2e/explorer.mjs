@@ -1189,7 +1189,9 @@ export async function checkChatExplorer(page, kit) {
   await opened(page, LEAD, "Packing list", "the chat brought back");
   await archive();
   await search.fill("packing");
-  await visible(results.getByText("No matching chats", { exact: true }));
+  await visible(
+    results.getByText("No matching chats or messages", { exact: true }),
+  );
   await search.press("Escape");
   await gone(results);
   await none("an archived chat after a search", row(nav, "Packing"));
@@ -1258,7 +1260,9 @@ export async function checkChatExplorer(page, kit) {
   await visible(result(otherTitle, OTHER));
   await none("a chat of croffle in a search for Scout", result("Packing"));
   await search.fill(`nothing-${tag}`);
-  await visible(results.getByText("No matching chats", { exact: true }));
+  await visible(
+    results.getByText("No matching chats or messages", { exact: true }),
+  );
   await search.press("Escape");
   await gone(results);
   await visible(row(travelContents, "Packing list"));
