@@ -96,10 +96,9 @@
  * Default dropping the whole pick), the bot's Approvals set to Manual in
  * Bot settings (Auto for every kind, one approval customized showing Custom,
  * then Manual for every kind, each saved on its own), its Automatic learning
- * on by default, changed and kept when Settings opens again, with a hint
- * that new skills stay drafts on Manual, after which a denied
- * and an approved risky action, that `/say` and
- * `/react` typed by the user are plain chat that Claude Code answers, that
+ * on by default, changed and kept when Settings opens again, after which a
+ * denied and an approved risky action, that `/say` and `/react` typed by the
+ * user are plain chat that Claude Code answers, that
  * a long `/run` output with a reply after it scrolls inside the chat only
  * (wheeling the chat to its start, back to its end, and past it moves
  * neither the app nor the page, with the headers, the message field, and
@@ -3640,10 +3639,6 @@ function learningOf(bot) {
       exact: true,
     }),
     enable: toggle("Turn on new skills"),
-    manualHint: section.getByText(
-      "Skills is on Manual, so new skills wait as drafts too.",
-      { exact: true },
-    ),
   };
 }
 
@@ -6852,12 +6847,12 @@ async function checkDreamIdeas(page, shots, settings, learning) {
 
 /**
  * The first bot, whose learning nobody changed: everything is on with 10
- * tool steps, and the hint about drafts shows only with `manual` approvals.
- * Each change is saved on its own and still there when Settings opens again;
+ * tool steps. Each change is saved on its own and still there when Settings
+ * opens again;
  * turning skills off hides their two choices and keeps them. A step count out
  * of range is refused without a write. Ends with everything as it was.
  */
-async function checkLearning(page, shots, manual) {
+async function checkLearning(page, shots) {
   const stage = "automatic learning";
   let settings = await openSettings(page);
   let learning = learningOf(await botPage(settings));
@@ -6883,10 +6878,6 @@ async function checkLearning(page, shots, manual) {
     "Dream is not on at 03:00 UTC",
   );
   await visible(learning.section.getByText("No ideas in the last 24 hours."));
-  await until(`${stage}: the hint about Manual approvals`, async () => {
-    const hints = await learning.manualHint.count();
-    return hints === (manual ? 1 : 0);
-  });
   await learning.section.scrollIntoViewIfNeeded();
   await settled(settings.dialog, stage);
   await assertDialogFits(settings.dialog, stage);
@@ -7585,7 +7576,7 @@ async function demo(work) {
     return;
   }
   if (process.env.CROFFLE_E2E_ONLY === "learning") {
-    await checkLearning(page, shots, false);
+    await checkLearning(page, shots);
     assertNoProblems("after automatic learning");
     return;
   }
@@ -7985,7 +7976,7 @@ async function demo(work) {
   // Manual in Bot settings applies to the bot's next action: a risky action
   // is denied first, then approved; only the approved one reaches the node.
   await setManualApprovals(page);
-  await checkLearning(page, shots, true);
+  await checkLearning(page, shots);
   const removal = "/run rm -f e2e-keep.txt";
   const pending = chat.getByRole("article", {
     name: "Approval needed",

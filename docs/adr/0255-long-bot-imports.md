@@ -9,6 +9,10 @@
   long-document context handling in [0031](0031-bot-documents-memory-and-search.md)
   items 3 and 10. Amends [0039](0039-agent-history-task-skill-and-node-tools.md)
   item 4 for imported drafts only.
+- Superseded in part by
+  [0275](0275-learned-and-imported-skills-on-by-default.md) (proposed): in
+  item 4, imported skills start enabled unless they exceed 8 KiB. The limits
+  stay.
 
 ## Context
 

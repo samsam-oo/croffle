@@ -34,7 +34,7 @@ export type LearningPolicy = Readonly<{
   skills: boolean;
   /** Successful tool steps in one chat after which it is reviewed. */
   skill_steps: number;
-  /** New skills start enabled where the Skills approval is `auto`. */
+  /** New learned skills start enabled, whatever the Skills approval. */
   auto_enable: boolean;
 }>;
 

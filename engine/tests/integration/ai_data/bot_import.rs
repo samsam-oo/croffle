@@ -8,16 +8,21 @@ fn skill(title: &str) -> Value {
     json!({"title":title,"summary":"Review a change","content":"Read the diff."})
 }
 
-async fn rows(engine: &Engine) -> ((i64, i64, i64, i64), i64, i64, i64) {
-    let (documents, versions, images) = sqlx::query_as::<_, (i64, i64, i64)>(
+/// Documents, versions, pictures, approvals, and enabled skills.
+type Stored = (i64, i64, i64, i64, i64);
+
+async fn rows(engine: &Engine) -> ((i64, i64, i64, i64), Stored) {
+    let stored = sqlx::query_as(
         "SELECT (SELECT count(*) FROM croffle.documents), \
                 (SELECT count(*) FROM croffle.document_versions), \
-                (SELECT count(*) FROM croffle.chat_images)",
+                (SELECT count(*) FROM croffle.chat_images), \
+                (SELECT count(*) FROM croffle.approvals), \
+                (SELECT count(*) FROM croffle.skill_activations)",
     )
     .fetch_one(&engine.pool)
     .await
     .expect("document rows");
-    (roster_rows(&engine.pool).await, documents, versions, images)
+    (roster_rows(&engine.pool).await, stored)
 }
 
 #[tokio::test]
@@ -270,5 +275,7 @@ async fn a_skills_only_import_and_its_model_are_saved_together() {
     let list = json!({"op":"list","section":"skills","bot_id":bot,"q":"","offset":0,"limit":1});
     let response = engine.post("/api/bots/profile", &list.to_string()).await;
     assert_eq!(body(&response)["total"], 64);
+    let (_, (.., enabled)) = rows(&engine).await;
+    assert_eq!(enabled, 64);
     engine.finish().await;
 }

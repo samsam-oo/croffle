@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
 use super::{MAX_CONTENT_BYTES, guarded, store, write_device_document};
-use crate::ai::tools::skill;
+use crate::ai::tools::skill::{self, Origin};
 use crate::{Fault, api, guard};
 
 const MAX_SKILLS: usize = 64;
@@ -105,10 +105,15 @@ impl BotImport {
 
     /// Only the insert trigger's two fresh version-1 documents are targets.
     /// The request cannot supply an ID or address the shared USER profile.
+    /// The skills are enabled in `tx` too, with approvals in the bot's new
+    /// `session`: the user's selection approves exactly these versions,
+    /// whatever the bot's approval policy. The caller holds the lock on
+    /// `device`, taken before the event log.
     pub(crate) async fn write(
         self,
         tx: &mut Transaction<'_, Postgres>,
         bot: i64,
+        session: i64,
         device: i64,
     ) -> Result<(), Fault> {
         if self.soul.is_some() || self.memory.is_some() {
@@ -128,7 +133,13 @@ impl BotImport {
             }
         }
         for draft in self.drafts {
-            write_device_document(tx, bot, device, draft).await?;
+            let id = write_device_document(tx, bot, device, draft).await?;
+            let new = (id, 1);
+            match skill::activate_new(tx, bot, session, device, new, Origin::Imported).await {
+                // Too long to enable: it stays a draft, as the review said.
+                Ok(()) | Err(Fault::Limited) => {}
+                Err(fault) => return Err(fault),
+            }
         }
         Ok(())
     }

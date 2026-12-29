@@ -445,9 +445,6 @@ export function BotChoice({
               settings={learning}
               engineKey={settings.engineKey}
               botId={bot.id}
-              skillsApproval={
-                approvals.snapshot.stored?.get(bot.id)?.skills ?? null
-              }
             />
             {tab === "general" ? deletion : null}
           </>

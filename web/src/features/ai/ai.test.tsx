@@ -4227,9 +4227,6 @@ async function typeSteps(user: UserEvent, typed: string) {
   await user.type(stepsField(), typed);
 }
 
-/** What is said while new skills cannot start enabled. */
-const MANUAL_HINT = "Skills is on Manual, so new skills wait as drafts too.";
-
 describe("automatic learning", () => {
   it("keeps the saved IANA zone until explicitly using this device’s zone, without shifting the hour", async () => {
     const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -4571,37 +4568,6 @@ describe("automatic learning", () => {
     await waitFor(() => {
       expect(server.learning.get(1)).toEqual(learning({ skill_steps: 100 }));
     });
-    expect(learningWrites()).toHaveLength(2);
-  });
-
-  it("says that new skills stay drafts while Skills is on Manual, without changing the choice", async () => {
-    server.approvals.set(1, policy("auto", { skills: "manual" }));
-    const user = userEvent.setup();
-    await showBot();
-    await learningShown();
-
-    expect(
-      await within(learningSection()).findByText(MANUAL_HINT),
-    ).toBeInTheDocument();
-    expect(learningSwitch("Turn on new skills")).toBeChecked();
-    expect(learningSwitch("Turn on new skills")).toBeEnabled();
-
-    // Off, there is nothing left to explain.
-    await user.click(learningSwitch("Turn on new skills"));
-    expect(within(learningSection()).queryByText(MANUAL_HINT)).toBeNull();
-    await user.click(learningSwitch("Turn on new skills"));
-    expect(
-      within(learningSection()).getByText(MANUAL_HINT),
-    ).toBeInTheDocument();
-    await waitFor(() => {
-      expect(learningWrites()).toHaveLength(2);
-    });
-
-    await pickOption(user, modeSelect(), "Auto");
-    await waitFor(() => {
-      expect(within(learningSection()).queryByText(MANUAL_HINT)).toBeNull();
-    });
-    expect(learningSwitch("Turn on new skills")).toBeChecked();
     expect(learningWrites()).toHaveLength(2);
   });
 

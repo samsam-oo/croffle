@@ -6,6 +6,11 @@
 - Partially superseded by [0229](0229-per-bot-approval-defaults.md)
   (proposed): without saved approvals, Skills in item 3 defaults to Auto
   instead of following the environment.
+- Superseded in part by
+  [0275](0275-learned-and-imported-skills-on-by-default.md) (proposed): the
+  "Skills" approval no longer matters for a new learned skill. That replaces
+  this condition in item 3 and the rejected alternative "Letting `auto_enable`
+  win over a Manual "Skills" approval". The text below is unchanged.
 - Owner direction, 2026-12-22 (summarized from Korean):
   - remove the environment variables for automatic learning, such as
     `CROFFLE_SKILL_REVIEW`;

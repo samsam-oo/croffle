@@ -44,8 +44,8 @@
 //! titled with [`PROPOSED`]. An archived skill is never proposed again.
 //! Drafts are written through `documents::review_write`. Only a new skill
 //! that improves no other is enabled, as it is written, and only while the
-//! bot's `auto_enable` is on and its approval policy sets skills to
-//! [`ApprovalMode::Auto`]; every other draft waits for `/skill enable`.
+//! bot's `auto_enable` is on, whatever its approval policy; every other draft
+//! waits for `/skill enable`.
 //!
 //! The draft, its activation, and the chat's new position commit together,
 //! under the bot's learning lock and only while the settings still make the
@@ -65,10 +65,10 @@ use tokio::time::{self, MissedTickBehavior};
 
 use super::super::{Actor, Unique, authorize, review_write};
 use super::{CLAIM, MAX_ATTEMPTS, NO_CHANGE, QUIET, RETRY, clip};
-use crate::ai::tools::{BROWSE_FAILED, COMMAND_FAILED, MCP_FAILED, OBSERVATION_FAILED, skill};
+use crate::ai::tools::skill::{self, Origin};
+use crate::ai::tools::{BROWSE_FAILED, COMMAND_FAILED, MCP_FAILED, OBSERVATION_FAILED};
 use crate::ai::{self, Ai};
 use crate::channels::history;
-use crate::config::ApprovalMode;
 use crate::events::Events;
 use crate::settings::{self, Learning};
 use crate::{Fault, guard};
@@ -167,14 +167,13 @@ pub async fn initialize(pool: &PgPool) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Reviews due chats every minute until the engine stops. `fallback` is the
-/// Skills approval mode for bots without stored approvals (Auto by default).
-pub async fn worker(pool: PgPool, events: Events, ai: Ai, fallback: ApprovalMode) {
+/// Reviews due chats every minute until the engine stops.
+pub async fn worker(pool: PgPool, events: Events, ai: Ai) {
     let mut tick = time::interval(POLL);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if let Err(fault) = pass(&pool, &events, &ai, fallback, QUIET).await {
+        if let Err(fault) = pass(&pool, &events, &ai, QUIET).await {
             tracing::warn!(skill.fault = fault.code(), "skill learning pass failed");
         }
     }
@@ -203,7 +202,6 @@ pub async fn pass(
     pool: &PgPool,
     events: &Events,
     ai: &Ai,
-    fallback: ApprovalMode,
     quiet: Duration,
 ) -> Result<usize, Fault> {
     let (bots, due): (Vec<i64>, Vec<i64>) = settings::every_learning(pool)
@@ -252,7 +250,7 @@ pub async fn pass(
     .await?;
     let mut finished = 0;
     for chat in chats {
-        match learn(pool, events, ai, &chat, fallback, quiet).await {
+        match learn(pool, events, ai, &chat, quiet).await {
             Ok(done) => finished += usize::from(done),
             Err(fault) => tracing::warn!(
                 session.id = chat.session_id,
@@ -299,7 +297,6 @@ async fn learn(
     events: &Events,
     ai: &Ai,
     chat: &Chat,
-    fallback: ApprovalMode,
     quiet: Duration,
 ) -> Result<bool, Fault> {
     if chat.steps < chat.due {
@@ -376,18 +373,12 @@ async fn learn(
             memory: false,
         },
     };
-    let outcome = run(pool, events, ai, &claim, fallback).await;
+    let outcome = run(pool, events, ai, &claim).await;
     settle(pool, &claim, outcome).await
 }
 
 /// Runs the review of `claim` and writes its draft.
-async fn run(
-    pool: &PgPool,
-    events: &Events,
-    ai: &Ai,
-    claim: &Claim,
-    fallback: ApprovalMode,
-) -> Outcome {
+async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &Claim) -> Outcome {
     let (batch, skills) = match prepare(pool, claim).await {
         Ok(Some(prepared)) => prepared,
         Ok(None) => return Outcome::Overtaken,
@@ -416,7 +407,7 @@ async fn run(
     match placed {
         Ok(None) => Outcome::Done(batch.end),
         Ok(Some((proposal, place))) => {
-            match save(pool, events, claim, fallback, batch.end, proposal, place).await {
+            match save(pool, events, claim, batch.end, proposal, place).await {
                 Ok(outcome) => outcome,
                 Err(fault) => Outcome::Failed(batch.end, fault),
             }
@@ -462,7 +453,7 @@ async fn wanted(
 }
 
 /// Commits the draft together with the chat's new position, and enables a
-/// new skill that improves no other where the bot's settings allow it.
+/// new skill that improves no other while the bot's `auto_enable` is on.
 /// Nothing is written when a new draft would repeat a title of the bot's
 /// skills. [`Outcome::Saved`], or with nothing changed [`Outcome::Overtaken`]
 /// when the review is not [`wanted`] any more and [`Outcome::Retry`] when the
@@ -471,7 +462,6 @@ async fn save(
     pool: &PgPool,
     events: &Events,
     claim: &Claim,
-    fallback: ApprovalMode,
     end: i64,
     proposal: Proposal,
     place: Place,
@@ -490,11 +480,7 @@ async fn save(
     if !finish(&mut tx, claim, end).await? {
         return Ok(Outcome::Overtaken);
     }
-    let mut enable = learning.auto_enable && matches!(place, Place::Create { improves: None, .. });
-    if enable {
-        let approvals = settings::approvals_in(&mut tx, claim.bot, fallback).await?;
-        enable = approvals.skills == ApprovalMode::Auto;
-    }
+    let enable = learning.auto_enable && matches!(place, Place::Create { improves: None, .. });
     let request = match place {
         Place::Update { id, version } => json!({
             "op": "edit",
@@ -533,8 +519,9 @@ async fn save(
         return Err(Fault::Unavailable);
     };
     if enable {
-        let device = claim.actor.device();
-        skill::activate_learned(&mut tx, claim.bot, claim.session, device, id, version).await?;
+        let (session, device) = (claim.session, claim.actor.device());
+        let new = (id, version);
+        skill::activate_new(&mut tx, claim.bot, session, device, new, Origin::Learned).await?;
     }
     tx.commit().await?;
     events.notify();

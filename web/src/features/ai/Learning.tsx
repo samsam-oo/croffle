@@ -9,7 +9,6 @@ import {
 } from "../../ui";
 import { botPanelHref, LEARNING_ID } from "../settings/botPanels";
 import { SwitchRow, TextRow } from "../settings/ChannelRows";
-import type { ApprovalMode } from "./approvalPolicy";
 import { Ideas, ZoneSelect } from "./DreamIdeas";
 import {
   MAX_SKILL_STEPS,
@@ -40,13 +39,10 @@ export function Learning({
   settings,
   engineKey,
   botId,
-  skillsApproval,
 }: {
   readonly settings: PolicySettings<LearningPolicy>;
   readonly engineKey: string;
   readonly botId: number;
-  /** The bot's Skills approval as the engine has it; null while unknown. */
-  readonly skillsApproval: ApprovalMode | null;
 }) {
   const { snapshot, store } = settings;
   const [localZone] = useState(
@@ -171,20 +167,6 @@ export function Learning({
               />
               <SwitchRow
                 label="Turn on new skills"
-                description={
-                  <>
-                    Only while Skills under Approvals is Auto. Changes to
-                    existing skills always wait as drafts.
-                    {learning.auto_enable && skillsApproval === "manual" ? (
-                      <>
-                        {" "}
-                        <span className="text-warning">
-                          Skills is on Manual, so new skills wait as drafts too.
-                        </span>
-                      </>
-                    ) : null}
-                  </>
-                }
                 checked={learning.auto_enable}
                 disabled={false}
                 onChange={(on) => {

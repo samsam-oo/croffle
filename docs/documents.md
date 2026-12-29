@@ -570,7 +570,7 @@ Once supported items appear, the source controls fold away. Choose
 | `SOUL.md`, `IDENTITY.md` | Personality → SOUL. One identity and one personality together in the same folder become one text, identity first. |
 | `MEMORY.md` or `memories/MEMORY.md` | Core memories → MEMORY. |
 | `memory/YYYY-MM-DD*.md` | One separate note per daily file, not part of core memory. |
-| `SKILL.md` or `skills/**/SKILL.md` | One disabled skill per file. Check the title and summary from `name` and `description` in the front matter. A missing summary defaults to the title. |
+| `SKILL.md` or `skills/**/SKILL.md` | One skill per file, [on once imported](#imported-skills). Check the title and summary from `name` and `description` in the front matter. A missing summary defaults to the title. |
 | OpenManus `app/prompt/manus.py` | Literal `SYSTEM_PROMPT` → SOUL; literal `NEXT_STEP_PROMPT` → a skill. Computed prompts aren't evaluated. |
 | OpenClaw `agents/<id>/sessions/*.jsonl` | Session logs. Check the agent in the source path, especially if you have several. |
 | Hermes `state.db` | Chats from the SQLite `sessions` and `messages` tables. |
@@ -699,9 +699,10 @@ and merge it with any edits you want to keep:
 
 Each field holds up to 64 KiB. **About you** still holds up to 8 KiB.
 Skills are read-only in the profile.
-To recreate a missing note or disabled skill, you can ask the bot in
+To recreate a missing note or skill, you can ask the bot in
 a private chat to save the reviewed text, then check the result in
-**Memories** or **Skills**. That sends the text to the AI provider.
+**Memories** or **Skills**. That sends the text to the AI provider. A
+skill saved this way starts disabled.
 
 ### Review and continue
 
@@ -730,9 +731,22 @@ the reviewed text in order, without cutting it or moving overflow to
 notes. If an item is larger, edit it or leave it out. The [total request
 limit](#import-api) still applies.
 
-**Skills start disabled.** A skill summary can be up to 512 bytes. You
-can import a body over 8,192 bytes and read it in **Skills**. To use
-it, ask the bot to [read the full skill and shorten it](#agent-tool-skill)
+<a id="imported-skills"></a>**Selected skills are on** as soon as you
+create the bot, even if you later set its "Skills" approval to Manual
+(proposed [ADR 0275](adr/0275-learned-and-imported-skills-on-by-default.md)).
+Your confirmed selection is the approval, so read each skill first: the bot
+can follow it from its first reply, and its title and summary go to the AI
+provider with every message. Leave out what you don't want. A skill grants
+no permission, but on Auto the actions it leads to don't ask either.
+Changing a skill turns it off until it is enabled again. To turn one off,
+ask the bot. Skills you imported before this version stay as they are.
+
+A message [lists at most 32 active skills](#active-skill-index). If you
+import more, the bot finds the others only by looking up its skills.
+
+A skill summary can be up to 512 bytes. You can import a body over 8,192
+bytes, but **that skill starts off**, and the review says so. You can
+read it in **Skills**. To use it, ask the bot to [read the full skill and shorten it](#agent-tool-skill)
 to at most 8,192 bytes, then [review the result](#checking-learned-skills)
 before asking it to enable that version. This sends the skill to the
 AI provider. You can also shorten it yourself during import review.
@@ -921,7 +935,9 @@ or paths. For example:
 - `soul` and `memory` each take at most 64 KiB. `skills` takes up to 64
   entries. Each needs a `title` (1–180 characters, unique among skills,
   case-sensitive), `summary` (up to 512 bytes) and `content` (up to 64 KiB).
-  Import never enables a skill.
+  Import enables each skill in the same transaction, whatever the bot's
+  approvals say, except one whose `content` is over 8 KiB. That one is
+  stored disabled, and the answer doesn't mention it. No field changes this.
 - `notes` takes up to 512 documents with `title` (1–180 characters) and
   `content` (up to 64 KiB).
 - `chats` takes up to 512 chats with `title` (1–80 characters) and
@@ -1524,10 +1540,11 @@ paged `content` and `updated_at`.
 
 - **Drafts.** The agent creates and changes skills freely; a disabled
   skill, an old version, or a draft is never an instruction.
-  [Skill Learning](#skill-learning) adds skills too. Only those may
-  [become active by themselves](#when-a-learned-skill-becomes-active); one
-  the agent creates or the user [imports](#import-a-bot) or saves from
-  a [Dream idea](#ideas) stays disabled until enabled.
+  [Skill Learning](#skill-learning) adds skills too, which may
+  [become active by themselves](#when-a-learned-skill-becomes-active), and
+  the skills the user selects in a [bot import](#imported-skills) start
+  enabled. One the agent creates or the user saves from a
+  [Dream idea](#ideas) stays disabled until enabled.
 - **Long imports.** `read` pages through the entire body, even when it
   exceeds 8 KiB. `update` can change just the title or summary without
   replacing the body. A supplied replacement body must fit the same
@@ -3565,7 +3582,7 @@ Opening a form or cancelling creates nothing. The final schedule request
 recurring prompt and timing for the confirming device in this bot's primary
 direct chat. Normal [delivery, tool approvals and revocation](#delivery)
 apply. Each run can cost a model call. The draft stays disabled even with
-"Turn on new skills" and Auto; enabling it is a separate action.
+"Turn on new skills"; enabling it is a separate action.
 
 Success returns `{"ok":true}`, with a numeric `id` for a schedule or skill.
 Refresh after acting: an expired, hidden or already used idea or a stale
@@ -3669,16 +3686,20 @@ A learned skill is active at once only if all of this holds:
 | Condition | Otherwise |
 |---|---|
 | New skills may become active by themselves (`auto_enable`, on by default). | Stored as a disabled draft. |
-| The bot's "Skills" [approval](security.md#approval-mode) is Auto, the default. | Stored as a disabled draft, without an approval card. |
 | It is a new skill of its own. | A "(proposed update)" and an improved draft stay disabled. |
 
+The bot's "Skills" [approval](security.md#approval-mode) does not matter
+here, not even on Manual (proposed
+[ADR 0275](adr/0275-learned-and-imported-skills-on-by-default.md)). It
+decides only whether `/skill enable` asks.
+
 Nothing is enabled afterwards: drafts that already exist stay disabled when
-you change either setting, and active skills stay active. A skill that you
+you change the setting, and active skills stay active. A skill that you
 disabled is not enabled again by itself.
 
-An activation holds for that exact version, like one with `/skill enable`,
-and is recorded as approved automatically for the device behind the newest
-reply.
+An activation holds for that exact version, like one with `/skill enable`.
+Its stored record belongs to the device behind the newest reply and says that
+it was automatic and that no user reviewed or approved the text.
 
 #### Checking learned skills
 
@@ -3696,8 +3717,7 @@ requests, replies and step names only, so check from time to time:
 
 To reject a skill for good, ask the bot to archive it; then it is not
 proposed again. To read each new skill before it applies, turn off
-"Turn on new skills" or set the bot's "Skills" approval to
-Manual.
+"Turn on new skills". The "Skills" approval no longer does that.
 
 ### Settings
 

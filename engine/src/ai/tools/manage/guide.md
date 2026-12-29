@@ -131,8 +131,8 @@ How they work:
   after `skill_steps`
   (3 to 100) successful tool steps in a direct chat or a Discord conversation.
   All three reviews use extra model calls.
-  `auto_enable` turns a newly learned skill on without asking, only while that
-  bot's `skills` approval is `"auto"`; otherwise it stays a disabled draft.
+  `auto_enable` turns a newly learned skill on without asking, also while that
+  bot's `skills` approval is `"manual"`; off, it stays a disabled draft.
   Proposed updates are always disabled drafts, and skills that already exist
   stay as they are. A review never learns later from what was said while off.
 

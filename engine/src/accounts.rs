@@ -294,7 +294,6 @@ async fn start_workers(state: &AppState) -> Result<JoinSet<()>, Fault> {
         state.pool.clone(),
         state.events.clone(),
         state.ai.clone(),
-        state.chat.approval_default(),
     ));
     Ok(tasks)
 }

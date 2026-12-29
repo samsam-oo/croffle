@@ -43,7 +43,10 @@
   [0109](0109-automatic-learning-on-by-default-and-set-per-bot.md)
   (proposed): the `skills` category of item 1 also decides whether a new
   learned skill may become active by itself (only on Auto), and the bot's
-  page of item 7 has one more section, "Automatic learning".
+  page of item 7 has one more section, "Automatic learning". Since the
+  proposed [0275](0275-learned-and-imported-skills-on-by-default.md) the
+  `skills` category decides only `/skill enable` again, not whether a new
+  learned skill becomes active.
 - Amended in part by:
   [0118](0118-permission-to-manage-croffle-per-bot.md) (proposed): the
   bot's page of item 7 also has a section "Permissions". It decides whether

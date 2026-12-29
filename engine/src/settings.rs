@@ -369,8 +369,8 @@ pub struct Learning {
     /// Successful tool steps in a chat after which it is reviewed for a
     /// skill, one of [`SKILL_STEPS`].
     pub skill_steps: i64,
-    /// Whether a new learned skill is enabled at once, provided the bot's
-    /// `skills` approvals are automatic.
+    /// Whether a new learned skill is enabled at once, whatever the bot's
+    /// `skills` approvals say.
     pub auto_enable: bool,
     /// Whether Dream compares chats while memory learning is on.
     pub dream: bool,

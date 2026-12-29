@@ -418,7 +418,7 @@ Discord](docs/channels.md#what-the-bot-learns-from-discord) goes quiet, or
 after six turns, the engine asks the bot's AI
 account what to remember. After ten successful tool steps in a chat,
 the engine asks whether they make a reusable skill. A new learned skill
-applies at once unless you turn that off or set "Skills" approval to Manual.
+applies at once, unread, unless you turn off "Turn on new skills" for the bot.
 
 [Dream](docs/documents.md#dream) compares separate conversations with the
 same speaker, even in one long chat. It can update notes and offer ideas
@@ -1216,9 +1216,9 @@ like tabs, in an order you set and your devices share (proposed
   you trust the selection, then choose **Use selection**. Back on the
   setup page, choose **Create bot** when you're ready.
   Personality (including identity), core memory and each skill body can
-  now be up to **64 KiB (65,536 UTF-8 bytes) each**. Skills start
-  disabled. You can keep a longer skill intact, but you must shorten it
-  to 8 KiB or less before enabling it.
+  now be up to **64 KiB (65,536 UTF-8 bytes) each**. The skills you select
+  are on as soon as you create the bot, so read them first. A skill over
+  8 KiB is kept intact but stays off until you shorten it and enable it.
 
   Each selected conversation starts as a separate
   **archived** private chat. To continue one, go to **Settings → Other →

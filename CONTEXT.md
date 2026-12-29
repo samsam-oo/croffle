@@ -328,11 +328,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0249](docs/adr/0249-large-hermes-history.md) and
   [0250](docs/adr/0250-hermes-write-ahead-log.md)).
   `POST /api/bots/import` creates a new bot with the
-  selected personality, memory, disabled skills, notes and one archived
+  selected personality, memory, skills, notes and one archived
   private chat per selected transcript. SOUL (including identity),
   MEMORY and each imported skill body hold up to 64 KiB each. You can
-  edit SOUL and MEMORY in the profile at that size. Imported skills
-  over 8 KiB need shortening before activation (proposed
+  edit SOUL and MEMORY in the profile at that size. The selected skills
+  start enabled, whatever the bot's "Skills" approval says (owner
+  direction, 2026-12-29; details in the proposed
+  [0275](docs/adr/0275-learned-and-imported-skills-on-by-default.md)). Those
+  over 8 KiB start disabled and need shortening first (proposed
   [0255](docs/adr/0255-long-bot-imports.md)). A Hermes `state.db` alone
   imports chats, [not profile documents](docs/documents.md#missing-hermes-profile).
   Each imported chat keeps the order, roles, text, inline PNG or JPEG
@@ -1530,9 +1533,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   default 3), `dream_zone` (IANA name, default UTC), `skills` (Skill
   Learning), `skill_steps` (3 to 100, 10 by default), and `auto_enable`.
   All switches default to on. The policy is stored as
-  `bot.<id>.learning` and applied without a restart. With `auto_enable` on
-  and the bot's "Skills" approval on Auto, a new learned skill is active at
-  once, unread; otherwise, and for every improvement, it stays disabled.
+  `bot.<id>.learning` and applied without a restart. With `auto_enable` on,
+  a new learned skill is active at once, unread, also while the bot's
+  "Skills" approval is Manual (owner direction, 2026-12-29: on by default;
+  the rest drafted in the proposed
+  [0275](docs/adr/0275-learned-and-imported-skills-on-by-default.md));
+  otherwise, and for every improvement, it stays disabled.
   Nothing that already exists is enabled. While a review is off, nothing is
   sent for it, and turns from before it is on again are never sent. `GET` and
   `POST /api/ai/learning`; the AI uses `learning` and `set_learning` of
@@ -3724,6 +3730,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Recall imported chats | proposed | Owner direction, 2026-12-28: bring in relevant imported history automatically and let the bot look it up as needed. [0254](docs/adr/0254-recall-imported-chats.md) proposes bounded keyword matches in private direct app chats, including archived imports. Superseded in part by 0263 (next row). |
 | Recall notes and other chats | proposed | Owner direction, 2026-12-28: improve memory in the manner of OpenMausBot (methodology reference only) and recall other chats by default, with a switch per bot. [0263](docs/adr/0263-recall-notes-and-other-chats.md) drafts the rest: learned topic notes, chats held in croffle and the primary chat, what is left out, the 6 KiB block and matching. Supersedes 0254 in part. Open: measured recall quality, and whether chats need matching by meaning. |
 | Long bot imports | proposed | Owner direction, 2026-12-28: import text beyond 8,192 bytes without shortening it first. [0255](docs/adr/0255-long-bot-imports.md) proposes 64 KiB each for SOUL, MEMORY and imported skill bodies, with no increase to skill activation limits. |
+| Learned and imported skills on by default | proposed | Owner direction, 2026-12-29: imported skills are on automatically, and learned skills are on by default as well. [0275](docs/adr/0275-learned-and-imported-skills-on-by-default.md) drafts the rest: whatever the "Skills" approval says, `auto_enable` as the only opt-out for learned skills, proposed updates and skills over 8 KiB staying disabled, and no migration. Supersedes 0109, 0201 and 0255 in part. Open: a notice when a learned skill becomes active, and the 32 skills a message lists. |
 | New bot page | proposed | Owner direction, 2026-12-28: move complex bot creation out of a modal. [0256](docs/adr/0256-new-bot-page.md) proposes a workspace page with separate setup and import review steps. |
 | Assigned app accounts | proposed | Owner direction, 2026-12-28: use every assigned account without a picker and avoid redundant approval for a rename with full permissions. [0235](docs/adr/0235-use-assigned-app-accounts-by-id.md) drafts one ID per call and adds only settings lookup and account label changes to MCP setup Auto in the user's own app chats. |
 | Node home and bot import | proposed | The owner asked to remove the standalone folder setting and use the user's home. [0233](docs/adr/0233-node-home-and-bot-import.md) drafts a read-only exception for installed bots on named nodes and supersedes the standalone root choice in 0017, 0022 and 0146. |
@@ -3854,7 +3861,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Bot documents | proposed | Directed by the owner on 2026-12-20 ([0031](docs/adr/0031-bot-documents-memory-and-search.md)): an agent memory in the manner of OpenMausBot (methodology only), kept as documents in the database instead of files, related by links rather than paths, journals and ADR-style knowledge in the same table, no separate memory table, a SOUL and a MEMORY document per bot (SOUL changes with identity, MEMORY is a condensed summary that points to other documents), front matter stored separately, very flexible search, initially no UI (superseded by 0166), a local Korean-capable embedding model with pgvector, and an automatic review in a separate model session. The owner agreed to the `bot_contexts` link and to SOUL changes by the agent only with approval and never by the review. Drafted defaults: fields and limits, the wire shape, search fields and ranking, `multilingual-e5-small` in a TEI container, the idle trigger and bounds, and events. Open: the model's quality on Korean, the review's frequency and cost (on by default; since 0109 set per bot), version retention, and who may rewrite SOUL. The review itself is replaced by Capture and Consolidation per the proposed [0090](docs/adr/0090-capture-consolidation-and-skill-learning.md). |
 | Bot profile and memory browser | proposed | The user asked on 2026-12-26 to build the profile for viewing a bot's identity and exploring and correcting its memories ([0166](docs/adr/0166-bot-profile-and-memory-browser.md)). The layout, versioned edits, source filters and archive or clear behavior are drafts. Open: per-fact evidence and how to prevent relearning. |
 | Capture, Consolidation, and Skill Learning | proposed | On 2026-12-22 the owner agreed to a proposal ([0090](docs/adr/0090-capture-consolidation-and-skill-learning.md)), as a direction: six questions decide where something belongs (SOUL, USER, MEMORY, documents, skills, tasks), and background work is split into these three. OpenMausBot is a methodology reference only. Drafted, not owner-approved: 2 minutes or 6 turns, the quote check, topic documents and the archive, last days, one tool-less model call for Capture and none for Consolidation, Skill Learning off by default with 10 steps and disabled drafts only, `/thread` notes for one chat and leaving such a chat out of automatic learning for good, migrations `0052` to `0054`. Open: the higher cost of Capture while on by default, a cap on calls, a way back for chats that had notes, and how long the archive is kept. Supersedes 0031 item 11 and, for documents the engine made, item 4 in part; amends 0038, 0039, 0045, 0060, and 0067 in part. That Skill Learning is off by default, writes only disabled drafts, and is set by variables is superseded by 0109, and leaving out all channels by 0144 for Discord. |
-| Automatic learning set per bot | proposed | Directed by the owner on 2026-12-22 ([0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md)): no environment variables for automatic learning, everything on by default, settings per bot for whoever does not want that, and a setting for whether a learned skill starts disabled or active. Drafted, not owner-approved: separate switches for memory and skills, 10 steps and the range 3 to 100, automatic activation on by default, a Manual "Skills" approval and proposed updates keeping a skill disabled, never sending turns from while a review was off, starting Capture anew at the upgrade without taking old values over (migration `0063`), `bot.<id>.learning`, `GET`/`POST /api/ai/learning`, the `/manage` operations, and the labels. Open: whether "everything" was meant to include automatic activation, a notice when a skill becomes active, a default for new bots, and a cap on calls. Supersedes 0090 items 2, 6, 8, and 9 in part; amends 0039, 0053, and 0104 in part. |
+| Automatic learning set per bot | proposed | Directed by the owner on 2026-12-22 ([0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md)): no environment variables for automatic learning, everything on by default, settings per bot for whoever does not want that, and a setting for whether a learned skill starts disabled or active. Drafted, not owner-approved: separate switches for memory and skills, 10 steps and the range 3 to 100, automatic activation on by default, a Manual "Skills" approval (no longer, per 0275) and proposed updates keeping a skill disabled, never sending turns from while a review was off, starting Capture anew at the upgrade without taking old values over (migration `0063`), `bot.<id>.learning`, `GET`/`POST /api/ai/learning`, the `/manage` operations, and the labels. Open: whether "everything" was meant to include automatic activation, a notice when a skill becomes active, a default for new bots, and a cap on calls. Supersedes 0090 items 2, 6, 8, and 9 in part; amends 0039, 0053, and 0104 in part. |
 | Theme on this device | proposed | Asked for on 2026-12-20 as a bug fix: a chosen theme survives a reload on this browser or device ([0033](docs/adr/0033-remember-theme-on-this-device.md)). Drafted, not owner-approved: the `localStorage` entry `croffle.theme`, light without a valid entry, kept through Disconnect, and never sent to the engine. Amends the session-only theme of 0014 and 0026 and, for this one entry, the web storage rule of 0007. See 0150 for desktop storage and 0212 for the Windows System default. |
 | Resizable workspace panes | proposed | Asked for by the user on 2026-12-20: the left and right workspace panes can be made wider or narrower freely and are remembered like the theme ([0043](docs/adr/0043-resizable-workspace-panes.md)). Drafted, not owner-approved: desktop only, the dividers and their keys, the width limits that keep the conversation at least 23rem, the `localStorage` entry `croffle.pane-widths` with only changed sides, kept through Disconnect, and never sent to the engine. Amends the web storage rule of 0007 and 0018 item 4 for this entry, and 0027 item 2 where the conversation is always the widest column; the two widths are the only inline `style` allowlist entries, `--workspace-roster` and `--workspace-screen`, amending the empty allowlist of 0014 item 11. The screen divider and its width go away with [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md) (proposed). |
 | At-a-glance UI | proposed | Directed by the owner on 2026-12-20 ([0032](docs/adr/0032-at-a-glance-ui-and-first-view-review.md)): every UI is understandable at a glance, and each one is reviewed after it is built to check that. Drafted defaults: the [first-view review](docs/quality.md#first-view-review) steps and evidence, the review not counted as user testing or replaced by lint, and the Connect AI card leading with one task (amends [0025](docs/adr/0025-m7-ai-sign-in-from-chat.md) item 1; the card is removed by 0092). Open: usability tests with people, and whether a second reviewer is required. |
@@ -4489,7 +4496,8 @@ These items are not decided. Do not treat any of them as a requirement.
   dropping repeats, and making room (0090, proposed).
 - **Skill Learning**: A separate run of a bot's own AI that writes a
   **skill** from finished work in a chat, or improves its own draft (0090,
-  proposed). A new one may become active by itself (0109, proposed).
+  proposed). A new one may become active by itself (0109 and 0275,
+  proposed).
 - **Dream**: A bot's nightly review of separate conversations for
   repeated patterns, outdated notes and ideas, independent of Capture.
   A new **episode** starts in another chat, on a new date in the bot's
@@ -4521,7 +4529,8 @@ These items are not decided. Do not treat any of them as a requirement.
 - **skill**: A document of a bot with `metadata.kind` `skill` holding a
   procedure, drafted by the agent with `/skill` or written by **Skill
   Learning**; only an enabled version
-  (approved by the user in manual mode) is **active**, and only active
+  (approved by the user in manual mode, unless Skill Learning or a bot import
+  enabled it; 0275, proposed) is **active**, and only active
   skills are listed to the model. Not to be confused with the built-in
   memory skill
   ([0039](docs/adr/0039-agent-history-task-skill-and-node-tools.md),

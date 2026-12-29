@@ -23,6 +23,10 @@
   the default `auto` mode it activates the version at once, still bound
   to an approved row naming the turn's device. The rest of this ADR
   stands.
+- Amended in part by:
+  [0275](0275-learned-and-imported-skills-on-by-default.md) (proposed), only
+  item 5: a bot import and Skill Learning also enable skills, without
+  `/skill enable`.
 - Amended in part by: [0047](0047-chat-explorer-and-group-chats.md)
   (proposed), only for group chats: a group turn may use `/history`
   alone (items 1 and 2), over that group chat, with each message naming

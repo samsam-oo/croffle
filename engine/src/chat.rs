@@ -544,7 +544,7 @@ impl Chat {
             settings::put(&mut tx, device, &settings::bot_key(bot), &choice, false).await?;
         }
         if let Some((documents, chats)) = import {
-            documents.write(&mut tx, bot, device).await?;
+            documents.write(&mut tx, bot, session, device).await?;
             events::imported_notes(&mut tx, device, bot, &notes).await?;
             if !chats.is_empty() {
                 events::import::append(&mut tx, device, bot, &ids, &chats).await?;

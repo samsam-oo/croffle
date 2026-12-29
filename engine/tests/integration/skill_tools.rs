@@ -6,6 +6,7 @@
 //! profile, and plain documents are no skills. In auto mode the requesting
 //! device's call binds the version without a pending request; a bot's
 //! saved policy decides skills and SOUL changes each by its own category.
+//! Skills of a bot import are bound as they are imported, in either mode.
 //! The guides built into the engine are read by name alone and no skill of
 //! the user's changes them. Nested in [`super`] for its [`Setup`].
 
@@ -105,11 +106,9 @@ async fn answered(task: JoinHandle<Result<String, Fault>>) -> Result<Value, Faul
         .map(|text| serde_json::from_str(&text).expect("JSON skill answer"))
 }
 
-#[tokio::test]
-async fn an_imported_skill_must_fit_the_approval_before_it_can_be_enabled() {
-    let setup = Setup::start().await;
-    let shortened = "점검\n ".repeat(1024);
-    let original = format!("{shortened}!");
+/// Imports a bot with `skills` through the API as the app does; answers its
+/// ID, primary chat, and a running turn there.
+async fn imported(setup: &Setup, skills: Value) -> (i64, i64, i64) {
     let response = crate::support::request_with_body(
         setup.harness.addr(),
         "POST",
@@ -118,8 +117,7 @@ async fn an_imported_skill_must_fit_the_approval_before_it_can_be_enabled() {
             "Content-Type: application/json",
             &format!("Authorization: Bearer {}", setup.device.key),
         ],
-        &json!({"name":"Finch","skills":[{"title":TITLE,"summary":SUMMARY,"content":original}]})
-            .to_string(),
+        &json!({"name":"Finch","skills":skills}).to_string(),
     )
     .await;
     assert_eq!(response.status, 201, "{response:?}");
@@ -130,7 +128,63 @@ async fn an_imported_skill_must_fit_the_approval_before_it_can_be_enabled() {
         .fetch_one(setup.pool())
         .await
         .expect("imported bot");
-    let turn = setup.start_turn(bot, session).await;
+    (bot, session, setup.start_turn(bot, session).await)
+}
+
+/// The skills of an import are enabled as they were sent, in either approval
+/// mode and without a pending approval. Everything after that is as for any
+/// other skill: an edit disables it, and a new draft starts disabled.
+#[tokio::test]
+async fn imported_skills_are_enabled_until_they_change() {
+    for mode in [ApprovalMode::Manual, ApprovalMode::Auto] {
+        let setup = Setup::start_in(mode).await;
+        let skills = json!([
+            {"title":TITLE,"summary":SUMMARY,"content":BODY},
+            {"title":"Review","summary":"Before a merge","content":"Read the diff."},
+        ]);
+        let (bot, session, turn) = imported(&setup, skills).await;
+        let call = |request| setup.spawn_in(bot, session, turn, &skill(request));
+        let list = answered(call(json!({"op":"list","enabled":true})))
+            .await
+            .expect("active skills");
+        let active = list["skills"].as_array().expect("skills");
+        let titles: Vec<_> = active.iter().map(|skill| &skill["title"]).collect();
+        assert_eq!(titles, [TITLE, "Review"], "{mode:?}");
+        for skill in active {
+            assert_eq!(enabled(skill), (&json!(1), &json!(true), &json!(1)));
+        }
+
+        let id = active[0]["id"].as_i64().expect("skill ID");
+        let (version, approval, by) = setup.binding(id).await.expect("bound");
+        assert_eq!((version, by), (1, setup.device.id));
+        let record = setup.requested(approval).await;
+        assert!(record.starts_with("Bot import enabled"), "{record}");
+        assert!(record.ends_with(BODY), "{record}");
+        assert!(setup.of(approval).await.is_empty(), "no approval card");
+
+        let edited = answered(call(
+            json!({"op":"update","id":id,"version":1,"content":"Changed."}),
+        ))
+        .await
+        .expect("edit");
+        assert_eq!(enabled(&edited), (&json!(2), &json!(false), &json!(1)));
+        let draft = answered(call(
+            json!({"op":"create","title":"New","summary":"Later","content":"Wait."}),
+        ))
+        .await
+        .expect("draft");
+        assert_eq!(enabled(&draft), (&json!(1), &json!(false), &Value::Null));
+        setup.harness.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn an_imported_skill_must_fit_the_approval_before_it_can_be_enabled() {
+    let setup = Setup::start().await;
+    let shortened = "점검\n ".repeat(1024);
+    let original = format!("{shortened}!");
+    let skills = json!([{"title":TITLE,"summary":SUMMARY,"content":original}]);
+    let (bot, session, turn) = imported(&setup, skills).await;
     let call = |request| setup.spawn_in(bot, session, turn, &skill(request));
     let list = answered(call(json!({"op":"list"}))).await.expect("skills");
     let [draft] = list["skills"].as_array().expect("skills").as_slice() else {

@@ -1377,8 +1377,9 @@ when you press Enter or leave it
    and 10 steps. "Use my local time" saves this device's current zone for
    the bot. Under [Ideas](documents.md#ideas), defer or dismiss a
    suggestion, or edit and confirm a recurring prompt or disabled draft.
-   While the bot's "Skills" approval is Manual, new skills wait as disabled
-   drafts whatever "Turn on new skills" says, and the page says so. Turning
+   With "Turn on new skills" on, learned skills apply at once, even while the
+   bot's "Skills" approval is Manual (proposed
+   [ADR 0275](adr/0275-learned-and-imported-skills-on-by-default.md)). Turning
    "Learn skills" off hides the two fields and keeps their values. Each
    change saves with
    `POST /api/ai/learning` and applies at once. Reviews use the account and

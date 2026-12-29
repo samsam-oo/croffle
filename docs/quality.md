@@ -987,8 +987,10 @@ understand a screen stays unverified until people are tested with it.
   it also means `POST /api/ai/learning` refusing the same kinds of bodies
   and keys, one bot's settings never reaching another, nothing sent or
   written for a review that is off, nothing from that time sent after it is
-  on again, and a learned skill becoming active only when it is new,
-  automatic activation is on, and "Skills" is Auto. Since the proposed
+  on again, and a learned skill becoming active only when it is new and
+  automatic activation is on, whatever "Skills" says
+  ([ADR 0275](adr/0275-learned-and-imported-skills-on-by-default.md),
+  proposed). Since the proposed
   [ADR 0118](adr/0118-permission-to-manage-croffle-per-bot.md) it also means
   `manage` on unless explicitly disabled, `/manage` refused without an approval event for a bot without the
   permission, also with every approval on Auto, and in turns of connected
@@ -1119,7 +1121,7 @@ Use synthetic UTF-8 text with distinct beginnings and endings
 ([0255](adr/0255-long-bot-imports.md), proposed).
 
 - Review and import a combined identity and personality, core memory
-  and disabled skill beyond 8,192 bytes. Check the exact text and order
+  and a skill beyond 8,192 bytes, which stays disabled. Check the exact text and order
   at 65,536 bytes, including multibyte characters. Reject one extra
   byte without creating a partial bot. Keep the 1 MiB and 32 MiB
   [request limits](documents.md#import-api) and secret checks.
@@ -1129,6 +1131,12 @@ Use synthetic UTF-8 text with distinct beginnings and endings
 - Read a long disabled skill to the end. Refuse activation even on Auto.
   Shorten it to 8 KiB, check the full text in Manual approval and enable
   only that version. Keep the 512-byte summary and 8 KiB creation limits.
+
+- Import shorter skills with "Skills" on Manual and on Auto
+  ([0275](adr/0275-learned-and-imported-skills-on-by-default.md),
+  proposed). Check only selected ones exist and are enabled without a
+  card, and an edit disables one. A failed import must leave no
+  activation or approval.
 
 ### Imported chat archive checks
 

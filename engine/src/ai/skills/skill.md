@@ -34,9 +34,11 @@ fact, or a preference. Before you draft one, look for a skill of the same
 kind of work and offer to improve that instead of adding another.
 
 Croffle may also write skills by itself from work that went well. A new one
-is active at once when this bot's learning settings turn on learned skills and
-its approval for skills is automatic; use it like any other active skill.
-Otherwise it stays a disabled draft. A skill the user saves from a Dream
+is active at once unless this bot's learning settings turn that off, even
+where enabling a skill needs an approval; use it like any other active skill,
+but never say that the user approved it. With that setting off it stays a
+disabled draft. Skills the user selects in a bot import are active from the
+start too, except one that is too long. A skill the user saves from a Dream
 idea always starts disabled, even with automatic approval. An improvement
 of an existing skill is always a disabled draft of its own, titled
 "<title> (proposed update)", and the existing skill stays as it is.

@@ -9,13 +9,14 @@
 //! it, binds that version; under `Auto` it stores that approval as
 //! approved by the turn's device, without events, in the transaction that
 //! binds the version. That transaction rechecks the turn, both devices,
-//! and the version. Skill learning may enable a skill it just drafted the
-//! same way, without a turn ([`activate_learned`]). Any later change of the
-//! document, through `/doc`, `/skill`, or the API, raises its version and so
-//! deactivates it; nothing else writes a binding. SOUL and MEMORY are never
-//! skills. An active skill's id, version, title, and summary reach the
-//! bot's chat prompts through [`index`]; its body is read on demand. A
-//! skill grants no permission and no approval.
+//! and the version. Whatever that mode, skill learning enables a new skill
+//! it just wrote, and a bot import the skills the user selected, both without
+//! a turn ([`activate_new`]). Any later change of the document, through
+//! `/doc`, `/skill`, or the API, raises its version and so deactivates it;
+//! nothing else writes a binding. SOUL and MEMORY are never skills. An
+//! active skill's id, version, title, and summary reach the bot's chat
+//! prompts through [`index`]; its body is read on demand. A skill grants no
+//! permission and no approval.
 //!
 //! The channel providers the bot may use also have a built-in skill each
 //! ([`super::channel::guides`]), read by name and always active: part of
@@ -196,8 +197,8 @@ pub(crate) fn draft(name: &str, description: &str, body: &str) -> Result<Value, 
     draft_with_limit(name, description, body, MAX_CONTENT_BYTES)
 }
 
-/// Keep the entire reviewed document disabled. Enabling still requires a
-/// version whose complete text fits the approval.
+/// A skill selected in a bot import, kept whole. [`activate_new`] refuses
+/// one whose complete text does not fit the approval.
 pub(crate) fn imported_draft(name: &str, description: &str, body: &str) -> Result<Value, Fault> {
     draft_with_limit(name, description, body, crate::documents::MAX_CONTENT_BYTES)
 }
@@ -422,29 +423,37 @@ fn enableable(skill: &Skill) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Enables exactly `version` of skill `id`, which skill learning drafted
-/// for `bot` in this `tx`, as an [`ApprovalMode::Auto`] decision: stores the
-/// approval of its exact text, requested and approved by `device` in
-/// `session` without an AI turn, and binds it. The caller has authorized
-/// the review in `tx`, checked there that the bot's settings allow this,
-/// and commits; on a fault it rolls back or keeps the draft disabled.
-/// `Unauthorized` once `device` is no longer active, `Conflict` for another
-/// version, `Limited` or `Invalid` for a skill `enable` refuses too. None
-/// of these has written anything or spoils `tx`.
-///
-/// [`ApprovalMode::Auto`]: crate::config::ApprovalMode::Auto
-pub(crate) async fn activate_learned(
+/// Why [`activate_new`] enables a skill that no `/skill enable` asked for.
+#[derive(Clone, Copy)]
+pub(crate) enum Origin {
+    /// Skill learning wrote it. Nobody has seen its text.
+    Learned,
+    /// The user selected it in the review of a bot import.
+    Imported,
+}
+
+/// Enables exactly `version` of skill `id`, which the caller wrote for `bot`
+/// in this `tx`, whatever the bot's approval policy: stores a decided
+/// approval of its exact text, in `session` without an AI turn, and binds
+/// it. Its columns can name only `device`, for which the engine acts, so its
+/// text says who decided ([`record_text`]). The caller has authorized the
+/// write in `tx` and commits; on a fault it rolls back or keeps the skill
+/// disabled. `Unauthorized` once `device` is no longer active, `Conflict` for
+/// another version, `Limited` or `Invalid` for a skill `enable` refuses too.
+/// None of these has written anything or spoils `tx`.
+pub(crate) async fn activate_new(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     session: i64,
     device: i64,
-    id: i64,
-    version: i64,
+    (id, version): (i64, i64),
+    origin: Origin,
 ) -> Result<(), Fault> {
     lock_skill(tx, bot, [device, device], id, version).await?;
     let skill = stored(&mut **tx, bot, id).await?;
     enableable(&skill)?;
-    let approval = super::preapproved(tx, session, device, None, &approval_text(&skill)).await?;
+    let text = record_text(&skill, origin);
+    let approval = super::preapproved(tx, session, device, None, &text).await?;
     bind(tx, bot, &skill, approval, device).await
 }
 
@@ -569,14 +578,39 @@ async fn refused(context: &super::Context<'_>, fault: Fault) -> Result<Value, Fa
     Err(fault)
 }
 
-/// The approval text of enabling `skill`: its exact title, summary, and
-/// body, each multi-line field preceded by its byte length so no field can
-/// fake the next one.
+/// The approval text of enabling `skill`.
 fn approval_text(skill: &Skill) -> String {
+    with_text(
+        skill,
+        "/skill enable:",
+        "Approve only this exact text: once enabled, its title and summary are shown to this \
+         bot's AI in every chat and it may follow the body. It grants no permissions; any later \
+         change disables it.",
+    )
+}
+
+/// What the stored approval of a skill enabled by [`activate_new`] says.
+fn record_text(skill: &Skill, origin: Origin) -> String {
+    let (action, decision) = match origin {
+        Origin::Learned => (
+            "Skill learning enabled",
+            "This was automatic, by the bot's learning settings: no user has reviewed or \
+             approved this text.",
+        ),
+        Origin::Imported => (
+            "Bot import enabled",
+            "The user selected this exact text in the import and confirmed the selection.",
+        ),
+    };
+    with_text(skill, action, decision)
+}
+
+/// `action` on `skill`, then `note` and its exact title, summary, and body,
+/// each multi-line field preceded by its byte length so no field can fake
+/// the next one.
+fn with_text(skill: &Skill, action: &str, note: &str) -> String {
     format!(
-        "/skill enable: skill {id} version {version} of this bot. Approve only this exact \
-         text: once enabled, its title and summary are shown to this bot's AI in every chat \
-         and it may follow the body. It grants no permissions; any later change disables it.\n\
+        "{action} skill {id} version {version} of this bot. {note}\n\
          title: {title}\n\
          summary ({summary_bytes} bytes):\n{summary}\n\
          body ({content_bytes} bytes):\n{content}",
@@ -705,7 +739,7 @@ mod tests {
     /// no turn; a stale version or a revoked device enables nothing and
     /// leaves the transaction usable.
     #[tokio::test]
-    async fn a_learned_skill_is_enabled_without_a_turn() {
+    async fn a_new_skill_is_enabled_without_a_turn() {
         let db = Database::create().await;
         let device = db.pair().await;
         let bot: i64 = sqlx::query_scalar(
@@ -736,9 +770,10 @@ mod tests {
             .expect("a draft");
             ids.push(id);
         }
-        let stale = activate_learned(&mut tx, bot, session, device, ids[0], 2).await;
+        let learned = Origin::Learned;
+        let stale = activate_new(&mut tx, bot, session, device, (ids[0], 2), learned).await;
         assert_eq!(stale, Err(Fault::Conflict));
-        let enabled = activate_learned(&mut tx, bot, session, device, ids[0], 1).await;
+        let enabled = activate_new(&mut tx, bot, session, device, (ids[0], 1), learned).await;
         assert_eq!(enabled, Ok(()));
         tx.commit().await.expect("commit");
 
@@ -753,17 +788,15 @@ mod tests {
         .expect("the binding");
         let draft = stored(&db.pool, bot, ids[0]).await.expect("the skill");
         assert!(draft.enabled());
-        assert_eq!(
-            rows,
-            [(ids[0], device, session, None, approval_text(&draft))]
-        );
+        let text = record_text(&draft, learned);
+        assert_eq!(rows, [(ids[0], device, session, None, text)]);
 
         Auth::new(db.pool.clone())
             .revoke(device)
             .await
             .expect("revoke");
         let mut tx = db.pool.begin().await.expect("begin");
-        let revoked = activate_learned(&mut tx, bot, session, device, ids[1], 1).await;
+        let revoked = activate_new(&mut tx, bot, session, device, (ids[1], 1), learned).await;
         assert_eq!(revoked, Err(Fault::Unauthorized));
         tx.commit().await.expect("commit");
         let left = stored(&db.pool, bot, ids[1]).await.expect("the draft");
@@ -817,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn approval_text_fits_a_chat_message() {
+    fn approval_texts_fit_a_chat_message() {
         let skill = Skill {
             id: i64::MAX,
             version: i64::MAX,
@@ -827,6 +860,12 @@ mod tests {
             approved: None,
             updated_at: String::new(),
         };
-        assert!(approval_text(&skill).len() <= croffle_proto::MAX_CHAT_TEXT_BYTES);
+        for text in [
+            approval_text(&skill),
+            record_text(&skill, Origin::Learned),
+            record_text(&skill, Origin::Imported),
+        ] {
+            assert!(text.len() <= croffle_proto::MAX_CHAT_TEXT_BYTES);
+        }
     }
 }

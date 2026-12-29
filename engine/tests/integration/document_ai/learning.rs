@@ -1,12 +1,12 @@
 //! Skill learning end to end with the fake vendor CLIs: enough successful
 //! tool steps of a direct chat start one isolated run that sees step names
 //! only. What it proposes becomes a skill, enabled at once only when it is
-//! new and the bot's learning and approval settings allow it; drafts nobody
-//! touched change in place, any other skill keeps its text and gets a
-//! separate draft, and failures are bounded. Each bot's settings apply to
-//! the next review and to a running one, and work from while learning was
-//! off is never sent. Exchanges with people on Discord count like the user's
-//! own turns.
+//! new and the bot's learning settings allow it, whatever its approval
+//! settings; drafts nobody touched change in place, any other skill keeps
+//! its text and gets a separate draft, and failures are bounded. Each bot's
+//! settings apply to the next review and to a running one, and work from
+//! while learning was off is never sent. Exchanges with people on Discord
+//! count like the user's own turns.
 
 use croffle_engine::documents::idle::learning;
 
@@ -17,14 +17,13 @@ const STEPS: i64 = 3;
 /// A successful step.
 const STEP: [(&str, &str); 2] = [("ai_tool", "/shell tests"), ("result", "Command succeeded")];
 
-/// One pass without a quiet period, where bots without approvals of their
-/// own act automatically; answers the finished reviews.
+/// One pass without a quiet period; answers the finished reviews.
 async fn learn(env: &Env) -> usize {
-    pass(env, ApprovalMode::Auto, Duration::ZERO).await
+    pass(env, Duration::ZERO).await
 }
 
-async fn pass(env: &Env, fallback: ApprovalMode, quiet: Duration) -> usize {
-    learning::pass(&env.pool, &env.events, &env.ai, fallback, quiet)
+async fn pass(env: &Env, quiet: Duration) -> usize {
+    learning::pass(&env.pool, &env.events, &env.ai, quiet)
         .await
         .expect("skill learning pass")
 }
@@ -268,11 +267,7 @@ async fn enough_tool_steps_write_one_enabled_skill() {
     )
     .await;
     let quiet = Duration::from_secs(3600);
-    assert_eq!(
-        pass(&env, ApprovalMode::Auto, quiet).await,
-        0,
-        "the chat is not quiet yet"
-    );
+    assert_eq!(pass(&env, quiet).await, 0, "the chat is not quiet yet");
     assert!(env.reviews("codex").is_empty());
 
     let content = "1. Build.\n2. Run the tests.\n3. Tag.";
@@ -350,6 +345,10 @@ async fn enough_tool_steps_write_one_enabled_skill() {
         (env.session, env.device, Some(env.device), None, "approved")
     );
     assert!(action.contains(content), "{action}");
+    assert!(
+        action.contains("no user has reviewed or approved"),
+        "{action}"
+    );
     env.say(env.session, "anything new?").await;
     assert_eq!(
         listed(&env.prompt("codex"), "anything new?"),
@@ -502,60 +501,72 @@ async fn the_number_of_steps_can_change_while_they_are_counted() {
     env.finish().await;
 }
 
-/// A new skill is enabled at once only with `auto_enable` on and automatic
-/// skill approvals. No later setting or review enables one that was left
-/// as a draft or that the user disabled.
+/// A new skill is enabled at once with `auto_enable` on and never with it
+/// off, whatever the bot's Skills approval. No later setting or review
+/// enables one that was left as a draft, that improves another skill, or that
+/// the user disabled.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_skill_is_enabled_only_where_both_settings_allow_it() {
+async fn only_the_learning_setting_decides_whether_a_new_skill_is_enabled() {
     let env = Env::start("codex").await;
     initialize(&env).await;
-    configure(&env, env.bot, true, STEPS, true).await;
-    let (auto, manual) = (ApprovalMode::Auto, ApprovalMode::Manual);
-    // The bot's approvals (none stored at first), the engine's fallback,
-    // and `auto_enable`.
     let cases = [
-        ("By fallback", None, manual, true, false),
-        ("By policy", Some("manual"), auto, true, false),
-        ("By switch", Some("auto"), manual, false, false),
-        ("Enabled", Some("auto"), manual, true, true),
+        ("Manual off", "manual", false),
+        ("Auto off", "auto", false),
+        ("Manual on", "manual", true),
+        ("Auto on", "auto", true),
+        ("Turned off", "manual", true),
     ];
     let mut expected = Vec::new();
-    for (title, approvals, fallback, auto_enable, enables) in cases {
-        if let Some(mode) = approvals {
-            approve_skills(&env, mode).await;
-        }
+    for (title, approvals, auto_enable) in cases {
+        approve_skills(&env, approvals).await;
         configure(&env, env.bot, true, STEPS, auto_enable).await;
         let source = work(&env, title).await;
         env.fakes
             .review(&proposal(title, "first text", source).to_string());
-        assert_eq!(pass(&env, fallback, Duration::ZERO).await, 1, "{title}");
+        assert_eq!(learn(&env).await, 1, "{title}");
         let stored = skills(&env).await;
         let (id, version, last, _) = stored.last().expect("a skill");
         assert_eq!((*version, last.as_str()), (1, title));
-        if enables {
+        if auto_enable {
             expected.push((*id, 1));
         }
         assert_eq!(enabled(&env).await, expected, "{title}");
     }
 
     // The next review improves the skill the user disabled.
-    let id = expected[0].0;
+    let (id, _) = expected.pop().expect("the last skill");
     env.fakes.plan("codex", TOKEN_A, "tools");
     env.fakes
         .actions(&[skill(json!({"op": "disable", "id": id, "version": 1}))]);
     env.say(env.session, "turn the skill off").await;
     env.fakes.plan("codex", TOKEN_A, "reply");
-    assert!(enabled(&env).await.is_empty());
+    assert_eq!(enabled(&env).await, expected);
     let source = work(&env, "again").await;
     env.fakes
-        .review(&proposal("Enabled", "second text", source).to_string());
+        .review(&proposal("Turned off", "second text", source).to_string());
     assert_eq!(learn(&env).await, 1);
     let stored = skills(&env).await;
     assert_eq!(
         stored.last(),
-        Some(&(id, 2, "Enabled".to_owned(), "second text".to_owned()))
+        Some(&(id, 2, "Turned off".to_owned(), "second text".to_owned()))
     );
-    assert!(enabled(&env).await.is_empty());
+    assert_eq!(enabled(&env).await, expected);
+
+    // An update of an enabled skill is a disabled draft of its own.
+    for (index, approvals) in ["manual", "auto"].into_iter().enumerate() {
+        approve_skills(&env, approvals).await;
+        let source = work(&env, "better").await;
+        let mut improved = proposal("Better", "third text", source);
+        improved["improves"] = json!(expected[index].0);
+        env.fakes.review(&improved.to_string());
+        assert_eq!(learn(&env).await, 1, "{approvals}");
+        let stored = skills(&env).await;
+        let (_, version, title, _) = stored.last().expect("an update");
+        assert_eq!(*version, 1);
+        assert!(title.ends_with("on (proposed update)"), "{title}");
+        assert_eq!(stored.len(), cases.len() + index + 1);
+        assert_eq!(enabled(&env).await, expected, "{approvals}");
+    }
     env.finish().await;
 }
 
@@ -695,7 +706,7 @@ async fn only_the_users_own_direct_work_is_reviewed() {
     // steps already counted.
     work(&env, "notes-marker").await;
     let quiet = Duration::from_secs(3600);
-    assert_eq!(pass(&env, ApprovalMode::Auto, quiet).await, 0);
+    assert_eq!(pass(&env, quiet).await, 0);
     sqlx::query("UPDATE croffle.sessions SET notes_version = 2 WHERE id = $1")
         .bind(env.session)
         .execute(&env.pool)
@@ -759,7 +770,7 @@ async fn answered_discord_work_becomes_a_skill() {
     let asked = ask(&env, chat, "Check it").await;
     let second = answer(&env, chat, asked, &STEP).await;
     let quiet = Duration::from_secs(3600);
-    assert_eq!(pass(&env, ApprovalMode::Auto, quiet).await, 0, "not quiet");
+    assert_eq!(pass(&env, quiet).await, 0, "not quiet");
     assert!(env.reviews("codex").is_empty());
 
     env.fakes

@@ -727,11 +727,13 @@ describe("CreateBotPage", () => {
         "hermes/skills/maps/SKILL.md",
         "---\nname: maps\ndescription: Map a route\n---\nUse roads.",
       ),
+      folderFile("hermes/skills/old/SKILL.md", "---\nname: old\n---\nSkip."),
     ]);
 
     expect(
       await screen.findByRole("heading", { name: "Profile selected: 2 of 2" }),
     ).toBeVisible();
+    await user.click(screen.getByRole("checkbox", { name: /skill: old/u }));
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(
       await openEditor(user, "hermes/memories/MEMORY.md", "Memory"),
@@ -802,9 +804,9 @@ describe("CreateBotPage", () => {
         `---\nname: maps\n---\n${content}`,
       ),
     ]);
-    expect(await screen.findByText(/To enable this skill/u)).toHaveTextContent(
-      /8,192 bytes or less/u,
-    );
+    expect(
+      await screen.findByText(/This skill will be off/u),
+    ).toHaveTextContent(/8,192 bytes or less/u);
     await user.click(review());
     await createWithSelection(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {
@@ -829,10 +831,10 @@ describe("CreateBotPage", () => {
     const skill = await openEditor(user, "SKILL.md", "Skill content");
     expect(skill).toHaveValue(`${content}!`);
     fireEvent.change(skill, { target: { value: `${"법".repeat(2730)}\n ` } });
-    expect(screen.queryByText(/To enable this skill/u)).toBeNull();
+    expect(screen.queryByText(/This skill will be off/u)).toBeNull();
     expect(review()).toBeEnabled();
     fireEvent.change(skill, { target: { value: content } });
-    expect(screen.getByText(/To enable this skill/u)).toBeVisible();
+    expect(screen.getByText(/This skill will be off/u)).toBeVisible();
     await user.click(review());
     await createWithSelection(user);
     expect(onCreate).toHaveBeenCalledExactlyOnceWith("Scout", undefined, {

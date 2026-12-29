@@ -374,9 +374,8 @@ export const ReviewItem = memo(function ReviewItem({
       ) : null}
       {included && row.longSkill && row.problem === null && (
         <p className="text-xs text-muted-foreground">
-          To enable this skill, shorten it to{" "}
-          {MAX_ENABLED_SKILL_BYTES.toLocaleString()} bytes or less now or ask
-          the bot after import.
+          This skill will be off. Shorten it to{" "}
+          {MAX_ENABLED_SKILL_BYTES.toLocaleString()} bytes or less.
         </p>
       )}
       <Problem>{included ? row.problem : null}</Problem>
