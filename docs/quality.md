@@ -1530,6 +1530,8 @@ versions.
    system's own back gesture must not play a second slide.
 4. **Following.** While a reply grows, the thread glides. Scroll up with
    momentum: it stops and doesn't pull back.
+5. **Keyboard.** Send with the keyboard open, then close it. The thread moves
+   once, without a jump. Open the menus under the message field over it.
 
 ### Chat layout checks
 
