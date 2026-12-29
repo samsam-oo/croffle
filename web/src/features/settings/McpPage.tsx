@@ -110,7 +110,7 @@ function failureText(step: Step, error: unknown): string {
     case "invalid":
       return step === "add"
         ? ENDPOINT_REFUSED
-        : "The engine refused this change. The server or a bot may have changed on another device.";
+        : "The engine refused this change. Try again.";
     case "forbidden":
     case "unauthorized":
       return "This device can no longer change MCP servers.";
@@ -140,7 +140,7 @@ function nodeFailureText(
   switch (error instanceof api.RequestError ? error.code : "") {
     case "forbidden":
       return command
-        ? "This node needs both MCP and Shell for a command. Allow them in Nodes."
+        ? "This node needs both MCP and Shell. Allow them in Nodes."
         : "MCP is not allowed on this node. Allow it in Nodes.";
     case "invalid":
       return command
@@ -157,15 +157,15 @@ function signInFailureText(step: SignInStep, error: unknown): string {
       return "This app could not open your web browser. Try again.";
     case "unavailable":
       return step === "start"
-        ? "Could not reach the server's sign-in. It may not support signing in, or it is down. Try again later."
+        ? "Could not reach the server's sign-in, or it has none."
         : "The engine could not do this now. Try again.";
     case "forbidden":
       return step === "start"
-        ? "The engine does not allow this server's sign-in addresses. They must be public https:// addresses, or listed exactly in the engine's CROFFLE_MCP_ENDPOINTS."
+        ? "List this server's sign-in addresses in the engine's CROFFLE_MCP_ENDPOINTS."
         : "This device can no longer change MCP servers.";
     case "invalid":
       return step === "start"
-        ? "The engine or the provider refused this sign-in. Check the client ID and scopes, or leave them empty."
+        ? "Sign-in refused. Check the client ID and scopes, or leave them empty."
         : "The server changed on another device.";
     case "unauthorized":
       return "This device can no longer change MCP servers.";
@@ -188,12 +188,12 @@ function signInFailureText(step: SignInStep, error: unknown): string {
 /** Why signing in cannot start here, or null when it can. */
 function unavailableText(oauth: api.OauthState): string | null {
   if (!oauth.enabled) {
-    return "Signing in is off. Ask the operator to check the engine's encryption key.";
+    return "Signing in is off. Check the engine's encryption key.";
   }
   // The provider returns to the app, not to the address of this page.
   if (nativeMcp()) return null;
   if (oauth.redirectUri === null) {
-    return "Signing in needs this app opened over https://, or over http:// on this computer (localhost), so the provider can return to it.";
+    return "Signing in needs this app opened over https:// or on localhost.";
   }
   if (isTauri()) {
     return "This app window cannot open the provider's page. Open croffle in a web browser to sign in.";
@@ -243,18 +243,7 @@ export function botCount(count: number | null): string {
   return count === 1 ? "1 bot" : `${String(count)} bots`;
 }
 
-/** Who a server's sign-in acts for. */
-function sharedText(access: api.Access, bots: readonly Bot[]): string {
-  if (access === null) {
-    return "All bots, including new ones, share this account.";
-  }
-  const users = summary(access, bots);
-  return users === "No bots"
-    ? "No bots can use this server yet."
-    : `Shared with ${users}.`;
-}
-
-/** The state of a sign-in in its dialog, with what to do about it. */
+/** The state of a sign-in in its dialog; empty before the first one. */
 function signInState(
   entry: api.OauthServer | undefined,
   waiting: boolean,
@@ -265,8 +254,8 @@ function signInState(
       return "Finish signing in in your web browser. Keep this app open.";
     }
     return link === undefined
-      ? "Waiting for the sign-in to finish. If its page is gone, start again."
-      : "Finish signing in on the provider's page. This updates by itself.";
+      ? "Waiting for the sign-in to finish."
+      : "Finish signing in on the provider's page.";
   }
   const connected = entry?.status === "connected";
   if (entry?.outcome === "failed") {
@@ -275,9 +264,7 @@ function signInState(
       : "Sign-in did not finish. Try again.";
   }
   if (connected) return "Signed in.";
-  return entry?.status === "reconnect"
-    ? "Sign-in expired. Sign in again to reconnect."
-    : "Sign in if this server requires an account.";
+  return entry?.status === "reconnect" ? "Sign-in expired. Sign in again." : "";
 }
 
 /** Announces what an action did; the list shows the result itself. */
@@ -423,13 +410,12 @@ export function AccessButton({
  * start again, sign in again, and disconnect (asked first). An app that signs
  * in itself opens that page in the system's browser instead. The provider's
  * page address is never shown as text, and nothing is kept in the browser
- * beyond this page. Under Advanced are a public client ID, scopes, the
- * callback URL to register, and how it works; it opens by itself when a field
- * is wrong, and typed values show while it is closed.
+ * beyond this page. Under Advanced are a public client ID, scopes, and the
+ * callback URL to register; it opens by itself when a field is wrong, and
+ * typed values show while it is closed.
  */
 function SignInPanel({
   name,
-  shared,
   draft,
   onDraft,
   oauth,
@@ -448,8 +434,6 @@ function SignInPanel({
   onDisconnect,
 }: {
   readonly name: string;
-  /** Says which bots use the sign-in. */
-  readonly shared: string;
   readonly draft: SignInDraft;
   readonly onDraft: (change: Partial<SignInDraft>) => void;
   readonly oauth: api.OauthState | null;
@@ -527,7 +511,7 @@ function SignInPanel({
       onDraft({ advanced: true });
       setProblem({
         field: "scope",
-        text: "Separate scopes with spaces; quotes and backslashes are not allowed.",
+        text: "Separate scopes with spaces, without quotes or backslashes.",
       });
       return;
     }
@@ -542,22 +526,8 @@ function SignInPanel({
     }
   };
 
-  const describe = (field: "client" | "scope", help: string) =>
-    problem?.field === field ? (
-      <span role="alert" className="text-destructive">
-        {problem.text}
-      </span>
-    ) : (
-      help
-    );
-
   const options = (
     <>
-      <p className="text-xs text-muted-foreground">
-        {native
-          ? "Sign in with OAuth on the provider's page, which opens in your web browser and then returns to this app on this device. The engine keeps the sign-in; this app never sees its tokens."
-          : "Sign in with OAuth on the provider's page in a new tab. The engine keeps the sign-in; this browser never sees its tokens."}
-      </p>
       <div className="flex flex-col gap-2">
         <div className="flex min-w-0 flex-col gap-1">
           <label
@@ -570,7 +540,9 @@ function SignInPanel({
             ref={clientInput}
             id={clientField}
             aria-invalid={problem?.field === "client"}
-            aria-describedby={`${clientField}-help`}
+            aria-describedby={
+              problem?.field === "client" ? `${clientField}-help` : undefined
+            }
             value={clientId}
             autoComplete="off"
             autoCapitalize="none"
@@ -583,15 +555,15 @@ function SignInPanel({
               setProblem(null);
             }}
           />
-          <p
-            id={`${clientField}-help`}
-            className="text-xs text-muted-foreground"
-          >
-            {describe(
-              "client",
-              "Leave empty to register croffle with the provider by itself. Only public clients: no client secret.",
-            )}
-          </p>
+          {problem?.field === "client" ? (
+            <p
+              id={`${clientField}-help`}
+              role="alert"
+              className="text-xs text-destructive"
+            >
+              {problem.text}
+            </p>
+          ) : null}
         </div>
         <div className="flex min-w-0 flex-col gap-1">
           <label
@@ -621,9 +593,12 @@ function SignInPanel({
             id={`${scopeField}-help`}
             className="text-xs text-muted-foreground"
           >
-            {describe(
-              "scope",
-              "Separated by spaces. Leave empty for what the server asks for.",
+            {problem?.field === "scope" ? (
+              <span role="alert" className="text-destructive">
+                {problem.text}
+              </span>
+            ) : (
+              "Separated by spaces."
             )}
           </p>
         </div>
@@ -637,8 +612,8 @@ function SignInPanel({
         </code>
         <p className="text-xs text-muted-foreground">
           {native
-            ? "The app picks a new <port> for every sign-in. With your own client ID, the provider must allow this callback URL with any port."
-            : "With your own client ID, allow this callback URL at the provider."}
+            ? "With your own client ID, allow this at the provider, with any port."
+            : "With your own client ID, allow this at the provider."}
         </p>
       </div>
     </>
@@ -646,10 +621,15 @@ function SignInPanel({
 
   return (
     <div className="flex flex-col gap-2">
-      <p role="status" className="text-sm wrap-break-word text-foreground">
+      <p
+        role="status"
+        className="
+          text-sm wrap-break-word text-foreground
+          empty:-mb-2
+        "
+      >
         {signInState(entry, waiting, link)}
       </p>
-      <p className="text-xs text-muted-foreground">{shared}</p>
       {waiting ? (
         <>
           {link === undefined ? null : (
@@ -803,7 +783,7 @@ function SignInPanel({
       ) : null}
       {asking ? (
         <Confirm
-          question={`Disconnect ${name}? The engine forgets its sign-in, and every bot with access calls it without signing in.`}
+          question={`Disconnect ${name}?`}
           confirm="Disconnect"
           keep="Keep"
           destructive
@@ -1097,7 +1077,6 @@ function ServerRow({
             {signingIn ? (
               <SignInPanel
                 name={name}
-                shared={sharedText(access, bots)}
                 draft={draft}
                 onDraft={(change) => {
                   setDraft((current) => ({ ...current, ...change }));
@@ -1162,11 +1141,6 @@ function ServerRow({
                 >
                   {status}
                 </p>
-                <p className="text-xs text-muted-foreground">
-                  {server.stdio === undefined
-                    ? "Tool calls follow each bot’s “MCP tools” approval."
-                    : "Tool calls follow each bot’s “MCP tools” approval. So does listing its tools, since that runs the command."}
-                </p>
               </div>
             )}
             {failure === null ? null : (
@@ -1184,7 +1158,7 @@ function ServerRow({
             ) : null}
             {question === "remove" ? (
               <Confirm
-                question={`Remove ${name}? Bots can no longer call its tools.`}
+                question={`Remove ${name}?`}
                 confirm="Remove server"
                 keep="Keep"
                 destructive
@@ -1901,7 +1875,7 @@ export function McpPage({
         <Problem onRetry={load}>
           {servers === null
             ? "Check the connection to the engine."
-            : "Could not refresh the MCP servers. Showing the last loaded ones."}
+            : "Could not refresh the MCP servers."}
         </Problem>
       ) : null}
     </SettingsSection>

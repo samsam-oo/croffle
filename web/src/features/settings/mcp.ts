@@ -210,10 +210,10 @@ export function urlProblem(url: string): string | null {
     return "Use an https:// URL.";
   }
   if (parsed.username !== "" || parsed.password !== "") {
-    return "Leave out any user name or password; the URL must not hold secrets.";
+    return "Leave out the user name and password.";
   }
   if (parsed.search !== "" || url.includes("?")) {
-    return "Leave out the query (?…); the URL must not hold secrets.";
+    return "Leave out the query (?…).";
   }
   if (parsed.hash !== "" || url.includes("#")) {
     return "Leave out the fragment (#…).";
@@ -255,7 +255,7 @@ export function commandProblem(command: string): string | null {
   if (/^[^\s\\/]+\s/u.test(command)) {
     return "Enter only the program here, and its arguments below.";
   }
-  return "Use a program name such as npx, or a full path such as /opt/homebrew/bin/node.";
+  return "Enter a program name, such as npx, or its full path.";
 }
 
 /**

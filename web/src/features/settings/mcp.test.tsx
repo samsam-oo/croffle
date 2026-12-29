@@ -1240,7 +1240,7 @@ describe("MCP servers page", () => {
 
     await askRemoval(user, "Docs");
     const question = within(dialog).getByRole("group", {
-      name: "Remove Docs? Bots can no longer call its tools.",
+      name: "Remove Docs?",
     });
     const keep = within(question).getByRole("button", { name: "Keep" });
     expect(keep).toHaveFocus();
@@ -1720,7 +1720,7 @@ describe("MCP servers called by a node", () => {
 
   it("lists the nodes that cannot connect now with the reason", async () => {
     const user = userEvent.setup();
-    const { rerender } = render(
+    render(
       <Page
         nodes={[
           { ...STUDIO, id: 2, name: "Laptop", online: false, effective: 0 },
@@ -1747,12 +1747,7 @@ describe("MCP servers called by a node", () => {
     ]);
     // Escape closes only the list, not the form under it.
     await user.keyboard("{Escape}");
-    expect(connectFrom(form)).toHaveAccessibleDescription(
-      "To connect from a node, it must be online with MCP allowed in Nodes.",
-    );
-
-    rerender(<Page />);
-    expect(connectFrom(form)).toHaveAccessibleDescription(/pair it in Nodes/u);
+    expect(connectFrom(form)).toBeInTheDocument();
   });
 
   it("does not add a server for a node that went away while the form was open", async () => {
@@ -2297,15 +2292,12 @@ async function openSignIn(user: UserEvent, name: string, state = "") {
   return dialog;
 }
 
-/** Shows the client ID, the scopes, and how the sign-in in `dialog` works. */
+/** Shows the client ID, the scopes, and the callback URL in `dialog`. */
 async function openAdvanced(user: UserEvent, dialog: HTMLElement) {
   await user.click(
     await within(dialog).findByRole("button", { name: "Advanced" }),
   );
 }
-
-/** What the dialog says of a server without a sign-in. */
-const NOT_SIGNED_IN = "Sign in if this server requires an account.";
 
 describe("MCP server sign-in in the app", () => {
   /** The app's side of the page: it starts every sign-in it is asked for. */
@@ -2348,9 +2340,6 @@ describe("MCP server sign-in in the app", () => {
     let dialog = await openSignIn(user, "Docs");
     await openAdvanced(user, dialog);
     expect(
-      within(dialog).getByText(/opens in your web browser/u),
-    ).toBeInTheDocument();
-    expect(
       within(dialog).getByText(
         "http://127.0.0.1:<port>/api/mcp/oauth/callback",
       ),
@@ -2358,7 +2347,6 @@ describe("MCP server sign-in in the app", () => {
     expect(within(dialog).getByRole("note")).toHaveTextContent(
       "HTTP sends credentials unencrypted.",
     );
-    expect(within(dialog).queryByText(/new tab/u)).toBeNull();
     expect(native).not.toHaveBeenCalled();
 
     await user.type(
@@ -2429,7 +2417,9 @@ describe("MCP server sign-in in the app", () => {
     await user.click(
       within(dialog).getByRole("button", { name: "Cancel sign-in" }),
     );
-    expect(await within(dialog).findByText(NOT_SIGNED_IN)).toBeVisible();
+    expect(
+      await within(dialog).findByRole("button", { name: "Start sign-in" }),
+    ).toBeVisible();
     expect(signInCalls()).toEqual([{ op: "cancel", id: serverId }]);
     expect(native.mock.calls.slice(2)).toEqual([
       ["cancel_mcp_sign_in", { id: serverId }],
@@ -2547,10 +2537,7 @@ describe("MCP server sign-in", () => {
     );
     let dialog = await openSignIn(user, "Docs");
 
-    expect(await within(dialog).findByText(NOT_SIGNED_IN)).toBeInTheDocument();
-    expect(within(dialog).getByText("Shared with 2 bots.")).toBeInTheDocument();
     await openAdvanced(user, dialog);
-    expect(within(dialog).getByText(/OAuth/u)).toBeInTheDocument();
     expect(within(dialog).getByText(CALLBACK)).toBeInTheDocument();
     expect(
       within(dialog).queryByRole("button", { name: "Disconnect" }),
@@ -2586,7 +2573,7 @@ describe("MCP server sign-in", () => {
     expect(sessionStorage.length).toBe(0);
     expect(
       await within(dialog).findByText(
-        "Finish signing in on the provider's page. This updates by itself.",
+        "Finish signing in on the provider's page.",
       ),
     ).toBeInTheDocument();
 
@@ -2636,11 +2623,6 @@ describe("MCP server sign-in", () => {
     const dialog = await openSignIn(user, "Docs", "Signed in");
     expect(await within(dialog).findByText("Signed in.")).toBeInTheDocument();
     expect(
-      within(dialog).getByText(
-        "All bots, including new ones, share this account.",
-      ),
-    ).toBeInTheDocument();
-    expect(
       within(dialog).queryByRole("button", { name: "Start sign-in" }),
     ).toBeNull();
 
@@ -2680,9 +2662,7 @@ describe("MCP server sign-in", () => {
     render(<Page />);
     const dialog = await openSignIn(user, "Docs", "Signing in…");
     expect(
-      await within(dialog).findByText(
-        "Waiting for the sign-in to finish. If its page is gone, start again.",
-      ),
+      await within(dialog).findByText("Waiting for the sign-in to finish."),
     ).toBeInTheDocument();
     // The page of a sign-in started earlier is gone with that page.
     expect(within(dialog).queryByRole("link")).toBeNull();
@@ -2690,7 +2670,9 @@ describe("MCP server sign-in", () => {
     await user.click(
       within(dialog).getByRole("button", { name: "Cancel sign-in" }),
     );
-    expect(await within(dialog).findByText(NOT_SIGNED_IN)).toBeInTheDocument();
+    expect(
+      await within(dialog).findByRole("button", { name: "Start sign-in" }),
+    ).toBeInTheDocument();
     expect(signInCalls()).toEqual([{ op: "cancel", id: serverId }]);
     expect(
       screen.getByText("Canceled the sign-in to Docs."),
@@ -2756,7 +2738,9 @@ describe("MCP server sign-in", () => {
     await user.click(
       await within(dialog).findByRole("button", { name: "Cancel sign-in" }),
     );
-    expect(await within(dialog).findByText(NOT_SIGNED_IN)).toBeVisible();
+    expect(
+      await within(dialog).findByRole("button", { name: "Start sign-in" }),
+    ).toBeVisible();
     expect(within(dialog).queryByText(/did not finish/u)).toBeNull();
     await closeDialog(user, "Docs");
     expect(await rowButton("Docs")).not.toHaveAccessibleName(/did not finish/u);
@@ -2783,7 +2767,9 @@ describe("MCP server sign-in", () => {
     await user.click(
       within(dialog).getByRole("button", { name: "Disconnect" }),
     );
-    expect(await within(dialog).findByText(NOT_SIGNED_IN)).toBeInTheDocument();
+    expect(
+      await within(dialog).findByRole("button", { name: "Start sign-in" }),
+    ).toBeInTheDocument();
     expect(
       within(dialog).getByRole("button", { name: "Sign-in" }),
     ).toHaveFocus();
@@ -2827,7 +2813,7 @@ describe("MCP server sign-in", () => {
       within(dialog).getByRole("button", { name: "Disconnect" }),
     );
     const question = within(dialog).getByRole("group", {
-      name: "Disconnect Docs? The engine forgets its sign-in, and every bot with access calls it without signing in.",
+      name: /^Disconnect Docs\?/u,
     });
     const keep = within(question).getByRole("button", { name: "Keep" });
     expect(keep).toHaveFocus();
@@ -2836,9 +2822,7 @@ describe("MCP server sign-in", () => {
     expect(
       within(dialog).getByRole("button", { name: "Disconnect" }),
     ).toHaveFocus();
-    expect(
-      within(dialog).getByText("Sign-in expired. Sign in again to reconnect."),
-    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/^Sign-in expired\./u)).toBeInTheDocument();
     expect(signInCalls()).toEqual([]);
 
     await user.click(
@@ -2849,9 +2833,10 @@ describe("MCP server sign-in", () => {
         within(dialog).getByRole("group", { name: /^Disconnect Docs\?/u }),
       ).getByRole("button", { name: "Disconnect" }),
     );
-    expect(await within(dialog).findByText(NOT_SIGNED_IN)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(dialog).queryByText(/Sign-in expired/u)).toBeNull();
+    });
     expect(signInCalls()).toEqual([{ op: "disconnect", id: serverId }]);
-    expect(within(dialog).queryByText(/Sign-in expired/u)).toBeNull();
     await closeDialog(user, "Docs");
     expect(
       within(await serverRow("Docs")).queryByText(/Sign-in expired/u),

@@ -217,7 +217,7 @@ function FieldNote({
   problem,
 }: {
   readonly id: string;
-  readonly help: string | undefined;
+  readonly help?: string | undefined;
   readonly problem: string | null;
 }) {
   if (problem !== null) {
@@ -247,7 +247,7 @@ export function Field({
   ...input
 }: Omit<InputProps, "id" | "className"> & {
   readonly label: string;
-  readonly help?: string;
+  readonly help?: string | undefined;
   readonly problem: string | null;
 }) {
   const id = useId();
@@ -293,22 +293,20 @@ function ArgumentsField({
       />
       <FieldNote
         id={noteId}
-        help="One per line, without quotes. Spaces are kept."
+        help="One per line, without quotes."
         problem={problem}
       />
     </div>
   );
 }
 
-/** A label beside its select, over its help, which a problem replaces. */
+/** A label beside its select, over its problem, if any. */
 function SelectField({
   label,
-  help,
   problem,
   ...select
 }: Omit<SettingsSelectProps, "id"> & {
   readonly label: string;
-  readonly help?: string | undefined;
   readonly problem: string | null;
 }) {
   const id = useId();
@@ -325,13 +323,11 @@ function SelectField({
         <SettingsSelect
           id={id}
           aria-invalid={problem !== null}
-          aria-describedby={
-            problem === null && help === undefined ? undefined : noteId
-          }
+          aria-describedby={problem === null ? undefined : noteId}
           {...select}
         />
       </div>
-      <FieldNote id={noteId} help={help} problem={problem} />
+      <FieldNote id={noteId} problem={problem} />
     </div>
   );
 }
@@ -464,14 +460,6 @@ function ServerForm({
   const stdio = nodeId !== undefined && transport === "stdio";
   // It may lose Shell too: a command typed before stays, but cannot be sent.
   const blocked = stdio && moved && shellTrouble(chosenNode) !== null;
-  let nodeHelp: string | undefined;
-  if (nodes.length === 0) {
-    nodeHelp =
-      "To use a server on another computer, pair it in Nodes and allow MCP.";
-  } else if (nodes.every((node) => nodeTrouble(node) !== null)) {
-    nodeHelp =
-      "To connect from a node, it must be online with MCP allowed in Nodes.";
-  }
 
   const change = (next: Partial<Connection>) => {
     setProblem(null);
@@ -559,7 +547,6 @@ function ServerForm({
       <SelectField
         ref={nodeField}
         label="Connect from"
-        help={nodeHelp}
         problem={nodeText}
         value={nodeId ?? ""}
         disabled={busy}
@@ -607,7 +594,6 @@ function ServerForm({
           <Field
             ref={commandField}
             label="Command"
-            help="A program on the node, such as npx, or its full path."
             problem={problem?.field === "command" ? problem.text : null}
             placeholder={COMMAND_EXAMPLE}
             value={command}
@@ -642,28 +628,12 @@ function ServerForm({
             <p role="status" className="text-xs text-warning">
               Enable Shell for this node in Settings → Nodes.
             </p>
-          ) : (
-            <p
-              role="note"
-              className="flex items-start gap-2 text-xs text-warning"
-            >
-              <TriangleAlert aria-hidden="true" className="size-4 shrink-0" />
-              <span>
-                Runs as the node’s user when a bot lists or calls its tools. No
-                secrets: every paired device can see it.
-              </span>
-            </p>
-          )}
+          ) : null}
         </>
       ) : (
         <Field
           ref={urlField}
           label="Endpoint URL"
-          help={
-            nodeId === undefined
-              ? "Streamable HTTP over HTTPS. No secrets."
-              : "A local address on this node, such as Figma’s http://127.0.0.1:3845/mcp. Other addresses must be listed in its CROFFLE_NODE_MCP_ENDPOINTS."
-          }
           problem={problem?.field === "url" ? problem.text : null}
           type="url"
           inputMode="url"

@@ -22,7 +22,7 @@ export function SettingsPage({
   children,
 }: {
   readonly title: string;
-  readonly description?: string;
+  readonly description?: string | undefined;
   /** One page-level action beside the title, such as "Add account". */
   readonly action?: ReactNode;
   /**

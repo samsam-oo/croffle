@@ -8,7 +8,7 @@ export const MISSING_NODE = "Missing node";
 export interface NodeTrouble {
   /** A few words beside its name in a list of nodes. */
   readonly state: string;
-  /** A sentence that says what to do. */
+  /** What is wrong, with what to do about it. */
   readonly text: string;
 }
 
@@ -21,13 +21,13 @@ export function nodeTrouble(node: NodeInfo | undefined): NodeTrouble | null {
   if (node === undefined) {
     return {
       state: "missing",
-      text: "Node not found. It may have been revoked.",
+      text: "Node not found.",
     };
   }
   if (node.scopes === 0) {
     return {
       state: "not approved",
-      text: "This node is not approved. Approve it in Nodes and allow MCP.",
+      text: "Node not approved. Approve it and allow MCP in Nodes.",
     };
   }
   if ((node.scopes & MCP) === 0) {
@@ -39,7 +39,7 @@ export function nodeTrouble(node: NodeInfo | undefined): NodeTrouble | null {
   if (!node.online) {
     return {
       state: "offline",
-      text: "Node offline. Calls fail until it reconnects.",
+      text: "Node offline.",
     };
   }
   if (((node.effective ?? 0) & MCP) === 0) {
