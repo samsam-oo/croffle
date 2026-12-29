@@ -8,26 +8,9 @@ import { useEffect, useRef, useState } from "react";
 
 import { picture } from "../browser/session";
 import { MAX_IMAGE_BYTES, type Engine } from "../connection";
+import { dataUrl } from "../connection/dataUrl";
 
 const NONE: ReadonlyMap<number, string | null> = new Map();
-
-/** The image as a `data:` URL; the app's policy allows no `blob:` picture. */
-export function dataUrl(image: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        resolve(reader.result);
-      } else {
-        reject(new Error("unreadable image"));
-      }
-    };
-    reader.onerror = () => {
-      reject(new Error("unreadable image"));
-    };
-    reader.readAsDataURL(image);
-  });
-}
 
 /** Loads image `index` of the event at `cursor`; rejects when it is none. */
 async function loadImage(

@@ -54,9 +54,14 @@ describe("useNewChat", () => {
     async function setup(overrides: Partial<Engine>) {
       const drafts = new Map<bigint, string>([[NEW_SESSION, ""]]);
       const attachments = attachmentsOf(drafts);
-      await attachments.add(NEW_SESSION, [
-        new File([new Uint8Array(PNG)], "cat.png"),
-      ]);
+      await attachments.add(
+        NEW_SESSION,
+        [
+          new File([new Uint8Array(PNG)], "cat.png"),
+          new File(["a,b\n"], "table.csv"),
+        ],
+        true,
+      );
       const onCreated = vi.fn();
       const { result } = renderHook(() =>
         useNewChat({
@@ -79,9 +84,11 @@ describe("useNewChat", () => {
 
     it("doesn't attach a late image to a new draft after its bot was deleted", async () => {
       const attachments = attachmentsOf(new Map());
-      const pending = attachments.add(NEW_SESSION, [
-        new File([new Uint8Array(PNG)], "private.png"),
-      ]);
+      const pending = attachments.add(
+        NEW_SESSION,
+        [new File([new Uint8Array(PNG)], "private.png")],
+        true,
+      );
       attachments.clear(NEW_SESSION);
       await pending;
       expect(attachments.get(NEW_SESSION)).toMatchObject({
@@ -97,38 +104,42 @@ describe("useNewChat", () => {
         .fn<(image: Blob) => Promise<string>>()
         .mockRejectedValueOnce(new RequestError(400, "invalid"))
         .mockResolvedValueOnce("a".repeat(32));
-      const chat = await setup({ changeTree, send, uploadImage });
+      const uploadFile = () => Promise.resolve("b".repeat(32));
+      const chat = await setup({ changeTree, send, uploadImage, uploadFile });
 
       await chat.send();
       expect(changeTree).not.toHaveBeenCalled();
-      expect(chat.result.current.problem).toMatch(/refused an image/u);
+      expect(chat.result.current.problem).toMatch(/refused an attachment/u);
       expect(chat.attachments.get(NEW_SESSION).images).toHaveLength(1);
 
-      const { images } = chat.attachments.get(NEW_SESSION);
+      const { images, files } = chat.attachments.get(NEW_SESSION);
       await chat.send();
       expect(changeTree).toHaveBeenCalledOnce();
-      expect(send).toHaveBeenCalledExactlyOnceWith(
-        40n,
-        "",
-        undefined,
-        ["a".repeat(32)],
+      expect(send).toHaveBeenCalledExactlyOnceWith(40n, "", undefined, {
+        imageIds: ["a".repeat(32)],
         images,
-      );
+        fileIds: ["b".repeat(32)],
+        files,
+      });
       expect(chat.onCreated).toHaveBeenCalledExactlyOnceWith(40, true);
       expect(chat.attachments.get(NEW_SESSION).images).toEqual([]);
       expect(chat.drafts.size).toBe(0);
     });
 
-    it("leaves the images in the created chat when its message is refused", async () => {
+    it("leaves the images and files in the created chat when its message is refused", async () => {
       const chat = await setup({
         send: () => false,
         uploadImage: () => Promise.resolve("a".repeat(32)),
+        uploadFile: () => Promise.resolve("b".repeat(32)),
       });
 
       await chat.send();
       expect(chat.onCreated).toHaveBeenCalledExactlyOnceWith(40, false);
       expect(chat.attachments.get(NEW_SESSION).images).toEqual([]);
       expect(chat.attachments.get(40n).images).toHaveLength(1);
+      expect(chat.attachments.get(40n).files).toMatchObject([
+        { name: "table.csv", type: "csv" },
+      ]);
       expect([...chat.drafts]).toEqual([[40n, ""]]);
     });
   });

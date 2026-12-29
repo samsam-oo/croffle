@@ -450,6 +450,10 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
   images: {
     send: phrase("Sending images", "Sent images", "Send images"),
   },
+  files: {
+    list: phrase("Looking up files", "Looked up files", "Look up files"),
+    read: phrase("Reading a file", "Read a file", "Read a file"),
+  },
   history: {
     search: phrase(
       "Searching chat history",

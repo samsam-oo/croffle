@@ -13,7 +13,7 @@ import {
 import {
   actionLabels,
   channelLabels,
-  imagesLabel,
+  attachmentsLabel,
   parseAction,
   parseChannelCommand,
   reveal,
@@ -214,19 +214,15 @@ interface Speakers {
   readonly participants: readonly Participant[];
 }
 
-/** `line`, or how many images there are where it is empty but some are. */
-function orImages(line: string, images: number): string {
-  return line === "" && images > 0 ? imagesLabel(images) : line;
-}
-
 /**
- * A device's message to `botId` with `images` on one line, led by who sent
- * it, or null when nothing of it shows; a mention by ID shows the bot's name. `partial`
- * when `text` may be only the start of the message.
+ * A device's message to `botId` on one line, led by who sent it, or what it
+ * has `attached` where it has no words, or null when nothing of it shows; a
+ * mention by ID shows the bot's name. `partial` when `text` may be only the
+ * start of the message.
  */
 function messageLine(
   text: string,
-  images: number,
+  attached: string,
   actorId: bigint,
   botId: bigint,
   { who, participants }: Speakers,
@@ -236,11 +232,10 @@ function messageLine(
   // In a one-to-one chat only what went to a guest surely starts with one.
   const mention =
     !oneToOne(participants) || participants[0]?.id !== Number(botId);
-  const line = orImages(
+  const words =
     commandLabel(text, readers, mention, partial) ??
-      oneLine(shownMentions(text, readers)),
-    images,
-  );
+    oneLine(shownMentions(text, readers));
+  const line = words === "" ? attached : words;
   if (line === "") {
     return null;
   }
@@ -258,7 +253,8 @@ function replyLine(
   botId: bigint,
   { participants }: Speakers,
 ): string | null {
-  const line = orImages(oneLine(plainPreview(text)), images);
+  const words = oneLine(plainPreview(text));
+  const line = words === "" ? attachmentsLabel(images, 0) : words;
   if (line === "") {
     return null;
   }
@@ -287,7 +283,7 @@ function listed(message: ChatRoom["lastMessage"], speakers: Speakers): Latest {
     message.kind === "user"
       ? messageLine(
           message.text,
-          images,
+          attachmentsLabel(images, message.fileCount ?? 0),
           message.actorId,
           message.botId,
           speakers,
@@ -363,7 +359,7 @@ function latestOf(
             item.type === "import_user"
               ? messageLine(
                   item.text,
-                  item.images,
+                  attachmentsLabel(item.images, 0),
                   item.actorId,
                   item.botId,
                   speakers,
@@ -375,7 +371,7 @@ function latestOf(
       case "user": {
         const preview = messageLine(
           item.text,
-          item.images,
+          attachmentsLabel(item.images, item.files),
           item.actorId,
           item.botId,
           speakers,

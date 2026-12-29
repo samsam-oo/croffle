@@ -1,7 +1,7 @@
 import { createRef } from "react";
 import {
   act,
-  createEvent,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Engine, ModelOverride } from "../connection";
 import { RequestError } from "../connection/http";
 import { haptic } from "../../ios";
-import { Button } from "../../ui";
+import { Button, Input } from "../../ui";
 import { Composer, type ComposerHandle } from "./Composer";
 import { participantsOf, type Participant } from "./mention";
 
@@ -865,6 +865,14 @@ describe("Composer images", () => {
       }),
     );
 
+  /** What a message goes out with, for images uploaded as `imageIds`. */
+  const sentWith = (imageIds: readonly string[]) => ({
+    imageIds,
+    images: previews(imageIds.length),
+    fileIds: [],
+    files: [],
+  });
+
   const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
   /** A file that is a PNG by its content; `last` tells it from others. */
@@ -947,8 +955,7 @@ describe("Composer images", () => {
       10n,
       "",
       undefined,
-      [idOf(1), idOf(3)],
-      previews(2),
+      sentWith([idOf(1), idOf(3)]),
     );
     expect(drafts.has(10n)).toBe(false);
     expect(sendButton()).toBeDisabled();
@@ -981,8 +988,7 @@ describe("Composer images", () => {
       10n,
       "look",
       undefined,
-      [idOf(1), idOf(2)],
-      previews(2),
+      sentWith([idOf(1), idOf(2)]),
     );
     expect(uploadImage).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1041,8 +1047,7 @@ describe("Composer images", () => {
       10n,
       "mine",
       undefined,
-      [idOf(1)],
-      previews(1),
+      sentWith([idOf(1)]),
     );
     expect([...drafts]).toEqual([[11n, "other"]]);
   });
@@ -1054,16 +1059,9 @@ describe("Composer images", () => {
       new File(["not a picture"], "cat.png", { type: "image/png" }),
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Only JPEG and PNG images can be attached.",
+      "Only images can be attached to this engine.",
     );
     expect(removers()).toEqual([]);
-
-    await user.upload(chooser(), png(1, 4 * 1024 * 1024 + 1));
-    await waitFor(() => {
-      expect(screen.getByRole("alert")).toHaveTextContent(
-        "An image can be up to 4 MiB.",
-      );
-    });
 
     await user.upload(
       chooser(),
@@ -1071,7 +1069,7 @@ describe("Composer images", () => {
     );
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(
-        "A message can hold up to 6 images, 8 MiB in total.",
+        "A message can hold up to 6 images and files, the images 8 MiB in total.",
       );
     });
     expect(removers()).toHaveLength(6);
@@ -1205,8 +1203,7 @@ describe("Composer images", () => {
         10n,
         "keep this draft",
         undefined,
-        [idOf(1), idOf(2), idOf(3)],
-        previews(3),
+        sentWith([idOf(1), idOf(2), idOf(3)]),
       );
     });
   });
@@ -1231,29 +1228,80 @@ describe("Composer images", () => {
     });
   });
 
-  it("takes files dropped on it and keeps the app open for a miss", async () => {
-    show();
-    const dataTransfer = {
-      files: [png(1), png(2)],
-      types: ["Files"],
-      dropEffect: "copy",
-    };
-    const miss = createEvent.drop(document.body, { dataTransfer });
-    fireEvent(document.body, miss);
-    expect(miss.defaultPrevented).toBe(true);
-    expect(removers()).toEqual([]);
-
-    fireEvent.dragOver(field(), { dataTransfer });
-    fireEvent.drop(field(), { dataTransfer });
-    await waitFor(() => {
-      expect(removers()).toHaveLength(2);
+  it("takes files with their text beside images, six together", async () => {
+    const uploadFile = vi.fn(() => Promise.resolve("f".repeat(32)));
+    const { engine, user } = show({ uploadFile });
+    await user.upload(chooser(), [
+      png(1),
+      new File(["a,b\n1,2\n"], "table.csv"),
+    ]);
+    const remove = await screen.findByRole("button", {
+      name: "Remove table.csv",
     });
-    // Dragged text is the field's own.
+    expect(remove.closest("li")).toHaveTextContent("table.csv 8 bytes");
+    await user.upload(
+      chooser(),
+      [2, 3, 4, 5, 6].map((n) => png(n)),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /up to 6 images and files/u,
+    );
+    expect(removers()).toHaveLength(5);
+
+    await user.click(sendButton());
+    await waitFor(() => {
+      expect(engine.send).toHaveBeenCalledExactlyOnceWith(10n, "", undefined, {
+        imageIds: [1, 2, 3, 4, 5].map(idOf),
+        images: previews(5),
+        fileIds: ["f".repeat(32)],
+        files: [expect.objectContaining({ name: "table.csv", type: "csv" })],
+      });
+    });
+    expect(screen.queryByRole("list")).toBeNull();
+  });
+
+  it("keeps a file whose upload fails, and its text", async () => {
+    const uploadFile = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValue(new RequestError(413, "payload_too_large"));
+    const { engine, user } = show({ uploadFile });
+    await user.upload(chooser(), new File(["fn main() {}"], "main.rs"));
+    await user.type(field(), "review");
+    await waitFor(() => {
+      expect(sendButton()).toBeEnabled();
+    });
+    await user.click(sendButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The engine refused an attachment.",
+    );
+    expect(engine.send).not.toHaveBeenCalled();
+    expect(field()).toHaveValue("review");
     expect(
-      fireEvent.drop(field(), {
-        dataTransfer: { files: [], types: ["text/plain"] },
-      }),
+      screen.getByRole("button", { name: "Remove main.rs" }),
+    ).toBeEnabled();
+  });
+
+  it("takes a file pasted with nothing focused, but not from another field or behind a dialog", async () => {
+    show({ uploadFile: vi.fn() });
+    const clipboardData = {
+      files: [new File(["a"], "a.txt")],
+      types: ["Files"],
+    };
+    const { unmount } = render(<Input aria-label="Other" />);
+    expect(
+      fireEvent.paste(screen.getByLabelText("Other"), { clipboardData }),
     ).toBe(true);
+    unmount();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    expect(fireEvent.paste(document.body, { clipboardData })).toBe(true);
+    dialog.remove();
+    expect(screen.queryByText("a.txt")).toBeNull();
+
+    expect(fireEvent.paste(document.body, { clipboardData })).toBe(false);
+    expect(await screen.findByText("a.txt")).toBeInTheDocument();
+    expect(field()).toHaveFocus();
   });
 
   it("keeps images and a local context command out of chat", async () => {
@@ -1268,7 +1316,7 @@ describe("Composer images", () => {
     await user.keyboard("compact{Enter}");
     expect(
       await screen.findByText(
-        "A command takes no images. Remove them or the command.",
+        "A command takes no attachments. Remove them or the command.",
       ),
     ).toBeVisible();
     expect(sendButton()).toBeDisabled();
@@ -1283,7 +1331,7 @@ describe("Composer images", () => {
     await user.type(field(), "/run printf x{Enter}");
     expect(
       await screen.findByText(
-        "A command takes no images. Remove them or the command.",
+        "A command takes no attachments. Remove them or the command.",
       ),
     ).not.toHaveClass("sr-only");
     expect(sendButton()).toBeDisabled();
@@ -1320,17 +1368,30 @@ describe("Composer images", () => {
         10n,
         "",
         undefined,
-        [idOf(2)],
-        previews(1),
+        sentWith([idOf(2)]),
       );
     });
     expect(engine.cancel).not.toHaveBeenCalled();
   });
 
-  it("offers no images to an engine that takes none", () => {
-    setup();
-    expect(screen.queryByRole("button", { name: "Attach images" })).toBeNull();
+  it("offers what the engine takes: nothing, images alone, or files too", () => {
+    const { unmount } = render(
+      <Composer engine={engineWith()} bot={bot} turn={0n} />,
+    );
+    expect(screen.queryByRole("button", { name: /^Attach/u })).toBeNull();
     expect(document.querySelector("input[type=file]")).toBeNull();
+    unmount();
+    show();
+    expect(
+      screen.getByRole("button", { name: "Attach images" }),
+    ).toBeInTheDocument();
+    expect(chooser()).toHaveAttribute("accept", "image/*");
+    cleanup();
+    show({ uploadFile: vi.fn() });
+    expect(
+      screen.getByRole("button", { name: "Attach files" }),
+    ).toBeInTheDocument();
+    expect(chooser()).not.toHaveAttribute("accept");
   });
 });
 

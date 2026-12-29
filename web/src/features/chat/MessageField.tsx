@@ -42,12 +42,9 @@ export function FieldDock({
 
 /** The rounded box around the text and its buttons. */
 export function FieldBox({
-  over = false,
   bare = true,
   children,
 }: {
-  /** A file is dragged over it. */
-  readonly over?: boolean;
   /** No button stands before the text. */
   readonly bare?: boolean;
   readonly children: ReactNode;
@@ -56,14 +53,11 @@ export function FieldBox({
     <div
       className={cn(
         `
-          rounded-2xl bg-input composer-box
+          rounded-2xl bg-input composer-box composer-focus
           has-aria-invalid:inset-ring-2 has-aria-invalid:inset-ring-destructive
           chat-flat:min-w-0 chat-flat:flex-1
         `,
         bare && "lg:pl-3",
-        over
-          ? "outline-2 outline-offset-2 outline-field-ring"
-          : "composer-focus",
       )}
     >
       {children}

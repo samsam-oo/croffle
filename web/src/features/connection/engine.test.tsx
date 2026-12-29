@@ -25,7 +25,13 @@ import {
   EventSchema,
   ReadySchema,
 } from "../../generated/croffle/v1/envelope_pb";
-import type { ChatTree, Engine, HistoryPage, TreeChange } from "./types";
+import type {
+  Attachments,
+  ChatTree,
+  Engine,
+  HistoryPage,
+  TreeChange,
+} from "./types";
 
 import { nativeNotifications } from "../../nativeNotifications";
 import { haptic } from "../../ios";
@@ -166,6 +172,7 @@ function event(
     createdAtMs?: bigint;
     text?: string;
     imageCount?: number;
+    fileCount?: number;
   } = {},
 ): Payload {
   return {
@@ -186,6 +193,7 @@ function ready(
   cursor: bigint,
   chatAccountOverride = false,
   chatImages = false,
+  chatFiles = false,
 ): Payload {
   return {
     case: "ready",
@@ -194,8 +202,17 @@ function ready(
       cursor,
       chatAccountOverride,
       chatImages,
+      chatFiles,
     }),
   };
+}
+
+/** What `uploadImage` answered, for a message with those images alone. */
+function imagesOf(
+  imageIds: readonly string[],
+  images: Attachments["images"] = [],
+): Attachments {
+  return { imageIds, images, fileIds: [], files: [] };
 }
 
 function failure(code: string): Payload {
@@ -1490,7 +1507,7 @@ describe("event stream", () => {
     const ids = ["b".repeat(32), "a".repeat(32)];
     const before = socket.sent.length;
     expect(state().chatImages).toBe(false);
-    expect(engine.send(1n, "hi", undefined, ids)).toBe(false);
+    expect(engine.send(1n, "hi", undefined, imagesOf(ids))).toBe(false);
     expect(socket.sent).toHaveLength(before);
 
     socket.end();
@@ -1500,20 +1517,61 @@ describe("event stream", () => {
     current.receive(ready(2n, 0n, false, true));
     await settle();
     expect(state().chatImages).toBe(true);
-    expect(engine.send(1n, "", undefined, ids)).toBe(true);
+    expect(engine.send(1n, "", undefined, imagesOf(ids))).toBe(true);
     expect(current.sent.at(-1)).toMatchObject({
       case: "sendChat",
       value: { sessionId: 1n, text: "", imageIds: ids },
     });
     const sent = current.sent.length;
     expect(engine.send(1n, "")).toBe(false);
-    expect(engine.send(1n, "hi", undefined, ["cat.png"])).toBe(false);
+    expect(engine.send(1n, "hi", undefined, imagesOf(["cat.png"]))).toBe(false);
     expect(current.sent).toHaveLength(sent);
 
     // A lost connection does not take the choice of images away.
     current.end();
     expect(state().chatImages).toBe(true);
-    expect(engine.send(1n, "", undefined, ids)).toBe(false);
+    expect(engine.send(1n, "", undefined, imagesOf(ids))).toBe(false);
+  });
+
+  it("sends files only to an engine that takes them, and knows their event from others", async () => {
+    const { engine, state, socket } = await online();
+    const file = {
+      name: "a.txt",
+      type: "text",
+      data: new Blob(["a"]),
+    } as const;
+    const attached: Attachments = {
+      imageIds: [],
+      images: [],
+      fileIds: ["a".repeat(32)],
+      files: [file],
+    };
+    let next = socket;
+    const back = async (chatFiles: boolean) => {
+      next.end();
+      await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+      next = latest();
+      next.open();
+      next.receive(ready(2n, 0n, false, true, chatFiles));
+      await settle();
+    };
+    // One from before files has images only.
+    await back(false);
+    expect(state().chatFiles).toBe(false);
+    expect(engine.send(1n, "", undefined, attached)).toBe(false);
+
+    await back(true);
+    expect(engine.send(1n, "", undefined, attached)).toBe(true);
+    expect(next.sent.at(-1)).toMatchObject({
+      case: "sendChat",
+      value: { text: "", imageIds: [], fileIds: ["a".repeat(32)] },
+    });
+    next.receive(event(1n, "user", { actorId: 2n, imageCount: 1 }));
+    published();
+    expect(state().pending).toMatchObject([{ files: [file] }]);
+    next.receive(event(2n, "user", { actorId: 2n, fileCount: 1 }));
+    published();
+    expect(state().pending).toEqual([]);
   });
 
   it("keeps an open turn whole past the event cap and drops ended turns whole", async () => {
@@ -1913,7 +1971,7 @@ describe("pending messages", () => {
       image: new Blob(["png"], { type: "image/png" }),
       url: "data:image/png;base64,YQ==",
     };
-    engine.send(1n, "", undefined, ["a".repeat(32)], [image]);
+    engine.send(1n, "", undefined, imagesOf(["a".repeat(32)], [image]));
     await back();
     expect(state().pending).toMatchObject([
       { state: "failed", images: [image], imageCount: 1 },
@@ -2684,6 +2742,29 @@ describe("api actions", () => {
     route("POST", "/api/chat/images", 200, `{"id":"../1"}`);
     await expect(engine.uploadImage(image)).rejects.toMatchObject({
       code: "invalid",
+    });
+  });
+
+  it("uploads a file as base64 with the text read from it", async () => {
+    const { engine } = await online();
+    route("POST", "/api/chat/files", 200, `{"id":"${"c".repeat(32)}"}`);
+    // The engine is not asked before the file was read, which needs real time.
+    vi.useRealTimers();
+    await expect(
+      engine.uploadFile({
+        name: "표.pdf",
+        type: "pdf",
+        data: new Blob([Uint8Array.of(0x25, 0xff, 0x00)]),
+        text: "안녕",
+        truncated: true,
+      }),
+    ).resolves.toBe("c".repeat(32));
+    expect(JSON.parse(calls.at(-1)?.body ?? "")).toEqual({
+      name: "표.pdf",
+      type: "pdf",
+      data: "Jf8A",
+      text: "안녕",
+      truncated: true,
     });
   });
 
@@ -5370,6 +5451,27 @@ describe("chat history", () => {
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
     latest().open();
     expect(latest().sent[0]).toMatchObject({ value: { cursor: 6n } });
+  });
+
+  it("reads how many files an event has, six with its images at most", async () => {
+    const { engine } = await online();
+    route(
+      "POST",
+      HISTORY,
+      200,
+      reply([row(1), row(2, { image_count: 2, file_count: 4 })]),
+    );
+    const { events } = await engine.history(1n, { after: 0n });
+    expect(events.map(({ fileCount }) => fileCount)).toEqual([0, 4]);
+    for (const bad of [
+      row(1, { image_count: 3, file_count: 4 }),
+      row(1, { kind: "assistant", file_count: 1 }),
+    ]) {
+      route("POST", HISTORY, 200, reply([bad]));
+      await expect(engine.history(1n, { after: 0n })).rejects.toMatchObject({
+        code: "invalid",
+      });
+    }
   });
 
   it("reads how many images an event has, none from older engines", async () => {

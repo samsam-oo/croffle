@@ -1,10 +1,26 @@
-import { useEffect, useState, type DragEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type RefObject,
+} from "react";
+
+import { modalOpen } from "../../ui";
+import type { ComposerHandle } from "./Composer";
 
 export interface FileDropProps {
   readonly onDragOver: (event: DragEvent<HTMLElement>) => void;
   readonly onDragLeave: (event: DragEvent<HTMLElement>) => void;
   readonly onDrop: (event: DragEvent<HTMLElement>) => void;
 }
+
+/**
+ * How long files may seem gone before they are: a browser that does not tell
+ * what they moved on to may only have moved within the element, and holding
+ * them there tells so again at once.
+ */
+const GONE_MS = 150;
 
 function hasFiles(transfer: DataTransfer | null): boolean {
   return transfer?.types.includes("Files") === true;
@@ -24,12 +40,36 @@ export function useFileDrop(
   });
 }
 
+/**
+ * Lets files be dropped anywhere on a chat's pane, which gets `bind`, for the
+ * message being written there. A place within it that takes files itself, such
+ * as a question's file field, and a dialog keep their own.
+ */
+export function useChatDrop(composer: RefObject<ComposerHandle | null>): {
+  readonly over: boolean;
+  readonly bind: FileDropProps;
+} {
+  return useTransferDrop(
+    (event) =>
+      !event.defaultPrevented &&
+      // React also passes on what happens in a dialog opened from the pane.
+      event.target instanceof Node &&
+      event.currentTarget.contains(event.target) &&
+      !modalOpen() &&
+      composer.current?.canAttach() === true,
+    (event) => {
+      composer.current?.attach(Array.from(event.dataTransfer.files));
+    },
+  );
+}
+
 /** Directory drops need access to the transfer during the drop event. */
 export function useTransferDrop(
-  enabled: boolean,
+  enabled: boolean | ((event: DragEvent<HTMLElement>) => boolean),
   onDrop: FileDropProps["onDrop"],
 ): { readonly over: boolean; readonly bind: FileDropProps } {
   const [over, setOver] = useState(false);
+  const leaving = useRef<number>(undefined);
 
   useEffect(() => {
     // Closing an import dialog must not unregister the composer's guard.
@@ -43,28 +83,42 @@ export function useTransferDrop(
     return () => {
       window.removeEventListener("dragover", refuse);
       window.removeEventListener("drop", refuse);
+      window.clearTimeout(leaving.current);
     };
   }, []);
 
+  const takes = (event: DragEvent<HTMLElement>) =>
+    hasFiles(event.dataTransfer) &&
+    (typeof enabled === "boolean" ? enabled : enabled(event));
   return {
-    over: over && enabled,
+    over: over && enabled !== false,
     bind: {
       onDragOver(event) {
-        if (enabled && hasFiles(event.dataTransfer)) {
+        window.clearTimeout(leaving.current);
+        const taken = takes(event);
+        if (taken) {
           event.preventDefault();
           event.dataTransfer.dropEffect = "copy";
-          setOver(true);
         }
+        setOver(taken);
       },
       onDragLeave(event) {
         const next = event.relatedTarget;
-        if (!(next instanceof Node && event.currentTarget.contains(next))) {
+        if (next === null) {
+          window.clearTimeout(leaving.current);
+          leaving.current = window.setTimeout(() => {
+            setOver(false);
+          }, GONE_MS);
+        } else if (!(
+          next instanceof Node && event.currentTarget.contains(next)
+        )) {
           setOver(false);
         }
       },
       onDrop(event) {
+        window.clearTimeout(leaving.current);
         setOver(false);
-        if (enabled && hasFiles(event.dataTransfer)) {
+        if (takes(event)) {
           event.preventDefault();
           onDrop(event);
         }

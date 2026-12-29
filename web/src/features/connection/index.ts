@@ -1,7 +1,9 @@
 export type {
+  Attachments,
   Bot,
   BotModel,
   ChatEvent,
+  ChatFile,
   ChatFolder,
   ChatHistory,
   ChatRoom,
@@ -10,6 +12,7 @@ export type {
   Device,
   Engine,
   EngineStatus,
+  FileType,
   HistoryPage,
   LastMessage,
   LinkNeed,
@@ -20,11 +23,15 @@ export type {
   NodeInfo,
   PendingSend,
   ReadMark,
+  SentFile,
   SentImage,
   TreeChange,
 } from "./types";
 export { compactTurn } from "./compact";
 export {
+  MAX_FILE_BYTES,
+  MAX_FILE_NAME,
+  MAX_FILE_TEXT_BYTES,
   MAX_FRAME_BYTES,
   MAX_IMAGE_BYTES,
   MAX_IMAGES,

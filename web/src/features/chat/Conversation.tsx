@@ -61,6 +61,7 @@ import {
 } from "./ChatDetails";
 import { ChatHeader, HeadingPill, LogEdges } from "./ChatHeader";
 import { Composer, type ComposerHandle } from "./Composer";
+import { DropOverlay } from "./DropOverlay";
 import { DayDivider } from "./DayDivider";
 import { answering, ChatGuests } from "./guests";
 import { dayBreaks, dayKey } from "./days";
@@ -110,6 +111,7 @@ import {
 import { ToolCallGroup } from "./ToolCall";
 import { handoffText, providerNames } from "./text";
 import { useChatHistory } from "./useChatHistory";
+import { useChatDrop } from "./useFileDrop";
 import { useLatestRows } from "./useLatestRows";
 import { useLogPages } from "./useLogPages";
 import { askKey, useMessageLog } from "./useMessageLog";
@@ -268,7 +270,7 @@ function sameAuthor(
   }
 }
 
-/** Whether a message with images has a caption to show. */
+/** Whether a message with images or files has a caption to show. */
 function worded({ text }: { readonly text: string }): boolean {
   return text.trim() !== "";
 }
@@ -588,8 +590,10 @@ const Entry = memo(function Entry({
       const actor = original ? "you" : actorName(item.actorId, engine);
       // A node command stays plain text, exactly as the engine reads it.
       const command = item.type === "user" && item.command;
+      const files = item.type === "user" ? item.files : 0;
       const caption =
-        item.images === 0 || (original ? item.text !== "" : worded(item));
+        item.images + files === 0 ||
+        (original ? item.text !== "" : worded(item));
       // In a group the bots asked show: those its leading mentions name, else
       // the lead. In a direct chat they do only with a guest among them.
       const to =
@@ -603,6 +607,8 @@ const Entry = memo(function Entry({
           text={caption ? item.text : null}
           images={item.images}
           previews={pending?.images}
+          files={files}
+          sentFiles={pending?.files}
           from={actor === "you" ? null : actor}
           to={to}
           start={start}
@@ -1432,6 +1438,7 @@ export function Conversation({
     models: group || target !== bot ? undefined : models,
   });
   const composer = useRef<ComposerHandle>(null);
+  const drop = useChatDrop(composer);
   // The log as shown, for what a row asks of it only once it is pressed.
   const pressed = useRef({ items, events: history.events });
   useLayoutEffect(() => {
@@ -1692,6 +1699,7 @@ export function Conversation({
   const chat = (
     <section
       ref={paneRef}
+      {...drop.bind}
       aria-hidden={details.open || undefined}
       aria-labelledby={headingId}
       className="relative flex min-h-0 flex-1 flex-col bg-background chat-pane"
@@ -2112,6 +2120,7 @@ export function Conversation({
           log={log.scroller}
         />
       </FieldDock>
+      {drop.over ? <DropOverlay /> : null}
       {overlays}
     </section>
   );

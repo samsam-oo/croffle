@@ -1,30 +1,29 @@
 /**
- * The images of unsent messages, per chat, in the memory of this page only:
- * no name, byte, or upload ID of one is stored anywhere else. They are
- * uploaded when their message is sent, not before.
+ * The images and files of unsent messages, per chat, in the memory of this
+ * page only: no name, byte, or upload ID of one is stored anywhere else. They
+ * are uploaded when their message is sent, not before.
  */
-import { picture } from "../browser/session";
 import {
-  MAX_IMAGE_BYTES,
+  type Attachments as Uploaded,
+  type Engine,
   MAX_IMAGES,
   MAX_IMAGES_BYTES,
+  type SentFile,
   type SentImage,
 } from "../connection";
 import { RequestError } from "../connection/http";
-import { dataUrl } from "./images";
-
-/** What the file chooser offers; what is in a file decides. */
-export const IMAGE_TYPES = "image/jpeg,image/png";
+import { ExtractError } from "./extract";
+import { type FoundFile, identify } from "./identify";
 
 /**
- * How long an uploaded image can go into a later try to send it. The engine
- * keeps it for 10 minutes, and uploading the others may take 5 of them.
+ * How long an upload can go into a later try to send it. The engine keeps it
+ * for 10 minutes, and uploading the others may take 5 of them.
  */
 const REUSE_MS = 4 * 60_000;
 
-const UNSUPPORTED = "Only JPEG and PNG images can be attached.";
-const TOO_LARGE = "An image can be up to 4 MiB.";
-const TOO_MANY = "A message can hold up to 6 images, 8 MiB in total.";
+const TOO_MANY =
+  "A message can hold up to 6 images and files, the images 8 MiB in total.";
+const NOT_READ = "This file could not be read. Try again.";
 const NOT_SENT = "Not sent. Check the connection and try again.";
 
 /**
@@ -35,9 +34,16 @@ export interface Attachment extends SentImage {
   readonly id: number;
 }
 
-/** The images of one chat's unsent message. */
+export interface AttachedFile extends SentFile {
+  readonly id: number;
+  /** Its text is still being read. */
+  readonly reading: boolean;
+}
+
+/** The images and files of one chat's unsent message. */
 export interface Attached {
   readonly images: readonly Attachment[];
+  readonly files: readonly AttachedFile[];
   /** How many additions are still being read; nothing is sent meanwhile. */
   readonly reading: number;
   /** They are being uploaded, or their message handed to the engine. */
@@ -46,57 +52,69 @@ export interface Attached {
   readonly problem: string | null;
   /**
    * Changes when the draft was sent, or moved to another chat, with its
-   * images: what a field still shows of its text is gone.
+   * images and files: what a field still shows of its text is gone.
    */
   readonly sent: number;
 }
 
 const NONE: Attached = {
   images: [],
+  files: [],
   reading: 0,
   sending: false,
   problem: null,
   sent: 0,
 };
 
-type Upload = (image: Blob) => Promise<string>;
+type Uploads = Pick<Engine, "uploadImage" | "uploadFile">;
 
 const uploaded = new WeakMap<
   Blob,
   { readonly id: string; readonly at: number }
 >();
 
-/**
- * Uploads `images` one after another up to the first that fails; resolves
- * to their IDs, in order. One uploaded just before for a message that was
- * then not sent is not uploaded again.
- */
-export async function uploadImages(
-  images: readonly Attachment[],
-  upload: Upload,
-): Promise<readonly string[]> {
-  const ids: string[] = [];
-  for (const { image } of images) {
-    const known = uploaded.get(image);
-    if (known !== undefined && Date.now() - known.at < REUSE_MS) {
-      ids.push(known.id);
-      continue;
-    }
-    const id = await upload(image);
-    uploaded.set(image, { id, at: Date.now() });
-    ids.push(id);
+/** The ID of the upload of `blob`; one from just before is used again. */
+async function idOf(
+  blob: Blob,
+  upload: (() => Promise<string>) | undefined,
+): Promise<string> {
+  const known = uploaded.get(blob);
+  if (known !== undefined && Date.now() - known.at < REUSE_MS) {
+    return known.id;
   }
-  return ids;
+  if (upload === undefined) throw new RequestError(0, "unavailable");
+  const id = await upload();
+  uploaded.set(blob, { id, at: Date.now() });
+  return id;
 }
 
-/** Why `uploadImages` failed; nothing was sent. */
+/**
+ * Uploads the images and files one after another up to the first that fails;
+ * resolves to what goes with their message.
+ */
+export async function uploadAll(
+  { images, files }: Pick<Attached, "images" | "files">,
+  { uploadImage, uploadFile }: Uploads,
+): Promise<Uploaded> {
+  const imageIds: string[] = [];
+  for (const { image } of images) {
+    imageIds.push(await idOf(image, uploadImage && (() => uploadImage(image))));
+  }
+  const fileIds: string[] = [];
+  for (const file of files) {
+    fileIds.push(await idOf(file.data, uploadFile && (() => uploadFile(file))));
+  }
+  return { imageIds, images, fileIds, files };
+}
+
+/** Why `uploadAll` failed; nothing was sent. */
 export function uploadProblem(error: unknown): string {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 400:
       case 413:
       case 415:
-        return "Not sent. The engine refused an image. Remove it and try again.";
+        return "Not sent. The engine refused an attachment. Remove it and try again.";
       case 429:
         return "Not sent. Too many requests. Wait a moment and try again.";
     }
@@ -104,24 +122,13 @@ export function uploadProblem(error: unknown): string {
   return NOT_SENT;
 }
 
-/** The image in `file`, whatever its name says, or why it is none to send. */
-async function read(file: File): Promise<Omit<Attachment, "id"> | string> {
-  if (file.size > MAX_IMAGE_BYTES) {
-    return TOO_LARGE;
-  }
-  try {
-    const image = picture(new Uint8Array(await file.arrayBuffer()));
-    return image === null ? UNSUPPORTED : { image, url: await dataUrl(image) };
-  } catch {
-    // A folder, or a file that is gone.
-    return UNSUPPORTED;
-  }
-}
-
-/** Whether another image of `size` bytes fits beside `images`. */
-function fits(images: readonly Attachment[], size: number): boolean {
+/** Whether another image of `size` bytes, or a file, fits beside the others. */
+function fits(
+  { images, files }: Pick<Attached, "images" | "files">,
+  size: number,
+): boolean {
   return (
-    images.length < MAX_IMAGES &&
+    images.length + files.length < MAX_IMAGES &&
     images.reduce((total, { image }) => total + image.size, size) <=
       MAX_IMAGES_BYTES
   );
@@ -131,6 +138,8 @@ class Attachments {
   readonly #texts: Map<bigint, string>;
   readonly #chats = new Map<bigint, Attached>();
   readonly #listeners = new Set<() => void>();
+  /** What stops the reading of a file, by its ID. */
+  readonly #readers = new Map<number, AbortController>();
   #lastId = 0;
 
   constructor(texts: Map<bigint, string>) {
@@ -148,6 +157,14 @@ class Attachments {
     return this.#chats.get(chat) ?? NONE;
   }
 
+  /** Whether any chat has something attached, still being read or being sent. */
+  holdsAny(): boolean {
+    return [...this.#chats.values()].some(
+      ({ images, files, reading, sending }) =>
+        images.length + files.length + reading > 0 || sending,
+    );
+  }
+
   #change(chat: bigint, patch: Partial<Attached>): void {
     this.#chats.set(chat, { ...this.get(chat), ...patch });
     for (const listener of this.#listeners) {
@@ -155,8 +172,15 @@ class Attachments {
     }
   }
 
-  /** Attaches the images among `files` that fit, in order. */
-  async add(chat: bigint, files: readonly File[]): Promise<void> {
+  /**
+   * Attaches what fits of `files`, in order; only images unless the engine
+   * `takesFiles`.
+   */
+  async add(
+    chat: bigint,
+    files: readonly File[],
+    takesFiles: boolean,
+  ): Promise<void> {
     const { reading, sending, sent } = this.get(chat);
     if (files.length === 0 || sending) {
       return;
@@ -164,11 +188,11 @@ class Attachments {
     this.#change(chat, { reading: reading + 1, problem: null });
     let problem: string | null = null;
     for (const file of files) {
-      if (!fits(this.get(chat).images, 0)) {
+      if (!fits(this.get(chat), 0)) {
         problem = TOO_MANY;
         break;
       }
-      const found = await read(file);
+      const found = await identify(file, takesFiles);
       // The last bot can disappear while the draft is still reading a file.
       if (this.get(chat).sent !== sent) return;
       if (typeof found === "string") {
@@ -176,14 +200,20 @@ class Attachments {
         continue;
       }
       // Others may have been added while this one was read.
-      const { images } = this.get(chat);
-      if (fits(images, found.image.size)) {
+      const attached = this.get(chat);
+      if (
+        !fits(attached, found.kind === "image" ? found.image.image.size : 0)
+      ) {
+        problem = TOO_MANY;
+      } else if (found.kind === "image") {
         this.#lastId += 1;
         this.#change(chat, {
-          images: [...images, { id: this.#lastId, ...found }],
+          images: [...attached.images, { id: this.#lastId, ...found.image }],
         });
       } else {
-        problem = TOO_MANY;
+        const failed = await this.#addFile(chat, found);
+        if (this.get(chat).sent !== sent) return;
+        problem ??= failed;
       }
     }
     this.#change(chat, {
@@ -192,29 +222,84 @@ class Attachments {
     });
   }
 
+  /** Attaches a file, then reads its text; why it had to go again, if so. */
+  async #addFile(
+    chat: bigint,
+    { file, extract }: FoundFile,
+  ): Promise<string | null> {
+    this.#lastId += 1;
+    const id = this.#lastId;
+    this.#change(chat, {
+      files: [
+        ...this.get(chat).files,
+        { ...file, id, reading: extract !== undefined },
+      ],
+    });
+    if (extract === undefined) return null;
+    const reader = new AbortController();
+    this.#readers.set(id, reader);
+    try {
+      const read = await extract(reader.signal);
+      this.#change(chat, {
+        files: this.get(chat).files.map((entry) =>
+          entry.id === id ? { ...entry, ...read, reading: false } : entry,
+        ),
+      });
+      return null;
+    } catch (error) {
+      if (reader.signal.aborted) return null;
+      this.#change(chat, {
+        files: this.get(chat).files.filter((entry) => entry.id !== id),
+      });
+      return error instanceof ExtractError ? error.message : NOT_READ;
+    } finally {
+      this.#readers.delete(id);
+    }
+  }
+
+  /** Takes away the image or file `id`, also while it is being read. */
   remove(chat: bigint, id: number): void {
-    const { images, sending } = this.get(chat);
+    const { images, files, sending } = this.get(chat);
     if (!sending) {
+      this.#readers.get(id)?.abort();
       this.#change(chat, {
         images: images.filter((image) => image.id !== id),
+        files: files.filter((file) => file.id !== id),
         problem: null,
       });
     }
   }
 
-  /** Attaches again the images of a message that was not sent, first. */
-  restore(chat: bigint, returned: readonly SentImage[]): void {
-    let { images } = this.get(chat);
+  /**
+   * Attaches again the images and files of a message that was not sent,
+   * first.
+   */
+  restore(
+    chat: bigint,
+    returned: {
+      readonly images: readonly SentImage[];
+      readonly files: readonly SentFile[];
+    },
+  ): void {
+    let { images, files } = this.get(chat);
     let problem: string | null = null;
-    for (const { image, url } of returned.toReversed()) {
-      if (fits(images, image.size)) {
+    for (const file of returned.files.toReversed()) {
+      if (fits({ images, files }, 0)) {
+        this.#lastId += 1;
+        files = [{ ...file, id: this.#lastId, reading: false }, ...files];
+      } else {
+        problem = TOO_MANY;
+      }
+    }
+    for (const { image, url } of returned.images.toReversed()) {
+      if (fits({ images, files }, image.size)) {
         this.#lastId += 1;
         images = [{ id: this.#lastId, image, url }, ...images];
       } else {
         problem = TOO_MANY;
       }
     }
-    this.#change(chat, { images, problem });
+    this.#change(chat, { images, files, problem });
   }
 
   /** The draft was edited, so what was wrong before no longer shows. */
@@ -225,24 +310,24 @@ class Attachments {
   }
 
   /**
-   * Uploads the images of `chat`, then has `deliver` send their IDs with the
-   * message. It goes on while the user looks at another chat. Once
+   * Uploads the images and files of `chat`, then has `deliver` send their IDs
+   * with the message. It goes on while the user looks at another chat. Once
    * `deliver` returns true the draft is gone, its text included; otherwise
    * all of it stays, with the problem.
    */
   async send(
     chat: bigint,
-    upload: Upload,
-    deliver: (ids: readonly string[]) => boolean,
+    uploads: Uploads,
+    deliver: (attached: Uploaded) => boolean,
   ): Promise<void> {
-    const { images, sending } = this.get(chat);
-    if (sending) {
+    const attached = this.get(chat);
+    if (attached.sending) {
       return;
     }
     this.#change(chat, { sending: true, problem: null });
     let problem = NOT_SENT;
     try {
-      if (deliver(await uploadImages(images, upload))) {
+      if (deliver(await uploadAll(attached, uploads))) {
         this.clear(chat);
         return;
       }
@@ -255,12 +340,15 @@ class Attachments {
   /** Drops the draft of `chat`, its text included. */
   clear(chat: bigint): void {
     this.#texts.delete(chat);
-    this.#change(chat, { ...NONE, sent: this.get(chat).sent + 1 });
+    const { files, sent } = this.get(chat);
+    for (const { id } of files) this.#readers.get(id)?.abort();
+    this.#change(chat, { ...NONE, sent: sent + 1 });
   }
 
-  /** Gives the images of `from` to `to` and drops the draft of `from`. */
+  /** Gives the images and files of `from` to `to` and drops its draft. */
   move(from: bigint, to: bigint): void {
-    this.#change(to, { images: this.get(from).images });
+    const { images, files } = this.get(from);
+    this.#change(to, { images, files });
     this.clear(from);
   }
 }
@@ -268,8 +356,8 @@ class Attachments {
 const stores = new WeakMap<Map<bigint, string>, Attachments>();
 
 /**
- * The images that go with the unsent `texts`, by the same chats; they last
- * as long as that map.
+ * The images and files that go with the unsent `texts`, by the same chats;
+ * they last as long as that map.
  */
 export function attachmentsOf(texts: Map<bigint, string>): Attachments {
   let store = stores.get(texts);

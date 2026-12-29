@@ -977,13 +977,15 @@ export function Workspace({
       attachmentsOf(drafts.texts).clear(NEW_SESSION);
     }
   }, [empty, drafts, newChat.sending, newChat.to]);
-  // An image can still be loading, or have finished after the composer
+  // A file can still be loading, or have finished after the composer
   // unmounted, before the text map records its draft.
   function hasNewDraft() {
     if (drafts.texts.has(NEW_SESSION)) return true;
     if (newChat.to === null) return false;
-    const { reading, images } = attachmentsOf(drafts.texts).get(NEW_SESSION);
-    return reading > 0 || images.length > 0;
+    const { reading, images, files } = attachmentsOf(drafts.texts).get(
+      NEW_SESSION,
+    );
+    return reading + images.length + files.length > 0;
   }
   // Who the unsent new chat is to now, for a choice of its model that had to
   // wait; null while there is none or its message is on its way.

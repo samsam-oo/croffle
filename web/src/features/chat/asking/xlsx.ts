@@ -1,14 +1,16 @@
 /**
- * The cells of an Excel workbook (.xlsx) as CSV text, read in this page only.
- * It is a ZIP archive of XML parts. Nothing in it runs or loads anything:
- * formulas give the value Excel stored last, and links, macros, and pictures
- * are never looked at. Sheets the user hid are left out. How much is
- * unpacked is bounded, whatever sizes the archive claims.
+ * The cells of an Excel workbook (.xlsx) as CSV text, read on this device
+ * only. It is a ZIP archive of XML parts. Nothing in it runs or loads
+ * anything: formulas give the value Excel stored last, and links, macros, and
+ * pictures are never looked at. Sheets the user hid are left out. How much is
+ * unpacked is bounded, whatever sizes the archive claims, and a sheet is
+ * unpacked only as far as its text is wanted.
  */
+import { type XmlHandler, XmlLengthError, XmlReader } from "./xml";
 
-/** Largest workbook read, in bytes. */
+/** Largest workbook of an answer, in bytes. */
 export const MAX_XLSX_BYTES = 2 * 1024 * 1024;
-/** Most bytes unpacked from one workbook. */
+/** Most bytes unpacked from a workbook of an answer. */
 const MAX_UNPACKED = 8 * 1024 * 1024;
 const MAX_PARTS = 2000;
 /** Columns of a sheet, up to XFD. */
@@ -23,6 +25,9 @@ const DAY_SECONDS = 86_400;
 
 /** A workbook that cannot be used; the message tells the user why. */
 export class WorkbookError extends Error {}
+
+/** An archive that is no workbook at all, such as a Word document. */
+export class NoWorkbookError extends WorkbookError {}
 
 const DAMAGED = "This Excel file could not be read. Save it as CSV instead.";
 const TOO_COMPLEX = "This Excel file is too large. Save part of it as CSV.";
@@ -78,28 +83,35 @@ function directory(bytes: Bytes): ReadonlyMap<string, Part> {
 class Package {
   readonly #bytes: Bytes;
   readonly #parts: ReadonlyMap<string, Part>;
-  #left = MAX_UNPACKED;
+  #left: number;
 
-  constructor(bytes: Bytes) {
+  constructor(bytes: Bytes, budget: number) {
     this.#bytes = bytes;
     this.#parts = directory(bytes);
+    this.#left = budget;
   }
 
-  /** The XML of the part `name`, or null when there is none. */
-  async xml(name: string): Promise<Document | null> {
+  /**
+   * Reads the part `name` into `handler`, until `enough` if given; false when
+   * there is no such part.
+   */
+  async read(
+    name: string,
+    handler: XmlHandler,
+    enough: () => boolean = () => false,
+  ): Promise<boolean> {
     const part = this.#parts.get(name.toLowerCase());
-    if (part === undefined) return null;
-    const text = await this.#text(part);
-    // No part has one, and its entities could expand without end.
-    if (/<!DOCTYPE/iu.test(text)) throw new WorkbookError(DAMAGED);
-    const document = new DOMParser().parseFromString(text, "application/xml");
-    if (elements(document, "parsererror").length > 0) {
-      throw new WorkbookError(DAMAGED);
+    if (part === undefined) return false;
+    const xml = new XmlReader(handler);
+    for await (const text of this.#text(part)) {
+      xml.push(text);
+      if (enough()) return true;
     }
-    return document;
+    xml.end();
+    return true;
   }
 
-  async #text({ offset, size, deflated }: Part): Promise<string> {
+  async *#text({ offset, size, deflated }: Part): AsyncGenerator<string> {
     const bytes = this.#bytes;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     if (view.getUint32(offset, true) !== LOCAL_ENTRY) {
@@ -115,7 +127,8 @@ class Package {
     const decoder = new TextDecoder("utf-8", { fatal: true });
     if (!deflated) {
       this.#take(size);
-      return decoder.decode(packed);
+      yield decoder.decode(packed);
+      return;
     }
     const stream = new DecompressionStream("deflate-raw");
     const writer = stream.writable.getWriter();
@@ -123,16 +136,18 @@ class Package {
     writer.write(packed).catch(() => undefined);
     writer.close().catch(() => undefined);
     const reader = stream.readable.getReader();
-    let text = "";
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) return text + decoder.decode();
+        if (done) {
+          yield decoder.decode();
+          return;
+        }
         this.#take(value.length);
-        text += decoder.decode(value, { stream: true });
+        yield decoder.decode(value, { stream: true });
       }
     } finally {
-      // Stops unpacking when the budget ran out; otherwise it is over.
+      // Stops unpacking when there is enough or the budget ran out.
       reader.cancel().catch(() => undefined);
     }
   }
@@ -141,17 +156,6 @@ class Package {
     this.#left -= size;
     if (this.#left < 0) throw new WorkbookError(TOO_COMPLEX);
   }
-}
-
-/** The elements called `name` in any namespace, in order. */
-function elements(root: Document | Element, name: string): readonly Element[] {
-  return Array.from(root.getElementsByTagNameNS("*", name));
-}
-
-function child(parent: Element, name: string): Element | undefined {
-  return Array.from(parent.children).find(
-    ({ localName }) => localName === name,
-  );
 }
 
 interface Relation {
@@ -165,33 +169,78 @@ async function relations(
   source: string,
 ): Promise<ReadonlyMap<string, Relation>> {
   const slash = source.lastIndexOf("/") + 1;
-  const document = await file.xml(
-    `${source.slice(0, slash)}_rels/${source.slice(slash)}.rels`,
-  );
   const found = new Map<string, Relation>();
-  for (const each of document === null
-    ? []
-    : elements(document, "Relationship")) {
-    if (each.getAttribute("TargetMode") !== "External") {
-      const { pathname } = new URL(
-        each.getAttribute("Target") ?? "",
-        `file:///${source}`,
-      );
-      found.set(each.getAttribute("Id") ?? "", {
-        type: (each.getAttribute("Type") ?? "").split("/").at(-1) ?? "",
-        target: decodeURIComponent(pathname.slice(1)),
-      });
-    }
-  }
+  await file.read(
+    `${source.slice(0, slash)}_rels/${source.slice(slash)}.rels`,
+    {
+      open: (name, attributes) => {
+        if (name !== "Relationship") return;
+        const each = attributes();
+        if (each.get("TargetMode") === "External") return;
+        const { pathname } = new URL(
+          each.get("Target") ?? "",
+          `file:///${source}`,
+        );
+        found.set(each.get("Id") ?? "", {
+          type: (each.get("Type") ?? "").split("/").at(-1) ?? "",
+          target: decodeURIComponent(pathname.slice(1)),
+        });
+      },
+    },
+  );
   return found;
 }
 
-/** The text of a string item, without the readings above East Asian text. */
-function richText(item: Element): string {
-  return elements(item, "t")
-    .filter((text) => text.parentElement?.localName !== "rPh")
-    .map((text) => text.textContent)
-    .join("");
+/**
+ * Collects the text of string items, without the readings above East Asian
+ * text.
+ */
+class RichText {
+  #text = "";
+  #reading = false;
+  #within = false;
+
+  open(name: string): void {
+    if (name === "rPh") this.#reading = true;
+    else if (name === "t") this.#within = !this.#reading;
+  }
+
+  close(name: string): void {
+    if (name === "rPh") this.#reading = false;
+    else if (name === "t") this.#within = false;
+  }
+
+  add(text: string): void {
+    if (this.#within) this.#text += text;
+  }
+
+  take(): string {
+    const text = this.#text;
+    this.#text = "";
+    return text;
+  }
+}
+
+/** The shared strings of the workbook, in order. */
+async function sharedStrings(
+  file: Package,
+  part: string,
+): Promise<readonly string[]> {
+  const strings: string[] = [];
+  const item = new RichText();
+  await file.read(part, {
+    open: (name) => {
+      item.open(name);
+    },
+    text: (text) => {
+      item.add(text);
+    },
+    close: (name) => {
+      item.close(name);
+      if (name === "si") strings.push(item.take());
+    },
+  });
+  return strings;
 }
 
 /** How a number format shows its number, if not as one. */
@@ -216,19 +265,32 @@ function customFormat(code: string): Moment {
 }
 
 /** The format of each cell style, by its index. */
-function formats(styles: Document | null): readonly Moment[] {
-  if (styles === null) return [];
-  const custom = new Map(
-    elements(styles, "numFmt").map((format) => [
-      format.getAttribute("numFmtId"),
-      customFormat(format.getAttribute("formatCode") ?? ""),
-    ]),
-  );
-  const cells = elements(styles, "cellXfs")[0];
-  return (cells === undefined ? [] : elements(cells, "xf")).map((style) => {
-    const id = style.getAttribute("numFmtId");
-    return custom.get(id) ?? builtinFormat(Number(id ?? 0));
+async function formats(
+  file: Package,
+  part: string,
+): Promise<readonly Moment[]> {
+  const custom = new Map<string, Moment>();
+  const styles: string[] = [];
+  let cells = false;
+  await file.read(part, {
+    open: (name, attributes) => {
+      if (name === "cellXfs") {
+        cells = true;
+      } else if (name === "numFmt") {
+        const format = attributes();
+        custom.set(
+          format.get("numFmtId") ?? "",
+          customFormat(format.get("formatCode") ?? ""),
+        );
+      } else if (name === "xf" && cells) {
+        styles.push(attributes().get("numFmtId") ?? "0");
+      }
+    },
+    close: (name) => {
+      if (name === "cellXfs") cells = false;
+    },
   });
+  return styles.map((id) => custom.get(id) ?? builtinFormat(Number(id)));
 }
 
 const two = (value: number) => String(value).padStart(2, "0");
@@ -271,16 +333,22 @@ interface Book {
   readonly from1904: boolean;
 }
 
-function cellText(cell: Element, book: Book): string {
-  const type = cell.getAttribute("t");
-  if (type === "inlineStr") {
-    const inline = child(cell, "is");
-    return inline === undefined ? "" : richText(inline);
-  }
-  const value = child(cell, "v")?.textContent;
-  if (value === undefined) {
+interface Cell {
+  readonly column: number;
+  readonly type: string | undefined;
+  readonly style: number;
+  value: string | null;
+  formula: string;
+}
+
+function cellText(
+  { type, style, value, formula }: Cell,
+  inline: string,
+  book: Book,
+): string {
+  if (type === "inlineStr") return inline;
+  if (value === null) {
     // Never calculated: the formula says more than an empty cell.
-    const formula = child(cell, "f")?.textContent ?? "";
     return formula === "" ? "" : `=${formula}`;
   }
   switch (type) {
@@ -293,11 +361,7 @@ function cellText(cell: Element, book: Book): string {
     case "d":
       return value;
     default:
-      return numberText(
-        value,
-        book.formats[Number(cell.getAttribute("s") ?? 0)] ?? null,
-        book.from1904,
-      );
+      return numberText(value, book.formats[style] ?? null, book.from1904);
   }
 }
 
@@ -314,42 +378,102 @@ const quoted = (text: string) =>
   /[",\r\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 
 /** The rows of a sheet with anything in them; stops once past `limit`. */
-function sheetCsv(sheet: Document, book: Book, limit: number): string {
+async function sheetCsv(
+  file: Package,
+  part: string,
+  book: Book,
+  limit: number,
+): Promise<string> {
   let csv = "";
-  for (const row of elements(sheet, "row")) {
-    let line = "";
-    /** Columns written so far. */
-    let width = 0;
-    let next = 0;
-    for (const cell of elements(row, "c")) {
-      const reference = cell.getAttribute("r");
-      const column = reference === null ? next : columnOf(reference);
-      if (column < next || column >= MAX_COLUMNS) {
-        throw new WorkbookError(DAMAGED);
-      }
-      next = column + 1;
-      const text = cellText(cell, book);
-      if (text !== "") {
-        line += ",".repeat(column - Math.max(0, width - 1)) + quoted(text);
-        width = next;
-      }
-    }
-    if (width > 0) {
-      csv += `${line}\n`;
-      if (csv.length > limit) return csv;
-    }
-  }
+  let line = "";
+  /** Columns of the row written so far. */
+  let width = 0;
+  let next = 0;
+  let cell: Cell | null = null;
+  /** Which text of the cell comes in. */
+  let into: "value" | "formula" | null = null;
+  const inline = new RichText();
+  // Within a row too: its cells can repeat a long string many times.
+  const enough = () => csv.length + line.length > limit;
+  const endRow = () => {
+    if (width > 0) csv += `${line}\n`;
+    line = "";
+    width = 0;
+    next = 0;
+  };
+  const found = await file.read(
+    part,
+    {
+      open: (name, attributes) => {
+        if (enough()) return;
+        if (name === "row") {
+          endRow();
+        } else if (name === "c") {
+          const {
+            r: reference,
+            t: type,
+            s: style,
+          } = Object.fromEntries(attributes());
+          const column = reference === undefined ? next : columnOf(reference);
+          if (column < next || column >= MAX_COLUMNS) {
+            throw new WorkbookError(DAMAGED);
+          }
+          next = column + 1;
+          cell = {
+            column,
+            type,
+            style: Number(style ?? 0),
+            value: null,
+            formula: "",
+          };
+        } else if (cell !== null) {
+          if (name === "v") {
+            into = "value";
+            cell.value = "";
+          } else if (name === "f") {
+            into = "formula";
+          }
+          inline.open(name);
+        }
+      },
+      text: (text) => {
+        if (cell === null) return;
+        if (into === "value") cell.value = (cell.value ?? "") + text;
+        else if (into === "formula") cell.formula += text;
+        else inline.add(text);
+      },
+      close: (name) => {
+        inline.close(name);
+        if (name === "v" || name === "f") {
+          into = null;
+        } else if (name === "c" && cell !== null) {
+          const { column } = cell;
+          const text = cellText(cell, inline.take(), book);
+          cell = null;
+          if (text !== "") {
+            line += ",".repeat(column - Math.max(0, width - 1)) + quoted(text);
+            width = column + 1;
+          }
+        }
+      },
+    },
+    enough,
+  );
+  if (!found) throw new WorkbookError(DAMAGED);
+  endRow();
   return csv;
 }
 
 /**
  * The visible sheets of the workbook `bytes` as CSV, each under its name when
- * there are several. The text may end early once it is longer than `limit`.
- * Rejects with a `WorkbookError` for what is no workbook or too large.
+ * there are several. The text may end early once it is longer than `limit`,
+ * in UTF-16 units. At most `budget` bytes are unpacked. Rejects with a
+ * `WorkbookError` for what is no workbook or too large.
  */
 export async function workbookText(
   bytes: Bytes,
   limit: number,
+  budget = MAX_UNPACKED,
 ): Promise<string> {
   if (typeof DecompressionStream === "undefined") {
     throw new WorkbookError(
@@ -357,46 +481,50 @@ export async function workbookText(
     );
   }
   try {
-    const file = new Package(bytes);
+    const file = new Package(bytes, budget);
     const main = [...(await relations(file, "")).values()].find(
       ({ type }) => type === "officeDocument",
     )?.target;
-    const workbook = main === undefined ? null : await file.xml(main);
-    if (main === undefined || workbook === null) {
-      throw new WorkbookError(DAMAGED);
-    }
+    if (main === undefined) throw new NoWorkbookError(DAMAGED);
+    const sheets: ReadonlyMap<string, string>[] = [];
+    let root: string | null = null;
+    let from1904 = false;
+    const found = await file.read(main, {
+      open: (name, attributes) => {
+        root ??= name;
+        if (root !== "workbook") throw new NoWorkbookError(DAMAGED);
+        if (name === "sheet") {
+          sheets.push(attributes());
+        } else if (name === "workbookPr") {
+          from1904 = ["1", "true"].includes(attributes().get("date1904") ?? "");
+        }
+      },
+    });
+    if (!found) throw new WorkbookError(DAMAGED);
     const related = await relations(file, main);
-    const partOf = async (type: string) => {
-      const part = [...related.values()].find((each) => each.type === type);
-      return part === undefined ? null : file.xml(part.target);
-    };
-    const strings = await partOf("sharedStrings");
-    const settings = elements(workbook, "workbookPr")[0];
+    const partOf = (type: string) =>
+      [...related.values()].find((each) => each.type === type)?.target;
+    const strings = partOf("sharedStrings");
+    const styles = partOf("styles");
     const book: Book = {
-      strings: strings === null ? [] : elements(strings, "si").map(richText),
-      formats: formats(await partOf("styles")),
-      from1904: ["1", "true"].includes(
-        settings?.getAttribute("date1904") ?? "",
-      ),
+      strings: strings === undefined ? [] : await sharedStrings(file, strings),
+      formats: styles === undefined ? [] : await formats(file, styles),
+      from1904,
     };
 
-    const visible = elements(workbook, "sheet").flatMap((sheet) => {
-      const id = Array.from(sheet.attributes).find(
-        ({ localName, namespaceURI }) =>
-          localName === "id" && namespaceURI !== null,
-      )?.value;
+    const visible = sheets.flatMap((sheet) => {
+      const [, id] =
+        [...sheet].find(([name]) => /^[^:]+:id$/u.test(name)) ?? [];
       const part = related.get(id ?? "");
       return part?.type === "worksheet" &&
-        (sheet.getAttribute("state") ?? "visible") === "visible"
-        ? [{ name: sheet.getAttribute("name") ?? "", target: part.target }]
+        (sheet.get("state") ?? "visible") === "visible"
+        ? [{ name: sheet.get("name") ?? "", target: part.target }]
         : [];
     });
     const texts: string[] = [];
     let left = limit;
     for (const { name, target } of visible) {
-      const sheet = await file.xml(target);
-      if (sheet === null) throw new WorkbookError(DAMAGED);
-      const csv = sheetCsv(sheet, book, left);
+      const csv = await sheetCsv(file, target, book, left);
       if (csv !== "") {
         texts.push(visible.length === 1 ? csv : `Sheet: ${name}\n${csv}`);
         left -= csv.length;
@@ -406,6 +534,10 @@ export async function workbookText(
     return texts.join("\n");
   } catch (error) {
     // Offsets past the end, bad packing, and bad text all end up here.
-    throw error instanceof WorkbookError ? error : new WorkbookError(DAMAGED);
+    throw error instanceof WorkbookError
+      ? error
+      : new WorkbookError(
+          error instanceof XmlLengthError ? TOO_COMPLEX : DAMAGED,
+        );
   }
 }
