@@ -154,9 +154,9 @@ bot could wait only by looking again.
   of older actions. An older engine has none of the new abilities and can't
   fetch a further page.
 - The browser image pinned in the
-  [Dokploy template](../../deploy/dokploy/compose.yaml) predates this change.
-  Until a new image is published and pinned, its default browser behaves
-  like the older service above.
+  [Dokploy template](../../deploy/dokploy/compose.yaml) includes this change
+  since `preview-edc130781f`. An earlier image behaves like the older
+  service above.
 - The service's new actions were driven in a real Chromium against a local
   test page and public sites. The engine was tested only against mocks. Not
   tried: both together, a real AI model, and a browser on a paired node.

@@ -140,9 +140,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   a host file. [Upgrade the Raw file and browser image together](README.md#quick-start).
   Chromium's sandbox requires unprivileged user namespaces. The
   [desktop shown to sites](README.md#browser-for-bots) is `windows` by
-  default here. The browser image the template pins predates proposed 0261
-  and 0262 (next entry): until a new one is published it changes only the
-  HTTP user agent and has none of the new page views and actions. Only
+  default here. The browser image the template pins includes proposed 0261,
+  0262 (next entry) and 0269; older images lack them. Only
   the engine shares its [control socket](docs/security.md#browsers-for-bots).
   Protect the bots' saved sign-ins and restrict the browser network's
   LAN access with a host firewall.

@@ -343,9 +343,8 @@ Caddy stack with an isolated engine network instead.
    `CROFFLE_BROWSER_PLATFORM` selects the
    [desktop the browser presents](#browser-for-bots): `windows` (Dokploy
    default), `macos` or `linux`. The browser image this template pins
-   changes only the HTTP `User-Agent` and lacks the newer
-   [page views and actions](#browser-for-bots). Both need a new image,
-   which isn't published yet.
+   has the whole desktop identity and the newer
+   [page views and actions](#browser-for-bots); older images don't.
 
    Set `CROFFLE_DOMAIN` to one bare
    DNS hostname, e.g. `engine.example.com` (no scheme or port). The

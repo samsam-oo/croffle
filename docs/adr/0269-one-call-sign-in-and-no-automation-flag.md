@@ -151,8 +151,8 @@ Gmail, Calendar and Drive.
     `login` answers `filled`. It shows no **Open browser** button.
 
   The browser image pinned in the
-  [Dokploy template](../../deploy/dokploy/compose.yaml) predates this change
-  and is such an older service until a new one is published and pinned.
+  [Dokploy template](../../deploy/dokploy/compose.yaml) includes this change
+  since `preview-edc130781f`. An earlier image is such an older service.
 - If the service is killed while a Chromium runs, the next command starts
   that Chromium again with the same profile. Session cookies and open tabs
   are lost.

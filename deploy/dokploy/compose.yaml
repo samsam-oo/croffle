@@ -2,7 +2,7 @@
 # Run `openssl rand -hex 32` separately for POSTGRES_PASSWORD and CROFFLE_DB_PASSWORD.
 # Keep both across deploys. Set CROFFLE_DOMAIN to the bare DNS hostname and
 # CROFFLE_ENGINE_IMAGE to the published engine image for this Compose revision.
-# For direct fill, unset CROFFLE_BROWSER_IMAGE or update it to preview-ed44a450fd.
+# Unset CROFFLE_BROWSER_IMAGE or update it to preview-edc130781f to match the engine.
 # The image must include the seccomp filter. No host seccomp file is needed.
 # Domains: HTTPS only → engine:3000 (HTTP). Leave isolated deployments off;
 # Dokploy should attach only engine to dokploy-network. Only trusted workloads
@@ -116,7 +116,7 @@ services:
     security_opt: [no-new-privileges:true]
 
   browser:
-    image: ${CROFFLE_BROWSER_IMAGE:-ghcr.io/samsam-oo/croffle-browser:preview-ed44a450fd}
+    image: ${CROFFLE_BROWSER_IMAGE:-ghcr.io/samsam-oo/croffle-browser:preview-edc130781f}
     # setpriv must load the image's filter before the service or Chromium can run.
     entrypoint:
       - /usr/bin/setpriv

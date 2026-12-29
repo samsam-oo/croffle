@@ -2240,11 +2240,12 @@ risks:
   `pnpm dev` still have Docker apply the profile to the container.
 - **Dokploy Raw only** ([ADR 0236](adr/0236-dokploy-browser-sandbox.md),
   proposed). No host profile is needed. Use the template's Linux amd64
-  `ghcr.io/samsam-oo/croffle-browser:preview-ed44a450fd`. Remove or
+  `ghcr.io/samsam-oo/croffle-browser:preview-edc130781f`. Remove or
   update an older `CROFFLE_BROWSER_IMAGE` override: without the bundled
-  filter the service won't start. That image has neither the looks and
-  actions of [ADR 0261](adr/0261-browser-answers-that-show-the-page.md) nor
-  the whole desktop identity below; both need a new published image.
+  filter the service won't start. Images before this one have neither the
+  looks and actions of
+  [ADR 0261](adr/0261-browser-answers-that-show-the-page.md) nor the whole
+  desktop identity below.
   Keep `seccomp:unconfined` and the fixed `setpriv` entrypoint together.
   Docker's default filter would still block the namespace calls. Instead,
   trusted Docker init starts `setpriv` directly, without a shell. Both

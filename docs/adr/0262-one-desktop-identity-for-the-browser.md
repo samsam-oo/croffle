@@ -68,8 +68,8 @@ compare these values can serve the wrong page or none.
   `navigator.platform` can also say Linux until the next action.
 - The fixed system versions age and need an update now and then.
 - The browser image pinned in the
-  [Dokploy template](../../deploy/dokploy/compose.yaml) predates this change:
-  it sets only the user agent until a new image is published and pinned. The
+  [Dokploy template](../../deploy/dokploy/compose.yaml) includes this change
+  since `preview-edc130781f`; an earlier image sets only the user agent. The
   engine isn't involved.
 - The values were read in a real Chromium in the built image, for all three
   presets, in pages, a cross-site frame, workers and the headers an echo
