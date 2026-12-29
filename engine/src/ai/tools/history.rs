@@ -12,8 +12,9 @@
 //! any reply links or treating them as turns. An
 //! `assistant_images` event is a message of its own, with its caption as
 //! text, also when its turn failed later: the user got its pictures. A
-//! message with pictures says how many it has (`images`), so that one
-//! without text is not blank; nothing else of them is answered. A reply, its
+//! message with pictures says how many it has (`images`), and so does one
+//! with files (`files`), so that one without text is not blank; nothing else
+//! of them is answered: `/files` reads files. A reply, its
 //! parts, and its `ai_started` are paired by bot and session, never by
 //! session alone: members of a group addressed together reply concurrently,
 //! so their turns' events interleave, and a bot runs at most one turn of a
@@ -67,12 +68,12 @@ never tool output, channel messages, failed or cancelled replies, or the current
 messages queued after it. In a group chat, and in one where other bots answered as guests, every \
 speaker's messages are read, and each message also has speaker (\"user\" for the user, otherwise the replying bot's name) and, for a reply, \
 bot_id. A message with pictures also has images, their number; its text may be empty and the \
-pictures themselves are not answered. Pictures an assistant showed are a message of their own, \
+pictures themselves are not answered. A user message with files has files, their number: read them with /files under the ids <message id>/0 and on. Pictures an assistant showed are a message of their own, \
 whose text is the caption. \
 search {\"op\":\"search\",\"q\":\"<words>\",\"limit\":1-20 (default 10),\"before\":<id>}: messages \
 containing every word of q (at most 8 words, 256 characters) as a case-insensitive substring, so \
-Korean stems match inflected words; no typo or meaning match, and pictures without text match \
-nothing: read the messages around them. Newest first: {results:[{id,role,\
+Korean stems match inflected words; no typo or meaning match, and pictures and files are not \
+searched: read the messages around them. Newest first: {results:[{id,role,\
 reply_to,bytes,snippet}],next,untrusted}; pass next as before for older results (null when none). \
 read {\"op\":\"read\",\"id\":<id>,\"offset\":<byte offset, default 0>,\"before\":0-5,\"after\":0-5 \
 (default 2 each)}: one message by id (a search result, a reply_to, or a #id cited in MEMORY) with \
@@ -102,17 +103,11 @@ const MAX_CONTEXT: u64 = 5;
 const PREVIEW_CHARS: i32 = 300;
 const PREVIEW_BYTES: usize = 800;
 
-/// The visible messages of the turn as `messages (id, role, bot, turn,
-/// started, text, images)`: `bot` is the event's bot, `turn` and `started`
-/// are the cursor and text of the `ai_started` of a reply or its pictures,
-/// `NULL` for a `user` message, and `images` is the number of pictures.
-/// `$1` the bots of [`Scope`], `$2`
-/// session, `$3` turn. `bound` is the `user` or `scheduled` cursor named
-/// by a turn, or else the last `user` event before the turn.
-macro_rules! messages {
+/// The CTE `bound (message)`: the `user` or `scheduled` cursor named by turn
+/// `$3`, or else the last `user` event before it. `$1` bots, `$2` session.
+macro_rules! bound {
     () => {
-        concat!(
-            "WITH bound AS ( \
+        "bound AS ( \
              SELECT COALESCE(( \
                  SELECT CASE WHEN t.text = '' THEN ( \
                      SELECT max(u.cursor) FROM croffle.events u \
@@ -122,19 +117,37 @@ macro_rules! messages {
                  FROM croffle.events t \
                  WHERE t.cursor = $3 AND t.kind = 'ai_started' AND t.bot_id = ANY ($1) \
                    AND t.session_id = $2), $3) AS message \
-         ), messages AS ( \
+         )"
+    };
+}
+pub(super) use bound;
+
+/// The visible messages of the turn as `messages (id, role, bot, turn,
+/// started, text, images, files)`: `bot` is the event's bot, `turn` and `started`
+/// are the cursor and text of the `ai_started` of a reply or its pictures,
+/// `NULL` for a `user` message, and `images` and `files` are the numbers of
+/// pictures and files. `$1` the bots of [`Scope`], `$2` session, `$3` turn;
+/// all come before [`bound`].
+macro_rules! messages {
+    () => {
+        concat!(
+            "WITH ",
+            bound!(),
+            ", messages AS ( \
              SELECT e.cursor AS id, 'user' AS role, e.bot_id AS bot, NULL::bigint AS turn, \
-                    NULL::text AS started, e.text, e.image_count AS images \
+                    NULL::text AS started, e.text, e.image_count AS images, \
+                    e.file_count AS files \
              FROM croffle.events e \
              WHERE e.bot_id = ANY ($1) AND e.kind = 'user' AND e.session_id = $2 \
                AND e.cursor < (SELECT message FROM bound) \
              UNION ALL \
-             SELECT i.id, i.role, i.bot, NULL::bigint, NULL::text, i.text, i.images FROM (",
+             SELECT i.id, i.role, i.bot, NULL::bigint, NULL::text, i.text, i.images, 0 \
+             FROM (",
             private_chat!(imports),
             ") i WHERE i.id < (SELECT message FROM bound) \
              UNION ALL \
              SELECT a.cursor, 'assistant', a.bot_id, t.cursor, t.text, \
-                    COALESCE(p.text, '') || a.text, a.image_count \
+                    COALESCE(p.text, '') || a.text, a.image_count, 0 \
              FROM croffle.events a \
              JOIN LATERAL (SELECT s.cursor, s.text FROM croffle.events s \
                  WHERE s.bot_id = a.bot_id AND s.kind = 'ai_started' AND s.session_id = $2 \
@@ -180,7 +193,7 @@ const SEARCH: &str = concat!(
      SELECT m.id, m.role, ",
     reply_to!(),
     ", octet_length(m.text), x.start > 1, substr(m.text, x.start, $7), \
-            char_length(m.text) >= x.start + $7, m.bot, m.images \
+            char_length(m.text) >= x.start + $7, m.bot, m.images, m.files \
      FROM hits m \
      CROSS JOIN LATERAL (SELECT greatest(strpos(lower(m.text), lower($5[1])) - $6, 1) AS start) x \
      ORDER BY m.id DESC",
@@ -212,7 +225,7 @@ const READ: &str = concat!(
     "SELECT m.role, ",
     reply_to!(),
     ", octet_length(m.text), substring(convert_to(m.text, 'UTF8') FROM $5 FOR $6), m.bot, \
-            m.images \
+            m.images, m.files \
      FROM messages m WHERE m.id = $4",
 );
 
@@ -222,7 +235,8 @@ const BEFORE: &str = concat!(
     messages!(),
     "SELECT m.id, m.role, ",
     reply_to!(),
-    ", octet_length(m.text), left(m.text, $6), char_length(m.text) > $6, m.bot, m.images \
+    ", octet_length(m.text), left(m.text, $6), char_length(m.text) > $6, m.bot, m.images, \
+            m.files \
      FROM messages m WHERE m.id < $4 ORDER BY m.id DESC LIMIT $5",
 );
 
@@ -231,7 +245,8 @@ const AFTER: &str = concat!(
     messages!(),
     "SELECT m.id, m.role, ",
     reply_to!(),
-    ", octet_length(m.text), left(m.text, $6), char_length(m.text) > $6, m.bot, m.images \
+    ", octet_length(m.text), left(m.text, $6), char_length(m.text) > $6, m.bot, m.images, \
+            m.files \
      FROM messages m WHERE m.id > $4 ORDER BY m.id LIMIT $5",
 );
 
@@ -259,14 +274,25 @@ struct Read {
 }
 
 /// A search row: id, role, reply_to, bytes, text left out before the
-/// snippet, the snippet, text left out after it, bot, images.
-type Hit = (i64, String, Option<i64>, i32, bool, String, bool, i64, i32);
+/// snippet, the snippet, text left out after it, bot, images, files.
+type Hit = (
+    i64,
+    String,
+    Option<i64>,
+    i32,
+    bool,
+    String,
+    bool,
+    i64,
+    i32,
+    i32,
+);
 /// The message a `read` names: role, reply_to, bytes, the bytes asked for,
-/// bot, images.
-type Page = (String, Option<i64>, i32, Vec<u8>, i64, i32);
+/// bot, images, files.
+type Page = (String, Option<i64>, i32, Vec<u8>, i64, i32, i32);
 /// A neighbour row: id, role, reply_to, bytes, preview, more text follows,
-/// bot, images.
-type Neighbour = (i64, String, Option<i64>, i32, String, bool, i64, i32);
+/// bot, images, files.
+type Neighbour = (i64, String, Option<i64>, i32, String, bool, i64, i32, i32);
 
 /// Whose messages a turn reads: those of the chat's own bot or members and
 /// of its guests. Unless that is one bot alone, answers name each speaker.
@@ -274,6 +300,13 @@ struct Scope {
     bots: Vec<i64>,
     /// The names of `bots`, `None` in a direct chat without guests.
     names: Option<Vec<(i64, String)>>,
+}
+
+/// Whose messages a turn may read, once it may read any, for `/files`; faults
+/// as for [`execute`].
+pub(super) async fn bots(context: &super::Context<'_>) -> Result<Vec<i64>, Fault> {
+    super::thread::history(context).await?;
+    Ok(Scope::load(context).await?.bots)
 }
 
 impl Scope {
@@ -297,7 +330,7 @@ impl Scope {
     }
 
     /// `id` and `role` of a message, `reply_to` of a reply, `images` of a
-    /// message with pictures, and with `names` its `speaker` ("user" or the
+    /// message with pictures, `files` of one with files, and with `names` its `speaker` ("user" or the
     /// replying bot's name) and a reply's `bot_id`.
     fn head(
         &self,
@@ -306,10 +339,14 @@ impl Scope {
         reply_to: Option<i64>,
         bot: i64,
         images: i32,
+        files: i32,
     ) -> Map<String, Value> {
         let mut fields = head(id, role, reply_to);
         if images > 0 {
             fields.insert("images".to_owned(), images.into());
+        }
+        if files > 0 {
+            fields.insert("files".to_owned(), files.into());
         }
         if let Some(names) = &self.names {
             let speaker = if role == "assistant" {
@@ -402,8 +439,8 @@ async fn search(
     let results: Vec<Value> = rows
         .into_iter()
         .map(
-            |(id, role, reply_to, bytes, cut, piece, after, bot, images)| {
-                let mut hit = scope.head(id, &role, reply_to, bot, images);
+            |(id, role, reply_to, bytes, cut, piece, after, bot, images, files)| {
+                let mut hit = scope.head(id, &role, reply_to, bot, images, files);
                 hit.insert("bytes".to_owned(), bytes.into());
                 hit.insert(
                     "snippet".to_owned(),
@@ -436,7 +473,7 @@ async fn read(context: &super::Context<'_>, scope: &Scope, request: Read) -> Res
     let lead = offset.min(3);
     let first = i32::try_from(offset - lead + 1).map_err(|_| Fault::Invalid)?;
     let length = i32::try_from(lead + PAGE).map_err(|_| Fault::Invalid)?;
-    let (role, reply_to, bytes, chunk, bot, images): Page = sqlx::query_as(READ)
+    let (role, reply_to, bytes, chunk, bot, images, files): Page = sqlx::query_as(READ)
         .bind(&scope.bots)
         .bind(context.session)
         .bind(context.turn)
@@ -454,7 +491,7 @@ async fn read(context: &super::Context<'_>, scope: &Scope, request: Read) -> Res
     let text = cut(text, PAGE);
     let start = offset - lead + skip;
     let end = start + text.len();
-    let mut message = scope.head(id, &role, reply_to, bot, images);
+    let mut message = scope.head(id, &role, reply_to, bot, images, files);
     message.insert("text".to_owned(), text.into());
     message.insert("offset".to_owned(), start.into());
     message.insert("bytes".to_owned(), total.into());
@@ -494,15 +531,17 @@ async fn neighbours(
         .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, role, reply_to, bytes, preview, more, bot, images)| {
-            let mut neighbour = scope.head(id, &role, reply_to, bot, images);
-            neighbour.insert(
-                "preview".to_owned(),
-                clip(&preview, PREVIEW_BYTES, false, more).into(),
-            );
-            neighbour.insert("bytes".to_owned(), bytes.into());
-            Value::Object(neighbour)
-        })
+        .map(
+            |(id, role, reply_to, bytes, preview, more, bot, images, files)| {
+                let mut neighbour = scope.head(id, &role, reply_to, bot, images, files);
+                neighbour.insert(
+                    "preview".to_owned(),
+                    clip(&preview, PREVIEW_BYTES, false, more).into(),
+                );
+                neighbour.insert("bytes".to_owned(), bytes.into());
+                Value::Object(neighbour)
+            },
+        )
         .collect())
 }
 
@@ -520,7 +559,7 @@ fn head(id: i64, role: &str, reply_to: Option<i64>) -> Map<String, Value> {
 /// The text of `chunk`, bytes of valid UTF-8 cut from a longer text,
 /// starting at the character that holds byte `lead`, and how many bytes
 /// were skipped before it. A character cut at the end is dropped.
-fn window(chunk: &[u8], lead: usize) -> (usize, &str) {
+pub(super) fn window(chunk: &[u8], lead: usize) -> (usize, &str) {
     let mut start = lead.min(chunk.len());
     while start > 0 && chunk.get(start).is_some_and(|byte| byte & 0xC0 == 0x80) {
         start -= 1;

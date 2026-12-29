@@ -637,6 +637,20 @@ export function useViewerRoute(sessionId: bigint): ViewerRoute | null {
 }
 
 /**
+ * Whether the open page leads to something in the chat `sessionId`: a message
+ * it names, or what an item of the Inbox is about.
+ */
+export function useChatDestination(sessionId: bigint): boolean {
+  return useSyncExternalStore(subscribe, () => {
+    const { page, parent, cursor } = currentChatPage();
+    const inbox = (window.history.state as EntryState | null)?.inbox;
+    return (
+      parent === String(sessionId) && (cursor !== null || inbox?.page === page)
+    );
+  });
+}
+
+/**
  * The bots the open page starts a new chat with, its lead first, also behind
  * the settings; null when it names none. The same array while that page is
  * open.

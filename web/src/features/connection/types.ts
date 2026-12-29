@@ -15,7 +15,7 @@ export interface Bot {
  * those of its last event, `text` only its first characters. `actorId` 0
  * and `createdAtMs` 0 mean unknown. A gallery the AI showed counts as an
  * `assistant` message with its caption. `text` may be empty only with
- * images; `imageCount` is absent without any.
+ * images or files; `imageCount` and `fileCount` are absent without any.
  */
 export interface LastMessage {
   readonly cursor: bigint;
@@ -25,6 +25,7 @@ export interface LastMessage {
   readonly createdAtMs: bigint;
   readonly text: string;
   readonly imageCount?: number;
+  readonly fileCount?: number;
 }
 
 /**
@@ -250,6 +251,27 @@ export interface ChatHistory {
   readonly more: boolean;
 }
 
+/** A message whose text has every word of a search. */
+export interface MessageHit {
+  readonly cursor: bigint;
+  readonly sessionId: number;
+  readonly botId: number;
+  readonly role: "user" | "assistant";
+  /** 0 when unknown. */
+  readonly createdAtMs: number;
+  /** Plain text around the first match, on one line. */
+  readonly snippet: string;
+}
+
+/** One page of found messages, newest first. */
+export interface MessagePage {
+  readonly hits: readonly MessageHit[];
+  /** Where the search goes on; null once every message was searched. */
+  readonly next: bigint | null;
+  /** The engine stopped before the page was full. */
+  readonly partial: boolean;
+}
+
 /**
  * How far a chat or shared room was read: up to event `cursor` of chat
  * `chat`, or the first `count` messages of the timeline of room `room`.
@@ -265,6 +287,43 @@ export interface SentImage {
   readonly url: string;
 }
 
+/** What a file in a chat is, by its content. */
+export type FileType = "text" | "csv" | "xlsx" | "pdf";
+
+/** A file of a message being sent, as this page has it. */
+export interface SentFile {
+  readonly name: string;
+  readonly type: FileType;
+  /** The original. */
+  readonly data: Blob;
+  /** What was read from an Excel or PDF file; text and CSV are their own. */
+  readonly text?: string;
+  /** `text` is only the start of what the file has. */
+  readonly truncated?: boolean;
+}
+
+/** A file of a message in the log. */
+export interface ChatFile {
+  readonly name: string;
+  readonly type: FileType;
+  /** Size of the original. */
+  readonly bytes: number;
+  /** Only the start of its text goes to the AI. */
+  readonly truncated: boolean;
+}
+
+/**
+ * What goes with a message: the IDs `uploadImage` and `uploadFile` answered,
+ * in order, each for one message only, and the same images and files as this
+ * page has them, to show and to send again.
+ */
+export interface Attachments {
+  readonly imageIds: readonly string[];
+  readonly images: readonly SentImage[];
+  readonly fileIds: readonly string[];
+  readonly files: readonly SentFile[];
+}
+
 /**
  * A chat message this device sent that `events` do not hold yet. It is in
  * the memory of this page only and goes with the pairing.
@@ -276,6 +335,8 @@ export interface PendingSend {
   readonly text: string;
   readonly images: readonly SentImage[];
   readonly imageCount: number;
+  /** Absent (fixtures): none. */
+  readonly files?: readonly SentFile[];
   readonly sentAtMs: number;
   /** `failed` until the user sends it again or lets it go. */
   readonly state: "sending" | "failed";
@@ -389,19 +450,16 @@ export interface Engine {
    * Sends chat text; `modelOverride` applies to this message only. Without
    * an `accountId` it applies to the bot's first step only, and only while
    * that step's provider matches it; with one, to that account alone.
-   * `imageIds` are what `uploadImage` answered, in order, each for one
-   * message only; with any, `text` may be empty.
-   * `images` are the same ones, to show and to send again.
-   * False when not connected, the input is invalid, or `accountId` or
-   * images are given and the connected engine's `Ready` did not announce
+   * With images or files `attached`, `text` may be empty.
+   * False when not connected, the input is invalid, or `accountId`, images,
+   * or files are given and the connected engine's `Ready` did not announce
    * support for them. Otherwise the message is in `pending` at once.
    */
   send: (
     sessionId: bigint,
     text: string,
     modelOverride?: ModelOverride,
-    imageIds?: readonly string[],
-    images?: readonly SentImage[],
+    attached?: Attachments,
   ) => boolean;
   /**
    * The messages sent from this page that wait for their event, or failed,
@@ -429,6 +487,8 @@ export interface Engine {
    * unpairs it. Absent while the engine, as last connected, takes no images.
    */
   uploadImage?: (image: Blob) => Promise<string>;
+  /** Uploads one file as `uploadImage` does an image. */
+  uploadFile?: (file: SentFile) => Promise<string>;
   decide: (approvalId: bigint, approve: boolean) => void;
   /**
    * Asks the engine to stop the AI turn that `ai_started` event `turn`
@@ -516,6 +576,16 @@ export interface Engine {
    * the device like any other request; other failures leave `error` alone.
    */
   history?: (sessionId: bigint, page: HistoryPage) => Promise<ChatHistory>;
+  /**
+   * Searches the messages of the open chats, from the newest one or on from
+   * the `next` of the page before. Rejects as `history` does; an engine from
+   * before message search answers 404. Absent in older fixtures.
+   */
+  searchMessages?: (
+    query: string,
+    before: bigint | null,
+    signal: AbortSignal,
+  ) => Promise<MessagePage>;
   /**
    * Tells the account's other devices, in a moment, that this one showed the
    * messages up to `mark`; again after a reconnect if it could not. Failures

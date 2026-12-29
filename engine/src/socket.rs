@@ -47,7 +47,8 @@
 //! and Fast mode override, or the one account it pins, applies to its turn
 //! only (see [`crate::ai`]); `Ready` says that this engine honors a pinned
 //! account (`chat_account_override`) and takes messages with images
-//! (`chat_images`), which name uploads of this device (module `images`). An
+//! (`chat_images`) and files (`chat_files`), which name uploads of this
+//! device (modules `images` and `files`). An
 //! override that [`ModelOverride::new`] refuses (for example a model that
 //! looks like a credential, an effort its provider lacks, or Fast mode on a
 //! model without it), or any in a group chat, whose bots always answer with
@@ -217,6 +218,7 @@ impl Connection {
             cursor: self.cursor,
             chat_account_override: true,
             chat_images: true,
+            chat_files: true,
         }))
         .await?;
         self.probe().await?;
@@ -393,7 +395,10 @@ impl Connection {
                     .transpose()?;
                 let message = chat::Message {
                     text: &send.text,
-                    uploads: &send.image_ids,
+                    uploads: chat::Uploads {
+                        images: &send.image_ids,
+                        files: &send.file_ids,
+                    },
                     model: model.as_ref(),
                 };
                 let action = state

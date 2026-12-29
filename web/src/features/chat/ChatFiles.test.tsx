@@ -1,0 +1,330 @@
+import { create } from "@bufbuild/protobuf";
+import {
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import type { Bot, ChatEvent, Engine, PendingSend } from "../connection";
+import type { AskRequest } from "./asking/types";
+import { Conversation } from "./Conversation";
+import { NewChat } from "./NewChat";
+
+const bot: Bot = { id: 1, name: "Scout", sessionId: 10n };
+
+function engineWith(overrides: Partial<Engine> = {}): Engine {
+  return {
+    status: "online",
+    error: null,
+    deviceId: 3n,
+    key: "",
+    bots: [bot],
+    nodes: [],
+    defaultBrowser: false,
+    devices: [],
+    events: [],
+    pair: vi.fn(),
+    disconnect: vi.fn(),
+    send: vi.fn(() => true),
+    decide: vi.fn(),
+    cancel: vi.fn(() => Promise.resolve(true)),
+    grant: vi.fn(),
+    revoke: vi.fn(),
+    createBot: vi.fn(),
+    refresh: vi.fn(),
+    uploadImage: vi.fn(),
+    uploadFile: vi.fn(),
+    ...overrides,
+  };
+}
+
+const sent = (cursor: bigint, fileCount: number, text = ""): ChatEvent =>
+  create(EventSchema, {
+    cursor,
+    kind: "user",
+    botId: 1n,
+    sessionId: 10n,
+    actorId: 3n,
+    text,
+    fileCount,
+  });
+
+const log = () => screen.getByRole("log", { name: "Conversation with Scout" });
+
+describe("dropping files on a chat", () => {
+  const dataTransfer = (name = "notes.txt") => ({
+    files: [new File(["a"], name)],
+    types: ["Files"],
+    dropEffect: "none",
+  });
+  const overlay = () => screen.queryByText("Drop to attach");
+
+  it("takes them anywhere on the pane and says so while they are held", async () => {
+    render(<Conversation engine={engineWith()} bot={bot} />);
+    fireEvent.dragOver(log(), { dataTransfer: dataTransfer() });
+    expect(overlay()).toBeInTheDocument();
+    fireEvent.drop(log(), { dataTransfer: dataTransfer() });
+    expect(overlay()).toBeNull();
+    expect(
+      await screen.findByRole("button", { name: "Remove notes.txt" }),
+    ).toBeEnabled();
+  });
+
+  it("takes them on a new chat's page too, away from its message field", async () => {
+    render(
+      <NewChat
+        engine={engineWith()}
+        draft={{
+          to: [1],
+          sending: false,
+          message: null,
+          problem: null,
+          send: vi.fn(),
+          choose: vi.fn(),
+        }}
+        to={[1]}
+        lead={bot}
+        drafts={new Map()}
+        ai={{ state: null, reload: vi.fn(), applyBot: vi.fn() }}
+        models={{ get: vi.fn(), set: vi.fn() }}
+        people={null}
+        navigation={null}
+        autoFocus={false}
+        wide
+        onChoose={vi.fn()}
+      />,
+    );
+    const heading = screen.getByRole("heading", { name: "New chat" });
+    fireEvent.dragOver(heading, { dataTransfer: dataTransfer() });
+    expect(overlay()).toBeInTheDocument();
+    fireEvent.drop(heading, { dataTransfer: dataTransfer() });
+    expect(
+      await screen.findByRole("button", { name: "Remove notes.txt" }),
+    ).toBeEnabled();
+  });
+
+  it("leaves text, other places, and an open dialog alone", () => {
+    render(<Conversation engine={engineWith()} bot={bot} />);
+    const text = { files: [], types: ["text/plain"] };
+    expect(fireEvent.dragOver(log(), { dataTransfer: text })).toBe(true);
+    expect(overlay()).toBeNull();
+
+    const refused = (target: Element) => {
+      const transfer = dataTransfer();
+      const over = createEvent.dragOver(target, { dataTransfer: transfer });
+      fireEvent(target, over);
+      // The window keeps the browser from opening it, and takes nothing.
+      expect(over.defaultPrevented).toBe(true);
+      expect(transfer.dropEffect).toBe("none");
+      fireEvent.drop(target, { dataTransfer: dataTransfer() });
+      expect(overlay()).toBeNull();
+      expect(screen.queryByText("notes.txt")).toBeNull();
+    };
+    refused(document.body);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    refused(log());
+    dialog.remove();
+  });
+
+  it("gives a question's file field its own, not the message too", async () => {
+    const request: AskRequest = {
+      request_id: "7",
+      session_id: "10",
+      bot_id: "1",
+      asked_at: 0,
+      prompt: {
+        title: "Log",
+        presentation: "form",
+        questions: [{ id: "log", type: "file", title: "Which log?" }],
+      },
+    } as unknown as AskRequest;
+    render(
+      <Conversation
+        engine={engineWith()}
+        bot={bot}
+        asking={{
+          requests: [request],
+          missed: new Set(),
+          reload: vi.fn(),
+          submit: vi.fn(),
+        }}
+      />,
+    );
+    const target = screen.getByRole("button", { name: "Choose file" });
+    fireEvent.dragOver(target, { dataTransfer: dataTransfer() });
+    expect(overlay()).toBeNull();
+    fireEvent.drop(target, { dataTransfer: dataTransfer() });
+    // In the question alone, whose field also has a way to remove it.
+    await screen.findByText("Text the bot gets");
+    expect(screen.getAllByRole("button", { name: /^Remove/u })).toHaveLength(1);
+    expect(screen.queryByRole("list", { name: /to send$/u })).toBeNull();
+  });
+});
+
+describe("files of a message", () => {
+  const answer = {
+    files: [
+      { name: "보고서.pdf", type: "pdf", bytes: 3_565_158, truncated: true },
+      { name: "a.csv", type: "csv", bytes: 12, truncated: false },
+    ],
+  };
+  // Offline, a chat with a key asks for nothing but its files.
+  const offline = (overrides: Partial<Engine>) =>
+    engineWith({ status: "offline", ...overrides });
+  const fetched: string[] = [];
+  let fail = false;
+
+  beforeEach(() => {
+    fetched.length = 0;
+    fail = false;
+    vi.stubGlobal("fetch", (path: string) => {
+      if (path.startsWith("/api/chat/files/")) fetched.push(path);
+      return Promise.resolve(
+        fail
+          ? new Response(`{"error":"unavailable"}`, { status: 503 })
+          : new Response(
+              /\/\d+\/\d+$/u.test(path) ? "original" : JSON.stringify(answer),
+            ),
+      );
+    });
+  });
+
+  it("shows them once read, keeps them, and saves the original", async () => {
+    const user = userEvent.setup();
+    const saved: { name: string; blob: Blob }[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      const blob = made.mock.lastCall?.[0];
+      if (blob !== undefined) saved.push({ name: this.download, blob });
+    });
+    const made = vi.fn<(blob: Blob) => string>(() => "blob:x");
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: made, revokeObjectURL: vi.fn() }),
+    );
+    const engine = offline({ key: "ab", events: [sent(901n, 2)] });
+    const { unmount } = render(<Conversation engine={engine} bot={bot} />);
+    const group = within(log()).getByRole("group", { name: "2 files" });
+    expect(within(group).getAllByRole("button")).toHaveLength(2);
+    const chip = await within(group).findByRole("button", {
+      name: "Download 보고서.pdf 3.4 MB",
+    });
+    expect(group).toHaveTextContent(
+      "Only the first part of the text of 보고서.pdf goes to the AI.",
+    );
+    await user.click(chip);
+    await waitFor(() => {
+      expect(saved).toHaveLength(1);
+    });
+    expect(saved[0]?.name).toBe("보고서.pdf");
+    expect(await saved[0]?.blob.text()).toBe("original");
+    expect(fetched).toEqual(["/api/chat/files/901", "/api/chat/files/901/0"]);
+
+    // Coming back to the chat asks for nothing again.
+    unmount();
+    render(<Conversation engine={engine} bot={bot} />);
+    expect(screen.getByText("보고서.pdf")).toBeInTheDocument();
+    expect(fetched).toHaveLength(2);
+  });
+
+  it("offers to read them again after a failure", async () => {
+    fail = true;
+    const user = userEvent.setup();
+    render(
+      <Conversation
+        engine={offline({ key: "ab", events: [sent(902n, 2)] })}
+        bot={bot}
+      />,
+    );
+    const [retry] = await screen.findAllByRole("button", { name: /Retry$/u });
+    fail = false;
+    await user.click(retry ?? document.body);
+    expect(await screen.findByText("a.csv")).toBeInTheDocument();
+  });
+
+  it("tells the user of the app that it cannot save files", async () => {
+    vi.stubGlobal("isTauri", true);
+    const user = userEvent.setup();
+    render(
+      <Conversation
+        engine={offline({ key: "ab", events: [sent(903n, 2)] })}
+        bot={bot}
+      />,
+    );
+    await user.click(
+      await screen.findByRole("button", { name: /^Download a\.csv/u }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Open Croffle in a browser to download it.",
+    );
+    expect(fetched).toEqual(["/api/chat/files/903"]);
+  });
+
+  it("shows its own files at once and asks for none once confirmed", () => {
+    const pending: PendingSend = {
+      id: 2n ** 62n + 1n,
+      sessionId: 10n,
+      text: "",
+      images: [],
+      imageCount: 0,
+      files: [{ name: "main.rs", type: "text", data: new Blob(["fn"]) }],
+      sentAtMs: Date.now(),
+      state: "sending",
+      problem: null,
+    };
+    const engine = offline({ key: "ab", pending: [pending] });
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    const chip = () => within(log()).getByRole("button", { name: /main\.rs/u });
+    const shown = chip();
+    expect(shown).toHaveAccessibleName("Download main.rs 2 bytes");
+    rerender(
+      <Conversation
+        engine={{
+          ...engine,
+          events: [sent(904n, 1)],
+          pending: [],
+          confirmed: new Map([["904", String(pending.id)]]),
+        }}
+        bot={bot}
+      />,
+    );
+    expect(chip()).toBe(shown);
+    expect(fetched).toEqual([]);
+  });
+
+  it("copies the names of files alone, and only the words beside files", async () => {
+    const user = userEvent.setup();
+    render(
+      <Conversation
+        engine={offline({
+          key: "ab",
+          events: [sent(905n, 2), sent(906n, 2, "Compare these")],
+        })}
+        bot={bot}
+      />,
+    );
+    const write = vi.spyOn(navigator.clipboard, "writeText");
+    const copy = async (target: Element) => {
+      fireEvent.contextMenu(target);
+      await user.click(screen.getByRole("menuitem", { name: "Copy message" }));
+    };
+    const [alone, beside] = await screen.findAllByRole("button", {
+      name: /a\.csv/u,
+    });
+    await copy(alone ?? document.body);
+    expect(write).toHaveBeenLastCalledWith("보고서.pdf\na.csv");
+    fireEvent.contextMenu(beside ?? document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+    await copy(screen.getByText("Compare these"));
+    expect(write).toHaveBeenLastCalledWith("Compare these");
+  });
+});

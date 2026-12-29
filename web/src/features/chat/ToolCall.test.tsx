@@ -544,6 +544,7 @@ describe("ToolCall", () => {
     ["/browser type", "Typed on the web page"],
     ["/browser@7 select", "Chose an option on the web page"],
     ["/browser steps", "Worked on the web page"],
+    ["/browser script", "Ran a browser script"],
     ["/browser new_tab", "Opened a browser tab"],
   ])("names what %s did without its input or answer", (action, line) => {
     expectPlain(

@@ -71,8 +71,14 @@ pub const MAX_CREATED_AT_MS: i64 = 8_640_000_000_000_000;
 /// [`v1::Event::image_count`].
 pub const MAX_CHAT_IMAGES: usize = 6;
 
-/// Length of each of [`v1::SendChat::image_ids`], in bytes.
-pub const IMAGE_ID_BYTES: usize = 32;
+/// Most images and files of one message together:
+/// [`v1::SendChat::image_ids`] with [`v1::SendChat::file_ids`], and
+/// [`v1::Event::image_count`] with [`v1::Event::file_count`].
+pub const MAX_CHAT_ATTACHMENTS: usize = 6;
+
+/// Length of each of [`v1::SendChat::image_ids`] and
+/// [`v1::SendChat::file_ids`], in bytes.
+pub const UPLOAD_ID_BYTES: usize = 32;
 
 /// [`v1::Event::kind`] of a gallery the AI shows.
 pub const ASSISTANT_IMAGES: &str = "assistant_images";
@@ -100,7 +106,7 @@ pub enum WireError {
     /// [`v1::Hello::protocol_version`] is zero.
     ZeroProtocolVersion,
     /// A text field that must not be empty is empty; the text of a
-    /// [`v1::SendChat`] may be when it has images.
+    /// [`v1::SendChat`] may be when it has images or files.
     EmptyChatText,
     /// A text field is longer than [`MAX_CHAT_TEXT_BYTES`].
     ChatTextTooLong {
@@ -110,7 +116,7 @@ pub enum WireError {
     /// The named schema field breaks its rule: a non-positive required ID, a
     /// negative optional ID or cursor, an event time out of range, or a
     /// malformed key, kind, code, provider, model, effort, saved-model flag,
-    /// fast mode, account, image ID list, or image count.
+    /// fast mode, account, image or file ID list, or image or file count.
     InvalidField(&'static str),
 }
 
@@ -186,8 +192,13 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
         }
         Some(Payload::SendChat(send)) => {
             check(send.session_id > 0, "session_id")?;
-            check(are_image_ids(&send.image_ids), "image_ids")?;
-            if send.image_ids.is_empty() {
+            check(are_upload_ids(&send.image_ids), "image_ids")?;
+            check(
+                are_upload_ids(&send.file_ids)
+                    && send.image_ids.len() + send.file_ids.len() <= MAX_CHAT_ATTACHMENTS,
+                "file_ids",
+            )?;
+            if send.image_ids.is_empty() && send.file_ids.is_empty() {
                 required_text(&send.text)?;
             } else {
                 bounded_text(&send.text)?;
@@ -255,6 +266,16 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
                 },
                 "image_count",
             )?;
+            // `images` is at most MAX_CHAT_IMAGES here.
+            check(
+                match event.kind.as_str() {
+                    "user" => {
+                        event.file_count as usize <= MAX_CHAT_ATTACHMENTS.saturating_sub(images)
+                    }
+                    _ => event.file_count == 0,
+                },
+                "file_count",
+            )?;
             check(event.call_id >= 0, "call_id")?;
             bounded_text(&event.text)
         }
@@ -318,14 +339,14 @@ fn is_key(key: &str) -> bool {
     (1..=MAX_KEY_BYTES).contains(&key.len()) && is_hex(key)
 }
 
-/// At most [`MAX_CHAT_IMAGES`] distinct IDs of [`IMAGE_ID_BYTES`] lowercase
-/// hexadecimal characters.
-fn are_image_ids(ids: &[String]) -> bool {
-    ids.len() <= MAX_CHAT_IMAGES
+/// At most [`MAX_CHAT_ATTACHMENTS`] distinct IDs of [`UPLOAD_ID_BYTES`]
+/// lowercase hexadecimal characters.
+fn are_upload_ids(ids: &[String]) -> bool {
+    ids.len() <= MAX_CHAT_ATTACHMENTS
         && ids
             .iter()
             .enumerate()
-            .all(|(i, id)| id.len() == IMAGE_ID_BYTES && is_hex(id) && !ids[..i].contains(id))
+            .all(|(i, id)| id.len() == UPLOAD_ID_BYTES && is_hex(id) && !ids[..i].contains(id))
 }
 
 fn is_hex(text: &str) -> bool {
@@ -377,20 +398,26 @@ mod tests {
             text: "hi".to_owned(),
             model_override: Some(choice),
             image_ids: Vec::new(),
+            file_ids: Vec::new(),
         }))
     }
 
     fn send_images(text: &str, image_ids: Vec<String>) -> Envelope {
+        send_files(text, image_ids, Vec::new())
+    }
+
+    fn send_files(text: &str, image_ids: Vec<String>, file_ids: Vec<String>) -> Envelope {
         envelope(Payload::SendChat(SendChat {
             session_id: 1,
             text: text.to_owned(),
             model_override: None,
             image_ids,
+            file_ids,
         }))
     }
 
-    /// `count` distinct image IDs.
-    fn image_ids(count: usize) -> Vec<String> {
+    /// `count` distinct upload IDs.
+    fn upload_ids(count: usize) -> Vec<String> {
         (0..count).map(|i| format!("{i:032x}")).collect()
     }
 
@@ -399,6 +426,16 @@ mod tests {
             kind: kind.to_owned(),
             text: String::new(),
             image_count,
+            ..event()
+        }))
+    }
+
+    fn event_files(kind: &str, image_count: u32, file_count: u32) -> Envelope {
+        envelope(Payload::Event(Event {
+            kind: kind.to_owned(),
+            text: String::new(),
+            image_count,
+            file_count,
             ..event()
         }))
     }
@@ -457,6 +494,7 @@ mod tests {
             created_at_ms: 1_797_759_000_000,
             image_count: 0,
             call_id: 0,
+            file_count: 0,
         }
     }
 
@@ -601,35 +639,51 @@ mod tests {
                     text: "hi".to_owned(),
                     model_override: None,
                     image_ids: Vec::new(),
+                    file_ids: Vec::new(),
                 })),
                 invalid("session_id"),
             ),
             (send_images("", Vec::new()), Err(WireError::EmptyChatText)),
-            (send_images("", image_ids(1)), Ok(())),
-            (send_images("hi", image_ids(MAX_CHAT_IMAGES)), Ok(())),
+            (send_images("", upload_ids(1)), Ok(())),
+            (send_images("hi", upload_ids(MAX_CHAT_IMAGES)), Ok(())),
             (
-                send_images("hi", image_ids(MAX_CHAT_IMAGES + 1)),
+                send_images("hi", upload_ids(MAX_CHAT_IMAGES + 1)),
                 invalid("image_ids"),
             ),
             (
-                send_images("hi", vec!["a".repeat(IMAGE_ID_BYTES); 2]),
+                send_images("hi", vec!["a".repeat(UPLOAD_ID_BYTES); 2]),
                 invalid("image_ids"),
             ),
             (
-                send_images("hi", vec!["a".repeat(IMAGE_ID_BYTES - 1)]),
+                send_images("hi", vec!["a".repeat(UPLOAD_ID_BYTES - 1)]),
                 invalid("image_ids"),
             ),
             (
-                send_images("hi", vec!["a".repeat(IMAGE_ID_BYTES + 1)]),
+                send_images("hi", vec!["a".repeat(UPLOAD_ID_BYTES + 1)]),
                 invalid("image_ids"),
             ),
             (
-                send_images("hi", vec!["A".repeat(IMAGE_ID_BYTES)]),
+                send_images("hi", vec!["A".repeat(UPLOAD_ID_BYTES)]),
                 invalid("image_ids"),
             ),
             (send_images("hi", vec![String::new()]), invalid("image_ids")),
+            (send_files("", Vec::new(), upload_ids(1)), Ok(())),
+            (send_files("hi", Vec::new(), upload_ids(6)), Ok(())),
+            (send_files("hi", upload_ids(4), upload_ids(2)), Ok(())),
             (
-                send_images(&"a".repeat(MAX_CHAT_TEXT_BYTES + 1), image_ids(1)),
+                send_files("hi", upload_ids(4), upload_ids(3)),
+                invalid("file_ids"),
+            ),
+            (
+                send_files("hi", Vec::new(), vec!["a".repeat(UPLOAD_ID_BYTES); 2]),
+                invalid("file_ids"),
+            ),
+            (
+                send_files("hi", Vec::new(), vec!["A".repeat(UPLOAD_ID_BYTES)]),
+                invalid("file_ids"),
+            ),
+            (
+                send_images(&"a".repeat(MAX_CHAT_TEXT_BYTES + 1), upload_ids(1)),
                 Err(WireError::ChatTextTooLong {
                     len: MAX_CHAT_TEXT_BYTES + 1,
                 }),
@@ -825,6 +879,14 @@ mod tests {
             (event_images("assistant_images", 7), invalid("image_count")),
             (event_images("assistant", 1), invalid("image_count")),
             (event_images("ai_tool", 1), invalid("image_count")),
+            (event_files("user", 0, 6), Ok(())),
+            (event_files("user", 6, 0), Ok(())),
+            (event_files("user", 2, 4), Ok(())),
+            (event_files("user", 3, 4), invalid("file_count")),
+            (event_files("user", 6, u32::MAX), invalid("file_count")),
+            (event_files("import_user", 0, 1), invalid("file_count")),
+            (event_files("assistant_images", 1, 1), invalid("file_count")),
+            (event_files("assistant", 0, 1), invalid("file_count")),
             (event_call(i64::MAX), Ok(())),
             (event_call(-1), invalid("call_id")),
             (
@@ -845,6 +907,7 @@ mod tests {
                     cursor: 0,
                     chat_account_override: true,
                     chat_images: true,
+                    chat_files: true,
                 })),
                 Ok(()),
             ),
@@ -854,6 +917,7 @@ mod tests {
                     cursor: 0,
                     chat_account_override: false,
                     chat_images: false,
+                    chat_files: false,
                 })),
                 Ok(()),
             ),
@@ -863,6 +927,7 @@ mod tests {
                     cursor: 0,
                     chat_account_override: true,
                     chat_images: true,
+                    chat_files: true,
                 })),
                 invalid("device_id"),
             ),
@@ -872,6 +937,7 @@ mod tests {
                     cursor: -1,
                     chat_account_override: true,
                     chat_images: true,
+                    chat_files: true,
                 })),
                 invalid("cursor"),
             ),
@@ -899,10 +965,10 @@ mod tests {
             created_at_ms: -1,
             image_count: u32::MAX,
             call_id: -1,
+            file_count: u32::MAX,
         }));
-        // Negative IDs and times and this many images are invalid but encode
-        // to the longest varints, so this bounds the size of every valid
-        // event.
+        // Negative IDs and times and these counts are invalid but encode to
+        // the longest varints, so this bounds the size of every valid event.
         assert!(largest.encoded_len() < MAX_ENVELOPE_BYTES);
 
         let with_text = |text: String| envelope(Payload::Event(Event { text, ..event() }));
@@ -928,7 +994,8 @@ mod tests {
                 account_id: Some(MAX_ACCOUNT_ID),
                 ..chat_model("claude", &"m".repeat(MAX_MODEL_BYTES))
             }),
-            image_ids: image_ids(MAX_CHAT_IMAGES),
+            image_ids: upload_ids(MAX_CHAT_ATTACHMENTS),
+            file_ids: Vec::new(),
         }));
         let bytes = encode_envelope(&largest).expect("largest send chat encodes");
         assert!(bytes.len() < MAX_ENVELOPE_BYTES);

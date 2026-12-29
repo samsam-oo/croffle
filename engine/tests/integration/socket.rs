@@ -90,6 +90,7 @@ fn send_chat(session_id: i64, text: &str) -> Payload {
         text: text.to_owned(),
         model_override: None,
         image_ids: Vec::new(),
+        file_ids: Vec::new(),
     })
 }
 
@@ -501,6 +502,7 @@ async fn malformed_frames_end_the_connection() {
                 cursor: 0,
                 chat_account_override: true,
                 chat_images: true,
+                chat_files: true,
             }))
             .into(),
         ),
@@ -730,8 +732,8 @@ async fn chat_streams_and_replays_across_devices() {
     assert_eq!(ready.device_id, first.id);
     // The engine takes a conversation's account choice; clients may offer it.
     assert!(ready.chat_account_override, "{ready:?}");
-    // So may images.
-    assert!(ready.chat_images, "{ready:?}");
+    // So may images and files.
+    assert!(ready.chat_images && ready.chat_files, "{ready:?}");
     // Only the explicit creation reaches the live socket and the next replay.
     let session_id = create_bot(addr, &first.key, "Atlas").await;
     assert!(session_id > 0);
@@ -1072,6 +1074,7 @@ async fn bots_without_an_ai_fail_unanswered() {
             text: text.to_owned(),
             model_override: model,
             image_ids: Vec::new(),
+            file_ids: Vec::new(),
         }))
         .await;
         let frames = a.until(is_kind("ai_failed")).await;
@@ -1190,6 +1193,7 @@ async fn fresh_connections_load_only_the_recent_tail() {
                     created_at_ms: 0,
                     image_count: 0,
                     call_id: 0,
+                    file_count: 0,
                 },
             )
             .await

@@ -1861,6 +1861,7 @@ describe("resizing the small viewer", () => {
     await startPreview(user);
     expect(width()).toBe(416);
 
+    openChat(2n);
     rerender(panel(engine, 2n));
     await startPreview(user);
     expect(width()).toBe(320);

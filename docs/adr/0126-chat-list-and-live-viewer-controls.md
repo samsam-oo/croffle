@@ -26,6 +26,11 @@
   too. As drafted, it gets the six seconds, the strip and the pause of item 4;
   what a notice says after "Undo" goes after three seconds. The text below is
   unchanged.
+- Note (2026-12-29, owner-directed, later): the archive notice goes away after
+  2.5 seconds instead of six. Organize keeps the six seconds of item 4. The
+  strip runs for as long as its notice, and the pause stays.
+- Note (2026-12-29): proposed [0319](0319-suggest-a-reload-after-an-update.md)
+  adds a notice below that of item 4, which stays until dismissed.
 - Note (2026-12-26): proposed [0169](0169-unread-messages-on-folders.md)
   replaces only the chat count in item 3 with an unread message count.
 - Superseded in part by [0300](0300-calm-floating-chat-layout.md) (proposed):

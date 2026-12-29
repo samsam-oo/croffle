@@ -132,9 +132,9 @@ impl Access {
     pub(crate) fn of(action: &str, focus: &Focus) -> Self {
         let used = match action.split_once(char::is_whitespace) {
             Some((
-                verb @ ("/doc" | "/thread" | "/history" | "/task" | "/schedule" | "/skill"
-                | "/nodes" | "/bots" | "/notify" | "/friends" | "/mcp" | "/discord"
-                | "/slack" | "/webhook" | "/job"),
+                verb @ ("/doc" | "/thread" | "/history" | "/files" | "/task" | "/schedule"
+                | "/skill" | "/nodes" | "/bots" | "/notify" | "/friends" | "/mcp"
+                | "/discord" | "/slack" | "/webhook" | "/job"),
                 body,
             )) => structured(verb, body, focus),
             Some(("/manage" | "/secrets", _)) => None,
@@ -215,6 +215,7 @@ fn structured(verb: &str, body: &str, focus: &Focus) -> Option<Vec<Use>> {
         ),
         "/thread" => (Lane::Verb("/doc"), &["read"]),
         "/history" => (Lane::Verb("/history"), &["search", "read", "recall"]),
+        "/files" => (Lane::Verb("/files"), &["list", "read"]),
         "/task" => (Lane::Verb("/task"), &["list", "read"]),
         "/schedule" => (Lane::Verb("/schedule"), &["now", "list"]),
         "/skill" => (Lane::Verb("/skill"), &["list", "read"]),
@@ -290,7 +291,7 @@ mod tests {
         assert!(of(two).conflicts(&of(one)), "{two:?} then {one:?}");
     }
 
-    const READS: [&str; 18] = [
+    const READS: [&str; 19] = [
         "/read@3 a.txt",
         "/read a.txt",
         "/run@3 git status --short",
@@ -299,6 +300,7 @@ mod tests {
         r#"/doc {"op":"search","q":"tea"}"#,
         r#"/thread {"op":"read"}"#,
         r#"/history {"op":"recall","q":"tea"}"#,
+        r#"/files {"op":"read","id":"42/0"}"#,
         r#"/task {"op":"list"}"#,
         r#"/schedule {"op":"now"}"#,
         r#"/skill {"op":"read","name":"ask"}"#,

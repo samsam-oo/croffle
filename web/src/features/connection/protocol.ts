@@ -22,12 +22,18 @@ export const PROTOCOL = "croffle.v1";
 export const MAX_FRAME_BYTES = 64 * 1024;
 /** Largest chat text in UTF-8 bytes. */
 export const MAX_TEXT_BYTES = 16384;
-/** Most images of one message, and of one gallery the AI shows. */
+/** Most images of one gallery the AI shows, and images and files of a message. */
 export const MAX_IMAGES = 6;
 /** Largest image file. */
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 /** Largest size of a message's image files together. */
 export const MAX_IMAGES_BYTES = 8 * 1024 * 1024;
+/** Largest text of a file; for text and CSV, that is the file itself. */
+export const MAX_FILE_TEXT_BYTES = 1024 * 1024;
+/** Largest Excel or PDF file. */
+export const MAX_FILE_BYTES = 10 * 1024 * 1024;
+/** Longest file name, in code points. */
+export const MAX_FILE_NAME = 128;
 /**
  * Latest Unix millisecond a `Date` holds: the bound of `Event.created_at_ms`
  * and of every engine time.
@@ -53,7 +59,7 @@ export const EFFORT = /^[a-z][a-z0-9_-]{0,31}$/u;
 const KEY = /^[0-9a-f]{1,128}$/;
 const TOKEN = /^[0-9a-f]{64}$/i;
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
-const IMAGE_ID = /^[0-9a-f]{32}$/;
+const UPLOAD_ID = /^[0-9a-f]{32}$/;
 const PAIR = "#pair=";
 const CONNECT = "#connect=";
 
@@ -76,17 +82,24 @@ export function isChatText(text: string): boolean {
   );
 }
 
-/** Whether `id` has the shape of an uploaded image's ID. */
-export function isImageId(id: string): boolean {
-  return IMAGE_ID.test(id);
+/** Whether `id` has the shape of an uploaded image's or file's ID. */
+export function isUploadId(id: string): boolean {
+  return UPLOAD_ID.test(id);
 }
 
-/** Whether `ids` may be sent as `SendChat.image_ids`; none may be. */
-export function isImageIds(ids: readonly string[]): boolean {
+/**
+ * Whether the IDs may be sent as `SendChat.image_ids` and `file_ids`; none
+ * may be.
+ */
+export function areUploadIds(
+  imageIds: readonly string[],
+  fileIds: readonly string[],
+): boolean {
   return (
-    ids.length <= MAX_IMAGES &&
-    ids.every(isImageId) &&
-    new Set(ids).size === ids.length
+    imageIds.length + fileIds.length <= MAX_IMAGES &&
+    [imageIds, fileIds].every(
+      (ids) => ids.every(isUploadId) && new Set(ids).size === ids.length,
+    )
   );
 }
 
@@ -102,6 +115,17 @@ export function isImageCount(kind: string, count: number): boolean {
     default:
       return count === 0;
   }
+}
+
+/** Whether an event of `kind` with `images` images may have `count` files. */
+export function isFileCount(
+  kind: string,
+  images: number,
+  count: number,
+): boolean {
+  return kind === "user"
+    ? count >= 0 && images + count <= MAX_IMAGES
+    : count === 0;
 }
 
 /** Whether `value` has the shape of an effort level; never Auto. */
@@ -156,18 +180,21 @@ export function authenticateFrame(key: string, cursor: bigint) {
 /**
  * A `SendChat` frame; without `modelOverride` the field stays absent, and
  * so do the override's `effort`, `use_saved_model`, `fast`, and
- * `account_id` when not given. `imageIds` are of uploaded images, in order.
+ * `account_id` when not given. `imageIds` and `fileIds` are of uploaded
+ * images and files, in order.
  */
 export function sendChatFrame(
   sessionId: bigint,
   text: string,
   modelOverride?: ModelOverride,
   imageIds: readonly string[] = [],
+  fileIds: readonly string[] = [],
 ) {
   const value = create(SendChatSchema, {
     sessionId,
     text,
     imageIds: [...imageIds],
+    fileIds: [...fileIds],
   });
   if (modelOverride !== undefined) {
     value.modelOverride = create(ChatModelSchema, {
@@ -236,7 +263,8 @@ function valid(payload: Payload): boolean {
         event.actorId > 0n &&
         event.createdAtMs >= 0n &&
         event.createdAtMs <= MAX_TIME_MS &&
-        isImageCount(event.kind, event.imageCount)
+        isImageCount(event.kind, event.imageCount) &&
+        isFileCount(event.kind, event.imageCount, event.fileCount)
       );
     }
     case "ready":

@@ -72,10 +72,10 @@
 //! runs. The log is read from its end at startup, so nothing is ever sent
 //! for anything earlier.
 //!
-//! Other Inbox activity (social items, actionable failures and secure form
-//! dispatches) uses fixed text and an open-only `inbox` target. No
-//! WebSocket receipt covers those occurrences. Foreground views and the
-//! pairing's delivery policy apply to every transport, not to the feed.
+//! Other Inbox activity (social items and actionable failures) uses fixed
+//! text and an open-only `inbox` target. No WebSocket receipt covers those
+//! occurrences. Foreground views and the pairing's delivery policy apply to
+//! every transport, not to the feed. Vault dispatches are in the feed only.
 //!
 //! A Mac or legacy device that has the event already gets no gateway
 //! notification. Mobile shells set `push_only: true` when registering:
@@ -808,7 +808,7 @@ impl Service {
                 }
                 (
                     extras::KIND,
-                    Either::Right(async move { Ok(extras::alert(binding, &item.id)) }),
+                    Either::Right(async move { Ok(extras::alert(binding)) }),
                 )
             }
         };

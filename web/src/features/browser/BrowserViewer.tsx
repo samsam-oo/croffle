@@ -206,7 +206,8 @@ function controlLabel({ control, settling }: BrowserState): string {
  * back, or takes back the request for it. Unmounting ends the connection. A
  * lost one is not resumed by itself. The parent remounts it (through `key`)
  * for a new session, bot, or browser, and takes it away once the engine ended
- * it because nobody used the browser (`onIdle`).
+ * it because nobody used the browser (`onIdle`). `onUse` hears of all that the
+ * engine counts as use: opening it, control, and input.
  *
  * An empty tab shows a start screen instead. Its page gets no input: there,
  * the address is what the user can enter something in.
@@ -219,11 +220,13 @@ export function BrowserViewer({
   expanded,
   onRetry,
   onIdle,
+  onUse,
 }: ViewerProps & {
   readonly bot: Bot;
   /** Null for the default browser. */
   readonly nodeId: number | null;
   readonly onIdle: () => void;
+  readonly onUse?: () => void;
 }) {
   const botId = bot.id;
   const hintId = useId();
@@ -286,6 +289,7 @@ export function BrowserViewer({
   }
 
   const onEnded = useEffectEvent(onIdle);
+  const onUsed = useEffectEvent(() => onUse?.());
   useEffect(() => {
     const opened = openBrowser({
       nodeId,
@@ -295,6 +299,9 @@ export function BrowserViewer({
       onState: setState,
       onIdle: () => {
         onEnded();
+      },
+      onUse: () => {
+        onUsed();
       },
     });
     session.current = opened;

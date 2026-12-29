@@ -17,13 +17,15 @@
 //! [`crate::browser`]),
 //! `GET /api/sessions/{id}/screenshots` (see `screenshots.rs`),
 //! `POST /api/chat/images` and `GET /api/chat/images/{cursor}/{index}` (see
-//! `images.rs`),
+//! `images.rs`), `POST /api/chat/files`, `GET /api/chat/files/{cursor}` and
+//! `GET /api/chat/files/{cursor}/{index}` (see `files.rs`),
 //! `GET /api/devices`
 //! and `POST /api/devices/{id}/revoke`, `POST /api/chat/history` (see
 //! [`crate::api`]), `GET`/`POST /api/chat/tree` (see `chat/tree.rs`),
 //! `POST /api/chat/context`, `POST /api/chat/compact` and
 //! `POST /api/chat/context/settings` (see `ai/compact/api.rs`),
 //! `POST /api/chat/read` (see `chat/read.rs`),
+//! `POST /api/chat/search` (see `chat/search.rs`),
 //! `GET`/`POST /api/telemetry` and `POST /api/telemetry/report` (see
 //! [`crate::telemetry`]), `GET`/`POST /api/notifications`, `/api/notifications/web`,
 //! `GET /api/notifications/binding` and `POST /api/notifications/preview`
@@ -66,6 +68,7 @@
 //! form of `/oauth/token`, and the picture of `POST /api/chat/images`
 //! (bounded by `images::MAX_BYTES`) included, accept a request body, bounded by
 //! [`MAX_JSON_BYTES`] except for `/api/documents`, bounded by [`MAX_DOCUMENT_BYTES`],
+//! `/api/chat/files`, bounded by `files::MAX_BODY`,
 //! `/api/bots/profile`, bounded by [`MAX_BOT_PROFILE_BYTES`],
 //! `/api/bots/import`, bounded by [`MAX_BOT_IMPORT_BYTES`],
 //! `/api/manage`, bounded by [`MAX_MANAGE_BYTES`],
@@ -113,8 +116,8 @@
 //! run any of these, bounded by [`MANAGE_TIMEOUT`], `POST /mcp`, bounded
 //! by [`CONNECT_TIMEOUT`], `POST /api/vault/requests`, which can wait for
 //! password managers, bounded by [`SECRET_REQUESTS_TIMEOUT`], and
-//! `POST /api/chat/images`, whose picture can take long on a slow network,
-//! bounded by [`IMAGE_TIMEOUT`].
+//! `POST /api/chat/images` and `POST /api/chat/files`, whose upload can take
+//! long on a slow network, bounded by [`IMAGE_TIMEOUT`] and [`FILE_TIMEOUT`].
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -144,8 +147,8 @@ use crate::notifications::Notifications;
 use crate::telemetry::Telemetry;
 use crate::web::{self, WebAssets};
 use crate::{
-    Fault, api, browser, chat, connect, db, documents, federation, images, inbox, integrations,
-    mcp, nodes, notifications, people, screenshots, socket, telemetry, vault, viewer,
+    Fault, api, browser, chat, connect, db, documents, federation, files, images, inbox,
+    integrations, mcp, nodes, notifications, people, screenshots, socket, telemetry, vault, viewer,
 };
 
 /// Longest accepted request target (path plus query), in bytes.
@@ -256,6 +259,9 @@ pub const SECRET_REQUESTS_TIMEOUT: Duration =
 /// Upper bound for `POST /api/chat/images`: the largest picture arrives in
 /// time at 1 Mbit/s.
 pub const IMAGE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Upper bound for `POST /api/chat/files`: the largest body arrives in time
+/// at 1 Mbit/s.
+pub const FILE_TIMEOUT: Duration = Duration::from_secs(180);
 /// Upper bound for the database round trip of a readiness check.
 pub const HEALTH_DB_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -299,6 +305,7 @@ const JSON_ROUTES: &[&str] = &[
     "/api/chat/compact",
     "/api/chat/context/settings",
     "/api/chat/read",
+    "/api/chat/search",
     "/api/schedules",
     "/api/connect/consent",
 ];
@@ -611,12 +618,28 @@ pub fn router(state: AppState) -> Router {
             post(account(chat::read::post)).fallback(method_not_allowed),
         )
         .route(
+            "/api/chat/search",
+            post(account(chat::search::post)).fallback(method_not_allowed),
+        )
+        .route(
             "/api/chat/images",
             post(account(images::upload)).fallback(method_not_allowed),
         )
         .route(
             "/api/chat/images/{cursor}/{index}",
             get(account(images::read)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/files",
+            post(account(files::upload)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/files/{cursor}",
+            get(account(files::list)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/files/{cursor}/{index}",
+            get(account(files::read)).fallback(method_not_allowed),
         )
         .route(
             "/api/telemetry",
@@ -1061,7 +1084,8 @@ async fn harden(request: Request, next: Next) -> Response {
 /// [`MANAGE_TIMEOUT`] for approved management requests,
 /// [`CONNECT_TIMEOUT`] for the MCP endpoint, [`SECRET_REQUESTS_TIMEOUT`] for
 /// secure form answers and login searches, [`IMAGE_TIMEOUT`] for picture
-/// uploads, [`REQUEST_TIMEOUT`] for every other request.
+/// uploads, [`FILE_TIMEOUT`] for those of files, [`REQUEST_TIMEOUT`] for
+/// every other request.
 fn time_limit(request: &Request) -> Duration {
     let path = request.uri().path();
     if (request.method() == Method::POST && path == "/api/mcp/oauth")
@@ -1091,6 +1115,8 @@ fn time_limit(request: &Request) -> Duration {
         SECRET_REQUESTS_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/chat/images" {
         IMAGE_TIMEOUT
+    } else if request.method() == Method::POST && path == "/api/chat/files" {
+        FILE_TIMEOUT
     } else {
         REQUEST_TIMEOUT
     }
@@ -1167,6 +1193,8 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_NOTIFICATIONS_BYTES)
     } else if path == "/api/chat/images" {
         Some(images::MAX_BYTES)
+    } else if path == "/api/chat/files" {
+        Some(files::MAX_BODY)
     } else if path == "/api/mcp" {
         Some(MAX_MCP_BYTES)
     } else if path == "/api/mcp/oauth" || path == mcp::oauth::CALLBACK_PATH {
@@ -1562,7 +1590,9 @@ mod tests {
             ("/api/chat/compact", MAX_JSON_BYTES),
             ("/api/chat/context/settings", MAX_JSON_BYTES),
             ("/api/chat/read", MAX_JSON_BYTES),
+            ("/api/chat/search", MAX_JSON_BYTES),
             ("/api/chat/images", images::MAX_BYTES),
+            ("/api/chat/files", files::MAX_BODY),
             ("/mcp", MAX_CONNECT_BYTES),
             ("/api/connect", MAX_CONNECT_BYTES),
             ("/oauth/register", MAX_OAUTH_BYTES),
@@ -1652,6 +1682,8 @@ mod tests {
             "/api/browser/2",
             "/api/sessions/2/screenshots",
             "/api/chat/images/2/0",
+            "/api/chat/files/2",
+            "/api/chat/files/2/0",
             "/api/mcp/nodes/1",
             "/api/nodes",
             "/node",

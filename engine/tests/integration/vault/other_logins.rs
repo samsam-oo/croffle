@@ -20,8 +20,8 @@ fn approve(form: &Form, id: &Value) -> Value {
     json!({"action":"submit","id":form.id,"item_id":id,"once":true,"other_site":SITE})
 }
 
-// The node projects away websites. This account is absent from the exact
-// lookup and available only on the other_logins branch of the reader wire.
+// This account is absent from the exact lookup and has no site in the list
+// of all logins.
 fn account(version: u32) -> Value {
     let mut result = listing(version);
     result["entries"][0]["username"] = json!(FIRST_USER);
@@ -91,15 +91,16 @@ async fn only_the_paired_picker_can_release_a_live_login_to_another_site() {
         // A username beyond the first page must be found without disclosing
         // any provider locators or promoting it to an ordinary recommendation.
         let mut rows: Vec<_> = (0..256).map(|n| json!({
-            "id":format!("{TEAM}/{n:026}/1"),"label":"Fixture Login"
+            "id":format!("{TEAM}/{n:026}/1"),"label":"Fixture Login","username":format!("user{n}")
         })).collect();
         rows.push(account(1)["entries"][0].take());
         let inventory = json!({"entries":rows});
-        let (page, ()) = tokio::join!(device(setup, REQUESTS, Some(&browse)), others(&mut link, None, &inventory));
+        let (page, ()) = tokio::join!(device(setup, REQUESTS, Some(&browse)), names(&mut link, &inventory));
         assert_eq!(page["unavailable"], true);
         assert_eq!(page["items"].as_array().expect("limited choices").len(), 256);
         browse["query"] = json!(" FiRsT@ ");
-        let (found, ()) = tokio::join!(device(setup, REQUESTS, Some(&browse)), others(&mut link, Some("FiRsT@"), &inventory));
+        // Another search text finds it in the same list.
+        let found = device(setup, REQUESTS, Some(&browse)).await;
         let id = &found["items"][0]["id"];
         assert!(id.as_str().is_some_and(|id| id.starts_with("op:") && !id.contains(LOGIN) && !id.contains(TEAM)));
         assert_eq!(found, json!({"unavailable":false,"items":[{
@@ -172,7 +173,7 @@ async fn live_alternatives_recheck_revision_and_connection_grant() {
                 let browse = browse_others(&form);
                 let (found, ()) = tokio::join!(
                     device(setup, REQUESTS, Some(&browse)),
-                    others(&mut link, None, &entries)
+                    names(&mut link, &entries)
                 );
                 let id = &found["items"][0]["id"];
                 assert!(id.is_string());

@@ -17,6 +17,11 @@
   [0274](0274-read-the-bot-list-without-a-card.md) (proposed) and answers its
   open question. Adds two lookups at the provider to what "MCP setup" on Auto
   covers in [0235](0235-use-assigned-app-accounts-by-id.md) (proposed).
+- Supersedes [0323](0323-lookups-without-a-card-on-auto.md) (proposed), which
+  let lookups run without a card only in the app and only while all nine
+  categories are on Auto. Its rule for what counts as a lookup, by what the
+  handler does and without a catch-all, and its second check after the read
+  stay here.
 
 ## Context
 
@@ -37,7 +42,9 @@ permissions. So the card cannot go away in one place only.
    request that changes nothing: `bots`, `nodes`, `devices`, `chats`, `ai`,
    `helper`, `approvals`, `learning`, `telemetry`, `channels`, `history`,
    `models`, `mcp_node`, `schedules` `list`, `connected_apps` `get`, and
-   `change_channels` `test`, which only says what the rules would do.
+   `change_channels` `test`, which only says what the rules would do. The engine
+   names every operation in one list without a catch-all, so a new one asks
+   until someone classifies it by what its handler does.
 
 2. **Lookups about MCP servers and app accounts follow "MCP setup",** as
    before: `mcp`, `mcp_oauth`, and `integrations` run at once on Auto and ask

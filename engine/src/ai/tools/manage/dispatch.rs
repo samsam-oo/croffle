@@ -471,6 +471,10 @@ impl Plan {
     /// device, also a look at how a sign-in goes: `login` `poll` answers a
     /// link for the user alone, `login` `check` records what it finds, and
     /// `change_integrations` `poll` moves its attempt on.
+    ///
+    /// Every operation is named, and only a verb named here skips the card,
+    /// so that a new one of either asks until it is classified by what its
+    /// handler does.
     pub(super) fn unasked(&self) -> Option<Unasked> {
         Some(match (self.op, self.verb()) {
             (
@@ -497,7 +501,31 @@ impl Plan {
             (Op::Integrations, _) | (Op::ChangeIntegrations, "rename") => {
                 Unasked::Setup(Registry::Integrations)
             }
-            _ => return None,
+            (
+                Op::CreateBot
+                | Op::PairNode
+                | Op::NodeScopes
+                | Op::NodeName
+                | Op::RevokeDevice
+                | Op::Chat
+                | Op::CancelTurn
+                | Op::Schedules
+                | Op::AddAccount
+                | Op::RenameAccount
+                | Op::RemoveAccount
+                | Op::Login
+                | Op::SetAi
+                | Op::SetHelper
+                | Op::SetApprovals
+                | Op::SetLearning
+                | Op::SetTelemetry
+                | Op::ChangeMcpOauth
+                | Op::ChangeIntegrations
+                | Op::ChangeChannels
+                | Op::ConnectedApps
+                | Op::Local,
+                _,
+            ) => return None,
         })
     }
 

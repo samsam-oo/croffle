@@ -111,6 +111,8 @@ function imagesEvent(
   });
 }
 
+const FILE_ID = "0123456789abcdef".repeat(2);
+
 // A SendChat of "hi" in session 7 with `modelOverride` as its model override.
 function sendHi(modelOverride: MessageInitShape<typeof ChatModelSchema>) {
   return create(EnvelopeSchema, {
@@ -220,6 +222,12 @@ const expected: Record<string, Envelope> = {
       value: { sessionId: 7n, imageIds: ["0123456789abcdef".repeat(2)] },
     },
   }),
+  "send-chat-file-only": create(EnvelopeSchema, {
+    payload: {
+      case: "sendChat",
+      value: { sessionId: 7n, fileIds: [FILE_ID] },
+    },
+  }),
   "decide-approve": create(EnvelopeSchema, {
     payload: { case: "decide", value: { approvalId: 3n, approve: true } },
   }),
@@ -279,6 +287,19 @@ const expected: Record<string, Envelope> = {
   "event-created-at-max": timedEvent(8640000000000000n),
   "event-user-images": imagesEvent(309n, "user", "", 6),
   "event-assistant-images": imagesEvent(310n, "assistant_images", "hi", 2),
+  "event-user-files": create(EnvelopeSchema, {
+    payload: {
+      case: "event",
+      value: {
+        cursor: 313n,
+        kind: "user",
+        botId: 1n,
+        sessionId: 2n,
+        actorId: 9n,
+        fileCount: 2,
+      },
+    },
+  }),
   "event-call": create(EnvelopeSchema, {
     payload: {
       case: "event",
@@ -319,6 +340,18 @@ const expected: Record<string, Envelope> = {
       },
     },
   }),
+  "ready-chat-files": create(EnvelopeSchema, {
+    payload: {
+      case: "ready",
+      value: {
+        deviceId: 5n,
+        cursor: 300n,
+        chatAccountOverride: true,
+        chatImages: true,
+        chatFiles: true,
+      },
+    },
+  }),
 };
 
 function expectedFor(name: string): Envelope {
@@ -343,7 +376,7 @@ describe("croffle.v1.Envelope wire interop", () => {
     expect(malformed).toHaveLength(2);
     expect(noncanonical).toHaveLength(2);
     expect(retired).toHaveLength(1);
-    expect(invalid).toHaveLength(16);
+    expect(invalid).toHaveLength(18);
     expect(
       valid.length +
         malformed.length +

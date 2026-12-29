@@ -69,6 +69,75 @@ fn only_complete_requests_of_known_operations_pass() {
     assert_eq!(names.len(), OPS.len());
 }
 
+/// A new operation or verb asks, unless it is added here on purpose. Only
+/// what changes nothing, and shows nothing meant for the user alone, needs no
+/// card on Manual; the looks at a sign-in need one in every mode.
+#[test]
+fn only_what_changes_nothing_is_a_lookup() {
+    let mut always = Vec::new();
+    let mut automatic = Vec::new();
+    let mut setup = Vec::new();
+    for &(name, op) in OPS {
+        let (field, verbs) = op.verbs().unwrap_or(("op", &[""]));
+        for &verb in verbs {
+            let plan = Plan {
+                name,
+                op,
+                id: None,
+                body: Map::from_iter([(field.to_owned(), verb.into())]),
+                fields: &[],
+                page: None,
+            };
+            let unasked = match plan.unasked() {
+                None => continue,
+                Some(Unasked::Permitted) => &mut always,
+                Some(Unasked::Automatic) => &mut automatic,
+                Some(Unasked::Setup(_)) => &mut setup,
+            };
+            unasked.push(format!("{name} {verb}").trim_end().to_owned());
+        }
+    }
+    assert_eq!(
+        always,
+        [
+            "bots",
+            "nodes",
+            "devices",
+            "chats",
+            "ai",
+            "helper",
+            "approvals",
+            "learning",
+            "telemetry",
+            "mcp_node",
+            "channels",
+            "history",
+            "schedules list",
+            "models",
+            "change_channels test",
+            "connected_apps get",
+        ]
+    );
+    assert_eq!(
+        automatic,
+        ["change_integrations apps", "change_integrations existing"]
+    );
+    assert_eq!(
+        setup,
+        [
+            "mcp",
+            "mcp_oauth",
+            "integrations",
+            "change_mcp add",
+            "change_mcp update",
+            "change_mcp assign",
+            "change_mcp remove",
+            "change_integrations rename",
+        ],
+        "`set_up` still refuses some of `change_mcp`"
+    );
+}
+
 #[test]
 fn a_model_can_never_supply_a_secret() {
     for request in [
@@ -261,58 +330,6 @@ fn private_results_stay_with_the_user() {
     ] {
         let receipt = plan(request.clone()).receipt(object(answer));
         assert_eq!(receipt, (model, object(private)), "{request}");
-    }
-}
-
-/// Only what changes nothing, and shows nothing meant for the user alone,
-/// needs no card on Manual.
-#[test]
-fn lookups_wait_for_nobody_and_looks_at_a_sign_in_do() {
-    let on = |op: &str, body: Value| json!({"op": op, "body": body});
-    for (request, unasked) in [
-        (json!({"op": "channels"}), Some(true)),
-        (json!({"op": "mcp_node", "id": 1}), Some(true)),
-        (
-            on("history", json!({"session_id": 1, "before": 2})),
-            Some(true),
-        ),
-        (on("models", json!({"account_id": 1})), Some(true)),
-        (
-            on("schedules", json!({"op": "list", "session_id": 1})),
-            Some(true),
-        ),
-        (
-            on("connected_apps", json!({"op": "get", "bot_id": 1})),
-            Some(true),
-        ),
-        (channels(json!({"op": "test", "id": "a"})), Some(true)),
-        (json!({"op": "mcp"}), Some(false)),
-        (json!({"op": "mcp_oauth"}), Some(false)),
-        (json!({"op": "integrations"}), Some(false)),
-        (
-            on("change_integrations", json!({"op": "apps"})),
-            Some(false),
-        ),
-        (
-            on("change_integrations", json!({"op": "existing"})),
-            Some(false),
-        ),
-        (on("change_integrations", json!({"op": "poll"})), None),
-        (on("change_integrations", json!({"op": "assign"})), None),
-        (on("login", json!({"action": "poll"})), None),
-        (on("login", json!({"action": "check"})), None),
-        (on("schedules", json!({"op": "cancel"})), None),
-        (on("connected_apps", json!({"op": "dismiss"})), None),
-        (channels(json!({"op": "remove", "id": "a"})), None),
-        (json!({"op": "pair_node"}), None),
-        (
-            json!({"op": "set_telemetry", "body": {"enabled": true}}),
-            None,
-        ),
-    ] {
-        let found = plan(request.clone()).unasked();
-        let found = found.map(|unasked| matches!(unasked, Unasked::Permitted));
-        assert_eq!(found, unasked, "{request}");
     }
 }
 

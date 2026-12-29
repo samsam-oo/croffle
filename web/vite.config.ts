@@ -160,26 +160,29 @@ function firstTheme(): Plugin {
   };
 }
 
-/** The licenses of the bundled fonts, by name, in node_modules. */
-const FONT_LICENSES = {
+/** The licenses of the bundled fonts and PDF.js, by name, in node_modules. */
+const LICENSES = {
   geist: "@fontsource-variable/geist/LICENSE",
   "geist-mono": "@fontsource-variable/geist-mono/LICENSE",
+  pdfjs: "pdfjs-dist/LICENSE",
+  "pdfjs-cmaps": "pdfjs-dist/cmaps/LICENSE",
   pretendard: "pretendard/dist/LICENSE.txt",
 };
 
 /**
- * Puts them beside the fonts in the build, as OFL-1.1 asks. The engine serves
- * only `assets/`, so these stay files of the installation.
+ * Puts them in the build, as OFL-1.1, Apache-2.0, and Adobe's license of the
+ * CMaps ask. The engine serves only `assets/`, so these stay files of the
+ * installation.
  */
-function fontLicenses(): Plugin {
+function licenses(): Plugin {
   return {
-    name: "croffle:font-licenses",
+    name: "croffle:licenses",
     apply: "build",
     generateBundle() {
-      for (const [font, path] of Object.entries(FONT_LICENSES)) {
+      for (const [name, path] of Object.entries(LICENSES)) {
         this.emitFile({
           type: "asset",
-          fileName: `licenses/${font}.txt`,
+          fileName: `licenses/${name}.txt`,
           source: readFileSync(
             new URL(`node_modules/${path}`, import.meta.url),
           ),
@@ -248,7 +251,7 @@ export default defineConfig({
     linkedDependencyMaps(),
     preloadApp(),
     firstTheme(),
-    fontLicenses(),
+    licenses(),
   ],
   server: {
     host: LOOPBACK,

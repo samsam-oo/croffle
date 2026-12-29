@@ -194,6 +194,16 @@ the sign-in prompt is unverified until the
   shows pictures on purpose, also a screenshot it just took. Images you send
   stay in the CLI's session
   transcript. Not tried with a real CLI.
+- **Files in chat.** Text, code, CSV, `.xlsx` and PDF files of a message
+  ([ADR 0318](adr/0318-files-in-chat.md), proposed) stand as text in a
+  `<croffle-files>` block right before the words of the message, the same for
+  both CLIs: one JSON line per file, with its text while all files of the
+  message have at most 16 KiB together. The agent reads longer ones with
+  [`/files`](documents.md#agent-tool-files). The block also comes after a
+  fallback, in a message that steers a running reply, and for every bot that
+  answers in a group chat. For files without text the engine adds a short
+  request to summarize them, which the log does not show. No CLI gets the
+  original. Not tried with a real CLI.
 - **Image generation.** Codex can create and edit images itself. This is on
   only in turns that answer a message sent in the app, by bots brought into a
   group's answer included, and Codex is told
@@ -1737,7 +1747,7 @@ Every turn writes events to `croffle.events`, which every device receives:
 
 | Kind | Text | When |
 | --- | --- | --- |
-| `user` | your message; empty for images without text (`image_count` is their number) | you send |
+| `user` | your message; empty for images or files without text (`image_count` and `file_count` are their numbers) | you send |
 | `ai_started` | empty, the cursor of its `user` event for a follow-up, a group batch, or a group member brought in or asked by a reply, or of the event that started an automatic turn (`scheduled`, `check_back`, `bot_message`, `assignment`, `report`, `notice`, or `job_done`) | the turn starts; its cursor identifies the turn |
 | `job_done` | `Background command <id> succeeded`, `… failed`, `… was stopped`, or `… was lost` | a background command ended and its bot had not read that yet; an automatic turn follows |
 | `ai_fallback` | `codex:<id>` or `claude:<id>` | the engine starts the next step's account (a step skipped as signed out writes none) |

@@ -1,6 +1,8 @@
 # 0279 — Discord and Slack messages with the permissions of the app
 
 - Status: proposed
+- Item 4: lookups need no approval here either, per
+  [0331](0331-lookups-without-a-card.md) (proposed).
 - Date: 2026-12-29
 - Deciders: project owner (details pending review)
 - Owner direction, 2026-12-29 (summarized from Korean): talking to any of the

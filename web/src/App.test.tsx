@@ -4355,6 +4355,33 @@ describe("workspace shortcuts", () => {
     expect(screen.queryByRole("region", { name: "Chat search" })).toBeNull();
   });
 
+  it("opens a found message at its own page", async () => {
+    const user = userEvent.setup();
+    const hits = [
+      {
+        cursor: 8n,
+        sessionId: 21,
+        botId: 1,
+        role: "user",
+        createdAtMs: 0,
+        snippet: "the budget",
+      },
+    ] as const;
+    fake.set(
+      makeEngine({
+        searchMessages: () =>
+          Promise.resolve({ hits, next: null, partial: false }),
+      }),
+    );
+    render(<App />);
+    await user.type(chatSearch(), "budget");
+    await user.click(
+      await chatResults().findByRole("option", { name: /^Plans,\s*You/u }),
+    );
+    expect(window.location.pathname).toBe("/chats/21/messages/8");
+    expect(screen.queryByRole("region", { name: "Chat search" })).toBeNull();
+  });
+
   it("expands unread chats and filters them separately from drafts", async () => {
     const user = userEvent.setup();
     const chats = Array.from({ length: 16 }, (_, index) =>
@@ -5003,6 +5030,74 @@ describe("screen of a conversation", () => {
     expect(previewButton()).not.toBeInTheDocument();
     expect(screenButton()).not.toBeInTheDocument();
   });
+
+  it.each([
+    { layout: "wide", wide: true },
+    { layout: "narrow", wide: false },
+  ])(
+    "opens a live browser again back in its chat on a $layout screen",
+    async ({ wide }) => {
+      const sockets: string[] = [];
+      vi.stubGlobal(
+        "WebSocket",
+        class {
+          onopen: (() => void) | null = null;
+          onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
+          readonly path: string;
+          constructor(url: string) {
+            this.path = new URL(url).pathname;
+            sockets.push(`+${this.path}`);
+            queueMicrotask(() => {
+              this.onopen?.();
+              const data = new ArrayBuffer(5);
+              new Uint8Array(data).set(new TextEncoder().encode("ready"));
+              this.onmessage?.({ data });
+            });
+          }
+          send() {
+            return undefined;
+          }
+          close() {
+            sockets.push(`-${this.path}`);
+          }
+        },
+      );
+      stubViewport(wide);
+      const user = userEvent.setup();
+      update({ defaultBrowser: true, nodes: [] });
+      render(<App />);
+      await user.click(chatRow("Research", "Plans"));
+      await user.click(screen.getByRole("button", { name: "Screen" }));
+      await user.click(screen.getByRole("button", { name: "Preview" }));
+      const view = () => screen.queryByLabelText("Screen preview");
+      expect(view()).toHaveTextContent("Default browser");
+      expect(window.location.pathname).toBe("/chats/21/browser/default");
+
+      if (!wide) {
+        await user.click(screen.getByRole("button", { name: "Back to chats" }));
+        expect(view()).toBeNull();
+      }
+      await user.click(chatRow("Research", "General"));
+      expect(view()).toBeNull();
+      if (!wide) {
+        await user.click(screen.getByRole("button", { name: "Back to chats" }));
+      }
+      const { length } = window.history;
+      await user.click(chatRow("Research", "Plans"));
+      expect(view()).toHaveTextContent("Default browser");
+      expect(sockets.filter((path) => path.includes("browser"))).toEqual([
+        "+/api/browser/1",
+        "-/api/browser/1",
+        "+/api/browser/1",
+      ]);
+      expect(window.location.pathname).toBe("/chats/21");
+      expect(window.history).toHaveLength(length + 1);
+      if (wide) {
+        // The press on the chat put the cursor in its field, as ever.
+        expect(messageField()).toHaveFocus();
+      }
+    },
+  );
 
   it("stays with its chat when a wide screen narrows, and closes with the list", async () => {
     const resize = stubViewport(true);
@@ -7767,5 +7862,62 @@ describe("theme", () => {
       screen.getByRole("button", { name: "Theme: Light. Switch to Dark" }),
     );
     expect(root).toHaveClass("dark");
+  });
+});
+
+describe("a newer client", () => {
+  it("warns that a reload clears what is unsent, for as long as anything is", async () => {
+    const built = document.createElement("script");
+    built.setAttribute("src", "/assets/index-a.js");
+    document.head.append(built);
+    onTestFinished(() => {
+      built.remove();
+    });
+    vi.stubGlobal("fetch", (path: string) =>
+      path === "/"
+        ? Promise.resolve(
+            new Response('<script src="/assets/index-b.js"></script>', {
+              headers: { "Content-Type": "text/html" },
+            }),
+          )
+        : Promise.reject(new TypeError("offline")),
+    );
+    const user = userEvent.setup();
+    const warning = () =>
+      screen.queryByText("Reloading clears unsent messages.");
+    render(<App />);
+    update({ status: "offline" });
+    update({ status: "online" });
+    expect(await screen.findByText("Croffle was updated")).toBeVisible();
+    expect(warning()).toBeNull();
+
+    await user.type(messageField(), "Hi");
+    expect(warning()).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Reload" }),
+    ).toHaveAccessibleDescription("Reloading clears unsent messages.");
+    // The draft stays with its chat.
+    await user.click(chatRow("Inbox", "General"));
+    expect(messageField()).toHaveValue("");
+    expect(warning()).toBeVisible();
+    await user.click(chatRow("Research", "General"));
+    await user.clear(messageField());
+    expect(warning()).toBeNull();
+
+    // A message that did not get through is on this page only, too.
+    const failed: PendingSend = {
+      id: 1n,
+      sessionId: 12n,
+      text: "Hello",
+      images: [],
+      imageCount: 0,
+      sentAtMs: 0,
+      state: "failed",
+      problem: null,
+    };
+    update({ pending: [failed] });
+    expect(warning()).toBeVisible();
+    update({ pending: [] });
+    expect(warning()).toBeNull();
   });
 });

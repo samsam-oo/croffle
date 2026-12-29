@@ -1,16 +1,17 @@
-//! Live Login choices for one request. List only at discovery; inspect
+//! Live Login choices for one request, from the reader itself or from the
+//! names that are [kept](super::inventory). List only at discovery; inspect
 //! fields and resolve values only for the selected Login.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use croffle_provider::{Browse, Choice, Listing};
+use futures_util::future::join_all;
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 
-use super::inventory::{Lookup, Names};
+use super::inventory::{self, Ask, Names, Want};
 use super::{Field, Item, MAX_ITEMS, Values, access, catalog, providers, store, trust};
 use crate::{Fault, nodes::Hub};
 
@@ -20,6 +21,10 @@ pub(crate) struct Logins {
     pub unavailable: bool,
     /// The query dropped a login whose username the reader didn't tell.
     pub unnamed: bool,
+    /// More names are on their way, to the kept ones.
+    pub loading: bool,
+    /// Found among kept names, which permit nothing without the user.
+    pub kept: bool,
 }
 
 #[derive(Clone)]
@@ -206,47 +211,77 @@ async fn discover(
     // reader hide a successful one or indefinitely delay manual entry.
     let lookup = &Arc::new(browse);
     let mut found = BTreeMap::new();
-    let discover = async {
-        let mut calls = stream::iter(connections)
-            .map(|connection| async move {
-                let revision = &connection.id;
-                let known = Lookup {
-                    epoch,
-                    revision,
-                    browse: lookup,
-                };
-                let ask =
-                    providers::browse(pool, nodes, device, epoch, Some(bot), revision, lookup);
-                let enough = |listing: &Listing| tells(&connection, listing, query);
-                let listing = nodes.login_names().find(known, names, enough, ask).await;
-                (connection.id, listing)
-            })
-            .buffer_unordered(4);
-        while let Some((id, listing)) = calls.next().await {
-            match listing {
-                Ok(listing) => {
-                    found.insert(id, listing);
+    match names {
+        Names::Fresh => {
+            let discover = async {
+                let mut calls = stream::iter(connections)
+                    .map(|connection| async move {
+                        let revision = &connection.id;
+                        let bot = Some(bot);
+                        let listing =
+                            providers::browse(pool, nodes, device, epoch, bot, revision, lookup)
+                                .await;
+                        (connection.id, listing)
+                    })
+                    .buffer_unordered(4);
+                while let Some((id, listing)) = calls.next().await {
+                    match listing {
+                        Ok(listing) => {
+                            result.unavailable |= listing.partial;
+                            found.insert(id, listing.entries);
+                        }
+                        Err(_) => result.unavailable = true,
+                    }
                 }
-                Err(_) => result.unavailable = true,
+            };
+            if tokio::time::timeout(inventory::WAIT, discover)
+                .await
+                .is_err()
+            {
+                result.unavailable = true;
             }
         }
-    };
-    if tokio::time::timeout(Duration::from_secs(15), discover)
-        .await
-        .is_err()
-    {
-        result.unavailable = true;
+        Names::Kept(need) => {
+            result.kept = true;
+            let exact = matches!(**lookup, Browse::Logins { .. });
+            let calls = connections.into_iter().map(|connection| async move {
+                let want = Want {
+                    exact,
+                    origin: search.origin.into(),
+                    query: query.into(),
+                };
+                let matches =
+                    |choice: &Choice| named(choice, &connection).1.to_lowercase().contains(query);
+                let from = inventory::Connection {
+                    epoch,
+                    revision: &connection.id,
+                    usernames: connection.kind == "op",
+                };
+                let ask = asking(pool, nodes, (device, epoch), Some(bot), &connection.id);
+                let names = nodes.login_names();
+                let answer = names
+                    .find(from, want, need, matches, MAX_ITEMS as usize + 1, ask)
+                    .await;
+                (connection.id, answer)
+            });
+            for (id, answer) in join_all(calls).await {
+                result.unavailable |= answer.unavailable;
+                result.unnamed |= answer.unnamed;
+                result.loading |= answer.loading;
+                found.insert(id, answer.choices);
+            }
+        }
     }
 
     // Earlier successes may have been revoked while another reader ran.
     // Recheck the device, epoch and all grants together in connection order.
     for connection in catalog::connections(pool, nodes, device, epoch, bot).await? {
-        let Some(listing) = found.remove(&connection.id) else {
+        let Some(choices) = found.remove(&connection.id) else {
             // A newly granted or revised connection was never queried.
             result.unavailable = true;
             continue;
         };
-        for choice in &listing.entries {
+        for choice in &choices {
             if !result.add(choice, &connection, lookup, bot, &fields, query)? {
                 return Ok(result);
             }
@@ -269,21 +304,110 @@ fn named<'a>(choice: &'a Choice, connection: &'a catalog::Connection) -> (Option
     (account, name)
 }
 
-/// Whether a listing found earlier answers `query`. A reader that ran out
-/// of time for a username may tell it now, and it may be the one wanted.
-fn tells(connection: &catalog::Connection, listing: &Listing, query: &str) -> bool {
-    let mut unnamed = false;
-    for choice in &listing.entries {
-        let (account, name) = named(choice, connection);
-        if name.to_lowercase().contains(query) {
-            return true;
-        }
-        unnamed |= account.is_none();
+/// Asks one connection in the background, in the name of `device`. Every step
+/// checks it, the lock and the grants anew, before and after the reader.
+fn asking(
+    pool: &PgPool,
+    nodes: &Hub,
+    (device, epoch): (i64, i64),
+    bot: Option<i64>,
+    revision: &str,
+) -> Ask {
+    let (pool, nodes, revision) = (pool.clone(), nodes.clone(), Arc::<str>::from(revision));
+    Arc::new(move |browse| {
+        let (pool, nodes, revision) = (pool.clone(), nodes.clone(), revision.clone());
+        Box::pin(async move {
+            providers::browse(&pool, &nodes, device, epoch, bot, &revision, &browse).await
+        })
+    })
+}
+
+/// Lists the logins of 1Password connections that a bot may use, ahead of any
+/// form: titles, sites and versions, no usernames yet. In the name of the
+/// device that opened the way or, without one, of the last that connected.
+/// Nothing waits for it, and a form looks itself for what is missing.
+pub(crate) async fn warm_up(pool: PgPool, nodes: Hub, device: Option<i64>) {
+    if let Err(fault) = warm(&pool, &nodes, device).await
+        && fault != Fault::Forbidden
+    {
+        tracing::warn!(fault = %fault, "login names not looked up ahead");
     }
-    !unnamed
+}
+
+async fn warm(pool: &PgPool, nodes: &Hub, device: Option<i64>) -> Result<(), Fault> {
+    let epoch = super::unlocked(pool).await?;
+    let connections: Vec<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT i.public_id, p.node FROM croffle.vault_index i \
+         CROSS JOIN LATERAL jsonb_to_record(i.metadata::jsonb) \
+             AS p(kind text, node bigint, bots bigint[]) \
+         WHERE i.kind = 'provider' AND p.kind = 'op' \
+         AND EXISTS (SELECT 1 FROM croffle.bots b WHERE b.id = ANY(p.bots)) \
+         ORDER BY i.created_at, i.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    if connections.is_empty() {
+        return Ok(());
+    }
+    let device = match device {
+        Some(device) => device,
+        None => sqlx::query_scalar(
+            "SELECT id FROM croffle.devices WHERE kind = 'device' AND revoked_at IS NULL \
+             ORDER BY last_connected_at DESC NULLS LAST, id DESC LIMIT 1",
+        )
+        .fetch_optional(pool)
+        .await?
+        .ok_or(Fault::Forbidden)?,
+    };
+    let readers = providers::Readers::new(pool, nodes)?;
+    for (revision, node) in connections {
+        // A node that connects later starts this again.
+        let online = match node {
+            Some(node) => nodes
+                .provider_connection(pool, node, |schema| schema.kind == "op")
+                .is_some(),
+            None => readers.allows_engine("op"),
+        };
+        if online {
+            let connection = inventory::Connection {
+                epoch,
+                revision: &revision,
+                usernames: true,
+            };
+            let ask = asking(pool, nodes, (device, epoch), None, &revision);
+            nodes.login_names().warm(connection, ask);
+        }
+    }
+    Ok(())
 }
 
 impl Logins {
+    /// The list may lack logins that a later search can still find.
+    pub(crate) fn incomplete(&self) -> bool {
+        self.unavailable || self.loading
+    }
+
+    /// Adds what is kept to an answer that wasn't complete, and still isn't.
+    pub(crate) fn fill(&mut self, kept: Self) {
+        for login in kept.entries {
+            if !self.entries.iter().any(|known| known.same(&login)) {
+                self.entries.push(login);
+            }
+        }
+        self.loading = kept.loading;
+        self.kept = true;
+    }
+
+    /// Gives logins that `listed` has their IDs there, so that a choice made
+    /// from it stays valid.
+    pub(crate) fn keep_ids(&mut self, listed: &[Login]) {
+        for login in &mut self.entries {
+            if let Some(known) = listed.iter().find(|known| known.same(login)) {
+                login.item.id.clone_from(&known.item.id);
+            }
+        }
+    }
+
     // Only a matching choice beyond the cap makes the result incomplete.
     fn add(
         &mut self,
@@ -330,6 +454,12 @@ impl Logins {
 }
 
 impl Login {
+    fn same(&self, other: &Self) -> bool {
+        self.item.provider == other.item.provider
+            && self.locator == other.locator
+            && self.exact() == other.exact()
+    }
+
     /// Whether discovery matched the request's own origin, not another site.
     pub(crate) fn exact(&self) -> bool {
         matches!(*self.lookup, Browse::Logins { .. })
@@ -405,7 +535,9 @@ impl Login {
 
     fn confirm(&self, listing: Listing, selection: Selection<'_>) -> Result<(), Fault> {
         // Unrelated logins in OtherLogins are not candidates for this site.
-        if matches!(selection, Selection::SoleMatch) && listing.entries.len() != 1 {
+        if matches!(selection, Selection::SoleMatch)
+            && (listing.partial || listing.entries.len() != 1)
+        {
             return Err(Fault::Conflict);
         }
         // The locator pins vault, item and version. Readers may run out of
@@ -478,7 +610,7 @@ impl Login {
                 providers::browse(pool, nodes, device, epoch, Some(bot), revision, &lookup).await?;
             // Names found earlier are no better than this login's was.
             self.confirm(listing, selection)
-                .inspect_err(|_| nodes.login_names().forget(revision))
+                .inspect_err(|_| nodes.login_names().outdate(revision))
         };
         confirm().await?;
         // The validated locator is vault ID / item ID / positive version.

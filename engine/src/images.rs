@@ -273,23 +273,34 @@ async fn visible(pool: &PgPool, cursor: i64, index: i16) -> Result<Picture, Faul
     Picture::stored(row.ok_or(Fault::Invalid)?)
 }
 
-/// Keeps `picture` for the next messages of `device` and names it.
-async fn stage(pool: &PgPool, device: i64, picture: &Picture) -> Result<String, Fault> {
-    let mut random = [0; croffle_proto::IMAGE_ID_BYTES / 2];
+/// A new random ID of an upload.
+pub(crate) fn upload_id() -> Result<String, Fault> {
+    let mut random = [0; croffle_proto::UPLOAD_ID_BYTES / 2];
     getrandom::fill(&mut random).map_err(|_| Fault::Unavailable)?;
-    let id = hex::encode(random);
-    let mut tx = pool.begin().await?;
-    // The device can have been revoked while its picture arrived. The lock
-    // also makes its uploads count one after another.
+    Ok(hex::encode(random))
+}
+
+/// Holds `device` while `tx` stores an upload of it. It can have been revoked
+/// while the upload arrived, and the lock makes its uploads count one after
+/// another.
+pub(crate) async fn hold_device(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+) -> Result<(), Fault> {
     let active: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM croffle.devices WHERE id = $1 AND kind = 'device' FOR NO KEY UPDATE",
     )
     .bind(device)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
-    if active.is_none() {
-        return Err(Fault::Unauthorized);
-    }
+    active.map(drop).ok_or(Fault::Unauthorized)
+}
+
+/// Keeps `picture` for the next messages of `device` and names it.
+async fn stage(pool: &PgPool, device: i64, picture: &Picture) -> Result<String, Fault> {
+    let id = upload_id()?;
+    let mut tx = pool.begin().await?;
+    hold_device(&mut tx, device).await?;
     sqlx::query(
         "DELETE FROM croffle.chat_images WHERE id IN ( \
              SELECT id FROM croffle.chat_images WHERE expires_at <= now() \

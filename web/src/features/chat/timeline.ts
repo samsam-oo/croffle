@@ -119,8 +119,9 @@ export type Item =
       readonly botId: bigint;
       /** A node command the engine runs, not chat for the AI. */
       readonly command: boolean;
-      /** How many images it has; with some, `text` may be empty. */
+      /** How many images and files it has; with any, `text` may be empty. */
       readonly images: number;
+      readonly files: number;
     }
   | {
       /** Images a bot sent, a message of its own among its words and steps. */
@@ -1053,6 +1054,7 @@ function readLog(
           botId,
           command,
           images: event.imageCount,
+          files: event.fileCount,
         });
         if (!command) {
           items.push(null);

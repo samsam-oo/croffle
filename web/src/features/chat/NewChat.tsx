@@ -13,12 +13,13 @@ import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { ChatModels } from "../ai/ChatAiModel";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot, Engine } from "../connection";
+import { DropOverlay } from "./DropOverlay";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
 import { ProfileContext } from "../shell/navigation";
 import { Button, cn, Dialog } from "../../ui";
 import { ChatHeader, HeadingPill } from "./ChatHeader";
-import { Composer } from "./Composer";
+import { Composer, type ComposerHandle } from "./Composer";
 import {
   addresseesOf,
   participantsOf,
@@ -36,6 +37,7 @@ import {
   type FirstMessage,
   type NewChatDraft,
 } from "./useNewChat";
+import { useChatDrop } from "./useFileDrop";
 import { UserMessage } from "./UserMessage";
 
 /** With `replace` it takes the page's place instead of a step for Back. */
@@ -83,6 +85,8 @@ function Draft({
   readonly onChoose: Choose;
 }) {
   const headingId = useId();
+  const composer = useRef<ComposerHandle>(null);
+  const drop = useChatDrop(composer);
   const profiles = useContext(ProfileContext);
   const { bots } = engine;
   const { sending } = draft;
@@ -182,6 +186,7 @@ function Draft({
   return (
     <section
       ref={trackPaneSize}
+      {...drop.bind}
       aria-labelledby={headingId}
       className="
         relative flex min-h-0 flex-1 flex-col bg-background chat-pane
@@ -300,6 +305,7 @@ function Draft({
             />
           )}
           <Composer
+            ref={composer}
             engine={engine}
             bot={bot}
             name={names}
@@ -327,6 +333,7 @@ function Draft({
           </p>
         </div>
       </div>
+      {drop.over ? <DropOverlay /> : null}
     </section>
   );
 }
@@ -346,7 +353,7 @@ const ignore = () => undefined;
  * being created will show it.
  */
 function FirstThread({
-  message: { text, images, sentAtMs },
+  message: { text, images, files, sentAtMs },
   engine,
   participants,
 }: {
@@ -382,6 +389,8 @@ function FirstThread({
           text={text === "" ? null : text}
           images={images.length}
           previews={images}
+          files={files.length}
+          sentFiles={files}
           from={null}
           to={addresseesOf(text, participants)}
           start
@@ -401,7 +410,8 @@ function FirstThread({
 
 /**
  * A private draft creates a chat with its first message. A shared audience
- * never takes over that text, its images, or the private model choice.
+ * never takes over that text, its images and files, or the private model
+ * choice.
  */
 export function NewChat({
   lead,

@@ -7,8 +7,8 @@
 //! per chat. The reply neither waits for it nor ends it: cancelling the
 //! turn or closing the socket leaves the title alone. A first message that
 //! is a node action is never sent to a model, so its chat stays unnamed.
-//! Images are not sent for a title either: a message of images alone leaves
-//! the title to the next message with text.
+//! Images and files are not sent for a title either: a message of them alone
+//! leaves the title to the next message with text.
 //!
 //! The title is stored only while the chat is still marked, so a rename by
 //! hand made meanwhile always wins, and only while the device that sent the
@@ -72,7 +72,7 @@ impl Chat {
 
     async fn name(&self, device: i64, session: i64, user: i64, prompt: &str) -> Result<(), Fault> {
         // Cursors commit in order, so exactly one message is the first. Only
-        // a message of images alone has empty text.
+        // a message of images or files alone has empty text.
         let first: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1 AND auto_title) \
                 AND NOT EXISTS (SELECT 1 FROM croffle.events \

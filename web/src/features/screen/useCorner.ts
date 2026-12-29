@@ -5,7 +5,6 @@ import {
   type RefObject,
   useLayoutEffect,
   useRef,
-  useState,
 } from "react";
 import { flushSync } from "react-dom";
 
@@ -32,7 +31,7 @@ export interface Place {
 }
 
 /** Where the box first rests. */
-const FIRST: Place = { corner: "top-right", x: 0, y: null };
+export const FIRST: Place = { corner: "top-right", x: 0, y: null };
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
 
@@ -97,17 +96,19 @@ function beside({ corner, x, y }: Place, key: string): Place | null {
  * is wholly visible; an arrow key moves it to the edge on that side. What
  * stays put on the way is `picture`, whatever the box shows around it.
  *
- * The place reaches the page as `data-corner` and two lengths, which
- * `screen-float` in tokens.css reads. A drag, and the way to a place other
- * than where the box shows, is a Web Animation of `transform`, on top of the
- * place. Nothing moves while `fixed`, which also ends a drag.
+ * The `place` is the caller's, which `onPlace` tells of the next one. It
+ * reaches the page as `data-corner` and two lengths, which `screen-float` in
+ * tokens.css reads. A drag, and the way to a place other than where the box
+ * shows, is a Web Animation of `transform`, on top of the place. Nothing moves
+ * while `fixed`, which also ends a drag.
  */
 export function useCorner(
   box: RefObject<HTMLElement | null>,
   picture: RefObject<HTMLElement | null>,
+  place: Place,
+  onPlace: (place: Place) => void,
   fixed: boolean,
 ) {
-  const [place, setPlace] = useState(FIRST);
   const drag = useRef<Drag | null>(null);
   const motion = useRef<Animation | null>(null);
   /** Whether the last press dragged, so the click ending it is not one. */
@@ -131,7 +132,7 @@ export function useCorner(
     const from = anchor.getBoundingClientRect();
     const show = (shown: Place) => {
       flushSync(() => {
-        setPlace(shown);
+        onPlace(shown);
       });
       const to = anchor.getBoundingClientRect();
       return { left: from.left - to.left, top: from.top - to.top };
@@ -206,7 +207,6 @@ export function useCorner(
   };
 
   return {
-    place,
     /** Moves the box into `corner`, on a phone below the chat header. */
     move: (corner: Corner) => {
       drag.current = null;

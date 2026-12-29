@@ -79,7 +79,7 @@ pub(crate) async fn preview(State(state): State<AppState>, request: Request) -> 
                 {
                     return Err(Fault::Invalid);
                 }
-                Ok(extras::alert(binding, &id))
+                Ok(extras::alert(binding))
             }
         }
     };

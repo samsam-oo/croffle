@@ -6,6 +6,7 @@ import {
   CornerDownLeft,
   FileText,
   MessageSquare,
+  MessageSquareText,
   Search,
   SlidersHorizontal,
   SquarePen,
@@ -34,6 +35,15 @@ import {
 import { useFloatingList } from "../ai/floatingList";
 import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
+import type { Engine, MessageHit } from "../connection";
+import { MessageResult } from "./MessageResults";
+import {
+  moreLabel,
+  queryWords,
+  searchNote,
+  useMessageSearch,
+  type FoundMessage,
+} from "./messageSearch";
 import { searchKey } from "./TreeDialogModel";
 
 export type SearchPlace = {
@@ -54,6 +64,8 @@ const ICON = {
   draft: SquarePen,
   page: FileText,
   more: ChevronDown,
+  message: MessageSquareText,
+  older: ChevronDown,
 };
 const FILTERS = ["All", "Unread", "Drafts"] as const;
 const LIMIT = 10;
@@ -74,6 +86,20 @@ type Option =
       readonly key: "more";
       readonly title: string;
       readonly next: string;
+    }
+  | {
+      readonly kind: "message";
+      readonly key: string;
+      readonly title: string;
+      readonly message: FoundMessage;
+      /** `older` had this key while it stood in this message's place. */
+      readonly place: string;
+    }
+  | {
+      /** Goes on searching messages. */
+      readonly kind: "older";
+      readonly key: string;
+      readonly title: string;
     };
 interface Section {
   readonly heading: string;
@@ -82,6 +108,11 @@ interface Section {
 
 function priority(place: SearchPlace) {
   return place.draft || place.unread > 0;
+}
+
+/** The key of what stands behind the first `count` messages. */
+function messagePlace(count: number) {
+  return `messages:${String(count)}`;
 }
 
 /** Keep history's navigation and label, but take live counts and drafts from the chat. */
@@ -155,8 +186,10 @@ function sections(
   return groups;
 }
 
-function optionLabel(option: Option): string {
-  if (option.kind === "more") return option.title;
+/** The name of an option, or undefined where its own text says it. */
+function optionLabel(option: Option): string | undefined {
+  if (option.kind === "message") return undefined;
+  if (option.kind === "more" || option.kind === "older") return option.title;
   let label = option.title;
   if (option.detail) label += ` ${option.detail}`;
   if (option.draft) label += " Draft";
@@ -178,34 +211,44 @@ function ResultIcon({ option }: { readonly option: Option }) {
 function Result({
   option,
   active,
+  words,
 }: {
   readonly option: Option;
   readonly active: boolean;
+  readonly words: readonly string[];
 }) {
+  if (option.kind === "message") {
+    return (
+      <>
+        <ResultIcon option={option} />
+        <MessageResult message={option.message} words={words} />
+      </>
+    );
+  }
+  const place =
+    option.kind === "more" || option.kind === "older" ? null : option;
   return (
     <>
       <ResultIcon option={option} />
       <span
         className={cn(
           "truncate",
-          option.kind === "more"
-            ? `text-sm text-muted-foreground`
-            : `font-medium`,
+          place === null ? `text-sm text-muted-foreground` : `font-medium`,
         )}
       >
         {option.title}
       </span>
-      {option.kind !== "more" && option.detail ? (
+      {place?.detail ? (
         <span className="max-w-1/2 truncate text-sm text-muted-foreground">
-          {option.detail}
+          {place.detail}
         </span>
       ) : null}
-      {option.kind !== "more" && option.draft ? (
+      {place?.draft ? (
         <span className="shrink-0 text-xs font-medium text-warning">Draft</span>
       ) : null}
-      {option.kind !== "more" && option.unread > 0 ? (
+      {place && place.unread > 0 ? (
         <Badge className="min-w-5 justify-center rounded-full tabular-nums">
-          {option.unread}
+          {place.unread}
         </Badge>
       ) : null}
       {active ? (
@@ -230,11 +273,17 @@ function emptyMessage(mode: Mode, term: string, hasHistory: boolean) {
 export function WorkspaceSearch({
   searchRef,
   find,
+  searchMessages,
+  messageOf,
   recent,
   request,
 }: {
   readonly searchRef: Ref<HTMLInputElement>;
   readonly find: (query: string) => readonly SearchPlace[];
+  /** Absent while offline. */
+  readonly searchMessages: Engine["searchMessages"];
+  /** A found message, or null when its chat is not in the list. */
+  readonly messageOf: (hit: MessageHit) => FoundMessage | null;
   readonly recent: readonly SearchPlace[];
   /** A newly approved search on this device, including repeated queries. */
   readonly request?: { readonly query: string } | undefined;
@@ -268,24 +317,54 @@ export function WorkspaceSearch({
     () => (shown ? sections(chats, recent, term, mode, expanded) : []),
     [chats, recent, term, mode, expanded, shown],
   );
-  const options = useMemo(
-    () => groups.flatMap((group) => group.options),
-    [groups],
+  const messages = useMessageSearch(
+    searchMessages,
+    mode === null || mode === "All" ? term : "",
   );
-  const index =
+  const found: Option[] = [];
+  for (const hit of messages.hits) {
+    const message = messageOf(hit);
+    if (message === null) continue;
+    found.push({
+      kind: "message",
+      key: message.key,
+      title: message.title,
+      message,
+      place: messagePlace(found.length),
+    });
+  }
+  const hits = found.length;
+  const older = moreLabel(messages, hits);
+  if (older !== null)
+    found.push({ kind: "older", key: messagePlace(hits), title: older });
+  // Late messages go below the chats, so they move no option already there.
+  const shownGroups = groups.filter((group) => group.options.length > 0);
+  const titles = shownGroups.length > 0;
+  if (found.length > 0)
+    shownGroups.push({ heading: "Messages", options: found });
+  const options = shownGroups.flatMap((group) => group.options);
+  const at =
     active === null
-      ? 0
-      : Math.max(
-          0,
-          options.findIndex((option) => option.key === active),
+      ? -1
+      : options.findIndex(
+          (option) =>
+            option.key === active ||
+            (option.kind === "message" && option.place === active),
         );
+  const index = Math.max(0, at);
   const chosen = options[index];
+  const words = queryWords(term);
+  const note =
+    titles || messages.state !== "off"
+      ? searchNote(messages, titles, hits)
+      : emptyMessage(mode, term, recent.length > 0);
   if (request !== handled) {
     setHandled(request);
     if (request) setView({ ...INITIAL, query: request.query });
   } else if (view && active !== null && chosen?.key !== active) {
-    // A live update removed the selection. Do not resurrect it if it returns.
-    setView({ ...view, active: null });
+    // Go on from the first further message in the place of `older`. If a live
+    // update removed the selection, do not resurrect it if it returns.
+    setView({ ...view, active: at < 0 ? null : (chosen?.key ?? null) });
   }
   const current = chosen ? `${id}-${chosen.key}` : undefined;
   const mousePress = useRef(false);
@@ -320,9 +399,14 @@ export function WorkspaceSearch({
     if (option.kind === "more") {
       setView({ query, mode, expanded: true, active: option.next });
       focus();
+    } else if (option.kind === "older") {
+      setView({ query, mode, expanded, active: option.key });
+      messages.more?.();
+      focus();
     } else {
       show(false);
-      option.open(mouse);
+      if (option.kind === "message") option.message.open();
+      else option.open(mouse);
     }
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -552,7 +636,7 @@ export function WorkspaceSearch({
                 focus-visible:outline-none
               "
             >
-              {groups.map(({ heading, options: rows }) => (
+              {shownGroups.map(({ heading, options: rows }) => (
                 <div
                   key={heading}
                   role="group"
@@ -576,6 +660,11 @@ export function WorkspaceSearch({
                       role="option"
                       aria-label={optionLabel(option)}
                       aria-selected={option === chosen}
+                      aria-disabled={
+                        (option.kind === "older" &&
+                          messages.state === "searching") ||
+                        undefined
+                      }
                       title={option.title}
                       className="
                         flex min-h-8 cursor-pointer items-center gap-2
@@ -601,21 +690,28 @@ export function WorkspaceSearch({
                         choose(option, mousePress.current && event.detail > 0);
                       }}
                     >
-                      <Result option={option} active={option === chosen} />
+                      <Result
+                        option={option}
+                        active={option === chosen}
+                        words={words}
+                      />
                     </div>
                   ))}
                 </div>
               ))}
             </div>
-          ) : shown ? (
+          ) : null}
+          {shown && note !== null ? (
             <p
               role="status"
-              className="
-                overflow-y-auto px-5 py-8 text-center text-sm
-                text-muted-foreground
-              "
+              className={cn(
+                "px-5 text-sm text-muted-foreground",
+                chosen
+                  ? "shrink-0 border-t border-foreground/10 py-2"
+                  : "overflow-y-auto py-8 text-center",
+              )}
             >
-              {emptyMessage(mode, term, recent.length > 0)}
+              {note}
             </p>
           ) : null}
           {chosen ? (

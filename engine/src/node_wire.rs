@@ -34,7 +34,7 @@
 //!   and effective MCP. `data` contains only provider schemas.
 //! - `vault`: engine to node, positive `id`, bounded private JSON in `data`.
 //! - `vault_result`: the same `id` and one UTF-8 value in `data`, empty on
-//!   failure. Neither direction uses tool messages or JSON-RPC.
+//!   failure, up to [`croffle_provider::MAX_LOGINS`] bytes. Neither direction uses tool messages or JSON-RPC.
 //! - `open` (engine to node), `opened` (node to engine), and `close` (either
 //!   way): positive screen stream `id`.
 //! - `rfb`, either way: positive stream `id`; `data` is 1 to [`MAX_DATA`]
@@ -219,7 +219,12 @@ fn validate(frame: &Frame) -> Result<(), &'static str> {
             (1..=MAX_VAULT_REQUEST).contains(&data),
             frame.scopes == 0,
         ),
-        "vault_result" => (frame.id > 0, text == 0, data <= MAX_DATA, frame.scopes == 0),
+        "vault_result" => (
+            frame.id > 0,
+            text == 0,
+            data <= croffle_provider::MAX_LOGINS,
+            frame.scopes == 0,
+        ),
         "open" | "opened" | "close" => (frame.id > 0, text == 0, data == 0, frame.scopes == 0),
         "rfb" => (
             frame.id > 0,

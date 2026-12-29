@@ -28,6 +28,11 @@
   [0157](0157-show-a-screenshot-the-ai-just-took-in-the-chat.md) (proposed):
   `/images` can also show a screenshot the AI just took, and one sent that
   way is stored. Other screenshots are still never stored.
+- Note (2026-12-29): proposed [0318](0318-files-in-chat.md) adds files to
+  messages. Images and files are at most 6 together, both can be dropped or
+  pasted anywhere in the chat, and the app turns WebP, HEIC where the browser
+  can open it, other formats it can open, and images that are too large into
+  JPEG on the device. What the engine takes is unchanged.
 
 ## Context
 

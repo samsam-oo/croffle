@@ -278,6 +278,28 @@ describe("summarize messages with images", () => {
     });
   });
 
+  it("counts files where there are no words, beside images too", () => {
+    const sent = event(1, "user");
+    sent.fileCount = 1;
+    expect(summary([sent])?.preview).toBe("You: 1 file");
+    sent.imageCount = 2;
+    expect(summary([sent])?.preview).toBe("You: 2 images, 1 file");
+    expect(
+      summary([], bots, {
+        ...room,
+        lastMessage: {
+          cursor: 1n,
+          kind: "user",
+          botId: 2n,
+          actorId: DEVICE,
+          createdAtMs: 500n,
+          text: "",
+          fileCount: 3,
+        },
+      })?.preview,
+    ).toBe("You: 3 files");
+  });
+
   it("previews the words of the reply once it ended after them", () => {
     expect(
       summary([

@@ -307,6 +307,8 @@ fn media_type(extension: &str) -> Option<&'static str> {
         "avif" => "image/avif",
         "gif" => "image/gif",
         "ico" => "image/x-icon",
+        // Character tables of PDF.js.
+        "bcmap" => "application/octet-stream",
         _ => return None,
     })
 }
@@ -690,6 +692,10 @@ mod tests {
         assert_eq!(
             servable("geist.woff2").map(|(_, media)| media),
             Some("font/woff2")
+        );
+        assert_eq!(
+            servable("KSCms-UHC-H-i6eA63f9.bcmap").map(|(_, media)| media),
+            Some("application/octet-stream")
         );
         let long = format!("{}.js", "a".repeat(MAX_NAME_LEN));
         for bad in [

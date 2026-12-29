@@ -25,7 +25,15 @@ import { BrowserViewer } from "../browser/BrowserViewer";
 import { InactiveBrowser } from "../browser/InactiveBrowser";
 import { useLocalAction } from "../chat/manageLocal";
 import { botLabels, displayLabels } from "../labels";
-import { navigate, useViewerRoute, viewerPage } from "../shell/navigation";
+import {
+  navigate,
+  useChatDestination,
+  usePageRevealed,
+  useRouteParam,
+  useViewerRoute,
+  viewerPage,
+} from "../shell/navigation";
+import { LINGER_MS, type LeftViews } from "./leftViews";
 import {
   advance,
   type Attention,
@@ -45,10 +53,8 @@ import { Standby } from "./Monitor";
 import { nodeLabel } from "./nodeLabel";
 import { BROWSER, openTo, SCREEN } from "./scopes";
 import { ScreenViewer } from "./ScreenViewer";
+import type { Place as Rest } from "./useCorner";
 import { ViewerFrame, type ViewerProps } from "./ViewerFrame";
-
-/** How long a screen stays after the turns that used it ended, in ms. */
-const LINGER_MS = 30_000;
 
 /** Where a source can be shown: a node by its ID, or the default browser. */
 type Place = Target["nodeId"];
@@ -363,6 +369,8 @@ interface ScreenPanelProps {
   readonly members: readonly number[];
   /** IDs of the other bots that answer or have answered in the chat. */
   readonly guests?: readonly number[];
+  /** Keeps the live browser open here for the way back; else none is. */
+  readonly views?: LeftViews;
 }
 
 /** The screen of one chat; see `ScreenPanel`. */
@@ -372,7 +380,15 @@ function ChatScreen({
   bot,
   members,
   guests = [],
-}: ScreenPanelProps) {
+  views,
+  away,
+}: ScreenPanelProps & {
+  /**
+   * Another page is open, though a phone still slides this one away. Nothing
+   * shows then, and what is open here is left as it is for the way back.
+   */
+  readonly away: boolean;
+}) {
   const frameId = useId();
   const pickerId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -398,6 +414,8 @@ function ChatScreen({
   const [carried, setCarried] = useState<Viewing["left"]>([]);
   /** The small window's width the user chose, for either source. */
   const [previewWidth, setPreviewWidth] = useState<number | null>(null);
+  /** Where the user put the small window, until it closes. */
+  const [previewPlace, setPreviewPlace] = useState<Rest | null>(null);
   /** The view, as `pickerKey`, whose title was pressed to choose another. */
   const [pickingIn, setPickingIn] = useState<string | null>(null);
   /** The screen the address names in this chat, and the one last taken in. */
@@ -405,6 +423,10 @@ function ChatScreen({
   const [visited, setVisited] = useState<typeof route>(null);
   /** What the address closed last, as `dismissals` keeps it. */
   const [letGo, setLetGo] = useState<readonly string[]>([]);
+  /** The way here was Back, Forward, or the like, not a press on a link. */
+  const revealed = usePageRevealed();
+  /** The user came for something in the chat, which a large view would cover. */
+  const directed = useChatDestination(sessionId);
 
   const online = engine.status === "online" && engine.key !== "";
   const reachable = online ? engine.nodes.filter((node) => node.online) : [];
@@ -451,24 +473,68 @@ function ChatScreen({
   };
 
   const log = engine.log ?? 0;
+  /** The view the user left this chat with, until it is open again or not. */
+  const [left, setLeft] = useState(() => views?.get(sessionId, log) ?? null);
+  /** When the time after which the view closes by itself began. */
+  const closingSince = useRef<number | null>(null);
   const turnKey = (turn: bigint) => `${String(log)}:${String(turn)}`;
   /** The turns at work on what `shown` shows, or showed before a switch. */
   const turnsIn = (shown: Viewing) =>
     [...shown.left, ...turnsOn(held, shown.target)].map(turnKey);
 
+  const linked: Target | null =
+    route === null
+      ? null
+      : {
+          nodeId: route.nodeId,
+          botId: route.source === "computer" ? null : (route.botId ?? bot.id),
+        };
+  const around = {
+    events: engine.events,
+    log,
+    sessionId,
+    online,
+    viewable,
+    dismissed: (turn: bigint) => dismissals.has(turnKey(turn)),
+  };
+  let current = held;
+  let moved = route !== visited && !away;
+  if (left !== null && !away) {
+    // Another view that the address names goes first, and so does the popup.
+    if (
+      (linked !== null && !sameTarget(linked, left.state.viewing.target)) ||
+      held.choosing ||
+      attention === "closed"
+    ) {
+      setLeft(null);
+    } else if (!online || attention === "hidden") {
+      // Whether it is still there shows once the user and the engine are.
+      moved = false;
+    } else {
+      setLeft(null);
+      const back = views?.resume(left, around, linked !== null) ?? null;
+      if (back !== null) {
+        const { viewing } = back;
+        current =
+          directed && viewing !== null
+            ? { ...back, viewing: { ...viewing, expanded: false } }
+            : back;
+        setPreviewWidth(left.width);
+        setPreviewPlace(left.place);
+      }
+      // An entry of the history only tells what was open then. A link to a view
+      // that closed opens it anew.
+      if (back !== null || revealed) {
+        setVisited(route);
+        moved = false;
+      }
+    }
+  }
   // Only a change of the address, such as Back or a link opened, moves the
   // view. What the user does here changes both at once, so nothing is left to
   // take in. A screen that is not there yet, or no more, is waited for.
-  let current = held;
-  if (route !== visited) {
+  if (moved) {
     setVisited(route);
-    const linked: Target | null =
-      route === null
-        ? null
-        : {
-            nodeId: route.nodeId,
-            botId: route.source === "computer" ? null : (route.botId ?? bot.id),
-          };
     current = visit(held, linked);
     if (current.viewing !== held.viewing) {
       if (linked === null) {
@@ -479,15 +545,7 @@ function ChatScreen({
       }
     }
   }
-  const state = advance(current, {
-    events: engine.events,
-    log,
-    sessionId,
-    online,
-    attention,
-    viewable,
-    dismissed: (turn) => dismissals.has(turnKey(turn)),
-  });
+  const state = advance(current, { ...around, attention });
   if (state !== held) {
     setHeld(state);
   }
@@ -534,10 +592,18 @@ function ChatScreen({
   const expanded = viewing?.expanded ?? false;
   const closing = finished(state);
   const endedAt = viewing?.endedAt;
+  const closesFrom = viewing?.closingSince ?? null;
   // What the one window shows, if it is open.
-  let open: "none" | "idle" | "waiting" | "viewer" = choosing ? "idle" : "none";
-  if (viewing !== null) {
-    open = shown === null && !inactive ? "waiting" : "viewer";
+  let open: "none" | "idle" | "waiting" | "viewer" = "none";
+  if (!away) {
+    if (viewing !== null) {
+      open = shown === null && !inactive ? "waiting" : "viewer";
+    } else if (choosing) {
+      open = "idle";
+    }
+  }
+  if (open === "none" && previewPlace !== null && !away) {
+    setPreviewPlace(null);
   }
 
   /**
@@ -628,6 +694,7 @@ function ChatScreen({
   };
   const togglePin = () => {
     update({ pinned: !pinned });
+    updateViewing(() => ({ closingSince: null }));
     // Unpinned, it follows the bots and closes by itself.
     locate(pinned || viewing === null ? null : viewing.target);
   };
@@ -715,7 +782,7 @@ function ChatScreen({
 
   // What closed by itself, with the app's window or as nobody used it, is not
   // in the address either, so showing the page again connects to nothing.
-  const abandoned = route !== null && open === "none";
+  const abandoned = route !== null && open === "none" && left === null;
   useLayoutEffect(() => {
     if (abandoned) {
       navigate("chat", String(sessionId), "replace");
@@ -813,18 +880,57 @@ function ChatScreen({
   }, [open, viewerKey, inactive]);
 
   // Each end of a turn that used it starts the time over, also when the turn
-  // came and went within one render.
+  // came and went within one render. Time that ran while the user was in
+  // another chat counts.
   useEffect(() => {
     if (!closing) {
+      closingSince.current = null;
       return;
     }
-    const timer = window.setTimeout(() => {
-      setHeld((current) => ({ ...current, viewing: null }));
-    }, LINGER_MS);
+    const now = Date.now();
+    const since = closesFrom ?? now;
+    closingSince.current = since;
+    const timer = window.setTimeout(
+      () => {
+        setHeld((current) => ({ ...current, viewing: null }));
+      },
+      since + LINGER_MS - now,
+    );
     return () => {
       window.clearTimeout(timer);
     };
-  }, [closing, endedAt]);
+  }, [closing, endedAt, closesFrom]);
+
+  // Always what is open now, so that nothing is left to do on the way out. It
+  // comes after the effect above, whose time it takes.
+  useEffect(() => {
+    if (left !== null || away) {
+      return;
+    }
+    const { viewing } = state;
+    views?.keep(
+      sessionId,
+      viewing === null || viewing.target.botId === null
+        ? null
+        : {
+            state: { ...state, viewing },
+            closingSince: closingSince.current,
+            width: previewWidth,
+            place: previewPlace,
+          },
+    );
+  }, [
+    views,
+    sessionId,
+    left,
+    away,
+    state,
+    closing,
+    endedAt,
+    closesFrom,
+    previewWidth,
+    previewPlace,
+  ]);
 
   /** The bot whose browser is asked for is in this chat, or none is. */
   const present =
@@ -894,6 +1000,9 @@ function ChatScreen({
         bot={shownBot}
         onIdle={() => {
           updateViewing(() => ({ inactive: true }));
+        }}
+        onUse={() => {
+          views?.use(log, shown);
         }}
       />
     );
@@ -1140,7 +1249,10 @@ function ChatScreen({
                     onPin: togglePin,
                     expanded,
                     onExpand: (next) => {
-                      updateViewing(() => ({ expanded: next }));
+                      updateViewing(() => ({
+                        expanded: next,
+                        closingSince: null,
+                      }));
                     },
                   }
                 : null
@@ -1155,6 +1267,8 @@ function ChatScreen({
             onClose={close}
             previewWidth={previewWidth}
             onPreviewWidth={setPreviewWidth}
+            previewPlace={previewPlace}
+            onPreviewPlace={setPreviewPlace}
             controls={
               <SourceSwitch
                 source={source}
@@ -1190,6 +1304,8 @@ function ChatScreen({
  * and closes after it. One switch under the picture chooses between the two
  * sources, also while one is live, and pins that choice. Every state belongs
  * to one chat: opening another closes the window and forgets what was chosen.
+ * Only a live browser is remembered, in `views`: back in its chat it opens
+ * again as it was, view-only, unless it would have closed by itself meanwhile.
  *
  * A bot's browser is the default one, a service of the engine's own, or one
  * on a paired node that offers it; where there are several, they are chosen
@@ -1213,5 +1329,19 @@ function ChatScreen({
  * window shows again.
  */
 export function ScreenPanel(props: ScreenPanelProps) {
-  return <ChatScreen key={String(props.sessionId)} {...props} />;
+  const session = String(props.sessionId);
+  const page = useRouteParam("chat");
+  const away = page !== null && page !== session;
+  // Back before the slide ended, the chat is entered like any other time.
+  const [last, setLast] = useState({ away, entered: 0 });
+  if (last.away !== away) {
+    setLast({ away, entered: last.entered + (away ? 0 : 1) });
+  }
+  return (
+    <ChatScreen
+      key={`${session}:${String(last.entered)}`}
+      {...props}
+      away={away}
+    />
+  );
 }

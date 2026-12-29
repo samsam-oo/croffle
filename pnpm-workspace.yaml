@@ -2,3 +2,6 @@ packages:
   - web
 allowBuilds:
   "@bufbuild/buf": false
+# PDF.js draws with it in Node only.
+ignoredOptionalDependencies:
+  - "@napi-rs/canvas"

@@ -40,6 +40,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use crate::fakes::{Fakes, TOKEN_A, TOKEN_B, tag};
 use crate::support::{self, TestDb, TestServer};
 
+mod files;
+
 /// Longest wait for a frame, a turn, or a fake to react.
 const WAIT: Duration = Duration::from_secs(30);
 const UPLOAD: &str = "/api/chat/images";
@@ -357,6 +359,10 @@ fn seen(provider: &str, line: &str) -> (Vec<String>, String) {
     } else {
         &line["message"]["content"]
     };
+    // Claude Code gets a message without pictures as the text itself.
+    if let Some(text) = parts.as_str() {
+        return (Vec::new(), text.to_owned());
+    }
     let (mut pictures, mut text) = (Vec::new(), String::new());
     for part in parts.as_array().expect("structured input") {
         match part["type"].as_str() {
@@ -410,6 +416,7 @@ fn message(session: i64, text: &str, ids: &[String]) -> Payload {
         text: text.to_owned(),
         model_override: None,
         image_ids: ids.to_vec(),
+        file_ids: Vec::new(),
     })
 }
 
@@ -437,7 +444,7 @@ impl Page {
             match page.next().await {
                 Payload::Event(event) => replayed.push(event),
                 Payload::Ready(ready) => {
-                    assert!(ready.chat_images, "{ready:?}");
+                    assert!(ready.chat_images && ready.chat_files, "{ready:?}");
                     return (page, replayed);
                 }
                 other => panic!("unexpected frame: {other:?}"),
@@ -601,8 +608,8 @@ async fn claude_gets_the_sent_pictures_in_order() {
     sends("claude").await;
 }
 
-/// The next step, of the other provider, gets the same pictures when the
-/// first account is at its limit.
+/// The next step, of the other provider, gets the same pictures and files
+/// when the first account is at its limit.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fallback_account_gets_the_same_pictures() {
     let env = Env::start().await;
@@ -613,10 +620,11 @@ async fn a_fallback_account_gets_the_same_pictures() {
     env.fakes.plan("codex", TOKEN_A, "limit");
     let sent = [WIDE, RED];
     let ids = env.stage(&sent).await;
+    let note = env.stage_note().await;
     let log = env
         .page(&env.key)
         .await
-        .turn(env.session, "which one?", &ids)
+        .turn_with(env.session, "which one?", &ids, &[note])
         .await;
     assert_eq!(of_kind(&log, "ai_fallback").len(), 1, "{:?}", kinds(&log));
     assert_eq!(reply(&log), "Hello from bravo");
@@ -624,6 +632,7 @@ async fn a_fallback_account_gets_the_same_pictures() {
         let (pictures, text) = env.asked(provider, tag);
         assert_eq!(pictures, urls(&sent), "{provider}");
         assert!(text.contains("which one?"), "{provider}: {text}");
+        assert!(text.contains(files::NOTE), "{provider}: {text}");
     }
     env.finish(&ids).await;
 }
@@ -687,7 +696,7 @@ async fn pictures_of_a_refused_steering_wait_for_their_own_turn() {
 }
 
 /// In a new group chat the lead and the member it calls both see the
-/// pictures of the one message, whose upload is spent once.
+/// pictures and the file of the one message, whose uploads are spent once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_called_group_member_sees_the_pictures_too() {
     let env = Env::on("claude").await;
@@ -717,7 +726,8 @@ async fn a_called_group_member_sees_the_pictures_too() {
     let sent = [TALL, GREEN];
     let ids = env.stage(&sent).await;
     let mut page = env.page(&env.key).await;
-    let mut log = page.turn(room, "what are these?", &ids).await;
+    let note = env.stage_note().await;
+    let mut log = page.turn_with(room, "what are these?", &ids, &[note]).await;
     log.extend(page.until(room, ends).await);
     let answers: Vec<(i64, &str)> = of_kind(&log, "assistant")
         .iter()
@@ -731,6 +741,7 @@ async fn a_called_group_member_sees_the_pictures_too() {
         let (pictures, text) = env.asked("claude", tag);
         assert_eq!(pictures, urls(&sent), "{tag}");
         assert!(text.contains("what are these?"), "{tag}: {text}");
+        assert!(text.contains(files::NOTE), "{tag}: {text}");
     }
     let users = of_kind(&log, "user");
     assert_eq!(users.len(), 1, "{:?}", kinds(&log));

@@ -2,8 +2,9 @@
 //! Credentials and edits never fall back to another host.
 
 use std::sync::LazyLock;
+use std::time::Duration;
 
-use croffle_provider::{Browse, Choice, Config, Edit, Listing, MAX_VALUE, Registry, Schema};
+use croffle_provider::{Browse, Config, Edit, Failure, Listing, Registry, Schema};
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use zeroize::Zeroizing;
@@ -13,7 +14,7 @@ use super::{Provider, StoredProvider};
 use crate::Fault;
 use crate::auth::{Auth, Kind};
 use crate::node_wire::MCP;
-use crate::nodes::Hub;
+use crate::nodes::{Hub, TASK_TIMEOUT};
 
 static ENGINE: LazyLock<Registry> = LazyLock::new(|| Registry::load(false));
 
@@ -45,6 +46,26 @@ fn matches_schema(provider: &Provider, schema: &Schema) -> bool {
             .iter()
             .zip(&provider.fields)
             .all(|(a, b)| a.id == b.id && a.label == b.label && a.kind == b.kind)
+}
+
+/// What a node may take beyond the reader's own limit.
+const LINK: Duration = Duration::from_secs(15);
+
+impl Request<'_> {
+    /// How long to wait for a node's answer. Only a list of a whole account
+    /// may take longer than any other task.
+    pub(crate) fn limit(&self) -> Duration {
+        match &self.operation {
+            Operation::Live(Live::Browse { browse, .. }) => browse.limit() + LINK,
+            _ => TASK_TIMEOUT,
+        }
+    }
+}
+
+/// Names the reason, which says nothing about the account, and no more.
+fn failed(kind: &str, reason: &'static str) -> Fault {
+    tracing::warn!(kind, reason, "vault lookup failed");
+    Fault::Unavailable
 }
 
 impl<'a> Readers<'a> {
@@ -199,12 +220,38 @@ async fn granted_bot(
     .ok_or(Fault::Forbidden)
 }
 
-fn guarded(entry: &Choice) -> bool {
-    let safe = |text: &str| crate::guard::check(text).is_ok();
-    safe(&entry.id)
-        && safe(&entry.label)
-        && entry.username.as_deref().is_none_or(safe)
-        && entry.reference.as_deref().is_none_or(safe)
+fn safe(text: &str) -> bool {
+    crate::guard::check(text).is_ok()
+}
+
+/// Takes what looks like a credential out of `listing`. In a list of logins
+/// one of them must not hide the others: a title or username is dropped, or
+/// the login if nothing else helps. Any other list is refused as a whole.
+fn guarded(mut listing: Listing, browse: &Browse) -> Option<Listing> {
+    let logins = matches!(
+        browse,
+        Browse::Logins { .. }
+            | Browse::OtherLogins { .. }
+            | Browse::AllLogins
+            | Browse::Usernames { .. }
+    );
+    let before = listing.entries.len();
+    listing.entries.retain_mut(|entry| {
+        if logins {
+            entry.username.take_if(|name| !safe(name));
+            if !safe(&entry.label) {
+                "Untitled login".clone_into(&mut entry.label);
+            }
+        }
+        safe(&entry.id)
+            && safe(&entry.label)
+            && entry.username.as_deref().is_none_or(safe)
+            && entry.reference.as_deref().is_none_or(safe)
+            && entry.sites.iter().all(|site| safe(site))
+    });
+    let dropped = listing.entries.len() < before;
+    listing.partial |= dropped;
+    (logins || !dropped).then_some(listing)
 }
 
 fn node_listing(
@@ -212,21 +259,18 @@ fn node_listing(
     kind: &str,
     config: &Config,
     browse: &Browse,
-) -> Result<Listing, Fault> {
+) -> Result<Listing, Failure> {
     let raw = Zeroizing::new(raw);
-    if raw.len() > MAX_VALUE {
-        return Err(Fault::Unavailable);
+    if raw.len() > browse.max_reply() {
+        return Err(Failure::TooLarge);
     }
-    let listing: Listing = serde_json::from_str(&raw).map_err(|_| Fault::Unavailable)?;
+    let listing: Listing = serde_json::from_str(&raw).map_err(|_| Failure::Unreadable)?;
     // Validate against the requested vault and item, not just the wire shape.
     // Check decoded strings too: a node could JSON-escape the credential.
-    if !listing.valid_for(kind, browse)
-        || config.values().any(|secret| listing.contains(secret))
-        || !listing.entries.iter().all(guarded)
-    {
-        return Err(Fault::Unavailable);
+    if !listing.valid_for(kind, browse) || config.values().any(|secret| listing.contains(secret)) {
+        return Err(Failure::Unreadable);
     }
-    Ok(listing)
+    guarded(listing, browse).ok_or(Failure::Unreadable)
 }
 
 /// Pin a live connection under the caller's shared Vault lock. A bot may
@@ -296,7 +340,7 @@ pub(super) async fn edit(
     }
     let edited = live(pool, nodes, device, epoch, id, Live::Edit { edit }).await;
     // Even a lost or rejected receipt may follow a change.
-    nodes.login_names().forget(id);
+    nodes.login_names().outdate(id);
     edited.map(drop)
 }
 
@@ -351,10 +395,16 @@ async fn live(
         nodes
             .provider_value(pool, (device, epoch), bot, node, conn, request)
             .await
-            .and_then(|raw| match action {
-                Live::Browse { browse, .. } => {
-                    node_listing(raw, &provider.kind, &config.0, browse).map(Some)
+            .inspect_err(|fault| {
+                // The node's own log has the reason.
+                if *fault == Fault::Unavailable {
+                    failed(&provider.kind, "no answer from node");
                 }
+            })
+            .and_then(|raw| match action {
+                Live::Browse { browse, .. } => node_listing(raw, &provider.kind, &config.0, browse)
+                    .map(Some)
+                    .map_err(|failure| failed(&provider.kind, failure.reason())),
                 Live::Edit { .. } => (Zeroizing::new(raw).as_str() == "edited")
                     .then_some(None)
                     .ok_or(Fault::Unavailable),
@@ -364,14 +414,15 @@ async fn live(
             Live::Browse { browse, .. } => ENGINE
                 .browse(&provider.kind, &config.0, browse)
                 .await
-                .filter(|listing| listing.entries.iter().all(guarded))
+                .and_then(|listing| guarded(listing, browse).ok_or(Failure::Unreadable))
                 .map(Some),
             Live::Edit { edit } => ENGINE
                 .edit(&provider.kind, &config.0, edit)
                 .await
-                .map(|()| None),
+                .map(|()| None)
+                .ok_or(Failure::Exit),
         }
-        .ok_or(Fault::Unavailable)
+        .map_err(|failure| failed(&provider.kind, failure.reason()))
     };
     drop(config);
 
@@ -384,7 +435,15 @@ async fn live(
     {
         return Err(Fault::Unavailable);
     }
-    if matches!(result, Ok(_) | Err(Fault::Unavailable)) {
+    // One login that can't be read says nothing about the connection.
+    let usernames = matches!(
+        action,
+        Live::Browse {
+            browse: Browse::Usernames { .. },
+            ..
+        }
+    );
+    if result.is_ok() || (matches!(result, Err(Fault::Unavailable)) && !usernames) {
         nodes.record_provider(id, link.map(|(_, conn, _)| conn), result.is_ok());
     }
     result
@@ -476,8 +535,46 @@ mod tests {
             );
             assert!(matches!(
                 node_listing(raw, "op", &config, &browse),
-                Err(Fault::Unavailable)
+                Err(Failure::Unreadable)
             ));
         }
+    }
+
+    #[test]
+    fn a_login_that_looks_like_a_credential_does_not_hide_the_others() {
+        let config = Config::from([("token".into(), "private-fixture".into())]);
+        let origin = "https://example.com";
+        let id = |n: u8| {
+            format!(
+                "{}/{}/1",
+                "a".repeat(26),
+                char::from(n).to_string().repeat(26)
+            )
+        };
+        let raw = serde_json::json!({"entries":[
+            {"id":id(b'b'),"label":"Site","username":"Bearer abcdef1234567890"},
+            {"id":id(b'c'),"label":"password: hunter2hunter2","username":"alex"},
+            {"id":id(b'd'),"label":"Other","username":"sam"}
+        ]});
+        let browse = Browse::Logins {
+            origin: origin.into(),
+        };
+        let list = node_listing(raw.to_string(), "op", &config, &browse).expect("logins");
+        assert!(!list.partial);
+        let names: Vec<_> = list
+            .entries
+            .iter()
+            .map(|row| (row.label.as_str(), row.username.as_deref()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Site", None),
+                ("Untitled login", Some("alex")),
+                ("Other", Some("sam"))
+            ]
+        );
+        let echoed = raw.to_string().replace("sam", "private-fixture");
+        assert!(node_listing(echoed, "op", &config, &browse).is_err());
     }
 }

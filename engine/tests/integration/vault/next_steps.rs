@@ -81,7 +81,9 @@ async fn the_approved_account_signs_in_through_password_and_code_without_asking_
                 login::show(&service, SITE, &step)
             );
             assert_eq!(card["next_steps"], true);
-            exact(&mut link, &beside(None)).await;
+            names(&mut link, &on_site(&beside(None))).await;
+            let other = format!("{TEAM}/{SECOND_LOGIN}/1");
+            usernames(&mut link, &[(&other, Value::Null)]).await;
             let body = json!({"action":"submit","id":form.id,"values":{"username":ACCOUNT},
                 "direct":true,"submits":true,"next_steps":true});
             let filled = |value: &str| {
@@ -148,7 +150,7 @@ async fn a_login_without_a_stored_code_asks_before_anything_is_sent() {
                 login::show(&service, SITE, &step)
             );
             let here = rows();
-            exact(&mut link, &here).await;
+            names(&mut link, &on_site(&here)).await;
             let mut search = browse_others(&form);
             search["query"] = json!(ACCOUNT);
             let found = device(setup, REQUESTS, Some(&search)).await;
@@ -412,7 +414,7 @@ async fn trust_given_with_an_approval_is_kept_but_the_approval_serves_the_next_s
             let search = browse_others(&form);
             let (found, ()) = tokio::join!(
                 device(setup, REQUESTS, Some(&search)),
-                others(&mut link, None, &portal)
+                names(&mut link, &portal)
             );
             let mut body = approve(&form, &found["items"][0]["id"]);
             for field in ["direct", "submits", "trust_site", "next_steps"] {

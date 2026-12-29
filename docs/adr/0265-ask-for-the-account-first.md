@@ -21,6 +21,11 @@
   short time and lets one approval cover the next steps (items 2, 5 and 6).
 - Proposed amendment: [0292](0292-the-bot-enters-emails-and-names-itself.md)
   narrows when the bot proposes an account: not just because it knows one.
+- Proposed amendment, 2026-12-29: [0320](0320-one-list-of-1password-names-kept-up-to-date.md)
+  answers searches from one kept list and asks for usernames apart from it
+  (items 6 and 9).
+- Note (2026-12-29): with proposed [0321](0321-enter-and-visible-usernames-in-the-secure-form.md)
+  Enter also answers the card, as **Use this account** does.
 - [0260](0260-trusted-sites-for-secure-input.md) (proposed) stands: the
   user already agreed to a trusted login, so item 3 below keeps using it.
 

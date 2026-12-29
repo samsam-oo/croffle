@@ -176,8 +176,11 @@ fn bulk_get_uses_only_selected_login_ids_and_binds_results_by_version() {
     unrelated["id"] = json!(ITEM);
     unrelated["version"] = json!(8);
     let duplicate = serde_json::to_vec(&[details, unrelated]).expect("fixture");
-    for query in [logins(), others] {
-        assert!(project(&query, &duplicate).is_none());
+    // Neither login may pass for the only one, so the list isn't whole.
+    for (query, count) in [(logins(), 1), (others, 0)] {
+        let (list, _) = project(&query, &duplicate).expect("the rest");
+        assert_eq!(list.entries.len(), count);
+        assert!(list.partial);
     }
 }
 
@@ -281,7 +284,10 @@ fn a_query_does_not_hide_a_broken_inventory() {
     let search = others(Some("alex@example.com"));
     let accepts = |row: &Value| {
         let bytes = serde_json::to_vec(&[&wanted, row]).expect("fixture");
-        project(&search, &bytes).is_some_and(|(list, _)| list.entries.len() == 1)
+        let (list, _) = project(&search, &bytes).expect("the rest");
+        assert_eq!(list.entries[0].id, format!("{VAULT}/{ITEM}/7"));
+        assert_eq!(list.entries.len(), 1);
+        !list.partial
     };
     assert!(accepts(&unrelated));
     for (key, bad) in [

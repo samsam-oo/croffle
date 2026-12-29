@@ -11,7 +11,8 @@
 //! cut right after its verb and node, so that what was typed for a node stays
 //! out of the list; leading mentions stay. Images the AI shows count as a
 //! message of kind `assistant` with their caption, if any, as text; the end
-//! of their reply takes over only if the reply has text.
+//! of their reply takes over only if the reply has text. A message of files
+//! alone counts too, with empty text.
 
 use std::collections::HashMap;
 
@@ -38,12 +39,13 @@ const READ_CHARS: i32 = 480;
 /// stored together: walk back over only its matching `_part` events.
 const LATEST: &str = "\
     SELECT s.id AS chat, m.cursor, m.kind, m.bot_id, m.actor_id, m.created_at_ms, m.text, \
-        m.image_count \
+        m.image_count, m.file_count \
     FROM croffle.sessions s \
     CROSS JOIN LATERAL ( \
         SELECT e.cursor, CASE WHEN e.kind IN ('user', 'import_user') THEN 'user' \
             ELSE 'assistant' END AS kind, \
             e.bot_id, e.actor_id, e.created_at_ms, nullif(e.image_count, 0) AS image_count, \
+            nullif(e.file_count, 0) AS file_count, \
             CASE WHEN e.kind = 'user' AND e.text ~ '/(run|read|write|computer)' THEN e.text \
                 ELSE coalesce(head.text, '') END AS text \
         FROM croffle.events e \
@@ -62,7 +64,7 @@ const LATEST: &str = "\
         ) head ON true \
         WHERE e.session_id = s.id AND e.kind IN ('user', 'assistant', 'assistant_images', \
             'import_user', 'import_assistant') \
-            AND (head.text IS NOT NULL OR e.image_count > 0) \
+            AND (head.text IS NOT NULL OR e.image_count > 0 OR e.file_count > 0) \
         ORDER BY e.cursor DESC LIMIT 1 \
     ) m \
     WHERE NOT s.channel_only ORDER BY s.id";
@@ -143,11 +145,14 @@ pub(super) struct Message {
     actor_id: i64,
     created_at_ms: i64,
     /// Its start on one line, at most [`MAX_CHARS`] characters; empty only
-    /// with images.
+    /// with images or files.
     text: String,
     /// How many images it has, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     image_count: Option<i32>,
+    /// How many files it has, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_count: Option<i32>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -160,6 +165,7 @@ struct Row {
     created_at_ms: i64,
     text: String,
     image_count: Option<i32>,
+    file_count: Option<i32>,
 }
 
 /// Sets the latest message of each of `chats`, which are in order of ID and
@@ -198,7 +204,7 @@ pub(super) async fn fill(
                 .unwrap_or(&row.text)
         };
         let text = one_line(shown, MAX_CHARS);
-        if !text.is_empty() || row.image_count.is_some() {
+        if !text.is_empty() || row.image_count.is_some() || row.file_count.is_some() {
             chat.last_message = Some(Message {
                 cursor: row.cursor,
                 kind: row.kind,
@@ -207,6 +213,7 @@ pub(super) async fn fill(
                 created_at_ms: row.created_at_ms,
                 text,
                 image_count: row.image_count,
+                file_count: row.file_count,
             });
         }
     }

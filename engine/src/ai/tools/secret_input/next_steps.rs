@@ -157,7 +157,7 @@ impl Approval {
     /// answer. One without a username isn't it, and doesn't make it unclear.
     async fn login(&self, context: &Context<'_>, form: &Form) -> Option<vault::Login> {
         let account = self.account.as_deref()?;
-        let search = form.search(self.device, account, Names::Known);
+        let search = form.search(self.device, account, Names::recent());
         let mut found = vault::logins(context.pool, context.nodes, search)
             .await
             .ok()?;

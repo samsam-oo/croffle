@@ -948,6 +948,16 @@ understand a screen stays unverified until people are tested with it.
   result must be marked as incomplete, one with a match not for that
   reason. Check an older reader too. A fake
   can't show how long a real account takes.
+- For [kept login names](adr/0320-one-list-of-1password-names-kept-up-to-date.md), use
+  a fake `op` that is slow, prints over 512 KiB and fails for one login, and
+  never a real account. A lookup longer than the form waits must fill the list
+  once, however many forms wait, and answer another site and search text
+  without a reader. Check the use of old names, a refresh that asks only for
+  changed logins, a day's limit, pauses after failures, and that a repeat
+  while `loading` is held and a failure ends it. Lock, unlock, rotate, edit
+  and remove the connection during a lookup: what it brings must reach no one.
+  Kept names must never lead to a fill without a card. No log may have a name.
+  Try an older node.
 - For [browser answers and steps](adr/0261-browser-answers-that-show-the-page.md),
   use a disposable page. Cover the whole page, changes and no change after an
   action, a slow page, a dialog and a text of several pages. Stop a run of
@@ -956,6 +966,13 @@ understand a screen stays unverified until people are tested with it.
   reads nothing by itself, that a look after an action never offers secure
   targets and that filled passwords are masked in it. Run the new
   engine against an older service too.
+- For [browser scripts](adr/0325-browser-scripts-in-one-call.md),
+  `engine/tests/integration/browser_tools/script.rs` runs the engine's own
+  executable against a mock service. Cover a form and a list over pages, `find`
+  with none and several matches, caught and uncaught failures, endless loops,
+  too much memory and recursion, Stop, the time limit, takeover, Manual, a lock
+  and a revoked device in the middle, and a log without the source. Also run one
+  against a real Chromium with a page that takes a second to load after a click.
 - For the [live browser view](adr/0305-real-time-live-browser-view.md), use a
   real Chromium. Cover an animated page, one that does not change, one that
   loads for seconds, scrolling, two viewers of which one is slow, a hidden app

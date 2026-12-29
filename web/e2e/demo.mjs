@@ -5307,7 +5307,7 @@ async function assertComposerModel(page, label, level, stage) {
     effort,
     send: form.getByRole("button", { name: "Send message", exact: true }),
   };
-  for (const name of ["Attach images", "Formatting"]) {
+  for (const name of ["Attach files", "Formatting"]) {
     const button = form.getByRole("button", { name, exact: true });
     if (await button.isVisible()) actions[name] = button;
   }

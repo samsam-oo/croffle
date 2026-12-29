@@ -13,7 +13,7 @@ use tokio::task::JoinSet;
 use crate::documents::idle::learning;
 use crate::http::AppState;
 use crate::notifications::Notifications;
-use crate::{Fault, ai, chat, documents, outbound, people, secrets};
+use crate::{Fault, ai, chat, documents, outbound, people, secrets, vault};
 
 pub(crate) mod api;
 mod database;
@@ -293,6 +293,11 @@ async fn start_workers(state: &AppState) -> Result<JoinSet<()>, Fault> {
     tasks.spawn(people::worker(state.clone()));
     tasks.spawn(chat::schedule::worker(state.clone()));
     tasks.spawn(chat::job::worker(state.pool.clone(), state.nodes.clone()));
+    tasks.spawn(vault::warm_up(
+        state.pool.clone(),
+        state.nodes.clone(),
+        None,
+    ));
     tasks.spawn(documents::index(state.pool.clone()));
     tasks.spawn(documents::idle::worker(
         state.pool.clone(),

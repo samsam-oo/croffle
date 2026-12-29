@@ -9,12 +9,12 @@ import {
 import {
   MAX_FRAME_BYTES,
   MAX_TIME_MS,
+  areUploadIds,
   authenticateFrame,
   decode,
   decideFrame,
   isChatText,
   isEffort,
-  isImageIds,
   isModelOverride,
   pairingToken,
   sendChatFrame,
@@ -228,16 +228,18 @@ describe("frames", () => {
   });
 });
 
-describe("isImageIds", () => {
-  it("takes up to six distinct lowercase hex IDs", () => {
+describe("areUploadIds", () => {
+  it("takes up to six distinct lowercase hex IDs of images and files together", () => {
     const ids = Array.from("1234567", (digit) => digit.repeat(32));
-    expect(isImageIds([])).toBe(true);
-    expect(isImageIds(ids.slice(0, 6))).toBe(true);
-    expect(isImageIds(ids)).toBe(false);
+    expect(areUploadIds([], [])).toBe(true);
+    expect(areUploadIds(ids.slice(0, 6), [])).toBe(true);
+    expect(areUploadIds(ids.slice(0, 2), ids.slice(2, 6))).toBe(true);
+    expect(areUploadIds(ids.slice(0, 3), ids.slice(3))).toBe(false);
     for (const bad of ["", "a".repeat(31), "a".repeat(33), "A".repeat(32)]) {
-      expect(isImageIds([bad])).toBe(false);
+      expect(areUploadIds([bad], [])).toBe(false);
+      expect(areUploadIds([], [bad])).toBe(false);
     }
-    expect(isImageIds(["a".repeat(32), "a".repeat(32)])).toBe(false);
+    expect(areUploadIds([], ["a".repeat(32), "a".repeat(32)])).toBe(false);
   });
 });
 

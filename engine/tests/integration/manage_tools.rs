@@ -14,7 +14,10 @@
 //! `src/integrations/tests.rs`, and connected apps in `connect/ask.rs`.
 //! Nested in [`super`] for its [`Setup`].
 
+use croffle_engine::node_wire::ALL;
+
 use super::*;
+use crate::chat::CATEGORIES;
 use crate::mcp::{add, add_on, add_stdio, assign, id_of, remove, update, update_on};
 use crate::support::{self, RawResponse};
 
@@ -232,7 +235,11 @@ async fn a_bot_without_the_permission_asks_nobody_whatever_its_approvals() {
     let setup = unpermitted().await;
     let (alpha, session, _) = setup.chat_of("alpha").await;
     let turn = caused(&setup, session, &[alpha], "user").await[0];
-    let requests = [json!({ "op": "devices" }), create("Uninvited")];
+    let requests = [
+        json!({ "op": "ai" }),
+        json!({ "op": "devices" }),
+        create("Uninvited"),
+    ];
     let refused = async |turn: Turn| {
         for request in &requests {
             let ended = unasked(&setup, turn, request).await;
@@ -437,7 +444,11 @@ async fn only_a_turn_that_answers_a_message_typed_in_the_app_may_ask() {
     ] {
         let turn = caused(&setup, setup.session, &[setup.bot], cause).await[0];
         let turn = (setup.bot, setup.session, turn);
-        for request in [json!({ "op": "devices" }), create("Unattended")] {
+        for request in [
+            json!({ "op": "ai" }),
+            json!({ "op": "devices" }),
+            create("Unattended"),
+        ] {
             let ended = unasked(&setup, turn, &request).await;
             assert_eq!(ended, Err(Fault::Forbidden), "{cause}: {request}");
         }
@@ -608,24 +619,25 @@ fn without(mut list: Value, hidden: &str) -> Value {
     list
 }
 
+/// Adds an AI account that is signed in; answers its ID.
+async fn add_account(setup: &Setup) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO croffle.ai_accounts (provider, label, dir, status, last_check) \
+         VALUES ('claude', 'Work', repeat('a', 32), 'signed_in', now()) RETURNING id",
+    )
+    .fetch_one(setup.pool())
+    .await
+    .expect("add an AI account")
+}
+
 /// With every approval on Manual, lookups still ask nobody, answer what the
 /// app shows, and are logged by name alone.
 #[tokio::test]
 async fn lookups_need_only_the_permission() {
     let setup = permitted().await;
     setup.chat_of("alpha").await;
-    let manual = [
-        "commands",
-        "computer",
-        "channels",
-        "soul",
-        "skills",
-        "schedules",
-        "bots",
-        "mcp",
-        "mcp_setup",
-    ];
-    setup.store_approvals(setup.bot, &manual).await;
+    let account = add_account(&setup).await;
+    setup.store_approvals(setup.bot, &CATEGORIES).await;
     let before = setup.log().await.len();
     let bots = read(&setup, "/api/bots").await;
     assert_eq!(bots.as_array().map(Vec::len), Some(2));
@@ -691,13 +703,24 @@ async fn lookups_need_only_the_permission() {
     let nodes = json!({ "op": "nodes" });
     let listed = alone(&setup, &nodes).await.expect("the nodes");
     assert_eq!(listed["nodes"][0]["id"], setup.node.id);
-    assert_eq!(listed["nodes"][0]["supported"], 31);
+    assert_eq!(listed["nodes"][0]["supported"], ALL);
     assert_eq!(listed["default_browser"], false);
     logged(&nodes, "result", "ok");
     // A lookup that fails says so at once.
     for (request, fault) in [
         (
-            json!({ "op": "models", "body": { "account_id": 1000 } }),
+            json!({ "op": "models", "body": { "account_id": account + 1 } }),
+            Fault::Invalid,
+        ),
+        // Its profile was never used.
+        (
+            json!({ "op": "models", "body": { "account_id": account } }),
+            Fault::Conflict,
+        ),
+        (
+            json!({ "op": "change_channels", "body": {
+                "op": "test", "id": "a", "revision": 1, "message": {},
+            } }),
             Fault::Invalid,
         ),
         // It was not granted MCP.

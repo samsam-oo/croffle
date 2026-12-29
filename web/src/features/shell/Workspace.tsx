@@ -68,6 +68,7 @@ import { BotProfile } from "../profile/BotProfile";
 import { archiveIndex, chatTitle, isUnusedPrimary } from "../roster/explorer";
 import { Roster } from "../roster/Roster";
 import { chatPageLabel } from "../roster/WorkspaceHistory";
+import { useLeftViews } from "../screen/leftViews";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
 import { ARCHIVE_ID, ClosedChats } from "../settings/ArchivePage";
@@ -119,6 +120,7 @@ import {
 import { Notice } from "./Notice";
 import { OfflineServer, useOfflineServer } from "./OfflineServer";
 import { PaneColumns } from "./PaneColumns";
+import { unsentOf, UnsentTexts } from "./unsent";
 import { useWide } from "./useWide";
 
 /** Which pane a narrow screen shows; wide screens show both. */
@@ -829,18 +831,19 @@ export function Workspace({
   // for this engine only.
   const [drafts, setDrafts] = useState(() => ({
     key: engine.key,
-    texts: new Map<bigint, string>(),
+    texts: new UnsentTexts(),
     histories: new ChatHistories(),
     guests: new ChatGuests(),
   }));
   if (drafts.key !== engine.key) {
     setDrafts({
       key: engine.key,
-      texts: new Map(),
+      texts: new UnsentTexts(),
       histories: new ChatHistories(),
       guests: new ChatGuests(),
     });
   }
+  const leftViews = useLeftViews(engine);
   const wide = useWide();
   const phone = usePhoneLayout();
   const [settingsPane, setSettingsPane] = useState<HTMLDivElement | null>(null);
@@ -890,6 +893,10 @@ export function Workspace({
     route,
     destination,
     uncovered && !details.open,
+  );
+  const unsentDrafts = useMemo(
+    () => unsentOf(drafts.texts, people.drafts),
+    [drafts.texts, people.drafts],
   );
   const { rosterThreads, closedThreads } = useMemo(() => {
     const rosterThreads: SharedThread[] = [];
@@ -977,13 +984,15 @@ export function Workspace({
       attachmentsOf(drafts.texts).clear(NEW_SESSION);
     }
   }, [empty, drafts, newChat.sending, newChat.to]);
-  // An image can still be loading, or have finished after the composer
+  // A file can still be loading, or have finished after the composer
   // unmounted, before the text map records its draft.
   function hasNewDraft() {
     if (drafts.texts.has(NEW_SESSION)) return true;
     if (newChat.to === null) return false;
-    const { reading, images } = attachmentsOf(drafts.texts).get(NEW_SESSION);
-    return reading > 0 || images.length > 0;
+    const { reading, images, files } = attachmentsOf(drafts.texts).get(
+      NEW_SESSION,
+    );
+    return reading + images.length + files.length > 0;
   }
   // Who the unsent new chat is to now, for a choice of its model that had to
   // wait; null while there is none or its message is on its way.
@@ -1599,6 +1608,16 @@ export function Workspace({
     if (typeof id === "number") navigate("chat", target);
     else openThread(id);
   };
+  const openMessage = (id: number, message: bigint) => {
+    newBot.forget();
+    botTrigger.current = null;
+    composerTarget.current = null;
+    // Its link may be open already but scrolled away, as in `onSource`.
+    if (routeSession === BigInt(id) && cursor === message) {
+      setRevisit((count) => count + 1);
+    }
+    navigate("chat", messagePage(BigInt(id), message));
+  };
 
   // What a bot may do here once this device's user approved it.
   const revealList = () => {
@@ -1930,6 +1949,7 @@ export function Workspace({
                         bot={active.bot}
                         members={active.room.members}
                         guests={guests}
+                        views={leftViews}
                       />
                     </>
                   )
@@ -2075,7 +2095,9 @@ export function Workspace({
                       ? newChat.to
                       : null,
                 }}
+                unsent={unsentDrafts}
                 onSelect={openChat}
+                onSelectMessage={openMessage}
                 onNewChat={startNew}
                 onCreateBot={() => {
                   openBot(false);

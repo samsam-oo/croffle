@@ -1,4 +1,4 @@
-import { AtSign, ImagePlus, Users } from "lucide-react";
+import { AtSign, Paperclip, Users } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -19,7 +19,7 @@ import type { Bot, Engine, ModelOverride, PendingSend } from "../connection";
 import { haptic } from "../../ios";
 import { useWide } from "../shell/useWide";
 import { Button, cn, Input, modalOpen, useQuickActions } from "../../ui";
-import { attachmentsOf, IMAGE_TYPES } from "./attachments";
+import { attachmentsOf } from "./attachments";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ChatContext, type ContextHandle } from "./ChatContext";
 import {
@@ -53,12 +53,28 @@ import {
   FormattingButton,
   SendButton,
 } from "./MessageField";
-import { byteLength, MAX_MESSAGE_BYTES, parseAction } from "./text";
-import { useFileDrop } from "./useFileDrop";
+import {
+  byteLength,
+  MAX_MESSAGE_BYTES,
+  parseAction,
+  truncatedNote,
+} from "./text";
 import { useMessageField } from "./useMessageField";
 
 /** Controls among the messages, which keep their own Escape. */
 const CONTROL = "a, button, input, select, textarea, [contenteditable]";
+
+/** Fields that take a paste themselves. */
+const EDITABLE = "input, select, textarea, [contenteditable]";
+
+/** The files of a paste, none when it is of text. */
+function pastedFiles(data: DataTransfer | null): readonly File[] {
+  // Text copied from a document brings a picture of itself.
+  return data === null ||
+    (data.types.includes("text/plain") && data.types.includes("text/html"))
+    ? []
+    : Array.from(data.files);
+}
 
 /**
  * Why sending is not possible right now, or null when it is. An open reply
@@ -129,26 +145,30 @@ export interface ComposerHandle {
   /**
    * Puts `text` as a blockquote and a blank line before the draft, in full,
    * and focuses the field after it. Nothing is sent; a long quote shows the
-   * size limit. Does nothing while the draft's images are being sent.
+   * size limit. Does nothing while the draft's attachments are being sent.
    */
   quote(text: string): void;
   /**
-   * Puts a message that was not sent back before the draft, its images too,
-   * and focuses the field after its text. False, with nothing changed, while
-   * the draft's images are being sent.
+   * Puts a message that was not sent back before the draft, its images and
+   * files too, and focuses the field after its text. False, with nothing
+   * changed, while the draft's attachments are being sent.
    */
-  restore(message: Pick<PendingSend, "text" | "images">): boolean;
+  restore(message: Pick<PendingSend, "text" | "images" | "files">): boolean;
+  /** Whether the draft takes images or files now. */
+  canAttach(): boolean;
+  /** Attaches what it can of `files` to the draft, if that takes any now. */
+  attach(files: readonly File[]): void;
 }
 
 /**
  * The message field of a chat with bots, as every kind of chat has it
- * (useMessageField, MessageField.tsx), with what only bots take: images,
- * commands, a model, and Stop. Enter sends also while a reply is on its way:
+ * (useMessageField, MessageField.tsx), with what only bots take: images and
+ * files, commands, a model, and Stop. Enter sends also while a reply is on its way:
  * the engine answers follow-ups after it, in order. A press on Send or Stop
  * leaves focus, and with it the on-screen keyboard, where it was. The draft
  * is kept until the engine accepts the message, and belongs to one session.
  * The main button is Stop while an AI turn is open and nothing is entered,
- * neither text nor an image, and Send otherwise; Enter in the field never
+ * neither text nor an attachment, and Send otherwise; Enter in the field never
  * stops. Escape stops too, whatever the draft, which it keeps: from the
  * field, the messages (`log`), or with nothing focused, unless an input
  * method or something open takes it. On a phone, a group's buttons take a row
@@ -180,11 +200,11 @@ export interface ComposerHandle {
  * Stop ends every reply of the open batch, and says so while several are
  * open. Unsent drafts
  * outlive the chat in `drafts`, one per session, for as long as the page.
- * To an engine that takes images, JPEG and PNG files chosen, pasted into the
- * field, or dropped on the form stand above it until they are removed or
- * sent, with text or alone. They are uploaded on Send, which goes on in
- * another chat; meanwhile the draft is fixed, and a failure keeps all of it.
- * A node command takes none.
+ * To an engine that takes them, images and files (see `identify`) chosen,
+ * pasted, or dropped anywhere on the chat (`attach`) stand above the field
+ * until they are removed or sent, with text or alone. They are uploaded on
+ * Send, which goes on in another chat; meanwhile the draft is fixed, and a
+ * failure keeps all of it. A node command takes none.
  * With `onSend`, the draft of a chat that does not exist yet goes there
  * instead of to the engine. While `sending` the field is empty and fixed; the
  * draft is back in it afterwards, unless it was sent.
@@ -228,8 +248,8 @@ export function Composer({
   readonly participants?: readonly Participant[] | undefined;
   /**
    * Unsent drafts by session, as they would be sent, kept above the chat
-   * for this page only, with their images (`attachmentsOf`). One with images
-   * alone is an empty text.
+   * for this page only, with their images and files (`attachmentsOf`). One
+   * with those alone is an empty text.
    */
   readonly drafts?: Map<bigint, string> | undefined;
   /**
@@ -283,24 +303,27 @@ export function Composer({
   const wide = useWide();
   const hintId = useId();
   const context = useRef<ContextHandle>(null);
+  const form = useRef<HTMLFormElement>(null);
   const chooser = useRef<HTMLInputElement>(null);
   /** Send, or Stop in its place. */
   const mainButton = useRef<HTMLButtonElement>(null);
   // A group's participants to mention, in a menu under its button.
   const mentions = useQuickActions();
-  // Stands in for `drafts`, to which the images belong.
+  // Stands in for `drafts`, to which the attachments belong.
   const [ownDrafts] = useState(() => new Map<bigint, string>());
   const attachments = attachmentsOf(drafts ?? ownDrafts);
   const attached = useSyncExternalStore(attachments.subscribe, () =>
     attachments.get(bot.sessionId),
   );
-  const { images, sent } = attached;
-  const hasImages = images.length > 0;
+  const { images, files, sent } = attached;
+  const hasAttachments = images.length + files.length > 0;
   const takesImages = engine.uploadImage !== undefined;
+  const takesFiles = engine.uploadFile !== undefined;
+  const attaches = takesImages || takesFiles;
   const busy = sending || attached.sending;
   // The message shows above already, but its draft is kept until it is sent.
   const handed = sending && onSend !== undefined;
-  const showsImages = hasImages && !handed;
+  const showsAttachments = hasAttachments && !handed;
   const [draft, setDraft] = useState<Draft>(() => ({
     sessionId: bot.sessionId,
     // Design preview only: the first bot starts with a multi-line draft.
@@ -338,12 +361,12 @@ export function Composer({
     if (drafts === undefined || (!written && message !== "")) {
       return;
     }
-    if (message === "" && !hasImages) {
+    if (message === "" && !hasAttachments) {
       drafts.delete(bot.sessionId);
     } else {
       drafts.set(bot.sessionId, message);
     }
-  }, [drafts, written, bot.sessionId, message, hasImages]);
+  }, [drafts, written, bot.sessionId, message, hasAttachments]);
   const bytes = byteLength(message);
   const tooLong = bytes > MAX_MESSAGE_BYTES;
   // The engine rejects NUL characters; say so instead of a vague failure.
@@ -368,7 +391,7 @@ export function Composer({
   const direct = !group && !large;
   // On touch phones with the field beside its actions, leave the field
   // room by reserving the last touch target of the model row for Attach.
-  const attachBelow = takesImages && direct && (modelShown || modelRow);
+  const attachBelow = attaches && direct && (modelShown || modelRow);
   // Before the next paint, so the way to set a model up is the addressed
   // bot's; an unfinished mention leaves the lead's.
   const recipientId = recipients?.[0]?.id ?? bot.id;
@@ -381,12 +404,17 @@ export function Composer({
     contextAccounts !== undefined && isLocalCommand(trimmed) ? trimmed : null;
   // A node command runs once, by one bot: the lead when it names none.
   const command =
-    (several || hasImages) &&
+    (several || hasAttachments) &&
     (local !== null ||
       parseAction(unmentioned(message, participants)) !== null);
   const sharedCommand = several && command;
-  const imageCommand = hasImages && command;
-  const refusedImages = hasImages && !takesImages;
+  const attachedCommand = hasAttachments && command;
+  const refused =
+    images.length > 0 && !takesImages
+      ? "images"
+      : files.length > 0 && !takesFiles
+        ? "files"
+        : null;
   const invalid = tooLong || hasNul;
   const blocked = blocker(engine.status);
   const canSend =
@@ -396,13 +424,14 @@ export function Composer({
     !invalid &&
     !unknownMention &&
     !command &&
-    !refusedImages &&
-    (trimmed !== "" || hasImages);
-  // Anything entered, or an image still being read, keeps the button Send,
-  // also while it cannot be sent.
+    refused === null &&
+    (trimmed !== "" || hasAttachments);
+  // Anything entered, or a file still being read, keeps the button Send, also
+  // while it cannot be sent.
   const showsStop =
-    turn > 0n && trimmed === "" && !hasImages && attached.reading === 0;
+    turn > 0n && trimmed === "" && !hasAttachments && attached.reading === 0;
   const canStop = turn > 0n && stopping !== turn && engine.status === "online";
+  const cut = truncatedNote(files);
   const hint = tooLong
     ? `Too long: ${bytes.toString()} of ${MAX_MESSAGE_BYTES.toString()} bytes.`
     : hasNul
@@ -410,16 +439,18 @@ export function Composer({
       : (attached.problem ??
         (failed
           ? "Not sent. Check the connection and try again."
-          : refusedImages
-            ? "This engine takes no images. Remove them to send."
+          : refused !== null
+            ? `This engine takes no ${refused}. Remove them to send.`
             : unknownMention
               ? "Start with @ and a bot's name, or @all to send."
               : sharedCommand
                 ? "A command goes to one participant. Mention only one."
-                : imageCommand
-                  ? "A command takes no images. Remove them or the command."
-                  : (blocked ?? "Enter to send, Shift+Enter for a new line.")));
-  // About images, where focus need not be in the field it describes.
+                : attachedCommand
+                  ? "A command takes no attachments. Remove them or the command."
+                  : (blocked ??
+                    cut ??
+                    "Enter to send, Shift+Enter for a new line.")));
+  // About attachments, where focus need not be in the field it describes.
   const alerting = hint === attached.problem;
   const field = useMessageField<MentionTarget | Command>({
     chat: bot.sessionId,
@@ -433,7 +464,7 @@ export function Composer({
       const commands =
         caret === text.length &&
         !composing &&
-        !hasImages &&
+        !hasAttachments &&
         attached.reading === 0 &&
         !several &&
         !unknownMention &&
@@ -485,7 +516,8 @@ export function Composer({
       : options.filter((option): option is MentionTarget => !isCommand(option));
   // Problems show. The keyboard hint, and waiting for the engine that the
   // connection strip at the top already shows, stay for assistive technology.
-  const quiet = !invalid && !failed && !command && !refusedImages && !alerting;
+  const quiet =
+    !invalid && !failed && !command && refused === null && !alerting;
 
   /** Puts a text before the draft and the caret after it, unless fixed. */
   const prepend = (textBefore: string): boolean => {
@@ -495,21 +527,68 @@ export function Composer({
     field.edit(textBefore + text, textBefore.length);
     return true;
   };
+
+  const attach = (chosen: readonly File[]) => {
+    if (chosen.length === 0 || !attaches || busy) {
+      return;
+    }
+    setFailed(false);
+    void attachments.add(bot.sessionId, chosen, takesFiles);
+    // Ready for a caption, or Enter.
+    field.input.current?.focus();
+  };
+  // Outside of any field, a paste is for the chat in sight.
+  const onPagePaste = useEffectEvent((event: ClipboardEvent) => {
+    const { target } = event;
+    if (
+      event.defaultPrevented ||
+      !(target instanceof Element) ||
+      target.closest(EDITABLE) !== null ||
+      (target !== document.body &&
+        form.current?.closest("section")?.contains(target) !== true) ||
+      modalOpen()
+    ) {
+      return;
+    }
+    const pasted = pastedFiles(event.clipboardData);
+    if (attaches && pasted.length > 0) {
+      event.preventDefault();
+      attach(pasted);
+    }
+  });
+  useEffect(() => {
+    if (!visible) {
+      return;
+    }
+    const listener = (event: ClipboardEvent) => {
+      onPagePaste(event);
+    };
+    window.addEventListener("paste", listener);
+    return () => {
+      window.removeEventListener("paste", listener);
+    };
+  }, [visible]);
+
   useImperativeHandle(ref, () => ({
     // Quoted first, so a quote never becomes part of a command in the draft.
     quote(quoted) {
       prepend(blockquote(quoted));
     },
-    restore({ text: returned, images: pictures }) {
+    restore({ text: returned, images: pictures, files: originals = [] }) {
       const restored = prepend(
         shownMentions(returned, participants) +
           (returned === "" || text === "" ? "" : "\n\n"),
       );
-      if (restored && pictures.length > 0) {
-        attachments.restore(bot.sessionId, pictures);
+      if (restored && pictures.length + originals.length > 0) {
+        attachments.restore(bot.sessionId, {
+          images: pictures,
+          files: originals,
+        });
       }
       return restored;
     },
+    canAttach: () => attaches && !busy,
+    attach,
   }));
 
   // Everyone comes last, so a quick pick never reaches the whole group.
@@ -521,17 +600,6 @@ export function Composer({
         field.pick(target);
       },
     }));
-
-  const attach = (files: readonly File[]) => {
-    if (files.length === 0 || !takesImages || busy) {
-      return;
-    }
-    setFailed(false);
-    void attachments.add(bot.sessionId, files);
-    // Ready for a caption, or Enter.
-    field.input.current?.focus();
-  };
-  const drop = useFileDrop(takesImages && !busy, attach);
 
   const send = () => {
     if (!canSend) {
@@ -545,19 +613,18 @@ export function Composer({
       return;
     }
     const { sessionId } = bot;
-    const { uploadImage } = engine;
-    // Beside images, blank text is none.
-    const body = hasImages && message.trim() === "" ? "" : message;
+    // Beside attachments, blank text is none.
+    const body = hasAttachments && message.trim() === "" ? "" : message;
     if (onSend !== undefined) {
       field.closeTools();
       onSend(body, choice);
       return;
     }
-    if (hasImages && uploadImage !== undefined) {
+    if (hasAttachments) {
       setFailed(false);
       field.closeTools();
-      void attachments.send(sessionId, uploadImage, (ids) => {
-        const taken = engine.send(sessionId, body, choice, ids, images);
+      void attachments.send(sessionId, engine, (uploaded) => {
+        const taken = engine.send(sessionId, body, choice, uploaded);
         if (taken) {
           haptic("impact");
         }
@@ -631,12 +698,14 @@ export function Composer({
     field.settle();
     send();
   };
-  const attachButton = takesImages ? (
+  const attachLabel = takesFiles ? "Attach files" : "Attach images";
+  const attachButton = attaches ? (
     <>
       <Input
         ref={chooser}
         type="file"
-        accept={IMAGE_TYPES}
+        // Any text file may be code, whatever its name.
+        accept={takesFiles ? undefined : "image/*"}
         multiple
         hidden
         onChange={(event) => {
@@ -649,8 +718,8 @@ export function Composer({
       <Button
         size="icon"
         variant="ghost"
-        aria-label="Attach images"
-        title="Attach images"
+        aria-label={attachLabel}
+        title={attachLabel}
         disabled={busy}
         onMouseDown={(event) => {
           event.preventDefault();
@@ -670,7 +739,7 @@ export function Composer({
             `,
         )}
       >
-        <ImagePlus aria-hidden="true" className="size-4" />
+        <Paperclip aria-hidden="true" className="size-4" />
       </Button>
     </>
   ) : null;
@@ -692,7 +761,7 @@ export function Composer({
   const problem = (
     <FieldHint
       id={hintId}
-      tone={quiet ? "quiet" : "problem"}
+      tone={!quiet ? "problem" : hint === cut ? "note" : "quiet"}
       alert={alerting}
       inline={large}
     >
@@ -708,27 +777,27 @@ export function Composer({
 
   return (
     <form
+      ref={form}
       aria-label={`Message ${name}`}
       onSubmit={onSubmit}
-      {...drop.bind}
       className={cn(
         `
           relative mx-auto flex w-full thread-width flex-col gap-2
           chat-flat:flex-row chat-flat:flex-wrap chat-flat:items-end
         `,
-        showsImages && "composer-images",
+        showsAttachments && "composer-images",
         stacked && modelShown && "pointer-coarse:max-sm:composer-stacked",
         direct && "composer-narrow:composer-stacked",
       )}
     >
       {large ? problem : null}
-      <FieldBox over={drop.over} bare={!takesImages}>
+      <FieldBox bare={!attaches}>
         {/* On a phone, a group's buttons would leave the field narrow, as a
             direct chat's do on the smallest ones, so they take a row of
             their own under it. A group's stands in for the empty one of the
             model, spaced to put the field where a direct chat has it. The
-            images have the line over the field, or on a very short screen a
-            place beside it. */}
+            attachments have the line over the field, or on a very short
+            screen a place beside it. */}
         <div
           className={cn(
             `flex flex-wrap items-end gap-x-1`,
@@ -736,10 +805,11 @@ export function Composer({
               "pointer-coarse:max-sm:gap-y-1 pointer-coarse:max-sm:pt-1",
           )}
         >
-          {showsImages ? (
+          {showsAttachments ? (
             <>
               <AttachmentStrip
                 images={images}
+                files={files}
                 sending={busy}
                 className={cn(
                   large
@@ -758,7 +828,11 @@ export function Composer({
                 }}
               />
               <p role="status" className="sr-only">
-                {attached.sending ? "Sending images…" : null}
+                {attached.sending
+                  ? "Sending attachments…"
+                  : attached.reading > 0
+                    ? "Reading attachments…"
+                    : null}
               </p>
             </>
           ) : null}
@@ -775,13 +849,10 @@ export function Composer({
             placeholder={`Message ${name}`}
             maxLength={MAX_MESSAGE_BYTES + text.length - message.length}
             onPaste={(event) => {
-              const { files, types } = event.clipboardData;
-              // Text copied from a document brings a picture of itself.
-              const rich =
-                types.includes("text/plain") && types.includes("text/html");
-              if (takesImages && files.length > 0 && !rich) {
+              const pasted = pastedFiles(event.clipboardData);
+              if (attaches && pasted.length > 0) {
                 event.preventDefault();
-                attach(Array.from(files));
+                attach(pasted);
               }
             }}
             className={cn(
@@ -791,10 +862,10 @@ export function Composer({
                   new-chat-row:basis-0
                 `
                 : stacked
-                  ? showsImages
+                  ? showsAttachments
                     ? "pointer-coarse:max-sm:composer-strip-field"
                     : "pointer-coarse:max-sm:basis-full"
-                  : showsImages
+                  : showsAttachments
                     ? "composer-narrow:composer-strip-field"
                     : "composer-narrow:basis-full",
             )}
@@ -849,7 +920,7 @@ export function Composer({
                   : "Send message"
               }
               shows={
-                showsStop ? "stop" : hasImages && busy ? "sending" : "send"
+                showsStop ? "stop" : hasAttachments && busy ? "sending" : "send"
               }
               disabled={showsStop ? !canStop : !canSend}
               onClick={

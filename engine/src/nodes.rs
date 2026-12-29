@@ -2124,6 +2124,7 @@ impl Connection {
                     let frame = frame?;
                     if frame.kind == "vault_catalog" {
                         hub.register_providers(pool, node, attached.conn, self.address.https(), &frame.data)?;
+                        tokio::spawn(crate::vault::warm_up(pool.clone(), hub.clone(), None));
                     } else if let Some(reply) = hub.inbound(node, attached.conn, frame).await? {
                         self.send(reply).await?;
                     }

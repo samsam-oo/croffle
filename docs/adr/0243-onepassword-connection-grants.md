@@ -9,6 +9,8 @@
 - Proposed amendment: [0270](0270-one-approval-per-sign-in-and-cached-login-names.md)
   keeps login names for secure forms in the engine's memory and reuses them
   for 5 minutes. `catalog` stays live, and nothing is synced or imported.
+- Proposed amendment, 2026-12-29: [0320](0320-one-list-of-1password-names-kept-up-to-date.md)
+  keeps those names for up to a day and looks them up ahead.
 
 ## Context
 

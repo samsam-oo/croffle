@@ -25,6 +25,9 @@
     for one step can cover the next ones.
 - [0260](0260-trusted-sites-for-secure-input.md) (proposed) stands
   unchanged. The approval below is not trust in a site.
+- Proposed amendment, 2026-12-29: [0320](0320-one-list-of-1password-names-kept-up-to-date.md)
+  keeps one list per connection for up to a day, looks it up ahead and lets a
+  lookup go on without its form (items 1 to 3).
 
 ## Context
 
