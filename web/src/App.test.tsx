@@ -7021,6 +7021,28 @@ describe("what a bot was allowed to do on this page", () => {
     expect(window.location.pathname).toBe("/chats/21/screen/9");
   });
 
+  it("opens the browser of a guest only where it has answered", async () => {
+    fake.set(makeEngine({ defaultBrowser: true }));
+    render(<App />);
+    const open = { op: "open_browser", chat_id: 21, bot_id: 2 };
+    await expectRefused(open, "not in this chat");
+    const said = (cursor: bigint, kind: string, text = "") =>
+      create(EventSchema, { cursor, kind, text, sessionId: 21n, botId: 2n });
+    update({
+      events: [
+        said(1n, "user", "@Inbox look"),
+        said(2n, "ai_started"),
+        said(3n, "assistant", "Done."),
+      ],
+    });
+    await expectRefused({ ...open, chat_id: 11 }, "not in this chat");
+    await allow(open);
+    expect(window.location.pathname).toBe("/chats/21/browser/default/bots/2");
+    expect(await screen.findByLabelText("Screen preview")).toHaveTextContent(
+      "Inbox · Default browser",
+    );
+  });
+
   it("drafts a new chat without creating or sending anything", async () => {
     const user = userEvent.setup();
     const engine = makeEngine();

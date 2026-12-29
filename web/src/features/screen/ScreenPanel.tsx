@@ -352,18 +352,26 @@ function PlaceChoices({
   );
 }
 
+interface ScreenPanelProps {
+  readonly engine: Engine;
+  /** The chat it floats over, whose turns may open it. */
+  readonly sessionId: bigint;
+  /** The bot that answers for the chat; its browser is offered first. */
+  readonly bot: Bot;
+  /** IDs of a group chat's bots; empty in a direct chat. */
+  readonly members: readonly number[];
+  /** IDs of the other bots that answer or have answered in the chat. */
+  readonly guests?: readonly number[];
+}
+
 /** The screen of one chat; see `ScreenPanel`. */
 function ChatScreen({
   engine,
   sessionId,
   bot,
   members,
-}: {
-  readonly engine: Engine;
-  readonly sessionId: bigint;
-  readonly bot: Bot;
-  readonly members: readonly number[];
-}) {
+  guests = [],
+}: ScreenPanelProps) {
   const frameId = useId();
   const pickerId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -418,6 +426,9 @@ function ChatScreen({
   const bots = [
     bot,
     ...engine.bots.filter(({ id }) => id !== bot.id && members.includes(id)),
+    ...engine.bots.filter(
+      ({ id }) => id !== bot.id && !members.includes(id) && guests.includes(id),
+    ),
   ];
   // Told apart among all of them, so each has the name Settings gives it.
   const nodeNames = useMemo(
@@ -1160,8 +1171,8 @@ function ChatScreen({
  * "Screen" button and one floating window. The button opens it on standby,
  * where "Preview" connects to a node's own screen ("Computer") or a bot's
  * browser ("Browser"), and "Stop preview" leads back there. It also opens by
- * itself, live, when a bot of this chat starts to act on either in front of
- * the user. The button pins what is live; unpinned, it follows the bots' work
+ * itself, live, when a bot of this chat, or a guest that answers in it,
+ * starts to act on either in front of the user. The button pins what is live; unpinned, it follows the bots' work
  * and closes after it. One switch under the picture chooses between the two
  * sources, also while one is live, and pins that choice. Every state belongs
  * to one chat: opening another closes the window and forgets what was chosen.
@@ -1183,27 +1194,6 @@ function ChatScreen({
  * also one that is pinned, large, or under control; none opens before the
  * window shows again.
  */
-export function ScreenPanel({
-  engine,
-  sessionId,
-  bot,
-  members,
-}: {
-  readonly engine: Engine;
-  /** The chat it floats over, whose turns may open it. */
-  readonly sessionId: bigint;
-  /** The bot that answers for the chat; its browser is offered first. */
-  readonly bot: Bot;
-  /** IDs of a group chat's bots; empty in a direct chat. */
-  readonly members: readonly number[];
-}) {
-  return (
-    <ChatScreen
-      key={String(sessionId)}
-      engine={engine}
-      sessionId={sessionId}
-      bot={bot}
-      members={members}
-    />
-  );
+export function ScreenPanel(props: ScreenPanelProps) {
+  return <ChatScreen key={String(props.sessionId)} {...props} />;
 }

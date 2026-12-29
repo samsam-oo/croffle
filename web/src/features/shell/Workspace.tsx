@@ -25,6 +25,7 @@ import { useAsking } from "../chat/asking/useAsking";
 import { attachmentsOf } from "../chat/attachments";
 import { ChannelApprovals } from "../chat/ChannelApprovals";
 import { Conversation } from "../chat/Conversation";
+import { answering, ChatGuests } from "../chat/guests";
 import { ChatHistories } from "../chat/histories";
 import { useLocalAction } from "../chat/manageLocal";
 import { participantsOf, shownMentions, unmentioned } from "../chat/mention";
@@ -36,6 +37,7 @@ import {
   type Recipients,
 } from "../chat/recipients";
 import { reveal } from "../chat/text";
+import { buildTimeline } from "../chat/timeline";
 import { botLabels } from "../labels";
 import { NEW_SESSION, useNewChat } from "../chat/useNewChat";
 import { CreateBotPage } from "../bots/CreateBotPage";
@@ -694,18 +696,20 @@ export function Workspace({
   const [unsent, setUnsent] = useState<number | null>(null);
   // How often a message field got a draft a bot was allowed to put there.
   const [prefills, setPrefills] = useState(0);
-  // Unsent text and the latest messages per chat session, for this engine
-  // only.
+  // Unsent text, the latest messages, and the guests seen per chat session,
+  // for this engine only.
   const [drafts, setDrafts] = useState(() => ({
     key: engine.key,
     texts: new Map<bigint, string>(),
     histories: new ChatHistories(),
+    guests: new ChatGuests(),
   }));
   if (drafts.key !== engine.key) {
     setDrafts({
       key: engine.key,
       texts: new Map(),
       histories: new ChatHistories(),
+      guests: new ChatGuests(),
     });
   }
   const wide = useWide();
@@ -1460,13 +1464,20 @@ export function Workspace({
       throw new Error("That browser is not available now.");
     }
     const botId = action.bot_id ?? leader.id;
-    if (botId !== leader.id && !room.members.includes(botId)) {
+    const sessionId = BigInt(room.id);
+    // A guest counts once it answered there, also in a chat not opened yet.
+    if (
+      botId !== leader.id &&
+      !room.members.includes(botId) &&
+      !drafts.guests.get(sessionId).includes(botId) &&
+      !answering(buildTimeline(engine.events, sessionId)).has(botId)
+    ) {
       throw new Error("That bot is not in this chat.");
     }
     if (node !== undefined && !openTo(node, botId)) {
       throw new Error("That bot may not use that node.");
     }
-    showPage(viewerPage(BigInt(room.id), { nodeId, botId }, leader.id));
+    showPage(viewerPage(sessionId, { nodeId, botId }, leader.id));
   });
   useLocalAction("new_chat", (action) => {
     const wanted = action.bot_ids;

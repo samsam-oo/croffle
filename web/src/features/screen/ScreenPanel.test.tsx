@@ -3751,6 +3751,39 @@ describe("a bot acting on a screen", () => {
       expect(FakeSocket.instances).toHaveLength(0);
     });
 
+    it("opens for a guest that answers here, and offers it with the chat's bot", async () => {
+      const engine = working(fakeEngine({ nodes: mixed }), 10);
+      const shown = (next: Engine, guests: readonly number[]) => (
+        <ScreenPanel
+          engine={next}
+          sessionId={CHAT}
+          bot={ada}
+          members={[]}
+          guests={guests}
+        />
+      );
+      const { rerender } = render(shown(engine, []));
+      // Its turn and its first page may arrive at once.
+      const visited = after(
+        engine,
+        event(11, "ai_started", { botId: 2n }),
+        browses(12, 11, 9, 2n),
+      );
+      rerender(shown(visited, [2]));
+      expect(subject()).toBe("Ben · Cloud");
+      expect(streams()).toEqual(["/api/nodes/9/browser/2"]);
+
+      rerender(
+        shown(after(visited, event(13, "assistant", { botId: 2n })), [2]),
+      );
+      await wait(LINGER);
+      expect(subject()).toBeNull();
+      fireEvent.click(button("Screen"));
+      fireEvent.click(button("Browser"));
+      // Never Cleo, who has not answered here.
+      expect(choicesOf("Bot").map(([name]) => name)).toEqual(["Ada", "Ben"]);
+    });
+
     it("opens on a node only for a bot that may use it", () => {
       const { receive } = start(
         { nodes: [screenNode, { ...browserNode, bot_ids: [2] }] },
@@ -4227,6 +4260,26 @@ describe("a screen in the address", () => {
       expect(path()).toBe(link);
     },
   );
+
+  it("opens a link to a guest once the chat is known to have it", async () => {
+    window.history.replaceState(null, "", "/chats/1/browser/default/bots/2");
+    const engine = fakeEngine({ defaultBrowser: true, nodes });
+    const shown = (guests: readonly number[]) => (
+      <ScreenPanel
+        engine={engine}
+        sessionId={CHAT}
+        bot={ada}
+        members={[]}
+        guests={guests}
+      />
+    );
+    const { rerender } = render(shown([]));
+    expect(popup()).toHaveTextContent("Ben is not in this chat.");
+    rerender(shown([2]));
+    expect(subject()).toBe("Ben · Default browser");
+    await streaming("/api/browser/2");
+    expect(path()).toBe("/chats/1/browser/default/bots/2");
+  });
 
   it("leaves a link to a bot of another chat by hand", async () => {
     const user = userEvent.setup();
