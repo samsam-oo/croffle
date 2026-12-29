@@ -325,10 +325,8 @@ function Policy({
             <div aria-hidden="true" className="mx-3 border-t border-border" />
             <Button
               variant="ghost"
-              aria-label="Domain access"
               aria-expanded={expanded}
               aria-controls={expanded ? accessId : undefined}
-              aria-describedby={`${accessId}-summary`}
               className="
                 w-full justify-start gap-2 rounded-xl px-3 text-left
                 whitespace-normal text-foreground
@@ -340,10 +338,11 @@ function Policy({
             >
               <span className={cn(domainRow, "min-w-0 flex-1")}>
                 <span className={cn(domainColumns)}>
-                  <span className="shrink-0 font-medium">Domain access</span>
-                  <span id={`${accessId}-summary`} className={cn(domainValue)}>
-                    {summary}
-                  </span>
+                  {/* The space parts the two in the button's name. */}
+                  <span className="shrink-0 font-medium">
+                    Domain access
+                  </span>{" "}
+                  <span className={cn(domainValue)}>{summary}</span>
                 </span>
               </span>
               <ChevronRight

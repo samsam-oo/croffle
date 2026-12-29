@@ -862,8 +862,8 @@ describe("server membership", () => {
     expect(page.queryByRole("button", { name: "Apply policy" })).toBeNull();
     await user.click(toggle);
     const domain = page.getByRole("textbox", { name: "Public domain" });
-    const access = page.getByRole("button", { name: "Domain access" });
-    expect(access).toHaveAccessibleDescription("1 blocked");
+    const access = page.getByRole("button", { name: /^Domain access/u });
+    expect(access).toHaveAccessibleName("Domain access 1 blocked");
     expect(page.queryByRole("textbox", { name: "Allowed domains" })).toBeNull();
     const apply = page.getByRole("button", { name: "Apply policy" });
     await user.type(domain, "https://chat.example.com");
@@ -882,7 +882,7 @@ describe("server membership", () => {
     expect(writes()).toEqual([]);
     await user.click(apply);
     expect(await page.findByRole("status")).toHaveTextContent("Saved");
-    expect(access).toHaveAccessibleDescription("2 allowed · 2 blocked");
+    expect(access).toHaveAccessibleName("Domain access 2 allowed · 2 blocked");
     expect(access).toHaveAttribute("aria-expanded", "false");
     expect(writes()).toEqual([
       {
@@ -1016,7 +1016,9 @@ describe("server membership", () => {
     );
     await user.click(toggle);
     expect(screen.queryByRole("button", { name: "Apply policy" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Domain access" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Domain access/u }),
+    ).toBeNull();
     await user.click(toggle);
     expect(screen.getByRole("textbox", { name: "Public domain" })).toHaveValue(
       "",
