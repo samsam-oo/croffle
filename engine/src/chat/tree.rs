@@ -38,7 +38,8 @@
 //!   event other than its creation, notices, and channel messages, or 0, so
 //!   an unused primary chat has 0.
 //!   `last_message` is the newest message of the user or a bot, its `text`
-//!   the start of it on one line, at most 120 characters (module `latest`);
+//!   the start of it on one line, at most 120 characters, of a reply that
+//!   steps split the start of its last message (module `latest`);
 //!   it is absent in a chat without one. `image_count` is there only for a
 //!   message with images, whose `text` may be empty.
 //!   A chat still titled [`NEW_CHAT`] shows the start of its first `user`

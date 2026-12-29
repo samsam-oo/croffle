@@ -110,6 +110,21 @@ impl Reply {
         }
     }
 
+    /// Where the text still to come splits, in UTF-16 units of the entire
+    /// reply.
+    pub(crate) fn splits(&self) -> impl Iterator<Item = usize> {
+        self.splits.iter().copied()
+    }
+
+    /// Goes on at UTF-16 unit `offset` of the entire reply, for a caller that
+    /// leaves out text before its last message.
+    pub(crate) fn skip_to(&mut self, offset: usize) {
+        self.offset = offset;
+        while self.splits.front().is_some_and(|&at| at < offset) {
+            self.splits.pop_front();
+        }
+    }
+
     fn append(&mut self, part: &str) {
         // Only count UTF-16 while there is still a split to find. Most
         // replies have none, no matter how long the text runs.
@@ -144,6 +159,11 @@ impl Reply {
         let left = croffle_proto::MAX_CHAT_TEXT_BYTES.saturating_sub(self.excerpt.len());
         self.excerpt
             .push_str(&text[..text.ceil_char_boundary(left)]);
+    }
+
+    /// The start of the last message with words, as written; empty without one.
+    pub(crate) fn text(&self) -> &str {
+        &self.excerpt
     }
 
     pub(crate) fn body(&self, caption: Option<&str>) -> String {
