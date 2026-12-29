@@ -8,7 +8,11 @@ use super::question::{Detail, Question};
 use super::{Desktop, bot_files};
 use crate::{EngineCaller, FORBIDDEN, INVALID, MAIN, UNAVAILABLE};
 
-pub(crate) const PERMISSIONS: [&str; 2] = ["allow-discover-local-bots", "allow-load-local-bot"];
+pub(crate) const PERMISSIONS: [&str; 3] = [
+    "allow-discover-local-bots",
+    "allow-discover-local-openmausbots",
+    "allow-load-local-bot",
+];
 
 pub(crate) const MARKER: &str = "document.documentElement.dataset.croffleBotImport = 'true';";
 
@@ -59,6 +63,24 @@ pub(crate) async fn discover_local_bots(
         .map(DetectedBots)
 }
 
+/// Only import folders and display names, as with [`DetectedBots`].
+#[derive(serde::Serialize)]
+#[serde(transparent)]
+pub(crate) struct DetectedOpenMausBots(Vec<bot_files::OpenMausBot>);
+
+#[tauri::command]
+pub(crate) async fn discover_local_openmausbots(
+    caller: EngineCaller,
+    app: AppHandle,
+    desktop: State<'_, Desktop>,
+) -> Result<DetectedOpenMausBots, &'static str> {
+    let epoch = desktop.consent.epoch();
+    desktop
+        .read_bot(app, &caller, epoch, bot_files::discover_openmausbots)
+        .await
+        .map(DetectedOpenMausBots)
+}
+
 #[tauri::command]
 pub(crate) async fn load_local_bot(
     caller: EngineCaller,
@@ -74,20 +96,24 @@ pub(crate) async fn load_local_bot(
     if !request.headers().contains_key("tauri-callback") {
         return Err(UNAVAILABLE);
     }
-    let bot: bot_files::Bot = serde_json::from_value(bot.into()).map_err(|_| INVALID)?;
+    let bot = bot_files::Selected::parse(&bot).ok_or(INVALID)?;
+    let history = history && bot.has_history();
     let epoch = desktop.consent.epoch();
-    visible(&app)?;
-    let review = question(caller.0.engine().origin.as_str(), bot.label(), history);
+    let (bot, label) = desktop
+        .read_bot(app.clone(), &caller, epoch, move |home| {
+            let label = bot.label(home)?;
+            Ok((bot, label))
+        })
+        .await?;
+    let review = question(caller.0.engine().origin.as_str(), label, history);
     desktop.ask(&app, &caller, epoch, review).await?;
     desktop
-        .read_bot(app, &caller, epoch, move |home| {
-            bot_files::load(home, bot, history)
-        })
+        .read_bot(app, &caller, epoch, move |home| bot.load(home, history))
         .await
         .map(tauri::ipc::Response::new)
 }
 
-fn question(origin: &str, app: &'static str, history: bool) -> Question {
+fn question(origin: &str, bot: String, history: bool) -> Question {
     let scope = if history {
         "Include chat history, which can expose private messages, tool results and \
          the entire Hermes chat database when present."
@@ -101,7 +127,7 @@ fn question(origin: &str, app: &'static str, history: bool) -> Question {
             Detail::server(origin),
             Detail {
                 label: "Bot",
-                value: app.to_owned(),
+                value: bot,
             },
         ],
         paragraphs: vec![
@@ -122,8 +148,8 @@ mod tests {
     #[test]
     fn local_import_discloses_the_destination_and_history_scope() {
         const ORIGIN: &str = "https://engine.example.com";
-        let basic = question(ORIGIN, "Hermes", false);
-        let chats = question(ORIGIN, "Hermes", true);
+        let basic = question(ORIGIN, "Hermes".to_owned(), false);
+        let chats = question(ORIGIN, "Hermes".to_owned(), true);
         for review in [&basic, &chats] {
             assert_eq!(review.details[0], Detail::server(ORIGIN));
             assert_eq!(review.details[1].value, "Hermes");

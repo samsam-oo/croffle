@@ -1,5 +1,6 @@
-//! Local import has four fixed entry points. Never enumerate the home directory
-//! or resolve a path supplied by the webview.
+//! Local import has fixed entry points only: four installations with one bot
+//! each, and the two data folders of OpenMausBot, whose index names its bots.
+//! Never enumerate the home directory or resolve a path supplied by the webview.
 
 #[path = "../../../node/src/ops/files/bot_layout.rs"]
 mod bot_layout;
@@ -9,6 +10,8 @@ mod hermes;
 mod hermes_journal;
 #[path = "../../../node/src/ops/files/hermes_vfs.rs"]
 mod hermes_vfs;
+#[path = "../../../node/src/ops/files/openmausbot.rs"]
+mod openmausbot;
 
 use std::io::{self, Read};
 use std::path::Path;
@@ -18,6 +21,7 @@ use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, Metadata, OpenOptions};
 use serde::{Deserialize, Serialize};
 
+use super::question::clean;
 use bot_layout::Section;
 
 const MIB: usize = 1024 * 1024;
@@ -25,6 +29,7 @@ const MAX_DATABASE: u64 = 64 * MIB as u64;
 const MAX_DATABASE_SOURCE: u64 = 8 * 1024 * MIB as u64;
 const MAX_ENTRIES: usize = 16_384;
 const MAX_DISCOVERY_DIRS: usize = 512;
+const MAX_OPENMAUSBOTS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -91,6 +96,139 @@ pub(super) fn load(home: &Path, bot: Bot, history: bool) -> Result<Vec<u8>, &'st
     };
     scan(&open_home(home)?, bot, Some(&mut bundle))?;
     Ok(bundle.bytes)
+}
+
+/// One bot of an OpenMausBot installation. The ID is its import folder, a
+/// virtual name and not a path.
+#[derive(Debug, Serialize)]
+pub(super) struct OpenMausBot {
+    id: String,
+    name: String,
+}
+
+pub(super) fn discover_openmausbots(home: &Path) -> Result<Vec<OpenMausBot>, &'static str> {
+    let home = open_home(home)?;
+    let mut found = Vec::new();
+    for (installation, folder) in openmausbot::INSTALLATIONS {
+        // An absent or broken installation cannot hide the other one.
+        let Ok((data, bots)) = openmausbots(&home, folder) else {
+            continue;
+        };
+        for mut bot in bots {
+            if found.len() == MAX_OPENMAUSBOTS {
+                return Ok(found);
+            }
+            let id = format!("{installation}/{}", bot.id);
+            let name = std::mem::take(&mut bot.name);
+            if sources(&data, bot).is_ok_and(|mut sources| {
+                sources.any(|source| match source.origin {
+                    openmausbot::Origin::Text(_) => true,
+                    openmausbot::Origin::File(path) => matches!(file(&data, &path), Ok(Some(_))),
+                })
+            }) {
+                found.push(OpenMausBot { id, name });
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// A well-formed choice of the page, which need not exist.
+#[derive(Debug, PartialEq)]
+pub(super) enum Selected {
+    Installation(Bot),
+    OpenMausBot { data: &'static str, id: String },
+}
+
+impl Selected {
+    pub(super) fn parse(id: &str) -> Option<Self> {
+        if let Some((data, id)) = openmausbot::split(id) {
+            return Some(Self::OpenMausBot {
+                data,
+                id: id.to_owned(),
+            });
+        }
+        serde_json::from_value(id.into())
+            .ok()
+            .map(Self::Installation)
+    }
+
+    /// OpenMausBot's chats are never imported, whatever the page requests.
+    pub(super) fn has_history(&self) -> bool {
+        matches!(self, Self::Installation(_))
+    }
+
+    /// For the app's own question, so never with a name from the page.
+    pub(super) fn label(&self, home: &Path) -> Result<String, &'static str> {
+        match self {
+            Self::Installation(bot) => Ok(bot.label().to_owned()),
+            Self::OpenMausBot { data, id } => {
+                let (_, bot) = openmausbot(home, data, id)?;
+                Ok(format!("OpenMausBot · {}", clean(&bot.name)))
+            }
+        }
+    }
+
+    pub(super) fn load(&self, home: &Path, history: bool) -> Result<Vec<u8>, &'static str> {
+        let (data, bot) = match self {
+            Self::Installation(bot) => return load(home, *bot, history),
+            Self::OpenMausBot { data, id } => openmausbot(home, data, id)?,
+        };
+        let mut bundle = Bundle::default();
+        for source in sources(&data, bot)? {
+            match source.origin {
+                openmausbot::Origin::Text(text) => {
+                    bundle.append(text.as_bytes(), &source.path, text.len() as u64)?;
+                }
+                openmausbot::Origin::File(path) => {
+                    if let Some((file, meta)) = file(&data, &path)? {
+                        bundle.append(file, &source.path, meta.len())?;
+                    }
+                }
+            }
+        }
+        Ok(bundle.bytes)
+    }
+}
+
+fn openmausbot(home: &Path, data: &str, id: &str) -> Result<(Dir, openmausbot::Bot), &'static str> {
+    let (data, bots) = openmausbots(&open_home(home)?, data)?;
+    let bot = bots.into_iter().find(|bot| bot.id == id);
+    Ok((data, bot.ok_or("unavailable")?))
+}
+
+fn openmausbots(home: &Dir, data: &str) -> Result<(Dir, Vec<openmausbot::Bot>), &'static str> {
+    let data = descend(home, data)?;
+    let bots = openmausbot::bots(&data).map_err(|_| "unavailable")?;
+    Ok((data, bots))
+}
+
+fn sources(
+    data: &Dir,
+    bot: openmausbot::Bot,
+) -> Result<impl Iterator<Item = openmausbot::Source>, &'static str> {
+    let sources = openmausbot::sources(data, bot).map_err(|error| match error {
+        "bot import exceeds 4096 files" => "large",
+        _ => "unavailable",
+    })?;
+    Ok(sources
+        .into_iter()
+        .filter(|source| source.path.split('/').all(portable)))
+}
+
+/// Opens a file below `data` without following a link in any part of `path`.
+fn file(data: &Dir, path: &str) -> Result<Option<(File, Metadata)>, &'static str> {
+    match path.rsplit_once('/') {
+        Some((folder, name)) => regular(&descend(data, folder)?, name),
+        None => regular(data, path),
+    }
+}
+
+fn descend(parent: &Dir, path: &str) -> Result<Dir, &'static str> {
+    match path.split_once('/') {
+        Some((name, rest)) => descend(&directory(parent, name)?, rest),
+        None => directory(parent, path),
+    }
 }
 
 fn open_home(home: &Path) -> Result<Dir, &'static str> {
@@ -450,6 +588,226 @@ mod tests {
         }
         assert_eq!(discover(home), Ok(vec![]));
         assert_eq!(load(home, Bot::Hermes, true), Ok(vec![]));
+    }
+
+    fn write(home: &Path, path: &str, text: &str) {
+        put(home, path);
+        fs::write(home.join(path), text).expect("text");
+    }
+
+    fn select(id: &str) -> Selected {
+        Selected::parse(id).expect("well-formed ID")
+    }
+
+    #[test]
+    fn discovers_openmausbots_with_content_in_both_installations() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let home = dir.path();
+        let desktop = json!([
+            { "id": "bot-1", "name": "Ada\u{7}\n", "soul": "Be kind.", "tasks": [] },
+            { "id": "bot-2", "name": "Empty", "soul": " \n" },
+            { "id": "bot-3", "name": "Notes" },
+            { "id": "bot-4", "name": "Chats only" },
+            { "id": "../bot-1", "name": "Outside", "soul": "Text" },
+        ]);
+        write(home, ".openmausbot/bots.json", &desktop.to_string());
+        put(home, ".openmausbot/workspaces/bot-3/memory/travel.md");
+        put(home, ".openmausbot/workspaces/bot-4/memory/threads/1.md");
+        put(home, ".openmausbot/workspaces/bot-4/USER.md");
+        let server = json!([{ "id": "bot-1", "name": "Grace", "soul": "Be brief." }]);
+        write(
+            home,
+            ".openmausbot-server/data/bots.json",
+            &server.to_string(),
+        );
+
+        let grace = json!({ "id": ".openmausbot-server/bot-1", "name": "Grace" });
+        assert_eq!(
+            json!(discover_openmausbots(home).expect("both")),
+            json!([
+                { "id": ".openmausbot/bot-1", "name": "Ada" },
+                { "id": ".openmausbot/bot-3", "name": "Notes" },
+                grace,
+            ])
+        );
+        assert_eq!(discover(home), Ok(vec![]));
+
+        write(home, ".openmausbot/bots.json", "{");
+        assert_eq!(
+            json!(discover_openmausbots(home).expect("one")),
+            json!([grace])
+        );
+
+        let many: Vec<_> = (0..200)
+            .map(|i| json!({ "id": format!("bot-{i}"), "soul": "Text" }))
+            .collect();
+        write(home, ".openmausbot/bots.json", &json!(many).to_string());
+        assert_eq!(discover_openmausbots(home).expect("many").len(), 128);
+    }
+
+    #[test]
+    fn loads_only_the_listed_sources_of_the_selected_openmausbot() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let home = dir.path();
+        let hash = "a".repeat(64);
+        let off = "b".repeat(64);
+        let index = json!([
+            { "id": "bot-1", "name": "Ada", "soul": "Be kind." },
+            { "id": "bot-2", "name": "Grace", "soul": "Be brief." },
+        ]);
+        write(home, ".openmausbot/bots.json", &index.to_string());
+        write(
+            home,
+            ".openmausbot/skill-state/bot-1/skills.json",
+            &json!({
+                "brew-tea": { "enabled": true, "storageRevision": hash },
+                "plain": { "enabled": true },
+                "retired": { "enabled": false, "storageRevision": off },
+                "stopped": { "enabled": false },
+                "escape": { "enabled": true, "storageRevision": "../../../bot-2" },
+            })
+            .to_string(),
+        );
+        for path in [
+            "config.json",
+            "bots/bot-1/SOUL.md",
+            "workspaces/bot-1/MEMORY.md",
+            "workspaces/bot-1/SOUL.md",
+            "workspaces/bot-1/config.json",
+            "workspaces/bot-1/memory/travel plans.md",
+            "workspaces/bot-1/memory/.hidden.md",
+            "workspaces/bot-1/memory/data.json",
+            "workspaces/bot-1/memory/log/2026-01-02.md",
+            "workspaces/bot-1/memory/log/other.md",
+            "workspaces/bot-1/memory/threads/1.md",
+            "workspaces/bot-1/skills/plain/SKILL.md",
+            "workspaces/bot-1/skills/plain/notes.md",
+            "workspaces/bot-1/skills/stopped/SKILL.md",
+            "workspaces/bot-1/skills/unlisted/SKILL.md",
+            "workspaces/bot-2/MEMORY.md",
+            "workspaces/bot-2/memory/secret.md",
+        ] {
+            put(home, &format!(".openmausbot/{path}"));
+        }
+        #[cfg(unix)]
+        put(home, ".openmausbot/workspaces/bot-1/memory/bad:name.md");
+        for revision in [&hash, &off] {
+            put(
+                home,
+                &format!(".openmausbot/workspaces/bot-1/skills/.revisions/{revision}/SKILL.md"),
+            );
+        }
+
+        let bot = select(".openmausbot/bot-1");
+        assert!(!bot.has_history());
+        for history in [false, true] {
+            let bundle = bot.load(home, history).expect("bot");
+            assert_eq!(
+                records(&bundle),
+                [
+                    ("MEMORY.md", DATA),
+                    ("SOUL.md", b"Be kind."),
+                    ("memory/log/2026-01-02.md", DATA),
+                    ("memory/travel plans.md", DATA),
+                    ("skills/brew-tea/SKILL.md", DATA),
+                    ("skills/plain/SKILL.md", DATA),
+                ]
+            );
+        }
+
+        fs::File::create(home.join(".openmausbot/workspaces/bot-1/MEMORY.md"))
+            .expect("source")
+            .set_len(10 * MIB as u64 + 1)
+            .expect("resize");
+        assert_eq!(bot.load(home, false), Err("large"));
+    }
+
+    #[test]
+    fn openmausbot_ids_are_strict_and_labels_come_from_the_installation() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let home = dir.path();
+        for id in [
+            ".openmausbot",
+            ".openmausbot/",
+            ".openmausbot/..",
+            ".openmausbot/bot-1/",
+            ".openmausbot/bot-1/memory",
+            ".openmausbot/bot.1",
+            ".openmausbot\\bot-1",
+            ".openmausbot-server/data/bot-1",
+            "openmausbot/bot-1",
+            "/.openmausbot/bot-1",
+            "../.openmausbot/bot-1",
+        ] {
+            assert_eq!(Selected::parse(id), None, "{id}");
+        }
+        let long = format!(".openmausbot/{}", "a".repeat(129));
+        assert_eq!(Selected::parse(&long), None);
+        assert_eq!(
+            Selected::parse("openclaw"),
+            Some(Selected::Installation(Bot::OpenClaw))
+        );
+
+        let index = json!([{ "id": "bot-1", "name": "Ada”\nServer: \u{202e}fake" }]);
+        write(home, ".openmausbot/bots.json", &index.to_string());
+        assert_eq!(
+            select(".openmausbot/bot-1").label(home).as_deref(),
+            Ok("OpenMausBot · “AdaServer: fake”")
+        );
+        for id in [".openmausbot/bot-2", ".openmausbot-server/bot-1"] {
+            assert_eq!(select(id).label(home), Err("unavailable"));
+            assert_eq!(select(id).load(home, false), Err("unavailable"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn openmausbot_links_are_never_followed() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let home = dir.path();
+        let index = json!([
+            { "id": "bot-1", "name": "Ada" },
+            { "id": "bot-2", "name": "Grace" },
+        ])
+        .to_string();
+        write(home, "outside/bots.json", &index);
+        for path in [
+            "MEMORY.md",
+            "memory/travel.md",
+            "memory/log/2026-01-02.md",
+            "skills/tea/SKILL.md",
+        ] {
+            put(home, &format!("outside/{path}"));
+        }
+        let outside = home.join("outside");
+        write(home, ".openmausbot/bots.json", &index);
+        let workspaces = home.join(".openmausbot/workspaces");
+        let bot = workspaces.join("bot-1");
+        fs::create_dir_all(bot.join("memory")).expect("memory");
+        fs::create_dir(bot.join("skills")).expect("skills");
+        symlink(&outside, workspaces.join("bot-2")).expect("workspace link");
+        symlink(outside.join("MEMORY.md"), bot.join("MEMORY.md")).expect("file link");
+        symlink(outside.join("memory/log"), bot.join("memory/log")).expect("folder link");
+        symlink(outside.join("skills/tea"), bot.join("skills/tea")).expect("skill link");
+        fs::hard_link(outside.join("MEMORY.md"), bot.join("memory/travel.md")).expect("hard link");
+        fs::create_dir(home.join(".openmausbot-server")).expect("server");
+        symlink(&outside, home.join(".openmausbot-server/data")).expect("data link");
+
+        assert!(discover_openmausbots(home).expect("discover").is_empty());
+        for id in ["bot-1", "bot-2"] {
+            let bot = select(&format!(".openmausbot/{id}"));
+            assert_eq!(bot.load(home, false), Ok(vec![]));
+        }
+        let server = select(".openmausbot-server/bot-1");
+        assert_eq!(server.load(home, false), Err("unavailable"));
+
+        // The handle check itself, for a link that appears after the listing.
+        let data = descend(&open_home(home).expect("home"), ".openmausbot").expect("data");
+        for path in ["workspaces/bot-1/MEMORY.md", "workspaces/bot-2/MEMORY.md"] {
+            assert!(matches!(file(&data, path), Err("unavailable")), "{path}");
+        }
     }
 
     #[test]

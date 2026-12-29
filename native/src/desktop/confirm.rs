@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use super::question::{Detail, Question};
+use super::question::{Detail, Question, clean};
 use crate::managed::{Apply, Bot};
 
 /// Every scope and its name on the page.
@@ -27,7 +27,6 @@ const MCP: u32 = 16;
 
 /// More bots than these are only counted.
 const NAMED_BOTS: usize = 8;
-const MAX_NAME_CHARS: usize = 40;
 
 const RESTART: &str = "The node restarts, which ends its current work.";
 
@@ -235,49 +234,6 @@ fn bot_labels(bots: &[Bot], ids: &[i64]) -> Vec<String> {
         .collect()
 }
 
-/// A bot's name in quotes, on one line and without anything that hides or
-/// reorders text or ends the quotes.
-fn clean(name: &str) -> String {
-    let visible: String = name
-        .chars()
-        .filter(|c| c.is_whitespace() || !(c.is_control() || hidden(*c) || quotes(*c)))
-        .collect();
-    let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.is_empty() {
-        return "a bot without a name".to_owned();
-    }
-    let mut short: String = line.chars().take(MAX_NAME_CHARS).collect();
-    if short.len() < line.len() {
-        short.push('…');
-    }
-    format!("“{short}”")
-}
-
-fn quotes(c: char) -> bool {
-    matches!(c, '"' | '“' | '”' | '„' | '‟' | '＂')
-}
-
-/// Invisible characters, and those that change the direction of text.
-fn hidden(c: char) -> bool {
-    matches!(
-        c,
-        '\u{ad}'
-            | '\u{34f}'
-            | '\u{61c}'
-            | '\u{115f}'..='\u{1160}'
-            | '\u{17b4}'..='\u{17b5}'
-            | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{3164}'
-            | '\u{feff}'
-            | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e0fff}'
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,16 +395,5 @@ mod tests {
             name: "Ada".to_owned(),
         });
         assert_eq!(bot_labels(&bots, &[503, 815]), ["“Ada” (2)", "“Ada” (1)"]);
-    }
-
-    #[test]
-    fn a_name_cannot_pass_for_the_apps_own_text() {
-        assert_eq!(
-            clean("A”\nPermissions: none\u{202e}\u{200b}\u{0} "),
-            "“A Permissions: none”"
-        );
-        assert_eq!(clean("\u{200b}\n"), "a bot without a name");
-        let long = clean(&"é".repeat(MAX_NAME_CHARS + 1));
-        assert_eq!(long, format!("“{}…”", "é".repeat(MAX_NAME_CHARS)));
     }
 }

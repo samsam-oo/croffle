@@ -1171,6 +1171,8 @@ fn start() -> Result<(), String> {
             #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
             desktop::import::discover_local_bots,
             #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+            desktop::import::discover_local_openmausbots,
+            #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
             desktop::import::load_local_bot,
             #[cfg(any(target_os = "macos", windows, test))]
             desktop::prompt::node_prompt,
