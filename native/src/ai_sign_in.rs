@@ -69,10 +69,10 @@ mod tests {
     #[test]
     fn opens_the_device_page_and_both_claude_prompts_unchanged() {
         let device = "https://auth.openai.com/codex/device";
-        assert_eq!(page(device).unwrap().as_str(), device);
+        assert_eq!(page(device).expect("device page").as_str(), device);
         for handle in ["a_bc-01234567890".to_owned(), "x".repeat(256)] {
             let short = format!("https://claude.ai/oauth/authorize?{handle}");
-            assert_eq!(page(&short).unwrap().as_str(), short);
+            assert_eq!(page(&short).expect("short prompt").as_str(), short);
         }
         for endpoint in [
             "https://claude.ai/oauth/authorize",
@@ -80,7 +80,7 @@ mod tests {
             "https://platform.claude.com/oauth/authorize",
         ] {
             let manual = format!("{endpoint}?code=true&{REDIRECT}&state=s");
-            assert_eq!(page(&manual).unwrap().as_str(), manual);
+            assert_eq!(page(&manual).expect("manual prompt").as_str(), manual);
         }
     }
 
