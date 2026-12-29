@@ -7,6 +7,7 @@ import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import type { Engine } from "../connection";
 import { openChannelApprovals } from "../shell/navigation";
 import { ChannelApprovals } from "./ChannelApprovals";
+import { useLocalAction } from "./manageLocal";
 
 const me = 3n;
 const SERVER = {
@@ -19,7 +20,12 @@ const SERVER = {
 type Answer = readonly [status: number, body: unknown];
 
 /** An event of a channel's request, as the engine hands it to devices. */
-function logged(kind: string, approvalId: bigint, actorId = me) {
+function logged(
+  kind: string,
+  approvalId: bigint,
+  actorId = me,
+  op = "change_mcp_oauth",
+) {
   return create(EventSchema, {
     cursor: approvalId * 10n + (kind === "approval_requested" ? 0n : 1n),
     kind,
@@ -27,8 +33,58 @@ function logged(kind: string, approvalId: bigint, actorId = me) {
     botId: 2n,
     actorId,
     approvalId,
-    text: kind === "approval_requested" ? "/manage change_mcp_oauth" : "",
+    text: kind === "approval_requested" ? `/manage ${op}` : "",
   });
+}
+
+/**
+ * The engine holds `request`, which asks for `fields` and leaves `approved`
+ * to this device; answers what the page sends for it, reviews left out.
+ */
+function hold(
+  request: { readonly op: string; readonly body?: unknown },
+  fields: readonly string[],
+  approved: Record<string, unknown> = {},
+) {
+  const sent: Record<string, unknown>[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_path: string, init?: RequestInit) => {
+      const body =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : {};
+      const review = body["action"] === "review";
+      if (!review) sent.push(body);
+      const answer = review ? { request, fields } : { ok: true, ...approved };
+      return Promise.resolve(new Response(JSON.stringify(answer)));
+    }),
+  );
+  return sent;
+}
+
+/** Shows the request for `op`, and answers how to log its approval. */
+function showRequest(op: string, approvalId: bigint) {
+  const requested = logged("approval_requested", approvalId, me, op);
+  const view = render(<ChannelApprovals engine={engineWith([requested])} />);
+  return () => {
+    view.rerender(
+      <ChannelApprovals
+        engine={engineWith([
+          requested,
+          logged("approval_approved", approvalId),
+        ])}
+      />,
+    );
+  };
+}
+
+async function approve(user: UserEvent) {
+  const button = () => screen.getByRole("button", { name: "Approve" });
+  await waitFor(() => {
+    expect(button()).toBeEnabled();
+  });
+  await user.click(button());
 }
 
 /** The engine holds a request to sign in to `SERVER`, answered by `approve`. */
@@ -226,6 +282,77 @@ describe("ChannelApprovals", () => {
 
     await user.click(await screen.findByRole("button", { name: "Close" }));
     expect(panel()).toBeNull();
+  });
+
+  it("takes the token a channel's request needs, here alone", async () => {
+    const config = { provider: "discord", name: "Home" };
+    const sent = hold({ op: "change_channels", body: { op: "save", config } }, [
+      "token",
+    ]);
+    const user = userEvent.setup();
+    const approved = showRequest("change_channels", 44n);
+    const token = await screen.findByLabelText("Bot token");
+    await user.type(token, "fake-discord-token");
+    await approve(user);
+    approved();
+    expect(
+      await screen.findByRole("article", {
+        name: "Save a channel connection Done",
+      }),
+    ).toBeInTheDocument();
+    expect(sent).toEqual([
+      {
+        approval_id: 44,
+        action: "approve",
+        values: { token: "fake-discord-token" },
+      },
+    ]);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(panel()).toBeNull();
+  });
+
+  it("keeps a pairing link of a request approved here until it is hidden", async () => {
+    const token = "ab".repeat(32);
+    hold({ op: "pair_node" }, [], { private: { token } });
+    const user = userEvent.setup();
+    const approved = showRequest("pair_node", 45n);
+    await approve(user);
+    approved();
+    expect(await screen.findByLabelText("Pairing link")).toHaveTextContent(
+      `/#pair=${token}`,
+    );
+    expect(close()).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Hide" }));
+    expect(panel()).not.toHaveTextContent(token);
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(panel()).toBeNull();
+  });
+
+  it("does what a channel asked of this app and tells the engine", async () => {
+    const run = vi.fn();
+    function Theme() {
+      useLocalAction("theme", run);
+      return null;
+    }
+    render(<Theme />);
+    const local = { op: "theme", theme: "dark" };
+    const sent = hold({ op: "local", body: local }, [], { local });
+    const user = userEvent.setup();
+    const approved = showRequest("local", 46n);
+    await approve(user);
+    approved();
+    expect(
+      await screen.findByRole("article", {
+        name: "Change the theme here Done",
+      }),
+    ).toBeInTheDocument();
+    expect(run).toHaveBeenCalledExactlyOnceWith(local);
+    await waitFor(() => {
+      expect(sent).toEqual([
+        { approval_id: 46, action: "approve", values: {} },
+        { approval_id: 46, action: "complete", applied: true },
+      ]);
+    });
   });
 
   it.each(["approval_approved", "approval_denied"])(
