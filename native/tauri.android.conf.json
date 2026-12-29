@@ -1,5 +1,6 @@
 {
   "identifier": "app.croffle.client",
+  "version": "1.0.0",
   "build": {
     "beforeBuildCommand": {
       "script": "node scripts/stage-mobile-icons.mjs android",
@@ -13,7 +14,8 @@
   },
   "bundle": {
     "android": {
-      "minSdkVersion": 24
+      "minSdkVersion": 24,
+      "versionCode": 1
     }
   }
 }

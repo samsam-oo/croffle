@@ -47,6 +47,13 @@ unless service
   embed.add_file_reference(service.product_reference).settings = { 'ATTRIBUTES' => ['RemoveHeadersOnCopy'] }
 end
 
+# Tauri generates no privacy manifest. App Store Connect needs one at the
+# root of the app, so add it to projects set up before it existed too.
+manifest = '../../ios/PrivacyInfo.xcprivacy'
+privacy = project.files.find { |file| file.path == manifest } || project.new_file(manifest)
+privacy.last_known_file_type = 'text.xml'
+host.resources_build_phase.add_file_reference(privacy, true)
+
 host.build_configurations.each do |config|
   config.build_settings['DEVELOPMENT_TEAM'] = team
 end
