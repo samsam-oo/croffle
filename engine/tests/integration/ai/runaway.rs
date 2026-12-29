@@ -2,7 +2,8 @@
 //! a loop that ignores its refused calls, and retries against a node that
 //! is not there, end the turn with `ai_failed` `runaway` and stop the CLI,
 //! without a fallback, and the next queued message is answered. A loop that
-//! stops when told so, and an ordinary turn of several calls, finish.
+//! stops when told so, an ordinary turn of several calls, and a quick batch
+//! of native web searches finish.
 
 use croffle_engine::Fault;
 use croffle_engine::ai::ModelOverride;
@@ -232,6 +233,31 @@ async fn loops_that_stop_when_told_and_ordinary_turns_finish() {
         turn.assert_reply("tools done");
         assert_eq!(turn.texts("ai_tool").len(), actions.len(), "{provider}");
         assert_eq!(turn.texts("error"), ["unavailable"; 5], "{provider}");
+    }
+    env.finish(&[]).await;
+}
+
+/// Native web searches have already run when they are reported: a quick batch
+/// finishes, failures in a row included, and only the total of 200 ends the
+/// turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fast_batch_of_web_searches_finishes_up_to_the_total() {
+    let env = Env::start().await;
+    for provider in ["codex", "claude"] {
+        let (alpha, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
+        env.choose(env.bot, &[(provider, alpha, "")]).await;
+        env.fakes.plan(provider, TOKEN_A, "searches");
+        env.fakes.searches(20);
+        let turn = env.say("research it").await;
+        turn.assert_reply("searches done");
+        assert_eq!(turn.texts("ai_tool").len(), 20, "{provider}");
+        assert_eq!(turn.texts("error"), ["unavailable"; 5], "{provider}");
+
+        env.fakes.searches(201);
+        let turn = env.say("research everything").await;
+        turn.assert_failed("runaway");
+        assert_eq!(turn.texts("ai_tool").len(), 200, "{provider}");
+        env.fakes.assert_stopped(provider, "alpha").await;
     }
     env.finish(&[]).await;
 }

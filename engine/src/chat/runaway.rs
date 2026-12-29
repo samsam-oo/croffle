@@ -4,15 +4,20 @@
 //! offline, or a model repeating itself.
 //!
 //! [`Limits`] belongs to one turn and is only told what happens and when.
-//! Every tool and argument shares the same budget, including malformed calls.
-//! [`Limits::arrived`] counts each call before it is queued, runs, or writes
-//! any event. [`Limits::finished`] counts the outcomes of calls that ran.
-//! The turn ends with [`Fault::Runaway`] on
+//! Every `croffle` tool and argument shares the same budget, including
+//! malformed calls. [`Limits::arrived`] counts each call before it is queued,
+//! runs, or writes any event. [`Limits::finished`] counts the outcomes of
+//! calls that ran. The turn ends with [`Fault::Runaway`] on
 //!
 //! - its [`MAX_REFUSED`]th refused call. Up to [`BURST`] calls may run at
 //!   once; capacity returns at one call every [`REFILL`];
 //! - its [`MAX_FAILED`]th failed call in a row; or
 //! - any call after its first [`MAX_CALLS`], refused ones included.
+//!
+//! A web operation native to the AI CLI has already run when the engine
+//! hears of it, so refusing it is impossible. [`Limits::web_ran`] counts it
+//! toward [`MAX_CALLS`] and nothing else
+//! ([ADR 0283](../../../docs/adr/0283-native-web-operations-outside-the-burst-limit.md)).
 
 use std::time::Duration;
 
@@ -28,7 +33,7 @@ const REFILL: Duration = Duration::from_secs(2);
 const MAX_REFUSED: u32 = 3;
 /// Failed calls in a row that end the turn.
 const MAX_FAILED: u32 = 4;
-/// Most calls of one turn.
+/// Most calls of one turn, native web operations included.
 const MAX_CALLS: u32 = 200;
 
 /// What becomes of a call that arrived.
@@ -65,8 +70,7 @@ impl Limits {
 
     /// Counts a call that arrived at `now`.
     pub(crate) fn arrived(&mut self, now: Instant) -> Verdict {
-        self.calls += 1;
-        if self.calls > MAX_CALLS {
+        if self.exceeds_total() {
             return Verdict::End;
         }
         self.spent = self
@@ -83,6 +87,19 @@ impl Limits {
         } else {
             Verdict::End
         }
+    }
+
+    /// Counts a native web operation, which has already run; `true` when the
+    /// turn has to end. It takes nothing from the burst, and its outcome
+    /// neither adds to nor ends a row of failures.
+    pub(crate) fn web_ran(&mut self) -> bool {
+        self.exceeds_total()
+    }
+
+    /// Adds one to the turn's calls; `true` past [`MAX_CALLS`].
+    fn exceeds_total(&mut self) -> bool {
+        self.calls += 1;
+        self.calls > MAX_CALLS
     }
 
     /// Counts how a call that ran ended; `true` when the turn has to end.
@@ -228,6 +245,75 @@ mod tests {
         }
         let next = start + Duration::from_secs(402);
         assert_eq!(limits.arrived(next), Verdict::End);
+    }
+
+    #[test]
+    fn a_batch_of_web_operations_leaves_the_whole_burst() {
+        let start = Instant::now();
+        let mut limits = Limits::new(start);
+        for _ in 0..50 {
+            assert!(!limits.web_ran());
+        }
+        for _ in 0..8 {
+            assert_eq!(limits.arrived(start), Verdict::Run);
+        }
+        // Nor do they count as refusals once the burst is spent.
+        assert_eq!(limits.arrived(start), Verdict::Refuse);
+        for _ in 0..50 {
+            assert!(!limits.web_ran());
+        }
+        assert_eq!(limits.arrived(start), Verdict::Refuse);
+        assert_eq!(limits.arrived(start), Verdict::End);
+    }
+
+    #[test]
+    fn web_operations_do_not_hold_back_the_refill() {
+        let start = Instant::now();
+        let mut limits = Limits::new(start);
+        for _ in 0..8 {
+            assert_eq!(limits.arrived(start), Verdict::Run);
+        }
+        assert!(!limits.web_ran());
+        let later = start + REFILL;
+        assert_eq!(limits.arrived(later), Verdict::Run);
+        assert_eq!(limits.arrived(later), Verdict::Refuse);
+    }
+
+    #[test]
+    fn web_operations_alone_end_the_turn_after_two_hundred() {
+        let mut limits = Limits::new(Instant::now());
+        for call in 1..=200 {
+            assert!(!limits.web_ran(), "{call}");
+        }
+        assert!(limits.web_ran());
+    }
+
+    #[test]
+    fn web_operations_and_paced_calls_share_the_total() {
+        let start = Instant::now();
+        // The 201st is a web operation in one turn and a call in the other.
+        for web_last in [true, false] {
+            let mut limits = Limits::new(start);
+            for pair in 0..100 {
+                assert!(!limits.web_ran(), "{pair}");
+                assert_eq!(limits.arrived(start + REFILL * pair), Verdict::Run);
+            }
+            if web_last {
+                assert!(limits.web_ran());
+            } else {
+                assert_eq!(limits.arrived(start + REFILL * 100), Verdict::End);
+            }
+        }
+    }
+
+    #[test]
+    fn web_operations_neither_extend_nor_end_a_row_of_failures() {
+        let mut limits = Limits::new(Instant::now());
+        for _ in 0..3 {
+            assert!(!limits.finished::<()>(&Err(Fault::Unavailable)));
+            assert!(!limits.web_ran());
+        }
+        assert!(limits.finished::<()>(&Err(Fault::Unavailable)));
     }
 
     #[test]

@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
+- Superseded in part by
+  [0283](0283-native-web-operations-outside-the-burst-limit.md) (proposed):
+  item 2, a reported operation counts only toward the total of 200.
 - Owner direction: let Codex and Claude Code search the web and read
   sources, show the query and sources in chat, and keep approvals and
   the audit trail. Keep the bot's browser for signed-in or interactive work.

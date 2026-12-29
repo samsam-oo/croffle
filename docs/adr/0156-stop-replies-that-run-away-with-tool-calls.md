@@ -6,6 +6,9 @@
 - Superseded in part by [0158](0158-tool-call-bursts-and-chat-rendering.md)
   (proposed): the burst, refusal and failure limits in item 1, the display
   timing in item 7, and the examples based on those numbers.
+- Superseded in part by
+  [0283](0283-native-web-operations-outside-the-burst-limit.md) (proposed):
+  native web operations count only toward the total of 200.
 - User direction, 2026-12-24 (summarized from Korean): after one bot reply
   made 138 `/run` calls in 24 seconds and the app stuttered, the user
   approved the proposed fixes. One of them is a hard stop for such replies

@@ -117,7 +117,9 @@ prints a summary of the gates that passed. Gates, in order:
   and no further step after text or a tool call), idle
   timeout, cancellation, tool calls, and replies ended for too many of them
   ([ADR 0156](adr/0156-stop-replies-that-run-away-with-tool-calls.md)
-  and [ADR 0158](adr/0158-tool-call-bursts-and-chat-rendering.md));
+  and [ADR 0158](adr/0158-tool-call-bursts-and-chat-rendering.md)),
+  while quick batches of the CLI's own web searches finish within the total
+  ([ADR 0283](adr/0283-native-web-operations-outside-the-burst-limit.md));
   since
   [ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md) also
   `POST /api/ai/models` against fake model lists (Codex `model/list`

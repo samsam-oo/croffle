@@ -1211,9 +1211,6 @@ impl Chat {
                             Err(Fault::Unauthorized) => return End::Revoked,
                             Err(fault) => return End::Failed(fault),
                         }
-                        if limits.finished(&result) {
-                            return End::Failed(self.overrun(running, reply, &limits).await);
-                        }
                     }
                     Step::Images(pictures) => {
                         match self.gallery(running, reply, at, &pictures).await {
@@ -1280,9 +1277,9 @@ impl Chat {
                             }
                         }
                         Some(Piece::Web { label, failed }) => {
-                            // A native call has already run: we cannot tell
-                            // the provider to slow down by refusing it.
-                            if limits.arrived(Instant::now()) != Verdict::Run {
+                            // It has already run, so it cannot be refused
+                            // and counts only toward the turn's total.
+                            if limits.web_ran() {
                                 return End::Failed(self.overrun(running, reply, &limits).await);
                             }
                             flush_at = None;

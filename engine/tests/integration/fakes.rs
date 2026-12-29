@@ -430,6 +430,18 @@ web|webfail)
   item completed w3 "$bad,\"status\":\"failed\",\"error\":\"web-error-marker\""
   delta m2 'Done.'
   finish ;;
+searches)
+  # As many searches as `$REC/searches` says, all reported at once; the
+  # first five fail.
+  n=0
+  while [ "$n" -lt "$(cat "$REC/searches")" ]; do
+    n=$((n + 1))
+    state=completed
+    [ "$n" -gt 5 ] || state=failed
+    say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"webSearch\",\"id\":\"w$n\",\"query\":\"page $n\",\"action\":{\"type\":\"search\",\"query\":\"page $n\"},\"status\":\"$state\"}}}"
+  done
+  delta m1 'searches done'
+  finish ;;
 measured|auto-native)
   say "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"tokenUsage\":{\"last\":{\"totalTokens\":12345},\"total\":{\"totalTokens\":987654},\"modelContextWindow\":200000}}}"
   if [ "$plan" = auto-native ]; then
@@ -816,6 +828,19 @@ web|webfail)
   result toolu_3 true web-error-marker null
   delta '\n\nDone.'
   finish 'Done.' ;;
+searches)
+  # As many searches as `$REC/searches` says, all reported at once; the
+  # first five fail.
+  n=0
+  while [ "$n" -lt "$(cat "$REC/searches")" ]; do
+    n=$((n + 1))
+    failed=false
+    [ "$n" -gt 5 ] || failed=true
+    say "{\"type\":\"assistant\",\"session_id\":\"$session\",\"parent_tool_use_id\":null,\"message\":{\"role\":\"assistant\",\"model\":\"fake\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_$n\",\"name\":\"WebSearch\",\"input\":{\"query\":\"page $n\"}}]}}"
+    say "{\"type\":\"user\",\"session_id\":\"$session\",\"parent_tool_use_id\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_$n\",\"is_error\":$failed,\"content\":\"found\"}]}}"
+  done
+  delta 'searches done'
+  finish 'searches done' ;;
 hot)
   delta 'answer seven'
   say "{\"type\":\"assistant\",\"message\":{\"model\":\"fake\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer seven\"}],\"usage\":{\"input_tokens\":5000,\"cache_creation_input_tokens\":400,\"cache_read_input_tokens\":160000,\"output_tokens\":32}},\"parent_tool_use_id\":null,\"session_id\":\"$session\"}"
@@ -1124,6 +1149,7 @@ impl Fakes {
     /// and over without end), `heed` (the same until a call fails, then
     /// ends the reply), `pictures` (answers [`Fakes::pictures`]), `web`
     /// (search, read, failed search), `webfail` (limit after search starts),
+    /// `searches` (as many as [`Fakes::searches`] says),
     /// `helper` (runs [`Fakes::helper`]), `deltas`
     /// (Claude only, streams [`Fakes::deltas`]), `leak`, or `lost`
     /// (forgets the resumed session). `overflow` exceeds a resumed
@@ -1345,6 +1371,12 @@ impl Fakes {
     pub fn actions(&self, actions: &[String]) {
         let lines: Vec<String> = actions.iter().map(|action| escaped(action)).collect();
         fs::write(self.rec().join("actions"), lines.join("\n") + "\n").expect("write actions");
+    }
+
+    /// How many native web searches a `searches` plan reports, all at once;
+    /// the first five fail.
+    pub fn searches(&self, count: usize) {
+        fs::write(self.rec().join("searches"), count.to_string()).expect("write searches");
     }
 
     /// Pauses a loop after its first answer until the test has queued

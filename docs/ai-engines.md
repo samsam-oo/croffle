@@ -374,8 +374,8 @@ There is no automatic switch between them.
   `/browser` action. A warm process cannot carry a different web policy
   into the next launch.
 - Once the CLI reports starting web work, a failure cannot send the
-  request to the next account. Reported operations count toward the
-  reply's [tool limits](#limits), but the request can already have run.
+  request to the next account. Reported operations have already run and
+  count only toward the reply's [total of 200 calls](#limits).
   A completed operation gives an `ai_tool` step followed by `result`
   `ok` or `error` `unavailable`. `ok` means no failure was reported.
   Codex has no reliable success indicator. Only an explicit failure
@@ -463,19 +463,22 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   or while Codex reports that it is generating an image, does
   not count as silence. There is no size cap below 4 MiB
   per reply; long replies are stored as several events.
-- **Too many tool calls.** A reply starts with room for 8 calls across all
-  tools and regains one every 2 seconds, up to 8. A [provider web
-  operation](#provider-web-search) may already have run when reported.
-  Its first excess report ends the reply with `runaway` without a step
-  for that report: the engine cannot refuse the request after the fact.
-  Reported web failures count toward the same four consecutive faults.
+- **Too many tool calls.** A reply starts with room for 8 `croffle` calls
+  across all tools and regains one every 2 seconds, up to 8.
   An excess `croffle` call does not run or leave a tool event; the CLI
   is told to stop and answer with what
   it has. Even a useful batch can hit this limit. The third refusal in the
   reply, fourth consecutive fault or 201st attempt (including refusals)
   ends the reply with `ai_failed` `runaway`. A denied or forbidden call
   counts toward the call limits but neither adds to nor breaks a fault
-  streak. Any answer breaks it, even a nonzero exit status. The engine then
+  streak. Any answer breaks it, even a nonzero exit status.
+  A [provider web operation](#provider-web-search) has already run when
+  reported and cannot be refused. It counts only toward the 200 attempts,
+  not toward the room for 8, the refusals or the fault streak, so a quick
+  batch of searches does not end the reply. A 201st attempt that is a web
+  operation leaves no step
+  ([ADR 0283](adr/0283-native-web-operations-outside-the-burst-limit.md),
+  proposed). When a reply ends this way, the engine
   stops the CLI as "Stop" does, drops the calls still waiting, keeps the
   text written so far, tries no other account, and answers your next
   message. The app says "The reply was stopped because it called tools too
