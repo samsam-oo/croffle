@@ -10,7 +10,7 @@ import {
   DialogTrigger,
 } from "../../ui";
 import {
-  CONFIRMED,
+  confirmed,
   LATER_WINDOW,
   STALE_IDEA,
   Suggestions,
@@ -328,7 +328,7 @@ function Review({
                     setNotice(null);
                     await applyIdea(engineKey, id, idea, batch.expires, action);
                     remove(id, batch.expires, idea);
-                    setNotice(`${name}: ${CONFIRMED[action.op]}`);
+                    setNotice(`${name}: ${confirmed(action)}`);
                   }}
                   onStale={() => {
                     setNotice(STALE_IDEA);

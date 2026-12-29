@@ -150,9 +150,13 @@ it("reviews all bots together and confirms only the edited prompt for the chosen
   await dialog.findByText("Compare fares.");
   expect(prompt()).toHaveFocus();
   expect(prompt()).toHaveValue(text);
+  await user.click(dialog.getByRole("combobox", { name: "Runs in" }));
+  await user.click(dialog.getByRole("option", { name: "New chat each time" }));
   expect(posts).toEqual([]);
   await user.click(dialog.getByRole("button", { name: "Confirm automation" }));
-  await dialog.findByText(/Automation created/u);
+  await dialog.findByText(
+    "Ada: Automation created. Each run opens a new chat.",
+  );
   expect(posts).toEqual([
     {
       bot_id: 7,
@@ -162,6 +166,7 @@ it("reviews all bots together and confirms only the edited prompt for the chosen
       text,
       cron: "0 10 * * FRI",
       zone: "Asia/Seoul",
+      new_chat: true,
     },
   ]);
 });

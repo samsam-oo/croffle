@@ -6896,6 +6896,12 @@ async function checkDreamIdeas(page, shots, settings, learning) {
       "Automation did not start in the chosen zone",
     );
     await pickOption(zone, "America/New_York");
+    const place = section.getByRole("combobox", { name: "Runs in" });
+    check(
+      (await selectedLabel(place)) === "Existing chat",
+      "Automation did not start in the existing chat",
+    );
+    await pickOption(place, "New chat each time");
     await capture(item(routes), "settings-dream-automation");
     check(posted.length === 2, "Automation created before confirmation");
     await button(routes, "Confirm automation").click();
@@ -6930,6 +6936,7 @@ async function checkDreamIdeas(page, shots, settings, learning) {
           text,
           cron,
           zone: "America/New_York",
+          new_chat: true,
         },
         {
           bot_id: id,
