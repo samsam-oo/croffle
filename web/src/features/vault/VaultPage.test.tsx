@@ -990,9 +990,31 @@ describe("Vault", () => {
     expect(
       await screen.findByRole("button", { name: staging.label }),
     ).toBeVisible();
-    expect(screen.getByRole("alert")).toHaveTextContent(
+    expect(
+      await screen.findByText("Some 1Password items can't be shown."),
+    ).toHaveRole("status");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows only the failure when one vault fails and another is not whole", async () => {
+    const { browse, viewItems } = openVault(connected);
+    browse
+      .mockResolvedValueOnce(entries(engineering, operations))
+      .mockResolvedValueOnce(
+        Response.json({ entries: [staging], partial: true }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await viewItems();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
       "Could not load all 1Password items.",
     );
+    expect(
+      await screen.findByRole("button", { name: staging.label }),
+    ).toBeVisible();
+    await waitFor(() => {
+      expect(screen.queryByText("Loading…")).toBeNull();
+    });
+    expect(screen.queryByText(/can't be shown/)).toBeNull();
   });
 
   it("rejects unexpected field references without rendering the payload", async () => {

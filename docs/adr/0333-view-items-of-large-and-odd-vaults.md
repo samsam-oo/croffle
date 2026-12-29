@@ -37,7 +37,9 @@ reason ("vault lookup failed").
    An item without a valid ID, and a second one with the same ID, is dropped.
    An item of another vault still refuses the whole answer.
 4. A list that lost items says so with `partial`. The app shows the items with
-   the same message as before, and the bot's `catalog` passes `partial` on.
+   a note of its own, "Some 1Password items can't be shown." The old message
+   is left for a vault that failed, and then only that message shows. The
+   bot's `catalog` passes `partial` on.
 
 ## Consequences
 

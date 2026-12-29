@@ -243,7 +243,10 @@ interface Batch {
 interface Inventory {
   batches: Batch[];
   loading: boolean;
+  /** A vault, or the list of vaults, did not load. */
   failed: boolean;
+  /** A vault loaded without some of its items. */
+  partial: boolean;
 }
 
 /** Only the opened connection, with at most four vaults in flight. */
@@ -259,12 +262,14 @@ async function loadInventory(
     if (signal.aborted || page.action !== "vaults") return;
     vaults = page.entries;
   } catch {
-    if (!signal.aborted) publish({ batches: [], loading: false, failed: true });
+    if (!signal.aborted)
+      publish({ batches: [], loading: false, failed: true, partial: false });
     return;
   }
   let index = 0;
   let active = 0;
   let failed = false;
+  let partial = false;
   let batches: Batch[] = [];
   async function load(vault: CatalogEntry) {
     try {
@@ -275,7 +280,7 @@ async function loadInventory(
       );
       if (signal.aborted) return;
       if (page.action === "items") {
-        failed ||= page.partial;
+        partial ||= page.partial;
         if (page.entries.length)
           batches = [...batches, { vault, items: page.entries }];
       }
@@ -294,7 +299,7 @@ async function loadInventory(
       active++;
       void load(next);
     }
-    publish({ batches, loading: active > 0, failed });
+    publish({ batches, loading: active > 0, failed, partial });
   }
   dispatch();
 }
@@ -439,6 +444,7 @@ export function LiveProviderItems({
   const failed = inventory?.failed
     ? `Could not load all ${brand} items.`
     : null;
+  const partial = !loading && !failed && inventory.partial;
   const term = query.trim().toLocaleLowerCase();
   const rows = [];
   let more = false;
@@ -540,7 +546,7 @@ export function LiveProviderItems({
           setLimit(40);
         }}
       />
-      {(showSaved || failed !== null || loading || !rows.length) && (
+      {(showSaved || failed !== null || loading || partial || !rows.length) && (
         <SettingsGroup layout="list">
           {showSaved && (
             <p role="status" className="text-sm text-muted-foreground">
@@ -553,7 +559,12 @@ export function LiveProviderItems({
               Loading…
             </p>
           )}
-          {!loading && !failed && !rows.length && (
+          {partial && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Some {brand} items can&apos;t be shown.
+            </p>
+          )}
+          {!loading && !failed && !rows.length && (term || !partial) && (
             <p role="status" className="text-sm text-muted-foreground">
               {term ? "No matching items" : "No items"}
             </p>
