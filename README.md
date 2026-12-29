@@ -2773,6 +2773,12 @@ on both platforms:
   unzip -l gen/apple/build/arm64/*.ipa | grep 'Payload/[^/]*\.app/PrivacyInfo.xcprivacy'
   ```
 
+  `native/Info.ios.plist` answers App Store Connect's encryption question:
+  no document is needed. Before you offer the app in France, or add
+  encryption that isn't a published standard, check
+  [Apple's rules](https://developer.apple.com/help/app-store-connect/reference/export-compliance-documentation-for-encryption)
+  again.
+
 - **Android:** Set `version` in `native/tauri.android.conf.json`. The
   Android build ignores the version in `native/Cargo.toml`. After every Play
   upload raise `bundle.android.versionCode` in that file by one, whether or

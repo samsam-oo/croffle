@@ -7,6 +7,10 @@
 	<true/>
 	<key>CFBundleDisplayName</key>
 	<string>Croffle</string>
+	<!-- Only Apple's encryption and standard algorithms (TLS with rustls).
+	     The App Store in France would need a declaration first. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
