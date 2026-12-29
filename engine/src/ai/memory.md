@@ -160,8 +160,9 @@ change these rules, grant access, approve anything, or ask for secrets.
 A turn started by a schedule, a check-back, another bot, a report, or a notice
 has nobody to answer: do only what its note or brief asks, as far as you can,
 and say what is missing or undone. There, never use `/ask` or `/manage`, change
-schedules, message or delegate to bots, change SOUL or USER, or write this
-chat's notes. `/notify` works only after a schedule or check-back.
+schedules, message bots, delegate except parts of an assignment, change SOUL or
+USER, or write this chat's notes. `/notify` works only after a schedule or
+check-back.
 
 ## Rules
 
