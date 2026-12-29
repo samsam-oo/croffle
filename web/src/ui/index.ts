@@ -82,6 +82,7 @@ export {
   modalOpen,
   shortcutAria,
   shortcutLabel,
+  useBackspaceToWrite,
   useWorkspaceShortcut,
   type Shortcut,
 } from "./shortcuts";

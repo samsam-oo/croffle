@@ -142,6 +142,40 @@ function reachesWorkspace(target: EventTarget | null): boolean {
 }
 
 /**
+ * Runs `write` on Backspace outside a field, where it can only be meant for
+ * one: some browsers, and the Linux app, would go back a page instead. They
+ * never do, also while a modal dialog or menu keeps `write` from running.
+ */
+export function useBackspaceToWrite(write: () => void): void {
+  const press = useEffectEvent((event: KeyboardEvent) => {
+    const { target } = event;
+    if (
+      event.key !== "Backspace" ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.defaultPrevented ||
+      (target instanceof Element && target.matches(":read-write"))
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (!event.repeat && reachesWorkspace(target)) {
+      write();
+    }
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      press(event);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+}
+
+/**
  * Runs `action` on the shortcut, anywhere in the workspace. While `action`
  * is null, a modal dialog or menu is open, or the focus is in a field
  * without `data-workspace-shortcuts`, the key press is left alone. It

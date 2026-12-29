@@ -856,6 +856,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   the user's control keeps its keys. The browser or system may reserve
   other combinations too. There is no list of shortcuts in the app and
   no way to change them. Escape stops a running reply (next item).
+  Backspace outside a field focuses the open chat's message field, asked
+  for by the user on 2026-12-29, and never goes back a page.
 - Stopping a reply in the web client (user direction, 2026-12-24; details
   drafted in the proposed
   [0141](docs/adr/0141-stop-in-place-of-send-and-with-escape.md)): while a

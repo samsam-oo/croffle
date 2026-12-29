@@ -2231,6 +2231,7 @@ still asks first.
 | Inline code | ⇧⌘E | Ctrl+Shift+E |
 | Quote | ⇧⌘9 | Ctrl+Shift+9 |
 | Stop the reply, or all replies in a group chat | Esc | Esc |
+| Go to the message field | Delete (⌫) | Backspace |
 
 You need not remember them: hover or focus "Settings", "New chat", or a
 formatting tool to see its shortcut. The empty "Search chats" and
@@ -2245,6 +2246,8 @@ only while you point at it, and neither on a touch screen.
 - Esc stops the reply in the open chat from the message field, from the
   messages, or with nothing focused. If suggestions, a menu, or a dialog is
   open, it closes that first.
+- Backspace goes to the message field of the open chat when you are not in
+  a field. It deletes nothing by that press, and never goes back a page.
 - While an input method is composing text, such as Korean or Japanese,
   no shortcut acts; finish the text first.
 - While you control a bot's computer or browser, the keys go there. Press

@@ -81,6 +81,7 @@ import {
   usePaneSlide,
   useParked,
   usePhoneLayout,
+  useBackspaceToWrite,
   useWorkspaceShortcut,
   type PaneSlide,
 } from "../../ui";
@@ -465,6 +466,15 @@ function archiveExplanation(
 function focusSearch(field: HTMLInputElement | null) {
   field?.focus();
   field?.select();
+}
+
+/** The message field in `pane` that can be written in, if any. */
+function writableField(pane: HTMLElement | null): HTMLTextAreaElement | null {
+  return (
+    pane?.querySelector<HTMLTextAreaElement>(
+      "textarea[data-chat-composer]:enabled:not([readonly])",
+    ) ?? null
+  );
 }
 
 /** What the rail lists while the engine's tree is still loading. */
@@ -1247,9 +1257,7 @@ export function Workspace({
     const target = composerTarget.current;
     composerTarget.current = null;
     if (target === null || target !== route || target !== page) return;
-    const field = chatPane.current?.querySelector<HTMLTextAreaElement>(
-      "textarea[data-chat-composer]:enabled:not([readonly])",
-    );
+    const field = writableField(chatPane.current);
     if (field) {
       const end = field.value.length;
       field.setSelectionRange(end, end);
@@ -1436,6 +1444,13 @@ export function Workspace({
       // Hidden, the field takes no focus yet; the effect above gives it.
       searching.current = true;
       navigate("workspace", "list");
+    }
+  });
+
+  // The caret stays where it was in the draft.
+  useBackspaceToWrite(() => {
+    if (chatOpen) {
+      writableField(chatPane.current)?.focus({ preventScroll: true });
     }
   });
 

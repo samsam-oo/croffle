@@ -4481,6 +4481,43 @@ describe("workspace shortcuts", () => {
     expect(window.location.pathname).toBe("/chats/11");
   });
 
+  it("focuses the message field on Backspace instead of going back", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(messageField(), "for later");
+    const row = chatRow("Inbox", "General");
+    for (const from of [row, document.body]) {
+      row.focus();
+      if (from === document.body) row.blur();
+      expect(document.activeElement).toBe(from);
+      // False: the browser's own action, going back, is prevented.
+      expect(fireEvent.keyDown(from, { key: "Backspace" })).toBe(false);
+      expect(messageField()).toHaveFocus();
+      expect(messageField()).toHaveValue("for later");
+    }
+
+    // In a field it deletes, as ever.
+    await user.keyboard("{Backspace}");
+    expect(messageField()).toHaveValue("for late");
+    await user.click(chatSearch());
+    await user.keyboard("ab{Backspace}");
+    expect(chatSearch()).toHaveFocus();
+    expect(chatSearch()).toHaveValue("a");
+  });
+
+  it("neither goes back nor leaves an open dialog on Backspace", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Chat list options" }));
+    await user.click(screen.getByRole("button", { name: "New folder" }));
+    const cancel = within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Cancel",
+    });
+    cancel.focus();
+    expect(fireEvent.keyDown(cancel, { key: "Backspace" })).toBe(false);
+    expect(cancel).toHaveFocus();
+  });
+
   it("starts no new chat while its button is disabled", async () => {
     const user = userEvent.setup();
     fake.set(makeEngine({ status: "offline" }));
