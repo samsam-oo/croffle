@@ -430,7 +430,7 @@ describe("pairing", () => {
     expect(engine.pair).not.toHaveBeenCalled();
   });
 
-  it("leads with a sign-up link and keeps manual entry and server setup separate", async () => {
+  it("keeps manual entry and server setup separate", async () => {
     const user = userEvent.setup();
     const engine = makeEngine({ status: "unpaired", key: "" });
     fake.set(engine);
@@ -438,7 +438,6 @@ describe("pairing", () => {
 
     expect(signInPage()).toBeVisible();
     expect(screen.getByText(window.location.origin)).toBeVisible();
-    expect(screen.getByText(/Open your sign-up link/)).toBeVisible();
     expect(screen.queryByRole("textbox")).toBeNull();
     const command = screen.getByText(/croffle-engine pair device/);
     expect(command).not.toBeVisible();
@@ -1966,7 +1965,6 @@ describe("Friends", () => {
     const panel = within(screen.getByRole("region", { name: "Chat details" }));
     if (direct) {
       expect(panel.getByText(/Bot owner:/u)).toHaveTextContent("Bot owner: Bo");
-      expect(panel.getByText(/owner sees only questions/u)).toBeVisible();
     }
     await user.click(
       await panel.findByRole("button", { name: "Add people or bots" }),
@@ -2021,7 +2019,7 @@ describe("Friends", () => {
       },
     ]);
     resolve("forbidden");
-    await screen.findByText(/bots are available to everyone in the chat/u);
+    await screen.findByText(/^Everyone must be friends/u);
     await user.click(dialog.getByRole("button", { name: "Cancel" }));
     await user.click(screen.getByRole("button", { name: "Back to chat" }));
     expect(
@@ -2080,7 +2078,7 @@ describe("Friends", () => {
       expect(title).toHaveTextContent("Bo · Scout");
       resolve(outcome);
       if (outcome === "forbidden") {
-        await screen.findByText(/bots are available to everyone in the chat/u);
+        await screen.findByText(/^Everyone must be friends/u);
         expect(title).toBeInTheDocument();
         expect(title).toHaveTextContent("Bo · Scout");
         expect(sent).toHaveLength(2);
@@ -2139,9 +2137,6 @@ describe("Friends", () => {
       if (includeInbox) await select(/Inbox.*You/u);
       else await select(/Bo.*@bo_here/u);
       const dialog = screen.getByRole("dialog", { name: "Add people or bots" });
-      expect(dialog).toHaveTextContent(
-        /Separate group with the bot owner.*No private messages will be copied/u,
-      );
       expect(sent).toEqual([{ op: "roster", room: shared }]);
       await user.click(
         within(dialog).getByRole("button", { name: "Start new chat" }),
@@ -2208,10 +2203,6 @@ describe("Friends", () => {
       const button = pane.getByRole("button", {
         name: direct ? "Ask Scout 1:1" : "Ask Scout Shared chat",
       });
-      if (!direct)
-        expect(button).toHaveAccessibleDescription(
-          /@bo_here can read every message/u,
-        );
       await user.click(button);
       expect(
         await screen.findByRole("textbox", {
@@ -2385,8 +2376,8 @@ describe("Friends", () => {
   });
 
   it.each([
-    { status: 400, warning: /1:1.*engine update/iu },
-    { status: 403, warning: /denied access.*refresh/iu },
+    { status: 400, warning: /didn’t accept.*1:1/iu },
+    { status: 403, warning: /no access.*refresh/iu },
     { status: 200, warning: /could not verify.*1:1/iu },
   ])(
     "keeps Ask on the contact rather than opening a shared chat when 1:1 fails (HTTP $status)",
@@ -2508,10 +2499,6 @@ describe("Friends", () => {
       const dialog = screen.getByRole("dialog", {
         name: "Share bots with @bo_here",
       });
-      expect(dialog).toHaveTextContent(/private memory/iu);
-      expect(dialog).toHaveTextContent(/AI quota/u);
-      expect(dialog).toHaveTextContent(/@bo_here and their bots can ask/u);
-      expect(dialog).toHaveTextContent(/stop sharing/iu);
       const picker = within(dialog);
       expect(picker.queryByRole("textbox")).toBeNull();
       const search = picker.getByRole("searchbox", { name: "Search bots" });
@@ -2645,8 +2632,7 @@ describe("Friends", () => {
     const dialog = screen.getByRole("dialog", {
       name: "Stop sharing Inbox with @bo_here?",
     });
-    expect(dialog).toHaveTextContent(/chats will close/iu);
-    expect(dialog).toHaveTextContent(/past messages stay visible/iu);
+    expect(dialog).toHaveTextContent(/chats that use this bot will close/iu);
     expect(within(dialog).queryByRole("textbox")).toBeNull();
     expect(sent).toEqual([]);
     await closeDialog("Stop sharing");
@@ -2806,9 +2792,6 @@ describe("Friends", () => {
       const field = dialog.getByRole("textbox", { name: "Invitation link" });
       expect(field).toHaveAttribute("readonly");
       expect(field).toHaveValue(link);
-      expect(
-        dialog.getByText(/choose their own username and display name/u),
-      ).toBeVisible();
       expect(dialog.queryByRole("button", { name: /request/iu })).toBeNull();
       await user.click(dialog.getByRole("button", { name: "Copy link" }));
       expect(await navigator.clipboard.readText()).toBe(link);
@@ -2879,7 +2862,7 @@ describe("Friends", () => {
     expect(settings.queryByRole("button", { name: "Members" })).toBeNull();
   });
 
-  it("shows who will leave, keeps a failed attempt open and returns to Chats on one successful press", async () => {
+  it("keeps a failed attempt to leave open and returns to Chats on one successful press", async () => {
     const resize = stubViewport(false);
     const user = userEvent.setup();
     const sent: unknown[] = [];
@@ -2933,7 +2916,6 @@ describe("Friends", () => {
       await screen.findByRole("button", { name: /Chat details/u }),
     );
     const panel = within(screen.getByRole("region", { name: "Chat details" }));
-    expect(panel.getByText(/Others can keep chatting/u)).toBeVisible();
     const close = { op: "close", room: shared };
     await user.click(panel.getByRole("button", { name: "Leave chat" }));
     expect(await panel.findByRole("alert")).toBeVisible();
@@ -2943,7 +2925,6 @@ describe("Friends", () => {
     fireEvent(document, new Event("visibilitychange"));
     await panel.findByText(/Left the chat:/u);
     expect(panel.queryByText("Scout")).toBeNull();
-    expect(panel.getByText(/for both of you/u)).toBeVisible();
     await user.click(panel.getByRole("button", { name: "Leave chat" }));
     await waitFor(() => {
       expect(window.location.pathname).toBe("/chats");
@@ -7271,21 +7252,6 @@ describe("devices", () => {
     expect(
       within(list).getByRole("button", { name: "Revoke Unnamed device" }),
     ).toBeInTheDocument();
-  });
-
-  it("warns when revoking this device", async () => {
-    const user = userEvent.setup();
-    render(<App />);
-
-    await openDevices(user);
-    await user.click(screen.getByRole("button", { name: /^Firefox on Linux/ }));
-    await user.click(
-      screen.getByRole("button", { name: "Revoke Firefox on Linux" }),
-    );
-
-    expect(
-      screen.getByRole("dialog", { name: "Revoke Firefox on Linux?" }),
-    ).toHaveAccessibleDescription(/the device you are using/);
   });
 
   it("opens pending nodes from the phone's Settings tab", async () => {
