@@ -7,18 +7,20 @@ use std::future::ready;
 
 use croffle_engine::Fault;
 use croffle_engine::ai::Ai;
+use croffle_engine::browser::IDLE;
 use croffle_engine::http::{AppState, router};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::node_wire::BROWSER;
-use croffle_engine::nodes::browser::Target;
+use croffle_engine::nodes::browser::{INACTIVE_AFTER, Target};
 use croffle_engine::nodes::{Hub, ToolOutput};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::*;
 use crate::support::{
-    BrowserCall, BrowserHome, BrowserService, RawResponse, TestDb, TestServer, VIEWER_ALIVE,
-    create_bot, request,
+    BrowserCall, BrowserHome, BrowserService, MARGIN, RawResponse, STEP, TestDb, TestServer,
+    VIEWER_ALIVE, create_bot, pass, request,
 };
 
 const URL: &str = "https://example.com/";
@@ -267,6 +269,23 @@ impl Watcher {
     async fn hears_nothing(&mut self) {
         let answer = tokio::time::timeout(QUIET, self.answer()).await;
         assert!(answer.is_err(), "{answer:?}");
+    }
+
+    /// Expects to be told, before anything else, that the engine is there.
+    async fn hears_the_engine(&mut self) {
+        match frame(&mut self.0.0).await {
+            Some(Message::Text(text)) if text.as_str() == VIEWER_ALIVE => {}
+            other => panic!("expected a live view, got {other:?}"),
+        }
+    }
+
+    /// Lets time pass in this view until just before a browser last used at
+    /// `used` becomes inactive.
+    async fn nears_the_end(&mut self, used: Instant) {
+        while used.elapsed() + STEP + MARGIN < INACTIVE_AFTER {
+            pass(STEP).await;
+            self.hears_the_engine().await;
+        }
     }
 
     async fn ask(&mut self, request: &Value) -> Value {
@@ -859,6 +878,77 @@ async fn a_browser_from_before_watch_is_asked_for_single_pictures() {
     link.reply(call, "no browser", true, &[]).await;
     assert_eq!(viewer.answer().await, missed("unavailable"));
     link.look(bot, "").await;
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn pictures_alone_do_not_keep_the_views_of_a_browser() {
+    let setup = Setup::start().await;
+    let bot = setup.bot;
+    let (mut viewer, mut service) = in_control(&setup).await;
+    let mut other = setup.view(Target::Default).await;
+    let used = Instant::now();
+    let mut look = service.look(bot, "").await;
+    let mut pictures = 0;
+    while used.elapsed() + STEP + MARGIN < INACTIVE_AFTER {
+        pictures += 1;
+        let seen = pictures.to_string();
+        service.show(look, &seen, &JPEG).await;
+        viewer.sees(&JPEG).await;
+        viewer.send(&json!({ "type": "shown" })).await;
+        look = service.look(bot, &seen).await;
+        pass(STEP).await;
+        viewer.hears_the_engine().await;
+        other.hears_the_engine().await;
+    }
+    assert!(setup.held(Target::Default));
+
+    // Control given back with the one view does not keep the other.
+    pass(STEP + MARGIN).await;
+    viewer.ended(IDLE, NORMAL).await;
+    other.ended(IDLE, NORMAL).await;
+    setup.until_held(Target::Default, false).await;
+    drop(look);
+    let next = tokio::time::timeout(QUIET, service.task(bot)).await;
+    assert!(next.is_err(), "nobody looks any more");
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn what_the_bot_and_a_viewer_do_keeps_a_view() {
+    let setup = Setup::start().await;
+    let bot = setup.bot;
+    let mut service = Backend::Default(setup.browser.serve());
+    let mut viewer = setup.view(Target::Default).await;
+
+    // An action counts for as long as it runs, and the time starts at its end.
+    viewer.nears_the_end(Instant::now()).await;
+    let running = setup.agent(Target::Default, json!({ "type": "snapshot" }));
+    let (call, _) = service.task(bot).await;
+    for _ in 0..2 {
+        pass(STEP).await;
+        viewer.hears_the_engine().await;
+    }
+    service.reply(call, "@e1", false, &[]).await;
+    running.await.expect("joined").expect("answered");
+
+    for request in [
+        json!({ "type": "take" }),
+        json!({ "type": "type", "text": "hi" }),
+        json!({ "type": "release" }),
+    ] {
+        viewer.nears_the_end(Instant::now()).await;
+        viewer.send(&request).await;
+        if request["type"] == "type" {
+            let (call, action) = service.task(bot).await;
+            assert_eq!(action, request);
+            service.reply(call, "", false, &[]).await;
+        }
+        assert_eq!(viewer.answer().await, ok());
+    }
+    viewer.nears_the_end(Instant::now()).await;
+    pass(STEP + MARGIN).await;
+    viewer.ended(IDLE, NORMAL).await;
     setup.harness.finish().await;
 }
 

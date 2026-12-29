@@ -72,6 +72,16 @@
 //! or a `shown` without a picture ends the connection with an `error` message
 //! and a close frame. Requests, URLs, and pictures are never logged.
 //!
+//! A view also ends once nobody has used the browser for
+//! [`INACTIVE_AFTER`](crate::nodes::browser::INACTIVE_AFTER), with
+//! `{"type":"error","code":"idle"}` and a close frame. Every view of the same
+//! browser goes by the same clock, which starts over when one is opened, with
+//! every action of the bot or a viewer, and when control is taken or given
+//! back. An action under way stops it. Pictures, however many, do not, and
+//! neither does a bot that waits for a viewer in control: it goes on once this
+//! has ended the view. A browser that nobody looks at any more closes by
+//! itself.
+//!
 //! No picture is sent once the Vault was locked, although a look waits up to
 //! a second in the browser and holds no lock meanwhile. What makes that safe
 //! is the order: the engine first waits until the viewer has room for a
@@ -95,7 +105,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Path, State};
 use axum::response::Response;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -118,6 +128,8 @@ pub const MAX_REQUEST: usize = 16 * 1024;
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Pictures a viewer may have been sent without having shown them.
 pub const MAX_UNSHOWN: usize = 3;
+/// The code of the `error` that ends a view of a browser nobody uses.
+pub const IDLE: &str = "idle";
 /// Time between two pictures of a browser from before pushed ones.
 pub const FRAME_PACE: Duration = Duration::from_millis(100);
 /// Shortest time between two looks at any other, which answers no faster by
@@ -183,14 +195,23 @@ fn view(
                 Err(Stop::Gone) => return,
             };
             // Control is given back in here, before the closing handshake.
-            let stop = serve(&mut socket, &session).await;
-            if let Stop::Close(fault) = stop {
-                tracing::debug!(fault = fault.code(), "browser view closed");
-                if viewer::send(&mut socket, error(fault)).await.is_ok() {
-                    viewer::close(&mut socket, viewer::code(fault)).await;
-                }
+            let (reason, close) = match serve(&mut socket, &session).await {
+                End::Inactive => (IDLE, close_code::NORMAL),
+                End::Stopped(Stop::Close(fault)) => (fault.code(), viewer::code(fault)),
+                End::Stopped(Stop::Gone) => return,
+            };
+            tracing::debug!(reason, "browser view closed");
+            if viewer::send(&mut socket, error(reason)).await.is_ok() {
+                viewer::close(&mut socket, close).await;
             }
         })
+}
+
+/// Why a view ends.
+enum End {
+    /// Nobody used the browser; see [`IDLE`].
+    Inactive,
+    Stopped(Stop),
 }
 
 /// Authenticates the device and checks the bot and `target`; answers once
@@ -204,6 +225,7 @@ async fn open(
     let device = viewer::authenticate(socket, &mut state).await?;
     active_bot(&state, bot).await?;
     let access = state.nodes.check_browser(&state.pool, target, bot).await?;
+    drop(state.nodes.use_browser(target, bot));
     viewer::send(socket, Message::Binary(READY.into())).await?;
     Ok(Session {
         state,
@@ -391,9 +413,10 @@ struct Link<'a> {
     flow: watch::Sender<Flow>,
 }
 
-/// Serves the viewer until one of the lanes ends, which ends the others: they
-/// run in this one task and are dropped together, and with them `control`.
-async fn serve(socket: &mut WebSocket, session: &Session) -> Stop {
+/// Serves the viewer until one of the lanes ends or the browser is inactive,
+/// which ends the others: they run in this one task and are dropped together,
+/// and with them `control`.
+async fn serve(socket: &mut WebSocket, session: &Session) -> End {
     let (sink, stream) = socket.split();
     let link = Link {
         session,
@@ -408,8 +431,11 @@ async fn serve(socket: &mut WebSocket, session: &Session) -> Stop {
         ended = link.answer(requests, &busy) => ended,
         ended = link.push() => ended,
         ended = link.beat() => ended,
+        () = session.state.nodes.browser_inactive(session.target, session.bot) => {
+            return End::Inactive;
+        }
     };
-    stop
+    End::Stopped(stop)
 }
 
 impl Link<'_> {
@@ -474,7 +500,7 @@ impl Link<'_> {
                     }
                     text_message(&json!({ "type": "ok" }))
                 }
-                Err(fault) => error(fault),
+                Err(fault) => error(fault.code()),
             };
             let mut sink = self.sink.lock().await;
             if renews {
@@ -616,8 +642,8 @@ fn text_message(value: &Value) -> Message {
     Message::Text(value.to_string().into())
 }
 
-fn error(fault: Fault) -> Message {
-    text_message(&json!({ "type": "error", "code": fault.code() }))
+fn error(code: &str) -> Message {
+    text_message(&json!({ "type": "error", "code": code }))
 }
 
 /// Tells of a look that failed with `fault`.

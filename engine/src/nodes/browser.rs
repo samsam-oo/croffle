@@ -22,6 +22,13 @@
 //! even when nobody waits for it any more, so an abandoned action never
 //! overlaps the other side's. Watching takes no side.
 //!
+//! A session also knows when it was last used: by a call of either side, for
+//! as long as it runs, and by a viewer that opened a view, or took or gave
+//! back control. Looks are no use, and neither is a bot that waits for a
+//! viewer to give back control. After [`INACTIVE_AFTER`] without use its views
+//! end. That gives control back, and the browser, no longer asked for
+//! pictures, closes by itself.
+//!
 //! A viewer looks with [`Action::Watch`], which waits up to a second for a
 //! picture newer than the one it has ([`Sight`]). Such calls are nearly always
 //! under way, so they have [`MAX_WATCHES`] places of their own per target and
@@ -42,8 +49,8 @@ mod service;
 
 use std::future::ready;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -53,7 +60,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::{
     OwnedRwLockReadGuard, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, Semaphore, oneshot,
 };
-use tokio::time;
+use tokio::time::{self, Instant};
 use url::Url;
 
 use super::{Hub, Shared, TASK_TIMEOUT, ToolOutput, captured};
@@ -80,6 +87,9 @@ pub const MAX_WATCHES: usize = 16;
 /// `watch`. Viewers take turns, so watching always leaves task slots for the
 /// bots.
 pub const MAX_FRAMES: usize = 2;
+/// Time without use after which the live views of a browser end. The app names
+/// it to the user.
+pub const INACTIVE_AFTER: Duration = Duration::from_secs(10 * 60);
 /// Time a viewer waits for its turn to look before that is `Limited`.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
 /// The `type` of [`Action::Watch`].
@@ -525,6 +535,7 @@ async fn require_viewer(tx: &mut Transaction<'_, Postgres>, epoch: i64) -> Resul
 pub(crate) struct Submission {
     bot: i64,
     _acting: OwnedRwLockWriteGuard<()>,
+    _busy: Busy,
 }
 
 async fn protect(pool: &PgPool, bot: i64, epoch: i64) -> Result<(), Fault> {
@@ -554,9 +565,62 @@ pub(super) struct Session {
     /// in any it tells whether the page a turn last saw is also the last one
     /// this browser showed the agent.
     revision: AtomicU64,
+    usage: Mutex<Usage>,
+}
+
+/// When a browser was used.
+struct Usage {
+    /// Each [`Busy`] there is.
+    running: usize,
+    /// When the last one ended.
+    last: Instant,
+}
+
+impl Default for Usage {
+    fn default() -> Self {
+        Self {
+            running: 0,
+            last: Instant::now(),
+        }
+    }
+}
+
+/// The browser of its session is in use until this is dropped.
+#[must_use]
+pub(crate) struct Busy(Arc<Session>);
+
+impl Busy {
+    fn new(session: &Arc<Session>) -> Self {
+        session.usage().running += 1;
+        Self(Arc::clone(session))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let mut usage = self.0.usage();
+        usage.running -= 1;
+        usage.last = Instant::now();
+    }
 }
 
 impl Session {
+    fn usage(&self) -> MutexGuard<'_, Usage> {
+        self.usage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// When its views end, unless it is used before. While something runs,
+    /// that is the earliest time it could be.
+    fn inactive_at(&self) -> Instant {
+        let usage = self.usage();
+        let last = if usage.running > 0 {
+            Instant::now()
+        } else {
+            usage.last
+        };
+        last + INACTIVE_AFTER
+    }
+
     fn exclusive(&self, observes: bool) -> Result<OwnedRwLockWriteGuard<()>, Fault> {
         if self.held.load(Ordering::Acquire) {
             return Err(Fault::Conflict);
@@ -613,6 +677,11 @@ struct Held(Arc<Session>);
 impl Drop for Held {
     fn drop(&mut self) {
         self.0.held.store(false, Ordering::Release);
+        // A view that ends because nobody used the browser gives control back
+        // as well. That must not keep the other views of it.
+        if Instant::now() < self.0.inactive_at() {
+            drop(Busy::new(&self.0));
+        }
     }
 }
 
@@ -784,6 +853,25 @@ impl Hub {
             .is_some_and(|session| session.held.load(Ordering::Acquire))
     }
 
+    /// Counts the browser of `bot` on `target` as used, until this is
+    /// dropped.
+    pub(crate) fn use_browser(&self, target: Target, bot: i64) -> Busy {
+        Busy::new(&self.session(target, bot))
+    }
+
+    /// Answers once the browser of `bot` on `target` has not been used for
+    /// [`INACTIVE_AFTER`].
+    pub(crate) async fn browser_inactive(&self, target: Target, bot: i64) {
+        let session = self.session(target, bot);
+        loop {
+            let end = session.inactive_at();
+            if end <= Instant::now() {
+                return;
+            }
+            time::sleep_until(end).await;
+        }
+    }
+
     /// Runs the agent's `action` in the browser named by `access` for the
     /// active `device`. The text, prefixed with `error: ` when the tool
     /// failed, is for the agent only; the image of a screenshot may also be
@@ -842,9 +930,8 @@ impl Hub {
         }
         // Still held here, so no viewer takes control before `changed` is
         // cleared.
-        let (answer, _acting) = self
-            .browse(target, bot, &action, acting, claim, used)
-            .await?;
+        let hold = (acting, Busy::new(&session));
+        let (answer, _hold) = self.browse(target, bot, &action, hold, claim, used).await?;
         let link = answer.link;
         let output = captured(answer.id, &answer.text, answer.data, action.imaged())?;
         auth.check(device, Kind::Device).await?;
@@ -865,6 +952,7 @@ impl Hub {
         Ok(Submission {
             bot,
             _acting: acting,
+            _busy: Busy::new(&session),
         })
     }
 
@@ -941,6 +1029,7 @@ impl Hub {
             return Err(Fault::Conflict);
         }
         let held = Held(Arc::clone(&session));
+        let _busy = Busy::new(&session);
         let acting = Arc::clone(&session.acting).write_owned();
         let acting = time::timeout(TAKE_TIMEOUT, acting)
             .await
@@ -963,15 +1052,10 @@ impl Hub {
         action: &Action,
         claim: Option<Transaction<'static, Postgres>>,
     ) -> Result<(), Fault> {
-        let (answer, _control) = self
-            .browse(
-                control.target,
-                control.bot,
-                action,
-                Arc::clone(control),
-                claim,
-                ready(()),
-            )
+        let Control { target, bot, .. } = **control;
+        let hold = (Arc::clone(control), self.use_browser(target, bot));
+        let (answer, _hold) = self
+            .browse(target, bot, action, hold, claim, ready(()))
             .await?;
         if captured(answer.id, &answer.text, answer.data, false)?.failed {
             Err(Fault::Unavailable)
@@ -1354,6 +1438,29 @@ mod tests {
         assert_eq!(submit().await, Err(Fault::Conflict));
         drop(viewer);
         assert_eq!(submit().await, Err(Fault::Conflict));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_browser_is_not_inactive_while_an_action_runs_in_it() {
+        const NODE: Target = Target::Node(1);
+        let hub = Hub::default();
+        let start = Instant::now();
+        let running = hub.use_browser(NODE, 2);
+        // Those of other bots and in other places have a clock of their own.
+        for (target, bot) in [(NODE, 3), (Target::Node(2), 2), (Target::Default, 2)] {
+            hub.browser_inactive(target, bot).await;
+            assert_eq!(start.elapsed(), INACTIVE_AFTER, "{target:?} {bot}");
+        }
+        let mut inactive = Box::pin(hub.browser_inactive(NODE, 2));
+        assert!(
+            time::timeout(3 * INACTIVE_AFTER, &mut inactive)
+                .await
+                .is_err()
+        );
+        drop(running);
+        let end = Instant::now();
+        inactive.await;
+        assert_eq!(end.elapsed(), INACTIVE_AFTER);
     }
 
     #[tokio::test]

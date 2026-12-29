@@ -13,7 +13,7 @@
 
 use croffle_engine::ai::tools::{BROWSE_FAILED, BROWSED};
 use croffle_engine::node_wire::BROWSER;
-use croffle_engine::nodes::browser::Target;
+use croffle_engine::nodes::browser::{INACTIVE_AFTER, Target};
 use croffle_engine::socket::PROTOCOL;
 use croffle_engine::viewer::READY;
 use croffle_proto::encode_envelope;
@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
 
 use super::screenshot_socket::Shots;
 use super::*;
-use crate::support::{BrowserCall, BrowserService, VIEWER_ALIVE};
+use crate::support::{BrowserCall, BrowserService, MARGIN, STEP, VIEWER_ALIVE, pass};
 
 /// Actions in the default browser; [`on`] names a node's instead.
 const SNAPSHOT: &str = r#"/browser {"type":"snapshot"}"#;
@@ -151,6 +151,15 @@ impl Viewer {
                 return message;
             }
         }
+    }
+
+    /// Waits until the engine says that it is there.
+    async fn alive(&mut self) {
+        let alive = Message::Text(VIEWER_ALIVE.into());
+        let heard = async { while self.0.next().await.expect("open").expect("frame") != alive {} };
+        tokio::time::timeout(WAIT, heard)
+            .await
+            .expect("viewer frame in time");
     }
 
     pub(super) async fn send(&mut self, kind: &str) {
@@ -391,6 +400,34 @@ async fn an_action_waits_while_the_user_controls_the_browser() {
             assert_eq!(finished(task).await, Ok("done".to_owned()));
         }
     }
+    setup.harness.finish().await;
+}
+
+/// A user who took control and left keeps the bot waiting only until the view
+/// ends because nobody used the browser.
+#[tokio::test]
+async fn an_action_goes_on_once_the_view_of_a_user_who_left_has_ended() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    setup.turn = super::manage_tools::caused(&setup, setup.session, &[setup.bot], "user").await[0];
+    let service = setup.browser.serve();
+    let mut viewer = Viewer::open(&setup, Target::Default).await;
+    viewer.ask("take").await;
+    let used = tokio::time::Instant::now();
+    while used.elapsed() + STEP + MARGIN < INACTIVE_AFTER {
+        pass(STEP).await;
+        viewer.alive().await;
+    }
+    // From here on the action waits, across the end of the view.
+    let task = setup.spawn(setup.turn, SNAPSHOT);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(!task.is_finished(), "the user has control");
+
+    pass(STEP + MARGIN).await;
+    viewer.answered("error").await;
+    let call = service_call(&service, setup.bot).await;
+    assert_eq!(call.action, json!({ "type": "snapshot" }));
+    call.answer("@e1", false, &[]).await;
+    assert_eq!(finished(task).await, Ok("@e1".to_owned()));
     setup.harness.finish().await;
 }
 

@@ -22,6 +22,13 @@ use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+/// How far [`pass`] moves the clock at once in a view of a browser. The engine
+/// drops a viewer that said nothing for 20 s, so each has to hear from it, and
+/// answer, in between.
+pub const STEP: Duration = Duration::from_secs(7);
+/// Time left for what a test really waits for.
+pub const MARGIN: Duration = Duration::from_secs(2);
+
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Long enough for a browser call that must not come.
 const QUIET: Duration = Duration::from_millis(300);
@@ -53,6 +60,13 @@ fn unique_name() -> String {
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     )
+}
+
+/// Moves the clock of the test and its server on by `time`.
+pub async fn pass(time: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
 }
 
 /// A freshly created database, dropped by [`TestDb::drop_database`].
