@@ -30,10 +30,20 @@ function fitRows(input: HTMLTextAreaElement, min: number) {
     Number.parseFloat(style.paddingTop) +
     Number.parseFloat(style.paddingBottom);
   // Measured at the fewest rows, so the field also shrinks; the scroll
-  // position survives the brief change.
-  const { scrollTop } = input;
+  // position survives the brief change. The box around it keeps its height
+  // meanwhile: what scrolls beside it, as a chat at its end, would move to
+  // fill the room and not move back.
+  const { scrollTop, parentElement: box } = input;
+  const held = box?.style.minHeight ?? "";
+  if (box !== null) {
+    box.style.minHeight = getComputedStyle(box).height;
+  }
   input.rows = min;
-  input.rows = Math.max(min, Math.round((input.scrollHeight - padding) / line));
+  const rows = Math.round((input.scrollHeight - padding) / line);
+  if (box !== null) {
+    box.style.minHeight = held;
+  }
+  input.rows = Math.max(min, rows);
   input.scrollTop = scrollTop;
 }
 

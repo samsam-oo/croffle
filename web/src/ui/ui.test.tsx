@@ -184,6 +184,37 @@ describe("Checkbox", () => {
 });
 
 describe("Textarea", () => {
+  it("keeps the room around it while it measures its lines", () => {
+    vi.spyOn(CSS, "supports").mockReturnValue(false);
+    const heights: string[] = [];
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: Element) {
+        heights.push(this.parentElement?.style.minHeight ?? "");
+        return 60;
+      },
+    );
+    const style = document.createElement("style");
+    style.textContent =
+      "textarea { line-height: 20px; padding: 0; } p { height: 72px; }";
+    document.head.append(style);
+    const field = (value: string) => (
+      <p>
+        <Textarea aria-label="Message" value={value} readOnly />
+      </p>
+    );
+    try {
+      const { rerender } = render(field("one"));
+      rerender(field("two"));
+      const input = screen.getByRole("textbox", { name: "Message" });
+      expect(input).toHaveAttribute("rows", "3");
+      // A chat above it at its end would move into any room it gave up.
+      expect(heights).toEqual(["72px", "72px"]);
+      expect(input.parentElement?.style.minHeight).toBe("");
+    } finally {
+      style.remove();
+    }
+  });
+
   it("keeps newlines and respects the length bound", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
