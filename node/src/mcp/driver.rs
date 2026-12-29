@@ -93,25 +93,25 @@ const INCLUDED_REQUIREMENT: &str = r#"=anchor apple generic and identifier "cua-
 
 const UNLOCATED: &str = "--computer-use could not tell where croffle itself is, so it \
                          cannot look for the CuaDriver.app beside it";
-const INSTALLED_MISSING: &str = "--computer-use needs the CuaDriver.app of croffle's macOS \
+const INSTALLED_MISSING: &str = "--computer-use needs the CuaDriver.app of Croffle's macOS \
                                  bundle beside croffle, or Cua Driver at \
-                                 /Applications/CuaDriver.app; install that one with croffle's \
+                                 /Applications/CuaDriver.app; install that one with Croffle's \
                                  install-macos.sh, then run `DO_NOT_TRACK=1 \
                                  /Applications/CuaDriver.app/Contents/MacOS/cua-driver \
                                  permissions grant`";
 const INSTALLED_UNTRUSTED: &str = "--computer-use needs /Applications/CuaDriver.app unmodified \
                                    and signed by Cua (com.trycua.driver, team YCK386LBJ7); move \
-                                   that app aside and install Cua Driver again with croffle's \
+                                   that app aside and install Cua Driver again with Croffle's \
                                    install-macos.sh";
 const INSTALLED_UNCHECKED: &str = "--computer-use could not check /Applications/CuaDriver.app \
                                    with /usr/bin/codesign and /usr/bin/plutil";
 const BUNDLED_UNTRUSTED: &str = "--computer-use needs the CuaDriver.app beside croffle \
                                  unmodified and signed by Cua (com.trycua.driver, team \
-                                 YCK386LBJ7); unpack croffle's macOS bundle again";
+                                 YCK386LBJ7); unpack Croffle's macOS bundle again";
 const BUNDLED_UNCHECKED: &str = "--computer-use could not check the CuaDriver.app beside \
                                  croffle with /usr/bin/codesign and /usr/bin/plutil";
 const BUNDLED_OLD: &str = "--computer-use needs the CuaDriver.app beside croffle to be \
-                           version 0.78.0 or later; unpack croffle's macOS bundle again";
+                           version 0.78.0 or later; unpack Croffle's macOS bundle again";
 const INCLUDED_DAMAGED: &str = "the Cua Driver included in Croffle is damaged or was changed, so \
                                 it is not used; install Croffle again on this computer";
 const INCLUDED_UNCHECKED: &str = "the Cua Driver included in Croffle could not be checked, so it \
@@ -1728,7 +1728,7 @@ exit "$(cat "$dir/answer.status")""#,
         assert_eq!(
             computer.to_string(),
             format!(
-                "computer use on: the Cua Driver included in croffle {program:?}; the AI gets \
+                "computer use on: the Cua Driver included in Croffle {program:?}; the AI gets \
                  the computer tools only while the app grants this node screen"
             )
         );

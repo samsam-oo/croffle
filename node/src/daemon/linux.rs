@@ -13,7 +13,7 @@ fn unit(service: &Service) -> String {
         "\
 # Written by `croffle daemon install`; `croffle daemon uninstall` removes it.
 [Unit]
-Description=croffle node
+Description=Croffle node
 StartLimitIntervalSec=0
 
 [Service]

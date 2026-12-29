@@ -20,7 +20,7 @@ function insertBefore(text, anchor, block, xml = "") {
   const first = text.indexOf(start);
   const last = text.indexOf(end);
   if (first !== -1 || last !== -1) {
-    if (first === -1 || last < first) fail("Incomplete croffle setup block");
+    if (first === -1 || last < first) fail("Incomplete Croffle setup block");
     text = text.slice(0, first) + text.slice(last + end.length).replace(/^\r?\n/, "");
   }
   const at = text.indexOf(anchor);

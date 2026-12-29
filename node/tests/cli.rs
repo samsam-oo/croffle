@@ -107,7 +107,7 @@ fn channel_outside_a_turn_fails_without_echoing_the_message() {
     let error = text(output.stderr);
     assert!(!error.contains(TOKEN));
     #[cfg(unix)]
-    assert!(error.contains("not inside a croffle AI turn"));
+    assert!(error.contains("not inside a Croffle AI turn"));
 }
 
 #[test]
@@ -287,7 +287,7 @@ fn a_broken_app_beside_the_node_fails_the_start() {
             text(output.stderr),
             "croffle node: --computer-use needs the CuaDriver.app beside croffle \
              unmodified and signed by Cua (com.trycua.driver, team YCK386LBJ7); unpack \
-             croffle's macOS bundle again\n"
+             Croffle's macOS bundle again\n"
         );
     }
 }

@@ -2748,7 +2748,7 @@ the other service is up to you.
 
 #### Who may use it
 
-Settings → Bots → the bot → Access → **Manage croffle** defaults to on,
+Settings → Bots → the bot → Access → **Manage Croffle** defaults to on,
 including after an upgrade. A saved choice to turn it off stays off,
 even with approvals on Auto ([ADR 0252](adr/0252-bot-access-defaults.md), proposed).
 
@@ -2787,7 +2787,7 @@ To allow the requests below without asking, set Settings → Bots →
 the bot → Access → **MCP setup** to Auto
 ([ADR 0140](adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)
 and [ADR 0235](adr/0235-use-assigned-app-accounts-by-id.md), proposed).
-It defaults to Auto and does nothing without "Manage croffle".
+It defaults to Auto and does nothing without "Manage Croffle".
 Choosing Auto for [Approval mode](security.md#approval-mode) also sets
 **MCP setup** and **MCP tools** to Auto. This can let people in
 [Discord and Slack](#mcp-setup-from-discord-and-slack) connect the bot
@@ -2803,7 +2803,7 @@ to their own server and have it send data there without review.
 | `change_mcp_oauth` `cancel`, `disconnect` | Asks | Asks |
 | `integrations` (the settings snapshot) | Runs at once | Asks |
 | `change_integrations` `rename` (an account label) | Runs at once | Asks |
-| `bots` (the bot list; needs only "Manage croffle") | Runs at once | Runs at once |
+| `bots` (the bot list; needs only "Manage Croffle") | Runs at once | Runs at once |
 | All other requests, including account assignment, removal, sign-in and credentials | Asks | Asks |
 
 The two integration requests are for your own direct or group chat in

@@ -427,7 +427,7 @@ Errors go to standard error with nothing on standard output:
 | Exit | Message | Cause |
 | --- | --- | --- |
 | 2 | `usage: croffle channel say <platform> <text> \| …` | malformed command; nothing sent |
-| 1 | `croffle: not inside a croffle AI turn` | run outside a reply |
+| 1 | `croffle: not inside a Croffle AI turn` | run outside a reply |
 | 1 | `croffle: the AI turn has ended or the engine is unreachable` | the attempt ended |
 | 1 | `croffle: refused: <code>` | `unauthorized` (wrong or stale credential), `forbidden` (wrong bot or chat, or approval denied), `conflict` (the reply no longer runs), `limited` (request cap), `runaway` (too many tool calls in the reply, followed by what to do), `invalid`, `unavailable` |
 
@@ -1223,7 +1223,7 @@ when you press Enter or leave it
    "Show more" reveals the rest (proposed
    [ADR 0168](adr/0168-settings-navigation.md)). Each bot has four tabs: "General"
    ("Model order", "Asking" (step 7), and "Automatic learning" (step 8)),
-   "Access" (approvals and "Manage croffle", step 6), "Channels" (what the
+   "Access" (approvals and "Manage Croffle", step 6), "Channels" (what the
    bot may do on a Discord or Slack connection, step 6), and "Apps"
    (connected accounts, connected apps, and the app inbox). On a phone "Back
    to settings" returns to the page list. Searching Settings for "Model order",
@@ -1346,7 +1346,7 @@ when you press Enter or leave it
    the bot's next action that could need approval, even later in a reply
    already running, and never decides a request already waiting.
    [Provider web search](#provider-web-search) is set at launch instead.
-   "Manage croffle", on the same tab, lets the bot ask to look up or change
+   "Manage Croffle", on the same tab, lets the bot ask to look up or change
    croffle's own settings; it is on by default and approves nothing
    ([documents.md](documents.md#agent-tool-manage)).
    What the bot is allowed to do on a Discord or Slack connection is

@@ -430,7 +430,7 @@ fn read_definition(
             .map(Some)
             .ok_or_else(|| {
                 format!(
-                    "{} was not written by croffle; move it away first",
+                    "{} was not written by Croffle; move it away first",
                     path.display()
                 )
             }),

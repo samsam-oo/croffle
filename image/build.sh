@@ -182,7 +182,7 @@ cmd_artifacts() {
 		done <<<"$pins"
 	} >"$out/VERSION"
 	cat >"$out/SOURCE" <<EOF
-croffle bundle built from git commit $commit.
+Croffle bundle built from git commit $commit.
 
 The engine, web app and installer scripts in images/engine.tar are licensed
 under AGPL-3.0-or-later (LICENSES/AGPL-3.0-or-later.txt). The image includes

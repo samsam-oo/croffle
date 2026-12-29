@@ -37,7 +37,7 @@ try {
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $me.Name
         $principal = New-ScheduledTaskPrincipal -UserId $me.Name -LogonType Interactive -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable
-        [void](Register-ScheduledTask -TaskPath '\' -TaskName $name -Description 'croffle node' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force)
+        [void](Register-ScheduledTask -TaskPath '\' -TaskName $name -Description 'Croffle node' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force)
         exit 0
     }
     if (-not $task) { exit 3 }

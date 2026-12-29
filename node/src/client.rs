@@ -99,7 +99,7 @@ const PLAIN_HTTP: &str =
     "plain http is allowed only for localhost or a loopback, private, or link-local IP address";
 const BAD_SCOPES: &str =
     "invalid CROFFLE_NODE_SCOPES: use none or a comma list of shell, files, screen, browser, mcp";
-const BAD_STATE: &str = "the state file is not a valid croffle node state";
+const BAD_STATE: &str = "the state file is not a valid Croffle node state";
 const UNREACHABLE: &str = "could not connect to the engine";
 const PAIR_FAILED: &str = "pairing request failed";
 const BAD_RESPONSE: &str = "the engine sent an invalid pairing response";

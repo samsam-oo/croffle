@@ -17,11 +17,11 @@ before inviting others. Below, “all paired devices” means those of one
 account, not every user on the engine.
 
 **Before upgrading:** New and existing bots now default to **Auto** for
-all nine approvals and **Manage croffle** on. Saved settings still win
+all nine approvals and **Manage Croffle** on. Saved settings still win
 independently. With app tools enabled, anyone the bot answers in Discord
 or Slack can have it add their MCP server and send data there without
 asking you. Pause channel access until you review **Settings → Bots →
-each bot → Access**. Turn off **Manage croffle** to block management, or
+each bot → Access**. Turn off **Manage Croffle** to block management, or
 set **MCP setup** to **Manual** to review additions. Check new bots too.
 
 **Upgrading from engine-wide Manual approvals?** This includes the old
@@ -51,7 +51,7 @@ them on [trusted sites](#trusted-sites).
 **Upgrading with [app accounts](#integrations-composio)?** Review which
 bots have access first. They can now use every assigned account without
 an account picker, even on a schedule. Set **MCP tools** to **Manual**
-to review each call. With **Manage croffle** on and **MCP setup** on
+to review each call. With **Manage Croffle** on and **MCP setup** on
 **Auto**, your bot can also read integration settings and
 rename accounts in response to your app messages without asking.
 
@@ -463,7 +463,7 @@ to ask first in all nine categories, or set individual categories below:
 messages", "SOUL changes", "Skills", "Schedules", and "Bot handoffs".
 
 **Auto includes both MCP setup and MCP tools.**
-A bot with **Manage croffle** can add remote servers without asking.
+A bot with **Manage Croffle** can add remote servers without asking.
 With app tools on, anyone it answers in Discord or Slack can
 [connect it to a server of their own](docs/channels.md#connect-an-mcp-server-from-the-channel).
 The bot can then send data there without review. To review setup, set
@@ -490,7 +490,7 @@ sites, clicks or a page you want to watch, ask the bot to use its
 browser action, even a read. See [availability and limits](docs/ai-engines.md#provider-web-search).
 
 **Ask the AI to set croffle up.** Settings → Bots → the bot → Access →
-"Manage croffle" is on by default. Only a paired device can change it.
+"Manage Croffle" is on by default. Only a paired device can change it.
 If it is on, tell that
 cannot. Then you need not look for a setting: tell that
 bot "register this MCP server", "connect my Discord bot", "make a new bot for
@@ -870,7 +870,7 @@ again.
 **Joining by invitation?** Check the engine address with the person who
 invited you. Open the link in the browser you want to pair, or paste the
 whole link into the app's **Server address** field on iPhone, Mac or
-Windows. In an app that opens **Sign in to croffle**, choose **Paste a
+Windows. In an app that opens **Sign in to Croffle**, choose **Paste a
 link** instead. You don't need to install an engine.
 
 Choose your own **Username** and **Display name** and submit them within
@@ -2036,7 +2036,7 @@ Choose a bot under **Bots** to open its four tabs:
 
 - **General:** "Model order", "Asking", and "Automatic learning".
 - **Access:** when the bot asks before it acts ("Approval mode"), and
-  "Manage croffle".
+  "Manage Croffle".
 - **Channels:** what the bot may do on a Discord or Slack connection
   ([details](docs/channels.md#per-bot-tool-permissions)).
 - **Apps:** "Connected accounts", "Connected apps", and "App inbox".
@@ -2324,13 +2324,15 @@ Settings still shows them on. With an Apple Development certificate in the
 Mac's login keychain, run from `native/`:
 
 ```sh
-bash macos/sign-local.sh ../target/release/bundle/macos/Croffle.app
+bash macos/install-local.sh ../target/release/bundle/macos/Croffle.app
 ```
 
+It signs the build, quits a running Croffle and installs into
+`/Applications`. `macos/sign-local.sh` only signs.
 This also works over SSH while you are logged in at that Mac: signing then
 runs in Terminal there, and macOS may ask to let `codesign` use the key.
 Always sign with the same Apple team. When you switch from an ad hoc build,
-remove croffle from both lists in System Settings → Privacy & Security once
+remove Croffle from both lists in System Settings → Privacy & Security once
 and allow it again. On one real Mac both permissions then stayed on
 across an update. This is for your own Macs, not for distribution.
 
@@ -2415,7 +2417,7 @@ IP addresses, `.local` names, and unqualified
 names (`NSAllowsLocalNetworking`; since macOS 14 and iOS 17 the system
 blocks plain HTTP to IP addresses without it) and gives the reason shown
 when the system asks for the local network permission (iOS, and macOS 15
-or later). If you refused that permission, allow croffle under System
+or later). If you refused that permission, allow Croffle under System
 Settings → Privacy & Security → Local Network. Plain HTTP to other hosts
 stays blocked. A program started with `cargo run` is not a bundle and does
 not carry these settings. Anyone on that LAN can read and change plain
@@ -2467,7 +2469,7 @@ CROFFLE_ENGINE_ORIGIN=https://engine.example.com \
 Install a signed build and turn on [“Notify this device”](#notifications-optional).
 Only enabling asks for notification permission on Android 13 or later.
 If alerts don't arrive, check app and channel permissions, the Firebase
-project and both gateway settings, then reopen croffle to sync. Delivery
+project and both gateway settings, then reopen Croffle to sync. Delivery
 can be delayed or blocked by Android, especially after a force stop.
 See [verification steps](docs/quality.md#android-pairing-and-push);
 real Android pairing and delivery have not been verified.
@@ -2484,15 +2486,15 @@ Browsers and Linux are unchanged.
   You can decline. An older engine, a timeout or a bad response won't
   block the app. It tries to offer an update at most once in 24 hours
   across engines while running; restarting the process resets the limit.
-- **iPhone:** Accept to open croffle's App Store page.
+- **iPhone:** Accept to open Croffle's App Store page.
 - **Android:** Google Play asks before an Immediate update and resumes an
   interrupted update when you return. If Immediate is unavailable, you
   can open the Google Play listing instead.
 - **Mac (direct distribution only):** For a first install, when a Mac
   release is available on [GitHub Releases](https://github.com/samsam-oo/croffle/releases),
-  open its `.dmg`, drag croffle to Applications and launch it from there.
+  open its `.dmg`, drag Croffle to Applications and launch it from there.
   The `.app.tar.gz` is for the updater. Choose **Check for Updates…** in
-  croffle's menu in the menu bar. There is no automatic check. Choose
+  Croffle's menu in the menu bar. There is no automatic check. Choose
   **Install and Restart** to let Tauri verify and replace the app in
   place, or **Cancel**. Finish work on the bundled node first: restarting
   interrupts it.
@@ -2551,7 +2553,7 @@ app=../target/release/bundle/macos/Croffle.app
   stage=$(mktemp -d)
   trap 'rm -r "$stage"' EXIT
   ditto "$app" "$stage/Croffle.app"
-  hdiutil create -srcfolder "$stage" -volname croffle -format UDZO croffle.dmg
+  hdiutil create -srcfolder "$stage" -volname Croffle -format UDZO croffle.dmg
   codesign --timestamp --sign '<SIGNING_IDENTITY>' croffle.dmg
   xcrun notarytool submit croffle.dmg --keychain-profile '<PROFILE>' --wait
 )
@@ -2620,7 +2622,7 @@ Windows changes as they happen. Each server starts on System unless
 you already chose Light or Dark. The sidebar switch picks the opposite
 light or dark theme until you select System again.
 
-**Closing the window leaves croffle running.** Use the tray icon to open
+**Closing the window leaves Croffle running.** Use the tray icon to open
 it or choose **Quit Croffle**. Turn on [live notifications and the unread
 count](#notifications-optional) separately. For the bundled
 [linked node](#share-this-computer-from-the-desktop-app), choose **Set up
@@ -2629,7 +2631,7 @@ still asks you to review the configured node locally. **Stop node** is
 immediate, even offline.
 
 **Start at login…** in the tray is off by default. Confirm only if you
-want croffle to start when you sign in to Windows. **A node left on can
+want Croffle to start when you sign in to Windows. **A node left on can
 start with it**, without asking again. **Turn off Start at login** removes
 the startup entry, not the node's saved choice. To leave the node off
 choose **Stop node**, not just **Quit Croffle**.
@@ -2825,9 +2827,9 @@ go back.
 | "This device isn’t paired yet. Paste the full pairing link." | Create a pairing link for exactly this address and paste it. |
 | "Pairing didn’t finish. The link may be used or expired." | Get a fresh [link for the right account](#local-accounts). A link works once, within 5 minutes, and one for a node does not work here. |
 | "Use https://. Plain http:// needs localhost or a private IP." | Use `https://` for a domain name or a public IP address. |
-| "No answer. …" | Check that the engine and its database run and that this device is on the same network. On iOS and macOS 15 or later, allow croffle to use the local network when asked, or later in the system's privacy settings, and try again. HTTPS needs a certificate the device trusts. An HTTP proxy is not used. |
-| "This address answered, but not as a croffle server." | Check the port. The engine must also serve the web app (`CROFFLE_WEB_ROOT`). |
-| "croffle didn’t load. …" | The server may be unreachable or its web app did not start in time. Try again to check the connection. If the engine is older than this app, update it. |
+| "No answer. …" | Check that the engine and its database run and that this device is on the same network. On iOS and macOS 15 or later, allow Croffle to use the local network when asked, or later in the system's privacy settings, and try again. HTTPS needs a certificate the device trusts. An HTTP proxy is not used. |
+| "This address answered, but not as a Croffle server." | Check the port. The engine must also serve the web app (`CROFFLE_WEB_ROOT`). |
+| "Croffle didn’t load. …" | The server may be unreachable or its web app did not start in time. Try again to check the connection. If the engine is older than this app, update it. |
 
 After an update from a build with a fixed address, confirm the suggested
 address or enter the old address. On Windows and iPhone an existing pairing
@@ -3034,7 +3036,7 @@ previews described below. Generic pushes do not count.
   Neither is ever an [approval](docs/security.md#approval-mode).
   Commands that start with `/` must be sent in the chat.
 - **If sending fails,** croffle says so and does not try again by itself.
-  On a Mac this shows **in the croffle window, not as a new alert**, and the
+  On a Mac this shows **in the Croffle window, not as a new alert**, and the
   window does not come to the front. Check the chat before sending again.
 - On a Mac, what you send while the app is disconnected waits until it is
   connected again; quitting the app discards it.
@@ -3043,8 +3045,8 @@ previews described below. Generic pushes do not count.
   notifications. Update the engine and the Mac app, and open the app once;
   older versions only open the chat.
 
-**If you said no**, allow notifications for croffle in Settings →
-Notifications on iPhone, Settings → Apps → croffle → Notifications on
+**If you said no**, allow notifications for Croffle in Settings →
+Notifications on iPhone, Settings → Apps → Croffle → Notifications on
 Android, or System Settings → Notifications on Mac. In a
 browser, allow notifications in the site's permissions and check that the
 system allows alerts from the browser. Return to croffle and choose “Try
@@ -3500,7 +3502,7 @@ set **MCP tools** to Manual to approve each call, including reads
 **Disconnect.** The bin beside an account (on a phone, tap the account, then
 "More actions" (⋯) and the entry there) offers "Remove and revoke access",
 which also asks Composio to give up and delete the sign-in, and "Remove from
-croffle", which leaves it at Composio. An account added with
+Croffle", which leaves it at Composio. An account added with
 "Use existing" can only be removed from croffle; to end its access, delete
 it in Composio. For an account of a For You provider, Composio may only
 delete the sign-in: also remove Composio in the app's own security
@@ -4053,7 +4055,7 @@ Stop every older engine that uses the same database before the upgrade.
 An app with "Chat with the bot, with full access" gets the same bot as
 you, with two exceptions: in a reply to an app the bot cannot use
 `/friends` to contact a friend's bot or `/manage` to change croffle
-itself, even if "Manage croffle" is on for it.
+itself, even if "Manage Croffle" is on for it.
 
 - **Actions.** Commands on your nodes, the screen and browser with the
   sites it is signed in to, connected accounts, schedules, and other bots.
@@ -4461,12 +4463,12 @@ The current version has not been verified on real macOS or Windows.
 1. [Pair the app](#pairing-and-operator-commands) with your engine as usual.
 2. Open **Settings → Connections → Nodes**. Under **This computer** at the
    top of the list, choose **Set up node**. The Node entry in the
-   croffle icon's menu opens the same page.
+   Croffle icon's menu opens the same page.
 3. Turn off what you do not want. Shell, Files, Screen, Browser, and MCP are
    on, and so is "All", which stands for every bot including future ones.
    There is no folder to choose: the node uses your home folder.
 4. Choose "Allow and start". Check the server, permissions and bots in
-   croffle's separate review window. It comes with the desktop app, not
+   Croffle's separate review window. It comes with the desktop app, not
    from the server or the operating system. Confirm only if the details
    match. Closing the review changes nothing.
 
@@ -4482,9 +4484,9 @@ Allowed does not always mean available. For Screen on a Mac, "This computer" sho
 | | Works when |
 |---|---|
 | Shell, Files | Always |
-| Watching and taking over the screen on a Mac | You [allow croffle](#allow-the-screen-on-a-mac) Screen Recording and, to control it, Accessibility |
+| Watching and taking over the screen on a Mac | You [allow Croffle](#allow-the-screen-on-a-mac) Screen Recording and, to control it, Accessibility |
 | Screen on Windows | Someone at the PC [allows the viewer](#screen-on-windows) or you provide your own loopback VNC server |
-| Bots seeing and controlling the screen (Computer Use) | Screen is allowed. On a Mac you also [allow croffle](#allow-the-screen-on-a-mac) both Screen Recording and Accessibility. [Cua Driver](#ai-control-and-vision-with-cua-driver) comes with the app. `CROFFLE_CUA_DRIVER` replaces it with your own. |
+| Bots seeing and controlling the screen (Computer Use) | Screen is allowed. On a Mac you also [allow Croffle](#allow-the-screen-on-a-mac) both Screen Recording and Accessibility. [Cua Driver](#ai-control-and-vision-with-cua-driver) comes with the app. `CROFFLE_CUA_DRIVER` replaces it with your own. |
 | Browser on a Mac | You set it up as for [a browser on a node](#browser-for-bots), without `CROFFLE_NODE_SCOPES`. Not available on Windows. |
 | MCP | You add a server that [this node calls](#mcp-servers-on-your-own-computer-figma-and-stdio); one entered as a command also needs Shell. `CROFFLE_NODE_MCP_STDIO` and `CROFFLE_NODE_MCP_ENDPOINTS` do not count here. |
 
@@ -4576,7 +4578,7 @@ can run on one computer. What to watch out for is in
 While Screen is ticked, "This computer" shows "Screen on this Mac" (proposed
 [ADR 0153](docs/adr/0153-set-up-the-screen-with-the-node-on-a-mac.md) and
 [ADR 0280](docs/adr/0280-cua-driver-inside-the-desktop-app.md); not
-verified in the app on a real Mac). Two switches for croffle cover all of it:
+verified in the app on a real Mac). Two switches for Croffle cover all of it:
 
 | Row | For | Needs in System Settings → Privacy & Security |
 |---|---|---|
@@ -4585,9 +4587,9 @@ verified in the app on a real Mac). Two switches for croffle cover all of it:
 | Computer Use | Bots seeing and controlling the screen | Both, for Croffle |
 
 1. For Live view and Take over, choose "Allow" and review the request in
-   croffle's separate window. This does not grant macOS access. Respond to
+   Croffle's separate window. This does not grant macOS access. Respond to
    any macOS prompt and turn the switch on in System Settings.
-2. Come back to croffle. The rows are checked again by themselves. Computer
+2. Come back to Croffle. The rows are checked again by themselves. Computer
    Use needs no step of its own.
 
 You can start the node before any of this is done, and set it up later with
@@ -4595,8 +4597,8 @@ You can start the node before any of this is done, and set it up later with
 without prompting or taking a picture, so "Ready" doesn't prove that a
 picture works.
 
-**Used CuaDriver with an earlier version?** croffle now uses the Cua Driver
-inside the app. Allow croffle both switches. You can turn off CuaDriver's if
+**Used CuaDriver with an earlier version?** Croffle now uses the Cua Driver
+inside the app. Allow Croffle both switches. You can turn off CuaDriver's if
 no other program needs them.
 
 | What you see | What to do |
@@ -4609,7 +4611,7 @@ no other program needs them.
 | You chose "Cancel" or "Deny" | Nothing was changed. Choose "Allow" again, or turn the switch on in System Settings. |
 | Only written steps, no buttons | The app is older than this. Follow the steps, or update the app. |
 
-**What you allow croffle counts for everything it runs**: the live view and
+**What you allow Croffle counts for everything it runs**: the live view and
 taking over, bots' Computer Use, and commands that bots run through Shell.
 By default bots don't ask first. To take a permission back, turn its switch
 off in System Settings.
@@ -4618,7 +4620,7 @@ off in System Settings.
 
 **Builds without Cua Driver.** An earlier version, or an app run from a
 checkout, uses a separate `CuaDriver.app` with two switches of its own.
-Allowing croffle does nothing for it, and the other way round.
+Allowing Croffle does nothing for it, and the other way round.
 
 1. Choose "Get Cua Driver". It opens
    [Cua's installation page](https://cua.ai/docs/cua-driver/quickstart)
@@ -4627,7 +4629,7 @@ Allowing croffle does nothing for it, and the other way round.
    The app has to be in `/Applications`, unmodified, and at version 0.78.0 or
    later.
 2. Restart the node: "Stop node", then "Start node".
-3. Choose "Check access" or "Allow" and confirm in croffle. Turn on CuaDriver
+3. Choose "Check access" or "Allow" and confirm in Croffle. Turn on CuaDriver
    under both Accessibility and Screen & System Audio Recording. Cua Driver
    can take a test picture then, which croffle does not get.
 
@@ -4682,7 +4684,7 @@ identifier for it. One sign-in serves every bot with access to the server.
 |---|---|
 | Browser at an `https://` address, or at `localhost` on the engine's computer | Works. The provider's page opens in a new tab. |
 | Browser at an `http://` address of your LAN | Not possible. Use one of the other ways. |
-| App window | Works at every address the app can open. The provider's page opens in your normal web browser, on an iPhone in a Safari view over croffle. Close it and return to croffle afterwards. Not on Android, where the app cannot be paired yet. |
+| App window | Works at every address the app can open. The provider's page opens in your normal web browser, on an iPhone in a Safari view over Croffle. Close it and return to Croffle afterwards. Not on Android, where the app cannot be paired yet. |
 | App window installed before this feature | Not possible; approving is disabled there. Build and install the [app](#native-app-shell-largely-unverified) again, or use a browser. |
 
 The app takes the provider's answer on your own device and passes it to the
@@ -4692,7 +4694,7 @@ you sign in, check in the browser's address bar that it is the right
 provider.
 
 - **Leave the app open** until croffle shows that you are signed in; you have
-  10 minutes. **On an iPhone**, stay in croffle: if you switch to another app
+  10 minutes. **On an iPhone**, stay in Croffle: if you switch to another app
   or lock the phone, the sign-in may not finish. If so, start again, or use a
   computer.
 - **A bot asked for the sign-in?** It waits and goes on with your task by
@@ -4828,7 +4830,7 @@ Cua Driver (proposed
 [ADR 0280](docs/adr/0280-cua-driver-inside-the-desktop-app.md); not tried in
 the app). Allow Screen for
 [this computer](#share-this-computer-from-the-desktop-app) and, on a Mac,
-[both switches for croffle](#allow-the-screen-on-a-mac). The driver starts
+[both switches for Croffle](#allow-the-screen-on-a-mac). The driver starts
 and stops with the app's node and is updated only with the app.
 
 The rest of this section, up to "If the AI cannot see or act", is for a node
@@ -4941,7 +4943,7 @@ not yet run on a real Mac):
 
 - In the desktop app: see
   [Allow the screen on a Mac](#allow-the-screen-on-a-mac). The bot is told
-  which switches croffle needs. The points below about `CuaDriver` are for
+  which switches Croffle needs. The points below about `CuaDriver` are for
   nodes you run yourself and for
   [builds without Cua Driver](#mac-app-without-cua-driver).
 - `croffle run --computer-use` stops at start with a message (with the

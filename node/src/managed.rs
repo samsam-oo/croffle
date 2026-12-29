@@ -106,7 +106,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Pipes => "managed is only for croffle's desktop app, over private pipes",
+            Self::Pipes => "managed is only for Croffle's desktop app, over private pipes",
             Self::Input => "invalid input from the desktop app",
             Self::Unsupported => "the node needs macOS 14 or later",
             Self::Folder(reason) | Self::Failed(reason) => reason,

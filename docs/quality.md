@@ -443,7 +443,7 @@ prints a summary of the gates that passed. Gates, in order:
   only the message log (the page and the rail header stay
   in place), a risky `/run` on the unconfigured test bot running
   without an approval, then Settings → Bots → that bot →
-  Access showing "Approval mode" Auto and "Manage croffle" on,
+  Access showing "Approval mode" Auto and "Manage Croffle" on,
   one category changed below it showing Custom, Auto setting all nine,
   and Manual setting all nine
   (kept after a reload), after which a risky `/run rm` is denied (file
@@ -1295,24 +1295,24 @@ On a Mac with macOS 14 or later, with a build
    `Contents/Helpers/cua-driver`, still with identifier `cua-driver` and team
    `YCK386LBJ7`, and both notices are in the resources under
    `licenses/cua-driver/`. The app itself still verifies.
-2. Start with croffle in neither list of System Settings and without
+2. Start with Croffle in neither list of System Settings and without
    `/Applications/CuaDriver.app`. "Screen on this Mac" shows all three rows as
-   off. Ask a bot for a picture: it names croffle and both switches. No
+   off. Ask a bot for a picture: it names Croffle and both switches. No
    prompt of macOS and no entry names `cua-driver` or CuaDriver.
 3. Allow both switches through the dialog. Ask the bot for a picture of the
    desktop, a list of windows, a click, and text in a test window. Watch for
-   Cua's own cursor. Note whether croffle had to be reopened.
+   Cua's own cursor. Note whether Croffle had to be reopened.
 4. Turn off each switch in turn while the node runs and note whether it takes
-   effect at once or only after a restart of the node or croffle. From then on
+   effect at once or only after a restart of the node or Croffle. From then on
    pictures or input fail with the same advice and nothing is sent. Turn it on
    again and repeat step 3.
 5. Install a newer build signed by the same team over it. Both permissions
    still work for the live view, taking over, and Computer Use.
-6. Stop the node, quit croffle, and force-quit it, each while the driver runs.
+6. Stop the node, quit Croffle, and force-quit it, each while the driver runs.
    No `cua-driver` process is left. Then kill only `croffle-node`, with the
    same result.
 7. In a copy of the app, change one byte of the driver, then put a link in its
-   place. The dialog says that part of croffle is damaged and Computer Use is
+   place. The dialog says that part of Croffle is damaged and Computer Use is
    off, also with a valid `/Applications/CuaDriver.app`. With the intact app
    and that `CuaDriver.app` present, the included driver is the one that runs.
 

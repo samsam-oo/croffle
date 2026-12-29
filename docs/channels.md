@@ -216,7 +216,7 @@ member ID (`U…` or `W…`) is in the ⋮ menu of the person's profile.
 
 You still create the platform bot yourself and copy its token, as described
 above. For the rest, choose a bot that may set croffle up: check
-Settings → Bots → the bot → Access → "Manage croffle", which is
+Settings → Bots → the bot → Access → "Manage Croffle", which is
 on by default
 ([ADR 0252](adr/0252-bot-access-defaults.md), proposed).
 Then ask it in its chat in the app:
@@ -307,7 +307,7 @@ there; what needs you happens in a paired croffle app or browser (proposed
 not run against real Discord or Slack).
 
 1. **Once, in the app:** under Settings → Bots → the answering bot →
-   Access, check "Manage croffle", which is on by default. App tools have
+   Access, check "Manage Croffle", which is on by default. App tools have
    to be on for the channel, as they are by default.
 2. **Ask in the channel.** Name the server's address. The bot gets the server
    for itself alone.
@@ -339,7 +339,7 @@ account, check whether it still fits. Signing in is never skipped.
   server, is done in the app.
 - Whoever may use the bot there can cause such requests. Approve only what you
   expect, set "MCP setup" on Manual where others can write to the bot, or
-  turn "Manage croffle" off.
+  turn "Manage Croffle" off.
 
 ## Set up the connection
 
@@ -1522,7 +1522,7 @@ The answer:
 | Discord: a thread without an answer | The answer failed or was held back after the thread was opened ([more](#new-threads-on-discord)). Ask again there, or delete the thread in Discord |
 | A message "입력 중…" stays in Slack | The bot could not remove it, for example because the engine stopped or the connection changed ([why](#while-the-bot-is-typing)). Delete it in Slack and ask again |
 | The bot's Discord or Slack chat is missing in the app | That is intended ([what the app shows](#what-the-app-shows)) |
-| The bot cannot connect an MCP server, or nothing happens after you asked | "Manage croffle" is on for the answering bot and app tools for the channel; a request may wait in the app under "Channel approvals" ([steps](#connect-an-mcp-server-from-the-channel)) |
+| The bot cannot connect an MCP server, or nothing happens after you asked | "Manage Croffle" is on for the answering bot and app tools for the channel; a request may wait in the app under "Channel approvals" ([steps](#connect-an-mcp-server-from-the-channel)) |
 
 If a token may have leaked, reset it at Discord or Slack first, then enter
 the new one here: **Setup** → **Credentials** → **Replace**. **Remove

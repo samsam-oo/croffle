@@ -286,7 +286,7 @@ impl fmt::Display for Computer {
             Ok(driver) if driver.is_included() => {
                 return write!(
                     f,
-                    "computer use on: the Cua Driver included in croffle {:?}; the AI gets the \
+                    "computer use on: the Cua Driver included in Croffle {:?}; the AI gets the \
                      computer tools only while the app grants this node screen",
                     driver.program
                 );

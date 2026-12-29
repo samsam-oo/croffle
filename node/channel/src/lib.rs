@@ -36,7 +36,7 @@ impl Failure {
         let mut err = io::stderr().lock();
         let _ = match self {
             Self::Usage => writeln!(err, "{USAGE}"),
-            Self::Outside => writeln!(err, "croffle: not inside a croffle AI turn"),
+            Self::Outside => writeln!(err, "croffle: not inside a Croffle AI turn"),
             Self::Ended => writeln!(
                 err,
                 "croffle: the AI turn has ended or the engine is unreachable"

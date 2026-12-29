@@ -305,7 +305,7 @@ check_build_tools() {
       "Selected developer tools: $(xcode-select -p)" \
       "Reinstall Xcode or the command line tools, then run this script again."
   version_ge "$sdk" "$MIN_MACOS" ||
-    die "croffle needs the macOS $MIN_MACOS SDK or later (found $sdk). Update Xcode or the command line tools, then run this script again."
+    die "Croffle needs the macOS $MIN_MACOS SDK or later (found $sdk). Update Xcode or the command line tools, then run this script again."
   export SDKROOT
   command -v cargo >/dev/null 2>&1 ||
     die "cargo is not on PATH. Install Rust from https://rustup.rs, open a new terminal, and run this script again."
@@ -342,7 +342,7 @@ install_driver() {
 
 usage() {
   say "usage: bash install-macos.sh" \
-    "Installs croffle (cargo install) and Cua Driver $VERSION (/Applications/CuaDriver.app) on macOS."
+    "Installs Croffle (cargo install) and Cua Driver $VERSION (/Applications/CuaDriver.app) on macOS."
 }
 
 main() {
@@ -361,7 +361,7 @@ main() {
 
   local macos here deploy bin
   macos=$(/usr/bin/sw_vers -productVersion)
-  version_ge "$macos" "$MIN_MACOS" || die "croffle needs macOS $MIN_MACOS or later; this Mac runs $macos"
+  version_ge "$macos" "$MIN_MACOS" || die "Croffle needs macOS $MIN_MACOS or later; this Mac runs $macos"
 
   here=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || die "could not find this script's directory"
   grep -qx 'name = "croffle-node"' "$here/Cargo.toml" 2>/dev/null ||
@@ -389,7 +389,7 @@ main() {
     say "Building for macOS $MIN_MACOS instead of MACOSX_DEPLOYMENT_TARGET=$deploy."
     deploy=$MIN_MACOS
   fi
-  say "Building and installing croffle (this can take several minutes)."
+  say "Building and installing Croffle (this can take several minutes)."
   # A fresh target directory: every croffle-node is version 0.0.0, so a
   # reused one could keep artifacts of other sources.
   MACOSX_DEPLOYMENT_TARGET=$deploy cargo install --locked --force \
@@ -404,7 +404,7 @@ main() {
     "  Allow Cua Driver's macOS permissions (Accessibility, Screen Recording):" \
     "    DO_NOT_TRACK=1 $APP/Contents/MacOS/$EXECUTABLE permissions grant" \
     "  If this Mac is not paired yet, pair it with a link from the app. This also" \
-    "  runs croffle in the background with AI screen control (it uses your home folder):" \
+    "  runs Croffle in the background with AI screen control (it uses your home folder):" \
     "    croffle pair --computer-use" \
     "  If it is already paired, start or update the background service instead:" \
     "    croffle daemon install --computer-use" \

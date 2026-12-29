@@ -443,7 +443,7 @@ fn a_unit_of_the_user_is_left_alone() {
     for command in ["install", "restart", "status", "uninstall"] {
         let output = home.croffle(&["daemon", command], &[]);
         assert!(
-            failed(&output).contains("was not written by croffle"),
+            failed(&output).contains("was not written by Croffle"),
             "{command}: {output:?}"
         );
     }
