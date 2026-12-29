@@ -13,7 +13,7 @@ use super::{Allowed, Auth, Context, Focus, parse};
 use crate::accounts::{self, directory};
 use crate::{Fault, guard, people};
 
-pub(super) const HELP: &str = "/friends <JSON object> only in a private app chat answering the \
+pub(super) const HELP: &str = "/friends <JSON object> only in a chat of the app answering the \
 user. {\"op\":\"list\"} answers {bots:[{name,username,bot,target}],next}, bots shared by \
 friends who also have access to this bot. If next is not null, repeat with offset set to it. \
 {\"op\":\"ask\",\"target\":\"…\",\"text\":\"…\"} uses a target string from list. text is the exact \

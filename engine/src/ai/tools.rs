@@ -610,8 +610,24 @@ async fn ungated(context: &Context<'_>, action: &str) -> Result<Allowed, Fault> 
     })
 }
 
+/// Whether the turn is of a member of a private group, which has the
+/// permissions of its direct chats there (ADR 0290). A guest is no member.
+async fn grouped(context: &Context<'_>) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s WHERE s.id = $1 AND ",
+        crate::ai::compact::private_chat!(group "$2"),
+        ")"
+    ))
+    .bind(context.session)
+    .bind(context.bot)
+    .fetch_one(context.pool)
+    .await?)
+}
+
+/// The user's own private turn, or one answering a person in a channel
+/// conversation, which has the same permissions (ADR 0279).
 /// Connected apps produce user events too. Their sessions stay marked even
-/// after revocation. Group and channel turns cannot act as a private owner.
+/// after revocation. In a group only its members can act as private owners.
 async fn private_app(context: &Context<'_>) -> Result<(), Fault> {
     schedule::interactive(context).await?;
     let direct: bool = sqlx::query_scalar(
@@ -622,7 +638,7 @@ async fn private_app(context: &Context<'_>) -> Result<(), Fault> {
     .bind(context.bot)
     .fetch_one(context.pool)
     .await?;
-    if direct {
+    if direct || grouped(context).await? {
         Ok(())
     } else {
         Err(Fault::Forbidden)

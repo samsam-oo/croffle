@@ -2515,11 +2515,21 @@ async fn group_turns_act_as_the_answering_bot_and_history_stays_in_its_chat() {
         (&json!(lead_soul), &json!(lead_memory))
     );
 
-    // Even the room's lead cannot turn a group request into a roster rename.
+    // The user's request in the room renames the bot that answers it.
     let rename = json!({"op":"edit","id":lead_soul,"version":1,"bot_name":"New name"});
     env.fakes.actions(&[format!("/doc {rename}")]);
     env.say(room, "Rename yourself").await;
-    assert_eq!(env.answers("alpha"), [fault("forbidden")]);
+    let renamed = env.answers("alpha");
+    assert!(renamed[0].0, "{renamed:?}");
+    let name: String = sqlx::query_scalar(
+        "SELECT b.name FROM croffle.bots b JOIN croffle.bot_contexts c ON c.bot_id = b.id \
+         WHERE c.soul_document_id = $1",
+    )
+    .bind(lead_soul)
+    .fetch_one(&env.pool)
+    .await
+    .expect("read the name");
+    assert_eq!(name, "New name");
 
     // Bea keeps a task and a skill from the room, both its own.
     let (title, summary) = ("Room notes", "Summing up a room");

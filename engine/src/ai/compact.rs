@@ -19,9 +19,49 @@ macro_rules! private_chat {
         concat!("s.id = $1 AND ", private_chat!(scope))
     };
     (scope) => {
-        "s.members = '{}' AND NOT s.channel_only AND NOT s.connected_app AND NOT s.archived \
-         AND NOT EXISTS (SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id) \
-         AND NOT EXISTS (SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = s.id)"
+        concat!(
+            private_chat!(direct "s"),
+            " AND NOT s.archived AND NOT EXISTS (\
+                 SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id)"
+        )
+    };
+    // A group of the user's own bots with `$bot` in it, where that bot may do
+    // what it may in its direct chats. A guest is no member.
+    (group $bot:literal) => {
+        concat!(
+            "s.members <> '{}' AND ",
+            $bot,
+            " = ANY (s.members) AND NOT s.channel_only AND NOT s.connected_app \
+             AND NOT s.archived AND NOT EXISTS (\
+                 SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id) \
+             AND NOT EXISTS (\
+                 SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = s.id)"
+        )
+    };
+    // Either: `$bot`'s own direct chat, or a group it belongs to.
+    (member $bot:literal) => {
+        concat!(
+            "(",
+            private_chat!(scope),
+            " AND s.bot_id = ",
+            $bot,
+            " OR ",
+            private_chat!(group $bot),
+            ")"
+        )
+    };
+    (direct $chat:literal) => {
+        concat!(
+            $chat,
+            ".members = '{}' AND NOT ",
+            $chat,
+            ".channel_only AND NOT ",
+            $chat,
+            ".connected_app AND NOT EXISTS (\
+                 SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = ",
+            $chat,
+            ".id)"
+        )
     };
     // $1 bots, $2 session, as in /history. An import is an ordered prefix
     // of the chat, not a series of AI turns. Each final cursor names one
