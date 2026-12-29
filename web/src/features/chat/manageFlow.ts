@@ -329,7 +329,7 @@ async function mcpStartProblem(
 ): Promise<string> {
   const native = nativeMcp();
   if (isTauri() && !native) {
-    return "MCP sign-in needs a web browser. Open croffle in a browser to continue.";
+    return "MCP sign-in needs a web browser. Open Croffle in one.";
   }
   try {
     const state = await getSignIns(key);

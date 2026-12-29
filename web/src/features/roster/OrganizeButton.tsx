@@ -5,8 +5,6 @@ import { Button, cn } from "../../ui";
 import { useFloatingList } from "../ai/floatingList";
 import { ListOption } from "./ChatListOptions";
 
-const DISCLOSURE =
-  "The helper model gets chat and folder titles, bot names, short excerpts of your messages, chat topics and keywords from titles of chats already in folders.";
 /** What the first press asks of a screen reader's user. */
 const ASK =
   "Press Organize again to sort loose chats into folders, or Escape to cancel.";
@@ -89,6 +87,7 @@ export function OrganizeButton({
     }
   };
 
+  const label = asking ? "Confirm organize" : busy ? "Organizing…" : "Organize";
   return (
     <div
       ref={root}
@@ -105,16 +104,8 @@ export function OrganizeButton({
         ref={trigger}
         variant={asking ? "secondary" : "ghost"}
         size="icon"
-        aria-label={
-          asking ? "Confirm organize" : busy ? "Organizing…" : "Organize"
-        }
-        title={
-          asking
-            ? `Confirm: ${DISCLOSURE}`
-            : busy
-              ? "Organizing…"
-              : "Organize: sort loose chats into folders by topic"
-        }
+        aria-label={label}
+        title={label}
         disabled={disabled}
         // At work it stays focusable, so keyboard use keeps its place.
         aria-disabled={busy || undefined}
