@@ -2331,8 +2331,8 @@ This also works over SSH while you are logged in at that Mac: signing then
 runs in Terminal there, and macOS may ask to let `codesign` use the key.
 Always sign with the same Apple team. When you switch from an ad hoc build,
 remove croffle from both lists in System Settings → Privacy & Security once
-and allow it again. That the permissions then survive an update hasn't been
-tried yet. This is for your own Macs, not for distribution.
+and allow it again. On one real Mac both permissions then stayed on
+across an update. This is for your own Macs, not for distribution.
 
 To run the desktop app from a checkout with a node beside it:
 
