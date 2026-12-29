@@ -8,7 +8,9 @@ this up in the app under Settings → Connections → Channels, or
 - **New Discord and Slack connections are broad by default.** Review who
   can reach each bot, its memory/context settings, platform-history access,
   and the answering bot's per-connection tool permissions before connecting
-  a busy channel. New typed actions and raw API use are allowed to the
+  a busy channel. The answering bot may send and react on its own, and there is
+  no [limit](#who-may-use-it) on answers, or on what they cost, until you set
+  one. New typed actions and raw API use are allowed to the
   answering bot within platform token scopes; raw API also requires an
   all-rooms connection with no blocked rooms and follows the configured
   Channels approval mode. Its scope can exceed the linked channel.
@@ -32,8 +34,9 @@ this up in the app under Settings → Connections → Channels, or
   [ADR 0144](adr/0144-discord-learning-without-account-linking.md),
   [ADR 0148](adr/0148-upload-a-screenshot-the-ai-just-took.md),
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md),
-  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md), and
-  [ADR 0311](adr/0311-content-blocks-on-slack-and-discord.md)).
+  [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md),
+  [ADR 0311](adr/0311-content-blocks-on-slack-and-discord.md), and
+  [ADR 0318](adr/0318-channel-send-and-limit-defaults.md)).
   It has not been run against real Discord or Slack or a real webhook
   sender; the steps for their sites follow their public documentation.
 - Risks: [security.md](security.md#channel-connections). Read it before
@@ -106,6 +109,10 @@ Such a person can have the bot, as far as it has access:
 - use your MCP servers and app accounts, and add servers;
 - read other channels the bot is in, and look up what you said to it in other
   private chats;
+- look up what is set up in croffle: device and node names, your chats, AI
+  accounts, and all channel connections with the IDs of people in them. This
+  never asks, also on Manual (proposed
+  [ADR 0317](adr/0317-lookups-without-a-card.md));
 - search the web, plan schedules and give work to your other bots.
 
 **Everyone who reads the channel sees the answer,** also when it repeats
@@ -121,11 +128,13 @@ a lock.
 | To | Do this |
 |---|---|
 | Choose who may write to the bot | On **Access**, turn off **Everyone** and list people |
+| Bound what it can cost | On **Access**, set **Limits** |
+| Keep it from posting in other channels | On **Bots**, turn off **Send**, **React**, **Send rich messages**, **Upload files** and **Platform API** |
 | Be asked first | Settings → Bots → the bot → Access → **Approval mode** → **Manual** |
 | Leave the bot only its words | Turn off app tools for the connection |
 | Keep it out of other channels | Under **Access**, list only the channels it is for, or block the others. Or, on **Bots**, turn off **[Read history](#read-older-messages)**, **[Platform API](#raw-api-privilege-and-platform-scope)** and the other actions you do not want; messages croffle still [stores](#read-older-messages) from allowed channels stay readable |
 | Take away nodes, servers, accounts or logins | Take the bot off each [node](../README.md#self-hosted-nodes), MCP server, app account, and Vault item or connection |
-| Keep it from changing croffle | Turn off **Manage Croffle** for the bot |
+| Keep it from looking up or changing croffle | Turn off **Manage Croffle** for the bot |
 | Keep your private chats and notes out | Turn off or narrow [Memory and profile](#memory-and-profile). Where someone does not get MEMORY or your profile, the bot cannot look in your other chats for them either |
 
 Approvals and access to nodes, servers and logins belong to the bot, so a
@@ -137,7 +146,8 @@ its own for the channel.
 On Manual, and for what always asks, the request waits on your paired devices
 under "Channel approvals", at the bottom right of croffle. Most changes to
 croffle and a question to a [friend's bot](documents.md#agent-tool-friends)
-always ask. The bot posts one
+always ask. [Looking something up](documents.md#what-runs-without-a-card) in
+croffle, such as the channel settings, does not. The bot posts one
 fixed notice in the conversation that it needs your OK there, at most once per
 answer, without saying what for.
 
@@ -302,8 +312,8 @@ Then ask it in its chat in the app:
 - "Turn the Discord connection off."
 
 1. The bot prepares the settings and asks, as a card in the chat. It asks
-   every time, also just to read the current settings, whatever its
-   approvals say.
+   for every change, whatever its approvals say. It reads the current settings
+   without asking.
 2. Check the card: which bot answers, **who may write to it, and where**.
 3. For a new channel, type the token into the card, for Slack both tokens.
    **Never paste a token into the chat**: the chat is stored, visible on all
@@ -337,12 +347,18 @@ For example, a new bot that everyone may mention, reply to, or write to:
       "enabled": true,
       "all_rooms": true,
       "all_users": true,
-      "user_rate": 5,
       "rules": { "receive_only": false, "mention": true, "replied": true, "dm": true }
     }
   }
 }
 ```
+
+Without `grants`, the answering bot of a new Discord or Slack connection gets
+**Send**, **React**, and **Read history**, and no other bot gets anything; with
+`"grants": []` none does. Without `rate` and `user_rate` there is no limit. For
+at most 100 answers in any 60 minutes, add `"rate": 100, "rate_minutes": 60`;
+`user_rate` and `user_rate_minutes` do the same for each person. A count is 0
+(no limit) to 1000, and the minutes are 1 to 1440, 1 if left out.
 
   `save` takes the whole configuration. The create path and AI setup must send
   the 12 explicit base defaults in [ADR 0129](adr/0129-open-memory-and-full-context-by-default.md);
@@ -433,6 +449,7 @@ In Settings → Connections → Channels, choose **Add channel**:
    **Answers** says what starts an answer: **Mentions and replies** and
    **Direct messages**.
 5. **On its own** says what each croffle bot may do through the platform bot.
+   **Send**, **React**, and **Read history** are on for the answering bot.
    New typed actions and raw API calls are allowed to the answering bot within
    the provider token's actual scopes, subject to the room gate and your
    configured Channels approval mode. Other bots keep the existing
@@ -493,15 +510,23 @@ the other tabs lets in anyone else.
 - To use other bots' messages while **Everyone** is off, list the ID of
   the other bot as well.
 
-**Limits**, on the same tab, is how many messages a minute get an answer:
+**Limits**, on the same tab, is how many messages get an answer. Each row is
+**No limit** or **Limited**, with two numbers: messages, up to 1000, and
+minutes, up to 1440 (a day):
 
 | Setting | New connections | What it does |
 |---|---|---|
-| Per person | 5 | So that one person cannot use up everyone's share. It can be turned off |
-| In total | 20 | Bounds what the connection can cost, whoever writes; at most 120 |
+| Per person | No limit | So that one person cannot use up everyone's share |
+| In total | No limit | Bounds what the connection can cost, whoever writes |
 
-A message over a limit gets no answer, not even later, but can still
-count as context. Messages that are only read along use up neither limit.
+**Until you set In total, nothing bounds what a connection can cost** on your
+AI account, and with **Everyone** on, anyone can cause that cost.
+
+With 100 messages and 60 minutes, at most 100 are answered in any 60 minutes,
+always counted back from now. A message over a limit gets no answer, not even
+later, but can still count as context. Messages that are only read along use up
+neither limit. Connections from before this default keep their limits, counted
+over one minute until you change that.
 
 ### When the bot answers
 
@@ -575,9 +600,8 @@ Some more set-ups:
   conversation go on in a thread, choose "Every message after any start".
 - **A channel only for the bot:** give the channel rules of its own and
   use the preset "Every message".
-- **Announcements only:** leave **Answer automatically** off and turn on
-  **Send** for the bot on the **Bots** tab. The bot can post but answers
-  nobody.
+- **Announcements only:** turn off **Answer automatically** and leave **Send**
+  on for the bot on the **Bots** tab. The bot can post but answers nobody.
 
 ### Where and how it answers
 
@@ -626,10 +650,11 @@ reads what happens around a question, without answering all of it. The row
 
 - **Reading is not answering.** None of these messages starts an answer,
   except with **Mentions by other bots** under **Triggers**. Leave that off
-  unless you need it: two bots can keep each other busy, at your cost. The
-  same bot then gets at most 5 answers a minute, or what **Per person**
-  says, and people come first. The bots of your other croffle connections
-  are never answered.
+  unless you need it: two bots can keep each other busy, at your cost. Even
+  with **No limit**, the same bot then gets at most 5 answers a minute; where
+  **Per person** is limited, that counts instead. Of a limit **In total**, bots
+  get at most half. The bots of your other croffle connections are never
+  answered.
 - With "Don't keep" under **Keep other messages for**, nothing of other
   bots and webhooks is kept either.
 - The same place means the same thread, with the message it hangs from, or
@@ -692,7 +717,7 @@ platform-history settings, so that permission is off unless you turned it on;
 turn it on in the same places. The current answering bot can read eligible
 stored messages on existing and new managed Slack and Discord connections,
 without a grant. A connection made through `/manage` or `POST /api/channels`
-has only what the request names for platform history
+starts with both on, unless the request says otherwise
 ([more](#let-the-ai-set-it-up)).
 
 Then just ask. The bot decides itself when to look something up:
@@ -1319,13 +1344,15 @@ If it fails, the AI gets one of these:
 
 ## Bots that write first
 
-On the **Bots** tab, choose a croffle bot and turn on **Send**, **React**, or
-**[Read history](#read-older-messages)**. It can then use the channel from the
-app, without being addressed there. The answering bot can also use them when a
-person asks it in another channel. It can read retained
-messages without a grant; this does not let another bot do so. On a new
-connection the owner bot has platform **Read history** and no Send or React
-grant, and other bots have nothing.
+With **Send**, **React**, or **[Read history](#read-older-messages)**, a
+croffle bot can use the channel from the app, without being addressed there.
+On a new connection all three are on for the answering bot, and other bots have
+nothing (proposed [ADR 0318](adr/0318-channel-send-and-limit-defaults.md)).
+Change them on the **Bots** tab. Connections from before this default keep what
+was set. The answering bot can also use them when a person asks it in another
+channel, so everyone who may write to it can have it post in any channel the
+connection allows. It can read retained messages without a grant; this does not
+let another bot do so.
 
 Ask it in its chat, for example "Tell the team channel that the deploy is
 done" or "Post my schedule to Slack every morning at 9". It can write only
@@ -1363,8 +1390,10 @@ no channel events. Each event still uses the bot's AI account.
    reach; put in the engine's own address if so. For GitHub, choose the
    content type `application/json`.
 
-**Limit**, on the **Setup** tab, is how many events a minute it accepts:
-up to 120, 20 at first.
+**Limit**, on the **Setup** tab, is how many events it accepts: **No limit** at
+first, or **Limited** to a number of messages, up to 1000, in a number of
+minutes, up to 1440. Without a limit, the sender alone decides how much of your
+AI account the events use.
 
 A sender other than GitHub has to make this request:
 

@@ -114,12 +114,19 @@ fn reads_skill(action: &str) -> bool {
     serde_json::from_str::<Value>(body).is_ok_and(|request| request["op"] == "read")
 }
 
-/// Whether `action` looks through the bot's private chats and notes.
+/// Whether `action` looks through the user's private chats or the bot's
+/// notes: no card stands between a sender and these.
 fn recalls(action: &str) -> bool {
-    let Some(("/history", body)) = action.split_once(char::is_whitespace) else {
+    let Some((verb, body)) = action.split_once(char::is_whitespace) else {
         return false;
     };
-    serde_json::from_str::<Value>(body).is_ok_and(|request| request["op"] == "recall")
+    let private: &[&str] = match verb {
+        "/history" => &["recall"],
+        "/manage" => &["chats", "history"],
+        _ => return false,
+    };
+    serde_json::from_str::<Value>(body)
+        .is_ok_and(|request| private.iter().any(|op| request["op"] == *op))
 }
 
 /// Whether the sender of the question gets both MEMORY and USER.

@@ -20,12 +20,12 @@
 //!
 //! [`Permissions::manage`]: crate::settings::Permissions::manage
 //!
-//! Every request, reads included, waits for an active paired device; no
-//! chat, channel, or connected app allows one by itself. The exceptions are
-//! [`setup`]'s: a permitted bot reads the bot list without a card,
-//! and with `mcp_setup` on Auto it looks up and adds
+//! Every change waits for an active paired device; no
+//! chat, channel, or connected app allows one by itself. What runs without
+//! a card is [`setup`]'s: a permitted bot's lookups, and with `mcp_setup` on
+//! Auto it also looks up and adds
 //! MCP servers that the engine calls, assigns them to bots,
-//! reads the integrations overview, and renames accounts.
+//! looks up integrations, and renames accounts.
 //! What may be asked and how it runs is [`dispatch`]'s: a fixed list of
 //! operations, each carried out by the same handler as the app's own
 //! request, with the approving device's request headers.

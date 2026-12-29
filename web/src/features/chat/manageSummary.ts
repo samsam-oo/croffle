@@ -52,12 +52,10 @@ const NAMES: Readonly<Record<string, string>> = {
   memory_scope: "Memory for",
   mention: "Answers mentions",
   platform_history: "Reads platform history",
-  rate: "Messages a minute",
   receive_only: "Only reads",
   replied: "Answers replies",
   soul: "Personality",
   user_profile: "Uses your profile",
-  user_rate: "Per person a minute",
 };
 
 /** The fields of a bot's automatic learning, as its settings call them. */
@@ -192,6 +190,22 @@ class Reader {
   }
 }
 
+/**
+ * A limit in words. A change may give only one of its parts; the other then
+ * stays as it is.
+ */
+function limitText(rate: Json | undefined, minutes: Json | undefined): string {
+  if (rate === 0n) return "No limit";
+  const span =
+    minutes === undefined
+      ? "in the same time as now"
+      : minutes === 1n
+        ? "every minute"
+        : `every ${words(minutes) ?? "unknown"} minutes`;
+  if (rate === undefined) return `Same number of messages, ${span}`;
+  return `${words(rate) ?? "unknown"} message${rate === 1n ? "" : "s"} ${span}`;
+}
+
 /** Everyone or every channel but some, or only the listed ones. */
 function access(
   reader: Reader,
@@ -245,21 +259,38 @@ function triggers(rules: Reader): string {
   return found.length === 0 ? "Nothing" : found.join(", ");
 }
 
-/** A channel connection: the whole of a new one, or what a change gives. */
+/**
+ * A channel connection: the whole of a `new` or `replaced` one, or what a
+ * `changed` one is given.
+ */
 function channel(
   sent: Fields,
-  whole: boolean,
+  kind: "new" | "replaced" | "changed",
   botOf: (value: Json | undefined) => string,
 ): Summary["rows"] {
+  const whole = kind !== "changed";
   const rows: [string, string][] = [];
   const provider = (Object.keys(PROVIDERS) as Provider[]).find(
     (known) => known === sent["provider"],
   );
-  // What a whole config leaves out, the engine takes as closed and off.
+  // What a whole config leaves out, the engine takes as closed and off, but
+  // the answering bot of a new platform bot gets every grant.
   const config: Fields =
     whole && provider !== undefined
       ? {
           ...jsonOf({ ...closedConfig(provider, "", 0), enabled: false }),
+          ...(kind === "new" && isChat(provider)
+            ? {
+                grants: [
+                  {
+                    bot: sent["owner"] ?? null,
+                    send: true,
+                    react: true,
+                    history: true,
+                  },
+                ],
+              }
+            : {}),
           ...sent,
           rules: { ...jsonOf(defaultRules()), ...fieldsOf(sent["rules"]) },
         }
@@ -378,6 +409,17 @@ function channel(
   if (directions !== undefined && (directions !== "" || !whole)) {
     rows.push(["Directions", words(directions) ?? "See the exact request"]);
   }
+  for (const [name, key] of [
+    ["Limit in total", "rate"],
+    ["Limit per person", "user_rate"],
+  ] as const) {
+    const rate = reader.take(key);
+    const minutes = reader.take(`${key}_minutes`);
+    if (rate === undefined && minutes === undefined) continue;
+    // No limit is where a whole config starts: the rest says so.
+    if (whole && rate === 0n) continue;
+    rows.push([name, limitText(rate, minutes)]);
+  }
   for (const [key, value] of reader.rest()) {
     if (start === null) {
       rows.push([fieldName(key), words(value) ?? "See the exact request"]);
@@ -421,7 +463,7 @@ export function manageSummary(
   const reader = new Reader(body);
   // The title says what it does; the revision only guards against a clash.
   const kind = reader.take(op === "login" ? "action" : "op");
-  reader.take("revision");
+  const revision = reader.take("revision");
 
   if (op === "revoke_device" && id !== undefined) {
     rows.push([
@@ -443,7 +485,9 @@ export function manageSummary(
 
   const config = fieldsOf(reader.take("config"));
   if (config !== null) {
-    rows.push(...channel(config, kind === "save", botOf));
+    const added = (body["id"] ?? null) === null && (revision ?? null) === null;
+    const saved = added ? "new" : "replaced";
+    rows.push(...channel(config, kind === "save" ? saved : "changed", botOf));
   }
 
   for (const [key, value] of reader.rest()) {

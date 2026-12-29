@@ -13,14 +13,15 @@ what you ask for, and what was approved runs once.
   Croffle app, group chats included, or one on Discord or Slack that you answer
   with app tools (see "From Discord or Slack"). Not for webhooks, connected
   apps, schedules, check-backs, or work from another bot.
-- With the permission, `bots` always runs at once. Each other request, reads
-  included, waits for approval except where **MCP setup** (`mcp_setup`) is on
-  Auto. Then `mcp`,
-  `mcp_oauth`, and `integrations` run at once, as do `change_mcp` to add a
+- With the permission, lookups always run at once: every op under "Reading" but
+  `mcp`, `mcp_oauth`, and `integrations`, and `history`, `models`, `schedules`
+  `list`, `connected_apps` `get`, and `change_channels` `test`. Each other
+  request waits for approval, except with **MCP setup** (`mcp_setup`) on Auto:
+  then those three run at once, as do `change_mcp` to add a
   server by address without `node_id` or `assign` one that Croffle calls, and
-  `change_integrations` to `rename` an account. Editing a server, assigning an
-  app account, removing anything, actions on a node, and every sign-in still
-  wait. A request looks the same either way: just send it.
+  `change_integrations` `rename`, `apps`, and `existing`. Editing a server,
+  assigning an app account, removing anything, changes on a node, and every step
+  of a sign-in still wait. A request looks the same either way: just send it.
 - Read once, then change. Take IDs and revisions from an answer of this turn,
   never from memory. This bot's own ID is in `bots`, by its name.
 - Sign-in links, device codes, and pairing tokens go only to the device that
@@ -65,8 +66,11 @@ the current message asks for, with these differences:
   user enters it on the card.
 - `change_mcp` `add` without `bot_ids` is for you alone. Name other bots only
   when asked.
-- Everyone in the channel can read your reply: of what you read here, tell only
-  what the question needs.
+- Everyone in the channel can read your reply: look up and tell only what the
+  question needs, and no account identities, IDs of people, or text of other
+  chats unless asked for exactly that.
+- `chats` and `history` are `forbidden` for someone the connection does not
+  share your memory and the user's profile with.
 - `local` changes the device that approves, maybe not that of the person who
   asks.
 - Changing or removing the connection you are answering on can end your answer
@@ -330,20 +334,26 @@ let the bot use whatever Discord/Slack actions are available under that bot's
 own scopes and the configured approvals; they do not grant missing platform
 scopes or relax approvals. Tell the user plainly that everyone with access can
 ask about private details, and explain the available app actions and history
-before asking. Do not grant other bots permission to post, react, or read
-history; only the answering bot gets the existing new-connection history grant.
+before asking. Without `grants`, a new connection lets the answering bot send,
+react, and read history on its own, and no other bot anything; do not grant
+other bots that unless the user asks.
 The answering bot can use `recent` on locally retained messages without a grant.
+There is no limit on answers at first, so with everyone allowed nothing bounds
+the cost: say so, and set one if the user wants it. `rate` is the most answers
+in any `rate_minutes` minutes, `user_rate` the most to one person in any
+`user_rate_minutes` (counts 0 to 1000, 0 for no limit; minutes 1 to 1440, 1 if
+left out). An incoming webhook takes only the first two.
 
 For Discord, where the approval asks for the bot token, send
 
 ```
-/manage {"op":"change_channels","body":{"op":"save","config":{"name":"My Discord","provider":"discord","owner":<bot id>,"enabled":true,"all_rooms":true,"all_users":true,"rate":20,"user_rate":5,"grants":[{"bot":<bot id>,"history":true}],"rules":{"receive_only":false,"dm":true,"mention":true,"replied":true,"reply":"same","threads":"after_mention","thread_follow":3600,"context":40,"retention":2592000,"read_bots":true,"read_webhooks":true,"read_edits":true,"live_updates":true,"platform_history":true,"memory":true,"user_profile":true,"memory_scope":"all","memory_in_rooms":true,"app_tools":true}}}}
+/manage {"op":"change_channels","body":{"op":"save","config":{"name":"My Discord","provider":"discord","owner":<bot id>,"enabled":true,"all_rooms":true,"all_users":true,"grants":[{"bot":<bot id>,"send":true,"react":true,"history":true}],"rules":{"receive_only":false,"dm":true,"mention":true,"replied":true,"reply":"same","threads":"after_mention","thread_follow":3600,"context":40,"retention":2592000,"read_bots":true,"read_webhooks":true,"read_edits":true,"live_updates":true,"platform_history":true,"memory":true,"user_profile":true,"memory_scope":"all","memory_in_rooms":true,"app_tools":true}}}}
 ```
 
 For Slack, where it asks for the bot token and the app-level token, send
 
 ```
-/manage {"op":"change_channels","body":{"op":"save","config":{"name":"My Slack","provider":"slack","owner":<bot id>,"enabled":true,"all_rooms":true,"all_users":true,"rate":20,"user_rate":5,"grants":[{"bot":<bot id>,"history":true}],"rules":{"receive_only":false,"dm":true,"mention":true,"replied":true,"reply":"thread","threads":"after_mention","thread_follow":3600,"context":40,"retention":2592000,"read_bots":true,"read_webhooks":true,"read_edits":true,"live_updates":true,"platform_history":true,"memory":true,"user_profile":true,"memory_scope":"all","memory_in_rooms":true,"app_tools":true}}}}
+/manage {"op":"change_channels","body":{"op":"save","config":{"name":"My Slack","provider":"slack","owner":<bot id>,"enabled":true,"all_rooms":true,"all_users":true,"grants":[{"bot":<bot id>,"send":true,"react":true,"history":true}],"rules":{"receive_only":false,"dm":true,"mention":true,"replied":true,"reply":"thread","threads":"after_mention","thread_follow":3600,"context":40,"retention":2592000,"read_bots":true,"read_webhooks":true,"read_edits":true,"live_updates":true,"platform_history":true,"memory":true,"user_profile":true,"memory_scope":"all","memory_in_rooms":true,"app_tools":true}}}}
 ```
 
 If the user wants it narrower, set that from the start: `"all_rooms":false` with
@@ -354,8 +364,9 @@ an existing connection, resolve channel names with `/discord` or `/slack`
 `{"op":"channels","connection_id":"<id>"}` where granted. Use only verified
 IDs for the user's choices; never guess or open access just to find them.
 To prevent platform lookups of older messages, send `"platform_history":false`
-and omit `history` from `grants`. The answering bot can still use `recent` on
-locally retained messages.
+and `grants` without `history`; `"grants":[]` also keeps the bot from posting
+and reacting on its own. The answering bot can still use `recent` on locally
+retained messages.
 
 The answer has the new `id` and `revision`. Read `channels` for its `status`:
 `connected` is done; `error` on Discord mostly means Message Content Intent is
@@ -380,8 +391,8 @@ To change one, send only what changes; the token and all else stay:
   and read locally retained messages without a grant; no other bot can.
   `"history":true` lets a bot list allowed channels and read their messages
   directly from Discord or Slack, even from before the connection, never direct
-  messages. Only the answering bot of a new connection starts with `history`:
-  give it to another bot, or in an existing connection, only if the user asks.
+  messages. Only the answering bot of a new connection starts with these three:
+  give them to another bot, or in an existing connection, only if the user asks.
 - `instructions` says how to talk and what to know there; people may get to
   read it. A new `owner` turns `platform_history` off and clears the context
   kept from earlier messages; the memory and profile rules and `grants` stay as
@@ -467,8 +478,9 @@ its tools. For those, use only the IDs in `/mcp list`, one account per call.
 `connected_apps` manages other AI apps that talk to a bot, always with
 `"bot_id":n` beside its `op`:
 
-- `get` answers the bot's `url`, which the user adds in the other app and
-  allows there; you cannot connect one yourself.
+- `get` answers the connected apps and what they sent. You cannot connect one
+  yourself: the address to add in the other app, and allow there, is under
+  Settings > Bots > the bot > Apps. Send the user there.
 - `permissions` with `id` and `scopes`, the whole list, from the
   `allowed_scopes` of `get`, plus `"enable_knowledge":true` to turn
   `knowledge:read` on and `"enable_chat":true` for `questions:ask`;

@@ -420,8 +420,8 @@ pub enum Asking {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Permissions {
-    /// Whether it may use `/manage`. Only eligible MCP setup requests
-    /// on Auto can run without a device's approval.
+    /// Whether it may use `/manage`. Only lookups, and eligible MCP setup
+    /// requests on Auto, can run without a device's approval.
     pub manage: bool,
 }
 

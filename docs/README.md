@@ -215,7 +215,7 @@ information, and task requests; not run against a real AI app), and the AI
 using croffle's own features when asked, such as registering an MCP server
 or setting up Discord, through the agent's `/manage` with a permission per
 bot that is on by default and an approval on a paired device for every
-request except reading the bot list and
+change except
 [MCP setup on Auto](documents.md#mcp-setup-without-a-card),
 which also covers reading integration settings and renaming app accounts
 (not run with a real AI CLI), asked for in the app or in Discord or Slack,
@@ -589,6 +589,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0314](adr/0314-token-use-of-every-ai-run.md) | Token use of every AI run | proposed; cutting token use like OpenMausBot owner-directed 2026-12-29; one row per CLI run in `croffle.ai_usage` (migration `0139`), its kinds, outcomes and counts, no content, unknown counts empty and SQL only drafted; counts of real CLIs unverified |
 | [0315](adr/0315-bounded-mcp-results-with-queries.md) | Bounded MCP results that can be queried | proposed; cutting token use like OpenMausBot owner-directed 2026-12-29; the form of a cut answer, results held in engine memory for an hour (4 MiB each, 64 MiB in all), `/mcp query` with a small JMESPath subset of our own, its checks and label, and `CROFFLE_MCP_RESULT_BUDGET` drafted; amends 0062 item 8 in part, extends 0100 and 0302; not run against a real MCP server or AI CLI |
 | [0316](adr/0316-compact-claude-turns-at-a-set-size.md) | Compact Claude turns at a set size | proposed; cutting token use like OpenMausBot owner-directed 2026-12-29; 200,000 tokens, or 1,000,000 for Opus 5.6 and the `[1m]` picks, by environment variable, `CROFFLE_CLAUDE_AUTOCOMPACT` and idle delays from the smaller window drafted; Codex unchanged; amends 0191 in part; real CLI unverified |
+| [0317](adr/0317-lookups-without-a-card.md) | Lookups without a card | proposed; Slack and Discord no longer asking for approval like the card "Read the channels" owner-directed 2026-12-30; every pure lookup of `/manage`, in the app too and also with every approval on Manual, `apps` and `existing` of Composio with "MCP setup" on Auto, looks at a sign-in and every change still asking, and private chats withheld where MEMORY or the profile is, drafted; everyone the Access tab lets in can have the bot read device names, chats, and channel settings; amends 0104 item 3 and 0118 item 1, extends 0274; no migration; not run against real Discord, Slack, Composio or an AI CLI |
+| [0318](adr/0318-channel-send-and-limit-defaults.md) | Send and React on, and no limits, in new channel connections | proposed; Send, React and the like on by default, and limits that start at "No limit" and are set as n messages in n minutes, owner-directed 2026-12-30; the bounds of 1000 messages and 1440 minutes, the grants for the answering bot alone, incoming webhooks without a limit too, stored connections unchanged, and the guard of 5 answers a minute for other bots drafted; with Everyone on, nothing bounds the cost until a limit is set; no migration; amends 0076 item 6, 0097 items 1 to 3 and 0122 items 1 and 3 in part; not run against real Discord or Slack |
 
 ## Adding an ADR
 

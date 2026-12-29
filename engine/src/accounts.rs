@@ -142,6 +142,19 @@ impl Accounts {
         self.0.registry.upgrade().ok_or(Fault::Unavailable)
     }
 
+    /// The live services of this workspace itself, for what has only its pool
+    /// ([`for_pool`]). Never a source of authority.
+    pub(crate) fn state(&self) -> Result<AppState, Fault> {
+        let registry = self.registry()?;
+        match &self.0.member {
+            None => registry.primary(),
+            Some(id) => {
+                let open = registry.slot(id).state.get().cloned();
+                open.ok_or(Fault::Unavailable)
+            }
+        }
+    }
+
     pub(crate) async fn id(&self) -> Result<String, Fault> {
         if let Some(id) = &self.0.member {
             return Ok(id.clone());

@@ -1066,10 +1066,10 @@ understand a screen stays unverified until people are tested with it.
   `manage` on unless explicitly disabled, `/manage` refused without an approval event for a bot without the
   permission, also with every approval on Auto, and in turns of connected
   apps, other bots, and schedules with it; one bot's permission never
-  counting for another in a group; permitted requests still waiting for
-  approval outside the exceptions below and the bot list, which needs the
-  permission alone
-  ([ADR 0274](adr/0274-read-the-bot-list-without-a-card.md), proposed);
+  counting for another in a group; permitted changes still waiting for
+  approval outside the exceptions below, and lookups needing the permission
+  alone, also with every approval on Manual
+  ([ADR 0317](adr/0317-lookups-without-a-card.md), proposed);
   and a waiting request that cannot be opened or approved after
   the permission was turned off, or off and on again, while an approved one
   runs to its end. Since ADR 0140 it also means `mcp_setup` on Auto running

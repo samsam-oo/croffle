@@ -629,7 +629,7 @@ async fn a_channel_answer_manages_croffle_by_the_rules_of_the_app() {
     assert_eq!((status, heard), (200, Ok(json!({ "ok": true }))));
     assert_eq!(engine.servers().await.as_array().map(Vec::len), Some(1));
 
-    // With MCP setup on Manual even a read waits, except for the bot list.
+    // With MCP setup on Manual a look at the servers waits, too.
     let approvals = json!({ "bot_id": engine.bot, "approvals": {
         "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
         "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
@@ -651,6 +651,61 @@ async fn a_channel_answer_manages_croffle_by_the_rules_of_the_app() {
     let (request, _) = engine.review(&asked).await;
     assert_eq!(request["body"]["bot_ids"], json!([engine.bot]));
     asked.call.abort();
+    engine.finish().await;
+}
+
+/// Whatever the approvals say, a channel answer reads the channel settings
+/// at once, without their secrets. A change of them still waits for a card.
+#[tokio::test]
+async fn a_channel_answer_reads_the_channel_settings_without_a_card() {
+    let mut engine = Engine::start().await;
+    let stored = engine.add_discord().await;
+    engine.in_channel().await;
+    let approvals = json!({ "bot_id": engine.bot, "approvals": {
+        "commands": "manual", "computer": "manual", "channels": "manual", "soul": "manual",
+        "skills": "manual", "schedules": "manual", "bots": "manual", "mcp": "manual",
+        "mcp_setup": "manual",
+    } });
+    let (status, saved) = engine.post("/api/ai/approvals", &approvals).await;
+    assert_eq!(status, 200, "{saved}");
+
+    let listed = engine.channel_unasked(&json!({ "op": "channels" })).await;
+    let listed = listed.expect("the channel settings");
+    assert_eq!(listed["connections"][0]["id"], stored.id);
+    assert_eq!(listed["connections"][0]["config"], config(&stored));
+    for token in TOKENS {
+        assert!(!listed.to_string().contains(token), "{listed}");
+    }
+    let logged: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind, text FROM croffle.events WHERE session_id = $1 AND cursor > $2 \
+         ORDER BY cursor",
+    )
+    .bind(engine.session)
+    .bind(engine.turn)
+    .fetch_all(&engine.database.pool)
+    .await
+    .expect("read the log");
+    assert_eq!(
+        logged,
+        [call("ai_tool", "/manage channels"), call("result", "ok")]
+    );
+
+    let message = json!({ "room": "100", "sender": "7", "text": "Hi", "dm": true });
+    let test = json!({ "op": "change_channels", "body": {
+        "op": "test", "id": stored.id, "revision": stored.revision, "message": message,
+    } });
+    let decided = engine.channel_unasked(&test).await;
+    assert!(decided.is_ok_and(|decided| decided["action"].is_string()));
+
+    let patch = json!({ "op": "change_channels", "body": {
+        "op": "patch", "id": stored.id, "revision": stored.revision, "config": { "rate": 3 },
+    } });
+    let asked = engine.channel_asks(&patch).await;
+    assert_eq!(engine.review(&asked).await, (patch, Vec::new()));
+    assert_eq!(engine.stored().await.revision, stored.revision);
+    let (status, _) = engine.approve(asked, json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(engine.stored().await.config.rate, 3);
     engine.finish().await;
 }
 
@@ -698,6 +753,7 @@ async fn a_channel_turn_without_the_permission_or_a_person_leaves_nothing() {
         json!({ "op": "bots" }),
         json!({ "op": "mcp" }),
         json!({ "op": "devices" }),
+        json!({ "op": "channels" }),
         json!({ "op": "change_mcp", "body": {
             "op": "add", "name": "Notes", "url": "https://mcp.example.com/mcp",
         } }),
@@ -855,6 +911,11 @@ async fn slack_is_connected_with_tokens_only_the_person_enters() {
     );
     assert_eq!(stored.config.name, "Team");
     assert_eq!(stored.config.rooms, ["C0TESTROOM"]);
+    assert_eq!(
+        config(&stored)["grants"],
+        json!([{ "bot": engine.bot, "send": true, "react": true, "history": true }]),
+        "the answering bot's, as reviewed"
+    );
     let secrets = registry::secrets(&engine.database.pool, &stored).expect("the sealed secrets");
     assert_eq!(
         [&*secrets.token, &*secrets.app_token],

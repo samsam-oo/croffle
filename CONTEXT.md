@@ -2884,7 +2884,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   the program without a shell, only when a bot lists or calls its tools, and
   in Manual both ask, showing the exact command. The command
   must hold no secrets and is visible on every paired device, to bots only
-  through an approved or automatic `/manage` read.
+  through a `/manage` read.
   Not run against a real MCP server.
 - Optional integrations through Composio (owner approval, 2026-12-22, of
   [0070](docs/adr/0070-optional-integration-providers.md), with the
@@ -3028,8 +3028,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   a new connection answers mentions, replies, and direct messages of
   everyone in every channel its platform bot can use, except blocked
   channels, people, and Discord roles, or only listed ones when a switch
-  is off. An empty list still means nobody. One person can cause 5 answers
-  a minute at first. Up to 30 earlier messages count as context, those
+  is off. An empty list still means nobody. Answers have no limit at first;
+  one can be set per person and in total, as a number of messages in a number
+  of minutes, and the answering bot of a new connection may send and react on
+  its own (owner direction, 2026-12-30, in the proposed
+  [0318](docs/adr/0318-channel-send-and-limit-defaults.md); existing
+  connections keep theirs). Up to 30 earlier messages count as context, those
   that start nothing for an hour, and so do messages of other bots and
   platform webhooks and edits; none of these starts an answer, except a
   bot's direct mention where that is turned on. If something arrives while
@@ -3202,10 +3206,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   connected apps or in turns started by another bot
   or a schedule. `GET`/`POST /api/ai/permissions` read and store it as
   `bot.<id>.permissions`; turning it off ends the bot's waiting requests.
-  Every request, reads included, still waits for one approval
-  on an active paired device, also in Auto, but for the bot list, which needs
-  only the permission (owner direction, 2026-12-29, proposed
-  [0274](docs/adr/0274-read-the-bot-list-without-a-card.md)), and the MCP
+  Lookups need only the permission, in the app and from Discord or Slack
+  (owner directions, 2026-12-29 for the bot list and 2026-12-30 for cards like
+  "Read the channels"; that it covers every lookup is drafted in the proposed
+  [0317](docs/adr/0317-lookups-without-a-card.md)). Every change waits for one
+  approval on an active paired device, also in Auto, but for the MCP
   setup of the next item. Tokens, API keys, and codes are
   typed in the approval card, never in the chat, and sign-in links and codes
   appear only on the approving device. Signing in and consenting at a
@@ -3226,7 +3231,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   Auto also covers the `integrations`
   settings snapshot and `change_integrations` `rename`, with the device's
   settings access, not limited to accounts assigned for tool use
-  ([0235](docs/adr/0235-use-assigned-app-accounts-by-id.md), proposed).
+  ([0235](docs/adr/0235-use-assigned-app-accounts-by-id.md), proposed), and
+  looking up apps and existing connections at Composio (proposed 0317).
   Manual asks for each. Account assignment, removal, credentials and
   sign-in stay outside Auto. For MCP servers,
   editing, removing, anything on a node, and disconnecting still ask, and the
@@ -3846,6 +3852,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0115](docs/adr/0115-read-older-discord-and-slack-messages.md), and
   having them on in new connections in the proposed
   [0122](docs/adr/0122-older-messages-readable-in-new-connections.md);
+  sending and reacting on, and no limits, in new connections are in the proposed
+  [0318](docs/adr/0318-channel-send-and-limit-defaults.md);
   finding channels without an ID is in the proposed
   [0125](docs/adr/0125-find-discord-and-slack-channels.md);
   Discord and Slack messages with the permissions of the app are in the proposed
@@ -3993,7 +4001,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Subscription login terms | open (risk) | Using subscription logins carries a terms-of-service risk, accepted at the same level as OpenMausBot. |
 | Certificate provisioning | open | For public exposure: DNS-01 or provisioning by the OLLO platform, since HTTP-01 needs ports 80/443 ([0006](docs/adr/0006-reverse-proxy-and-tls.md)). |
 | Local network transport | proposed | Directed by the owner on 2026-12-19 ([0015](docs/adr/0015-local-network-transport-and-ingress.md)): Compose serves plain HTTP (`ws://` for clients) on `127.0.0.1:8080` or a LAN address from `CROFFLE_BIND_ADDR`, HTTPS only as the `https` profile; the engine admits only loopback, private, ULA, and link-local addresses unless `CROFFLE_ALLOW_PUBLIC=1`, and trusts `X-Forwarded-For` only with the Caddy proxy key. Not safe on a hostile LAN. Open: DNS-rebinding checks, iOS connection by IP or `.local` name. |
-| Bot list without a card | proposed | Owner direction, 2026-12-29: with "Manage croffle" on, reading the bot list just works. [0274](docs/adr/0274-read-the-bot-list-without-a-card.md): `/manage` `bots` needs the permission alone. Open: other lookups. Amends 0104 and 0118. |
+| Bot list without a card | proposed | Owner direction, 2026-12-29: with "Manage croffle" on, reading the bot list just works. [0274](docs/adr/0274-read-the-bot-list-without-a-card.md): `/manage` `bots` needs the permission alone. Extended by 0317. Amends 0104 and 0118. |
+| Lookups without a card | proposed | Owner direction, 2026-12-30: Slack and Discord should stop asking for approval like the card "Read the channels". [0317](docs/adr/0317-lookups-without-a-card.md) drafts that every pure `/manage` lookup needs the permission alone, in the app too and on Manual, that those about MCP servers and app accounts follow "MCP setup", and that every change still asks. Everyone the bot answers can then have it read device names, chats, and channel settings, unless MEMORY or the profile is withheld from them (chats only). Open: acceptance, and a switch for lookups alone. Amends 0104 and 0118, extends 0274. |
 | Dokploy ingress | proposed | [0230](docs/adr/0230-direct-traefik-ingress-on-dokploy.md): on Dokploy only, use Traefik as the sole TLS proxy on a trusted network instead of the keyed Caddy path. Other Compose defaults stay unchanged. |
 | Mac screen permission checks | proposed | [0231](docs/adr/0231-mac-screen-permission-checks.md): check each viewer, request each missing permission once per node run, recheck silently after setup and distinguish Cua Driver permissions from successful capture. Amends 0051 and 0153. |
 | AI sign-in from the app window | proposed | [0232](docs/adr/0232-ai-sign-in-from-the-app-window.md): open official ChatGPT and Claude links in the system browser on a click; copy the link in older shells. Amends 0018 item 6. |
@@ -4036,6 +4045,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Token use of every AI run | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0314](docs/adr/0314-token-use-of-every-ai-run.md) drafts one row per CLI run in `croffle.ai_usage` (migration `0139`) with its kind, outcome and token counts, no content, unknown counts empty, read with SQL only. Open: acceptance, how long to keep rows, a view in the app, and counts of real CLIs. |
 | Bounded MCP results that can be queried | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0315](docs/adr/0315-bounded-mcp-results-with-queries.md): one `/mcp call` answer has at most 8,000 characters, cut at whole records. Drafted: the engine holds the whole result in memory for an hour, for that bot and chat alone, and `/mcp query` reads the rest without calling the server again. Open: acceptance, and real MCP servers and AI CLIs. |
 | Compact Claude turns at a set size | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0316](docs/adr/0316-compact-claude-turns-at-a-set-size.md): Claude Code compacts during a turn at a window of 200,000 tokens, or 1,000,000 for Opus 5.6 and the `[1m]` picks. Drafted: the environment variable instead of the flag, `CROFFLE_CLAUDE_AUTOCOMPACT`, and idle delays counted from the smaller window. Codex is left to its CLI. Amends 0191 in part. Open: acceptance, a real CLI, and `[1m]` names, which cannot be chosen yet. |
+| Send and React on, and no limits, in new channel connections | proposed | Owner direction, 2026-12-30: Send, React and the like on by default, limits at "No limit" first and set as n messages in n minutes. [0318](docs/adr/0318-channel-send-and-limit-defaults.md) drafts the bounds (1000 messages, 1440 minutes), the grants for the answering bot alone, the same default for incoming webhooks, stored connections left as they are, and 5 answers a minute for other bots as before. With Everyone on, nothing bounds the cost until a limit is set. Open: acceptance. Amends 0076, 0097 and 0122 in part. |
 | Previews show the last message | proposed | Owner direction, 2026-12-29: previews show only the last message instead of a merged reply. [0309](docs/adr/0309-previews-show-the-last-message.md) drafts what counts as the last message and one splitting rule for all previews. Open: acceptance, and what a reply that ends with images shows. Amends 0103 item 6 in part. |
 | End unused live browser views | proposed | Owner direction, 2026-12-29: a browser without activity for some minutes becomes inactive by itself. [0310](docs/adr/0310-end-unused-live-browser-views.md) drafts the 10 minutes, what counts as activity, the small view closing and the large one offering "Reconnect". Open: acceptance. Amends 0079 items 7 and 8, 0082 and 0305 in part. |
 | Content blocks on Slack and Discord | proposed | Owner direction, 2026-12-29: provide the use of content blocks. [0311](docs/adr/0311-content-blocks-on-slack-and-discord.md) drafts Block Kit with a required `text`, Discord components beside embeds, and only links to click. Open: acceptance, buttons the bot can react to, and real workspaces. Amends 0132 item 2 in part. |
@@ -4538,9 +4548,10 @@ These items are not decided. Do not treat any of them as a requirement.
   proposed).
 - **management request**: One `/manage` request with which the AI uses a
   feature of the app itself, such as adding an MCP server. The bot needs the
-  **manage permission** for it. Except for [specific MCP server and
+  **manage permission** for it. A lookup runs at once (0317, proposed), and so
+  do [specific MCP server and
   app account requests](docs/documents.md#mcp-setup-without-a-card)
-  with "MCP setup" on Auto, it waits for an approval on an active paired
+  with "MCP setup" on Auto. Any other waits for an approval on an active paired
   device, runs once with that device's rights, and has secrets typed
   only in its approval card
   ([0104](docs/adr/0104-the-ai-manages-croffle-itself.md), proposed). People

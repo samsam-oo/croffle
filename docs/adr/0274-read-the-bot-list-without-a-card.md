@@ -1,6 +1,8 @@
 # 0274 — Read the bot list without a card
 
 - Status: proposed
+- Extended by [0317](0317-lookups-without-a-card.md) (proposed): every pure
+  lookup, also in Discord and Slack.
 - Date: 2026-12-29
 - Deciders: project owner
 - Owner direction, 2026-12-29 (summarized from Korean): with "Manage croffle"
@@ -45,4 +47,5 @@ bot. The log keeps `/manage bots` and `ok` or a fault code.
 ## Open questions
 
 - Whether other lookups, such as `nodes`, `devices`, `chats`, `ai`, or
-  `channels`, should run at once too.
+  `channels`, should run at once too. Answered by
+  [0317](0317-lookups-without-a-card.md) (proposed): yes.

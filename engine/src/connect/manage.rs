@@ -35,7 +35,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::api::{device, read_json_within, respond};
@@ -125,21 +125,49 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
         .get::<ClientAddr>()
         .and_then(|client| super::origin(request.headers(), client).ok())
         .map(|origin| super::resource(&origin));
-    let mut body = match read_json_within(request, MAX_CONNECT_BYTES).await {
+    let body = match read_json_within(request, MAX_CONNECT_BYTES).await {
         Ok(Unique(Value::Object(body))) => body,
         Ok(_) => return http::fault(Fault::Invalid),
         Err(response) => return response,
     };
-    let Some(bot) = body.remove("bot_id").as_ref().and_then(Value::as_i64) else {
-        return http::fault(Fault::Invalid);
+    let answered = async {
+        let (bot, op) = asked(body)?;
+        run(&state.pool, device, bot, op, url).await
     };
-    let Ok(op) = Op::deserialize(Value::Object(body)) else {
-        return http::fault(Fault::Invalid);
-    };
-    match run(&state.pool, device, bot, op, url).await {
+    match answered.await {
         Ok(overview) => respond(StatusCode::OK, &overview),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// The bot and the request that `body` names.
+fn asked(mut body: Map<String, Value>) -> Result<(i64, Op), Fault> {
+    let bot = body.remove("bot_id").as_ref().and_then(Value::as_i64);
+    let bot = bot.ok_or(Fault::Invalid)?;
+    let op = Op::deserialize(Value::Object(body)).map_err(|_| Fault::Invalid)?;
+    Ok((bot, op))
+}
+
+/// Only the `get` request of [`handle`], which changes nothing, without the
+/// `url`: only a request tells the origin it depends on.
+pub(crate) async fn get(pool: &PgPool, body: Map<String, Value>) -> Result<Value, Fault> {
+    let (bot, Op::Get {}) = asked(body)? else {
+        return Err(Fault::Invalid);
+    };
+    let mut tx = pool.begin().await?;
+    known(&mut tx, bot).await?;
+    let Overview { grants, items, .. } = overview(&mut tx, bot, None).await?;
+    Ok(json!({"grants": grants, "items": items}))
+}
+
+/// `Invalid` for an unknown bot.
+async fn known(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<(), Fault> {
+    sqlx::query_scalar::<_, i32>("SELECT 1 FROM croffle.bots WHERE id = $1")
+        .bind(bot)
+        .fetch_optional(&mut **tx)
+        .await?
+        .map(drop)
+        .ok_or(Fault::Invalid)
 }
 
 async fn run(
@@ -151,11 +179,7 @@ async fn run(
 ) -> Result<Overview, Fault> {
     let mut tx = pool.begin().await?;
     if matches!(op, Op::Get {}) {
-        sqlx::query_scalar::<_, i32>("SELECT 1 FROM croffle.bots WHERE id = $1")
-            .bind(bot)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(Fault::Invalid)?;
+        known(&mut tx, bot).await?;
     } else {
         lock(&mut tx, device, bot).await?;
         change(&mut tx, bot, op).await?;

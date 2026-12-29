@@ -33,6 +33,7 @@
     items 1 and 2, only that memory and profile start off and go to
     everyone listed by ID. Existing connections keep that.
 - The texts of these ADRs are not rewritten beyond a note.
+- Amended in part by: [0318](0318-channel-send-and-limit-defaults.md) (proposed), only that grants start empty (item 1) and the limits per minute with their defaults (items 2 and 3). The text below is unchanged.
 - Superseded in part by:
   [0106](0106-progress-in-slack-and-early-threads-in-discord.md)
   (proposed), only that an answer has no tool at all (items 5 and 8): in

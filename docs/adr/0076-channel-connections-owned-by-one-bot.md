@@ -47,6 +47,7 @@
   [0068](0068-oauth-sign-in-for-mcp-servers.md) (sealed files), and
   [0078](0078-one-engine-secret-key.md) (one engine secret key, generated
   when none is set, with a key derived per purpose).
+- Amended in part by: [0318](0318-channel-send-and-limit-defaults.md) (proposed), only the limit per minute of item 6 and its default, and that a new bot has no grants. The text below is unchanged.
 - Superseded in part by:
   [0084](0084-integration-and-channel-credentials-over-http.md)
   (proposed, owner-directed), only for where item 10 lets secrets be

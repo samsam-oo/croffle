@@ -1,6 +1,8 @@
 # 0235 — Use assigned app accounts by ID
 
 - Status: proposed
+- Extended by [0317](0317-lookups-without-a-card.md) (proposed): MCP setup
+  Auto also covers looking up apps and existing connections at the provider.
 - Date: 2026-12-28
 - Deciders: project owner
 - Owner direction: remove the account picker, let the bot use all accounts

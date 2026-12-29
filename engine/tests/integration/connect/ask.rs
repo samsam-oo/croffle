@@ -800,23 +800,23 @@ async fn an_app_never_gets_its_bot_to_manage_croffle() {
     let mut app = App::open(&env).await;
     env.fakes.plan("claude", TOKEN_A, "tools");
     env.fakes
-        .actions(&[r#"/manage {"op":"devices"}"#.to_owned()]);
+        .actions(&[r#"/manage {"op":"pair_node"}"#.to_owned()]);
     let told = || {
         let calls = env.fakes.lines("tool-claude-alpha");
         calls.last().expect("the call's answer").clone()
     };
 
-    let asked = env.ask(&client.access, "Which devices are paired?").await;
+    let asked = env.ask(&client.access, "Pair a node.").await;
     assert_eq!(asked.text, "tools done");
     assert!(told().contains("forbidden"), "{}", told());
     let approvals = "SELECT count(*) FROM croffle.approvals";
     assert_eq!(env.count(approvals).await, 0);
 
-    app.say(asked.session, "Which devices are paired?").await;
+    app.say(asked.session, "Pair a node.").await;
     let waiting = app.shown("approval_requested").await;
     assert_eq!(
         (waiting.session_id, waiting.text.as_str()),
-        (asked.session, "/manage devices")
+        (asked.session, "/manage pair_node")
     );
     app.decide(waiting.approval_id, false).await;
     app.shown("assistant").await;

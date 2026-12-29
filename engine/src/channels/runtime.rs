@@ -20,11 +20,11 @@
 //!
 //! The worker takes a message out of its row before it processes it, so a
 //! failure, a stop, or a crash can lose a reply but never repeat one. Each
-//! answer counts against the rate of the connection and of its sender, and
-//! nothing else does; a message over either becomes background. A message
-//! still waiting after [`EXPIRY`], or when its connection is disabled, given
-//! to another bot, or changed so that it no longer allows the message, is
-//! dropped.
+//! answer counts against the limits of the connection and of its sender, if
+//! it has any ([`within_rate`]), and nothing else does; a message over either
+//! becomes background. A message still waiting after [`EXPIRY`], or when its
+//! connection is disabled, given to another bot, or changed so that it no
+//! longer allows the message, is dropped.
 //!
 //! Logs carry connection IDs and fault codes only. Run a single engine
 //! instance with connections enabled, as for the linked rooms.
@@ -55,14 +55,17 @@ const MAX_HOOK_BYTES: usize = 64 * 1024;
 /// Most messages of one connection waiting at once; those of [`Class::Spare`]
 /// only while less than half of the places are taken.
 const MAX_WAITING: i64 = 100;
-/// Most answers a minute to one platform bot or webhook where the
-/// connection sets no limit per user, so that two bots cannot keep each
-/// other going.
-const BOT_RATE: u32 = 5;
+/// The limit of one platform bot or webhook where the connection sets none
+/// per user, so that two bots cannot keep each other going.
+const BOT_RATE: Limit = Limit {
+    most: 5,
+    minutes: 1,
+};
 /// How long a message may wait for its turn, in seconds.
 const EXPIRY: f64 = 30.0 * 60.0;
 /// How long a chat message is recognized as delivered before, in days. A
-/// webhook payload is for as long as its connection exists.
+/// webhook payload is for as long as its connection exists. Longer than any
+/// limit counts back, which is a day at most.
 const REMEMBERED: i32 = 30;
 /// Longest time between looks at the stored connections, and at a
 /// connection's waiting messages, when nothing wakes them.
@@ -360,8 +363,8 @@ enum Class {
 /// changes what is stored ([`revise`]).
 ///
 /// Where the answers to one sender are limited ([`each`]), at most twice as
-/// many of their messages wait, and one of [`Class::Spare`] only while fewer
-/// than that limit do.
+/// many of their messages wait as the limit allows, whatever time it counts
+/// over, and one of [`Class::Spare`] only while fewer than the limit do.
 ///
 /// A webhook payload counts as the same when its text is, whatever its ID.
 /// For webhooks a sender that is not one is `Forbidden`, a bad ID or a text
@@ -426,7 +429,7 @@ pub(crate) async fn accept(state: &AppState, c: &Connection, mut m: Incoming) ->
     if known {
         return Ok(());
     }
-    let each = each(c, &m);
+    let each = i64::from(each(c, &m).most);
     let place = match class {
         Class::Background => false,
         Class::Spare => waiting < MAX_WAITING / 2 && (each == 0 || own < each),
@@ -604,36 +607,66 @@ async fn triggered(pool: &PgPool, c: &Connection, m: &Incoming) -> Result<bool, 
         || decision.action == "respond" && decision.reason != "follow")
 }
 
-/// Most answers a minute to the sender of `m`; 0 has no limit.
-fn each(c: &Connection, m: &Incoming) -> i64 {
-    i64::from(match c.config.user_rate {
-        0 if m.automated() => BOT_RATE,
-        rate => rate,
-    })
+/// At most `most` answers in any `minutes` minutes; no limit when `most` is
+/// 0.
+struct Limit {
+    most: u32,
+    minutes: u32,
 }
 
-/// Whether `c` may answer another message this minute, and one of the
-/// sender of `m`. Bots are answered only while less than half of the rate
-/// is used, so people always have the rest.
+/// The limit for the sender of `m`.
+fn each(c: &Connection, m: &Incoming) -> Limit {
+    match c.config.user_rate {
+        0 if m.automated() => BOT_RATE,
+        most => Limit {
+            most,
+            minutes: c.config.user_rate_minutes,
+        },
+    }
+}
+
+/// Whether the limit of `c` and that for the sender of `m` allow another
+/// answer now, each over its own time. Bots are answered only while less
+/// than half of the connection's limit is used, so people always have the
+/// rest.
 async fn within_rate(
     db: impl sqlx::PgExecutor<'_>,
     c: &Connection,
     m: &Incoming,
 ) -> Result<bool, Fault> {
-    let rate = if m.automated() {
-        c.config.rate.div_ceil(2)
-    } else {
-        c.config.rate
+    let all = Limit {
+        most: if m.automated() {
+            c.config.rate.div_ceil(2)
+        } else {
+            c.config.rate
+        },
+        minutes: c.config.rate_minutes,
+    };
+    let each = each(c, m);
+    // Only as far back as a limit counts.
+    let Some(longest) = [&all, &each]
+        .into_iter()
+        .filter(|limit| limit.most > 0)
+        .map(|limit| limit.minutes)
+        .max()
+    else {
+        return Ok(true);
     };
     Ok(sqlx::query_scalar(
-        "SELECT count(*) < $2 AND ($4 = 0 OR count(*) FILTER (WHERE sender = $3) < $4) \
+        "SELECT ($2 = 0 OR count(*) FILTER ( \
+                 WHERE counted_at > now() - $3 * interval '1 minute') < $2) \
+             AND ($5 = 0 OR count(*) FILTER ( \
+                 WHERE sender = $4 AND counted_at > now() - $6 * interval '1 minute') < $5) \
          FROM croffle.channel_inbox \
-         WHERE connection_id = $1 AND counted_at > now() - interval '1 minute'",
+         WHERE connection_id = $1 AND counted_at > now() - $7 * interval '1 minute'",
     )
     .bind(&c.id)
-    .bind(i64::from(rate))
+    .bind(i64::from(all.most))
+    .bind(f64::from(all.minutes))
     .bind(&m.sender)
-    .bind(each(c, m))
+    .bind(i64::from(each.most))
+    .bind(f64::from(each.minutes))
+    .bind(f64::from(longest))
     .fetch_one(db)
     .await?)
 }
@@ -903,6 +936,25 @@ mod tests {
         .execute(&db.pool)
         .await
         .expect("fill the inbox");
+    }
+
+    /// Counts `count` answers to `sender` that `c` gave `minutes` ago.
+    async fn spent(db: &Database, c: &Connection, sender: &str, count: i32, minutes: i32) {
+        sqlx::query(
+            "INSERT INTO croffle.channel_inbox \
+                 (connection_id, room, message_id, sender, accepted_at, counted_at) \
+             SELECT $1, $2, gen_random_uuid()::text, $3, answered.time, answered.time \
+             FROM generate_series(1, $4), \
+                 (SELECT now() - make_interval(mins => $5) AS time) answered",
+        )
+        .bind(&c.id)
+        .bind(ROOM)
+        .bind(sender)
+        .bind(count)
+        .bind(minutes)
+        .execute(&db.pool)
+        .await
+        .expect("count answers");
     }
 
     /// Counts an answer to the message `id` now.
@@ -1244,6 +1296,107 @@ mod tests {
         answered(&db, "4").await;
         let within = within_rate(&db.pool, &c, &other("5")).await;
         assert_eq!(within, Ok(false));
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn without_a_limit_people_and_webhooks_are_always_answered() {
+        let db = Database::create().await;
+        let state = AppState::new(db.pool.clone());
+        let mut c = slack('1');
+        store(&db, &mut c).await;
+        spent(&db, &c, USER, 25, 0).await;
+        accept(&state, &c, message("1", "hello"))
+            .await
+            .expect("accept");
+        assert_eq!(waiting(&db).await, ["1"]);
+        let within = within_rate(&db.pool, &c, &message("1", "hello")).await;
+        assert_eq!(within, Ok(true));
+
+        let mut hook = connection('2', json!({ "provider": "incoming" }));
+        store(&db, &mut hook).await;
+        for n in 0..25 {
+            let m = delivery(&format!("event{n}"), &format!(r#"{{"n":{n}}}"#));
+            assert_eq!(accept(&state, &hook, m).await, Ok(()), "{n}");
+        }
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn each_limit_counts_over_its_own_minutes() {
+        let db = Database::create().await;
+        let mut c = slack('2');
+        (c.config.rate, c.config.rate_minutes) = (3, 60);
+        (c.config.user_rate, c.config.user_rate_minutes) = (1, 10);
+        store(&db, &mut c).await;
+        let from = |sender: &str| Incoming {
+            sender: sender.to_owned(),
+            ..message("next", "hello")
+        };
+        let (user, other) = (from(USER), from("U0OTHER"));
+        let within = async |m: &Incoming| within_rate(&db.pool, &c, m).await;
+
+        spent(&db, &c, USER, 1, 11).await;
+        assert_eq!(within(&user).await, Ok(true), "past its own 10 minutes");
+        spent(&db, &c, USER, 1, 9).await;
+        assert_eq!(within(&user).await, Ok(false), "within them");
+        assert_eq!(within(&other).await, Ok(true), "that limit is of one user");
+
+        spent(&db, &c, "U0THIRD", 1, 61).await;
+        assert_eq!(within(&other).await, Ok(true), "past the hour of all");
+        spent(&db, &c, "U0THIRD", 1, 59).await;
+        assert_eq!(within(&other).await, Ok(false), "the third in the hour");
+        db.drop().await;
+    }
+
+    /// The limit of one user may also count further back than that of all.
+    #[tokio::test]
+    async fn a_day_for_one_user_outlasts_the_minute_of_all() {
+        let db = Database::create().await;
+        let mut c = slack('3');
+        c.config.rate = 1;
+        (c.config.user_rate, c.config.user_rate_minutes) = (1, 1440);
+        store(&db, &mut c).await;
+        spent(&db, &c, USER, 1, 1439).await;
+        sweep(&db.pool).await.expect("sweep");
+        let user = message("next", "hello");
+        assert_eq!(within_rate(&db.pool, &c, &user).await, Ok(false));
+        let other = Incoming {
+            sender: "U0OTHER".to_owned(),
+            ..user.clone()
+        };
+        assert_eq!(within_rate(&db.pool, &c, &other).await, Ok(true));
+        c.config.user_rate = 0;
+        assert_eq!(within_rate(&db.pool, &c, &user).await, Ok(true));
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_bot_gets_five_answers_a_minute_without_any_limit() {
+        let db = Database::create().await;
+        let mut c = slack('4');
+        // Of no meaning without a limit.
+        (c.config.rate_minutes, c.config.user_rate_minutes) = (60, 60);
+        store(&db, &mut c).await;
+        let alert = Incoming {
+            sender: "B0ALERT".to_owned(),
+            bot: true,
+            ..message("next", "resolved")
+        };
+        let hook = Incoming {
+            sender: "B0HOOK".to_owned(),
+            webhook: true,
+            ..message("next", "resolved")
+        };
+        for m in [&alert, &hook] {
+            spent(&db, &c, &m.sender, 5, 2).await;
+            spent(&db, &c, &m.sender, 4, 0).await;
+            assert_eq!(within_rate(&db.pool, &c, m).await, Ok(true));
+            spent(&db, &c, &m.sender, 1, 0).await;
+            assert_eq!(within_rate(&db.pool, &c, m).await, Ok(false));
+        }
+        let person = message("next", "hello");
+        assert_eq!(within_rate(&db.pool, &c, &person).await, Ok(true));
         db.drop().await;
     }
 

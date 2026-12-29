@@ -581,15 +581,12 @@ function AccessBoxes({
 }
 
 /**
- * What the chosen bot may do by itself at first: look up older messages on a
- * platform, or send, which is all an outgoing webhook is for.
+ * What the chosen bot may do by itself at first: everything on a platform, or
+ * send, which is all an outgoing webhook is for.
  */
 function firstGrant(provider: api.Provider): api.Grant {
-  return {
-    ...api.noGrant(0),
-    send: provider === "outgoing",
-    history: api.isChat(provider),
-  };
+  const chat = api.isChat(provider);
+  return { bot: 0, send: provider !== "incoming", react: chat, history: chat };
 }
 
 interface AddChannelProps {

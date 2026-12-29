@@ -412,16 +412,36 @@ pub(crate) async fn rename_in(
     device: i64,
     body: &Map<String, Value>,
 ) -> Result<Value, Fault> {
-    let bytes = serde_json::to_vec(body).map_err(|_| Fault::Invalid)?;
-    if bytes.len() > MAX_INTEGRATIONS_BYTES {
-        return Err(Fault::Invalid);
-    }
-    let op = serde_json::from_slice(&bytes).map_err(|_| Fault::Invalid)?;
-    let Op::Rename { id, label } = op else {
+    let Op::Rename { id, label } = asked(body)? else {
         return Err(Fault::Invalid);
     };
     registry::rename_in(tx, device, &id, &label).await?;
     Ok(json!({"ok": true}))
+}
+
+/// Only the `apps` and `existing` requests of [`post`], with the same size
+/// and input checks. They only read, here and at the provider.
+pub(crate) async fn look_up(state: &AppState, body: &Map<String, Value>) -> Result<Value, Fault> {
+    match asked(body)? {
+        Op::Apps {
+            profile_id,
+            search,
+            cursor,
+        } => apps(state, &profile_id, &search, cursor.as_deref()).await,
+        Op::Existing { profile_id, cursor } => {
+            existing(state, &profile_id, cursor.as_deref()).await
+        }
+        _ => Err(Fault::Invalid),
+    }
+}
+
+/// `body` as [`post`] reads it.
+fn asked(body: &Map<String, Value>) -> Result<Op, Fault> {
+    let bytes = serde_json::to_vec(body).map_err(|_| Fault::Invalid)?;
+    if bytes.len() > MAX_INTEGRATIONS_BYTES {
+        return Err(Fault::Invalid);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Fault::Invalid)
 }
 
 /// `GET /api/integrations`.

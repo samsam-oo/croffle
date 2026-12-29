@@ -264,6 +264,58 @@ fn private_results_stay_with_the_user() {
     }
 }
 
+/// Only what changes nothing, and shows nothing meant for the user alone,
+/// needs no card on Manual.
+#[test]
+fn lookups_wait_for_nobody_and_looks_at_a_sign_in_do() {
+    let on = |op: &str, body: Value| json!({"op": op, "body": body});
+    for (request, unasked) in [
+        (json!({"op": "channels"}), Some(true)),
+        (json!({"op": "mcp_node", "id": 1}), Some(true)),
+        (
+            on("history", json!({"session_id": 1, "before": 2})),
+            Some(true),
+        ),
+        (on("models", json!({"account_id": 1})), Some(true)),
+        (
+            on("schedules", json!({"op": "list", "session_id": 1})),
+            Some(true),
+        ),
+        (
+            on("connected_apps", json!({"op": "get", "bot_id": 1})),
+            Some(true),
+        ),
+        (channels(json!({"op": "test", "id": "a"})), Some(true)),
+        (json!({"op": "mcp"}), Some(false)),
+        (json!({"op": "mcp_oauth"}), Some(false)),
+        (json!({"op": "integrations"}), Some(false)),
+        (
+            on("change_integrations", json!({"op": "apps"})),
+            Some(false),
+        ),
+        (
+            on("change_integrations", json!({"op": "existing"})),
+            Some(false),
+        ),
+        (on("change_integrations", json!({"op": "poll"})), None),
+        (on("change_integrations", json!({"op": "assign"})), None),
+        (on("login", json!({"action": "poll"})), None),
+        (on("login", json!({"action": "check"})), None),
+        (on("schedules", json!({"op": "cancel"})), None),
+        (on("connected_apps", json!({"op": "dismiss"})), None),
+        (channels(json!({"op": "remove", "id": "a"})), None),
+        (json!({"op": "pair_node"}), None),
+        (
+            json!({"op": "set_telemetry", "body": {"enabled": true}}),
+            None,
+        ),
+    ] {
+        let found = plan(request.clone()).unasked();
+        let found = found.map(|unasked| matches!(unasked, Unasked::Permitted));
+        assert_eq!(found, unasked, "{request}");
+    }
+}
+
 #[test]
 fn a_change_answers_a_receipt_instead_of_every_entry() {
     let connections = json!({"enabled": true, "connections": [

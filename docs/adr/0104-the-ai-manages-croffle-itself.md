@@ -3,6 +3,8 @@
 - Status: proposed
 - Item 3 amended by [0274](0274-read-the-bot-list-without-a-card.md)
   (proposed): `bots` needs no approval.
+- Item 3 amended by [0317](0317-lookups-without-a-card.md) (proposed): no
+  pure lookup needs an approval; changes still do.
 - Item 3 amended by [0235](0235-use-assigned-app-accounts-by-id.md)
   (proposed): MCP setup Auto also covers the integration settings
   snapshot and account label changes in the user's own app chats.
