@@ -95,8 +95,9 @@
 //!   host of each picture and the caption for approval. No event holds a URL
 //!   or image data.
 //! - `/secrets` for live 1Password and Dashlane metadata, direct fills and
-//!   same-origin submissions in the default browser, and typing a saved
-//!   field into a node's desktop. No secret values, provider references or
+//!   same-origin submissions in the default browser, typing a saved field
+//!   into a node's desktop, and reading a saved item's fields that are no
+//!   secrets. No secret values, provider references or
 //!   chat events, but the [`AI_SCREEN`] of typing.
 //! - `/ask` with a JSON prompt, a question card whose answer is the result
 //!   of the call (see [`asking`]). The card's only events are `ask_requested`

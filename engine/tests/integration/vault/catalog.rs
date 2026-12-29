@@ -18,7 +18,7 @@ pub(super) const PROXY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef
 const TEAM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LOGIN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
 const SECOND_LOGIN: &str = "cccccccccccccccccccccccccc";
-const FIRST_USER: &str = "first@example.test";
+pub(super) const FIRST_USER: &str = "first@example.test";
 const SECOND_USER: &str = "second@example.test";
 pub(super) const LIVE_METADATA: [&str; 11] = [
     dashlane::UUID,

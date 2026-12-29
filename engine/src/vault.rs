@@ -1,6 +1,7 @@
 //! Workspace credentials. Only paired devices can manage the registry; the
 //! secret-input tool can search permitted metadata and use a specific revision
-//! through the browser. Only paired devices can edit a live provider item.
+//! through the browser. Of an item for automatic use it also reads the fields
+//! that are no secrets. Only paired devices can edit a live provider item.
 //! Browsing returns validated metadata, including Login usernames, not secrets.
 
 use std::collections::{BTreeMap, HashSet};
@@ -642,6 +643,16 @@ pub(crate) async fn dispatch(
     automatic: bool,
 ) -> Result<i64, Fault> {
     activity(tx, bot, origin, "dispatched", automatic).await
+}
+
+/// Records values without secrets that a bot gets to read itself. Nothing is
+/// dispatched, so it raises no alert.
+pub(crate) async fn record_read(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    origin: &str,
+) -> Result<(), Fault> {
+    activity(tx, bot, origin, "read", true).await.map(drop)
 }
 
 async fn activity(

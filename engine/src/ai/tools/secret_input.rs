@@ -40,6 +40,7 @@ use crate::{Fault, api, documents, guard};
 mod desktop;
 mod login;
 mod next_steps;
+mod plain;
 
 use next_steps::{Approval, Approvals};
 
@@ -222,6 +223,11 @@ enum Action {
         origin: String,
         #[serde(default)]
         query: String,
+    },
+    /// Answers the values of a saved item that are no secrets.
+    Read {
+        origin: String,
+        item_id: String,
     },
     Request {
         origin: String,
@@ -1797,6 +1803,10 @@ pub(super) async fn execute(
         }
         Action::Search { origin, query } => {
             return search(context, caller, source, &origin, &query).await;
+        }
+        Action::Read { origin, item_id } => {
+            let read = plain::read(context, caller, source, &origin, &item_id);
+            return Box::pin(read).await;
         }
         Action::DesktopItems { query } => {
             return desktop::items(context, caller, source, &query).await;

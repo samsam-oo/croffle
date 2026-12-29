@@ -23,6 +23,8 @@ mod desktop;
 mod flow;
 #[path = "vault/login.rs"]
 mod login;
+#[path = "vault/plain.rs"]
+mod plain;
 #[path = "vault/search.rs"]
 mod search;
 #[path = "vault/session.rs"]

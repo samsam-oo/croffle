@@ -1,0 +1,210 @@
+//! `/secrets` `read`: which values of a saved item the bot gets to see, and
+//! when. Every other kind is private, also to the item's own provider.
+
+use super::super::manage_tools::caused;
+use super::catalog::{self, FIRST_USER};
+use super::channel::Answer;
+use super::*;
+
+const SEED: &str = "JBSWY3DPEHPK3PXP";
+const PAGE: &str = "https://example.com/start";
+
+fn login(setup: &Setup) -> Value {
+    json!({"op":"save_item", "epoch":0, "item":{
+        "id":"", "name":"Work", "origin":SITE, "fields":[
+            {"id":"email", "label":"Email", "kind":"email"},
+            password()
+        ], "bots":[setup.bot], "approval":"auto", "expires_at":null, "provider":null
+    }, "values":{"email":FIRST_USER, "password":SAVED}})
+}
+
+/// Saves the item of `body` and answers its ID.
+async fn save(setup: &Setup, body: &Value) -> Value {
+    let overview = device(setup, VAULT, Some(body)).await;
+    let items = overview["items"].as_array().expect("items");
+    let item = items
+        .iter()
+        .find(|item| item["name"] == body["item"]["name"]);
+    item.expect("saved item")["id"].clone()
+}
+
+fn reading(origin: &str, id: &Value) -> String {
+    format!(
+        "/secrets {}",
+        json!({"op":"read", "origin":origin, "item_id":id})
+    )
+}
+
+fn email() -> String {
+    json!({"fields":[{"id":"email", "label":"Email", "kind":"email", "value":FIRST_USER}]})
+        .to_string()
+}
+
+/// Outcome, automatic use, and whether it raises an alert, oldest first.
+async fn activity(setup: &Setup) -> Vec<(String, bool, bool)> {
+    sqlx::query_as(
+        "SELECT outcome, automatic, dispatched_at_ms IS NOT NULL \
+         FROM croffle.vault_activity WHERE bot = $1 ORDER BY position",
+    )
+    .bind(setup.bot)
+    .fetch_all(setup.pool())
+    .await
+    .expect("activity")
+}
+
+#[tokio::test]
+async fn only_emails_text_and_urls_leave_an_item() {
+    isolated(
+        "plain::only_emails_text_and_urls_leave_an_item",
+        async |setup| {
+            // Built here, since it has the shape of a real key.
+            let key = format!("sk-proj-{}", "Ab1".repeat(14));
+            let mut body = login(setup);
+            for (id, kind, value) in [
+                ("username", "text", "example"),
+                ("site", "url", PAGE),
+                ("extra", "text", key.as_str()),
+                ("recovery", "concealed", ONCE),
+                ("otp", "otp", SEED),
+                ("api_key", "api_key", "test-only-api-value"),
+                ("ssh_key", "ssh_key", "test-only-ssh-value"),
+                ("member", "custom", "test-only-custom-value"),
+                ("scan", "file", "dGVzdC1vbmx5LWZpbGU="),
+            ] {
+                let fields = body["item"]["fields"].as_array_mut().expect("fields");
+                fields.push(json!({"id":id, "label":id, "kind":kind}));
+                body["values"][id] = json!(value);
+            }
+            let id = save(setup, &body).await;
+            let text = setup.execute(&reading(SITE, &id)).await.expect("values");
+            private_free(&text);
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).expect("JSON answer"),
+                json!({"fields":[
+                    {"id":"email", "label":"Email", "kind":"email", "value":FIRST_USER},
+                    {"id":"username", "label":"username", "kind":"text", "value":"example"},
+                    {"id":"site", "label":"site", "kind":"url", "value":PAGE},
+                    {"id":"extra", "label":"extra", "kind":"text", "withheld":true}
+                ]})
+            );
+
+            // Recorded without values, and neither an alert nor a chat event.
+            assert_eq!(activity(setup).await, [("read".to_owned(), true, false)]);
+            let overview = device(setup, VAULT, None).await;
+            assert_eq!(overview["activity"][0]["outcome"], "read");
+            assert_eq!(overview["activity"][0]["origin"], SITE);
+            assert_eq!(device(setup, "/api/inbox", None).await["items"], json!([]));
+            let log = setup.log().await;
+            let kinds = log.iter().map(|event| event.0.as_str());
+            assert!(kinds.eq(["user", "ai_started"]));
+
+            // Without such a field nothing is read.
+            body["item"]["name"] = json!("Password only");
+            body["item"]["fields"] = json!([password()]);
+            body["values"] = json!({"password":SAVED});
+            let id = save(setup, &body).await;
+            assert_eq!(
+                setup.execute(&reading(SITE, &id)).await,
+                Ok(json!({"fields":[]}).to_string())
+            );
+            assert_eq!(activity(setup).await.len(), 1);
+            sealed(setup, 2).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn reading_needs_an_automatic_grant_for_this_bot_and_site() {
+    isolated(
+        "plain::reading_needs_an_automatic_grant_for_this_bot_and_site",
+        async |setup| {
+            let (other, ..) = setup.chat_of("Other").await;
+            let id = save(setup, &login(setup)).await;
+            let refused = async |action: &str, why: &str| {
+                let answer = setup.execute(action).await;
+                assert_eq!(answer, Err(Fault::Forbidden), "{why}");
+            };
+            for (field, value) in [
+                ("approval", json!("ask")),
+                ("bots", json!([other])),
+                ("expires_at", json!(1)),
+                ("origin", json!("https://other.example.com")),
+            ] {
+                let mut body = login(setup);
+                body["item"]["name"] = json!(field);
+                body["item"][field] = value;
+                let id = save(setup, &body).await;
+                refused(&reading(SITE, &id), field).await;
+            }
+            for origin in ["https://example.com", "https://signin.example.com:8443"] {
+                refused(&reading(origin, &id), origin).await;
+            }
+            assert_eq!(
+                setup.execute(&reading(&format!("{SITE}/"), &id)).await,
+                Err(Fault::Invalid)
+            );
+            setup.store_approvals(setup.bot, &["computer"]).await;
+            refused(&reading(SITE, &id), "Manual").await;
+            setup.store_approvals(setup.bot, &[]).await;
+            let denied = activity(setup).await;
+            assert_eq!(denied, vec![("denied".to_owned(), false, false); 7]);
+
+            // The same turns as for a search, a channel answer included.
+            assert_eq!(setup.execute(&reading(SITE, &id)).await, Ok(email()));
+            let answer = Answer::start(setup).await;
+            assert_eq!(answer.run(&reading(SITE, &id)).await, Ok(email()));
+            for (cause, expected) in [
+                ("assignment", Err(Fault::Forbidden)),
+                ("scheduled", Ok(email())),
+            ] {
+                let turn = caused(setup, setup.session, &[setup.bot], cause).await[0];
+                let call = setup.spawn(turn, &reading(SITE, &id));
+                assert_eq!(finished(call).await, expected, "{cause}");
+            }
+
+            device(setup, VAULT, Some(&json!({"op":"lock"}))).await;
+            let turn = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
+            let locked = finished(setup.spawn(turn, &reading(SITE, &id))).await;
+            assert_eq!(locked, Err(Fault::Forbidden));
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_linked_item_asks_only_for_the_email_and_a_lock_stops_the_answer() {
+    isolated(
+        "plain::a_linked_item_asks_only_for_the_email_and_a_lock_stops_the_answer",
+        async |setup| {
+            const EMAIL: &str = "op://example-vault/example-login/email";
+            let (_, mut reader, provider) = catalog::reader(setup, &[setup.bot]).await;
+            let mut body = login(setup);
+            body["item"]["provider"] = provider["id"].clone();
+            body["values"] = json!({"email":EMAIL, "password":REFERENCE});
+            let action = reading(SITE, &save(setup, &body).await);
+            let request = json!({"kind":"op", "config":{"token":TOKEN}, "reference":EMAIL});
+            let value = || FIRST_USER.as_bytes().to_vec();
+            let (answer, ()) = tokio::join!(
+                setup.execute(&action),
+                catalog::answer(&mut reader, request.clone(), value(), async {})
+            );
+            assert_eq!(answer, Ok(email()));
+
+            // The next request is again for the email: the password was not
+            // asked for in between.
+            let (answer, ()) = tokio::join!(
+                setup.execute(&action),
+                catalog::answer(&mut reader, request, value(), async {
+                    device(setup, VAULT, Some(&json!({"op":"lock"}))).await;
+                })
+            );
+            assert!(answer.is_err(), "{answer:?}");
+            let outcomes = activity(setup).await;
+            let read = outcomes.iter().filter(|row| row.0 == "read").count();
+            assert_eq!((outcomes.len(), read), (2, 1), "{outcomes:?}");
+            sealed(setup, 2).await;
+        },
+    )
+    .await;
+}
