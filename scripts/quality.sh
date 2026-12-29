@@ -204,7 +204,8 @@ step "web: tests (incl. design rule tests)" web run test
 step "image: offline tests" bash image/tests/run.sh
 step "deploy: offline CLI installer tests" sh deploy/test-install-cli.sh
 
-step "rust: release build" cargo build --workspace --release --locked
+# Machine config can turn incremental on for every profile; keep it off here.
+step "rust: release build" env CARGO_INCREMENTAL=0 cargo build --workspace --release --locked
 step "web: build" web run build
 
 step "e2e: app demo (release engine and node, Chromium, mock VNC)" e2e

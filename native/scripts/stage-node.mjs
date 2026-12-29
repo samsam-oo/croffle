@@ -219,6 +219,7 @@ run(
   {
     env: {
       CARGO_ENCODED_RUSTFLAGS: flags.join("\x1f"),
+      CARGO_INCREMENTAL: "0",
       ...(mac && { MACOSX_DEPLOYMENT_TARGET: MIN_MACOS }),
     },
     show: true,
