@@ -41,7 +41,7 @@ export function UserMessage({
   /** This page's own copies of the images. */
   readonly previews?: readonly SentImage[] | undefined;
   readonly from: string | null;
-  /** Who a group's message is to; null in a direct chat. */
+  /** Who it is to; null for the bot of a direct chat alone. */
   readonly to: string | null;
   readonly start: boolean;
   readonly end: boolean;

@@ -21,7 +21,8 @@ const VISIBLE = /[^\s#>*+`~=_|-]/u;
  * switch to another account of the bot's order is shown before the text.
  * A reply that continues the bot's messages leaves out its avatar; the name
  * is for assistive technology only, as the header already shows it, unless
- * `named`, as in a group chat, where it shows over each bot's messages.
+ * `named`, as in a group chat or for a guest, where it shows over each bot's
+ * messages.
  *
  * Text that comes in while the reply is shown, including the rest that the
  * stored text adds, shows as a steady flow shortly behind it, unless motion
@@ -73,7 +74,7 @@ export function Reply({
   readonly time: number | undefined;
   /** Shows the bot's name over its messages, not to assistive technology only. */
   readonly named?: boolean;
-  /** The group's bots; left out in a direct chat, which has no mentions. */
+  /** The group's bots; left out in a direct chat, whose replies name none. */
   readonly participants?: readonly Participant[] | undefined;
   /**
    * Came in while this view was open, so an open reply's first words flow

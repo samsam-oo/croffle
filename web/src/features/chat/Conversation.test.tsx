@@ -4261,7 +4261,7 @@ describe("Conversation in a group", () => {
     expect(field).not.toHaveAttribute("aria-invalid", "true");
     expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
     expect(screen.queryByText(/No participant has that name/u)).toBeNull();
-    const guidance = "Start with @ and a participant's name, or @all to send.";
+    const guidance = "Start with @ and a bot's name, or @all to send.";
     expect(field).toHaveAccessibleDescription(guidance);
     expect(screen.getByText(guidance)).toHaveClass("sr-only");
     await user.keyboard("{Enter}");
@@ -4489,24 +4489,6 @@ describe("Conversation in a group", () => {
     } finally {
       now.mockRestore();
     }
-  });
-
-  it("suggests nothing in a direct chat", async () => {
-    const user = userEvent.setup();
-    const send = vi.fn(() => true);
-    render(
-      <Conversation
-        engine={engineWith({ send, bots: [bot, ada] })}
-        bot={bot}
-      />,
-    );
-
-    await user.type(
-      screen.getByRole("textbox", { name: "Message" }),
-      "@Ad{Enter}",
-    );
-    expect(suggestions()).toBeNull();
-    expect(send).toHaveBeenCalledExactlyOnceWith(bot.sessionId, "@Ad");
   });
 
   it("mentions from the keyboard and closes the chooser with Escape", async () => {

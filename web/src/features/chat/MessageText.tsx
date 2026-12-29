@@ -34,8 +34,8 @@ export type MessageMenuEvent =
  * with the message's text as written, not as shown. `length` shows only the
  * start of a Markdown text that is still being revealed; meanwhile the
  * bubble is marked busy, so assistive technology waits for the whole piece.
- * In a group, each mention that starts the text and names one of
- * `participants`, or all of them, shows by name, highlighted. The message a
+ * Each mention that starts the text and names one of `participants`, or all
+ * of a group, shows by name, highlighted. The message a
  * link just opened (`linked`) has a ring around its bubble.
  */
 export function MessageText({
@@ -51,7 +51,7 @@ export function MessageText({
   readonly literal?: boolean;
   /** How much of the text shows, in UTF-16 code units; all when left out. */
   readonly length?: number;
-  /** The group's bots; left out in a direct chat, which has no mentions. */
+  /** Whom its leading mentions can name; left out where they are text. */
   readonly participants?: readonly Participant[] | undefined;
   /** Marks the message a link just opened. */
   readonly linked?: boolean;

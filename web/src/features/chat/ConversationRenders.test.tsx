@@ -228,3 +228,49 @@ describe("what one event of a group chat renders", () => {
     expect(log.getByText("Reply stopped by you")).toBeInTheDocument();
   });
 });
+
+describe("what the account's bots render of a one-to-one chat", () => {
+  it("is nothing while they read the same, and no message again for a new one", () => {
+    const own: Bot = { id: 1, name: "Scout", sessionId: SESSION };
+    const events = turns(5);
+    const engine = (known: readonly Bot[]): Engine => ({
+      status: "online",
+      error: null,
+      deviceId: 3n,
+      key: "",
+      bots: known,
+      nodes: [],
+      defaultBrowser: false,
+      devices: [],
+      events,
+      pair: vi.fn(),
+      disconnect: vi.fn(),
+      send: vi.fn(() => true),
+      decide: vi.fn(),
+      cancel: vi.fn(() => Promise.resolve(true)),
+      grant: vi.fn(),
+      revoke: vi.fn(),
+      createBot: vi.fn(),
+      refresh: vi.fn(),
+    });
+    const { rerender } = render(
+      <Conversation engine={engine(bots)} bot={own} />,
+    );
+    rendered.clear();
+    vi.mocked(fromMarkdown).mockClear();
+    rerender(
+      <Conversation
+        engine={engine(bots.map((bot) => ({ ...bot })))}
+        bot={own}
+      />,
+    );
+    expect(rendered.size).toBe(0);
+    rerender(
+      <Conversation
+        engine={engine([...bots, { id: 3, name: "Bea", sessionId: 12n }])}
+        bot={own}
+      />,
+    );
+    expect(fromMarkdown).not.toHaveBeenCalled();
+  });
+});

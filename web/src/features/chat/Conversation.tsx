@@ -77,8 +77,10 @@ import { dayBreaks, dayKey } from "./days";
 import { Kept, KeptList } from "./kept";
 import { messageAt } from "./linked";
 import {
+  addresseesOf,
+  membersOf,
   participantsOf,
-  recipientsOf,
+  readersOf,
   shownMentions,
   type Participant,
 } from "./mention";
@@ -446,16 +448,24 @@ interface Resending {
 /** What every row of the log gets, one object while none of it changes. */
 interface LogProps {
   readonly bot: Bot;
-  /** The bot of the chat with this ID: the one asked or answering. */
+  /**
+   * The bot with this ID, the one asked or answering: `bot` itself, another
+   * member of the group, or a guest.
+   */
   readonly speaker: (botId: bigint) => Bot;
   /** What that bot is called, told apart from others of the same name. */
   readonly nameOf: (botId: bigint) => string;
   /** What each bot is called, told apart from others of the same name. */
   readonly labels: ReadonlyMap<number, string>;
-  /** A group chat: each message names the bot it is to or from. */
+  /**
+   * A group chat: each message names the bot it is to or from. In a direct
+   * chat only those to or from a guest do.
+   */
   readonly group: boolean;
-  /** The group's bots, whose leading mentions show highlighted; none direct. */
+  /** The group's bots, which its bots' replies can mention; none direct. */
   readonly participants: readonly Participant[] | undefined;
+  /** Whom the user's messages can mention, which then shows highlighted. */
+  readonly mentionable: readonly Participant[];
   /** What each AI account is called, by its ID; without those not known. */
   readonly accounts: ReadonlyMap<number, string>;
   readonly engine: Pick<Engine, "deviceId" | "key" | "log">;
@@ -472,7 +482,7 @@ interface LogProps {
    * progress, no decision.
    */
   readonly clipped: ReadonlySet<string>;
-  /** Opens the Quick actions of the text of the message with that key. */
+  /** Opens the Quick actions of the message with that key, `text` as shown. */
   readonly onQuickActions: (
     event: MessageMenuEvent,
     text: string,
@@ -504,6 +514,7 @@ const Entry = memo(function Entry({
   labels,
   group,
   participants,
+  mentionable,
   accounts,
   engine,
   approving,
@@ -521,8 +532,14 @@ const Entry = memo(function Entry({
   linked,
   onQuickActions,
 }: EntryProps) {
+  // What its leading mentions are read with; text to or from an import and a
+  // bot's own words in a direct chat have none.
+  const readers =
+    item.type === "user"
+      ? readersOf(item.text, item.botId, mentionable)
+      : participants;
   const openActions = (event: MessageMenuEvent, text: string) => {
-    onQuickActions(event, text, item.key);
+    onQuickActions(event, shownMentions(text, readers), item.key);
   };
   // Paging may bring an entry back, and a background tab would play all it
   // missed at once: neither arrives.
@@ -564,13 +581,10 @@ const Entry = memo(function Entry({
       const caption =
         item.images === 0 || (original ? item.text !== "" : worded(item));
       // In a group the bots asked show: those its leading mentions name, else
-      // the lead.
+      // the lead. In a direct chat they do only with a guest among them.
       const to =
-        participants === undefined
-          ? null
-          : (recipientsOf(item.text, participants)
-              ?.map((participant) => participant.label)
-              .join(", ") ?? nameOf(item.botId));
+        (readers && addresseesOf(item.text, readers)) ??
+        (group || speaker(item.botId) !== bot ? nameOf(item.botId) : null);
       return (
         <UserMessage
           ref={arriving && actor === "you" ? onSendMount : undefined}
@@ -586,7 +600,7 @@ const Entry = memo(function Entry({
           arriving={arriving}
           literal={original || command}
           command={command}
-          participants={participants}
+          participants={readers}
           linked={linked}
           onQuickActions={openActions}
         >
@@ -613,19 +627,20 @@ const Entry = memo(function Entry({
         </UserMessage>
       );
     }
-    case "reply":
+    case "reply": {
+      const by = speaker(item.botId);
       return (
         <Reply
           reply={item}
-          bot={group ? speaker(item.botId) : bot}
-          name={group ? nameOf(item.botId) : bot.name}
+          bot={by}
+          name={nameOf(item.botId)}
           accounts={accounts}
           engine={engine}
           start={start}
           end={end}
           prompted={prompted}
           time={end ? time : undefined}
-          named={group}
+          named={group || by !== bot}
           participants={participants}
           live={cutoff !== null && BigInt(item.key) > cutoff}
           arriving={arriving}
@@ -633,9 +648,11 @@ const Entry = memo(function Entry({
           onQuickActions={openActions}
         />
       );
+    }
     case "import_assistant":
     case "images": {
-      const by = group ? speaker(item.botId) : bot;
+      const by = speaker(item.botId);
+      const named = group || by !== bot;
       const caption = original ? item.text !== "" : worded(item);
       return (
         <li
@@ -662,10 +679,10 @@ const Entry = memo(function Entry({
             {start ? (
               <span
                 className={cn(
-                  group ? "px-1 text-xs text-muted-foreground" : "sr-only",
+                  named ? "px-1 text-xs text-muted-foreground" : "sr-only",
                 )}
               >
-                {group ? nameOf(item.botId) : by.name}
+                {nameOf(item.botId)}
               </span>
             ) : null}
             {item.images === 0 ? null : (
@@ -707,7 +724,8 @@ const Entry = memo(function Entry({
     // Everything else sits in the bot's lane, past the avatar column. A tool
     // call that opens the bot's messages shows who speaks, as a reply does.
     case "tool": {
-      const by = group ? speaker(item.botId) : bot;
+      const by = speaker(item.botId);
+      const named = group || by !== bot;
       return (
         <li
           data-slot="tool-calls"
@@ -721,13 +739,14 @@ const Entry = memo(function Entry({
             start && !prompted && "sm:mt-6",
           )}
         >
-          {/* Beside the name in a group, else centered on the calls' line. */}
+          {/* Beside the name where one shows, else centered on the calls'
+              line. */}
           <Arrival
             arriving={arriving}
             effect="fade"
             className={cn(
               "w-8 shrink-0",
-              group
+              named
                 ? "pt-1"
                 : `
                   flex h-8 items-center
@@ -746,10 +765,10 @@ const Entry = memo(function Entry({
             {start ? (
               <span
                 className={cn(
-                  group ? "px-1 text-xs text-muted-foreground" : "sr-only",
+                  named ? "px-1 text-xs text-muted-foreground" : "sr-only",
                 )}
               >
-                {group ? nameOf(item.botId) : by.name}
+                {nameOf(item.botId)}
               </span>
             ) : null}
             <ToolCallGroup
@@ -904,6 +923,8 @@ const Entries = memo(function Entries({
  * offers mentions to ask one, and its bots always answer with their saved
  * models; everything else works as in a direct chat, for the bot the draft
  * is to: the way to set its AI up, and its commands, read after the mention.
+ * In either, a message can also name other bots of the account, its guests,
+ * which answer it here by name with their saved models.
  */
 export function Conversation({
   engine,
@@ -1012,7 +1033,7 @@ export function Conversation({
   // What each event makes anew goes through these, for the rows' sake.
   const [kept] = useState(() => ({
     bots: new Kept<readonly Bot[]>(),
-    participants: new Kept<readonly Participant[] | undefined>(),
+    mentionable: new Kept<readonly Participant[]>(),
     accounts: new Kept<ReadonlyMap<number, string>>(),
     live: new Timeline(),
     loaded: new Timeline(),
@@ -1027,19 +1048,16 @@ export function Conversation({
   const away = awayFrom === bot.sessionId;
   const title = room?.title ?? bot.name;
   const bots = useMemo(() => kept.bots.of(engine.bots), [kept, engine.bots]);
-  // The group's bots by name, the lead first; none in a direct chat. Not
-  // from the whole room, which is another with each activity in it: every
-  // row shows again for other participants.
+  // Whom a message can name, the chat's bots first. Not from the whole room,
+  // which is another with each activity in it: every row shows again for
+  // other participants.
   const members = room?.members;
-  const participants = useMemo(
-    () =>
-      kept.participants.of(
-        members === undefined
-          ? undefined
-          : participantsOf(bot.id, members, bots),
-      ),
+  const mentionable = useMemo(
+    () => kept.mentionable.of(participantsOf(bot.id, members ?? [], bots)),
     [kept, members, bot.id, bots],
   );
+  // The group's bots by name, the lead first; none in a direct chat.
+  const participants = useMemo(() => membersOf(mentionable), [mentionable]);
   const group = participants !== undefined;
   const groupAvatar = useMemo(
     () =>
@@ -1065,11 +1083,12 @@ export function Conversation({
       ),
     [kept, accounts],
   );
-  // The bot a group message is to or from; in a direct chat, always its bot.
+  // The bot a message is to or from. A direct chat's own one also stands for
+  // a bot that is not known.
   const speaker = useCallback(
     (botId: bigint): Bot => {
       const id = Number(botId);
-      if (participants === undefined || id === bot.id) {
+      if (id === bot.id || (participants === undefined && id === 0)) {
         return bot;
       }
       const name = bots.find((entry) => entry.id === id)?.name ?? "Unknown bot";
@@ -1079,17 +1098,13 @@ export function Conversation({
   );
   const nameOf = useCallback(
     (botId: bigint): string => {
-      if (participants === undefined) {
-        return bot.name;
-      }
-      const id = Number(botId);
-      return (
-        participants.find((participant) => participant.id === id)?.label ??
-        labels.get(id) ??
-        "Unknown bot"
-      );
+      const { id } = speaker(botId);
+      return participants === undefined && id === bot.id
+        ? bot.name
+        : (mentionable.find((participant) => participant.id === id)?.label ??
+            "Unknown bot");
     },
-    [participants, bot.name, labels],
+    [participants, mentionable, speaker, bot],
   );
   // The parts of the engine its rows show: the engine itself is another with
   // each event, and only an approval needs more than what never changes.
@@ -1159,12 +1174,12 @@ export function Conversation({
   // The latest events say what is under way now, even while older messages
   // show: the status, Stop, and which approvals still take a decision.
   const live = useMemo(
-    () => kept.live.of(engine.events, bot.sessionId, participants),
-    [kept, engine.events, bot.sessionId, participants],
+    () => kept.live.of(engine.events, bot.sessionId, mentionable),
+    [kept, engine.events, bot.sessionId, mentionable],
   );
   const loaded = useMemo(
-    () => kept.loaded.of(history.events, bot.sessionId, participants),
-    [kept, history.events, bot.sessionId, participants],
+    () => kept.loaded.of(history.events, bot.sessionId, mentionable),
+    [kept, history.events, bot.sessionId, mentionable],
   );
   const { items: logged, clipped } = useMemo(() => {
     if (!history.newer) {
@@ -1194,12 +1209,12 @@ export function Conversation({
     if (sent.length === 0) {
       return { items: logged, dated: history.events };
     }
-    const events = sentEvents(sent, deviceId, bot, participants);
+    const events = sentEvents(sent, deviceId, bot, mentionable);
     return {
-      items: [...logged, ...kept.sent.of(events, bot.sessionId, participants)],
+      items: [...logged, ...kept.sent.of(events, bot.sessionId, mentionable)],
       dated: [...history.events, ...events],
     };
-  }, [kept, logged, history.events, sent, deviceId, bot, participants]);
+  }, [kept, logged, history.events, sent, deviceId, bot, mentionable]);
   // Each opening of a link goes to its message and marks it once, updated
   // during render like the stretch above.
   const [visit, setVisit] = useState<Visit>(() => ({
@@ -1290,7 +1305,6 @@ export function Conversation({
     prompt.questions.some(({ screen }) => screen === true)
       ? taken.findLast(
           ({ cursor }) =>
-            !group ||
             engine.events
               .find((event) => event.cursor === cursor)
               ?.botId.toString() === id,
@@ -1361,7 +1375,7 @@ export function Conversation({
     bot: target,
     online,
     ai,
-    models: group ? undefined : models,
+    models: group || target !== bot ? undefined : models,
   });
   const composer = useRef<ComposerHandle>(null);
   const { open: openActions, menu: actionsMenu } = useQuickActions();
@@ -1372,13 +1386,13 @@ export function Conversation({
     pressed.current = { items, events: history.events };
   }, [items, history.events]);
   const openMessageActions = useCallback(
-    (event: MessageMenuEvent, written: string, entry: string) => {
+    (event: MessageMenuEvent, shown: string, entry: string) => {
       // A long press takes the place of the browser's own, which selects text.
       const held = "touches" in event ? event.currentTarget : null;
       openActions(event, () => {
         // The Markdown as written, with leading mentions named and hidden
         // characters spelled out as code points the way the bubble shows them.
-        const text = reveal(shownMentions(written, participants))
+        const text = reveal(shown)
           .map((segment) => (segment.hidden ? segment.code : segment.text))
           .join("");
         // Of two parts of a cut reply that read as the same cursor, the link
@@ -1424,7 +1438,7 @@ export function Conversation({
         ];
       });
     },
-    [openActions, copyLink, participants, bot.sessionId],
+    [openActions, copyLink, bot.sessionId],
   );
 
   const { retrySend, discardSend } = engine;
@@ -1488,6 +1502,7 @@ export function Conversation({
       labels,
       group,
       participants,
+      mentionable,
       accounts: accountLabels,
       engine: source,
       cutoff,
@@ -1504,6 +1519,7 @@ export function Conversation({
       labels,
       group,
       participants,
+      mentionable,
       accountLabels,
       source,
       cutoff,
@@ -1539,10 +1555,10 @@ export function Conversation({
       : activity === "idle"
         ? null
         : activityStates[activity];
-  // A group says which of its bots are replying.
+  // A group says which of its bots are replying, as a chat with a guest does.
   const status =
     state !== null &&
-    group &&
+    (group || replies.some(({ botId }) => speaker(botId) !== bot)) &&
     activity === "replying" &&
     asks.length === 0 &&
     reply !== null
@@ -2725,7 +2741,7 @@ export function Conversation({
           engine={engine}
           bot={bot}
           name={group ? title : bot.name}
-          participants={participants}
+          participants={mentionable}
           drafts={drafts}
           turn={reply?.turn ?? 0n}
           replies={replies.length}
