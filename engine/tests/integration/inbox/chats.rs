@@ -50,7 +50,13 @@ async fn only_the_latest_visible_outcome_per_chat_and_schedule_is_previewed() {
     for kind in ["scheduled", "check_back"] {
         let cause = send(bot, kind, "private note").await;
         send(bot, "ai_started", &cause.to_string()).await;
-        send(bot, "assistant", "Scheduled result").await;
+        // Sending a notice splits the reply like any tool; one that arrives
+        // meanwhile does not.
+        send(bot, "ai_boundary", "11").await;
+        send(bot, "notice_sent", "private fact").await;
+        send(bot, "ai_boundary", "21").await;
+        send(bot, "notice", "private fact").await;
+        send(bot, "assistant", "Told them. Scheduled result").await;
     }
     let user = send(lead, "user", "For both").await;
     send(lead, "ai_started", &user.to_string()).await;
@@ -60,7 +66,7 @@ async fn only_the_latest_visible_outcome_per_chat_and_schedule_is_previewed() {
     send(lead, "assistant", "Earlier answer").await;
     send(bot, "assistant_part", "Working. **Finished ").await;
     let last = send(bot, "assistant", "[here](https://example.com)**").await;
-    for trigger in ["channel", "assignment", "bot_message"] {
+    for trigger in ["channel", "assignment", "bot_message", "notice"] {
         let cause = send(bot, trigger, "private trigger").await;
         send(bot, "ai_started", &cause.to_string()).await;
         send(bot, "assistant", "private output").await;

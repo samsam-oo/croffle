@@ -968,7 +968,13 @@ async fn live_previews_follow_the_pairing_without_a_push_registration() {
 
         let scheduled = fx.event("scheduled", "private instructions").await;
         fx.event("ai_started", &scheduled.to_string()).await;
-        let cursor = fx.event("assistant", &"가𐐀".repeat(61)).await;
+        // Sending a notice splits the reply like any tool; one that arrives
+        // meanwhile does not.
+        fx.event("ai_boundary", "6").await;
+        fx.event("notice_sent", "private fact").await;
+        fx.event("ai_boundary", "12").await;
+        fx.event("notice", "private fact").await;
+        let cursor = fx.event("assistant", &format!("Told. {}", "가𐐀".repeat(61))).await;
         assert_eq!(live_alert(fx.preview(&mac, cursor).await), json!({
             "kind":"reply_finished", "session_id":fx.session.to_string(), "binding":binding,
             "title":format!("{bot} · Scheduled"), "body":"가𐐀".repeat(60), "scheduled":true
@@ -1764,6 +1770,10 @@ async fn only_new_finished_replies_notify() {
         fx.event_in(channel, fx.bot, "ai_started", "").await;
         fx.event_in(channel, fx.bot, "assistant", "to the channel")
             .await;
+        // A notice of another chat and the turn it woke.
+        let notice = fx.event("notice", "fact").await;
+        fx.event("ai_started", &notice.to_string()).await;
+        fx.event("assistant", "noted").await;
         // Work for another bot, answered while a group member answers the
         // user in the same chat: only the member's reply counts.
         let brief = fx.event("assignment", "brief").await;

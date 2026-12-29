@@ -58,7 +58,8 @@
 //! A finished reply is an `assistant` event, in direct and group chats, that
 //! devices can see and that is nonblank or ends a turn in which its bot
 //! showed images (`assistant_images`). Parts of a reply, cancelled ones,
-//! channel conversations, and work one bot delegated to
+//! channel conversations, replies to another bot or to a notice from another
+//! chat, and work one bot delegated to
 //! another, whose outcome the delegating bot reports, send nothing. A
 //! question is an `ask_requested` event, whose text names its row
 //! in `croffle.asking`, for as long as that row is `pending` and before its
@@ -222,7 +223,7 @@ const DUE: &str = "\
                     AND t.kind = 'ai_started' AND t.cursor < e.cursor \
                 ORDER BY t.cursor DESC LIMIT 1 \
             ) t JOIN croffle.events c ON c.cursor = t.cause \
-            WHERE c.kind IN ('assignment', 'channel', 'bot_message') \
+            WHERE c.kind IN ('assignment', 'channel', 'bot_message', 'notice') \
                 OR (c.kind = 'report' AND croffle.nested_report(t.cursor)) \
         ))) \
     ORDER BY e.cursor, n.device_id, n.web_push LIMIT $5";

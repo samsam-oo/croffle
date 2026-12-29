@@ -15,12 +15,14 @@ use crate::Fault;
 /// boundary. One that names neither is of a call refused before it logged
 /// anything else, or follows its call in an older log. Fetch no tool
 /// inputs, tool results, approval text or user messages, even for a split.
+/// A sent notice is a tool call with no other event; an arriving one is none.
 const REPLY: &str = "\
     SELECT kind, CASE WHEN kind IN ('ai_boundary', 'ai_steered', 'assistant_part', 'assistant') \
                       THEN text ELSE '' END AS text \
     FROM croffle.events \
     WHERE session_id = $1 AND bot_id = $2 AND cursor > $3 AND cursor <= $4 \
-        AND (kind IN ('ai_boundary', 'ai_steered', 'ai_tool', 'approval_requested', \
+        AND (kind IN ('ai_boundary', 'ai_steered', 'ai_tool', 'notice_sent', \
+                      'approval_requested', \
                       'ask_requested', 'assistant_images', 'assistant_part', 'assistant') \
             OR kind IN ('result', 'error') AND call_id = 0 AND approval_id = 0) \
     ORDER BY cursor";

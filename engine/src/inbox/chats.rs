@@ -71,7 +71,7 @@ macro_rules! turn {
 }
 
 // The report back to the person belongs here, not the messages between
-// bots or the delegated work itself, nor a report on what that handed on.
+// bots, notices between chats or the delegated work itself, nor a report on what that handed on.
 // Never include a channel's reply.
 macro_rules! personal {
     () => {
@@ -181,7 +181,7 @@ const REPLIES: &str = concat!(
     JOIN croffle.bots b ON b.id = r.bot_id \
     JOIN croffle.events p ON p.session_id = r.session_id AND p.bot_id = r.bot_id \
         AND p.cursor > coalesce(r.turn, r.cursor - 1) AND p.cursor <= r.cursor \
-        AND (p.cursor = r.cursor OR p.kind IN ('ai_boundary', 'ai_steered', 'ai_tool', \
+        AND (p.cursor = r.cursor OR p.kind IN ('ai_boundary', 'ai_steered', 'ai_tool', 'notice_sent', \
             'approval_requested', 'ask_requested', 'assistant_images', 'assistant_part') \
             OR p.kind IN ('result', 'error') AND p.call_id = 0 AND p.approval_id = 0) \
     ORDER BY r.cursor DESC, p.cursor"
