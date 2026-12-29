@@ -2,7 +2,8 @@
 //! a single trusted engine origin.
 //!
 //! The page never leads the window away from that origin: other navigations,
-//! new windows, and downloads are refused, and so are web permission requests
+//! new windows, and downloads are refused, though a link out of the app opens
+//! in the system's browser or app; see `links`. So are web permission requests
 //! except notifications (not on Windows) and the camera for pairing on
 //! Android. On Apple and Windows only the bundled launcher may request
 //! camera access. The page gets no
@@ -49,6 +50,7 @@ mod file;
 #[cfg(target_os = "ios")]
 pub mod ios;
 pub mod keystore;
+mod links;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", windows, test))]
@@ -1228,6 +1230,7 @@ fn start() -> Result<(), String> {
             }
             let navigation = Arc::clone(&shell);
             let permissions = Arc::clone(&shell);
+            let (navigating, opening) = (app.handle().clone(), app.handle().clone());
             app.manage(shell);
             app.manage(mcp::SignIns::default());
             #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
@@ -1244,8 +1247,17 @@ fn start() -> Result<(), String> {
                 .title("Croffle")
                 .incognito(true)
                 .disable_drag_drop_handler()
-                .on_navigation(move |url| navigation.allows(url))
-                .on_new_window(|_, _| NewWindowResponse::Deny)
+                .on_navigation(move |url| {
+                    let stays = navigation.allows(url);
+                    if !stays && links::ASKED_AS_NAVIGATION {
+                        links::follow(&navigating, url);
+                    }
+                    stays
+                })
+                .on_new_window(move |url, _| {
+                    links::follow(&opening, &url);
+                    NewWindowResponse::Deny
+                })
                 .on_download(|_, _| false);
             #[cfg(not(target_os = "android"))]
             let window = window.on_permission_request(move |webview, kind| {

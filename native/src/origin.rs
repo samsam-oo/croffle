@@ -81,12 +81,7 @@ impl EngineOrigin {
                 }
                 // WebView2 maps the app's custom protocols to HTTP hosts.
                 // Never grant an engine capability to one of those hosts.
-                if cfg!(windows)
-                    && matches!(
-                        name,
-                        "tauri.localhost" | "ipc.localhost" | "asset.localhost"
-                    )
-                {
+                if cfg!(windows) && reserved(name) {
                     return Err(OriginError::Reserved);
                 }
                 name == "localhost"
@@ -136,6 +131,14 @@ impl EngineOrigin {
     pub fn allows(&self, url: &Url) -> bool {
         matches!(url.scheme(), "http" | "https") && url.origin() == self.origin
     }
+}
+
+/// Whether `host` is one that Tauri serves the app's custom protocols at.
+pub(crate) fn reserved(host: &str) -> bool {
+    matches!(
+        host,
+        "tauri.localhost" | "ipc.localhost" | "asset.localhost"
+    )
 }
 
 /// An ASCII host name: dot-separated labels of 1 to 63 letters, digits,

@@ -4,6 +4,7 @@
 mod bot_files;
 mod consent;
 pub(crate) mod import;
+pub(crate) mod link;
 mod question;
 
 use std::sync::atomic::{AtomicBool, Ordering};

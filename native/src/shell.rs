@@ -296,6 +296,20 @@ impl Shell {
         }
     }
 
+    /// The session whose page asks for `url`, if that is a link out of the
+    /// app. `None` before the page has started, when only a redirect can lead
+    /// elsewhere, and for every engine opened so far: the history leads back
+    /// to them, also with a used pairing link.
+    pub fn leaving(&self, url: &Url) -> Option<Session> {
+        let state = self.lock();
+        let Phase::Engine(engine) = &state.phase else {
+            return None;
+        };
+        let leaves = self.current.borrow().ready
+            && !state.known.iter().any(|known| known.origin.allows(url));
+        leaves.then(|| self.current_session(engine))
+    }
+
     /// What the launcher shows, `None` while an engine is open.
     pub fn info(&self) -> Option<ServerInfo> {
         let state = self.lock();
@@ -664,6 +678,28 @@ mod tests {
         assert_eq!(pages(&shell), [true, false, false]);
         open(&shell, WORK);
         assert_eq!(pages(&shell), [false, false, true]);
+    }
+
+    #[test]
+    fn links_leave_only_a_started_page_and_never_for_an_opened_engine() {
+        let away = url("https://example.com/");
+        let shell = Shell::launcher(None, None, None);
+        assert!(shell.leaving(&away).is_none());
+        let home = open(&shell, HOME);
+        assert!(shell.leaving(&away).is_none());
+        assert!(shell.started(&home));
+        let session = shell.leaving(&away).expect("link");
+        assert!(session.is_open());
+        assert!(shell.leaving(&url("https://home.example.com/a")).is_none());
+        assert!(shell.leaving(&url("https://work.example.com/")).is_some());
+
+        assert!(shell.leave(&home, None));
+        assert!(shell.leaving(&away).is_none());
+        assert!(!session.is_open());
+        assert!(shell.started(&open(&shell, WORK)));
+        let used = url("https://home.example.com/#pair=ab");
+        assert!(shell.leaving(&used).is_none());
+        assert!(shell.leaving(&away).is_some());
     }
 
     #[test]

@@ -1,10 +1,23 @@
 import Foundation
+import SafariServices
 import Tauri
 import UIKit
 import WebKit
 
 private struct AppStoreArgs: Decodable {
   let id: String
+}
+
+private struct LinkArgs: Decodable {
+  let kind: LinkKind
+  let url: String
+}
+
+/// `Kind` in native/src/links.rs, which has checked the address.
+private enum LinkKind: String, Decodable {
+  case web
+  case direct
+  case app
 }
 
 /// Null follows the system.
@@ -74,6 +87,18 @@ class CroffleIosPlugin: Plugin {
       }
       // A dismissal or an unavailable App Store must not hold up the caller.
       host.offerUpdate(listing)
+      invoke.resolve()
+    }
+  }
+
+  @objc public func openLink(_ invoke: Invoke) {
+    guard let args = try? invoke.parseArgs(LinkArgs.self), let url = URL(string: args.url) else {
+      invoke.reject("invalid")
+      return
+    }
+    DispatchQueue.main.async {
+      // Like an update, neither a question nor an app holds up the caller.
+      self.host?.open(url, as: args.kind)
       invoke.resolve()
     }
   }
@@ -214,6 +239,8 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
   private weak var webView: WKWebView?
   private weak var viewController: UIViewController?
   private var pendingListing: URL?
+  /// Whether the system still looks for the app of a link.
+  private var isLeaving = false
   /// The theme the user pinned. Without one the app follows the system. The
   /// web view takes it for the system's, and so do its pages.
   private var isDark: Bool?
@@ -266,10 +293,7 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
       pendingListing = listing
       return
     }
-    guard let presenter = viewController,
-      presenter.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
-      presenter.presentedViewController == nil, !presenter.isBeingDismissed
-    else { return }
+    guard let presenter = uncovered() else { return }
 
     let alert = UIAlertController(
       title: "Update Croffle?",
@@ -281,6 +305,60 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
         UIApplication.shared.open(listing)
       })
     presenter.present(alert, animated: true)
+  }
+
+  /// The page's own view controller while the app is in front and nothing is
+  /// presented over it. It is the topmost one then.
+  private func uncovered() -> UIViewController? {
+    guard let controller = viewController,
+      controller.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive,
+      controller.presentedViewController == nil, !controller.isBeingDismissed
+    else { return nil }
+    return controller
+  }
+
+  /// Opens a link of the page. The second tap of two finds the page covered
+  /// by what the first one opened, and does nothing.
+  func open(_ url: URL, as kind: LinkKind) {
+    guard !isLeaving, let presenter = uncovered() else { return }
+    switch kind {
+    case .web:
+      // It takes nothing but http and https, as this kind does.
+      let safari = SFSafariViewController(url: url)
+      safari.overrideUserInterfaceStyle = presenter.overrideUserInterfaceStyle
+      presenter.present(safari, animated: true)
+    case .direct:
+      leave(to: url)
+    case .app:
+      let address = url.absoluteString
+      let shown = address.count > 200 ? String(address.prefix(200)) + "…" : address
+      let alert = UIAlertController(
+        title: "Open another app?",
+        message: "\(shown)\n\nCancel if you don’t trust where this link came from.",
+        preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+      alert.addAction(
+        UIAlertAction(title: "Open", style: .default) { [weak self] _ in
+          self?.leave(to: url)
+        })
+      presenter.present(alert, animated: true)
+    }
+  }
+
+  /// Hands `url` to the app registered for it, and says so if there is none.
+  private func leave(to url: URL) {
+    isLeaving = true
+    UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+      guard let self = self else { return }
+      self.isLeaving = false
+      guard !opened, let presenter = self.uncovered() else { return }
+      let alert = UIAlertController(
+        title: "Couldn’t open the link",
+        message: "No app on this device opened it.",
+        preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "OK", style: .default))
+      presenter.present(alert, animated: true)
+    }
   }
 
   func show(dark: Bool?) {

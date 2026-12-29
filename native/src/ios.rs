@@ -12,6 +12,7 @@ use tauri::plugin::mobile::PluginInvokeError;
 use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
 use tauri::{Manager, Wry};
 
+use crate::links::{Kind, Link};
 use crate::notifications::{
     Environment, Failure, Open, Phone, Platform, PreviewKeyArgs, PushToken, Request, Response,
     credentials,
@@ -66,6 +67,20 @@ impl IosPlugin {
         self.0
             .run_mobile_plugin_async("haptic", HashMap::from([("kind", kind)]))
             .await
+    }
+
+    /// Opens `link`: a web page in the system's Safari view over the app, and
+    /// anything else in its app, for [`Kind::App`] once the user agreed to a
+    /// question that this does not wait for.
+    pub(crate) async fn open_link(&self, link: &Link) {
+        let kind = match link.kind {
+            Kind::Web => "web",
+            Kind::Direct => "direct",
+            Kind::App => "app",
+        };
+        let args = HashMap::from([("kind", kind), ("url", link.url.as_str())]);
+        let _: Result<(), PluginInvokeError> =
+            self.0.run_mobile_plugin_async("openLink", args).await;
     }
 
     /// Calls a command without arguments whose failures have no details.

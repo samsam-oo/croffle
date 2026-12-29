@@ -19,6 +19,7 @@ mod consent;
 mod icon;
 mod idle;
 pub(crate) mod import;
+pub(crate) mod link;
 #[cfg(any(windows, test))]
 mod login;
 mod menu;
