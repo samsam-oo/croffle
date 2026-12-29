@@ -128,26 +128,12 @@ impl Batch {
 
 impl Reader<'_> {
     /// `Forbidden` unless the place is a direct message, which its own ID
-    /// tells, or surely no group direct message. An app without the scope to
-    /// ask is fine if its scopes, which Slack then lists, read channels but
-    /// none of those.
+    /// tells, or a [`shared`] channel.
     async fn channel(&self) -> Result<(), Fault> {
         if self.target.direct.is_some() {
             return Ok(());
         }
-        let form = [("channel", self.target.room)];
-        let reply = self
-            .api
-            .form(self.token, "conversations.info", &form)
-            .await?;
-        let channel = if string(&reply, "error") == Some("missing_scope") {
-            reply.get("ok") == Some(&Value::Bool(false))
-                && string(&reply, "provided").is_some_and(only_channels)
-        } else {
-            ok(&reply)?;
-            reply.get("channel").and_then(channel_id) == Some(self.target.room)
-        };
-        channel.then_some(()).ok_or(Fault::Forbidden)
+        shared(&self.api, self.token, self.target.room).await
     }
 
     async fn page(&self, cursor: Option<Stamp>, q: &Query) -> Result<Page, Fault> {
@@ -363,6 +349,26 @@ impl Reader<'_> {
             bot_id: author.bot_id.map(str::to_owned),
         }))
     }
+}
+
+/// `Forbidden` unless `room` is surely no direct message, also none of a
+/// group. An app without the scope to ask is fine if its scopes, which Slack
+/// then lists, read channels but none of those.
+pub(in crate::channels::slack) async fn shared(
+    api: &Api,
+    token: &str,
+    room: &str,
+) -> Result<(), Fault> {
+    let form = [("channel", room)];
+    let reply = api.form(token, "conversations.info", &form).await?;
+    let channel = if string(&reply, "error") == Some("missing_scope") {
+        reply.get("ok") == Some(&Value::Bool(false))
+            && string(&reply, "provided").is_some_and(only_channels)
+    } else {
+        ok(&reply)?;
+        reply.get("channel").and_then(channel_id) == Some(room)
+    };
+    channel.then_some(()).ok_or(Fault::Forbidden)
 }
 
 /// Whether an app with the comma-separated `scopes` can read messages of

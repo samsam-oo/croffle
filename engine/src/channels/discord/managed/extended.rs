@@ -395,6 +395,46 @@ mod tests {
         );
     }
 
+    /// People who see a room need not see its private threads.
+    #[tokio::test]
+    async fn files_in_a_private_thread_are_read_only_for_a_message_written_there() {
+        let (mock, api) = super::super::tests::mock().await;
+        mock.answer(
+            "GET /channels/300",
+            200,
+            json!({"id": "300", "type": 12, "parent_id": "100"}),
+        );
+        mock.answer(
+            "GET /channels/300/messages/201",
+            200,
+            json!({"id": "201", "channel_id": "300", "attachments": []}),
+        );
+        let (c, s) = (
+            super::super::tests::connection(),
+            super::super::tests::secrets(),
+        );
+        let pool = sqlx::PgPool::connect_lazy("postgres://postgres:postgres@127.0.0.1/test")
+            .expect("lazy test pool");
+        let mut op = Operation {
+            op: "attachments".into(),
+            channel: "100".into(),
+            thread: Some("300".into()),
+            message: "201".into(),
+            ..Operation::default()
+        };
+        for (bound, expected) in [
+            (false, Err(crate::Fault::Forbidden)),
+            (true, Ok(json!({"files": []}))),
+        ] {
+            op.bound = bound;
+            let listed = platform_execute(&pool, &c, &s, &op, Vec::new());
+            let listed = super::super::super::TEST_API
+                .scope(api.clone(), listed)
+                .await;
+            assert_eq!(listed, expected);
+        }
+    }
+
     #[tokio::test]
     async fn download_refetches_message_and_returns_matching_attachment_bytes() {
         let (mock, api) = super::super::tests::mock().await;

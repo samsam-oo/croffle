@@ -53,6 +53,10 @@ pub(crate) struct Operation {
     /// sets this.
     #[serde(skip)]
     pub(crate) prepared: bool,
+    /// The place is that of the message being answered. Only then may files
+    /// be read from a private thread. Only the engine sets this.
+    #[serde(skip)]
+    pub(crate) bound: bool,
 }
 
 impl Operation {

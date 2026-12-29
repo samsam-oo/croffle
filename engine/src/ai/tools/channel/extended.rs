@@ -108,6 +108,7 @@ fn op_from(
             String::new()
         };
         o.dm = d.dm;
+        o.bound = true;
     } else {
         o.channel = map
             .get("channel")

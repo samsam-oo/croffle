@@ -20,6 +20,7 @@ mod history;
 
 pub(crate) use directory::directory;
 pub(crate) use history::history;
+pub(super) use history::shared;
 
 use serde_json::{Value, json};
 

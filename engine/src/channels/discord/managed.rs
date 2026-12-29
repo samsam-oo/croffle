@@ -754,7 +754,12 @@ async fn place<'a>(link: &Link, c: &Connection, op: &'a Operation) -> Result<Pla
     match op.thread.as_deref() {
         None if !config.all_rooms => Ok(at(room)),
         Some(thread) if op.prepared || thread != op.message => {
-            link.thread(thread, room).await?;
+            let found = link.thread(thread, room).await?;
+            // People who see a room need not see its private threads.
+            let reads = matches!(op.op.as_str(), "attachments" | "read_file");
+            if reads && !op.bound && found["type"] == history::PRIVATE {
+                return Err(Fault::Forbidden);
+            }
             Ok(at(thread))
         }
         thread => {
@@ -836,10 +841,11 @@ impl Link {
             .ok_or(Fault::Unavailable)
     }
 
-    /// `Forbidden` unless `id` is a thread of `room`.
-    async fn thread(&self, id: &str, room: &str) -> Result<(), Fault> {
-        if parent(&self.channel(id).await?)? == Some(room) {
-            Ok(())
+    /// The thread `id`, `Forbidden` unless it is one of `room`.
+    async fn thread(&self, id: &str, room: &str) -> Result<Value, Fault> {
+        let thread = self.channel(id).await?;
+        if parent(&thread)? == Some(room) {
+            Ok(thread)
         } else {
             Err(Fault::Forbidden)
         }
@@ -861,7 +867,7 @@ impl Link {
                     }
                     found => found,
                 };
-                found.map_err(|_| fault)
+                found.map(drop).map_err(|_| fault)
             }
         }
     }

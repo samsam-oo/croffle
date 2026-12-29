@@ -32,7 +32,7 @@ const TIME_SHIFT: u32 = 22;
 /// it only refers to.
 const STARTER: u64 = 21;
 /// The type of a private thread.
-const PRIVATE: u64 = 12;
+pub(super) const PRIVATE: u64 = 12;
 /// Discord can report the thread without embedding its channel object.
 const HAS_THREAD: u64 = 1 << 5;
 

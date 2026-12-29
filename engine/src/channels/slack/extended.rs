@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 
+use super::managed::shared;
 use super::{Api, channel, escape, object, ok, timestamp};
 use crate::channels::commands::Operation;
 use crate::channels::platform::{File, MAX_BYTES};
@@ -73,6 +74,16 @@ fn thread_body(op: &Operation) -> Result<Value, Fault> {
         body["thread_ts"] = json!(thread);
     }
     Ok(body)
+}
+
+/// [`verify_message`] for a read of its files, never in a direct message
+/// other than the one being answered: the ID of a group's looks like a
+/// channel's.
+async fn verify_files(api: &Api, token: &str, op: &Operation) -> Result<Value, Fault> {
+    if !op.bound {
+        shared(api, token, checked_channel(op)?).await?;
+    }
+    verify_message(api, token, op).await
 }
 
 async fn verify_message(api: &Api, token: &str, op: &Operation) -> Result<Value, Fault> {
@@ -242,7 +253,7 @@ pub(crate) async fn platform_execute(
             Ok(json!({"files": ids}))
         }
         "attachments" => {
-            let reply = verify_message(&api, &s.token, op).await?;
+            let reply = verify_files(&api, &s.token, op).await?;
             let ts = required(op, "message")?;
             let files = reply
                 .get("messages")
@@ -430,7 +441,7 @@ pub(crate) async fn platform_read(
         .and_then(Value::as_str)
         .filter(|id| super::object(id, b"F"))
         .ok_or(Fault::Invalid)?;
-    let reply = verify_message(&api, &s.token, op).await?;
+    let reply = verify_files(&api, &s.token, op).await?;
     let ts = required(op, "message")?;
     let file = reply
         .get("messages")
@@ -487,6 +498,8 @@ mod tests {
         upload_url: String,
         fail_upload: bool,
         history: Value,
+        /// Whether the room is a group direct message.
+        group: bool,
     }
 
     async fn api_call(
@@ -511,6 +524,9 @@ mod tests {
                 json!({"ok":true,"file_id":format!("F{n:08}"),"upload_url":mock.upload_url})
             }
             "files.completeUploadExternal" => json!({"ok":true,"files":[]}),
+            "conversations.info" => json!({"ok": true, "channel": {
+                "id": "C0TESTROOM", "is_im": false, "is_mpim": mock.group,
+            }}),
             "conversations.history" | "conversations.replies" => mock.history.clone(),
             _ => json!({"ok":true}),
         };
@@ -539,6 +555,10 @@ mod tests {
     }
 
     async fn serve(history: Value, fail_upload: bool) -> (Mock, url::Url) {
+        serve_room(history, fail_upload, false).await
+    }
+
+    async fn serve_room(history: Value, fail_upload: bool, group: bool) -> (Mock, url::Url) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind mock");
@@ -550,6 +570,7 @@ mod tests {
             upload_url: format!("http://{addr}/upload/file"),
             fail_upload,
             history,
+            group,
         };
         let app = Router::new()
             .route("/api/{method}", get(api_call).post(api_call))
@@ -761,8 +782,32 @@ mod tests {
             .await;
         assert_eq!(result.err(), Some(Fault::Forbidden));
         let calls = mock.api.lock().expect("API lock");
-        assert_eq!(calls.len(), 1);
-        assert!(calls[0].2.contains("channel=C0TESTROOM"));
+        let methods: Vec<_> = calls.iter().map(|call| call.0.as_str()).collect();
+        assert_eq!(methods, ["conversations.info", "conversations.history"]);
+        assert!(calls[1].2.contains("channel=C0TESTROOM"));
         assert!(mock.uploads.lock().expect("upload lock").is_empty());
+    }
+
+    /// The ID of a group direct message looks like a channel's.
+    #[tokio::test]
+    async fn files_of_a_group_direct_message_are_not_read() {
+        let files = json!([{"id": "F00000001", "name": "private.txt", "size": 1}]);
+        let history = json!({
+            "ok": true, "messages": [{"ts": "1700000000.000200", "files": files}],
+        });
+        let (mock, url) = serve_room(history, false, true).await;
+        let (c, s) = (connection(), secrets());
+        let mut read = operation("read_file");
+        read.payload = Some(json!("F00000001"));
+        let (pool, list) = (pool(), operation("attachments"));
+        let listed = platform_execute(&pool, &c, &s, &list, Vec::new());
+        let listed = TEST_API.scope(url.clone(), listed).await;
+        assert_eq!(listed, Err(Fault::Forbidden));
+        let read = TEST_API
+            .scope(url, platform_read(&pool, &c, &s, &read))
+            .await;
+        assert_eq!(read.err(), Some(Fault::Forbidden));
+        let calls = mock.api.lock().expect("API lock");
+        assert!(calls.iter().all(|call| call.0 == "conversations.info"));
     }
 }
