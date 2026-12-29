@@ -17,7 +17,9 @@
 //! tab moves to another process, any one when it detaches. agent-browser
 //! attaches to a new tab after this connection and [`super::forms`] comes and
 //! goes, so new tabs get a second session behind agent-browser's, and an
-//! action's end restores what its connections wiped ([`Acting`]).
+//! action's end restores what its connections wiped ([`Acting`]). The live
+//! view's session gives the same values and has them restored when it leaves
+//! ([`super::watch`]).
 //!
 //! The connection asks for nothing about the bot's pages. Chrome names the
 //! URL of each new target; it is neither kept nor logged. Everything else
@@ -39,8 +41,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use url::Url;
 
-use super::Browser;
 use super::cdp::{Connection, endpoint};
+use super::{Browser, watch};
 
 const PLATFORM_ENV: &str = "CROFFLE_BROWSER_PLATFORM";
 /// Longest an action waits for the identity once its Chrome runs.
@@ -57,7 +59,7 @@ const SETTLED: Duration = Duration::from_millis(500);
 /// A page of Chromium's own. `navigator.userAgentData` exists only in secure
 /// contexts, which `about:blank` is not. agent-browser ignores such tabs.
 const OWN_PAGE: &str = "chrome://version/";
-const PAGE_OVERRIDE: &str = "Emulation.setUserAgentOverride";
+pub(super) const PAGE_OVERRIDE: &str = "Emulation.setUserAgentOverride";
 const BRANDS: &str = "navigator.userAgentData?.brands";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,6 +162,8 @@ fn native() -> &'static str {
 pub(super) struct Sidecar {
     /// Ends with `None` when Chrome closed the connection.
     task: Option<JoinHandle<Option<()>>>,
+    /// What it gives every page.
+    identity: Option<Arc<Value>>,
     acted: Arc<Notify>,
     failed: Option<Instant>,
 }
@@ -179,19 +183,31 @@ impl Drop for Acting {
 impl Sidecar {
     /// Before an action: starts the bot's Chrome on its blank page if it does
     /// not run and gives it the preset's identity. Does nothing without a
-    /// preset or while the connection stands.
-    pub(super) async fn ensure(&mut self, browser: &Browser, bot: i64) -> Acting {
+    /// preset or while the connection stands. `cast` learns what it found.
+    pub(super) async fn ensure(
+        &mut self,
+        browser: &Browser,
+        bot: i64,
+        cast: &watch::Cast,
+    ) -> Acting {
         let Some(preset) = Preset::from_env() else {
             return Acting(None);
         };
+        let mut found = None;
         self.attach(preset, LIMIT, async {
             // `get cdp-url` alone does not start the browser. If it cannot
             // start, the action finds the same and reports it.
             let commands = [json!(["tab", "list"]), json!(["get", "cdp-url"])];
-            let answers = browser.batch(bot, &commands, 2).await.ok()?;
-            endpoint(&answers[1])
+            let mut answers = browser.batch(bot, &commands, 2).await.ok()?;
+            let endpoint = endpoint(&answers[1])?;
+            found = Some((endpoint.clone(), super::tabs(&mut answers[0])));
+            Some(endpoint)
         })
         .await;
+        if let Some((endpoint, tabs)) = found {
+            cast.found(endpoint, tabs, None);
+            cast.identify(self.identity.clone(), &self.acted);
+        }
         Acting(Some(self.acted.clone()))
     }
 
@@ -220,6 +236,7 @@ impl Sidecar {
             return;
         };
         self.failed = None;
+        self.identity = Some(Arc::new(identity.clone()));
         let (landed, wait) = oneshot::channel();
         self.task = Some(tokio::spawn(chrome.serve(
             identity,

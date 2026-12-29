@@ -73,6 +73,9 @@ pub const DEFAULT_SCOPES: u32 = if cfg!(target_os = "macos") {
 /// Node tool tasks served at once per link; more get a "node busy" error.
 /// Requests to MCP servers have limits of their own.
 pub const MAX_TASKS: usize = 4;
+/// Live views of a browser answered at once per link, beside those. They wait
+/// about a second each and must not keep tasks out.
+pub const MAX_WATCHES: usize = 16;
 /// Shortest and longest wait before reconnecting after a failure.
 pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
@@ -1027,6 +1030,7 @@ async fn serve(
 ) -> Outcome {
     let mut screen = Screen::new(tx.clone());
     let slots = Arc::new(Semaphore::new(MAX_TASKS));
+    let watches = Arc::new(Semaphore::new(MAX_WATCHES));
     let relay = Relay::new(&config.root, &config.programs, effective);
     // Dropped with the link, which ends every task and MCP session of it.
     let mut tasks = JoinSet::new();
@@ -1069,7 +1073,12 @@ async fn serve(
                 if relay.serve(frame.id, &frame.text, &tx, &mut tasks) {
                     continue;
                 }
-                let Ok(permit) = Arc::clone(&slots).try_acquire_owned() else {
+                let slots = if crate::mcp::watches(&frame.text) {
+                    &watches
+                } else {
+                    &slots
+                };
+                let Ok(permit) = Arc::clone(slots).try_acquire_owned() else {
                     // Dropped when the queue is full; the engine times out.
                     let _ = tx.try_send(reply(frame.id, busy(frame.id), Vec::new()));
                     continue;

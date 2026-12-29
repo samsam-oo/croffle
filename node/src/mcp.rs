@@ -52,8 +52,8 @@
 //! messages are fixed strings. The `browser` actions `snapshot`, `read`, and
 //! `observe` answer in pages of at most 20 KiB that are never clipped. Only a successful `computer_observe` capture
 //! (`screenshot`, `get_window_state` unless asked for the tree alone, or
-//! `zoom`) and the `browser` actions `frame` and `screenshot` also yield an
-//! image: raw PNG or JPEG bytes of at most [`MAX_IMAGE`], carried beside the
+//! `zoom`) and the `browser` actions `frame`, `screenshot`, and, if there is a
+//! new picture, `watch` also yield an image: raw PNG or JPEG bytes of at most [`MAX_IMAGE`], carried beside the
 //! response, never inside it.
 
 mod browser;
@@ -142,6 +142,16 @@ pub async fn handle_browser(request: &[u8]) -> Response {
         }
     };
     encode(ID, answer.await)
+}
+
+/// Whether `request` waits for the live view of a browser, which costs
+/// nothing but time. Every such request is short.
+pub(crate) fn watches(request: &str) -> bool {
+    request.len() <= 512
+        && serde_json::from_str::<Value>(request).is_ok_and(|request| {
+            let params = &request["params"];
+            params["name"] == "browser" && params["arguments"]["action"]["type"] == "watch"
+        })
 }
 
 async fn respond(
@@ -270,7 +280,8 @@ impl Answer {
     }
 
     /// The answer to a successful browser action `kind`. `frame` and
-    /// `screenshot` must carry a valid image; no other action carries one.
+    /// `screenshot` must carry a valid image and `watch` may; no other action
+    /// carries one.
     fn browsed(kind: &str, text: String, image: Vec<u8>) -> Self {
         if matches!(kind, "snapshot" | "read" | "observe") {
             return Self::Tool {
@@ -280,14 +291,14 @@ impl Answer {
                 limit: MAX_MESSAGE,
             };
         }
-        if !matches!(kind, "frame" | "screenshot") {
+        if !matches!(kind, "frame" | "screenshot" | "watch") {
             return Self::text(Reply { text, error: false });
         }
-        if image_mime(&image).is_none() {
+        if image_mime(&image).is_none() && !(kind == "watch" && image.is_empty()) {
             return Self::failure("the browser returned no valid image");
         }
         // The viewer parses this text, so it must not be clipped.
-        if kind == "frame" && text.len() > MAX_TOOL_TEXT {
+        if kind != "screenshot" && text.len() > MAX_TOOL_TEXT {
             return Self::failure("the browser state is too large");
         }
         Self::Tool {
@@ -1191,6 +1202,25 @@ mod tests {
     }
 
     #[test]
+    fn a_live_view_is_known_by_its_request_and_never_offered() {
+        let call = |name: &str, kind: &str| {
+            let action = json!({"type": kind, "seen": "1.2.3"});
+            tools_call(name, json!({"bot_id": 1, "action": action})).to_string()
+        };
+        assert!(watches(&call("browser", "watch")));
+        for other in [
+            call("browser", "frame"),
+            call("computer", "watch"),
+            "watch".to_owned(),
+            json!({"text": call("browser", "watch")}).to_string(),
+        ] {
+            assert!(!watches(&other), "{other}");
+        }
+        let kinds = browser_schema()["oneOf"].to_string();
+        assert!(kinds.contains("\"open\"") && !kinds.contains("\"watch\""));
+    }
+
+    #[test]
     fn only_browser_captures_carry_a_valid_image() {
         let browsed =
             |kind, text: &str, image| tool_answer(Answer::browsed(kind, text.to_owned(), image));
@@ -1222,6 +1252,15 @@ mod tests {
             let text = sent["result"]["content"][0]["text"].as_str();
             assert_eq!(text == Some(long.as_str()), whole, "{kind}");
         }
+        assert_eq!(
+            browsed("watch", "{}", png()),
+            ("{}".to_owned(), false, png())
+        );
+        assert_eq!(
+            browsed("watch", "{}", Vec::new()),
+            ("{}".to_owned(), false, Vec::new())
+        );
+        assert!(browsed("watch", "{}", b"GIF89a".to_vec()).1);
         // A frame's JSON is refused rather than clipped into invalid JSON.
         let (_, error, image) = browsed("frame", &"x".repeat(MAX_TOOL_TEXT + 1), png());
         assert!(error && image.is_empty());

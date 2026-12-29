@@ -30,6 +30,9 @@
 //! seen the page before, and else its first page. It gives the page a moment
 //! to react; `wait` is for anything slower. See the module [`observe`].
 //!
+//! `watch` is the live view: it answers as soon as the page looks different,
+//! also while another action runs. See the module [`watch`].
+//!
 //! `zoom` is for a viewer in control: it changes the page's resolution, which
 //! the bot's next look sets back. See the module [`zoom`].
 //!
@@ -53,6 +56,7 @@ mod identity;
 mod observe;
 mod page;
 mod wait;
+mod watch;
 mod zoom;
 
 use std::borrow::Cow;
@@ -257,6 +261,8 @@ struct Turn {
     /// Held while commands run. An action that only lets time pass gives it
     /// back meanwhile, so that the live view keeps moving.
     state: tokio::sync::Mutex<State>,
+    /// The live view, which waits for neither.
+    cast: watch::Cast,
 }
 
 static TURNS: Mutex<BTreeMap<i64, Arc<Turn>>> = Mutex::new(BTreeMap::new());
@@ -267,12 +273,16 @@ pub(super) fn configured() -> bool {
 }
 
 /// Runs one action in the browser of bot `bot_id`, starting it if needed.
-/// Returns the text and, for `frame` and `screenshot`, a JPEG.
+/// Returns the text and, for `frame`, `screenshot`, and `watch`, a JPEG.
 pub(super) async fn run(
     bot_id: i64,
     action: &Value,
     default_browser: bool,
 ) -> Result<(String, Vec<u8>), &'static str> {
+    if let Some(seen) = action.as_object().and_then(watch::request) {
+        let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
+        return browser.watch(bot_id, seen?, &turn(bot_id)).await;
+    }
     let action = Action::parse(action, default_browser)?;
     let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
     browser.run(bot_id, &action, LIMIT).await
@@ -285,8 +295,8 @@ pub(super) async fn submit_secrets(
 ) -> Result<&'static str, &'static str> {
     let request = forms::submission(arguments)?;
     let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
-    timeout(LIMIT, async {
-        let turn = turn(request.bot);
+    let turn = turn(request.bot);
+    let done = timeout(LIMIT, async {
         let _order = turn.order.lock().await;
         let mut state = turn.state.lock().await;
         let review = forms::Review::claim(&mut state.review, request.binding)?;
@@ -296,7 +306,9 @@ pub(super) async fn submit_secrets(
         browser.submit(request, review).await
     })
     .await
-    .map_err(|_| SLOW)?
+    .unwrap_or(Err(SLOW));
+    turn.cast.ended(false);
+    done
 }
 
 fn turn(bot: i64) -> Arc<Turn> {
@@ -310,6 +322,14 @@ fn turn(bot: i64) -> Arc<Turn> {
 
 /// Closes every browser this node started, so Chrome saves its cookies.
 pub(super) async fn close_all() {
+    let turns: Vec<_> = {
+        let turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.values().cloned().collect()
+    };
+    // A live view would start its browser again.
+    for turn in turns {
+        turn.cast.close().await;
+    }
     if let Some(browser) = Browser::from_env()
         && browser.run_dir.is_dir()
     {
@@ -585,7 +605,7 @@ struct Answer {
     error: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Tab {
     #[serde(rename = "tabId")]
     id: String,
@@ -600,6 +620,7 @@ struct Tab {
 }
 
 /// The configured agent-browser.
+#[derive(Clone)]
 struct Browser {
     program: PathBuf,
     profiles: PathBuf,
@@ -644,7 +665,7 @@ impl Browser {
         limit: Duration,
     ) -> Result<(String, Vec<u8>), &'static str> {
         let turn = turn(bot);
-        timeout(limit, async {
+        let done = timeout(limit, async {
             let _order = match action {
                 Action::Frame => None,
                 _ => Some(turn.order.lock().await),
@@ -652,7 +673,20 @@ impl Browser {
             self.perform(bot, action, &turn).await
         })
         .await
-        .map_err(|_| SLOW)?
+        .unwrap_or(Err(SLOW));
+        if !matches!(
+            action,
+            Action::Frame
+                | Action::Screenshot
+                | Action::Snapshot { .. }
+                | Action::Read { .. }
+                | Action::Observe { .. }
+                | Action::Tabs
+                | Action::Wait(_)
+        ) {
+            turn.cast.ended(done.is_ok());
+        }
+        done
     }
 
     /// Takes the bot's state, for running commands, and has the identity in
@@ -663,7 +697,7 @@ impl Browser {
         turn: &'a Turn,
     ) -> (MutexGuard<'a, State>, identity::Acting) {
         let mut state = turn.state.lock().await;
-        let acting = state.identity.ensure(self, bot).await;
+        let acting = state.identity.ensure(self, bot, &turn.cast).await;
         (state, acting)
     }
 
@@ -874,7 +908,9 @@ impl Browser {
 
     async fn tabs(&self, bot: i64) -> Result<Vec<Tab>, &'static str> {
         let [mut list] = self.look(bot, json!(["tab", "list"])).await?;
-        Ok(tabs(&mut list))
+        let tabs = tabs(&mut list);
+        turn(bot).cast.listed(&tabs, None);
+        Ok(tabs)
     }
 
     /// Runs `commands`. Returns their results and where the browser is now:
@@ -901,6 +937,7 @@ impl Browser {
         {
             tab.title = title;
         }
+        turn(bot).cast.listed(&tabs, answers.get(1));
         let state = whereabouts(&mut tabs, answers.get(1), guard);
         Ok((results, state))
     }
@@ -1488,7 +1525,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    mod commands {
+    pub(super) mod commands {
         use std::os::unix::fs::PermissionsExt;
 
         use tempfile::TempDir;
@@ -1503,13 +1540,13 @@ mod tests {
 
         /// A stand-in for agent-browser. Its n-th run records its input as
         /// `input<n>`, runs `body`, and prints `answer<n>`.
-        struct Fake {
-            dir: TempDir,
-            browser: Browser,
+        pub(in super::super) struct Fake {
+            pub(in super::super) dir: TempDir,
+            pub(in super::super) browser: Browser,
         }
 
         impl Fake {
-            fn new(body: &str, answers: &[String]) -> Self {
+            pub(in super::super) fn new(body: &str, answers: &[String]) -> Self {
                 let dir = tempfile::tempdir().expect("temporary directory");
                 let program = dir.path().join("agent-browser");
                 let script = format!(

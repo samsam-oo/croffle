@@ -1,7 +1,7 @@
 //! The connection for fixed debugger requests to a bot's own Chrome, over the
-//! loopback endpoint that agent-browser's Chrome has anyway, as
-//! [`super::identity`] keeps one. Nothing from outside chooses a request, and
-//! nothing that Chrome says is logged.
+//! loopback endpoint that agent-browser's Chrome has anyway. [`super::identity`]
+//! and [`super::watch`] each keep one connection. Nothing from outside chooses
+//! a request, and nothing that Chrome says is logged.
 
 use std::net::Ipv4Addr;
 
@@ -9,7 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::Value;
 use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{WebSocketStream, client_async};
 use url::Url;
 
@@ -45,6 +45,7 @@ impl Connection {
     pub(super) async fn open(endpoint: &Url) -> Option<Self> {
         let address = (Ipv4Addr::LOCALHOST, endpoint.port()?);
         let stream = TcpStream::connect(address).await.ok()?;
+        stream.set_nodelay(true).ok()?;
         let (socket, _) = client_async(endpoint.as_str(), stream).await.ok()?;
         Some(Self { socket, sent: 0 })
     }
@@ -71,10 +72,17 @@ impl Connection {
     /// The next answer or event, or `None` when the connection is gone.
     pub(super) async fn next(&mut self) -> Option<Value> {
         loop {
-            if let Message::Text(text) = self.socket.next().await?.ok()?
-                && let Ok(message) = serde_json::from_str(&text)
-            {
+            if let Ok(message) = serde_json::from_str(&self.receive().await?) {
                 return Some(message);
+            }
+        }
+    }
+
+    /// [`Connection::next`] as it came. Giving up on it loses nothing.
+    pub(super) async fn receive(&mut self) -> Option<Utf8Bytes> {
+        loop {
+            if let Message::Text(text) = self.socket.next().await?.ok()? {
+                return Some(text);
             }
         }
     }

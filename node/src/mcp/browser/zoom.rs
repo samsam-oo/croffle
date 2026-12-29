@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::{Action, Browser, State};
+use super::{Action, Browser, State, turn};
 
 /// The zooms in percent, the same closed list as in the engine and the app.
 pub(super) const ZOOMS: [u64; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
@@ -106,10 +106,14 @@ impl Browser {
         let frame = state.frame.as_ref();
         let frame = frame.and_then(|(_, picture)| jpeg_size(picture));
         state.zoom.measure(frame);
+        state
+            .zoom
+            .measure(turn(bot).cast.picture(jpeg_size).flatten());
         state.zoom.changed = true;
         let size = state.zoom.size(percent);
         let command = json!(["set", "viewport", size.0.to_string(), size.1.to_string()]);
         let (_, answer) = self.act(bot, vec![command], &state.guard).await?;
+        turn(bot).cast.resized(size);
         // The pointer may rest outside the page now.
         state.pointed = false;
         state.zoom.percent = Some(percent);
