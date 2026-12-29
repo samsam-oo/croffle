@@ -1,13 +1,4 @@
-import {
-  ArrowDown,
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  Copy,
-  Link2,
-  MessageSquareQuote,
-  TextSelect,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react";
 import {
   Fragment,
   memo,
@@ -30,7 +21,6 @@ import {
   PRIMARY_TITLE,
   useLive,
   type Bot,
-  type ChatEvent,
   type ChatRoom,
   type Engine,
   type PendingSend,
@@ -51,14 +41,8 @@ import {
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { SecretRequest } from "../vault/SecretRequest";
-import { Button, cn, useParked, useQuickActions } from "../../ui";
+import { Button, cn, useParked } from "../../ui";
 import { actorName } from "./actors";
-import {
-  anchorShift,
-  captureAnchors,
-  restoreAnchors,
-  type Anchor,
-} from "./anchor";
 import { settleArchive } from "./archive";
 import { trackPaneSize } from "./paneSize";
 import { ApprovalCard } from "./ApprovalCard";
@@ -83,7 +67,7 @@ import { answering, ChatGuests } from "./guests";
 import { dayBreaks, dayKey } from "./days";
 import { Kept, KeptList } from "./kept";
 import { Lane } from "./Lane";
-import { messageAt } from "./linked";
+import { messageAt, whileMarked } from "./linked";
 import {
   addresseesOf,
   membersOf,
@@ -92,6 +76,13 @@ import {
   shownMentions,
   type Participant,
 } from "./mention";
+import {
+  EmptyLog,
+  JumpToLatest,
+  LogArea,
+  LogFoot,
+  MessageLog,
+} from "./MessageLog";
 import { FieldDock } from "./MessageField";
 import { MessageRow, Sender } from "./MessageRow";
 import { MessageSkeleton } from "./MessageSkeleton";
@@ -103,13 +94,6 @@ import { ReceiptTime } from "./ReceiptTime";
 import { Receipts } from "./receipts";
 import { Reply } from "./Reply";
 import type { ChatHistories } from "./histories";
-import {
-  bottomGap,
-  EndFollower,
-  endOf,
-  nearEnd,
-  pendingScroll,
-} from "./followEnd";
 import { ImageGallery } from "./ImageGallery";
 import { GroupLeads, RowGroups, rowsOf, type RowView } from "./rows";
 import { NotSent, Sending } from "./SendState";
@@ -123,10 +107,12 @@ import {
   type Notice,
 } from "./timeline";
 import { ToolCallGroup } from "./ToolCall";
-import { handoffText, providerNames, reveal } from "./text";
+import { handoffText, providerNames } from "./text";
 import { useChatHistory } from "./useChatHistory";
 import { useLatestRows } from "./useLatestRows";
-import { useMessageLink } from "./useMessageLink";
+import { useLogPages } from "./useLogPages";
+import { askKey, useMessageLog } from "./useMessageLog";
+import { useMessageActions } from "./useMessageActions";
 import { UserMessage } from "./UserMessage";
 
 /**
@@ -146,24 +132,9 @@ const activityStates: Readonly<
   waiting: { label: "Needs approval", dot: "bg-waiting" },
 };
 
-/** Distance from an end of the log for filling, paging down and short logs. */
-const EDGE = 160;
-
-/**
- * How long after a reply ends its last words may still be flowing in, with
- * what shows below them, in milliseconds.
- */
-const TRAIL = 1000;
-
-/** How long the message a link opened stays marked once in sight, in milliseconds. */
-const LINK_MARKED = 4000;
-
 const NONE_CLIPPED: ReadonlySet<string> = new Set();
 const NO_SHOTS: ReadonlyMap<string, Shot> = new Map();
 const NONE_SENT: readonly PendingSend[] = [];
-
-/** The key of an open question among those of the log's entries. */
-const askKey = ({ request_id: id }: AskRequest) => `ask:${id}`;
 
 /** The message a link asked for, or none, as this chat last opened it. */
 interface Visit {
@@ -174,64 +145,6 @@ interface Visit {
   readonly opened: boolean;
   /** `done` once the message is no longer marked, or was given up on. */
   readonly stage: "seeking" | "found" | "done";
-}
-
-/**
- * Pixels between the bottom of the view and the latest there is to read: the
- * first open question, however long its card, or else the end of the log.
- * Not positive while that question is in view, which nothing may cover.
- */
-function latestGap(element: HTMLElement): number {
-  const ask = element.querySelector('[data-slot="ask"]');
-  return ask === null
-    ? bottomGap(element)
-    : ask.getBoundingClientRect().top -
-        element.getBoundingClientRect().top -
-        element.clientHeight;
-}
-
-/** The runway is room to scroll, not loaded history. */
-function runwayHeight(runway: HTMLElement | null): number {
-  return runway?.getBoundingClientRect().height ?? 0;
-}
-
-/** How much real content could scroll without paging buttons sharing the pane. */
-function scrollRange(element: HTMLElement, runway: number): number {
-  const pane = element.parentElement?.clientHeight ?? 0;
-  const content = Math.ceil(element.scrollHeight - runway);
-  return content - Math.max(element.clientHeight, pane);
-}
-
-/** Look ahead only as the reader scrolls up, not on opening or filling. */
-function nearStart(
-  element: HTMLElement,
-  runway: HTMLElement | null,
-  scrolling = false,
-): boolean {
-  const edge =
-    scrolling && runway !== null
-      ? Math.max(EDGE, 1.5 * element.clientHeight)
-      : EDGE;
-  return element.scrollTop - runwayHeight(runway) < edge;
-}
-
-/** How much of the view's top lies under the chat's header, in pixels. */
-function covered(scroller: HTMLElement): number {
-  return Number.parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
-}
-
-/**
- * Scrolls `entry` to the middle of the view below the header, or to its start
- * when taller than that.
- */
-function center(scroller: HTMLElement, entry: Element) {
-  const { top, height } = entry.getBoundingClientRect();
-  const start = covered(scroller);
-  scroller.scrollTop +=
-    top -
-    scroller.getBoundingClientRect().top -
-    start -
-    Math.max(0, (scroller.clientHeight - start - height) / 2);
 }
 
 /**
@@ -355,6 +268,59 @@ function sameAuthor(
 /** Whether a message with images has a caption to show. */
 function worded({ text }: { readonly text: string }): boolean {
   return text.trim() !== "";
+}
+
+/**
+ * A short greeting in an empty chat, replayed for each: the group's first
+ * bots, lead first, wave in turn; a direct chat's bot is typing a hello.
+ */
+function Greeting({
+  bot,
+  participants,
+}: {
+  readonly bot: Bot;
+  readonly participants: readonly Participant[] | undefined;
+}) {
+  return (
+    <span
+      data-slot="chat-greeting"
+      aria-hidden="true"
+      className="relative flex"
+    >
+      {participants === undefined ? (
+        <>
+          <BotAvatar name={bot.name} botId={bot.id} size="lg" />
+          <span
+            className="
+              absolute -top-3 -right-5 flex gap-1 rounded-full rounded-bl-sm
+              bg-bubble-other px-2 py-2 shadow-sm
+            "
+          >
+            {[0, 1, 2].map((dot) => (
+              <span
+                key={dot}
+                className="
+                  h-1 w-1 chat-greeting rounded-full bg-muted-foreground
+                "
+              />
+            ))}
+          </span>
+        </>
+      ) : (
+        <span className="flex gap-2">
+          {participants.slice(0, 3).map((participant) => (
+            <span key={participant.id} className="flex chat-greeting">
+              <BotAvatar
+                name={participant.name || "Unknown bot"}
+                botId={participant.id}
+                size="lg"
+              />
+            </span>
+          ))}
+        </span>
+      )}
+    </span>
+  );
 }
 
 function StatusLine({ status }: { readonly status: ActivityState }) {
@@ -1046,57 +1012,6 @@ export function Conversation({
   const trigger = useRef<HTMLButtonElement>(null);
   const wide = useWide();
   const profiles = useContext(ProfileContext);
-  const scroller = useRef<HTMLDivElement>(null);
-  const runway = useRef<HTMLDivElement>(null);
-  const log = useRef<HTMLDivElement>(null);
-  const list = useRef<HTMLOListElement>(null);
-  const latestSend = useRef<HTMLLIElement | null>(null);
-  const onSendMount = useCallback((entry: HTMLLIElement | null) => {
-    if (entry !== null) latestSend.current = entry;
-  }, []);
-  const following = useRef(true);
-  const [follower] = useState(() => new EndFollower());
-  // Until when the end moves away bit by bit, as a reply is written; until
-  // when what moves it is a send, which also changes the message field; and
-  // whether this chat's end was reached before, so nothing moves on opening.
-  const flowing = useRef(0);
-  const sending = useRef(0);
-  const settled = useRef(false);
-  // The entries at the top of the view, kept in place when others come or go.
-  const anchors = useRef<readonly Anchor[]>([]);
-  const shownKeys = useRef<readonly string[]>([]);
-  const lastTop = useRef(0);
-  // Where its end was then. A reader near that is to see what came in since,
-  // however tall it is.
-  const lastEnd = useRef(0);
-  // The view's size as last followed or corrected; null before the first time.
-  const fitted = useRef<{
-    readonly width: number;
-    readonly height: number;
-  } | null>(null);
-  // Filling space never moves the window away from its latest messages.
-  // A button steps one page only; scrolling can keep going in that direction.
-  const heading = useRef<"fill" | "older" | "newer" | null>("fill");
-  const [short, setShort] = useState(false);
-  // A folded page can add no height at all, even at the end of the runway.
-  const [stalled, setStalled] = useState(false);
-  // The events shown when more was last asked for: one view asks only once.
-  const asked = useRef<readonly ChatEvent[] | null>(null);
-  // Asked back to the latest messages, which may still have to load.
-  const jumping = useRef(false);
-  // The message the address names, and whether the log has yet to go to it.
-  const named = useRef<bigint | string | null>(null);
-  const landing = useRef(false);
-  // That message once gone to, kept in the middle while the layout around it
-  // settles, until the reader scrolls or its mark goes; with the heights it
-  // was centered at, which tell a scroll by the reader from one by layout.
-  const centered = useRef<{
-    readonly key: string;
-    readonly view: number;
-    readonly content: number;
-  } | null>(null);
-  // A correction alone must not ask again, even when a page adds no height.
-  const armed = useRef({ older: true, newer: true });
   const [receipts] = useState(() => new Receipts());
   const [leads] = useState(() => new GroupLeads());
   // What each event makes anew goes through these, for the rows' sake.
@@ -1114,8 +1029,6 @@ export function Conversation({
     keys: new Kept<readonly string[]>(),
     groups: new RowGroups(),
   }));
-  const [awayFrom, setAwayFrom] = useState<bigint | null>(null);
-  const away = awayFrom === bot.sessionId;
   const title = room?.title ?? bot.name;
   const bots = useMemo(() => kept.bots.of(engine.bots), [kept, engine.bots]);
   // Whom a message can name, the chat's bots first. Not from the whole room,
@@ -1345,7 +1258,7 @@ export function Conversation({
   const veiled = opening && !visit.opened;
   const question =
     destination?.kind === "question" && destination.target !== null
-      ? `ask:${destination.target}`
+      ? askKey(destination.target)
       : null;
   const linkedKey = linked?.key ?? question;
   const goal = linkCursor ?? question;
@@ -1424,7 +1337,7 @@ export function Conversation({
           ...(breaks.has(key) ? [dayKey(key)] : []),
           key,
         ]),
-        ...(asksShown ? asks.map(askKey) : []),
+        ...(asksShown ? asks.map(({ request_id: id }) => askKey(id)) : []),
       ]),
     [kept, rows, breaks, asks, asksShown],
   );
@@ -1482,92 +1395,31 @@ export function Conversation({
     models: group || target !== bot ? undefined : models,
   });
   const composer = useRef<ComposerHandle>(null);
-  const { open: openActions, menu: actionsMenu } = useQuickActions();
-  const { copyLink, feedback: linkFeedback } = useMessageLink();
   // The log as shown, for what a row asks of it only once it is pressed.
   const pressed = useRef({ items, events: history.events });
   useLayoutEffect(() => {
     pressed.current = { items, events: history.events };
   }, [items, history.events]);
-  const openMessageActions = useCallback(
-    (event: MessageMenuEvent, shown: string, entry: string) => {
-      // A long press takes the place of the browser's own, which selects text.
-      const held = "touches" in event ? event.currentTarget : null;
-      openActions(event, () => {
-        // The Markdown as written, with leading mentions named and hidden
-        // characters spelled out as code points the way the bubble shows them.
-        const text = reveal(shown)
-          .map((segment) => (segment.hidden ? segment.code : segment.text))
-          .join("");
-        // Of two parts of a cut reply that read as the same cursor, the link
-        // would open the later one: the other has none.
-        const cursor = BigInt(entry);
-        const { items: all, events } = pressed.current;
-        const own =
-          !isPendingId(cursor) && messageAt(all, events, cursor)?.key === entry;
-        return [
-          { label: "Copy message", icon: Copy, copy: text },
-          ...(own
-            ? [
-                {
-                  label: "Copy message link",
-                  icon: Link2,
-                  onSelect: () => {
-                    copyLink(messageUrl(bot.sessionId, cursor));
-                  },
-                },
-              ]
-            : []),
-          ...(held === null
-            ? []
-            : [
-                {
-                  label: "Select text",
-                  icon: TextSelect,
-                  onSelect: () => {
-                    // Out of the message field first: while it has the focus,
-                    // the browser may not treat the selection as the page's.
-                    held.focus({ preventScroll: true });
-                    document.getSelection()?.selectAllChildren(held);
-                  },
-                },
-              ]),
-          {
-            label: "Quote reply",
-            icon: MessageSquareQuote,
-            onSelect: () => {
-              composer.current?.quote(text);
-            },
-          },
-        ];
-      });
+  const urlOf = useCallback(
+    (entry: string) => {
+      // Of two parts of a cut reply that read as the same cursor, the link
+      // would open the later one: the other has none.
+      const cursor = BigInt(entry);
+      const { items: all, events } = pressed.current;
+      return !isPendingId(cursor) &&
+        messageAt(all, events, cursor)?.key === entry
+        ? messageUrl(bot.sessionId, cursor)
+        : null;
     },
-    [openActions, copyLink, bot.sessionId],
+    [bot.sessionId],
   );
-
-  const { retrySend, discardSend } = engine;
-  const resending = useMemo<Resending>(() => {
-    // The button goes away; the log keeps the keyboard's place.
-    const leave = () => {
-      scroller.current?.focus({ preventScroll: true });
-    };
-    return {
-      online,
-      retry: ({ id }) => {
-        void retrySend?.(id);
-        leave();
-      },
-      edit: (message) => {
-        if (composer.current?.restore(message) === true) {
-          discardSend?.(message.id);
-        }
-      },
-      discard: ({ id }) => {
-        discardSend?.(id);
-        leave();
-      },
-    };
-  }, [online, retrySend, discardSend]);
+  const onQuote = useCallback((text: string) => {
+    composer.current?.quote(text);
+  }, []);
+  const { open: openMessageActions, overlays } = useMessageActions({
+    urlOf,
+    onQuote,
+  });
 
   const { confirmed } = engine;
   const groups = useMemo(() => {
@@ -1599,45 +1451,6 @@ export function Conversation({
       }),
     );
   }, [kept, rows, items, breaks, confirmed, sent, group, speaker, bot]);
-  const shared = useMemo<LogProps>(
-    () => ({
-      bot,
-      speaker,
-      nameOf,
-      labels,
-      places,
-      group,
-      participants,
-      mentionable,
-      accounts: accountLabels,
-      engine: source,
-      cutoff,
-      arrivals,
-      onSendMount,
-      receipts,
-      clipped,
-      onQuickActions: openMessageActions,
-    }),
-    [
-      bot,
-      speaker,
-      nameOf,
-      labels,
-      places,
-      group,
-      participants,
-      mentionable,
-      accountLabels,
-      source,
-      cutoff,
-      arrivals,
-      onSendMount,
-      receipts,
-      clipped,
-      openMessageActions,
-    ],
-  );
-
   const lastAsk = asks.at(-1);
   const submitAsk = async (submission: Submission) => {
     if (asking === undefined || !online) {
@@ -1679,117 +1492,103 @@ export function Conversation({
   // An empty chat reads from the top; it follows the end only once there is
   // a message to show there, and none a link asked for still to come.
   const pinBottom = (items.length > 0 || asks.length > 0) && !veiled;
-  const pinned = useRef(pinBottom);
-
-  useEffect(() => {
-    pinned.current = pinBottom;
-  }, [pinBottom]);
-
-  // Behind a message sent and a reply being written, the thread glides to its
-  // end. What was read stays put first, so rows that came or went above never
-  // add to the way there, and rows that a thread shorter than the view pushed
-  // up do.
-  const followEnd = useCallback(
-    (
-      element: HTMLElement,
-      shown: readonly string[],
-      { smooth = true, pushed = false } = {},
-    ) => {
-      const now = performance.now();
-      const view = fitted.current;
-      const soft =
-        smooth &&
-        settled.current &&
-        (follower.running || now < flowing.current || now < sending.current) &&
-        view?.width === element.clientWidth &&
-        (view.height === element.clientHeight || now < sending.current);
-      const rows = list.current;
-      const shift =
-        rows !== null && (soft || follower.running)
-          ? anchorShift(element, rows.children, shown, anchors.current)
-          : 0;
-      settled.current = true;
-      follower.follow(element, rows, soft, { shift, pushed });
-    },
-    [follower],
+  const { pages, stalled, step, retry } = useLogPages({
+    history,
+    joining,
+    waiting: seeking === "loading",
+  });
+  const log = useMessageLog({
+    chat: bot.sessionId,
+    keys,
+    blank,
+    pin: pinBottom,
+    goal,
+    linkedKey,
+    writing: watching && reply !== null,
+    joining,
+    showEarlier,
+    pages,
+  });
+  const { short, away, onSendMount, focus: focusLog, list } = log;
+  const shared = useMemo<LogProps>(
+    () => ({
+      bot,
+      speaker,
+      nameOf,
+      labels,
+      places,
+      group,
+      participants,
+      mentionable,
+      accounts: accountLabels,
+      engine: source,
+      cutoff,
+      arrivals,
+      onSendMount,
+      receipts,
+      clipped,
+      onQuickActions: openMessageActions,
+    }),
+    [
+      bot,
+      speaker,
+      nameOf,
+      labels,
+      places,
+      group,
+      participants,
+      mentionable,
+      accountLabels,
+      source,
+      cutoff,
+      arrivals,
+      onSendMount,
+      receipts,
+      clipped,
+      openMessageActions,
+    ],
   );
 
-  // Tells whether the reader is at the end, from how far the log `moved` since
-  // it was last looked at, and returns how much of that was their doing. If it
-  // `changed` its size meanwhile, a moment of being shorter may have taken it
-  // up, which WebKit lets show between two frames and even within a commit:
-  // that was no reader, unless there was an input to go up.
-  const heed = useCallback(
-    (element: HTMLElement, moved: number, changed: boolean): number => {
-      if (moved < 0 && changed && following.current && !follower.leaving) {
-        return 0;
-      }
-      follower.giveWay(moved);
-      const gap = lastEnd.current - lastTop.current - moved;
-      following.current =
-        !follower.turned &&
-        !history.newer &&
-        centered.current === null &&
-        (nearEnd(element, gap) || (moved === 0 && following.current));
-      return moved;
-    },
-    [follower, history.newer],
+  const stepOnce = (direction: "older" | "newer") => {
+    log.release();
+    step(direction);
+    focusLog();
+  };
+  const { retrySend, discardSend } = engine;
+  const resending = useMemo<Resending>(() => {
+    // The button goes away; the log keeps the keyboard's place.
+    const leave = () => {
+      focusLog();
+    };
+    return {
+      online,
+      retry: ({ id }) => {
+        void retrySend?.(id);
+        leave();
+      },
+      edit: (message) => {
+        if (composer.current?.restore(message) === true) {
+          discardSend?.(message.id);
+        }
+      },
+      discard: ({ id }) => {
+        discardSend?.(id);
+        leave();
+      },
+    };
+  }, [online, retrySend, discardSend, focusLog]);
+
+  useEffect(
+    () =>
+      visit.stage === "found"
+        ? whileMarked(() => {
+            setVisit((now) =>
+              now === visit ? { ...now, stage: "done" } : now,
+            );
+          })
+        : undefined,
+    [visit],
   );
-
-  const step = (direction: "older" | "newer") => {
-    centered.current = null;
-    heading.current = null;
-    armed.current = { older: true, newer: true };
-    asked.current = history.events;
-    if (direction === "older") {
-      history.loadOlder();
-    } else {
-      history.loadNewer();
-    }
-    scroller.current?.focus({ preventScroll: true });
-  };
-
-  const jumpToLatest = () => {
-    centered.current = null;
-    heading.current = "fill";
-    armed.current = { older: true, newer: true };
-    asked.current = null;
-    setAwayFrom(null);
-    const element = scroller.current;
-    if (history.newer) {
-      // Followed once the latest messages take their place.
-      jumping.current = true;
-      history.jumpToLatest();
-    } else if (element !== null) {
-      following.current = true;
-      settled.current = true;
-      follower.follow(element, list.current, true);
-      lastTop.current = element.scrollTop;
-      lastEnd.current = endOf(element);
-    }
-  };
-
-  // Marked for a while from when the page is in sight: a link may open in a
-  // background tab.
-  useEffect(() => {
-    if (visit.stage !== "found") {
-      return;
-    }
-    let timer: number | undefined;
-    const start = () => {
-      if (timer === undefined && document.visibilityState !== "hidden") {
-        timer = window.setTimeout(() => {
-          setVisit((now) => (now === visit ? { ...now, stage: "done" } : now));
-        }, LINK_MARKED);
-      }
-    };
-    start();
-    document.addEventListener("visibilitychange", start);
-    return () => {
-      document.removeEventListener("visibilitychange", start);
-      window.clearTimeout(timer);
-    };
-  }, [visit]);
 
   // Tool calls the reader opened are closed again once they leave the chat:
   // for another one, the list of a narrow screen, the settings, or another
@@ -1797,7 +1596,7 @@ export function Conversation({
   const settings = useRouteParam("settings") !== null;
   useLayoutEffect(() => {
     foldToolCalls(list.current);
-  }, [bot.sessionId, visible, settings]);
+  }, [list, bot.sessionId, visible, settings]);
   useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
@@ -1808,357 +1607,7 @@ export function Conversation({
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
-
-  // Another chat opens at its latest message.
-  useLayoutEffect(() => {
-    named.current = null;
-    landing.current = false;
-    centered.current = null;
-    following.current = true;
-    anchors.current = [];
-    lastTop.current = scroller.current?.scrollTop ?? 0;
-    lastEnd.current = scroller.current === null ? 0 : endOf(scroller.current);
-    heading.current = "fill";
-    asked.current = null;
-    jumping.current = false;
-    armed.current = { older: true, newer: true };
-    flowing.current = 0;
-    sending.current = 0;
-    settled.current = false;
-    return () => {
-      follower.reset();
-    };
-  }, [bot.sessionId, follower]);
-
-  // Who turned back a little from a reply that is over by now, and is still
-  // near the end, follows what comes next.
-  const forgetTurn = useCallback(() => {
-    if (performance.now() >= flowing.current) {
-      follower.forget();
-    }
-  }, [follower]);
-
-  const writing = watching && reply !== null;
-  useLayoutEffect(() => {
-    if (!writing) {
-      return;
-    }
-    forgetTurn();
-    flowing.current = Infinity;
-    follower.setWriting(true);
-    return () => {
-      flowing.current = performance.now() + TRAIL;
-      follower.setWriting(false);
-    };
-  }, [bot.sessionId, writing, follower, forgetTurn]);
-
-  // Another message named in the address is gone to once it shows; the chat
-  // named without one, as when picked in the list or on Back, opens at its
-  // latest message again. "Jump to latest" is already on its way there.
-  useLayoutEffect(() => {
-    if (named.current !== goal) {
-      named.current = goal;
-      landing.current = goal !== null;
-      if (goal === null && !following.current && !jumping.current) {
-        jumpToLatest();
-      }
-    }
-  });
-
-  // Goes to the message a link asked for, once. Else follows the end at the
-  // latest message; anywhere else, the entries in view stay put while pages
-  // come in above or below and old ones go.
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    if (element === null) {
-      return;
-    }
-    const entries = list.current?.children;
-    const sent = latestSend.current;
-    latestSend.current = null;
-    if (sent !== null) {
-      sending.current = performance.now() + TRAIL;
-    }
-    if (linkedKey === null) {
-      centered.current = null;
-    }
-    if (landing.current && linkedKey !== null && entries !== undefined) {
-      const entry = entries.item(keys.indexOf(linkedKey));
-      if (entry !== null) {
-        follower.reset();
-        landing.current = false;
-        jumping.current = false;
-        following.current = false;
-        armed.current = { older: true, newer: true };
-        center(element, entry);
-        centered.current = {
-          key: linkedKey,
-          view: element.clientHeight,
-          content: element.scrollHeight,
-        };
-        const gap = bottomGap(element);
-        // A view that ends with the loaded messages fills from below.
-        heading.current =
-          history.newer &&
-          gap < EDGE &&
-          (!history.older || !nearStart(element, runway.current))
-            ? "newer"
-            : "fill";
-        setAwayFrom(latestGap(element) > EDGE ? bot.sessionId : null);
-        lastTop.current = element.scrollTop;
-        lastEnd.current = endOf(element);
-        shownKeys.current = keys;
-        anchors.current = captureAnchors(element, entries, keys);
-        // The keyboard goes on from the message, unless it is in use
-        // elsewhere, such as in a dialog.
-        const active = document.activeElement;
-        if (
-          active === null ||
-          active === document.body ||
-          element.contains(active)
-        ) {
-          entry
-            .querySelector<HTMLElement>(
-              '[aria-current], article[tabindex="-1"]',
-            )
-            ?.focus({ preventScroll: true });
-        }
-        return;
-      }
-    }
-    forgetTurn();
-    let pending = heed(element, pendingScroll(element, lastTop.current), true);
-    if (jumping.current && !history.newer && centered.current === null) {
-      jumping.current = false;
-      heading.current = "fill";
-      following.current = true;
-      settled.current = false;
-    }
-    if (following.current && pinBottom) {
-      pending = 0;
-      // A question taller than the view just came: it reads from its start.
-      const at = keys.findIndex(
-        (key) => key.startsWith("ask:") && !shownKeys.current.includes(key),
-      );
-      const card = at === -1 ? null : (entries?.item(at) ?? null);
-      followEnd(element, keys, {
-        smooth: card === null,
-        pushed: sent !== null,
-      });
-      if (card !== null) {
-        const above =
-          card.getBoundingClientRect().top -
-          element.getBoundingClientRect().top -
-          covered(element);
-        if (above < 0) {
-          element.scrollTop += above;
-          following.current = nearEnd(element);
-        }
-      }
-    } else if (entries !== undefined) {
-      restoreAnchors(element, entries, keys, anchors.current);
-      // Paged back to the latest message while at the end: follow again.
-      if (!history.newer && !follower.turned && nearEnd(element)) {
-        following.current = true;
-      }
-    }
-    if (following.current) {
-      setAwayFrom(null);
-    }
-    // The next event should see the reader's movement but not our correction.
-    lastTop.current = element.scrollTop - pending;
-    lastEnd.current = endOf(element);
-    shownKeys.current = keys;
-    anchors.current =
-      entries === undefined ? [] : captureAnchors(element, entries, keys);
-  }, [
-    follower,
-    followEnd,
-    forgetTurn,
-    heed,
-    keys,
-    pinBottom,
-    history.newer,
-    history.older,
-    short,
-    linkedKey,
-    linkCursor,
-    bot.sessionId,
-  ]);
-
-  // A small page can leave the reader at the same edge. Keep going only
-  // that way. On reaching the live tail, only a fill is safe: a whole window
-  // of events can take as little as one folded line.
-  const pageAtEdge = useCallback(
-    (element: HTMLElement) => {
-      if (
-        joining ||
-        seeking === "loading" ||
-        history.loading !== null ||
-        asked.current === history.events
-      ) {
-        return;
-      }
-      if (!history.newer && heading.current === "newer") {
-        heading.current = "fill";
-      }
-      // While both edges stay in reach, one scroll gets one page. A folded
-      // page may not move either edge at all. The buttons can step again;
-      // at the live end a fill can still use any space left in the window.
-      if (
-        heading.current !== null &&
-        heading.current !== "fill" &&
-        !armed.current[heading.current] &&
-        scrollRange(element, runwayHeight(runway.current)) < EDGE
-      ) {
-        heading.current = history.newer ? null : "fill";
-      }
-      const direction = heading.current;
-      if (direction === "newer") {
-        if (history.failed !== "newer" && bottomGap(element) < EDGE) {
-          asked.current = history.events;
-          armed.current.newer = false;
-          history.loadNewer();
-        }
-      } else if (
-        direction !== null &&
-        history.older &&
-        history.failed !== "older" &&
-        (direction === "fill" || armed.current.older) &&
-        nearStart(element, runway.current, direction === "older")
-      ) {
-        if (direction === "fill") {
-          if (!history.full) {
-            asked.current = history.events;
-            history.loadOlder("fill");
-          }
-        } else {
-          asked.current = history.events;
-          armed.current.older = false;
-          history.loadOlder();
-        }
-      }
-    },
-    [history, joining, seeking],
-  );
-
-  useLayoutEffect(() => {
-    const element = scroller.current;
-    if (element !== null) {
-      // With both edges in reach, changing direction to make room for
-      // another scroll could just load the page the reader came from.
-      const height = runwayHeight(runway.current);
-      const reach = scrollRange(element, height);
-      // What is loaded fills the view before it shows, and before any page.
-      if (joining && reach < EDGE) {
-        showEarlier();
-        return;
-      }
-      setShort(reach < EDGE);
-      setStalled(
-        !joining && history.loading === null && element.scrollTop < height,
-      );
-      pageAtEdge(element);
-    }
-  }, [history.loading, joining, pageAtEdge, showEarlier]);
-
-  // Keeps the latest message, or the one a link just opened, in view when the
-  // pane appears or changes size, such as when the message field grows.
-  useEffect(() => {
-    const element = scroller.current;
-    const content = log.current;
-    if (
-      element === null ||
-      content === null ||
-      typeof ResizeObserver === "undefined"
-    ) {
-      return;
-    }
-    // The reader just opened or closed a group of tool calls, or a call in
-    // one, or a notice, or used a question's card, which may grow or shrink
-    // with it: that is no new message, so the line they used stays in view.
-    let toggled = false;
-    let frame = 0;
-    // The click, also from the keyboard, comes right before the line opens or
-    // closes; past the frame after it, a resize is about something else.
-    // `toggle` would not do: a group also fires it as leaving the chat closes
-    // it.
-    const onToggle = (event: MouseEvent) => {
-      if (
-        event.target instanceof Element &&
-        event.target.closest(
-          '[data-slot="tool-calls"] summary, [data-slot="notices"] summary, [data-slot="ask"]',
-        ) !== null
-      ) {
-        toggled = true;
-        centered.current = null;
-        cancelAnimationFrame(frame);
-        frame = requestAnimationFrame(() => {
-          frame = requestAnimationFrame(() => {
-            toggled = false;
-          });
-        });
-      }
-    };
-    const observer = new ResizeObserver(() => {
-      const entries = list.current?.children;
-      let pending = pendingScroll(element, lastTop.current);
-      if (pending !== 0) {
-        centered.current = null;
-      }
-      pending = heed(element, pending, true);
-      const kept = centered.current;
-      const entry =
-        kept === null
-          ? null
-          : (entries?.item(shownKeys.current.indexOf(kept.key)) ?? null);
-      if (kept !== null && entry !== null) {
-        center(element, entry);
-        centered.current = {
-          key: kept.key,
-          view: element.clientHeight,
-          content: element.scrollHeight,
-        };
-        following.current = false;
-      } else if (following.current && pinned.current && !toggled) {
-        pending = 0;
-        followEnd(element, shownKeys.current);
-      } else if (entries !== undefined) {
-        restoreAnchors(element, entries, shownKeys.current, anchors.current);
-      }
-      // The end may have moved without a scroll.
-      const atEnd = nearEnd(element);
-      if (toggled || (kept === null && atEnd && !follower.turned)) {
-        following.current = atEnd && !history.newer;
-      }
-      setShort(scrollRange(element, runwayHeight(runway.current)) < EDGE);
-      setAwayFrom(
-        !following.current && latestGap(element) > EDGE ? bot.sessionId : null,
-      );
-      lastTop.current = element.scrollTop - pending;
-      lastEnd.current = endOf(element);
-      fitted.current = {
-        width: element.clientWidth,
-        height: element.clientHeight,
-      };
-      if (entries !== undefined) {
-        anchors.current = captureAnchors(element, entries, shownKeys.current);
-      }
-    });
-    content.addEventListener("click", onToggle);
-    observer.observe(element);
-    observer.observe(content);
-    // In a thread shorter than the view, only the list itself grows.
-    if (!blank && list.current !== null) {
-      observer.observe(list.current);
-    }
-    return () => {
-      content.removeEventListener("click", onToggle);
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [bot.sessionId, blank, history.newer, follower, followEnd, heed]);
+  }, [list]);
 
   const earlier =
     history.older &&
@@ -2179,7 +1628,7 @@ export function Conversation({
         )}
         disabled={history.loading !== null}
         onClick={() => {
-          step("older");
+          stepOnce("older");
         }}
       >
         Load earlier messages
@@ -2339,274 +1788,86 @@ export function Conversation({
       <div className="flex min-h-0 flex-1 flex-col">
         {/* Paging state floats over the log's edges, so the composer never
             moves; what floats over the log stays within it. */}
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <LogArea>
           {short ? earlier : null}
-          {/* The scrolling log takes focus, so the keyboard can scroll it
-              too. It is the containing block of what it positions, such as
-              visually hidden names, so nothing in it reaches past it to
-              scroll the page. */}
-          <div
-            ref={scroller}
-            role="log"
-            tabIndex={0}
-            aria-label={
+          <MessageLog
+            log={log}
+            label={
               group
                 ? `Conversation in ${title}`
                 : `Conversation with ${bot.name}`
             }
-            aria-busy={reply !== null || opening || loadingMessages}
-            onScroll={(event) => {
-              const element = event.currentTarget;
-              // A view of another size, as when a phone turns or its keyboard
-              // opens, was moved by the layout, not the reader: the observer
-              // is about to follow the end or put the reading place back.
-              if (
-                fitted.current !== null &&
-                (fitted.current.width !== element.clientWidth ||
-                  fitted.current.height !== element.clientHeight)
-              ) {
-                return;
-              }
-              const gap = bottomGap(element);
-              const moved = pendingScroll(element, lastTop.current);
-              // So was a log of another length, while it was followed.
-              const changed = endOf(element) !== lastEnd.current;
-              // Without a move the event is of a position set here, not the
-              // reader's: the log may have grown since, which the observer
-              // has yet to follow or correct.
-              if (moved !== 0) {
-                // With other heights the layout moved it: the observer
-                // centers the message a link opened again.
-                const kept = centered.current;
-                if (
-                  kept?.view === element.clientHeight &&
-                  kept.content === element.scrollHeight
-                ) {
-                  centered.current = null;
-                }
-                if (heed(element, moved, changed) === 0) {
-                  return;
-                }
-                const entries = list.current?.children;
-                if (entries !== undefined) {
-                  anchors.current = captureAnchors(element, entries, keys);
-                }
-              }
-              lastTop.current = element.scrollTop;
-              const latest =
-                asksShown && asks.length > 0 ? latestGap(element) : gap;
-              const showJump = !following.current && latest > EDGE;
-              if (away !== showJump) {
-                setAwayFrom(showJump ? bot.sessionId : null);
-              }
-              if (
-                stalled &&
-                element.scrollTop >= runwayHeight(runway.current)
-              ) {
-                setStalled(false);
-              }
-              if (short && moved > 0) {
-                armed.current.older = true;
-              }
-              if (gap >= EDGE || moved < 0) {
-                armed.current.newer = true;
-              }
-              // The reader is ahead of the rows still joining: no page yet.
-              if (joining) {
-                if (moved < 0 && nearStart(element, runway.current, true)) {
-                  showEarlier();
-                }
-                return;
-              }
-              // Remember a reversal even during a request. Its result may
-              // leave both ends in reach, without another scroll event.
-              if (
-                moved < 0 &&
-                !following.current &&
-                history.older &&
-                history.failed !== "older" &&
-                (!short || armed.current.older) &&
-                nearStart(element, runway.current, true)
-              ) {
-                // On a long log, more upward movement after the page came
-                // in is enough. Never require a trip back down to rearm.
-                if (!short) {
-                  armed.current.older =
-                    history.loading !== "older" &&
-                    asked.current !== history.events;
-                }
-                heading.current = "older";
-              } else if (moved > 0 && gap < EDGE && armed.current.newer) {
-                heading.current = "newer";
-              } else {
-                return;
-              }
-              pageAtEdge(element);
-            }}
-            className="
-              peer relative flex min-h-0 flex-1 log-clear flex-col
-              overflow-y-auto overscroll-contain px-3
-              focus-visible:outline-none
-              max-lg:focus-visible:inset-ring-2
-              max-lg:focus-visible:inset-ring-ring
-              sm:px-6
-            "
-          >
-            {/* A fast scroll can move past the first loaded message before
-                its page arrives, without ever losing the whole thread. */}
-            {(history.older || joining) && !short ? (
-              <div
-                ref={runway}
-                data-slot="history-runway"
-                className="flex h-3/4 shrink-0 items-center justify-center"
-              >
-                {history.loading === "older" && !loadingMessages ? (
-                  <span
-                    aria-hidden="true"
-                    className="text-xs text-muted-foreground"
-                  >
-                    Loading…
-                  </span>
-                ) : (
-                  earlier
-                )}
-              </div>
-            ) : null}
-            {/* A touch screen that shows the chat alone at sm and up, such
-                as a phone on its side, has little height once the keyboard
-                is up: the last message sits almost at the log's bottom. */}
-            <div
-              ref={log}
-              className="
-                mx-auto flex w-full thread-width flex-1 flex-col overflow-y-clip
-                py-3
-                lg:log-clear-start lg:pb-8
-                sm:max-lg:pointer-coarse:pb-1
-                sm:max-lg:pointer-fine:py-6
-              "
-            >
-              {blank ? (
-                empty ? (
-                  <div className="flex flex-1 items-center justify-center">
-                    <div
-                      className="
-                        flex max-w-full flex-col items-center gap-3 text-center
-                      "
-                    >
-                      {/* A short greeting, replayed for each empty chat:
-                          the group's first bots, lead first, wave in turn;
-                          a direct chat's bot is typing a hello. */}
-                      <span
-                        key={bot.sessionId.toString()}
-                        data-slot="chat-greeting"
-                        aria-hidden="true"
-                        className="relative flex"
-                      >
-                        {participants === undefined ? (
-                          <>
-                            <BotAvatar
-                              name={bot.name}
-                              botId={bot.id}
-                              size="lg"
-                            />
-                            <span
-                              className="
-                                absolute -top-3 -right-5 flex gap-1 rounded-full
-                                rounded-bl-sm bg-bubble-other px-2 py-2
-                                shadow-sm
-                              "
-                            >
-                              {[0, 1, 2].map((dot) => (
-                                <span
-                                  key={dot}
-                                  className="
-                                    h-1 w-1 chat-greeting rounded-full
-                                    bg-muted-foreground
-                                  "
-                                />
-                              ))}
-                            </span>
-                          </>
-                        ) : (
-                          <span className="flex gap-2">
-                            {participants.slice(0, 3).map((participant) => (
-                              <span
-                                key={participant.id}
-                                className="flex chat-greeting"
-                              >
-                                <BotAvatar
-                                  name={participant.name || "Unknown bot"}
-                                  botId={participant.id}
-                                  size="lg"
-                                />
-                              </span>
-                            ))}
-                          </span>
-                        )}
-                      </span>
-                      <div className="flex max-w-full flex-col gap-0.5">
-                        <p className="truncate text-base font-medium">
-                          {group ? title : bot.name}
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          No messages yet
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                ) : null
-              ) : (
-                <ol
-                  ref={list}
-                  data-asks={asks.length > 0 || undefined}
-                  className={cn("mt-auto log-rows", veiled && "invisible")}
+            busy={reply !== null || opening || loadingMessages}
+            older={history.older}
+            runway={
+              history.loading === "older" && !loadingMessages ? (
+                <span
+                  aria-hidden="true"
+                  className="text-xs text-muted-foreground"
                 >
-                  {groups.map(({ id, rows: own }) => (
-                    <Entries
-                      key={id}
-                      rows={own}
-                      shared={shared}
-                      approving={
-                        own.some(({ item }) => item.type === "approval")
-                          ? approving
-                          : null
-                      }
-                      resending={resending}
-                      shots={shots}
-                      linkedKey={linkedKey}
-                      lastSent={watch.lastSent}
+                  Loading…
+                </span>
+              ) : (
+                earlier
+              )
+            }
+            blank={blank}
+            empty={
+              empty ? (
+                <EmptyLog
+                  title={group ? title : bot.name}
+                  greeting={
+                    <Greeting
+                      key={bot.sessionId.toString()}
+                      bot={bot}
+                      participants={participants}
                     />
-                  ))}
-                  {asks.map((request) => (
-                    <AskEntry
-                      key={askKey(request)}
-                      request={request}
-                      botName={nameOf(BigInt(request.bot_id))}
-                      deviceKey={engine.key}
-                      onSubmit={submitAsk}
-                      screenshot={screenOf(request)}
-                      onOpenBrowser={() => {
-                        const botId = Number(request.bot_id);
-                        // The default one, view-only until the user takes
-                        // control there; the card stays open below it.
-                        navigate(
-                          "chat",
-                          viewerPage(
-                            bot.sessionId,
-                            { nodeId: null, botId },
-                            bot.id,
-                          ),
-                        );
-                      }}
-                      shown={asksShown}
-                      group={group}
-                      arriving={arrivals !== null}
-                    />
-                  ))}
-                </ol>
-              )}
-            </div>
-          </div>
+                  }
+                />
+              ) : null
+            }
+            asks={asks.length > 0}
+            veiled={veiled}
+          >
+            {groups.map(({ id, rows: own }) => (
+              <Entries
+                key={id}
+                rows={own}
+                shared={shared}
+                approving={
+                  own.some(({ item }) => item.type === "approval")
+                    ? approving
+                    : null
+                }
+                resending={resending}
+                shots={shots}
+                linkedKey={linkedKey}
+                lastSent={watch.lastSent}
+              />
+            ))}
+            {asks.map((request) => (
+              <AskEntry
+                key={askKey(request.request_id)}
+                request={request}
+                botName={nameOf(BigInt(request.bot_id))}
+                deviceKey={engine.key}
+                onSubmit={submitAsk}
+                screenshot={screenOf(request)}
+                onOpenBrowser={() => {
+                  const botId = Number(request.bot_id);
+                  // The default one, view-only until the user takes
+                  // control there; the card stays open below it.
+                  navigate(
+                    "chat",
+                    viewerPage(bot.sessionId, { nodeId: null, botId }, bot.id),
+                  );
+                }}
+                shown={asksShown}
+                group={group}
+                arriving={arrivals !== null}
+              />
+            ))}
+          </MessageLog>
           {loadingMessages ? <MessageSkeleton named={group} /> : null}
           <LogEdges />
           <p role="status" className="sr-only">
@@ -2668,9 +1929,7 @@ export function Conversation({
                           // Keep the messages revealed by the failure in view.
                           setVisit({ ...visit, opened: true });
                           history.retryTarget?.();
-                          // The button goes away; the log keeps the
-                          // keyboard's place.
-                          scroller.current?.focus({ preventScroll: true });
+                          focusLog();
                         }}
                       >
                         Retry
@@ -2681,9 +1940,9 @@ export function Conversation({
                       size="sm"
                       className="rounded-full"
                       onClick={() => {
-                        landing.current = false;
+                        log.giveUp();
                         setVisit({ ...visit, stage: "done" });
-                        scroller.current?.focus({ preventScroll: true });
+                        focusLog();
                       }}
                     >
                       Dismiss
@@ -2695,85 +1954,54 @@ export function Conversation({
                 <LoadFailed
                   what="earlier"
                   onRetry={() => {
-                    asked.current = history.events;
-                    if (heading.current === "fill" && !history.full) {
-                      history.loadOlder("fill");
-                    } else {
-                      history.loadOlder();
-                    }
+                    retry("older");
                   }}
                 />
               ) : null}
             </div>
           ) : null}
           {history.failed === "newer" || history.newer || away ? (
-            <div
-              className={cn(
-                "pointer-events-none z-sticky flex flex-col",
-                short ? "shrink-0" : "absolute inset-0",
-              )}
-            >
-              <div
-                className="
-                  mt-auto flex shrink-0 flex-wrap items-center justify-center
-                  gap-2 px-4
-                "
-              >
-                {history.failed === "newer" ? (
-                  <LoadFailed
-                    what="newer"
-                    onRetry={() => {
-                      asked.current = history.events;
-                      history.loadNewer();
-                    }}
-                  />
-                ) : null}
-                {short && history.newer && history.failed !== "newer" ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="pointer-events-auto rounded-full"
-                    disabled={history.loading !== null}
-                    onClick={() => {
-                      step("newer");
-                    }}
-                  >
-                    Load newer messages
-                  </Button>
-                ) : null}
-                {/* Its own bubble says so, but that is out of view. */}
-                {refused && (history.newer || away) ? (
-                  <LogNotice text="A message was not sent">{null}</LogNotice>
-                ) : null}
-                {history.newer || away ? (
-                  <Arrival arriving={visible} className="flex">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      className="pointer-events-auto rounded-full shadow-sm"
-                      onClick={() => {
-                        jumpToLatest();
-                        if (linkCursor !== null) {
-                          // The address lets go of the message left behind.
-                          navigate("chat", bot.sessionId.toString(), "replace");
-                        }
-                        // The button goes away; the log keeps the keyboard's
-                        // place.
-                        scroller.current?.focus({ preventScroll: true });
-                      }}
-                    >
-                      <ArrowDown aria-hidden="true" className="size-4" />
-                      Jump to latest
-                    </Button>
-                  </Arrival>
-                ) : null}
-              </div>
-              {/* The room below them, which a very short log gives up first,
-                  so they are not cut off at its top. */}
-              <div aria-hidden="true" className="h-4" />
-            </div>
+            <LogFoot short={short}>
+              {history.failed === "newer" ? (
+                <LoadFailed
+                  what="newer"
+                  onRetry={() => {
+                    retry("newer");
+                  }}
+                />
+              ) : null}
+              {short && history.newer && history.failed !== "newer" ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="pointer-events-auto rounded-full"
+                  disabled={history.loading !== null}
+                  onClick={() => {
+                    stepOnce("newer");
+                  }}
+                >
+                  Load newer messages
+                </Button>
+              ) : null}
+              {/* Its own bubble says so, but that is out of view. */}
+              {refused && (history.newer || away) ? (
+                <LogNotice text="A message was not sent">{null}</LogNotice>
+              ) : null}
+              {history.newer || away ? (
+                <JumpToLatest
+                  log={log}
+                  arriving={visible}
+                  onJump={() => {
+                    if (linkCursor !== null) {
+                      // The address lets go of the message left behind.
+                      navigate("chat", bot.sessionId.toString(), "replace");
+                    }
+                  }}
+                />
+              ) : null}
+            </LogFoot>
           ) : null}
-        </div>
+        </LogArea>
 
         {/* The question itself is not known, so it has no place in the log. */}
         {asking?.missed.has(bot.sessionId) === true ? (
@@ -2849,11 +2077,10 @@ export function Conversation({
           autoFocus={compose}
           unsent={unsent}
           visible={visible && !details.open}
-          log={scroller}
+          log={log.scroller}
         />
       </FieldDock>
-      {actionsMenu}
-      {linkFeedback}
+      {overlays}
     </section>
   );
 

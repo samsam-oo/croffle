@@ -1351,7 +1351,7 @@
 /*
  * From `lg` up a chat's header floats over its log. The first message starts
  * below it, and what the browser or a link scrolls to stays clear of it and
- * of the fade over the composer. Conversation reads the same scroll padding.
+ * of the fade over the composer. useMessageLog reads the same scroll padding.
  */
 @utility log-clear {
   @media (width >= 64rem) {
