@@ -3263,6 +3263,10 @@ no plaintext fallback. This protects data at rest, not against code running
 as the app or a compromised engine page. The authorized page can load the
 device key and pass a preview key to its paired engine.
 
+Release builds are signed with the upload key named in the ignored
+`native/android/keystore.properties`. Gradle reads the file in place;
+`setup.mjs` never reads it. Keep the keystore outside the repository.
+
 `data-croffle-android` selects the UI, not the permissions. In addition to
 the device commands, only the main webview at the configured engine gets
 `android_notifications` (same `action`, `gateway` and `send_token` contract

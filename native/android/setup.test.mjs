@@ -5,12 +5,13 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 // A reduced Tauri CLI 2.13.1 project. Copy only the script, never the real
@@ -107,6 +108,33 @@ test("setup is repeatable before and after Firebase provisioning", (t) => {
   assert.equal(again.status, 0, again.stderr);
   assert.deepEqual(files(), installed);
   assert.equal(existsSync(join(dir, "gen/android/app/google-services.json")), false);
+});
+
+test("release signing reads the upload key in place and copies no secret", (t) => {
+  const { dir, app, files, run } = fixture(t);
+  assert.equal(run().status, 0);
+  const installed = files();
+  const properties = join(dir, "android/keystore.properties");
+  const [, path] = installed[1].match(/file\("([^"]*keystore\.properties)"\)/);
+  assert.equal(join(dirname(app), path), properties);
+
+  const secrets = ["upload.jks", "store-secret", "upload-alias", "key-secret"];
+  const [storeFile, storePassword, keyAlias, keyPassword] = secrets;
+  writeFileSync(
+    properties,
+    Object.entries({ storeFile, storePassword, keyAlias, keyPassword })
+      .map(([key, value]) => `${key}=${value}\n`)
+      .join(""),
+  );
+  const again = run();
+  assert.equal(again.status, 0, again.stderr);
+  assert.deepEqual(files(), installed);
+  const generated = readdirSync(join(dir, "gen"), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => readFileSync(join(entry.parentPath, entry.name), "utf8"));
+  for (const text of [...generated, again.stdout, again.stderr]) {
+    for (const secret of secrets) assert.ok(!text.includes(secret));
+  }
 });
 
 test("rejects a different app ID and an unsupported manifest without partial edits", (t) => {

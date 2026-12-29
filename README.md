@@ -2670,6 +2670,45 @@ can be delayed or blocked by Android, especially after a force stop.
 See [verification steps](docs/quality.md#android-pairing-and-push);
 real Android pairing and delivery have not been verified.
 
+<a id="sign-an-android-release"></a>
+**For a release on Google Play**, sign the bundle with an upload key. Create
+it once with the JDK's `keytool`, outside the repository, and back up the
+file and its password:
+
+```sh
+keytool -genkeypair -v -keystore <KEYSTORE_PATH> -alias upload \
+  -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Then create `native/android/keystore.properties` (ignored; never commit it):
+
+```properties
+storeFile=<KEYSTORE_PATH>
+storePassword=<STORE_PASSWORD>
+keyAlias=upload
+keyPassword=<KEY_PASSWORD>
+```
+
+A relative `storeFile` starts at `native/android/`; `~` does not work. By
+default `keytool` uses one password for both the store and the key. Without
+this file release builds stay unsigned; debug builds never need it. From
+`native/`, run `node android/setup.mjs` again, set the same environment
+variables as above, and build:
+
+```sh
+cargo tauri android build --aab
+```
+
+The bundle is
+`native/gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab`.
+Upload it in the Play Console, for example to internal testing. New apps use
+[Play App Signing](https://support.google.com/googleplay/android-developer/answer/9842756):
+Google keeps the key that signs what phones install, and can reset a lost
+upload key. Push needs
+[no signing fingerprint in Firebase](https://firebase.google.com/docs/android/troubleshooting-faq).
+The engine address is still fixed at build time, so **one Play build serves
+one engine**.
+
 #### Links in the app
 
 A link opens outside the app's window: on Mac, Windows and Linux in your
@@ -2726,7 +2765,19 @@ on both platforms:
   [`setup-push.rb`](native/ios/setup-push.rb), which copies the version
   into the notification extension. After a later bump regenerate the
   project or make sure the extension's version matches the app's.
-- **Android:** Set `version` in `native/Cargo.toml` and raise `versionCode`.
+  The script also adds the privacy manifest that Apple requires, so run it
+  with `production` for every App Store build. Before uploading, check the
+  IPA from `native/`; this must print a line:
+
+  ```sh
+  unzip -l gen/apple/build/arm64/*.ipa | grep 'Payload/[^/]*\.app/PrivacyInfo.xcprivacy'
+  ```
+
+- **Android:** Set `version` in `native/tauri.android.conf.json`. The
+  Android build ignores the version in `native/Cargo.toml`. Give every Play
+  upload a higher `bundle.android.versionCode` in that file; it defaults to
+  major × 1000000 + minor × 1000 + patch, so 1000000 for 1.0.0. Build a
+  [signed bundle](#sign-an-android-release) for the upload.
 
 The check compares the installed Tauri package version as a semantic
 version, not the store build number or the engine version.

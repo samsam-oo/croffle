@@ -1513,6 +1513,8 @@ From `native/`, run `node --test android/setup.test.mjs`. After
 [generating and building the app](../README.md#android), with the same
 build environment, run
 `(cd gen/android && ./gradlew :app:testUniversalDebugUnitTest)`.
+For a [signed bundle](../README.md#sign-an-android-release), compare the
+output of `keytool -printcert -jarfile <AAB>` with the upload key.
 Host tests are not evidence of Android Keystore, WebView permissions,
 background delivery or interaction with Google Play services.
 

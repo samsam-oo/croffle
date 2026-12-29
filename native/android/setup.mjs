@@ -1,5 +1,6 @@
 // Run after `cargo tauri android init`. Keep Tauri's generated Rust build,
-// activity, plugins and signing configuration; edit only gen/android/.
+// activity and plugins; edit only gen/android/. Release signing and Firebase
+// read their ignored files in native/android/ during the build, never here.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -71,6 +72,36 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     inputs.file(file("../../../../engine/tests/notification_v1.txt"))
+}
+
+// Without keystore.properties, release builds stay unsigned. Read the ignored
+// file in place, and complain only when a release task will run, so that debug
+// builds never need it. Name missing keys, but never print a value.
+val uploadFile = file("../../../android/keystore.properties")
+if (uploadFile.isFile) {
+    val upload = Properties().apply { uploadFile.reader().use { load(it) } }
+    val missing = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+        .filter { upload.getProperty(it).isNullOrBlank() }
+    val store = uploadFile.resolveSibling(upload.getProperty("storeFile").orEmpty())
+    if (missing.isEmpty() && store.isFile) {
+        android {
+            buildTypes.getByName("release").signingConfig = signingConfigs.create("upload") {
+                storeFile = store
+                storePassword = upload.getProperty("storePassword")
+                keyAlias = upload.getProperty("keyAlias")
+                keyPassword = upload.getProperty("keyPassword")
+            }
+        }
+    } else {
+        gradle.taskGraph.whenReady {
+            if (allTasks.any { it.project == project && "Release" in it.name }) {
+                check(missing.isEmpty()) {
+                    "native/android/keystore.properties lacks \${missing.joinToString()}"
+                }
+                error("storeFile in native/android/keystore.properties names no file")
+            }
+        }
+    }
 }
 
 // Pairing-only builds need no Firebase project. For push, let Google's
