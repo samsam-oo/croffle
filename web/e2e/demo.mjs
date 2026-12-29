@@ -2900,7 +2900,7 @@ async function revokeNode(page, env, id, node, rfb) {
 }
 
 function signInPage(page) {
-  return page.getByRole("heading", { name: "Sign in to croffle", exact: true });
+  return page.getByRole("heading", { name: "Sign in to Croffle", exact: true });
 }
 
 function pairingField(page) {
@@ -6665,7 +6665,7 @@ async function checkSetDefault(page, name, shots) {
 }
 
 /**
- * Access starts with Manage croffle on and all nine approvals on Auto.
+ * Access starts with Manage Croffle on and all nine approvals on Auto.
  * Changing one kind to Manual shows Custom. Both bulk choices include MCP
  * setup, and Manual sticks across a reopen.
  */
@@ -6675,9 +6675,9 @@ async function setManualApprovals(page) {
   await noSettingsWrite(page, "opening the approvals", async () => {
     await assertApprovals(bot, "Auto", "default approvals");
     const manage = await visible(
-      bot.getByRole("switch", { name: "Manage croffle" }),
+      bot.getByRole("switch", { name: "Manage Croffle" }),
     );
-    check(await manage.isChecked(), "Manage croffle starts off");
+    check(await manage.isChecked(), "Manage Croffle starts off");
   });
   const approvals = approvalsOf(bot);
   const saved = (stage, action) =>

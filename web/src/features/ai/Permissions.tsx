@@ -49,7 +49,7 @@ export function Permissions({
       {permissions === null ? null : (
         <SettingsGroup>
           <SwitchRow
-            label="Manage croffle"
+            label="Manage Croffle"
             description={
               <>
                 On by default. Lets this bot ask to read and change croffle in

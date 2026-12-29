@@ -1443,7 +1443,7 @@ describe("settings pages", () => {
 
     const page = await within(dialog).findByRole("region", { name: "Second" });
     const manage = await within(page).findByRole("switch", {
-      name: "Manage croffle",
+      name: "Manage Croffle",
     });
     await waitFor(() => {
       expect(manage).toHaveFocus();
@@ -2897,7 +2897,7 @@ describe("settings links", () => {
     render(<Harness bots={BOTS} />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const manage = await within(dialog).findByRole("switch", {
-      name: "Manage croffle",
+      name: "Manage Croffle",
     });
     expect(manage).toBeChecked();
     await waitFor(() => {
@@ -3132,7 +3132,7 @@ describe("settings links", () => {
     await shows("Access", `${page}/permissions`);
     await waitFor(() => {
       expect(
-        within(dialog).getByRole("switch", { name: "Manage croffle" }),
+        within(dialog).getByRole("switch", { name: "Manage Croffle" }),
       ).toHaveFocus();
     });
 

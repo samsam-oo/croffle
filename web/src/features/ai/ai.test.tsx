@@ -4707,7 +4707,7 @@ function permissionsSection() {
 /** The switch of the shown bot, once the engine's choice is loaded. */
 function manageSwitch() {
   return within(permissionsSection()).findByRole("switch", {
-    name: "Manage croffle",
+    name: "Manage Croffle",
   });
 }
 
