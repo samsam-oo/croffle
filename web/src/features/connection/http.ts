@@ -127,12 +127,19 @@ const encoder = new TextEncoder();
 export class RequestError extends Error {
   readonly status: number;
   readonly code: string;
+  /** What the engine's refusal says beside its code. */
+  readonly details: Readonly<Record<string, Json>>;
 
-  constructor(status: number, code: string) {
+  constructor(
+    status: number,
+    code: string,
+    details: Readonly<Record<string, Json>> = {},
+  ) {
     super(code);
     this.name = "RequestError";
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -264,7 +271,7 @@ function bot(value: Json): Bot {
 }
 
 /** A cursor or other int64 count a JavaScript number holds exactly. */
-function count(value: Json | undefined): number {
+export function count(value: Json | undefined): number {
   if (typeof value !== "bigint" || value < 0n) {
     throw invalid();
   }
@@ -586,7 +593,7 @@ async function exchange(
     throw new RequestError(response.status, "invalid");
   }
   if (!response.ok) {
-    throw new RequestError(response.status, errorCode(raw));
+    throw refusal(response.status, raw);
   }
   return { raw, headers: response.headers };
 }
@@ -662,13 +669,16 @@ export async function requestPlain(
   return JSON.parse(raw);
 }
 
-function errorCode(raw: string): string {
+function refusal(status: number, raw: string): RequestError {
   try {
-    const code = record(parse(raw))["error"];
-    return typeof code === "string" && CODE.test(code) ? code : "unavailable";
+    const { error, ...details } = record(parse(raw));
+    if (typeof error === "string" && CODE.test(error)) {
+      return new RequestError(status, error, details);
+    }
   } catch {
-    return "unavailable";
+    // Not a refusal of the engine.
   }
+  return new RequestError(status, "unavailable");
 }
 
 /**

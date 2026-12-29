@@ -181,9 +181,10 @@ export function usePeople(
     else if (room !== inbox || selected.request !== null) setInbox(null);
   }
   const users = usePoll(key, online, directory || administration, accounts);
+  // Read it again on the way back from where an admin can change it.
   const federation = usePoll(
     key,
-    online && home,
+    online && home && !administration,
     contactPage === "profile",
     readDomain,
   );

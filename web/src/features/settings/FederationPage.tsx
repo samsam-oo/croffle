@@ -4,6 +4,13 @@ import { useEffect, useId, useMemo, useState } from "react";
 import {
   Button,
   cn,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Input,
   SettingsGroup,
   SettingsPage,
@@ -15,7 +22,9 @@ import {
 import {
   getFederation,
   setFederation,
+  unconfirmed,
   type Federation,
+  type Relations,
 } from "../connection/federation";
 import { RequestError } from "../connection/http";
 import { validDomain } from "../people/address";
@@ -43,6 +52,68 @@ function domains(lines: string) {
     .map((line) => line.trim())
     .filter(Boolean);
   return entries.every(validDomain) ? entries : null;
+}
+
+const LIST = new Intl.ListFormat("en", { type: "conjunction" });
+
+function lost({ friends, requests, chats }: Relations): string {
+  const clauses = [
+    friends === 1
+      ? "1 friend on another server must be added again"
+      : friends > 0 &&
+        `${String(friends)} friends on other servers must be added again`,
+    requests === 1
+      ? "1 friend request is withdrawn"
+      : requests > 0 && `${String(requests)} friend requests are withdrawn`,
+    chats === 1
+      ? "1 shared chat closes"
+      : chats > 0 && `${String(chats)} shared chats close`,
+  ].filter((clause) => clause !== false);
+  return `${LIST.format(clauses)}.${chats > 0 ? " Messages stay." : ""}`;
+}
+
+function ConfirmDomain({
+  ends,
+  saving,
+  onConfirm,
+  onCancel,
+}: {
+  readonly ends: Relations | null;
+  readonly saving: boolean;
+  readonly onConfirm: () => void;
+  readonly onCancel: () => void;
+}) {
+  return (
+    <Dialog
+      open={ends !== null}
+      onOpenChange={() => {
+        if (!saving) onCancel();
+      }}
+    >
+      <DialogContent
+        aria-busy={saving}
+        closeDisabled={saving}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>Change the domain?</DialogTitle>
+          <DialogDescription>{ends && lost(ends)}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="secondary" disabled={saving}>
+              Cancel
+            </Button>
+          </DialogClose>
+          <Button variant="destructive" disabled={saving} onClick={onConfirm}>
+            {saving ? "Changing…" : "Change domain"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 function DomainList({
@@ -102,7 +173,7 @@ function Policy({
   const accessId = useId();
   const [saved, setSaved] = useState(() => fields(initial));
   const [draft, setDraft] = useState(saved);
-  const [pinned, setPinned] = useState(initial.enabled);
+  const [ends, setEnds] = useState<Relations | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState<string | null>(null);
@@ -139,7 +210,7 @@ function Policy({
     setError(null);
   }
 
-  async function apply() {
+  async function apply(confirm: boolean) {
     const domain = draft.domain.trim();
     if (!validDomain(domain)) {
       setError("Enter a lowercase domain without https:// or a path.");
@@ -154,24 +225,31 @@ function Policy({
     setError(null);
     try {
       const next = fields(
-        await setFederation(engineKey, {
-          enabled: draft.enabled,
-          domain,
-          allowed,
-          blocked,
-        }),
+        await setFederation(
+          engineKey,
+          { enabled: draft.enabled, domain, allowed, blocked },
+          {
+            ...(configured && domain !== saved.domain
+              ? { from: saved.domain }
+              : {}),
+            ...(confirm ? { confirm } : {}),
+          },
+        ),
       );
       setSaved(next);
       setDraft(next);
-      if (next.enabled) setPinned(true);
+      setEnds(null);
       setExpanded(false);
       setStatus("saved");
     } catch (cause) {
       setStatus("idle");
+      const relations = unconfirmed(cause);
+      setEnds(relations);
+      if (relations !== null) return;
       const code = cause instanceof RequestError ? cause.status : 0;
       setError(
         code === 409
-          ? "This domain is permanent. Reopen Federation to reload it."
+          ? "The domain was changed elsewhere. Reopen Federation to load it."
           : code === 403
             ? "Only an owner or admin can change federation."
             : code === 413
@@ -191,7 +269,7 @@ function Policy({
           <Button
             disabled={saving}
             onClick={() => {
-              void apply();
+              void apply(false);
             }}
           >
             {saving ? "Applying…" : "Apply policy"}
@@ -227,42 +305,23 @@ function Policy({
       {draft.enabled || configured ? (
         <SettingsSection>
           <SettingsGroup>
-            {pinned || !draft.enabled ? (
-              <dl className={cn(domainRow, "px-3")}>
-                {/* Reserve the disclosure's icon and gap without an affordance. */}
-                <div className={cn(domainColumns, "mr-6")}>
-                  <dt className="shrink-0 font-medium">Public domain</dt>
-                  <dd dir="ltr" className={cn(domainValue)}>
-                    {saved.domain}
-                  </dd>
-                </div>
-              </dl>
-            ) : (
-              <div className="flex min-w-0 flex-col gap-1 px-3 py-2">
-                <label htmlFor={domainId} className="text-base font-medium">
-                  Public domain
-                </label>
-                <p
-                  id={`${domainId}-hint`}
-                  className="text-sm text-muted-foreground"
-                >
-                  Use your HTTPS domain. It’s permanent once enabled.
-                </p>
-                <Input
-                  id={domainId}
-                  aria-describedby={`${domainId}-hint`}
-                  placeholder="chat.example.com"
-                  autoCapitalize="none"
-                  autoComplete="off"
-                  spellCheck={false}
-                  disabled={saving}
-                  value={draft.domain}
-                  onChange={(event) => {
-                    edit({ domain: event.currentTarget.value });
-                  }}
-                />
-              </div>
-            )}
+            <div className="flex min-w-0 flex-col gap-1 px-3 py-2">
+              <label htmlFor={domainId} className="text-base font-medium">
+                Public domain
+              </label>
+              <Input
+                id={domainId}
+                placeholder="chat.example.com"
+                autoCapitalize="none"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={saving}
+                value={draft.domain}
+                onChange={(event) => {
+                  edit({ domain: event.currentTarget.value });
+                }}
+              />
+            </div>
             <div aria-hidden="true" className="mx-3 border-t border-border" />
             <Button
               variant="ghost"
@@ -324,6 +383,16 @@ function Policy({
           </SettingsGroup>
         </SettingsSection>
       ) : null}
+      <ConfirmDomain
+        ends={ends}
+        saving={saving}
+        onConfirm={() => {
+          void apply(true);
+        }}
+        onCancel={() => {
+          setEnds(null);
+        }}
+      />
     </SettingsPage>
   );
 }

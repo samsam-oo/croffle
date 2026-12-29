@@ -63,6 +63,10 @@ const server = {
   permissions: { bots: [] as unknown[] },
   /** A deletion can be held or refused before a retry. */
   deletion: null as Promise<Response> | null,
+  /** What GET /api/federation answers; an applied policy replaces it. */
+  federation: {} as Record<string, unknown>,
+  /** Refusals of the next federation policies, in order. */
+  refuseFederation: [] as Response[],
   /** The apps POST /api/connect answers, by bot. */
   grants: new Map<number, unknown[]>(),
   /** What GET /api/channels answers; a save replaces a config. */
@@ -104,14 +108,14 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     case "GET /api/telemetry":
       return json(200, telemetry);
     case "GET /api/federation":
-      return json(200, {
-        enabled: false,
-        domain: "",
-        allowed: [],
-        blocked: ["blocked.example.com"],
-      });
-    case "POST /api/federation":
-      return json(200, body);
+      return json(200, server.federation);
+    case "POST /api/federation": {
+      const refusal = server.refuseFederation.shift();
+      if (refusal !== undefined) return refusal;
+      const { enabled, domain, allowed, blocked } = body ?? {};
+      server.federation = { enabled, domain, allowed, blocked };
+      return json(200, server.federation);
+    }
     case "POST /api/telemetry": {
       await server.hold;
       if (server.failures > 0) {
@@ -459,6 +463,13 @@ beforeEach(() => {
   server.learning = { bots: [] };
   server.permissions = { bots: [] };
   server.deletion = null;
+  server.federation = {
+    enabled: false,
+    domain: "",
+    allowed: [],
+    blocked: ["blocked.example.com"],
+  };
+  server.refuseFederation = [];
   server.grants.clear();
   server.channels = [];
   server.refuseChannels = false;
@@ -831,7 +842,7 @@ describe("server membership", () => {
     }
   });
 
-  it("applies the address and both domain lists atomically, then locks the active domain", async () => {
+  it("applies the address and both domain lists atomically and keeps the domain editable", async () => {
     const user = userEvent.setup();
     const view = render(<Harness people={directory("admin")} />);
     const dialog = await openSettings(user);
@@ -885,23 +896,111 @@ describe("server membership", () => {
         },
       },
     ]);
-    expect(domain).not.toBeInTheDocument();
-    const identity = page.getByText("chat.example.com");
-    expect(identity).toBeVisible();
+    expect(domain).toBeEnabled();
+    expect(domain).toHaveValue("chat.example.com");
     expect(page.queryByRole("button", { name: "Apply policy" })).toBeNull();
     await user.click(toggle);
     await user.click(page.getByRole("button", { name: "Apply policy" }));
     expect(await page.findByRole("status")).toHaveTextContent("Saved");
     expect(toggle).not.toBeChecked();
-    expect(writes().at(-1)?.body).toMatchObject({
+    expect(writes().at(-1)?.body).toEqual({
       enabled: false,
       domain: "chat.example.com",
+      allowed: ["one.example.com", "two.example.com"],
+      blocked: ["blocked.example.com", "two.example.com"],
     });
+    expect(domain).toBeEnabled();
     view.rerender(<Harness people={directory("member")} />);
-    expect(identity).not.toBeInTheDocument();
+    expect(domain).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Federation" })).toBeNull();
     expect(window.location.pathname).not.toContain("/settings/federation");
   });
+
+  /** Opens Federation with an activated domain and types another one. */
+  async function changeDomain(user: UserEvent, enabled = true) {
+    server.federation = {
+      enabled,
+      domain: "old.example.com",
+      allowed: [],
+      blocked: [],
+    };
+    render(<Harness people={directory("owner")} />);
+    await openSettings(user, "Federation");
+    const domain = await screen.findByRole("textbox", {
+      name: "Public domain",
+    });
+    expect(domain).toHaveValue("old.example.com");
+    await user.clear(domain);
+    await user.type(domain, "new.example.com");
+    await user.click(screen.getByRole("button", { name: "Apply policy" }));
+    return domain;
+  }
+  const changed = {
+    enabled: true,
+    domain: "new.example.com",
+    allowed: [],
+    blocked: [],
+    from: "old.example.com",
+  };
+
+  it.each([true, false])(
+    "changes the domain without a question when nothing is lost (enabled: %s)",
+    async (enabled) => {
+      const domain = await changeDomain(userEvent.setup(), enabled);
+      expect(await screen.findByText("Saved")).toBeVisible();
+      expect(screen.queryByText("Change the domain?")).toBeNull();
+      expect(domain).toHaveValue("new.example.com");
+      expect(writes().map(({ body }) => body)).toEqual([
+        { ...changed, enabled },
+      ]);
+    },
+  );
+
+  it("asks before a new domain ends relations, and cancelling changes nothing", async () => {
+    const user = userEvent.setup();
+    const inUse = (friends: number, requests: number, chats: number) =>
+      json(409, { error: "domain_in_use", friends, requests, chats });
+    server.refuseFederation = [inUse(3, 0, 2), inUse(1, 1, 0)];
+    const domain = await changeDomain(user);
+    const question = { name: "Change the domain?" };
+    let dialog = await screen.findByRole("dialog", question);
+    expect(dialog).toHaveAccessibleDescription(
+      "3 friends on other servers must be added again and 2 shared chats close. Messages stay.",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", question)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(domain).toHaveValue("new.example.com");
+
+    await user.click(screen.getByRole("button", { name: "Apply policy" }));
+    dialog = await screen.findByRole("dialog", question);
+    expect(dialog).toHaveAccessibleDescription(
+      "1 friend on another server must be added again and 1 friend request is withdrawn.",
+    );
+    expect(writes().map(({ body }) => body)).toEqual([changed, changed]);
+    await user.click(
+      within(dialog).getByRole("button", { name: "Change domain" }),
+    );
+    expect(await screen.findByText("Saved")).toBeVisible();
+    expect(screen.queryByRole("dialog", question)).toBeNull();
+    expect(writes().at(-1)?.body).toEqual({ ...changed, confirm: true });
+    expect(screen.queryByRole("button", { name: "Apply policy" })).toBeNull();
+  });
+
+  it.each([
+    [409, "conflict", /changed elsewhere\. Reopen Federation/u],
+    [403, "forbidden", /Only an owner or admin/u],
+    [503, "unavailable", /Could not confirm the change/u],
+  ])(
+    "keeps the typed domain when the engine answers %i",
+    async (status, code, message) => {
+      server.refuseFederation = [json(status, { error: code })];
+      const domain = await changeDomain(userEvent.setup());
+      expect(await screen.findByRole("alert")).toHaveTextContent(message);
+      expect(screen.queryByText("Change the domain?")).toBeNull();
+      expect(domain).toHaveValue("new.example.com");
+    },
+  );
 
   it("discards a first activation cancelled before applying", async () => {
     const user = userEvent.setup();
