@@ -585,33 +585,43 @@ async fn a_channel_answer_manages_croffle_by_the_rules_of_the_app() {
     let bots = engine.channel_unasked(&json!({ "op": "bots" })).await;
     assert_eq!(bots.expect("the bot list")["bots"][0]["id"], engine.bot);
 
-    let start = json!({ "op": "change_mcp_oauth", "body": { "op": "start", "id": id } });
-    let action = format!("/manage {start}");
-    let state = engine.state.clone();
-    let (device, session, bot, turn) = (engine.device, engine.session, engine.bot, engine.turn);
-    let call = tokio::spawn(async move {
-        let context = Context {
-            pool: &state.pool,
-            events: &state.events,
-            nodes: &state.nodes,
-            channels: &state.channels,
-            device,
-            session,
-            bot,
-            turn,
-            approval_mode: ApprovalMode::Auto,
-            calls: None,
-        };
-        // Not through the app's own entry; a sign-in waits whoever asks.
-        let refused = tools::execute(&context, &Focus::default(), &action).await;
-        assert_eq!(refused.err(), Some(Fault::Forbidden));
-        execute_channel(&context, &action).await
-    });
-    let approval = engine.pending("/manage change_mcp_oauth").await;
-    let asked = Asked { call, approval };
-    assert_eq!(engine.review(&asked).await.0, start);
-    let assign = json!({ "op": "assign", "id": id, "bot_ids": [] });
-    assert_eq!(engine.post("/api/mcp", &assign).await.0, 200);
+    let add =
+        |name: &str| json!({ "op": "add", "name": name, "url": "https://mcp.example.com/mcp" });
+    let change = |body: Value| json!({ "op": "change_mcp", "body": body });
+    let added = engine.channel_unasked(&change(add("Notes"))).await;
+    let id = added.expect("an added server")["id"].clone();
+    let servers = engine.servers().await;
+    assert_eq!(servers[0]["id"], id);
+    assert_eq!(servers[0]["bot_ids"], json!([engine.bot]));
+    // What names its bots is not narrowed.
+    let mut shared = add("Shared");
+    shared["bot_ids"] = Value::Null;
+    let added = engine.channel_unasked(&change(shared)).await;
+    assert!(added.is_ok(), "{added:?}");
+    let listed = engine.channel_unasked(&json!({ "op": "mcp" })).await;
+    let listed = listed.expect("the servers");
+    assert_eq!(listed["servers"], engine.servers().await);
+    assert_eq!(listed["servers"][1]["bot_ids"], Value::Null);
+
+    // An edit waits for a card in every mode, runs once approved, and keeps
+    // the bots.
+    let moved = "https://notes.example.com/mcp";
+    let update = change(json!({ "op": "update", "id": id, "name": "Moved", "url": moved }));
+    let asked = engine.channel_asks(&update).await;
+    assert_eq!(engine.review(&asked).await, (update, Vec::new()));
+    assert_eq!(engine.servers().await, listed["servers"]);
+    let (status, heard) = engine.approve(asked, json!({})).await;
+    assert_eq!((status, heard), (200, Ok(json!({ "ok": true }))));
+    assert_eq!(
+        engine.servers().await[0],
+        json!({ "id": id, "name": "Moved", "url": moved, "bot_ids": [engine.bot] })
+    );
+
+    // So does a removal.
+    let remove = change(json!({ "op": "remove", "id": id }));
+    let asked = engine.channel_asks(&remove).await;
+    assert_eq!(engine.review(&asked).await, (remove, Vec::new()));
+    assert_eq!(engine.servers().await.as_array().map(Vec::len), Some(2));
     let (status, heard) = engine.approve(asked, json!({})).await;
     assert_eq!((status, heard), (200, Ok(json!({ "ok": true }))));
     assert_eq!(engine.servers().await.as_array().map(Vec::len), Some(1));
