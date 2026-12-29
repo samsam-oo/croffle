@@ -32,7 +32,7 @@
  * Before that it checks the first run (no bots, chats, or draft on the
  * new account), creates croffle without a model, and checks the new draft
  * addressed to it (its unused General chat shows nowhere),
- * offering AI sign-in in Settings under the message field,
+ * offering AI sign-in in Settings where its model will be,
  * the first-use usage report question (opted out)
  * and Settings (General shown first with the theme switched from it, the
  * reports switch off, tab notifications off, the paired devices, Members,
@@ -64,7 +64,8 @@
  * screen whose wrong code fails readably, then succeeds on retry, giving
  * the bot Claude Code as its first provider with no line in chat repeating
  * the dialog's success, the chat's account and model
- * button under the message field naming the account on Auto, its accounts
+ * button, in the header of a wide chat and under the message field on a
+ * phone, naming the account on Auto, its accounts
  * with Default checked and adding an account), the AI settings
  * (the signed-in account checked and renamed inline from its actions; a
  * Codex account signed in from AI Accounts once its device code is
@@ -84,8 +85,9 @@
  * effort levels float 4px over or under their button without moving
  * anything, walked and chosen from the keyboard), chat
  * answered by the fake Claude Code (one reply, no duplicate; the chat's
- * account and model button opening its accounts 4px above it, aligned with
- * it, within the message form on a wide, a 390px, and a 320px screen,
+ * account and model button opening its accounts, on a wide screen 6px under
+ * the pill it stands in in the chat header, on a 390px and a 320px screen
+ * 4px above it, aligned with it, within the message form,
  * without moving the message field, the Codex account's models previewed
  * in the same place and left with Back to accounts, Escape, a press
  * outside, or the focus leaving, changing nothing; an effort, a listed
@@ -779,7 +781,7 @@ function storageSnapshot(page) {
 
 /**
  * Web storage holds nothing but the preferences saved on this browser: the
- * theme, as `light` or `dark`, and `theme` when given; the bot list's width
+ * theme, one of its three choices, and `theme` when given; the bot list's width
  * alone, and none when `panes` is null; and Compact Mode as a boolean.
  */
 function assertOnlyPreferences(storage, stage, theme, panes) {
@@ -802,8 +804,9 @@ function assertOnlyPreferences(storage, stage, theme, panes) {
     `${stage}: pane widths are saved`,
   );
   check(
-    storage.theme === null || ["light", "dark"].includes(storage.theme),
-    `${stage}: the saved theme is neither light nor dark`,
+    storage.theme === null ||
+      ["light", "dark", "system"].includes(storage.theme),
+    `${stage}: the saved theme is not light, dark, or system`,
   );
   check(
     theme === undefined || storage.theme === theme,
@@ -812,18 +815,25 @@ function assertOnlyPreferences(storage, stage, theme, panes) {
   check(storage.sessionStorage === 0, `${stage}: sessionStorage is not empty`);
 }
 
-/** The page shows the `theme` and its toggle offers the other one. */
+/** Goes on with the theme toggle until `name` is chosen: Light, Dark, System. */
+async function chooseTheme(page, name) {
+  const chosen = page.getByRole("button", { name: `Theme: ${name}.` });
+  while ((await chosen.count()) === 0) {
+    await page.getByRole("button", { name: /^Theme: / }).click();
+  }
+}
+
+/** The page shows the `theme`, chosen as such. */
 async function assertTheme(page, theme, stage) {
-  const other = theme === "dark" ? "light" : "dark";
-  await visible(
-    page.getByRole("button", { name: `Switch to ${other} theme`, exact: true }),
-  );
-  check(
-    (await page.evaluate(() =>
-      globalThis.document.documentElement.classList.contains("dark"),
-    )) ===
+  const name = theme === "dark" ? "Dark" : "Light";
+  await visible(page.getByRole("button", { name: `Theme: ${name}.` }));
+  await until(
+    `${stage}: the page in the ${theme} theme`,
+    async () =>
+      (await page.evaluate(() =>
+        globalThis.document.documentElement.classList.contains("dark"),
+      )) ===
       (theme === "dark"),
-    `${stage}: the page is not in the ${theme} theme`,
   );
 }
 
@@ -898,12 +908,15 @@ function chatList(page) {
   return page.getByRole("navigation", { name: "Chats", exact: true });
 }
 
-/** The rows of the chat list, or only those of chats titled `title`. */
+/**
+ * The rows of the chat list, or only those of the chats with the first bot
+ * that are titled `title`: the bot's name comes first.
+ */
 function chatRows(page, title) {
   const rows = chatList(page).locator("[data-tree-row]");
   return title === undefined
     ? rows
-    : rows.filter({ has: page.locator(`[title="${title}"]`) });
+    : rows.filter({ has: page.locator(`[title^="${LEAD}, ${title}"]`) });
 }
 
 /** The chat list's New bot action, enabled only while the engine is connected. */
@@ -1021,8 +1034,12 @@ async function checkFirstRun(page, shots) {
   log("the account started empty; creating the first bot opened its draft");
 }
 
-/** Fails unless every control lies wholly inside the viewport. */
+/**
+ * Fails unless every control lies wholly inside the viewport, once nothing
+ * moves: a phone's pages slide in and out.
+ */
 async function inView(page, stage, controls) {
+  await animationsEnded(page.locator("html"), stage);
   const { width, height } = page.viewportSize() ?? DESKTOP;
   for (const [name, control] of Object.entries(controls)) {
     const box = await control.boundingBox();
@@ -1389,7 +1406,8 @@ async function assertNoScreenshots(page, label, stage) {
   );
   await countIs(
     `${stage}: pictures in the chat`,
-    conversation(page).locator("img"),
+    // Avatars, beside messages on a phone, are drawings.
+    conversation(page).locator('img:not([src^="data:image/svg+xml"])'),
     0,
   );
 }
@@ -1414,6 +1432,11 @@ function sideGap(page) {
 function cornerGaps(page, corner) {
   const [row, side] = corner.split("-");
   return { [row]: EDGE_GAP, [side]: sideGap(page) };
+}
+
+/** Where it starts on a wide window: at the right, below the chat's header. */
+function startGaps(page) {
+  return { top: EDGE_GAP + 48, right: sideGap(page) };
 }
 
 /**
@@ -1677,12 +1700,12 @@ async function withoutConnecting(page, rfb, stage, use) {
 
 /**
  * The idle window on the wide screen, opened with the focus on Preview at
- * the very top right, where the viewer will be: a press beside Preview does
- * nothing, a drag by the empty picture or the line under Preview puts it
- * anywhere, the arrow keys take it to the window's edges, its free edge
- * resizes it, and the other source, which has nothing to show, keeps the
- * window. Nothing connects meanwhile. Leaves it open inside the window, off
- * every edge, and returns it with its width and that `spot`.
+ * the right below the chat's header, which stays free: a press beside
+ * Preview does nothing, a drag by the empty picture or the line under
+ * Preview puts it anywhere, the arrow keys take it to the window's edges,
+ * its free edge resizes it, and the other source, which has nothing to show,
+ * keeps the window. Nothing connects meanwhile. Leaves it open inside the
+ * window, off every edge, and returns it with its width and that `spot`.
  */
 async function checkStandby(page, shots, stage) {
   const standby = await openScreen(page, stage);
@@ -1694,9 +1717,16 @@ async function checkStandby(page, shots, stage) {
       { width, ...cornerGaps(page, corner) },
       `${stage}, ${what}`,
     );
-  await rests(320, "opened", "top-right");
+  const starts = (what) =>
+    assertPreviewFits(
+      page,
+      standby,
+      { width: 320, ...startGaps(page) },
+      `${stage}, ${what}`,
+    );
+  await starts("opened");
   await assertStandbyFits(standby, stage);
-  await countIs(`${stage}: Screen under it`, screenButton(page), 0);
+  check(await uncovered(screenButton(page)), `${stage}: Screen is covered`);
   await assertCompactSwitch(standby, stage);
   await axe(page, stage);
   await screenshot(page, shots, "screen-standby");
@@ -1707,7 +1737,7 @@ async function checkStandby(page, shots, stage) {
     await middleOf(standby.label, `${stage}: the line under Preview`),
   ]) {
     await page.mouse.click(x, y);
-    await rests(320, "pressed beside Preview", "top-right");
+    await starts("pressed beside Preview");
   }
   const { width, height } = page.viewportSize() ?? DESKTOP;
   // Anywhere inside, and Screen stays in reach wherever it is not covered.
@@ -1756,7 +1786,7 @@ async function checkStandby(page, shots, stage) {
   );
   await page.keyboard.press("ArrowRight");
   await rests(320, "ArrowRight", "top-right");
-  await countIs(`${stage}: Screen under it again`, screenButton(page), 0);
+  await countIs(`${stage}: Screen under it`, screenButton(page), 0);
   await page.keyboard.press("ArrowLeft");
   await rests(320, "ArrowLeft");
   check(
@@ -2364,7 +2394,7 @@ async function checkScreen(page, rfb, shots) {
     { width: chosen, left: spot.x, top: spot.y },
     `${stage}, live where it was idle`,
   );
-  // Back to where and how wide it starts, which the rest goes on from.
+  // To the very corner and how wide it starts, which the rest goes on from.
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowUp");
   await assertCorner(page, viewer, "top-right", `${stage}, moved back`);
@@ -2572,7 +2602,7 @@ async function checkBusyScreen(page, secondPage, rfb) {
   const first = await startPreview(page, `${stage} (device 1)`);
   await visible(first.live);
   // Closed at the lower edge before, it opens where it starts.
-  await assertCorner(page, first, "top-right", `${stage} (device 1)`);
+  await assertRests(page, first, startGaps(page), `${stage} (device 1)`);
   const sockets = () =>
     screenSockets.filter((counts) => counts.label === "device 2").length;
   const { connections } = rfb.stats;
@@ -4623,10 +4653,10 @@ async function checkSettings(
   const theme = part("Appearance");
   const light = theme.getByRole("button", { name: "Light", exact: true });
   const darkButton = theme.getByRole("button", { name: "Dark", exact: true });
-  const isDark = await dark();
+  const pressed = theme.getByRole("button", { pressed: true });
+  const chosen = (await pressed.innerText()).trim();
   check(
-    (await light.getAttribute("aria-pressed")) === String(!isDark) &&
-      (await darkButton.getAttribute("aria-pressed")) === String(isDark),
+    chosen === "System" || chosen === ((await dark()) ? "Dark" : "Light"),
     `${label}: Appearance does not show the current theme`,
   );
   if (appearance) {
@@ -5122,16 +5152,10 @@ async function checkMissingTool(page, aiHome, shots) {
   log("a sign-in without a CLI reported the missing tool; its account is gone");
 }
 
-/** The chat's title of `bot`, in its header. */
-function chatTitle(page, bot) {
-  return page
-    .getByRole("region", { name: bot, exact: true })
-    .getByRole("heading", { level: 2, name: bot, exact: true });
-}
-
 /**
  * The chat header of `bot` (the `header` holding its title, not the
- * conversation under it) neither switches nor names the bot's AI.
+ * conversation under it) neither switches the bot's AI nor names its
+ * provider: on a wide screen its pill names the model alone.
  */
 async function assertNoHeaderAi(page, bot, stage) {
   check(bot !== "", `${stage}: no bot to check the chat header of`);
@@ -5178,8 +5202,8 @@ const CHAT_CLAUDE = "E2E Claude · Claude Code";
 const CHAT_CODEX = "E2E Codex · Codex";
 
 /**
- * The chat's one button for its account and model under the message
- * field; with `shown` ("Claude 1 · Auto"), only while it shows that.
+ * The chat's one button for its account and model; with `shown`
+ * ("Claude 1 · Auto"), only while it shows that.
  */
 function chatPicker(page, shown) {
   return page.getByRole(
@@ -5199,17 +5223,30 @@ function aiSetupButton(page, name) {
   return page.getByRole("button", { name, exact: true });
 }
 
+/** Whether the bot list and the chat show side by side, each with its layout. */
+function isWide(page) {
+  return (page.viewportSize() ?? DESKTOP).width >= 1024;
+}
+
 /**
- * While no signed-in account answers the open chat or draft, its message
- * form offers `name` alone, wholly in view, in place of an account and
+ * Where the open chat or draft has its model, or the way to set one up: a
+ * pill in the header of a wide one, the message form on a phone.
+ */
+function modelPlace(page) {
+  return isWide(page)
+    ? page.locator('header [data-slot="model-pill"]')
+    : page.getByRole("form", { name: /^Message / });
+}
+
+/**
+ * While no signed-in account answers the open chat or draft, it offers
+ * `name` alone, in `modelPlace`, wholly in view, in place of an account and
  * model to pick, and nothing outside Settings signs in to an AI. `name` is
  * SELECT_MODEL while some account is signed in, else SIGN_IN_AI.
  */
 async function offersAiSetup(page, name, stage) {
   const button = await visible(
-    page
-      .getByRole("form", { name: /^Message / })
-      .getByRole("button", { name, exact: true }),
+    modelPlace(page).getByRole("button", { name, exact: true }),
   );
   await countIs(
     `${stage}: buttons to set up the AI`,
@@ -5248,7 +5285,7 @@ async function assertComposerModel(page, label, level, stage) {
   await assertNoHorizontalOverflow(page, stage);
 }
 
-/** The chat's account choices, open above its button. */
+/** The chat's account choices, open beside its button. */
 function chatAccounts(page) {
   return page.getByRole("group", {
     name: "Accounts for this chat",
@@ -5286,13 +5323,40 @@ async function assertFieldStays(page, rest, stage) {
 }
 
 /**
- * The open `menu` floats 4px above its `trigger` under the message field,
- * within the message form and the screen: from the trigger's left edge
- * with `left` (unless the form's right edge holds it), else over the
- * trigger's middle. Returns the menu's box.
+ * The open `menu` of `trigger`, one of the chat's model choices. On a phone
+ * it floats 4px above it under the message field, within the message form
+ * and the screen: from the trigger's left edge with `left` (unless the
+ * form's right edge holds it), else over the trigger's middle. On a wide
+ * window it hangs 6px below the pill in the chat's header, from its right
+ * end. Returns the menu's box.
  */
 async function assertFloats(page, menu, trigger, { left = false, stage }) {
   await animationsEnded(menu, stage);
+  if (isWide(page)) {
+    const [hung, pill, button] = await Promise.all([
+      boxOf(menu, `${stage}: the menu`),
+      boxOf(modelPlace(page), `${stage}: its pill`),
+      boxOf(trigger, `${stage}: its button`),
+    ]);
+    check(
+      button.x >= pill.x - 0.5 &&
+        button.x + button.width <= pill.x + pill.width + 0.5 &&
+        button.y >= pill.y - 0.5 &&
+        button.y + button.height <= pill.y + pill.height + 0.5,
+      `${stage}: its button is not in the pill of the chat's header`,
+    );
+    const below = hung.y - pill.y - pill.height;
+    check(
+      Math.abs(below - 6) <= 1.5,
+      `${stage}: the menu hangs ${below.toFixed(1)}px below its pill, not 6px`,
+    );
+    check(
+      Math.abs(hung.x + hung.width - pill.x - pill.width) <= 1,
+      `${stage}: the menu is not at the right end of its pill`,
+    );
+    await inView(page, stage, { "the menu": menu });
+    return hung;
+  }
   const form = messageField(page).locator("xpath=ancestor::form[1]");
   const [box, anchor, frame] = await Promise.all([
     boxOf(menu, `${stage}: the menu`),
@@ -5382,9 +5446,9 @@ async function pickChatModel(page, choice, label, model) {
 
 /**
  * The chat's account and model menu with nothing picked for the chat: its
- * button shows E2E Claude on Auto from Settings and opens the accounts 4px
- * above it, aligned with it, within the form and the screen, with Default
- * checked first and each signed-in account named with its provider. The
+ * button shows E2E Claude on Auto from Settings and opens the accounts where
+ * `assertFloats` wants them, with Default checked first and each signed-in
+ * account named with its provider. The
  * Codex account previews its models in the same place, none checked and
  * the hidden one left out; Back to accounts returns with the focus on it,
  * and Escape from either list, a press outside, or the focus leaving close
@@ -5449,9 +5513,11 @@ async function checkChatMenus(
       left: true,
       stage: `${stage}: the Codex account's models`,
     });
+    // On a wide window `assertFloats` found both at the same pill.
     check(
-      Math.abs(models.x - listed.x) <= 1 &&
-        Math.abs(models.y + models.height - (listed.y + listed.height)) <= 1,
+      isWide(page) ||
+        (Math.abs(models.x - listed.x) <= 1 &&
+          Math.abs(models.y + models.height - (listed.y + listed.height)) <= 1),
       `${stage}: the models do not open where the accounts were`,
     );
     await assertFieldStays(page, rest, `${stage}: the Codex models open`);
@@ -5497,14 +5563,14 @@ async function checkChatMenus(
       focused(trigger),
     );
 
-    // A press outside (on the chat's title), or the focus leaving, closes
-    // it where it is.
-    const bot = (
-      (await conversation(page).getAttribute("aria-label")) ?? ""
-    ).replace(/^Conversation with /, "");
+    // A press outside, or the focus leaving, closes it where it is. The
+    // press is beside the messages, on a wide screen clear of the divider of
+    // the bot list: the chat's title would open the bot's profile.
     await trigger.click();
     await visible(accounts);
-    await chatTitle(page, bot).click();
+    const log = conversation(page);
+    const { height } = await boxOf(log, `${stage}: the messages`);
+    await log.click({ position: { x: isWide(page) ? 16 : 4, y: height / 4 } });
     await gone(accounts);
     await trigger.click();
     await visible(accounts);
@@ -5517,7 +5583,7 @@ async function checkChatMenus(
       `${stage}: closing the chat's menu changed its account or model`,
     );
     await assertFieldStays(page, rest, `${stage}: the chat's menu closed`);
-    if ((page.viewportSize() ?? DESKTOP).width < 1024) {
+    if (!isWide(page)) {
       await assertModelLabel(trigger, AUTO, stage);
       await pickChatModel(page, CHAT_CLAUDE, "E2E Claude", CLAUDE_FAST.label);
       const fast = await visible(
@@ -5539,7 +5605,7 @@ async function checkChatMenus(
     }
   });
   log(
-    `${stage}: the chat's accounts and the Codex models float above their button, changing nothing`,
+    `${stage}: the chat's accounts and the Codex models float by their button, changing nothing`,
   );
 }
 
@@ -7045,8 +7111,8 @@ async function assertShellInPlace(page, chat, bot, stage) {
   );
   check(room <= 1, `${stage}: the app can scroll by ${String(room)}px`);
   await inView(page, stage, {
-    "the chat list's heading": chatList(page).getByRole("heading", {
-      name: "Chats",
+    "the chat list's search": chatList(page).getByRole("searchbox", {
+      name: "Search chats",
       exact: true,
     }),
     "the chat header": page.getByRole("heading", {
@@ -7547,11 +7613,11 @@ async function demo(work) {
 
   await axe(page, "the paired app (light)");
   await screenshot(page, shots, "paired-light");
-  await page.getByRole("button", { name: "Switch to dark theme" }).click();
-  await visible(page.getByRole("button", { name: "Switch to light theme" }));
+  await chooseTheme(page, "Dark");
+  await assertTheme(page, "dark", "the paired app");
   await axe(page, "the paired app (dark)");
   await screenshot(page, shots, "paired-dark");
-  await page.getByRole("button", { name: "Switch to light theme" }).click();
+  await chooseTheme(page, "Light");
 
   // The first-use question: opt out, then confirm it in Settings.
   await question
@@ -7831,7 +7897,6 @@ async function demo(work) {
       "the chat's effort on the bot's Auto model",
     );
     await assertFieldStays(page, rest, "the chat's effort choices open");
-    // The open choices float 4px above their own button, over its middle.
     await assertFloats(page, chatEfforts, savedEffort, {
       stage: "the chat's effort choices",
     });
@@ -8148,9 +8213,7 @@ async function demo(work) {
   // model picked for the chat is left in place, as only this page keeps it;
   // the dark theme chosen before it is kept on this browser.
   await pickChatModel(page, CHAT_CLAUDE, "E2E Claude", CLAUDE_PLAIN.label);
-  await page
-    .getByRole("button", { name: "Switch to dark theme", exact: true })
-    .click();
+  await chooseTheme(page, "Dark");
   await assertTheme(page, "dark", "before restart");
   await until("the chat's own model before restart", () => chatOnly(page));
   assertNoProblems("before restart");
@@ -8162,9 +8225,7 @@ async function demo(work) {
   check((await signInPage(page).count()) === 0, "restart asked to sign in");
   await assertTheme(page, "dark", "after restart");
   await assertKeyStored(page, "after restart");
-  await page
-    .getByRole("button", { name: "Switch to light theme", exact: true })
-    .click();
+  await chooseTheme(page, "Light");
   await assertTheme(page, "light", "after restart");
   for (const text of [echo, fakeReply(echo, { effort: "high" })]) {
     await countIs(
