@@ -21,10 +21,14 @@ import {
   MAX_ADDRESS,
   MAX_TYPE_BYTES,
   byteLength,
+  nextZoom,
   pageKey,
   pagePoint,
+  pictureZoom,
   typedParts,
   webAddress,
+  zoomKey,
+  type ZoomStep,
 } from "./input";
 import {
   browserUrl,
@@ -733,6 +737,88 @@ describe("input", () => {
     ]);
   });
 
+  /** Whether the browser around may still zoom on `key`. */
+  const zoomKeyDown = (key: string, on: Element = field()) =>
+    fireEvent.keyDown(on, { key, metaKey: true });
+  const pictures = (width: number) => {
+    vi.mocked(createImageBitmap).mockResolvedValue({
+      width,
+      height: width / 2,
+      close: () => undefined,
+    });
+  };
+
+  it("zooms the page in steps and sends only the last one still waiting", async () => {
+    pictures(1280);
+    const { socket, actions } = await control();
+    expect(zoomKeyDown("-")).toBe(false);
+    zoomKeyDown("-");
+    zoomKeyDown("-");
+    expect(screen.getByText("75%")).toBeInTheDocument();
+    expect(actions()).toEqual([{ type: "zoom", percent: 90 }]);
+    // Where a click would land is not known until the next picture.
+    click(100, 200);
+    await reply(socket, { type: "ok" });
+    await reply(socket, { type: "ok" });
+    expect(actions()).toEqual([
+      { type: "zoom", percent: 90 },
+      { type: "zoom", percent: 75 },
+    ]);
+    pictures(1707);
+    await wait(FRAME_MS);
+    await frame(socket);
+    // The next step starts from what the picture shows.
+    zoomKeyDown("+");
+    expect(actions().at(-1)).toEqual({ type: "zoom", percent: 80 });
+    await reply(socket, { type: "ok" });
+    zoomKeyDown("0");
+    expect(actions().at(-1)).toEqual({ type: "zoom", percent: 100 });
+    expect(screen.getByText("100%")).toBeInTheDocument();
+    await wait(1500);
+    expect(screen.queryByText("100%")).not.toBeInTheDocument();
+  });
+
+  it("goes on from the real zoom when the browser knows none", async () => {
+    pictures(1280);
+    const { socket, actions } = await control();
+    zoomKeyDown("+");
+    await reply(socket, { type: "error", code: "invalid" });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The browser could not do that.",
+    );
+    await wait(FRAME_MS);
+    await frame(socket);
+    expect(button("Return control")).toBeEnabled();
+    zoomKeyDown("+");
+    expect(actions()).toEqual([
+      { type: "zoom", percent: 110 },
+      { type: "zoom", percent: 110 },
+    ]);
+  });
+
+  it("types composed text before it zooms", async () => {
+    pictures(1280);
+    const { socket, actions } = await control();
+    fireEvent.compositionStart(field());
+    fireEvent.input(field(), { target: { value: "가" } });
+    zoomKeyDown("-");
+    await reply(socket, { type: "ok" });
+    expect(actions()).toEqual([
+      { type: "type", text: "가" },
+      { type: "zoom", percent: 90 },
+    ]);
+    expect(field()).toHaveFocus();
+  });
+
+  it("leaves the zoom keys to the browser around elsewhere", async () => {
+    pictures(1280);
+    const { actions } = await control();
+    expect(zoomKeyDown("-", screen.getByLabelText("Address"))).toBe(true);
+    expect(actions()).toEqual([]);
+    fireEvent.click(button("Return control"));
+    expect(zoomKeyDown("-", button("Take control"))).toBe(true);
+  });
+
   it("refuses an address with a login and opens a plain one in a new tab", async () => {
     const { actions } = await control();
     fireEvent.click(button("New tab"));
@@ -969,6 +1055,40 @@ describe("input values", () => {
     ["a letter", { key: "a" }, null],
   ])("maps %s", (_name, init, key) => {
     expect(pageKey(new KeyboardEvent("keydown", init))).toBe(key);
+  });
+
+  it.each<[string, KeyboardEventInit, ZoomStep | null]>([
+    ["Command and plus", { key: "+", metaKey: true, shiftKey: true }, 1],
+    ["Control and equals", { key: "=", ctrlKey: true }, 1],
+    ["minus", { key: "-", metaKey: true }, -1],
+    ["underscore", { key: "_", ctrlKey: true, shiftKey: true }, -1],
+    ["zero", { key: "0", code: "Digit0", ctrlKey: true }, 0],
+    ["the number pad", { key: "+", code: "NumpadAdd", ctrlKey: true }, 1],
+    ["a French zero", { key: "à", code: "Digit0", ctrlKey: true }, 0],
+    ["a Thai minus", { key: "ข", code: "Minus", ctrlKey: true }, -1],
+    ["an input method", { key: "Process", code: "Equal", ctrlKey: true }, 1],
+    ["a German letter", { key: "ß", code: "Minus", ctrlKey: true }, null],
+    [
+      "a shifted zero",
+      { key: ")", code: "Digit0", ctrlKey: true, shiftKey: true },
+      null,
+    ],
+    ["another digit", { key: "9", code: "Digit9", ctrlKey: true }, null],
+    ["a plain minus", { key: "-", code: "Minus" }, null],
+    ["a plain zero", { key: "0", code: "Digit0" }, null],
+    ["AltGr", { key: "=", ctrlKey: true, altKey: true }, null],
+  ])("reads the zoom of %s", (_name, init, step) => {
+    expect(zoomKey(new KeyboardEvent("keydown", init))).toBe(step);
+  });
+
+  it("steps through the zooms and reads them off the picture", () => {
+    const shown = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+    for (const [index, percent] of shown.entries()) {
+      expect(pictureZoom(Math.round(128_000 / percent))).toBe(percent);
+      expect(nextZoom(percent, 1)).toBe(shown[index + 1] ?? 200);
+      expect(nextZoom(percent, -1)).toBe(shown[index - 1] ?? 50);
+      expect(nextZoom(percent, 0)).toBe(100);
+    }
   });
 
   it("finds the page pixel of a letterboxed picture and nothing beside it", () => {

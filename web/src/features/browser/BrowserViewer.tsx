@@ -29,11 +29,15 @@ import { BlankStart } from "./BlankStart";
 import {
   type BrowserAction,
   MAX_ADDRESS,
+  nextZoom,
   pageKey,
   pagePoint,
   pictureScale,
+  pictureZoom,
   typedParts,
   webAddress,
+  zoomKey,
+  type ZoomStep,
 } from "./input";
 import {
   type BrowserPage,
@@ -47,6 +51,8 @@ import {
 const CLICK_SLOP = 8;
 /** Page pixels of one wheel line, for wheels that count in lines. */
 const WHEEL_LINE = 16;
+/** How long the zoom just chosen is shown. */
+const ZOOM_SHOWN_MS = 1500;
 
 /** The address of an empty tab, and of a popup its opener writes into. */
 const BLANK_URL = "about:blank";
@@ -220,6 +226,8 @@ export function BrowserViewer({
   const wasHeld = useRef(false);
   /** Fraction of a page pixel still to scroll. */
   const scrollRest = useRef(0);
+  /** The zoom asked for, until a picture of the page shows what it has. */
+  const askedZoom = useRef<number | null>(null);
   /** Shift+Esc gave control back and may still be held down. */
   const escaped = useRef(false);
   const [state, setState] = useState(CONNECTING);
@@ -227,6 +235,10 @@ export function BrowserViewer({
   const [blank, setBlank] = useState(false);
   /** Text of an input method still being composed. */
   const [preedit, setPreedit] = useState("");
+  /** The zoom just chosen; a new object for each press, also at the end. */
+  const [zoomed, setZoomed] = useState<{ readonly percent: number } | null>(
+    null,
+  );
   /** The address being entered; null shows the page's own. */
   const [draft, setDraft] = useState<string | null>(null);
   const [forNewTab, setForNewTab] = useState(false);
@@ -248,7 +260,11 @@ export function BrowserViewer({
   const severalTabs = page !== null && page.tabs.length > 1;
 
   // What was being entered ends with the control, however that ended.
-  if (!held && (draft !== null || forNewTab || refused || preedit !== "")) {
+  if (
+    !held &&
+    (draft !== null || forNewTab || refused || preedit !== "" || zoomed)
+  ) {
+    setZoomed(null);
     setDraft(null);
     setForNewTab(false);
     setRefused(false);
@@ -275,6 +291,24 @@ export function BrowserViewer({
       session.current?.setControl(false);
     }
   }, [expanded]);
+
+  useEffect(() => {
+    if (!settling) {
+      askedZoom.current = null;
+    }
+  }, [settling]);
+
+  useEffect(() => {
+    if (zoomed === null) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setZoomed(null);
+    }, ZOOM_SHOWN_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [zoomed]);
 
   const focusEntry = () => {
     (blank ? address : field).current?.focus({ preventScroll: true });
@@ -330,6 +364,23 @@ export function BrowserViewer({
     if (composing.current) {
       field.current?.blur();
     }
+  };
+
+  /** Changes the page's zoom, from the one its picture shows. */
+  const zoom = (step: ZoomStep) => {
+    const from = askedZoom.current ?? pictureZoom(canvas.current?.width ?? 0);
+    const percent = nextZoom(from, step);
+    if (percent !== from) {
+      if (composing.current) {
+        commit();
+        field.current?.focus({ preventScroll: true });
+      }
+      if (!actOnPage({ type: "zoom", percent })) {
+        return;
+      }
+      askedZoom.current = percent;
+    }
+    setZoomed({ percent });
   };
 
   const scroll = (cssPixels: number) => {
@@ -971,6 +1022,13 @@ export function BrowserViewer({
             spellCheck={false}
             onKeyDown={(event) => {
               const { nativeEvent } = event;
+              const step = zoomKey(nativeEvent);
+              if (step !== null) {
+                // Or the browser around would zoom croffle as well.
+                event.preventDefault();
+                zoom(step);
+                return;
+              }
               // An Enter pressed before the composition ended belongs to the
               // input method; should it break the line too, `onEdit` sees it.
               if (
@@ -1009,6 +1067,21 @@ export function BrowserViewer({
               flush();
             }}
           />
+        </div>
+        <div
+          aria-live="polite"
+          className="pointer-events-none absolute top-2 right-2"
+        >
+          {zoomed === null ? null : (
+            <p
+              className="
+                rounded-md bg-surface-raised px-2 py-1 text-sm text-foreground
+                tabular-nums shadow-sm
+              "
+            >
+              {zoomed.percent}%
+            </p>
+          )}
         </div>
         {preedit === "" ? null : (
           <p

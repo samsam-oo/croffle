@@ -28,7 +28,10 @@ export const FRAME_MS = 280;
 export const FRAME_RETRY_MS = 2000;
 /** Pictures missed in a row before the view of an unresponsive browser ends. */
 export const MAX_FRAME_FAILURES = 5;
-/** Most actions waiting for their turn; text and scrolling are joined. */
+/**
+ * Most actions waiting for their turn; text and scrolling are joined, and of
+ * several zooms only the last one waits.
+ */
 export const MAX_WAITING = 64;
 
 /** Largest refusal decoded; an `Error` envelope is tiny. */
@@ -111,8 +114,9 @@ const LEAVES: Partial<Record<BrowserAction["type"], true>> = {
   back: true,
   forward: true,
   reload: true,
+  zoom: true,
 };
-/** Actions after which the picture shown is of another page. */
+/** Actions after which the picture shown is of another page or size. */
 const MOVES: Partial<Record<BrowserAction["type"], true>> = {
   ...LEAVES,
   tab: true,
@@ -632,6 +636,9 @@ export function openBrowser({
         (repeat && waiting.length > 0)
       ) {
         return false;
+      }
+      if (action.type === "zoom") {
+        waiting = waiting.filter(({ type }) => type !== "zoom");
       }
       const last = waiting.at(-1);
       if (

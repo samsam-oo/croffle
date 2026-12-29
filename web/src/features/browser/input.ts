@@ -11,6 +11,7 @@ export type BrowserAction =
   | { readonly type: "press"; readonly key: string }
   | { readonly type: "open" | "new_tab"; readonly url: string }
   | { readonly type: "tab"; readonly index: number }
+  | { readonly type: "zoom"; readonly percent: number }
   | { readonly type: "close_tab" | "back" | "forward" | "reload" };
 
 /**
@@ -22,6 +23,11 @@ export const MAX_TYPE_BYTES = 4096;
 export const MAX_SCROLL = 5000;
 /** Longest address the user can enter, in bytes; the node's own limit. */
 export const MAX_ADDRESS = 4096;
+
+/** Page zooms in percent, the only ones that the engine takes. */
+const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200] as const;
+/** Page pixels across the picture of a page at 100 %. */
+const FULL_WIDTH = 1280;
 
 /** Keys sent by name; every other one types its text or stays local. */
 const NAMED: Readonly<Record<string, true>> = {
@@ -75,6 +81,74 @@ export function pageKey(event: KeyPress): string | null {
   return letter === undefined || letter === "v"
     ? null
     : prefix(event.shiftKey) + letter;
+}
+
+/** One zoom further out or in, or back to 100 %. */
+export type ZoomStep = -1 | 0 | 1;
+
+/**
+ * The zoom step of a key event, or null for any other key: Command or Control
+ * with plus (also unshifted, as `=`), minus, or zero, on the number pad too.
+ */
+export function zoomKey(event: KeyPress): ZoomStep | null {
+  // With both held, AltGr is writing a character.
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) {
+    return null;
+  }
+  switch (event.key) {
+    case "+":
+    case "=":
+      return 1;
+    case "-":
+    case "_":
+      return -1;
+    case "0":
+      return 0;
+  }
+  // Some layouts write a zero only with Shift.
+  if (event.code === "Digit0" && !event.shiftKey) {
+    return 0;
+  }
+  // Another script's layout, or an input method that keeps the key to itself,
+  // still means the sign on the key. An accented letter there does not.
+  if (
+    event.key === "Process" ||
+    /^(?!\p{Script=Latin})[\p{L}\p{M}]$/u.test(event.key)
+  ) {
+    switch (event.code) {
+      case "Equal":
+      case "NumpadAdd":
+        return 1;
+      case "Minus":
+      case "NumpadSubtract":
+        return -1;
+      case "Numpad0":
+        return 0;
+    }
+  }
+  return null;
+}
+
+/** The zoom of a page whose picture is `width` pixels wide, or the nearest. */
+export function pictureZoom(width: number): number {
+  const off = (percent: number) =>
+    Math.abs((FULL_WIDTH * 100) / percent - width);
+  return ZOOMS.reduce<number>(
+    (best, percent) => (off(percent) < off(best) ? percent : best),
+    100,
+  );
+}
+
+/** The zoom one `step` from `percent`, or `percent` itself at either end. */
+export function nextZoom(percent: number, step: ZoomStep): number {
+  if (step === 0) {
+    return 100;
+  }
+  const next =
+    step > 0
+      ? ZOOMS.find((zoom) => zoom > percent)
+      : ZOOMS.findLast((zoom) => zoom < percent);
+  return next ?? percent;
 }
 
 /**
