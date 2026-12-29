@@ -495,7 +495,7 @@ describe("turning notifications on and off", () => {
     render(<Page />);
     await user.click(await toggle());
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "iOS does not allow croffle to notify you.",
+      "Allow notifications for Croffle in the Settings app.",
     );
     expect(await toggle()).not.toBeChecked();
     expect(engine.posted).toEqual([]);
@@ -1090,7 +1090,7 @@ describe("the Android app", () => {
     });
     await user.click(control);
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Android Settings → Apps → croffle → Notifications",
+      "Android Settings → Apps → Croffle → Notifications",
     );
     expect(control).not.toBeChecked();
     expect(engine.posted).toEqual([]);

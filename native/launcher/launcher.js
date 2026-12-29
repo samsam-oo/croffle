@@ -139,7 +139,7 @@ function describe(code, entered) {
         : "No answer. Check the address and your connection.";
     case "not_engine":
       if (isWindows()) {
-        return "This isn’t a croffle server. Check the address or ask your admin to check the engine and web app.";
+        return "This isn’t a Croffle server. Check the address or ask your admin.";
       }
       return "This address answered, but not as a Croffle server.";
     case "not_loaded":

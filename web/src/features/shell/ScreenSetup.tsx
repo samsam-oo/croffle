@@ -165,9 +165,8 @@ function ManualSteps() {
         </span>
       </li>
       <li>
-        In System Settings → Privacy &amp; Security, turn on both croffle and
-        CuaDriver under Screen Recording and Accessibility. Use + to add a
-        missing app.
+        In System Settings → Privacy &amp; Security, turn on Croffle and
+        CuaDriver under Screen Recording and Accessibility.
       </li>
       <li>Quit and reopen Croffle.</li>
     </ol>

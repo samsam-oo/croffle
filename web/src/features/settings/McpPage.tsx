@@ -196,7 +196,7 @@ function unavailableText(oauth: api.OauthState): string | null {
     return "Signing in needs this app opened over https:// or on localhost.";
   }
   if (isTauri()) {
-    return "This app window cannot open the provider's page. Open croffle in a web browser to sign in.";
+    return "Open Croffle in a web browser to sign in.";
   }
   return null;
 }

@@ -24,8 +24,8 @@ function problemText({ platform, problem }: Notifications): string | null {
       return "Notifications may not arrive: this device could not register again.";
     case "delivery":
       return platform === "windows"
-        ? "Windows could not show an alert. Check that croffle is installed and allowed in Settings → System → Notifications, then try again."
-        : "This Mac could not show an alert. Check notifications in System Settings, then try again.";
+        ? "Windows could not show an alert. Allow Croffle in Settings → System → Notifications."
+        : "This Mac could not show an alert. Check notifications in System Settings.";
     case "on":
       if (platform === "android") {
         return "Could not turn on notifications. Check your connection and Google Play services.";
@@ -39,22 +39,22 @@ function problemText({ platform, problem }: Notifications): string | null {
       return "Notifications are off, but the notification gateway could not be told yet.";
     case "denied":
       if (platform === "windows") {
-        return "Allow notifications for croffle in Windows Settings → System → Notifications, then try again.";
+        return "Allow Croffle in Windows Settings → System → Notifications.";
       }
       if (platform === "web") {
         return "Allow notifications for this site in your browser settings.";
       }
       if (platform === "android") {
-        return "In Android Settings → Apps → croffle → Notifications, allow notifications, then try again.";
+        return "Allow notifications in Android Settings → Apps → Croffle → Notifications.";
       }
       return platform === "mac"
-        ? "Allow notifications for croffle in System Settings → Notifications, then try again."
-        : "iOS does not allow croffle to notify you. Allow notifications for croffle in the Settings app, then try again.";
+        ? "Allow Croffle in System Settings → Notifications."
+        : "Allow notifications for Croffle in the Settings app.";
     case "mismatch":
       return "This app does not work with this engine's notification gateway.";
     case "unsupported":
       if (platform === "web") {
-        return "Web Push is unavailable in this browser. Use a supported browser. On iPhone, add croffle to your Home Screen and open it there.";
+        return "This browser has no Web Push. On iPhone, add Croffle to your Home Screen.";
       }
       return platform === "unsupported"
         ? "This app does not support notifications."
