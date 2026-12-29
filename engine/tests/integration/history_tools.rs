@@ -498,18 +498,25 @@ async fn recall_requires_a_private_user_turn_and_excludes_nonprivate_sources() {
     setup
         .add_to(setup.bot, archived, "import_user", "Apricot picnic")
         .await;
+    let third: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.bots (name, created_by) VALUES ('third', $1) RETURNING id",
+    )
+    .bind(setup.device)
+    .fetch_one(&setup.pool)
+    .await
+    .expect("add bot");
     for cause in ["group", "guest", "channel", "connected", "scheduled"] {
         // A group recalls for its members, not for a bot named there once.
-        let members = match cause {
-            "group" => vec![setup.bot, setup.other_bot],
-            "guest" => vec![setup.other_bot, setup.other_bot + 1],
-            _ => Vec::new(),
+        let (lead, members) = match cause {
+            "group" => (setup.bot, vec![setup.bot, setup.other_bot]),
+            "guest" => (setup.other_bot, vec![setup.other_bot, third]),
+            _ => (setup.bot, Vec::new()),
         };
         setup.session = sqlx::query_scalar(
             "INSERT INTO croffle.sessions (bot_id, is_primary, members, channel_only, connected_app) \
              VALUES ($1, false, $2, $3, $4) RETURNING id",
         )
-        .bind(setup.bot)
+        .bind(lead)
         .bind(members)
         .bind(cause == "channel")
         .bind(cause == "connected")

@@ -2,9 +2,10 @@
 //! as paired devices send it: the turn that asked, and it alone, gets the
 //! first valid answer of any device; what is refused leaves the card open;
 //! cancelled, expired, and interrupted cards take no more answers; an
-//! automatic turn cannot ask; and only the same private turn can select
-//! answers to keep, never those of a group. The same over the CLIs is
-//! in `ai/asking.rs`. Nested in [`super`] for its [`Setup`].
+//! automatic turn cannot ask; and only the same private turn, in a group
+//! that of the member that asked, can select answers to keep, never a
+//! guest's. The same over the CLIs is in `ai/asking.rs`. Nested in
+//! [`super`] for its [`Setup`].
 
 use super::*;
 use crate::support::{self, RawResponse};
@@ -706,12 +707,15 @@ async fn cards_of_a_group_and_a_direct_chat_stay_apart() {
     let id = by_member.id.clone();
     let answer = by_member.answer(&picked("daily"));
     assert_eq!(by_member.settle(&setup, &answer).await, answer);
-    // Neither the group nor this same bot in its own chat can save it.
+    // This same bot cannot save it in its own chat, only where it asked.
     let save = remember(&id, &["rhythm"]);
-    let here = setup.spawn_in(member, group, turns[1], &save);
-    assert_eq!(finished(here).await, Err(Fault::Forbidden));
     let elsewhere = setup.spawn_in(member, direct, direct_turn, &save);
     assert_eq!(finished(elsewhere).await, Err(Fault::Invalid));
+    assert!(remembered(&setup).await.is_empty());
+    let here = setup.spawn_in(member, group, turns[1], &save);
+    assert_eq!(finished(here).await, Ok(r#"{"ok":true}"#.to_owned()));
+    let kept = [(member, "How often?".to_owned(), r#""Every day""#.to_owned())];
+    assert_eq!(remembered(&setup).await, kept);
     assert!(!alone.call.is_finished());
     assert!(
         events(&setup, &id)
@@ -721,14 +725,24 @@ async fn cards_of_a_group_and_a_direct_chat_stay_apart() {
     );
     let answer = alone.answer(&picked("weekly"));
     assert_eq!(alone.settle(&setup, &answer).await, answer);
-    assert!(remembered(&setup).await.is_empty());
+
+    // A guest of the group gets its card, but remembers nothing.
+    let (guest, ..) = setup.chat_of("guest").await;
+    let turn = setup.start_turn(guest, group).await;
+    let card = Card::of(&setup, (guest, group, turn), &pick()).await;
+    let save = remember(&card.id, &["rhythm"]);
+    let answer = card.answer(&picked("weekly"));
+    assert_eq!(card.settle(&setup, &answer).await, answer);
+    let refused = finished(setup.spawn_in(guest, group, turn, &save)).await;
+    assert_eq!(refused, Err(Fault::Forbidden));
+    assert_eq!(remembered(&setup).await, kept);
     setup.harness.finish().await;
 }
 
-/// Taking control closes the browser to every chat but the private direct
-/// ones, so a card elsewhere would lock the bot out of the step it is for.
+/// Taking control closes the browser to every chat the bot does not belong
+/// to, so a guest's card would lock it out of the step it is for.
 #[tokio::test]
-async fn control_is_handed_over_only_in_a_private_direct_chat() {
+async fn control_is_handed_over_only_in_chats_the_bot_belongs_to() {
     let setup = Setup::start().await;
     let (member, ..) = setup.chat_of("member").await;
     let group: i64 = sqlx::query_scalar(
@@ -740,11 +754,12 @@ async fn control_is_handed_over_only_in_a_private_direct_chat() {
     .fetch_one(setup.pool())
     .await
     .expect("add group");
-    let turn = setup.start_turn(member, group).await;
+    let (guest, ..) = setup.chat_of("guest").await;
+    let turn = setup.start_turn(guest, group).await;
     let mut step = pick();
     step["questions"][0]["take_control"] = json!(true);
 
-    let call = setup.spawn_in(member, group, turn, &action(&step));
+    let call = setup.spawn_in(guest, group, turn, &action(&step));
     let told = finished(call).await.expect("told why");
     assert!(told.starts_with("error: forbidden"), "{told}");
     assert!(told.contains("take_control"), "{told}");
@@ -755,19 +770,25 @@ async fn control_is_handed_over_only_in_a_private_direct_chat() {
             .await
             .expect("count events");
     assert_eq!(asked, 0);
-    // Any other question of the group still gets its card.
-    let card = Card::of(&setup, (member, group, turn), &pick()).await;
+    // Any other question of the guest still gets its card.
+    let card = Card::of(&setup, (guest, group, turn), &pick()).await;
     let cancel = card.cancel();
     assert_eq!(card.settle(&setup, &cancel).await, cancel);
 
-    let card = Card::new(&setup, &step).await;
-    let shown = open(&setup).await;
-    assert_eq!(
-        shown[0]["prompt"]["questions"][0]["take_control"],
-        json!(true)
-    );
-    let answer = card.answer(&picked("daily"));
-    assert_eq!(card.settle(&setup, &answer).await, answer);
+    let turn = setup.start_turn(member, group).await;
+    for asking in [
+        (member, group, turn),
+        (setup.bot, setup.session, setup.turn),
+    ] {
+        let card = Card::of(&setup, asking, &step).await;
+        let shown = open(&setup).await;
+        assert_eq!(
+            shown[0]["prompt"]["questions"][0]["take_control"],
+            json!(true)
+        );
+        let answer = card.answer(&picked("daily"));
+        assert_eq!(card.settle(&setup, &answer).await, answer);
+    }
     setup.harness.finish().await;
 }
 

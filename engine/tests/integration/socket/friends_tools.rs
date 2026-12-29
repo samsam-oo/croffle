@@ -414,12 +414,16 @@ async fn only_a_private_user_turn_can_discover_or_ask_friends() {
     let device = Device::owner(&harness).await;
     device.bot("First").await;
     device.bot("Second").await;
+    device.bot("Third").await;
     let bots = device.get("/api/bots").await;
     let bot = bots[0]["id"].as_i64().expect("first");
     let other = bots[1]["id"].as_i64().expect("second");
+    let third = bots[2]["id"].as_i64().expect("third");
     let events = Events::new(harness.pool.clone());
+    // A group opens this for its members, not for a bot named there once.
     for cause in [
         "group",
+        "guest",
         "channel",
         "connected",
         "assignment",
@@ -428,16 +432,16 @@ async fn only_a_private_user_turn_can_discover_or_ask_friends() {
         "scheduled",
         "check_back",
     ] {
-        let members = if cause == "group" {
-            vec![bot, other]
-        } else {
-            Vec::new()
+        let (lead, members) = match cause {
+            "group" => (bot, vec![bot, other]),
+            "guest" => (other, vec![other, third]),
+            _ => (bot, Vec::new()),
         };
         let session = sqlx::query_scalar(
             "INSERT INTO croffle.sessions (bot_id, is_primary, members, channel_only, connected_app) \
              VALUES ($1, false, $2, $3, $4) RETURNING id",
         )
-        .bind(bot)
+        .bind(lead)
         .bind(members)
         .bind(cause == "channel")
         .bind(cause == "connected")
@@ -452,7 +456,7 @@ async fn only_a_private_user_turn_can_discover_or_ask_friends() {
             ..v1::Event::default()
         };
         let kind = match cause {
-            "group" | "channel" | "connected" => "user",
+            "group" | "guest" | "channel" | "connected" => "user",
             _ => cause,
         };
         let origin = events
@@ -493,13 +497,15 @@ async fn only_a_private_user_turn_can_discover_or_ask_friends() {
             LIST,
             r#"/friends {"op":"ask","target":"someone","text":"When?"}"#,
         ] {
-            assert!(
-                matches!(
-                    tools::execute(&context, &tools::Focus::default(), action).await,
-                    Err(Fault::Forbidden)
-                ),
-                "{cause}: {action}"
-            );
+            let answer = tools::execute(&context, &tools::Focus::default(), action).await;
+            if (cause, action) == ("group", LIST) {
+                let listed = answer.expect("a member lists friends' bots").text;
+                let listed: Value = serde_json::from_str(&listed).expect("JSON");
+                assert_eq!(listed["bots"], json!([]));
+            } else {
+                // A member of the group may ask, but nobody shared this target.
+                assert!(matches!(answer, Err(Fault::Forbidden)), "{cause}: {action}");
+            }
         }
     }
     harness.finish().await;
