@@ -1267,10 +1267,10 @@ like tabs, in an order you set and your devices share (proposed
   (⌘X and ⌘V) move a chat or folder into or out
   of another folder. "New folder" creates a top-level folder. Folders
   can nest up to eight levels deep and hold chats with different bots.
-  While you drag a private bot chat, a line ends the "Pinned" chats:
-  drop just above it to pin the chat or just below to unpin it. With
-  nothing pinned yet, "Pinned" appears only then. Pinning preserves
-  the chat's folder: it returns there when you unpin it.
+  A line ends the "Pinned" chats. Drop a private bot chat just above it
+  to pin the chat or just below to unpin it. With nothing pinned yet,
+  "Pinned" appears while you drag one. Pinning preserves the chat's
+  folder: it returns there when you unpin it.
 - **Organize** puts folders above chats in the main list and inside
   every folder, even when no chats need filing. "Pinned" stays first.
   At each level, folders keep their relative order. So do shared rooms
@@ -1302,8 +1302,11 @@ On wide screens, the list starts with **Search chats** and round buttons
 for **New chat** and **New bot**. **Organize**, **New folder** and
 **Compact Mode** are in **Chat list options** (the three dots) at its foot.
 Each chat goes by its bot's name, followed by the chat's own title if it
-has one. An open folder is a card around its contents; chats outside
-folders sit between the folders, in your order.
+has one. A closed folder shows its title and up to three small faces of the
+bots inside, and is highlighted only while it holds the open chat. An open
+one is a card around its contents (proposed
+[ADR 0326](docs/adr/0326-folder-heads-and-a-line-under-pinned.md)).
+Chats outside folders sit between the folders, in your order.
 
 **Back** and **Forward** are at the top left beside the list, in the Mac
 app next to the window's own buttons. They retrace your steps within the

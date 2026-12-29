@@ -3,7 +3,6 @@ import {
   BotPlus,
   CircleAlert,
   Folder,
-  FolderOpen,
   FolderPlus,
   MessageSquare,
   MessageSquarePlus,
@@ -57,6 +56,7 @@ import {
 } from "../../ui";
 import { ChatAvatar } from "./ChatAvatar";
 import { ChatListOptions, ListOption } from "./ChatListOptions";
+import { FolderFaces } from "./FolderHead";
 import { OrganizeButton, OrganizeOption } from "./OrganizeButton";
 import { RowGlide } from "./RowGlide";
 import {
@@ -64,6 +64,7 @@ import {
   chatTitle,
   explore,
   folderChain,
+  folderFaces,
   folderKey,
   itemKey,
   keyItem,
@@ -717,6 +718,14 @@ const RosterList = memo(function RosterList({
     onReveal?.();
   });
 
+  const faces = useMemo(
+    () =>
+      new Map(
+        Array.from(closed, (id) => [id, folderFaces(explorer, names, id)]),
+      ),
+    [closed, explorer, names],
+  );
+
   const roomFolder = (id: string) => {
     const folderId = byThread.get(id)?.folderId;
     return folderId === undefined ? undefined : explorer.folders.get(folderId);
@@ -731,6 +740,10 @@ const RosterList = memo(function RosterList({
       : selected === null
         ? null
         : explorer.sectionOf({ kind: "chat", id: selected });
+  /** The folders the open chat lies in. */
+  const around = new Set<number>();
+  if (typeof section === "number")
+    for (const { id } of folderChain(explorer.folders, section)) around.add(id);
   const [revealed, setRevealed] = useState({ selected, section });
   if (revealed.selected !== selected || revealed.section !== section) {
     setRevealed({ selected, section });
@@ -1079,24 +1092,6 @@ const RosterList = memo(function RosterList({
     );
   };
 
-  /** In its row the icon starts where avatars do, right by the name. */
-  const folderIcon = (folder: ChatFolder, inRow = false) => {
-    const FolderIcon = closed.has(folder.id) ? Folder : FolderOpen;
-    return (
-      <span
-        className={cn(
-          "flex h-6 shrink-0 items-center justify-center",
-          inRow ? "w-4" : "w-6",
-        )}
-      >
-        <FolderIcon
-          aria-hidden="true"
-          className="size-4 shrink-0 text-muted-foreground"
-        />
-      </span>
-    );
-  };
-
   /** The copy of an item's row that follows the pointer or finger. */
   const liftedRow = (item: ChatRoot) => {
     if (item.kind === "folder") {
@@ -1104,7 +1099,14 @@ const RosterList = memo(function RosterList({
       return folder === undefined ? null : (
         <LiftedRow
           ref={drag.cardRef}
-          icon={folderIcon(folder)}
+          icon={
+            <span className="flex h-6 w-6 items-center justify-center">
+              <Folder
+                aria-hidden="true"
+                className="size-4 text-muted-foreground"
+              />
+            </span>
+          }
           title={folder.title}
         />
       );
@@ -1148,8 +1150,10 @@ const RosterList = memo(function RosterList({
           folder.parentId === undefined ? undefined : folderKey(folder.parentId)
         }
         title={folder.title}
-        icon={folderIcon(folder, true)}
+        icon={open ? null : <FolderFaces faces={faces.get(folder.id) ?? []} />}
+        compact={compact}
         expanded={open}
+        holdsCurrent={!open && around.has(folder.id)}
         unread={folderUnread.get(folder.id)}
         busy={open ? undefined : explorer.busy.get(folder.id)}
         {...dragOf({ kind: "folder", id: folder.id })}
@@ -1300,8 +1304,8 @@ const RosterList = memo(function RosterList({
   const pinning = drag.pinTarget === true;
   const unpinning = drag.pinTarget === false;
   /**
-   * Ends the pinned chats, which a gap does at rest: it shows only while a
-   * chat is dragged. Drags pass through to the area it lies in.
+   * Ends the pinned chats, from edge to edge of what the rows hold; stronger
+   * while a chat is dragged. Drags pass through to the area it lies in.
    */
   const pinDivider = (
     <div
@@ -1309,14 +1313,14 @@ const RosterList = memo(function RosterList({
       aria-label="Pinned chats"
       className={cn(
         `
-          pointer-events-none absolute inset-x-2 bottom-0 border-t
+          pointer-events-none absolute pin-divider bottom-0 border-t
           transition-colors duration-100 ease-standard
         `,
         drag.pinTarget !== null
           ? "border-ring"
           : drag.draggingChat
-            ? "border-border"
-            : "border-transparent",
+            ? "border-ring/50"
+            : "border-border",
       )}
     />
   );
@@ -1595,7 +1599,7 @@ const RosterList = memo(function RosterList({
           !wide
             ? "box-content scroll-pb-20 pb-20"
             : outcome === null
-              ? "scroll-pb-1"
+              ? "rail-fade"
               : "scroll-pb-16 pb-16",
         )}
       >
@@ -1658,13 +1662,14 @@ const RosterList = memo(function RosterList({
                       {pinned}
                     </ul>
                   </section>
-                  {/* This half and the next make the gap a section ends in. */}
+                  {/* This half and the next make the gap around the line.
+                      With nothing below, only a drag needs it. */}
                   <div
                     {...drag.bindPin(true)}
                     data-pin-strip=""
                     className="relative pin-strip"
                   >
-                    {pinDivider}
+                    {loose.length > 0 || drag.draggingChat ? pinDivider : null}
                   </div>
                 </div>
               )}

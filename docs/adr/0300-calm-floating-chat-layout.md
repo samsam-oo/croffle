@@ -52,6 +52,12 @@
   - [0185](0185-chat-search-panel.md): the search panel opens from the rail;
   - [0191](0191-context-compaction-in-direct-chats.md): "Context" beside Send
     from 64rem up.
+- Superseded in part by
+  [0326](0326-folder-heads-and-a-line-under-pinned.md) (proposed; directed by
+  the owner 2026-12-30): a closed folder is the head of its card without the
+  fill, with faces, and keeps the card's gap instead of standing in a tight list
+  (item 7), and a thin line stands under the pinned chats (item 8). The text
+  below is unchanged.
 
 ## Context
 
