@@ -69,6 +69,7 @@ function open(doc: Doc, answer: (action: Action) => Response) {
       name: bot.name,
       bio: "",
       photo: "",
+      look: "",
       created_at: now,
       user: shared,
       soul: { ...note, id: 9, title: "SOUL", role: "soul" },

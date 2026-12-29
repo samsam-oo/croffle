@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { Profiler } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
@@ -13,7 +14,8 @@ import { Button } from "../../ui";
 import type { Engine } from "../connection/types";
 import * as api from "../profile/api";
 import { BotAvatar } from "./BotAvatar";
-import { BotPhotos, useBotPhotoSaved } from "./BotPhotos";
+import { botFigure } from "./botFigure";
+import { BotPictures, useBotPictureSaved } from "./BotPictures";
 
 const engine: Pick<Engine, "key" | "bots" | "events" | "status"> = {
   key: "ab".repeat(32),
@@ -28,6 +30,7 @@ const changed = create(EventSchema, {
 });
 const first = "/9j/AAAA";
 const second = "/9j/BBBB";
+const plain = { photo: "", look: "" };
 
 const DRAWN = "data:image/svg+xml,";
 
@@ -45,13 +48,13 @@ afterEach(() => {
 
 it("shares reads by owned ID, not name, and refreshes only the changed picture", async () => {
   const load = vi
-    .spyOn(api, "loadPhoto")
+    .spyOn(api, "loadPicture")
     .mockImplementation((_key, id) =>
-      Promise.resolve(id === 1 ? first : second),
+      Promise.resolve({ photo: id === 1 ? first : second, look: "" }),
     );
   function avatars(current: typeof engine) {
     return (
-      <BotPhotos engine={current}>
+      <BotPictures engine={current}>
         <BotAvatar name="Scout" botId={1} />
         <BotAvatar name="Scout" botId={2} />
         <BotAvatar name="Scout" botId={1} />
@@ -60,7 +63,7 @@ it("shares reads by owned ID, not name, and refreshes only the changed picture",
         <BotAvatar name="Scout" botId={99} />
         <BotAvatar name="Scout" botId={-1} />
         <BotAvatar name="Scout" />
-      </BotPhotos>
+      </BotPictures>
     );
   }
   const { container, rerender } = render(avatars(engine));
@@ -70,7 +73,7 @@ it("shares reads by owned ID, not name, and refreshes only the changed picture",
     expect(pictures(container)).toEqual([a, b, a, a]);
   });
   expect(load).toHaveBeenCalledTimes(2);
-  load.mockResolvedValue("");
+  load.mockResolvedValue(plain);
   rerender(avatars({ ...engine, events: [changed] }));
   await waitFor(() => {
     expect(pictures(container)).toEqual([b, a]);
@@ -84,9 +87,9 @@ it("shares reads by owned ID, not name, and refreshes only the changed picture",
 
 it("only reads in-view avatars and keeps a cached picture when scrolling away and back", async () => {
   const load = vi
-    .spyOn(api, "loadPhoto")
-    .mockResolvedValueOnce(first)
-    .mockResolvedValue("");
+    .spyOn(api, "loadPicture")
+    .mockResolvedValueOnce({ photo: first, look: "" })
+    .mockResolvedValue(plain);
   const targets = new Set<Element>();
   const disconnect = vi.fn();
   interface Change {
@@ -111,12 +114,12 @@ it("only reads in-view avatars and keeps a cached picture when scrolling away an
   );
   function view(current: typeof engine) {
     return (
-      <BotPhotos engine={current}>
+      <BotPictures engine={current}>
         <BotAvatar name="Scout" botId={1} />
         <BotAvatar name="Scout" botId={1} />
         <BotAvatar name="Scout" botId={2} />
         <BotAvatar name="Scout" botId={3} photo="" />
-      </BotPhotos>
+      </BotPictures>
     );
   }
   const { container, rerender, unmount } = render(view(engine));
@@ -150,75 +153,139 @@ it("only reads in-view avatars and keeps a cached picture when scrolling away an
   expect(disconnect).toHaveBeenCalled();
 });
 
-function SavePhoto() {
-  const saved = useBotPhotoSaved();
-  return (
-    <>
-      <Button onClick={() => saved?.(1, second)}>Change</Button>
-      <Button onClick={() => saved?.(1, "")}>Reset</Button>
-    </>
-  );
+function Save({ picture }: { readonly picture: api.Picture }) {
+  const saved = useBotPictureSaved();
+  return <Button onClick={() => saved?.(1, picture)}>Save</Button>;
 }
 
-it("shows a saved replacement and reset immediately despite an older photo read", async () => {
-  let finish: (photo: string) => void;
-  const pending = new Promise<string>((resolve) => {
+it("shows a saved picture on every avatar at once despite an older read", async () => {
+  let finish: (picture: api.Picture) => void;
+  const pending = new Promise<api.Picture>((resolve) => {
     finish = resolve;
   });
   const load = vi
-    .spyOn(api, "loadPhoto")
-    .mockResolvedValueOnce(first)
+    .spyOn(api, "loadPicture")
+    .mockResolvedValueOnce({ photo: first, look: "" })
     .mockReturnValue(pending);
-  function view(current: typeof engine) {
+  function view(current: typeof engine, picture: api.Picture) {
     return (
-      <BotPhotos engine={current}>
+      <BotPictures engine={current}>
         <BotAvatar name="Scout" botId={1} />
         <BotAvatar name="Scout" botId={1} />
-        <SavePhoto />
-      </BotPhotos>
+        <Save picture={picture} />
+      </BotPictures>
     );
   }
-  const { container, rerender } = render(view(engine));
+  const save = () => {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  };
+  const { container, rerender } = render(
+    view(engine, { photo: second, look: "" }),
+  );
   await waitFor(() => {
     expect(pictures(container)).toHaveLength(2);
   });
-  fireEvent.click(screen.getByRole("button", { name: "Change" }));
+  save();
   const replacement = `data:image/jpeg;base64,${second}`;
   expect(pictures(container)).toEqual([replacement, replacement]);
-  rerender(
-    view({
-      ...engine,
-      events: [
-        changed,
-        create(EventSchema, {
-          kind: "bot_profile_changed",
-          botId: 1n,
-          cursor: 2n,
-        }),
-      ],
-    }),
-  );
+  const later = {
+    ...engine,
+    events: [
+      changed,
+      create(EventSchema, {
+        kind: "bot_profile_changed",
+        botId: 1n,
+        cursor: 2n,
+      }),
+    ],
+  };
+  rerender(view(later, plain));
   expect(load).toHaveBeenCalledTimes(2);
-  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-  expect(container.querySelectorAll(`img[src^="${DRAWN}"]`)).toHaveLength(2);
+  save();
+  const drawn = () =>
+    Array.from(container.querySelectorAll("img"), (img) =>
+      img.getAttribute("src"),
+    );
+  const bare = botFigure("Scout", "medium");
+  expect(drawn()).toEqual([bare, bare]);
+  rerender(view(later, { photo: "", look: "heart beret" }));
+  save();
+  const dressed = botFigure("Scout", "medium", "heart beret");
+  expect(dressed).not.toBe(bare);
+  expect(drawn()).toEqual([dressed, dressed]);
   await act(async () => {
-    finish(first);
+    finish({ photo: first, look: "heart crown" });
     await pending;
   });
-  expect(pictures(container)).toEqual([]);
+  expect(drawn()).toEqual([dressed, dressed]);
+});
+
+it("redraws for a changed look alone and rests when a read finds none", async () => {
+  const load = vi
+    .spyOn(api, "loadPicture")
+    .mockImplementation(() =>
+      Promise.resolve({ photo: "", look: "heart beret" }),
+    );
+  const commits = vi.fn();
+  function view(events: typeof engine.events) {
+    return (
+      <BotPictures engine={{ ...engine, events }}>
+        {avatar}
+        <BotAvatar name="Scout" botId={1} photo="" />
+      </BotPictures>
+    );
+  }
+  // The same element, so only the store can render it again.
+  const avatar = (
+    <Profiler id="avatar" onRender={commits}>
+      <BotAvatar name="Scout" botId={1} />
+    </Profiler>
+  );
+  const { container, rerender } = render(view([]));
+  const shown = () => container.querySelector("img")?.getAttribute("src");
+  const dressed = botFigure("Scout", "medium", "heart beret");
+  await waitFor(() => {
+    expect(shown()).toBe(dressed);
+  });
+  // The look of the bot itself never mixes with a photo given.
+  expect(container.querySelectorAll("img")[1]).toHaveAttribute(
+    "src",
+    botFigure("Scout", "medium"),
+  );
+  commits.mockClear();
+  await act(async () => {
+    rerender(view([changed]));
+    await Promise.resolve();
+  });
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(commits).not.toHaveBeenCalled();
+  load.mockResolvedValue({ photo: "", look: "heart crown" });
+  rerender(
+    view([
+      changed,
+      create(EventSchema, {
+        kind: "bot_profile_changed",
+        botId: 1n,
+        cursor: 2n,
+      }),
+    ]),
+  );
+  await waitFor(() => {
+    expect(shown()).toBe(botFigure("Scout", "medium", "heart crown"));
+  });
 });
 
 it("waits for a connection, revalidates on reconnect and isolates the next pairing", async () => {
   const load = vi
-    .spyOn(api, "loadPhoto")
-    .mockResolvedValueOnce(first)
-    .mockResolvedValueOnce(second)
-    .mockResolvedValue("");
+    .spyOn(api, "loadPicture")
+    .mockResolvedValueOnce({ photo: first, look: "" })
+    .mockResolvedValueOnce({ photo: second, look: "" })
+    .mockResolvedValue(plain);
   function view(current: typeof engine) {
     return (
-      <BotPhotos engine={current}>
+      <BotPictures engine={current}>
         <BotAvatar name="Scout" botId={1} />
-      </BotPhotos>
+      </BotPictures>
     );
   }
   const offline = view({ ...engine, status: "offline" });

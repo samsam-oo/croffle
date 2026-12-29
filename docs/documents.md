@@ -1,7 +1,8 @@
 # Bot documents: SOUL, USER, MEMORY, search, automatic learning, and agent tools
 
 - Status: proposed for the [bot profile](#bot-profile) in
-  [ADR 0166](adr/0166-bot-profile-and-memory-browser.md), for documents in
+  [ADR 0166](adr/0166-bot-profile-and-memory-browser.md) and the bot's drawn
+  picture in [ADR 0307](adr/0307-customize-a-bots-picture.md), for documents in
   [ADR 0031](adr/0031-bot-documents-memory-and-search.md), for the
   built-in memory skill in
   [ADR 0038](adr/0038-built-in-memory-skill.md), and for `/history`,
@@ -122,6 +123,16 @@ and body of [SOUL](#soul-and-memory). You can also ask the bot directly,
 for example “Change your name to Bell and answer in short sentences.”
 The model must make the [edit](#agent-tool-doc); saying it did is not
 proof. Check the profile. This does not rename a Discord or Slack account.
+
+**Drawn picture.** A bot without a photo is a small pastry. In **Edit
+profile**, choose its **Shape** and **Color**, and what it wears under
+**Eyes**, **Head** and **Neck**, such as round glasses, a beret and a bow tie.
+Shape and color start on Auto, which takes them from the bot's name. When you
+rename the bot, Auto follows the new name and your own choices stay. A photo
+hides the drawn picture until you reset it. Only you see your choices:
+friends and other people in shared rooms see the picture that comes from the
+name. The bot itself can neither see nor change them
+([ADR 0307](adr/0307-customize-a-bots-picture.md), proposed).
 
 ### Check or correct a memory
 
@@ -1013,9 +1024,9 @@ the one exception to document ownership, not to workspace scope.
 
 | `op` | Other fields | Answer |
 |---|---|---|
-| `get` | none | Profile: `name`, `bio`, `photo`, `created_at`, and documents `soul`, `user`, `memory` |
-| `photo` | none | `{"photo":…}` only, for your bot's avatar throughout your workspace |
-| `save` | `name`, `bio`, `photo`, `soul` (body text), `version` (from `soul.version`) | Updated profile |
+| `get` | none | Profile: `name`, `bio`, `photo`, `look`, `created_at`, and documents `soul`, `user`, `memory` |
+| `photo` | none | `{"photo":…,"look":…}` only, for your bot's avatar throughout your workspace |
+| `save` | `name`, `bio`, `photo`, `soul` (body text), `version` (from `soul.version`), optional `look` | Updated profile |
 | `list` | `section` (`memories` or `skills`), `q`, `offset`, `limit`, optional `linked_to` for memories | Page of entries |
 | `activity` | `offset`, `limit` | Page of `{id,title,version,updated_at}` for visible memories and skills, newest change first |
 | `read` | `id`, optional `version` | Document at that version, current by default |
@@ -1029,10 +1040,20 @@ control characters). `photo` is a base64 JPEG without a data URL prefix,
 up to 32 KiB decoded and 256 pixels per side, or `""` for the generated
 picture. `bio` is at most 160 Unicode characters. A longer existing SOUL
 summary shows its first 160 and is preserved if the bio is unchanged.
-`soul` on save is at most 65,536 UTF-8 bytes. Even a name or photo change
-uses the SOUL version check. Every SOUL version change sends
+`soul` on save is at most 65,536 UTF-8 bytes. Even a name, photo or
+`look` change uses the SOUL version check. Every SOUL version change sends
 `bot_profile_changed` with the bot ID and no profile data so devices
 can refresh the roster.
+
+**Drawn picture.** `look` is `""` when nothing is chosen, or 1 to 5 different
+words separated by single spaces, such as `"heart violet round-glasses"`. The
+app writes at most one word each for shape, color, eyes, head and neck. A part
+without a word is automatic (shape and color, from the name) or absent. A word
+has 1 to 16 characters, only `a` to `z` and `-`, and starts with a letter. On
+`save`, a missing `look` leaves it unchanged and `""` clears every choice. The
+engine checks only this form, not whether a word means anything. The app doesn't
+draw words it doesn't know. `photo` and `look` are stored independently, and
+both are returned even while the photo hides the drawn picture.
 
 **Pages.** `{"total":n,"items":[…]}` with `offset` 0–10000 and `limit`
 1–50. Use `"q":""` for newest first, or [keyword search](#search) with up to

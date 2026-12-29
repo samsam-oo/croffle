@@ -10,6 +10,7 @@ import { useCallback, useSyncExternalStore } from "react";
 /** CSS pixels across, below and from the `lg` breakpoint in tokens.css. */
 const WIDTHS = {
   sm: [20, 20],
+  tile: [24, 24],
   md: [32, 32],
   lg: [40, 40],
   thread: [32, 24],

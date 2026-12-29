@@ -1051,7 +1051,8 @@ async fn profile_rename_and_personality_take_effect_together() {
     let before = env.post(path, &json!({"op":"get","bot_id":env.bot})).await;
     let before: Value = serde_json::from_str(&before.body).expect("profile");
     let request = json!({"op":"save","bot_id":env.bot,"name":before["name"],"version":1,
-        "bio":"Translator","soul":"My name is a detail in this text.","photo":""});
+        "bio":"Translator","soul":"My name is a detail in this text.","photo":"",
+        "look":"round-glasses beret"});
     let saved = env.post(path, &request).await;
     assert_eq!(saved.status, 200, "{saved:?}");
     assert_eq!(
@@ -1086,6 +1087,7 @@ async fn profile_rename_and_personality_take_effect_together() {
             .expect("sent");
         let current = env.post(path, &json!({"op":"get","bot_id":env.bot})).await;
         let profile: Value = serde_json::from_str(&current.body).expect("current profile");
+        assert_eq!(profile["look"], "round-glasses beret");
         let events = env.after(cursor).await;
         let notices: Vec<_> = events
             .iter()

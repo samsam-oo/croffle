@@ -548,7 +548,10 @@ prints a summary of the gates that passed. Gates, in order:
   chats of any bot by mouse, touch, and keyboard (Ctrl+X and Ctrl+V
   included), archiving with Undo and restoring from Settings → Other →
   Archived chats, and search; Settings → General → Helper model naming a
-  chat on a chosen account and model and set back to Automatic; the
+  chat on a chosen account and model and set back to Automatic; a color and
+  a hat chosen in the bot's "Edit profile", shown in the chat header once
+  saved, and taken off again (`web/e2e/look.mjs`,
+  [ADR 0307](adr/0307-customize-a-bots-picture.md), proposed); the
   button "Sign in to AI in Settings", in the pill of the chat header on a
   wide screen and under the message field on a phone
   ([ADR 0300](adr/0300-calm-floating-chat-layout.md), proposed), opening

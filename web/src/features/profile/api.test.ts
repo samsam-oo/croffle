@@ -5,7 +5,7 @@ import {
   listEntries,
   listHistory,
   listSources,
-  loadPhoto,
+  loadPicture,
   loadProfile,
   readDoc,
   saveProfile,
@@ -39,6 +39,7 @@ const PROFILE = {
   name: "Scout",
   bio: "",
   photo: "",
+  look: "heart mint beret",
   created_at: NOW,
   soul: { ...DOC, id: 11, role: "soul", title: "SOUL" },
   memory: { ...DOC, id: 12, role: "memory", title: "MEMORY" },
@@ -73,7 +74,14 @@ describe("bot identity", () => {
   it("cannot redirect a save through extra draft fields or send the shared USER", async () => {
     const bio = "\u{10400}".repeat(160);
     const soul = "\u{10400}".repeat(16_384);
-    const input = { name: "Scout", bio, photo: "", version: 4, soul };
+    const input = {
+      name: "Scout",
+      bio,
+      photo: "",
+      look: "crown",
+      version: 4,
+      soul,
+    };
     const draft = { ...input, op: "forget", bot_id: 9, user: PROFILE.user };
     const sent = serve({
       ...PROFILE,
@@ -101,7 +109,14 @@ describe("bot identity", () => {
     };
     const sent = serve(profile);
     expect(await loadProfile(KEY, 7)).toEqual(profile);
-    const input = { name: "Maple", bio: "", photo: "", version: 4, soul };
+    const input = {
+      name: "Maple",
+      bio: "",
+      photo: "",
+      look: "",
+      version: 4,
+      soul,
+    };
     await saveProfile(KEY, 7, input);
     expect(sent[1]).toEqual({ bot_id: 7, op: "save", ...input });
   });
@@ -115,12 +130,51 @@ describe("bot identity", () => {
 
   it("checks the decoded photo size even at the same padded base64 length", async () => {
     const first = "/9j/" + "A".repeat(43_684);
-    serve({ photo: `${first}AAA=` });
-    await expect(loadPhoto(KEY, 7)).resolves.toBe(`${first}AAA=`);
-    serve({ photo: `${first}AAAA` });
-    await expect(loadPhoto(KEY, 7)).rejects.toMatchObject({ code: "invalid" });
-    serve({ photo: "data:image/jpeg;base64,/9j/AAAA" });
-    await expect(loadPhoto(KEY, 7)).rejects.toMatchObject({ code: "invalid" });
+    const picture = { photo: `${first}AAA=`, look: "" };
+    serve(picture);
+    await expect(loadPicture(KEY, 7)).resolves.toEqual(picture);
+    for (const photo of [`${first}AAAA`, "data:image/jpeg;base64,/9j/AAAA"]) {
+      serve({ ...picture, photo });
+      await expect(loadPicture(KEY, 7)).rejects.toMatchObject({
+        code: "invalid",
+      });
+    }
+  });
+
+  it.each([
+    "",
+    "monocle",
+    "heart mint round-glasses beret bow-tie",
+    "a",
+    "a".repeat(16),
+  ])("reads the look %o, also with parts it does not know", async (look) => {
+    serve({ photo: "", look });
+    await expect(loadPicture(KEY, 7)).resolves.toEqual({ photo: "", look });
+  });
+
+  it.each([
+    undefined,
+    null,
+    ["beret"],
+    " ",
+    "beret ",
+    "beret  scarf",
+    "beret beret",
+    "a b c d e f",
+    "Beret",
+    "-beret",
+    "beret2",
+    "beret\n",
+    "a".repeat(17),
+  ])("refuses the malformed look %o", async (look) => {
+    serve({ photo: "", look });
+    await expect(loadPicture(KEY, 7)).rejects.toMatchObject({
+      code: "invalid",
+    });
+    serve({ ...PROFILE, look });
+    await expect(loadProfile(KEY, 7)).rejects.toMatchObject({
+      code: "invalid",
+    });
   });
 });
 

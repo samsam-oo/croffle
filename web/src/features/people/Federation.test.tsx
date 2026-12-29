@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { BotPhotos } from "../bots/BotPhotos";
+import { BotPictures } from "../bots/BotPictures";
 import { searchRecipients } from "../chat/recipientSearch";
 import { friendRecipients } from "../chat/recipients";
 import type { Engine } from "../connection";
@@ -400,10 +400,12 @@ describe("Friends snapshots", () => {
       { user: friend.id, bot_ids: [2] },
     ]);
     vi.stubGlobal("fetch", () =>
-      Promise.resolve(Response.json({ photo: "/9j/AAAA" })),
+      Promise.resolve(Response.json({ photo: "/9j/AAAA", look: "" })),
     );
     const picker = (avatar: string) => (
-      <BotPhotos engine={{ key: "device", status: "online", events: [], bots }}>
+      <BotPictures
+        engine={{ key: "device", status: "online", events: [], bots }}
+      >
         <ExpandPicker
           local={local}
           bots={bots}
@@ -414,7 +416,7 @@ describe("Friends snapshots", () => {
           blocked={false}
           onExpanded={vi.fn()}
         />
-      </BotPhotos>
+      </BotPictures>
     );
     const { rerender } = render(picker(""));
     await user.click(

@@ -3,6 +3,7 @@ import { useId, type ComponentProps, type ReactNode } from "react";
 
 import { CheckboxBox } from "./checkbox";
 import { cn } from "./cn";
+import { Tooltip } from "./tooltip";
 
 export type ChoiceProps = Omit<
   ComponentProps<"input">,
@@ -124,16 +125,76 @@ export function Choice({
         onChange={(event) => {
           onCheckedChange(event.currentTarget.checked);
         }}
-        className="
-          absolute inset-0 h-full min-h-8 w-full cursor-pointer appearance-none
-          rounded-lg
-          focus-visible:outline-2 focus-visible:outline-offset-2
-          focus-visible:outline-ring
-          disabled:cursor-not-allowed
-          pointer-coarse:min-h-11
-        "
+        className={cn(COVERING)}
       />
       {overlay}
     </div>
+  );
+}
+
+/** A native input over the whole of its option. */
+const COVERING = `
+  absolute inset-0 h-full min-h-8 w-full cursor-pointer appearance-none
+  rounded-lg
+  focus-visible:outline-2 focus-visible:outline-offset-2
+  focus-visible:outline-ring
+  disabled:cursor-not-allowed
+  pointer-coarse:min-h-11
+`;
+
+/**
+ * One of several radios of the same `name` that a picture tells apart, as a
+ * tile. Its label shows as a tooltip; `align` is the tooltip's.
+ */
+export function PictureChoice({
+  name,
+  label,
+  align,
+  checked,
+  disabled = false,
+  onChoose,
+  children,
+}: {
+  readonly name: string;
+  readonly label: string;
+  readonly align?: "start" | "end" | undefined;
+  readonly checked: boolean;
+  readonly disabled?: boolean;
+  readonly onChoose: () => void;
+  /** The decorative picture. */
+  readonly children: ReactNode;
+}) {
+  return (
+    <Tooltip label={label} align={align} className="w-full min-w-0">
+      {(trigger) => (
+        <span
+          data-slot="picture-choice"
+          className="
+            relative flex min-h-12 w-full items-center justify-center rounded-lg
+            transition-colors duration-150 ease-standard
+            hover:bg-muted
+            has-checked:bg-accent has-checked:inset-ring-2
+            has-checked:inset-ring-primary
+            has-disabled:opacity-50
+          "
+        >
+          {children}
+          <input
+            aria-labelledby={trigger["aria-labelledby"]}
+            type="radio"
+            name={name}
+            checked={checked}
+            disabled={disabled}
+            onChange={() => {
+              // Not while the click is captured: rendering then restores the
+              // radio, and React sees no change when the click bubbles.
+              trigger.onClickCapture();
+              onChoose();
+            }}
+            className={cn(COVERING)}
+          />
+        </span>
+      )}
+    </Tooltip>
   );
 }

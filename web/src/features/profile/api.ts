@@ -68,11 +68,17 @@ export interface Doc extends Summary {
   readonly related: readonly Named[];
 }
 
-export interface Profile {
+/** What a bot's avatar shows beyond its name. */
+export interface Picture {
+  /** Base64 JPEG without a data URL prefix, or empty for the drawn avatar. */
+  readonly photo: string;
+  /** Chosen parts of the drawn avatar, separated by spaces (bots/look.ts). */
+  readonly look: string;
+}
+
+export interface Profile extends Picture {
   readonly name: string;
   readonly bio: string;
-  /** Base64 JPEG without a data URL prefix, or empty for the default avatar. */
-  readonly photo: string;
   readonly created_at: string;
   readonly soul: Doc;
   readonly user: Doc;
@@ -202,6 +208,24 @@ function photo(value: Json | undefined): string {
   return data;
 }
 
+/** Only the form: a newer version may know more parts. */
+function look(value: Json | undefined): string {
+  const data = text(value);
+  if (data === "") return data;
+  const words = data.split(" ");
+  if (
+    words.length > 5 ||
+    new Set(words).size !== words.length ||
+    !words.every((word) => /^[a-z][a-z-]{0,15}$/u.test(word))
+  )
+    throw invalid();
+  return data;
+}
+
+function picture(fields: Fields): Picture {
+  return { photo: photo(fields["photo"]), look: look(fields["look"]) };
+}
+
 function identity(name: string, bio: string): void {
   if (
     !name.trim() ||
@@ -243,7 +267,7 @@ function profile(fields: Fields, op: "get" | "save"): Profile {
   return {
     name,
     bio,
-    photo: photo(fields["photo"]),
+    ...picture(fields),
     created_at: timestamp(fields["created_at"]),
     soul,
     user,
@@ -251,8 +275,11 @@ function profile(fields: Fields, op: "get" | "save"): Profile {
   };
 }
 
-export async function loadPhoto(key: string, botId: number): Promise<string> {
-  return photo((await post(key, botId, { op: "photo" }))["photo"]);
+export async function loadPicture(
+  key: string,
+  botId: number,
+): Promise<Picture> {
+  return picture(await post(key, botId, { op: "photo" }));
 }
 
 export async function loadProfile(
@@ -269,6 +296,7 @@ export async function saveProfile(
     name: string;
     bio: string;
     photo: string;
+    look: string;
     version: number;
     soul: string;
   },
@@ -280,6 +308,7 @@ export async function saveProfile(
     name,
     bio,
     photo: photo(input.photo),
+    look: look(input.look),
     version: positive(version),
     soul: content(soul, MAX_DOCUMENT_BYTES),
   });

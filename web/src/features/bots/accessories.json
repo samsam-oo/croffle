@@ -1,0 +1,112 @@
+{
+  "black": {
+    "near": [],
+    "top": "#68708a",
+    "upper": "#3a4052",
+    "lower": "#232733",
+    "bottom": "#171a23",
+    "lit": "#b4bfda",
+    "deep": "#07080d",
+    "rim": "#8d98b5"
+  },
+  "night": {
+    "near": [],
+    "top": "#8d9ac8",
+    "upper": "#525e8c",
+    "lower": "#353f66",
+    "bottom": "#252d4d",
+    "lit": "#d3dcff",
+    "deep": "#0d1226",
+    "rim": "#a5b3e6"
+  },
+  "cocoa": {
+    "near": [],
+    "top": "#c67a4c",
+    "upper": "#8d4524",
+    "lower": "#652b15",
+    "bottom": "#48190b",
+    "lit": "#ffcfa3",
+    "deep": "#260b04",
+    "rim": "#e09a6c"
+  },
+  "white": {
+    "near": [],
+    "top": "#ffffff",
+    "upper": "#f8f9fd",
+    "lower": "#e0e5f0",
+    "bottom": "#b7c0d6",
+    "lit": "#ffffff",
+    "deep": "#717d9c",
+    "rim": "#ffffff"
+  },
+  "cream": {
+    "near": [],
+    "top": "#fffcf5",
+    "upper": "#fdf1dc",
+    "lower": "#eedab5",
+    "bottom": "#cfae7c",
+    "lit": "#ffffff",
+    "deep": "#8c6636",
+    "rim": "#fff8e8"
+  },
+  "gold": {
+    "near": [],
+    "top": "#fff0a3",
+    "upper": "#ffd24d",
+    "lower": "#eda51f",
+    "bottom": "#b96a0b",
+    "lit": "#fffbdc",
+    "deep": "#7c3f02",
+    "rim": "#ffe994"
+  },
+  "red": {
+    "near": ["berry", "coral"],
+    "top": "#ff8f84",
+    "upper": "#ee4646",
+    "lower": "#cf2637",
+    "bottom": "#9a1230",
+    "lit": "#ffd3cb",
+    "deep": "#5f0920",
+    "rim": "#ff9d94"
+  },
+  "pink": {
+    "near": ["berry", "coral"],
+    "top": "#ffc4de",
+    "upper": "#ff8cbc",
+    "lower": "#f05f9d",
+    "bottom": "#c2397b",
+    "lit": "#ffedf5",
+    "deep": "#84184d",
+    "rim": "#ffcae1"
+  },
+  "navy": {
+    "near": ["sky", "violet"],
+    "top": "#7f9bea",
+    "upper": "#4562c4",
+    "lower": "#2d459c",
+    "bottom": "#1e2f73",
+    "lit": "#c3d2ff",
+    "deep": "#0e1742",
+    "rim": "#94adf8"
+  },
+  "green": {
+    "near": ["mint"],
+    "top": "#93e0a4",
+    "upper": "#40b369",
+    "lower": "#1f8b4f",
+    "bottom": "#0f623d",
+    "lit": "#d9ffe0",
+    "deep": "#043823",
+    "rim": "#9df0b6"
+  },
+  "violet": {
+    "near": ["violet"],
+    "top": "#cdbbff",
+    "upper": "#9b76f7",
+    "lower": "#7a4fe6",
+    "bottom": "#5830bf",
+    "lit": "#ece4ff",
+    "deep": "#331785",
+    "rim": "#ccb8ff"
+  }
+}

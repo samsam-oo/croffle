@@ -37,10 +37,11 @@
 //! Roles: SOUL and MEMORY keep their title and status `active`, hold at most
 //! [`MAX_CONTENT_BYTES`] of content and [`MAX_CONTEXT_SUMMARY_BYTES`] of
 //! summary (or a full 160-character SOUL bio). A profile change versions
-//! SOUL even if only the roster name or photo changed, without copying a
-//! photo into any document. USER is the one row without a bot, read and edited through any
-//! bot except by the idle reviewer, to which it does not exist: an edit
-//! changes only its content, of at most [`MAX_USER_BYTES`], and never
+//! SOUL even if only the roster name, photo or look changed, without
+//! copying a photo or look into any document. USER is the one row
+//! without a bot, read and edited through any bot except by the idle
+//! reviewer, to which it does not exist: an edit changes only its content,
+//! of at most [`MAX_USER_BYTES`], and never
 //! gives it links or sources; it is never rechunked, so search never finds
 //! it, and links never reach it. An agent changes SOUL only with
 //! `approved`; through [`write`] the idle reviewer only edits MEMORY
@@ -363,6 +364,7 @@ pub(super) async fn write(
                 Edit::Profile {
                     name: parse(name)?,
                     photo: None,
+                    look: None,
                 }
             } else {
                 Edit::Document
@@ -501,10 +503,12 @@ async fn create(
 enum Edit {
     Document,
     Review,
-    /// A paired device sets the photo; the agent never reads or writes it.
+    /// A paired device sets the photo and look; the agent never reads or
+    /// writes them.
     Profile {
         name: String,
         photo: Option<String>,
+        look: Option<String>,
     },
 }
 
@@ -526,6 +530,7 @@ pub(super) async fn save_profile(
     let mode = Edit::Profile {
         name: save.name,
         photo: Some(save.photo),
+        look: save.look,
     };
     edit(tx, bot, Actor::Device(device), change, None, mode).await?;
     Ok(())
@@ -623,8 +628,8 @@ async fn edit(
         }
     }
     let profile_changed = match mode {
-        Edit::Profile { name, photo } if current.role == Role::Soul => {
-            profile::update_bot(tx, bot, &name, photo.as_deref()).await?
+        Edit::Profile { name, photo, look } if current.role == Role::Soul => {
+            profile::update_bot(tx, bot, &name, photo.as_deref(), look.as_deref()).await?
         }
         Edit::Profile { .. } => return Err(Fault::Invalid),
         Edit::Document | Edit::Review => false,

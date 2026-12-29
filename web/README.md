@@ -85,9 +85,11 @@ engine responds. Neither a request nor acceptance shares a bot.
 
 When you or a friend changes or removes a profile photo, **Friends** and
 chats show the current picture wherever that profile is available.
-Changing your own bot's photo updates its avatar in chat lists, headers,
-replies and bot pickers. The photo stays in your workspace, even when
-you share the bot with a friend or bring it into an independent room.
+Changing your own bot's photo or
+[drawn picture](../docs/adr/0307-customize-a-bots-picture.md) (proposed)
+updates its avatar in chat lists, headers, replies and bot pickers. Both
+stay in your workspace, even when you share the bot with a friend or bring
+it into an independent room.
 
 Only the owner and admins can find or open `/settings/members` and
 `/settings/federation` under **Settings → Administration**. Federation

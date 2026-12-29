@@ -1,6 +1,7 @@
 //! The paired-device profile browser. SOUL is the compare-and-set boundary
-//! for the whole identity: a name or photo change also versions SOUL, while
-//! photos never enter a document, an event, or the agent's tool response.
+//! for the whole identity: a name, photo or look change also versions
+//! SOUL, while photos and looks never enter a document, an event, or
+//! the agent's tool response.
 
 mod library;
 
@@ -21,6 +22,8 @@ use crate::{Fault, api, chat, guard};
 
 const MAX_BIO_CHARS: usize = 160;
 const MAX_PHOTO_BYTES: usize = 32 * 1024;
+const MAX_LOOK_WORDS: usize = 5;
+const MAX_LOOK_WORD_BYTES: usize = 16;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +31,8 @@ pub(super) struct Save {
     pub(super) name: String,
     pub(super) bio: String,
     pub(super) photo: String,
+    /// How the drawn picture looks; `None` leaves it as it is.
+    pub(super) look: Option<String>,
     pub(super) version: i64,
     pub(super) soul: String,
 }
@@ -43,12 +48,32 @@ pub(super) fn bio(summary: &str) -> &str {
     }
 }
 
+/// Checks only the form: the catalog of words is the web's.
+fn fits_look(text: &str) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    let mut seen = [""; MAX_LOOK_WORDS];
+    for (at, word) in text.split(' ').enumerate() {
+        if at == MAX_LOOK_WORDS
+            || word.len() > MAX_LOOK_WORD_BYTES
+            || !word.starts_with(|c: char| c.is_ascii_lowercase())
+            || !word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+            || seen[..at].contains(&word)
+        {
+            return false;
+        }
+        seen[at] = word;
+    }
+    true
+}
+
 impl Save {
     async fn check(&self) -> Result<(), Fault> {
         guard::check(&self.name)?;
         guard::check(&self.bio)?;
         guard::check(&self.soul)?;
-        if !fits_bio(&self.bio) || self.version < 1 {
+        if !fits_bio(&self.bio) || self.version < 1 || !self.look.as_deref().is_none_or(fits_look) {
             return Err(Fault::Invalid);
         }
         if !self.photo.is_empty() {
@@ -66,21 +91,25 @@ impl Save {
 }
 
 /// Called only under the SOUL row lock, after authorization and the version
-/// check. A missing photo means a conversational edit, not a photo removal.
+/// check. A missing photo or look stays as it is.
 pub(super) async fn update_bot(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     name: &str,
     photo: Option<&str>,
+    look: Option<&str>,
 ) -> Result<bool, Fault> {
     let updated = sqlx::query(
         "UPDATE croffle.bots SET name = $2, profile_named = profile_named OR name <> $2, \
-         profile_photo = COALESCE($3, profile_photo) WHERE id = $1 \
-         AND (name <> $2 OR ($3 IS NOT NULL AND profile_photo <> $3))",
+         profile_photo = COALESCE($3, profile_photo), \
+         profile_look = COALESCE($4, profile_look) WHERE id = $1 \
+         AND (name <> $2 OR ($3 IS NOT NULL AND profile_photo <> $3) \
+         OR ($4 IS NOT NULL AND profile_look <> $4))",
     )
     .bind(bot)
     .bind(chat::bot_name(name)?)
     .bind(photo)
+    .bind(look)
     .execute(&mut **tx)
     .await?;
     Ok(updated.rows_affected() != 0)
@@ -111,9 +140,9 @@ fn doc(mut value: Value, skill: bool) -> Value {
 }
 
 async fn get(tx: &mut Transaction<'_, Postgres>, bot: i64, device: i64) -> Result<Value, Fault> {
-    // A concurrent rename or photo change cannot commit between these reads.
-    let (name, photo, created): (String, String, String) = sqlx::query_as(
-        "SELECT name, profile_photo, \
+    // A concurrent profile change cannot commit between these reads.
+    let (name, photo, look, created): (String, String, String, String) = sqlx::query_as(
+        "SELECT name, profile_photo, profile_look, \
          to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
          FROM croffle.bots WHERE id = $1 FOR SHARE",
     )
@@ -138,6 +167,7 @@ async fn get(tx: &mut Transaction<'_, Postgres>, bot: i64, device: i64) -> Resul
     .into();
     result["name"] = name.into();
     result["photo"] = photo.into();
+    result["look"] = look.into();
     result["created_at"] = created.into();
     Ok(result)
 }
@@ -206,13 +236,15 @@ async fn execute(
     let (answer, notify) = match request {
         Request::Get => (get(&mut tx, bot, device).await?, false),
         Request::Photo => {
-            let photo: String =
-                sqlx::query_scalar("SELECT profile_photo FROM croffle.bots WHERE id = $1")
-                    .bind(bot)
-                    .fetch_one(&mut *tx)
-                    .await?;
+            let (photo, look): (String, String) = sqlx::query_as(
+                "SELECT profile_photo, profile_look FROM croffle.bots WHERE id = $1",
+            )
+            .bind(bot)
+            .fetch_one(&mut *tx)
+            .await?;
             let mut answer = Map::new();
             answer.insert("photo".to_owned(), photo.into());
+            answer.insert("look".to_owned(), look.into());
             (Value::Object(answer), false)
         }
         Request::Save(save) => {

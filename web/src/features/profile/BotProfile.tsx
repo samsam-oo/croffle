@@ -20,7 +20,7 @@ import {
   type PaneSlide,
 } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
-import { useBotPhotoSaved } from "../bots/BotPhotos";
+import { useBotPictureSaved } from "../bots/BotPictures";
 import { PlainText } from "../chat/PlainText";
 import { ChannelPanel, ChannelTabs } from "../settings/ChannelTabs";
 import { Problem } from "../settings/Problem";
@@ -60,7 +60,7 @@ function ProfileSheet(props: Props) {
   const phone = usePhoneLayout();
   // The browser has moved the sheet in already, on its way forward.
   const [still] = useState(usePageShown());
-  const photoSaved = useBotPhotoSaved();
+  const pictureSaved = useBotPictureSaved();
   const [tab, setTab] = useState<Tab>("about");
   const {
     panel,
@@ -230,7 +230,7 @@ function ProfileSheet(props: Props) {
                 }}
                 onReload={accept}
                 onSaved={(saved) => {
-                  photoSaved?.(bot.id, saved.photo);
+                  pictureSaved?.(bot.id, saved);
                   accept(saved);
                   setEditing(false);
                 }}
@@ -461,7 +461,11 @@ function ProfileHome({
         />
       ) : (
         <div className="flex items-center gap-2 px-5 pb-2">
-          <BotAvatar name={profile.name} photo={profile.photo} />
+          <BotAvatar
+            name={profile.name}
+            photo={profile.photo}
+            look={profile.look}
+          />
           <bdi className="truncate text-base font-semibold">
             <PlainText text={profile.name} strict />
           </bdi>

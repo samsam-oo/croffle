@@ -3945,7 +3945,7 @@ describe("HTTP tab notifications", () => {
         };
         if (op === "photo")
           return Promise.resolve(
-            Response.json({ photo: photos.get(bot_id) ?? "" }),
+            Response.json({ photo: photos.get(bot_id) ?? "", look: "" }),
           );
       }
       if (path === "/api/notifications/binding") {

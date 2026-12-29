@@ -1,7 +1,15 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { botFigure, figureParts } from "../bots/botFigure";
+import { PARTS } from "../bots/look";
 import type { Doc, Profile } from "./api";
 import { ProfileEditor } from "./ProfileEditor";
 
@@ -27,6 +35,7 @@ const original: Profile = {
   bio: "",
   created_at: NOW,
   photo: "",
+  look: "",
   soul,
   user: { ...soul, id: 2, title: "USER", role: "user", content: "" },
   memory: { ...soul, id: 3, title: "MEMORY", role: "memory", content: "" },
@@ -46,8 +55,186 @@ function editor(profile: Profile) {
   );
 }
 
+/** Answers each request in turn; returns what was sent. */
+function serve(...replies: readonly Response[]): unknown[] {
+  const sent: unknown[] = [];
+  const left = [...replies];
+  vi.stubGlobal("fetch", (_path: string, init: RequestInit) => {
+    if (typeof init.body === "string")
+      sent.push(JSON.parse(init.body) as unknown);
+    const reply = left.shift();
+    return reply
+      ? Promise.resolve(reply)
+      : Promise.reject(new Error("Unexpected request"));
+  });
+  return sent;
+}
+
+const conflict = () => Response.json({ code: "conflict" }, { status: 409 });
+
+/** The picture at the top, before the choices. */
+const preview = () =>
+  document.querySelector("form img")?.getAttribute("src") ?? "";
+
+/** A choice of a group, which it shows first. */
+function choice(group: string, name: string) {
+  const tab = screen.getByRole("tab", { name: group });
+  if (tab.getAttribute("aria-selected") !== "true") fireEvent.click(tab);
+  return within(screen.getByRole("radiogroup", { name: group })).getByRole(
+    "radio",
+    { name },
+  );
+}
+
+const pictureOf = (radio: HTMLElement) =>
+  radio.parentElement?.querySelector("img")?.getAttribute("src");
+
+const saveButton = () => screen.getByRole("button", { name: "Save changes" });
+
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it("previews chosen and removed accessories and saves the rest, with one it does not know", async () => {
+  const user = userEvent.setup();
+  const sent = serve(conflict());
+  render(editor({ ...original, look: "beret monocle" }));
+  const save = saveButton();
+  expect(choice("Head", "Beret")).toBeChecked();
+  expect(choice("Eyes", "None")).toBeChecked();
+  expect(preview()).toBe(botFigure("Scout", "high", "beret"));
+  expect(save).toBeDisabled();
+
+  await user.click(choice("Eyes", "Round glasses"));
+  expect(choice("Eyes", "Round glasses")).toBeChecked();
+  expect(preview()).toBe(botFigure("Scout", "high", "round-glasses beret"));
+  // Another slot's choices show it with what is chosen already.
+  expect(pictureOf(choice("Neck", "Scarf"))).toBe(
+    botFigure("Scout", "medium", "round-glasses beret scarf"),
+  );
+  await user.click(choice("Eyes", "None"));
+  expect(save).toBeDisabled();
+  await user.click(choice("Eyes", "Round glasses"));
+  await user.click(choice("Head", "None"));
+  expect(preview()).toBe(botFigure("Scout", "high", "round-glasses"));
+  await user.click(save);
+  expect(sent).toMatchObject([{ op: "save", look: "round-glasses monocle" }]);
+});
+
+it("saves a chosen shape and color, and only what is left after Auto", async () => {
+  const user = userEvent.setup();
+  const sent = serve(conflict());
+  // Neither is what the name alone gives.
+  const parts = figureParts("Scout");
+  const shape = PARTS.find(
+    ({ slot, id }) => slot === "shape" && id !== parts.shape,
+  );
+  const glaze = PARTS.find(
+    ({ slot, id }) => slot === "glaze" && id !== parts.glaze,
+  );
+  if (!shape || !glaze) throw new Error("Missing parts");
+  render(editor(original));
+  expect(choice("Shape", "Auto")).toBeChecked();
+  await user.click(choice("Shape", shape.label));
+  expect(preview()).toBe(botFigure("Scout", "high", shape.id));
+  expect(pictureOf(choice("Color", glaze.label))).toBe(
+    botFigure("Scout", "medium", `${shape.id} ${glaze.id}`),
+  );
+  await user.click(choice("Color", glaze.label));
+  expect(preview()).toBe(botFigure("Scout", "high", `${shape.id} ${glaze.id}`));
+  await user.click(choice("Shape", "Auto"));
+  expect(choice("Shape", "Auto")).toBeChecked();
+  expect(preview()).toBe(botFigure("Scout", "high", glaze.id));
+  await user.click(saveButton());
+  expect(sent).toMatchObject([{ op: "save", look: glaze.id }]);
+});
+
+it("moves by keyboard between groups and choices, drawing only the group shown", async () => {
+  const user = userEvent.setup();
+  render(editor(original));
+  screen.getByRole("button", { name: "Change photo" }).focus();
+  await user.tab();
+  expect(screen.getByRole("tab", { name: "Shape" })).toHaveFocus();
+  await user.keyboard("{ArrowRight}{ArrowRight}");
+  expect(screen.getByRole("tab", { name: "Eyes" })).toHaveFocus();
+  const eyes = PARTS.filter(({ slot }) => slot === "eyes").length;
+  // One for None and one at the top.
+  expect(document.querySelectorAll("form img")).toHaveLength(eyes + 2);
+  await user.tab();
+  expect(choice("Eyes", "None")).toHaveFocus();
+  await user.keyboard("{ArrowRight}");
+  expect(choice("Eyes", "Round glasses")).toBeChecked();
+  await user.tab();
+  expect(screen.getByLabelText("Bot name")).toHaveFocus();
+});
+
+it("hides the look under a photo but saves it, and shows it after a reset", async () => {
+  const user = userEvent.setup();
+  const sent = serve(conflict());
+  const photo = "/9j/AAAA";
+  const { unmount } = render(editor({ ...original, photo, look: "crown" }));
+  expect(screen.queryByRole("tablist")).toBeNull();
+  expect(document.querySelectorAll("form img")).toHaveLength(1);
+  expect(preview()).toBe(`data:image/jpeg;base64,${photo}`);
+  await user.type(screen.getByLabelText("Bio"), "Baker");
+  await user.click(saveButton());
+  expect(sent).toMatchObject([{ photo, look: "crown", bio: "Baker" }]);
+  unmount();
+
+  render(editor({ ...original, photo, look: "crown" }));
+  await user.click(screen.getByRole("button", { name: "Reset photo" }));
+  expect(choice("Head", "Crown")).toBeChecked();
+  expect(preview()).toBe(botFigure("Scout", "high", "crown"));
+});
+
+it("keeps a chosen look after a conflict until an explicit reload", async () => {
+  const user = userEvent.setup();
+  const latest = {
+    ...original,
+    look: "sunglasses",
+    soul: { ...soul, version: 3 },
+  };
+  serve(conflict(), Response.json(latest));
+  render(editor(original));
+  await user.click(choice("Neck", "Bow tie"));
+  await user.click(saveButton());
+  const reload = await screen.findByRole("button", {
+    name: "Discard and reload",
+  });
+  expect(choice("Neck", "Bow tie")).toBeChecked();
+  expect(preview()).toBe(botFigure("Scout", "high", "bow-tie"));
+  await user.click(reload);
+  await waitFor(() => {
+    expect(choice("Neck", "None")).toBeChecked();
+  });
+  expect(choice("Eyes", "Sunglasses")).toBeChecked();
+  expect(preview()).toBe(botFigure("Scout", "high", "sunglasses"));
+});
+
+it("asks before discarding a change to the look alone", async () => {
+  const user = userEvent.setup();
+  render(editor(original));
+  await user.click(choice("Head", "Cap"));
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(
+    screen.getByRole("dialog", { name: "Discard changes?" }),
+  ).toBeInTheDocument();
+});
+
+it("keeps a chosen shape through a rename while Auto follows the name", async () => {
+  const user = userEvent.setup();
+  render(editor({ ...original, look: "heart" }));
+  const auto = () => pictureOf(choice("Shape", "Auto"));
+  const name = screen.getByLabelText("Bot name");
+  await user.clear(name);
+  await user.type(name, "Maple");
+  expect(preview()).toBe(botFigure("Maple", "high", "heart"));
+  // The choices wait until the name is entered.
+  expect(auto()).toBe(botFigure("Scout", "medium"));
+  await user.tab();
+  expect(choice("Shape", "Heart")).toBeChecked();
+  expect(auto()).toBe(botFigure("Maple", "medium"));
+  expect(auto()).not.toBe(botFigure("Scout", "medium"));
 });
 
 it("does not silently base an unsaved name change on a new personality", () => {
@@ -77,15 +264,7 @@ it("keeps a rejected edit available to copy and only replaces it on explicit rel
     name: "New name",
     soul: { ...soul, version: 3 },
   };
-  vi.stubGlobal(
-    "fetch",
-    vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ code: "conflict" }), { status: 409 }),
-      )
-      .mockResolvedValueOnce(new Response(JSON.stringify(latest))),
-  );
+  serve(conflict(), Response.json(latest));
   const { rerender } = render(editor(original));
   const bio = screen.getByLabelText("Bio");
   await user.type(bio, "A research partner");

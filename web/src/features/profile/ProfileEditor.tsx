@@ -15,6 +15,7 @@ import {
 import { BotAvatar } from "../bots/BotAvatar";
 import { byteLength } from "../chat/text";
 import { RequestError } from "../connection/http";
+import { LookPicker } from "./LookPicker";
 import {
   loadProfile,
   MAX_DOCUMENT_BYTES,
@@ -49,6 +50,9 @@ export function ProfileEditor({
   const [bio, setBio] = useState(profile.bio);
   const [soul, setSoul] = useState(profile.soul.content);
   const [photo, setPhoto] = useState(profile.photo);
+  const [look, setLook] = useState(profile.look);
+  // The name the choices are drawn for: not each one while typing another.
+  const [drawnName, setDrawnName] = useState(profile.name);
   const [busy, setBusy] = useState<"photo" | "save" | "reload" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refused, setRefused] = useState(false);
@@ -62,7 +66,8 @@ export function ProfileEditor({
     trimmed !== base.name ||
     bio.trim() !== base.bio ||
     soul !== base.soul.content ||
-    photo !== base.photo;
+    photo !== base.photo ||
+    look !== base.look;
   const stale = refused || base.soul.version !== profile.soul.version;
   const nameProblem = !trimmed
     ? "Enter a name."
@@ -109,6 +114,8 @@ export function ProfileEditor({
       setBio(latest.bio);
       setSoul(latest.soul.content);
       setPhoto(latest.photo);
+      setLook(latest.look);
+      setDrawnName(latest.name);
       setBase(latest);
       setRefused(false);
       onReload(latest);
@@ -128,6 +135,7 @@ export function ProfileEditor({
         bio: bio.trim(),
         soul,
         photo,
+        look,
         version: base.soul.version,
       });
       onSaved(saved);
@@ -156,7 +164,12 @@ export function ProfileEditor({
         "
       >
         <div className="flex items-center gap-4">
-          <BotAvatar name={trimmed || base.name} photo={photo} size="xl" />
+          <BotAvatar
+            name={trimmed || base.name}
+            photo={photo}
+            look={look}
+            size="xl"
+          />
           <div className="flex min-w-0 flex-col items-start gap-1">
             <Input
               type="file"
@@ -196,6 +209,14 @@ export function ProfileEditor({
             )}
           </div>
         </div>
+        {photo === "" && (
+          <LookPicker
+            name={drawnName}
+            look={look}
+            disabled={busy === "save" || busy === "reload"}
+            onChange={setLook}
+          />
+        )}
         <div className="flex flex-col gap-2">
           <label htmlFor={nameId} className="text-sm font-medium">
             Bot name
@@ -211,6 +232,9 @@ export function ProfileEditor({
             }
             onChange={(event) => {
               setName(event.target.value);
+            }}
+            onBlur={() => {
+              setDrawnName(trimmed || base.name);
             }}
           />
           {nameProblem !== null && (

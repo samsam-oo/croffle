@@ -41,7 +41,12 @@ export function ProfileHero({
         flex flex-col items-center gap-1 px-5 pb-4 text-center wrap-anywhere
       "
     >
-      <BotAvatar name={profile.name} size="xl" photo={profile.photo} />
+      <BotAvatar
+        name={profile.name}
+        size="xl"
+        photo={profile.photo}
+        look={profile.look}
+      />
       <h3 className="mt-2 text-2xl font-semibold tracking-tight">
         <bdi>
           <PlainText text={profile.name} strict />

@@ -10,19 +10,22 @@ import {
 } from "react";
 
 import type { Engine } from "../connection/types";
-import { loadPhoto } from "../profile/api";
+import { loadPicture, type Picture } from "../profile/api";
 
 type Listener = () => void;
 interface Entry {
   readonly listeners: Set<Listener>;
-  photo: string;
-  pending?: Promise<string>;
+  /** Replaced only when it differs, so that its identity tells a change. */
+  picture: Picture;
+  pending?: Promise<Picture>;
   stale: boolean;
 }
 
-interface PhotoStore {
-  readonly saved: (id: number, photo: string) => void;
-  read(id: number): string;
+const PLAIN: Picture = { photo: "", look: "" };
+
+interface PictureStore {
+  readonly saved: (id: number, picture: Picture) => void;
+  read(id: number): Picture;
   observe(id: number, target: Element, notify: Listener): () => void;
   sync(
     ids: ReadonlySet<number>,
@@ -31,8 +34,8 @@ interface PhotoStore {
   ): void;
 }
 
-/** One pairing, at most one entry per roster member. Empty is a cached result. */
-function photoStore(key: string): PhotoStore {
+/** One pairing, at most one entry per roster member. Plain is a cached result. */
+function pictureStore(key: string): PictureStore {
   const entries = new Map<number, Entry>();
   let owned: ReadonlySet<number> = new Set();
   let online = false;
@@ -43,19 +46,20 @@ function photoStore(key: string): PhotoStore {
   function entry(id: number): Entry {
     let current = entries.get(id);
     if (!current) {
-      current = { listeners: new Set(), photo: "", stale: true };
+      current = { listeners: new Set(), picture: PLAIN, stale: true };
       entries.set(id, current);
     }
     return current;
   }
 
-  function saved(id: number, photo: string) {
+  function saved(id: number, { photo, look }: Picture) {
     if (!owned.has(id)) return;
     const current = entry(id);
     delete current.pending;
     current.stale = false;
-    if (photo === current.photo) return;
-    current.photo = photo;
+    if (photo === current.picture.photo && look === current.picture.look)
+      return;
+    current.picture = { photo, look };
     for (const notify of current.listeners) notify();
   }
 
@@ -64,11 +68,11 @@ function photoStore(key: string): PhotoStore {
     delete current.pending;
     current.stale = true;
     if (!online || !current.listeners.size) return;
-    const request = loadPhoto(key, id);
+    const request = loadPicture(key, id);
     current.pending = request;
     void request.then(
-      (photo) => {
-        if (entries.get(id)?.pending === request) saved(id, photo);
+      (picture) => {
+        if (entries.get(id)?.pending === request) saved(id, picture);
       },
       () => {
         // Keep the last picture. Retry on the next mount or refresh.
@@ -79,7 +83,7 @@ function photoStore(key: string): PhotoStore {
 
   return {
     saved,
-    read: (id: number) => entries.get(id)?.photo ?? "",
+    read: (id: number) => entries.get(id)?.picture ?? PLAIN,
     observe(id, target, notify) {
       // Reading a cached picture never depends on intersection. Only visible
       // copies subscribe to updates and start reads, including after reconnect.
@@ -151,19 +155,20 @@ function photoStore(key: string): PhotoStore {
   };
 }
 
-const Photos = createContext<{
-  store: PhotoStore;
+const Pictures = createContext<{
+  store: PictureStore;
   ids: ReadonlySet<number>;
 } | null>(null);
 
-export function BotPhotos({
+/** The photo or drawn look of each of the user's own bots, for avatars. */
+export function BotPictures({
   engine: { key, bots, events, status },
   children,
 }: {
   readonly engine: Pick<Engine, "key" | "bots" | "events" | "status">;
   readonly children: ReactNode;
 }) {
-  const store = useMemo(() => photoStore(key), [key]);
+  const store = useMemo(() => pictureStore(key), [key]);
   const value = useMemo(() => {
     const ids = new Set<number>();
     for (const { id } of bots) {
@@ -175,15 +180,16 @@ export function BotPhotos({
   useLayoutEffect(() => {
     store.sync(value.ids, online, events);
   }, [store, value, online, events]);
-  return <Photos.Provider value={value}>{children}</Photos.Provider>;
+  return <Pictures.Provider value={value}>{children}</Pictures.Provider>;
 }
 
-export function useBotPhoto(
+export function useBotPicture(
   id: number | undefined,
   target: RefObject<Element | null>,
-): string {
-  const photos = useContext(Photos);
-  const store = id !== undefined && photos?.ids.has(id) ? photos.store : null;
+): Picture {
+  const pictures = useContext(Pictures);
+  const store =
+    id !== undefined && pictures?.ids.has(id) ? pictures.store : null;
   const subscribe = useCallback(
     (notify: Listener) =>
       store && id !== undefined && target.current
@@ -193,11 +199,11 @@ export function useBotPhoto(
   );
   return useSyncExternalStore(
     subscribe,
-    () => (store && id !== undefined ? store.read(id) : ""),
-    () => "",
+    () => (store && id !== undefined ? store.read(id) : PLAIN),
+    () => PLAIN,
   );
 }
 
-export function useBotPhotoSaved() {
-  return useContext(Photos)?.store.saved;
+export function useBotPictureSaved() {
+  return useContext(Pictures)?.store.saved;
 }

@@ -3,7 +3,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { inDesktopApp, subscribeShowNode } from "./desktop";
 import { useAiState } from "./features/ai/ChatAi";
-import { BotPhotos } from "./features/bots/BotPhotos";
+import { BotPictures } from "./features/bots/BotPictures";
 
 import { forgetManageFlows } from "./features/chat/manageFlow";
 import { ConsentPage } from "./features/connect/ConsentPage";
@@ -106,7 +106,7 @@ export default function App({
   }, [session.generation, session.key]);
 
   return (
-    <BotPhotos key={session.generation} engine={engine}>
+    <BotPictures key={session.generation} engine={engine}>
       <Session
         engine={engine}
         theme={theme}
@@ -115,7 +115,7 @@ export default function App({
         connectRequest={session.generation === 0 ? connectRequest : null}
         notificationLink={session.generation === 0 ? notificationLink : null}
       />
-    </BotPhotos>
+    </BotPictures>
   );
 }
 

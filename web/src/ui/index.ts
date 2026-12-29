@@ -14,7 +14,7 @@ export {
   type CheckboxProps,
   type CheckboxRowProps,
 } from "./checkbox";
-export { Choice, type ChoiceProps } from "./choice";
+export { Choice, PictureChoice, type ChoiceProps } from "./choice";
 export { cn } from "./cn";
 export { DetailSheet, detailContentProps } from "./detail-sheet";
 export {

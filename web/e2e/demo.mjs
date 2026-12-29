@@ -159,6 +159,8 @@
  * chat's row, a node pending again approved on the phone from its badge,
  * the helper model chosen in Settings naming a new chat without answering
  * it, and put back on Automatic,
+ * a color and a hat chosen for the bot in its profile (web/e2e/look.mjs),
+ * shown in the chat's header once saved and taken off again,
  * the chat explorer while Claude Code answers (web/e2e/explorer.mjs:
  * one list of every bot's chats, each made by the first message of a draft
  * to one bot or several, the same ones again making a separate chat, and
@@ -235,6 +237,7 @@ import { AxeBuilder } from "@axe-core/playwright";
 import { chromium } from "playwright";
 
 import { LEAD, checkChatExplorer, signInClaude } from "./explorer.mjs";
+import { checkBotLook } from "./look.mjs";
 import {
   CLAUDE_CODE,
   CLAUDE_MODELS,
@@ -8042,6 +8045,16 @@ async function demo(work) {
   // is denied first, then approved; only the approved one reaches the node.
   await setManualApprovals(page);
   await checkLearning(page, shots);
+  await checkBotLook(page, {
+    name: LEAD,
+    check,
+    visible,
+    gone,
+    until,
+    axe,
+    screenshot: (target, name) => screenshot(target, shots, name),
+  });
+  log(`${LEAD}'s look was chosen, saved and taken off again`);
   const removal = "/run rm -f e2e-keep.txt";
   const pending = chat.getByRole("article", {
     name: "Approval needed",
