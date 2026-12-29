@@ -459,6 +459,9 @@ impl BrowserHome {
     }
 }
 
+/// What a viewer of a browser is sent every 2 s, whatever happens.
+pub const VIEWER_ALIVE: &str = r#"{"type":"alive"}"#;
+
 /// The engine's default browser: a service at a Unix socket whose calls the
 /// test answers. Once dropped, the socket refuses connections.
 pub struct BrowserService {

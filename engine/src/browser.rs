@@ -8,13 +8,31 @@
 //! browser service must answer or the node be linked with the `browser`
 //! scope and open to the bot.
 //!
-//! After [`READY`] the viewer sends one JSON text message of at most
-//! [`MAX_REQUEST`] bytes at a time and waits for its answer:
+//! After [`READY`] the socket carries two lanes that do not wait for each
+//! other. All messages but the pictures are JSON text; the viewer's have at
+//! most [`MAX_REQUEST`] bytes.
 //!
-//! - `{"type":"frame"}` answers
+//! **Pictures** are pushed, also between a request and its answer:
+//!
+//! - The viewer sends `{"type":"watch"}` to start them and `{"type":"pause"}`
+//!   to stop them, as while its page is hidden. Neither is answered.
+//! - The engine sends
 //!   `{"type":"frame","url":"…","tabs":[{"index":n,"title":"…","active":bool}]}`
-//!   followed by one binary message, the viewport as PNG or JPEG. The
-//!   viewer pulls frames at its own pace, so a slow one is never flooded.
+//!   directly followed by one binary message, the viewport as PNG or JPEG;
+//!   or `{"type":"page","url":"…","tabs":[…]}` when only that changed. A page
+//!   that does not change sends nothing.
+//! - The viewer sends `{"type":"shown"}` for each picture once it is drawn.
+//!   With [`MAX_UNSHOWN`] of them missing the engine asks the browser for no
+//!   more, so a slow viewer gets fewer pictures but always the latest.
+//! - `{"type":"missed","code":"…"}` says that the browser gave none:
+//!   `limited` when service or node are busy, otherwise `unavailable`. The
+//!   engine tries again by itself, at growing intervals up to 2 seconds.
+//!
+//! `{"type":"alive"}` comes every [`POLL_INTERVAL`], since a web page is not
+//! told of pings and a page that does not change is silent otherwise.
+//!
+//! **Requests** are answered one at a time, in order:
+//!
 //! - `{"type":"take"}` pauses the bot: it answers `{"type":"ok"}` once the
 //!   bot's running action has ended, after which the viewer alone acts in
 //!   this browser. One viewer at a time has control.
@@ -23,6 +41,12 @@
 //!   `tab`, `close_tab`, `back`, `forward`, `reload`, `pointer`, `type`,
 //!   `press`, `scroll`, or `zoom`. It needs control and answers
 //!   `{"type":"ok"}`.
+//!
+//! The answer to `take`, to an action that makes the page another one
+//! ([`Action::replaces`]), and to anything that failed also settles what the
+//! viewer sees: every picture sent after it was asked for after it, and one is
+//! sent even if it looks like the last. Until then the viewer must not aim at
+//! the picture it has.
 //!
 //! `{"type":"zoom","percent":80}` changes the page's resolution like the zoom
 //! of a desktop browser. `percent` is 50, 67, 75, 80, 90, 100, 110, 125, 150,
@@ -35,43 +59,76 @@
 //! A request that fails answers `{"type":"error","code":"…"}` with a
 //! [`Fault`] code and changes neither the connection nor who has control:
 //! `invalid` for a malformed one, `conflict` without control or when
-//! another viewer has it, `limited` for a frame of a busy service or node,
-//! and `unavailable` when the service, the node, or its browser failed.
+//! another viewer has it, `limited` for a busy service or node, and
+//! `unavailable` when the service, the node, or its browser failed.
 //!
 //! Control ends with `release` and with the connection, however it ends; an
 //! action still running then keeps the bot out until it has ended. The
 //! engine pings the viewer every [`POLL_INTERVAL`] and drops one silent for
 //! [`IDLE_TIMEOUT`]. The device and, on a node, the node's grant and whether
 //! it is open to the bot are checked at the same interval, before every
-//! action, and before a frame is shown. A revoked device, a withdrawn grant,
-//! a node closed to the bot, or a second request before the first
-//! was answered ends the connection with an `error` message and a close
-//! frame. Requests, URLs, and frames are never logged.
+//! action, and before every picture. A revoked device, a withdrawn grant,
+//! a node closed to the bot, a second request before the first was answered,
+//! or a `shown` without a picture ends the connection with an `error` message
+//! and a close frame. Requests, URLs, and pictures are never logged.
+//!
+//! No picture is sent once the Vault was locked, although a look waits up to
+//! a second in the browser and holds no lock meanwhile. What makes that safe
+//! is the order: the engine first waits until the viewer has room for a
+//! picture, then looks, then checks, and hands the picture to the socket
+//! without waiting for anything in between ([`Link::show`]). A lock raises
+//! the Vault's epoch for good, so the check also fails for a lock that was
+//! lifted during the look. The engine keeps no picture for later: one that
+//! cannot be sent right after its check is checked again or thrown away.
+//! Only what the socket already had when the lock came can still arrive.
+//!
+//! A service or node from before pushed pictures refuses the look the engine
+//! prefers. It is then asked for single pictures, one every [`FRAME_PACE`];
+//! the viewer notices only that they come slower and stop while an action
+//! runs.
 
-use std::pin::pin;
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::rejection::PathRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::Response;
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::time::{self, Instant, Interval, MissedTickBehavior};
+use tokio::sync::{Mutex, mpsc, watch};
+use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::Fault;
 use crate::auth::Kind;
 use crate::http::{self, AppState};
 use crate::node_wire::MAX_IMAGE;
-use crate::nodes::browser::{Access, Action, Control, Target, View};
-use crate::socket::{POLL_INTERVAL, PROTOCOL};
+use crate::nodes::browser::{Access, Action, Control, Page, Sight, Target, View};
+use crate::socket::{POLL_INTERVAL, PROTOCOL, SEND_TIMEOUT};
 use crate::viewer::{self, READY, Stop};
 
 /// Largest message a viewer may send, in bytes.
 pub const MAX_REQUEST: usize = 16 * 1024;
 /// A viewer that sent nothing, not even a pong, for this long is dropped.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Pictures a viewer may have been sent without having shown them.
+pub const MAX_UNSHOWN: usize = 3;
+/// Time between two pictures of a browser from before pushed ones.
+pub const FRAME_PACE: Duration = Duration::from_millis(100);
+/// Shortest time between two looks at any other, which answers no faster by
+/// itself.
+const WATCH_PACE: Duration = Duration::from_millis(20);
+/// Pauses after looks that failed in a row; the last one repeats.
+const RETRY: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
 
 /// Upgrades `GET /api/browser/{bot}` to a view of the default browser of
 /// `bot`.
@@ -126,7 +183,7 @@ fn view(
                 Err(Stop::Gone) => return,
             };
             // Control is given back in here, before the closing handshake.
-            let Err(stop) = Link::new(&mut socket).serve(&session).await;
+            let stop = serve(&mut socket, &session).await;
             if let Stop::Close(fault) = stop {
                 tracing::debug!(fault = fault.code(), "browser view closed");
                 if viewer::send(&mut socket, error(fault)).await.is_ok() {
@@ -166,32 +223,54 @@ async fn active_bot(state: &AppState, bot: i64) -> Result<(), Fault> {
     Ok(())
 }
 
-/// One request of a viewer.
+/// One message of a viewer.
+enum Incoming {
+    /// Starts the pictures or stops them.
+    Watch(bool),
+    /// A picture was drawn.
+    Shown,
+    /// Wants an answer, also when it is malformed.
+    Ask(Result<Request, Fault>),
+}
+
+impl Incoming {
+    fn parse(text: &str) -> Self {
+        let Ok(message) = serde_json::from_str::<Value>(text) else {
+            return Self::Ask(Err(Fault::Invalid));
+        };
+        let bare = message.as_object().is_some_and(|fields| fields.len() == 1);
+        match message.get("type").and_then(Value::as_str) {
+            Some("watch") if bare => Self::Watch(true),
+            Some("pause") if bare => Self::Watch(false),
+            Some("shown") if bare => Self::Shown,
+            Some("take") if bare => Self::Ask(Ok(Request::Take)),
+            Some("release") if bare => Self::Ask(Ok(Request::Release)),
+            _ => Self::Ask(Action::viewer(message).map(Request::Act)),
+        }
+    }
+}
+
+/// What a viewer waits for an answer to.
 enum Request {
-    Frame,
     Take,
     Release,
     Act(Action),
 }
 
 impl Request {
-    fn parse(text: &str) -> Result<Self, Fault> {
-        let request: Value = serde_json::from_str(text).map_err(|_| Fault::Invalid)?;
-        let bare = request.as_object().is_some_and(|fields| fields.len() == 1);
-        match request.get("type").and_then(Value::as_str) {
-            Some("take") if bare => Ok(Self::Take),
-            Some("release") if bare => Ok(Self::Release),
-            _ => match Action::viewer(request)? {
-                Action::Frame {} => Ok(Self::Frame),
-                action => Ok(Self::Act(action)),
-            },
+    /// Whether the viewer needs a new picture once this has worked.
+    fn renews(&self) -> bool {
+        match self {
+            // The bot worked on since the last one.
+            Self::Take => true,
+            Self::Release => false,
+            Self::Act(action) => action.replaces(),
         }
     }
 }
 
 /// What a request achieved.
 enum Done {
-    Seen(View),
     Taken(Control),
     Released,
     Acted,
@@ -227,13 +306,6 @@ impl Session {
     ) -> Result<Result<Done, Fault>, Fault> {
         let nodes = &self.state.nodes;
         let done = match (request, control) {
-            (Request::Frame, _) => {
-                self.state.auth.check(self.device, Kind::Device).await?;
-                let claim = self.access.viewer_claim(&self.state.pool).await?;
-                let view = nodes.watch_browser(self.target, self.bot, claim).await;
-                self.check().await?;
-                view.map(Done::Seen)
-            }
             (Request::Release, Some(_)) => Ok(Done::Released),
             (Request::Take, Some(_)) => Ok(Done::Acted),
             (Request::Take, None) => {
@@ -260,95 +332,283 @@ impl Session {
         };
         Ok(done)
     }
+
+    /// Looks once for a viewer that has `sight`, without holding anything
+    /// while the browser waits for a newer picture. `None` when the browser
+    /// wants a [`Sight::Frame`]. The outer fault ends the connection, the
+    /// inner one is a miss. [`Session::check`] comes after a view, right
+    /// before it is sent.
+    async fn look(&self, sight: &Sight) -> Result<Result<Option<View>, Fault>, Fault> {
+        let nodes = &self.state.nodes;
+        // Before the claim, which would keep the Vault from being locked.
+        let turn = match nodes.look_turn(self.target, sight).await {
+            Ok(turn) => turn,
+            Err(fault) => return Ok(Err(fault)),
+        };
+        self.state.auth.check(self.device, Kind::Device).await?;
+        let claim = self.access.viewer_claim(&self.state.pool).await?;
+        let view = nodes.watch_browser(turn, self.bot, sight, claim).await;
+        if view.is_err() {
+            self.check().await?;
+        }
+        Ok(view)
+    }
 }
 
-/// The viewer's side of the connection.
+/// What the viewer has said about pictures and what it was answered.
+#[derive(Clone, Copy, Default)]
+struct Flow {
+    watching: bool,
+    /// Pictures sent and not shown yet.
+    unshown: usize,
+    /// Counts the answers after which only newer pictures count.
+    renewed: u64,
+}
+
+impl Flow {
+    fn is_open(&self) -> bool {
+        self.watching && self.unshown < MAX_UNSHOWN
+    }
+}
+
+/// The first `flow` that is `ready`.
+async fn until(
+    flow: &mut watch::Receiver<Flow>,
+    ready: impl Fn(&Flow) -> bool,
+) -> Result<Flow, Stop> {
+    let found = flow.wait_for(ready).await.map_err(|_| Stop::Gone)?;
+    Ok(*found)
+}
+
+/// The sending half of the socket.
+type Outgoing<'a> = SplitSink<&'a mut WebSocket, Message>;
+
+/// The viewer's side of the connection, shared by its lanes.
 struct Link<'a> {
-    socket: &'a mut WebSocket,
-    poll: Interval,
-    last_seen: Instant,
+    session: &'a Session,
+    /// Held for one message, or for a picture with its page.
+    sink: Mutex<Outgoing<'a>>,
+    flow: watch::Sender<Flow>,
 }
 
-impl<'a> Link<'a> {
-    fn new(socket: &'a mut WebSocket) -> Self {
+/// Serves the viewer until one of the lanes ends, which ends the others: they
+/// run in this one task and are dropped together, and with them `control`.
+async fn serve(socket: &mut WebSocket, session: &Session) -> Stop {
+    let (sink, stream) = socket.split();
+    let link = Link {
+        session,
+        sink: Mutex::new(sink),
+        flow: watch::Sender::new(Flow::default()),
+    };
+    // From `receive` until `answer` is about to send the answer.
+    let busy = AtomicBool::new(false);
+    let (asked, requests) = mpsc::channel(1);
+    let Err(stop) = tokio::select! {
+        ended = link.receive(stream, &asked, &busy) => ended,
+        ended = link.answer(requests, &busy) => ended,
+        ended = link.push() => ended,
+        ended = link.beat() => ended,
+    };
+    stop
+}
+
+impl Link<'_> {
+    /// Takes in what the viewer sends, and so notices one that leaves
+    /// whatever else is going on. A binary message is `Invalid`; a close, a
+    /// transport error (including an oversized message), the end of the
+    /// stream, or a silent viewer is `Gone`.
+    async fn receive(
+        &self,
+        mut stream: SplitStream<&mut WebSocket>,
+        asked: &mpsc::Sender<Result<Request, Fault>>,
+        busy: &AtomicBool,
+    ) -> Result<Infallible, Stop> {
+        loop {
+            let text = match time::timeout(IDLE_TIMEOUT, stream.next()).await {
+                Ok(Some(Ok(Message::Text(text)))) => text,
+                Ok(Some(Ok(Message::Binary(_)))) => return Err(Fault::Invalid.into()),
+                Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+                Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => return Err(Stop::Gone),
+            };
+            match Incoming::parse(&text) {
+                Incoming::Watch(watching) => {
+                    self.flow.send_modify(|flow| flow.watching = watching);
+                }
+                Incoming::Shown => {
+                    let left = self.flow.borrow().unshown.checked_sub(1);
+                    let left = left.ok_or(Fault::Invalid)?;
+                    self.flow.send_modify(|flow| flow.unshown = left);
+                }
+                Incoming::Ask(request) => {
+                    if busy.swap(true, Ordering::Relaxed) || asked.try_send(request).is_err() {
+                        return Err(Fault::Invalid.into());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Answers requests one at a time.
+    async fn answer(
+        &self,
+        mut requests: mpsc::Receiver<Result<Request, Fault>>,
+        busy: &AtomicBool,
+    ) -> Result<Infallible, Stop> {
+        // Dropping it, on every way out, lets the bot act again.
+        let mut control: Option<Arc<Control>> = None;
+        loop {
+            let request = requests.recv().await.ok_or(Stop::Gone)?;
+            let renews = request.as_ref().map_or(true, Request::renews);
+            let outcome = match request {
+                Ok(request) => self.session.perform(request, control.as_ref()).await?,
+                Err(fault) => Err(fault),
+            };
+            // One that failed may still have changed the page.
+            let renews = renews || outcome.is_err();
+            let answer = match outcome {
+                Ok(done) => {
+                    match done {
+                        Done::Taken(taken) => control = Some(Arc::new(taken)),
+                        Done::Released => control = None,
+                        Done::Acted => {}
+                    }
+                    text_message(&json!({ "type": "ok" }))
+                }
+                Err(fault) => error(fault),
+            };
+            let mut sink = self.sink.lock().await;
+            if renews {
+                // With the socket held: an older picture was sent before the
+                // answer, or `show` sees this and throws it away.
+                self.flow.send_modify(|flow| flow.renewed += 1);
+            }
+            busy.store(false, Ordering::Relaxed);
+            viewer::send(&mut *sink, answer).await?;
+        }
+    }
+
+    /// Sends the viewer what changes, as fast as it shows it.
+    async fn push(&self) -> Result<Infallible, Stop> {
+        let mut flow = self.flow.subscribe();
+        let mut renewed = 0;
+        let mut sight = Sight::default();
+        let mut page: Option<Page> = None;
+        let mut missed = 0;
+        let mut due = Instant::now();
+        loop {
+            // First, so that no picture is kept until there is room for it.
+            let now = until(&mut flow, Flow::is_open).await?;
+            if now.renewed != renewed {
+                renewed = now.renewed;
+                sight.forget();
+            }
+            let start = due.max(Instant::now());
+            due = start
+                + match sight {
+                    Sight::Watch(_) => WATCH_PACE,
+                    Sight::Frame(_) => FRAME_PACE,
+                };
+            let looked = tokio::select! {
+                looked = async {
+                    time::sleep_until(start).await;
+                    self.session.look(&sight).await
+                } => looked?,
+                // It would bring what was there before the answer.
+                newer = until(&mut flow, |flow| flow.renewed != renewed) => {
+                    newer?;
+                    continue;
+                }
+            };
+            let view = match looked {
+                Ok(Some(view)) => view,
+                Ok(None) => {
+                    sight = Sight::Frame(Bytes::new());
+                    due = Instant::now();
+                    continue;
+                }
+                Err(fault @ (Fault::Unauthorized | Fault::Forbidden)) => return Err(fault.into()),
+                Err(fault) => {
+                    // It may be a newer browser, or an older one, that comes
+                    // back.
+                    sight = Sight::default();
+                    due = Instant::now() + RETRY[missed.min(RETRY.len() - 1)];
+                    missed += 1;
+                    if self.flow.borrow().watching {
+                        self.send(miss(fault)).await?;
+                    }
+                    continue;
+                }
+            };
+            missed = 0;
+            // Without a picture that the viewer waits for, ask for it again.
+            let answered = view.image.is_some() || !sight.is_empty();
+            if !answered {
+                due = Instant::now() + FRAME_PACE;
+            }
+            let same = view.image.is_none() && page.as_ref() == Some(&view.page);
+            if same || self.show(&view.page, view.image, renewed).await? {
+                page = Some(view.page);
+                if answered {
+                    sight = view.sight;
+                }
+            }
+        }
+    }
+
+    /// Sends `page`, with `image` if any, right after a check; whether it
+    /// did. `false` when the viewer paused or got an answer meanwhile that
+    /// makes this too old, see `renewed`.
+    async fn show(&self, page: &Page, image: Option<Bytes>, renewed: u64) -> Result<bool, Stop> {
+        let kind = if image.is_some() { "frame" } else { "page" };
+        let text = text_message(&json!({ "type": kind, "url": page.url, "tabs": page.tabs }));
+        let mut sink = loop {
+            self.session.check().await?;
+            match self.sink.try_lock() {
+                Ok(sink) => break sink,
+                // Something else is being sent, for as long as the viewer
+                // takes. The check has to be the last thing before the
+                // picture.
+                Err(_) => drop(self.sink.lock().await),
+            }
+        };
+        // From here to the last `feed` nothing waits.
+        let now = *self.flow.borrow();
+        if !now.watching || now.renewed != renewed {
+            return Ok(false);
+        }
+        if image.is_some() {
+            self.flow.send_modify(|flow| flow.unshown += 1);
+        }
+        let sent = async {
+            // `send` would wait until the viewer took the text.
+            sink.feed(text).await?;
+            if let Some(image) = image {
+                sink.feed(Message::Binary(image)).await?;
+            }
+            sink.flush().await
+        };
+        match time::timeout(SEND_TIMEOUT, sent).await {
+            Ok(Ok(())) => Ok(true),
+            _ => Err(Stop::Gone),
+        }
+    }
+
+    /// Checks the session and lets both ends notice a dead connection, at
+    /// intervals.
+    async fn beat(&self) -> Result<Infallible, Stop> {
         let mut poll = time::interval(POLL_INTERVAL);
         poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
         poll.reset();
-        Self {
-            socket,
-            poll,
-            last_seen: Instant::now(),
-        }
-    }
-
-    /// Answers requests one at a time until the connection ends. Dropping
-    /// `control` on the way out lets the bot act again.
-    async fn serve(mut self, session: &Session) -> Result<std::convert::Infallible, Stop> {
-        let mut control: Option<Arc<Control>> = None;
         loop {
-            let text = self.receive(session).await?;
-            let outcome = match Request::parse(&text) {
-                Ok(request) => {
-                    let mut work = pin!(session.perform(request, control.as_ref()));
-                    tokio::select! {
-                        outcome = &mut work => outcome?,
-                        // Keeps noticing a viewer that leaves meanwhile.
-                        early = self.receive(session) => {
-                            early?;
-                            return Err(Fault::Invalid.into());
-                        }
-                    }
-                }
-                Err(fault) => Err(fault),
-            };
-            match outcome {
-                Ok(Done::Seen(View { page, image })) => {
-                    let shown = json!({ "type": "frame", "url": page.url, "tabs": page.tabs });
-                    self.send(text_message(&shown)).await?;
-                    self.send(Message::Binary(image.into())).await?;
-                    continue;
-                }
-                Ok(Done::Taken(taken)) => control = Some(Arc::new(taken)),
-                Ok(Done::Released) => control = None,
-                Ok(Done::Acted) => {}
-                Err(fault) => {
-                    self.send(error(fault)).await?;
-                    continue;
-                }
-            }
-            self.send(text_message(&json!({ "type": "ok" }))).await?;
+            poll.tick().await;
+            self.session.check().await?;
+            self.send(Message::Ping(Bytes::new())).await?;
+            self.send(text_message(&json!({ "type": "alive" }))).await?;
         }
     }
 
-    /// Next request, meanwhile pinging the viewer and checking `session`.
-    /// A binary message is `Invalid`; a close, a transport error (including
-    /// an oversized message), the end of the stream, or a silent viewer is
-    /// `Gone`. Giving up on it loses no message.
-    async fn receive(&mut self, session: &Session) -> Result<Utf8Bytes, Stop> {
-        loop {
-            tokio::select! {
-                message = self.socket.recv() => {
-                    self.last_seen = Instant::now();
-                    match message {
-                        Some(Ok(Message::Text(text))) => return Ok(text),
-                        Some(Ok(Message::Binary(_))) => return Err(Fault::Invalid.into()),
-                        Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                        Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(Stop::Gone),
-                    }
-                }
-                _ = self.poll.tick() => {
-                    if self.last_seen.elapsed() >= IDLE_TIMEOUT {
-                        return Err(Stop::Gone);
-                    }
-                    session.check().await?;
-                    self.send(Message::Ping(Default::default())).await?;
-                }
-            }
-        }
-    }
-
-    async fn send(&mut self, message: Message) -> Result<(), Stop> {
-        viewer::send(self.socket, message).await
+    async fn send(&self, message: Message) -> Result<(), Stop> {
+        viewer::send(&mut *self.sink.lock().await, message).await
     }
 }
 
@@ -360,27 +620,45 @@ fn error(fault: Fault) -> Message {
     text_message(&json!({ "type": "error", "code": fault.code() }))
 }
 
+/// Tells of a look that failed with `fault`.
+fn miss(fault: Fault) -> Message {
+    let fault = match fault {
+        Fault::Limited => fault,
+        _ => Fault::Unavailable,
+    };
+    text_message(&json!({ "type": "missed", "code": fault.code() }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn take_and_release_are_exact_and_everything_else_is_an_action() {
+    fn what_a_viewer_sends_is_exact_and_everything_else_is_an_action() {
+        for (text, watching) in [
+            (r#"{"type":"watch"}"#, true),
+            (r#"{"type":"pause"}"#, false),
+        ] {
+            assert!(
+                matches!(Incoming::parse(text), Incoming::Watch(wanted) if wanted == watching),
+                "{text}"
+            );
+        }
         assert!(matches!(
-            Request::parse(r#"{"type":"take"}"#),
-            Ok(Request::Take)
+            Incoming::parse(r#"{"type":"shown"}"#),
+            Incoming::Shown
         ));
         assert!(matches!(
-            Request::parse(r#"{"type":"release"}"#),
-            Ok(Request::Release)
+            Incoming::parse(r#"{"type":"take"}"#),
+            Incoming::Ask(Ok(Request::Take))
         ));
         assert!(matches!(
-            Request::parse(r#"{"type":"frame"}"#),
-            Ok(Request::Frame)
+            Incoming::parse(r#"{"type":"release"}"#),
+            Incoming::Ask(Ok(Request::Release))
         ));
         assert!(matches!(
-            Request::parse(r#"{"type":"reload"}"#),
-            Ok(Request::Act(Action::Reload {}))
+            Incoming::parse(r#"{"type":"reload"}"#),
+            Incoming::Ask(Ok(Request::Act(Action::Reload {})))
         ));
         for bad in [
             "",
@@ -391,11 +669,16 @@ mod tests {
             r#"["reload"]"#,
             r#"{"type":"take","force":true}"#,
             r#"{"type":"release","bot":2}"#,
-            r#"{"type":"frame","bot_id":2}"#,
+            r#"{"type":"frame"}"#,
+            r#"{"type":"watch","seen":""}"#,
+            r#"{"type":"shown","count":2}"#,
             r#"{"type":"snapshot"}"#,
             r#"{"action":{"type":"reload"}}"#,
         ] {
-            assert!(matches!(Request::parse(bad), Err(Fault::Invalid)), "{bad}");
+            assert!(
+                matches!(Incoming::parse(bad), Incoming::Ask(Err(Fault::Invalid))),
+                "{bad}"
+            );
         }
     }
 }

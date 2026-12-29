@@ -636,8 +636,8 @@ struct Table {
     streams: HashMap<u64, Channel>,
     /// The browser session of each target and bot used so far.
     browsers: HashMap<(browser::Target, i64), Arc<browser::Session>>,
-    /// Browser frames that viewers await, by target.
-    watching: HashMap<browser::Target, usize>,
+    /// Turns of the viewers that look at a browser, by target.
+    looks: HashMap<browser::Target, browser::Looks>,
 }
 
 /// The current link of one node.
@@ -671,6 +671,9 @@ struct Task {
 #[derive(Clone, Copy)]
 enum Expected {
     Tool,
+    /// A viewer's look at a browser, which mostly waits. It takes no place
+    /// from the other tasks: [`browser::MAX_WATCHES`] bounds it.
+    Watch,
     Mcp,
     File,
     Vault(providers::Dispatch),
@@ -1375,8 +1378,15 @@ impl Hub {
                         | "discover_openmausbot"
                 )
             );
+        let watch = scope == BROWSER
+            && params
+                .as_ref()
+                .and_then(|value| value.pointer("/arguments/action/type"))
+                .is_some_and(|kind| kind == browser::WATCH);
         let expected = if file_result {
             Expected::File
+        } else if watch {
+            Expected::Watch
         } else if method == "croffle/mcp.request" && session.is_some() && scope & MCP != 0 {
             Expected::Mcp
         } else {
@@ -1426,18 +1436,22 @@ impl Hub {
                         && session.is_some()
                         && link.providers.is_some()
                         && link.kick.is_some() => {}
-                (Expected::Tool | Expected::Mcp | Expected::File, "task") => {}
+                (Expected::Tool | Expected::Watch | Expected::Mcp | Expected::File, "task") => {}
                 _ => return Err(Fault::Forbidden),
             }
             let (conn, frames) = (link.conn, link.frames.clone());
             let mcp = scope & MCP != 0;
             let limit = if mcp { MAX_MCP_TASKS } else { MAX_TASKS };
-            if table
-                .tasks
-                .values()
-                .filter(|task| task.node == node && (task.scope & MCP != 0) == mcp)
-                .count()
-                >= limit
+            let counts = |expected| !matches!(expected, Expected::Watch);
+            if counts(expected)
+                && table
+                    .tasks
+                    .values()
+                    .filter(|task| {
+                        task.node == node && (task.scope & MCP != 0) == mcp && counts(task.expected)
+                    })
+                    .count()
+                    >= limit
             {
                 return Err(Fault::Limited);
             }
@@ -1630,7 +1644,7 @@ impl Hub {
                 match (expected, kind) {
                     // A late result of a task that timed out is dropped.
                     (None, _) => return Ok(None),
-                    (Some(Expected::Tool | Expected::Mcp), "result")
+                    (Some(Expected::Tool | Expected::Watch | Expected::Mcp), "result")
                     | (Some(Expected::Mcp), "mcp_result")
                     | (Some(Expected::File), "file_result")
                     | (Some(Expected::Vault(_)), "vault_result") => {}

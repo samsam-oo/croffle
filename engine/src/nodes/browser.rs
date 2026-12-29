@@ -22,6 +22,13 @@
 //! even when nobody waits for it any more, so an abandoned action never
 //! overlaps the other side's. Watching takes no side.
 //!
+//! A viewer looks with [`Action::Watch`], which waits up to a second for a
+//! picture newer than the one it has ([`Sight`]). Such calls are nearly always
+//! under way, so they have [`MAX_WATCHES`] places of their own per target and
+//! take none from the bots' [`MAX_TASKS`](super::MAX_TASKS). A browser from
+//! before `watch` refuses it; it is asked for an [`Action::Frame`] instead,
+//! which is an ordinary call and has [`MAX_FRAMES`] places among those.
+//!
 //! After a viewer had control the page may be another one. The agent must
 //! look at it ([`Action::observes`]) before it may act on it again.
 //!
@@ -39,10 +46,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
-use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, oneshot};
+use tokio::sync::{
+    OwnedRwLockReadGuard, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, Semaphore, oneshot,
+};
 use tokio::time;
 use url::Url;
 
@@ -63,9 +73,20 @@ pub const SOCKET: &str = "/cache/croffle-browser/control.sock";
 pub const SETTLE_TIMEOUT: Duration = Duration::from_secs(40);
 /// Time a viewer waits for the agent's sent calls before it gets control.
 pub const TAKE_TIMEOUT: Duration = Duration::from_secs(45);
-/// Frames viewers may await per target; more are `Limited`, so watching
-/// always leaves task slots for the bots.
+/// [`Action::Watch`] calls under way per target. More viewers than that take
+/// turns.
+pub const MAX_WATCHES: usize = 16;
+/// [`Action::Frame`] calls under way per target, for a browser from before
+/// `watch`. Viewers take turns, so watching always leaves task slots for the
+/// bots.
 pub const MAX_FRAMES: usize = 2;
+/// Time a viewer waits for its turn to look before that is `Limited`.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
+/// The `type` of [`Action::Watch`].
+pub(super) const WATCH: &str = "watch";
+/// What a browser answers to an action it does not know. It looks at the
+/// fields first, so `watch` gets the second one because of its `seen`.
+const UNKNOWN_ACTION: [&str; 2] = ["unknown action type", "unknown field in action"];
 
 /// Where a bot's browser runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -173,7 +194,16 @@ pub(crate) enum Action {
     Back {},
     Forward {},
     Reload {},
-    /// The viewport image with the URL and tabs, for viewers.
+    /// The viewport image with the URL and tabs once there is a newer one
+    /// than `seen`, or without an image after a second. Only the engine asks
+    /// for it, on behalf of a viewer.
+    #[serde(skip_deserializing)]
+    Watch {
+        seen: String,
+    },
+    /// The same at once and always with an image, from a browser that does
+    /// not know [`Action::Watch`].
+    #[serde(skip_deserializing)]
     Frame {},
     /// A click at a viewport pixel.
     Pointer {
@@ -265,7 +295,7 @@ impl Action {
     fn agent(action: Value) -> Result<Self, Fault> {
         let action = Self::parse(action)?;
         match action {
-            Self::Frame {} | Self::Type { .. } | Self::Zoom { .. } => Err(Fault::Invalid),
+            Self::Type { .. } | Self::Zoom { .. } => Err(Fault::Invalid),
             Self::Pointer { x, y } if !is_pixel(x, y) => Err(Fault::Invalid),
             Self::Open { url } => Ok(Self::Resume { url }),
             _ => Ok(action),
@@ -323,9 +353,25 @@ impl Action {
         }
     }
 
-    /// Whether a successful result carries an image.
+    /// Whether a successful result of the agent's action carries an image.
     fn imaged(&self) -> bool {
-        matches!(self, Self::Screenshot {} | Self::Frame {})
+        matches!(self, Self::Screenshot {})
+    }
+
+    /// Whether after this action of a viewer the page is another one or has
+    /// another size, so that a picture from before says nothing about it.
+    pub(crate) fn replaces(&self) -> bool {
+        matches!(
+            self,
+            Self::Open { .. }
+                | Self::NewTab { .. }
+                | Self::Tab { .. }
+                | Self::CloseTab {}
+                | Self::Back {}
+                | Self::Forward {}
+                | Self::Reload {}
+                | Self::Zoom { .. }
+        )
     }
 
     /// Navigation must not replace a page the user just handed back unseen.
@@ -570,20 +616,57 @@ impl Drop for Held {
     }
 }
 
-/// A frame a viewer awaits from `target`.
-struct Watching {
-    hub: Hub,
-    target: Target,
+/// The turns of the viewers that look at the browsers of one target, given in
+/// the order they were asked for.
+pub(super) struct Looks {
+    watches: Arc<Semaphore>,
+    frames: Arc<Semaphore>,
 }
 
-impl Drop for Watching {
-    fn drop(&mut self) {
-        let mut table = self.hub.table();
-        if let Some(count) = table.watching.get_mut(&self.target) {
-            *count -= 1;
-            if *count == 0 {
-                table.watching.remove(&self.target);
-            }
+impl Default for Looks {
+    fn default() -> Self {
+        Self {
+            watches: Arc::new(Semaphore::new(MAX_WATCHES)),
+            frames: Arc::new(Semaphore::new(MAX_FRAMES)),
+        }
+    }
+}
+
+/// A viewer's turn to look once at a browser of `target`, kept until the call
+/// has settled.
+pub(crate) struct Turn {
+    target: Target,
+    _place: OwnedSemaphorePermit,
+}
+
+/// The picture a viewer has, so that it gets only a newer one.
+pub(crate) enum Sight {
+    /// The browser's token of it, empty for none.
+    Watch(String),
+    /// The picture itself, empty for none: the browser is from before `watch`.
+    Frame(Bytes),
+}
+
+impl Default for Sight {
+    fn default() -> Self {
+        Self::Watch(String::new())
+    }
+}
+
+impl Sight {
+    /// The next look brings a picture, even one like the last.
+    pub(crate) fn forget(&mut self) {
+        match self {
+            Self::Watch(seen) => seen.clear(),
+            Self::Frame(image) => *image = Bytes::new(),
+        }
+    }
+
+    /// Whether the viewer has no picture that still counts.
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Self::Watch(seen) => seen.is_empty(),
+            Self::Frame(image) => image.is_empty(),
         }
     }
 }
@@ -598,21 +681,31 @@ struct Answer {
     data: Vec<u8>,
 }
 
-/// What a viewer sees of a browser session.
+/// What one look of a viewer brought.
 pub(crate) struct View {
     pub(crate) page: Page,
-    /// The viewport as PNG or JPEG.
-    pub(crate) image: Vec<u8>,
+    /// The viewport as PNG or JPEG; none when the viewer has the latest.
+    pub(crate) image: Option<Bytes>,
+    /// What the viewer has once it was sent this.
+    pub(crate) sight: Sight,
 }
 
 /// The active tab's URL and every tab.
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 pub(crate) struct Page {
     pub(crate) url: String,
     pub(crate) tabs: Vec<Tab>,
 }
 
-#[derive(Deserialize, Serialize)]
+/// The text of an answer to [`Action::Watch`].
+#[derive(Deserialize)]
+struct Watched {
+    seen: String,
+    #[serde(flatten)]
+    page: Page,
+}
+
+#[derive(Deserialize, PartialEq, Serialize)]
 pub(crate) struct Tab {
     index: u32,
     title: String,
@@ -887,25 +980,80 @@ impl Hub {
         }
     }
 
-    /// The current view of the browser of `bot` on `target`. `Limited` while
-    /// viewers await [`MAX_FRAMES`] of the target; other faults as for
-    /// [`Hub::control_browser`].
+    /// The turn for one look of a viewer that has `sight`; `Limited` when it
+    /// does not come within [`LOOK_TIMEOUT`]. Ask before taking a claim, which
+    /// must not be held while waiting.
+    pub(crate) async fn look_turn(&self, target: Target, sight: &Sight) -> Result<Turn, Fault> {
+        let places = {
+            let mut table = self.table();
+            let looks = table.looks.entry(target).or_default();
+            Arc::clone(match sight {
+                Sight::Watch(_) => &looks.watches,
+                Sight::Frame(_) => &looks.frames,
+            })
+        };
+        match time::timeout(LOOK_TIMEOUT, places.acquire_owned()).await {
+            Ok(Ok(place)) => Ok(Turn {
+                target,
+                _place: place,
+            }),
+            _ => Err(Fault::Limited),
+        }
+    }
+
+    /// What there is to see of the browser of `bot` that a viewer with
+    /// `sight` does not have, waiting up to a second for it. `None` when the
+    /// browser does not know [`Action::Watch`]; a [`Sight::Frame`] is right
+    /// for it. Faults as for [`Hub::control_browser`]. Dropping this gives up
+    /// the picture, while the sent call keeps `turn` until it has settled.
     pub(crate) async fn watch_browser(
         &self,
-        target: Target,
+        turn: Turn,
         bot: i64,
+        sight: &Sight,
         claim: Option<Transaction<'static, Postgres>>,
-    ) -> Result<View, Fault> {
-        let watching = self.watching(target)?;
-        let (answer, _watching) = self
-            .browse(target, bot, &Action::Frame {}, watching, claim, ready(()))
+    ) -> Result<Option<View>, Fault> {
+        let action = match sight {
+            Sight::Watch(seen) => Action::Watch { seen: seen.clone() },
+            Sight::Frame(_) => Action::Frame {},
+        };
+        let target = turn.target;
+        let (answer, _turn) = self
+            .browse(target, bot, &action, turn, claim, ready(()))
             .await?;
         self.still_linked(answer.link)?;
-        let output = captured(answer.id, &answer.text, answer.data, true)?;
-        // Without one the tool failed.
-        let (_, image) = output.image.ok_or(Fault::Unavailable)?;
-        let page = serde_json::from_str(&output.text).map_err(|_| Fault::Unavailable)?;
-        Ok(View { page, image })
+        // Only `watch` may have nothing new.
+        let imaged = matches!(sight, Sight::Frame(_)) || !answer.data.is_empty();
+        let output = captured(answer.id, &answer.text, answer.data, imaged)?;
+        if output.failed {
+            let unknown = UNKNOWN_ACTION.contains(&output.text.as_str());
+            return if unknown && matches!(sight, Sight::Watch(_)) {
+                Ok(None)
+            } else {
+                Err(Fault::Unavailable)
+            };
+        }
+        let image = output.image.map(|(_, image)| Bytes::from(image));
+        let malformed = |_| Fault::Unavailable;
+        Ok(Some(match sight {
+            Sight::Watch(_) => {
+                let Watched { seen, page } =
+                    serde_json::from_str(&output.text).map_err(malformed)?;
+                View {
+                    page,
+                    image,
+                    sight: Sight::Watch(seen),
+                }
+            }
+            Sight::Frame(last) => {
+                let image = image.ok_or(Fault::Unavailable)?;
+                View {
+                    page: serde_json::from_str(&output.text).map_err(malformed)?,
+                    image: (image != *last).then(|| image.clone()),
+                    sight: Sight::Frame(image),
+                }
+            }
+        }))
     }
 
     /// `Ok` while the `link` that answered, if any, is still its node's link
@@ -916,19 +1064,6 @@ impl Hub {
 
     fn session(&self, target: Target, bot: i64) -> Arc<Session> {
         Arc::clone(self.table().browsers.entry((target, bot)).or_default())
-    }
-
-    fn watching(&self, target: Target) -> Result<Watching, Fault> {
-        let mut table = self.table();
-        let count = table.watching.entry(target).or_default();
-        if *count >= MAX_FRAMES {
-            return Err(Fault::Limited);
-        }
-        *count += 1;
-        Ok(Watching {
-            hub: self.clone(),
-            target,
-        })
     }
 
     /// Sends `action` for `bot` to `target` and waits up to [`TASK_TIMEOUT`]
@@ -949,6 +1084,7 @@ impl Hub {
             "name": "browser",
             "arguments": { "bot_id": bot, "action": action },
         });
+        let watch = matches!(action, Action::Watch { .. });
         let hub = self.clone();
         let (queue, queued) = oneshot::channel();
         let settled = tokio::spawn(async move {
@@ -957,7 +1093,12 @@ impl Hub {
                 Target::Default => {
                     let (write, written) = oneshot::channel();
                     let _ = queue.send(written);
-                    let (text, data) = hub.shared.service.call(&params, write, claim).await?;
+                    let service = &hub.shared.service;
+                    let (text, data) = if watch {
+                        service.watch(&params, write, claim).await?
+                    } else {
+                        service.call(&params, write, claim).await?
+                    };
                     Answer {
                         id: service::ID,
                         link: None,
@@ -1059,7 +1200,9 @@ mod tests {
             (json!({ "type": "back" }), true, true),
             (json!({ "type": "forward" }), true, true),
             (json!({ "type": "reload" }), true, true),
-            (json!({ "type": "frame" }), false, true),
+            // Only the engine looks for a viewer.
+            (json!({ "type": "watch", "seen": "" }), false, false),
+            (json!({ "type": "frame" }), false, false),
             (json!({ "type": "pointer", "x": 0, "y": 719 }), true, true),
             (
                 json!({ "type": "pointer", "x": 0, "y": 16_384 }),

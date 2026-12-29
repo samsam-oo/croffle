@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
 
 use super::screenshot_socket::Shots;
 use super::*;
-use crate::support::{BrowserCall, BrowserService};
+use crate::support::{BrowserCall, BrowserService, VIEWER_ALIVE};
 
 /// Actions in the default browser; [`on`] names a node's instead.
 const SNAPSHOT: &str = r#"/browser {"type":"snapshot"}"#;
@@ -146,7 +146,8 @@ impl Viewer {
                 .expect("viewer frame in time")
                 .expect("viewer stays open")
                 .expect("viewer frame");
-            if !matches!(message, Message::Ping(_) | Message::Pong(_)) {
+            let alive = matches!(&message, Message::Text(text) if text.as_str() == VIEWER_ALIVE);
+            if !alive && !matches!(message, Message::Ping(_) | Message::Pong(_)) {
                 return message;
             }
         }
@@ -321,13 +322,17 @@ async fn an_action_waits_while_the_user_controls_the_browser() {
     let mut viewer = Viewer::open(&setup, Target::Node(node)).await;
 
     // What the user watches and does is no use by the turn.
-    viewer.send("frame").await;
+    viewer.send("watch").await;
     let (id, action) = browser_task(&mut link, bot).await;
-    assert_eq!(action, json!({ "type": "frame" }));
-    let page = json!({ "url": "https://example.com/", "tabs": [] }).to_string();
+    assert_eq!(action, json!({ "type": "watch", "seen": "" }));
+    let page = json!({ "seen": "a", "url": "https://example.com/", "tabs": [] }).to_string();
     link.answer_with(id, &page, false, png()).await;
     viewer.answered("frame").await;
     assert_eq!(viewer.next().await, Message::Binary(png().into()));
+    // The next look stays under way.
+    let (_, action) = browser_task(&mut link, bot).await;
+    assert_eq!(action, json!({ "type": "watch", "seen": "a" }));
+    viewer.send("pause").await;
     viewer.ask("take").await;
     viewer.send("reload").await;
     let (id, action) = browser_task(&mut link, bot).await;

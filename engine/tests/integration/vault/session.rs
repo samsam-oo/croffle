@@ -324,19 +324,19 @@ async fn a_lock_withholds_live_results_and_invalidates_pre_lock_decisions() {
             let reading = setup.spawn(setup.turn, READ);
             let read = service.next().await;
             assert_eq!(read.action, json!({"type":"read"}));
-            viewer.send("frame").await;
-            let frame = service.next().await;
-            assert_eq!(frame.action, json!({"type":"frame"}));
+            viewer.send("watch").await;
+            let look = service.next().await;
+            assert_eq!(look.action, json!({"type":"watch", "seen":""}));
             let locked = device(setup, VAULT, Some(&json!({"op":"lock"}))).await;
             assert_eq!(locked["locked"], true);
             read.answer("private result", false, &[]).await;
-            frame
-                .answer(
-                    r#"{"url":"https://example.com/private","tabs":[]}"#,
-                    false,
-                    &png(),
-                )
-                .await;
+            // Taken before the lock, but it comes after it.
+            look.answer(
+                r#"{"seen":"a","url":"https://example.com/private","tabs":[]}"#,
+                false,
+                &png(),
+            )
+            .await;
             assert_eq!(finished(reading).await, Err(Fault::Forbidden));
             let Message::Text(text) = viewer.next().await else {
                 panic!("expected refusal instead of frame")

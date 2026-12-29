@@ -30,6 +30,7 @@ use axum::response::Response;
 use croffle_proto::v1::envelope::Payload;
 use croffle_proto::v1::{self, Envelope};
 use croffle_proto::{MAX_ENVELOPE_BYTES, decode_envelope, encode_envelope};
+use futures_util::{Sink, SinkExt};
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::Fault;
@@ -180,7 +181,11 @@ async fn receive(socket: &mut WebSocket) -> Result<Vec<u8>, Stop> {
     }
 }
 
-pub(crate) async fn send(socket: &mut WebSocket, message: Message) -> Result<(), Stop> {
+/// Sends `message` on a socket, or on the sending half of one.
+pub(crate) async fn send(
+    socket: &mut (impl Sink<Message> + Unpin),
+    message: Message,
+) -> Result<(), Stop> {
     match time::timeout(SEND_TIMEOUT, socket.send(message)).await {
         Ok(Ok(())) => Ok(()),
         _ => Err(Stop::Gone),

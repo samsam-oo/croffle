@@ -93,7 +93,7 @@ fn request(params: impl Serialize, limit: usize) -> Result<Vec<u8>, Fault> {
 pub(in crate::nodes) struct Service {
     /// `None` without a default browser.
     socket: Option<PathBuf>,
-    /// Calls in flight, as many as one node takes.
+    /// Calls in flight but [`Service::watch`], as many as one node takes.
     tasks: Semaphore,
 }
 
@@ -138,14 +138,35 @@ impl Service {
             .await
     }
 
+    /// [`Service::call`] for a viewer's look, which mostly waits and so takes
+    /// no place from the others: [`super::MAX_WATCHES`] bounds it.
+    pub(super) async fn watch(
+        &self,
+        params: &Value,
+        written: oneshot::Sender<()>,
+        claim: impl Send,
+    ) -> Result<(String, Vec<u8>), Fault> {
+        self.converse(request(params, MAX_MESSAGE)?, written, claim)
+            .await
+    }
+
     pub(super) async fn exchange(
         &self,
         request: Vec<u8>,
         written: oneshot::Sender<()>,
         claim: impl Send,
     ) -> Result<(String, Vec<u8>), Fault> {
-        let length = u32::try_from(request.len()).map_err(|_| Fault::Invalid)?;
         let _task = self.tasks.try_acquire().map_err(|_| Fault::Limited)?;
+        self.converse(request, written, claim).await
+    }
+
+    async fn converse(
+        &self,
+        request: Vec<u8>,
+        written: oneshot::Sender<()>,
+        claim: impl Send,
+    ) -> Result<(String, Vec<u8>), Fault> {
+        let length = u32::try_from(request.len()).map_err(|_| Fault::Invalid)?;
         let mut stream = self.connect().await?;
         let exchange = async {
             time::timeout(DISPATCH_TIMEOUT, async {

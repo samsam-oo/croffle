@@ -1,5 +1,5 @@
 //! Browser views through a mock node at `GET /api/nodes/{id}/browser/{bot}`
-//! and of the default browser at `GET /api/browser/{bot}`: frames, who may
+//! and of the default browser at `GET /api/browser/{bot}`: pictures, who may
 //! act when, release on disconnect, and who may watch. The default browser
 //! needs no node and is listed as none.
 
@@ -17,11 +17,17 @@ use tokio::task::JoinHandle;
 
 use super::*;
 use crate::support::{
-    BrowserCall, BrowserHome, BrowserService, RawResponse, TestDb, TestServer, create_bot, request,
+    BrowserCall, BrowserHome, BrowserService, RawResponse, TestDb, TestServer, VIEWER_ALIVE,
+    create_bot, request,
 };
 
+const URL: &str = "https://example.com/";
 /// Start of image, a marker, end of image.
 const JPEG: [u8; 6] = [0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9];
+/// Another picture.
+const LATER: [u8; 7] = [0xff, 0xd8, 0xff, 0xe0, 0x01, 0xff, 0xd9];
+/// What a browser from before `watch` answers to it.
+const UNKNOWN: &str = "unknown field in action";
 /// Long enough for a message that must not come.
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -189,6 +195,30 @@ impl Backend {
         }
     }
 
+    /// The next call that is no look; those are kept in `looks` unanswered.
+    async fn action(&mut self, bot: i64, looks: &mut Vec<Call>) -> (Call, Value) {
+        loop {
+            let (call, action) = self.task(bot).await;
+            if action["type"] != "watch" {
+                return (call, action);
+            }
+            looks.push(call);
+        }
+    }
+
+    /// The next call, which must be a look that has `seen`.
+    async fn look(&mut self, bot: i64, seen: &str) -> Call {
+        let (call, action) = self.task(bot).await;
+        assert_eq!(action, json!({ "type": "watch", "seen": seen }));
+        call
+    }
+
+    /// Answers a look with the picture `image` as `seen`, empty for none.
+    async fn show(&mut self, call: Call, seen: &str, image: &[u8]) {
+        let page = json!({ "seen": seen, "url": URL, "tabs": [] });
+        self.reply(call, &page.to_string(), false, image).await;
+    }
+
     async fn reply(&mut self, call: Call, text: &str, failed: bool, data: &[u8]) {
         match (self, call) {
             (Self::Node(link), Call::Task(id)) => reply(link, id, text, failed, data).await,
@@ -211,10 +241,32 @@ impl Watcher {
     }
 
     async fn answer(&mut self) -> Value {
-        match frame(&mut self.0.0).await {
-            Some(Message::Text(text)) => serde_json::from_str(&text).expect("answer is JSON"),
-            other => panic!("expected an answer, got {other:?}"),
+        loop {
+            match frame(&mut self.0.0).await {
+                Some(Message::Text(text)) if text.as_str() == VIEWER_ALIVE => {}
+                Some(Message::Text(text)) => {
+                    return serde_json::from_str(&text).expect("answer is JSON");
+                }
+                other => panic!("expected an answer, got {other:?}"),
+            }
         }
+    }
+
+    async fn watch(&mut self) {
+        self.send(&json!({ "type": "watch" })).await;
+    }
+
+    /// Expects the picture `image` of the page at [`URL`].
+    async fn sees(&mut self, image: &[u8]) {
+        let page = json!({ "type": "frame", "url": URL, "tabs": [] });
+        assert_eq!(self.answer().await, page);
+        assert_eq!(self.0.bytes().await, image);
+    }
+
+    /// Expects no message but that the engine is there.
+    async fn hears_nothing(&mut self) {
+        let answer = tokio::time::timeout(QUIET, self.answer()).await;
+        assert!(answer.is_err(), "{answer:?}");
     }
 
     async fn ask(&mut self, request: &Value) -> Value {
@@ -235,6 +287,10 @@ fn ok() -> Value {
 
 fn error(code: &str) -> Value {
     json!({ "type": "error", "code": code })
+}
+
+fn missed(code: &str) -> Value {
+    json!({ "type": "missed", "code": code })
 }
 
 async fn reply(link: &mut MockNode, id: u64, text: &str, failed: bool, data: &[u8]) {
@@ -318,16 +374,18 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
 
     // Anyone may watch; the page text is longer than an agent's result.
     let tabs = json!([{ "index": 0, "title": "t".repeat(nodes::MAX_RESULT_TEXT), "active": true }]);
-    let page = json!({ "url": "https://example.com/", "tabs": tabs });
-    viewer.send(&json!({ "type": "frame" })).await;
-    let (call, action) = link.task(bot).await;
-    assert_eq!(action, json!({ "type": "frame" }));
+    let page = json!({ "seen": "a", "url": URL, "tabs": tabs });
+    let mut other = setup.view(target).await;
+    other.watch().await;
+    let call = link.look(bot, "").await;
     link.reply(call, &page.to_string(), false, &JPEG).await;
     assert_eq!(
-        viewer.answer().await,
-        json!({ "type": "frame", "url": "https://example.com/", "tabs": tabs })
+        other.answer().await,
+        json!({ "type": "frame", "url": URL, "tabs": tabs })
     );
-    assert_eq!(viewer.0.bytes().await, JPEG);
+    assert_eq!(other.0.bytes().await, JPEG);
+    // It looks on all the time from here, without an answer.
+    let mut looks = vec![link.look(bot, "a").await];
 
     // Nobody acts without control. None of this reaches the browser.
     for request in [json!({ "type": "reload" }), json!({ "type": "release" })] {
@@ -344,7 +402,7 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
     // Control waits for the agent's sent action, even an abandoned one, and
     // keeps new ones out meanwhile.
     let abandoned = setup.agent(target, click.clone());
-    let (call, action) = link.task(bot).await;
+    let (call, action) = link.action(bot, &mut looks).await;
     assert_eq!(action, click);
     abandoned.abort();
     viewer.send(&json!({ "type": "take" })).await;
@@ -363,21 +421,16 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
     link.reply(call, "clicked", false, &[]).await;
     assert_eq!(viewer.answer().await, ok());
 
-    // One viewer has control; another may only watch, and a failed frame
-    // brings no image.
-    let mut other = setup.view(target).await;
+    // One viewer has control; another may only watch.
     assert_eq!(
         other.ask(&json!({ "type": "take" })).await,
         error("conflict")
     );
-    other.send(&json!({ "type": "frame" })).await;
-    let (call, _) = link.task(bot).await;
-    link.reply(call, "no browser", true, &[]).await;
-    assert_eq!(other.answer().await, error("unavailable"));
+    drop(other);
 
     for request in [json!({ "type": "type", "text": "hi" }), zoom.clone()] {
         viewer.send(&request).await;
-        let (call, action) = link.task(bot).await;
+        let (call, action) = link.action(bot, &mut looks).await;
         assert_eq!(action, request);
         link.reply(call, "", false, &[]).await;
         assert_eq!(viewer.answer().await, ok());
@@ -389,7 +442,7 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
         error("invalid")
     );
     viewer.send(&zoom).await;
-    let (call, _) = link.task(bot).await;
+    let (call, _) = link.action(bot, &mut looks).await;
     link.reply(call, "unknown action type", true, &[]).await;
     assert_eq!(viewer.answer().await, error("unavailable"));
     assert!(setup.held(target));
@@ -398,7 +451,7 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
     viewer
         .send(&json!({ "type": "press", "key": "Enter" }))
         .await;
-    let (call, _) = link.task(bot).await;
+    let (call, _) = link.action(bot, &mut looks).await;
     drop(viewer);
     tokio::time::sleep(QUIET).await;
     assert!(setup.held(target), "the viewer's action still runs");
@@ -424,7 +477,7 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
     );
     for action in [json!({ "type": "snapshot" }), click] {
         let running = setup.agent(target, action.clone());
-        let (call, sent) = link.task(bot).await;
+        let (call, sent) = link.action(bot, &mut looks).await;
         assert_eq!(sent, action);
         link.reply(call, "done", false, &[]).await;
         let output = running.await.expect("joined").expect("answered");
@@ -500,10 +553,19 @@ async fn a_view_needs_a_device_a_bot_and_the_browser_scope() {
     }
 
     // A second request before the first is answered breaks the protocol.
+    let mut link = Backend::Node(Box::new(link));
+    let busy = json!({ "type": "reload" });
     let mut hasty = setup.view(target).await;
-    for _ in 0..2 {
-        hasty.send(&json!({ "type": "frame" })).await;
-    }
+    assert_eq!(hasty.ask(&json!({ "type": "take" })).await, ok());
+    hasty.send(&busy).await;
+    let (call, _) = link.task(bot).await;
+    hasty.send(&busy).await;
+    hasty.ended("invalid", INVALID).await;
+    link.reply(call, "", false, &[]).await;
+    setup.until_held(target, false).await;
+    // So does confirming a picture that never came.
+    let mut hasty = setup.view(target).await;
+    hasty.send(&json!({ "type": "shown" })).await;
     hasty.ended("invalid", INVALID).await;
 
     // A withdrawn grant ends the view and its control.
@@ -514,7 +576,6 @@ async fn a_view_needs_a_device_a_bot_and_the_browser_scope() {
         .expect("withdraw the browser");
     viewer.ended("forbidden", POLICY).await;
     setup.until_held(target, false).await;
-    drop(link);
     let forbidden = setup.open(target, bot, &setup.device.key).await;
     forbidden.0.refused("forbidden", POLICY).await;
 
@@ -585,11 +646,10 @@ async fn a_node_closed_to_a_bot_refuses_its_view_and_its_actions() {
 
     setup.open_to(node, &[bot]).await;
     let mut viewer = setup.view(target).await;
-    viewer.send(&json!({ "type": "frame" })).await;
-    let (call, _) = link.task(bot).await;
+    viewer.watch().await;
+    let call = link.look(bot, "").await;
     setup.open_to(node, &[]).await;
-    let page = json!({ "url": "https://example.com/", "tabs": [] });
-    link.reply(call, &page.to_string(), false, &JPEG).await;
+    link.show(call, "a", &JPEG).await;
     viewer.ended("forbidden", POLICY).await;
 
     // The default browser is no node, so nothing closes it.
@@ -630,16 +690,21 @@ async fn a_view_of_the_default_browser_needs_a_device_a_bot_and_the_service() {
         refused.0.refused(code, close).await;
     }
 
-    // Losing the service fails a request, not the view; revoking the device
-    // ends both the view and its control.
+    // Losing the service fails looks and actions, not the view; revoking the
+    // device ends both the view and its control.
     let mut viewer = setup.view(target).await;
     assert_eq!(viewer.ask(&json!({ "type": "take" })).await, ok());
     service.idle().await;
     drop(service);
     assert_eq!(
-        viewer.ask(&json!({ "type": "frame" })).await,
+        viewer.ask(&json!({ "type": "reload" })).await,
         error("unavailable")
     );
+    viewer.watch().await;
+    for _ in 0..2 {
+        assert_eq!(viewer.answer().await, missed("unavailable"));
+    }
+    viewer.send(&json!({ "type": "pause" })).await;
     assert!(setup.held(target));
     Auth::new(setup.harness.pool.clone())
         .revoke(setup.device.id)
@@ -651,5 +716,181 @@ async fn a_view_of_the_default_browser_needs_a_device_a_bot_and_the_service() {
         tokio::time::timeout(QUIET, link.next()).await.is_err(),
         "nothing reached the node"
     );
+    setup.harness.finish().await;
+}
+
+/// A viewer of the default browser in control that watches, with its service.
+async fn in_control(setup: &Setup) -> (Watcher, Backend) {
+    let service = Backend::Default(setup.browser.serve());
+    let mut viewer = setup.view(Target::Default).await;
+    assert_eq!(viewer.ask(&json!({ "type": "take" })).await, ok());
+    viewer.watch().await;
+    (viewer, service)
+}
+
+#[tokio::test]
+async fn pictures_go_on_while_an_action_runs_and_none_of_them_outlives_it() {
+    let setup = Setup::start().await;
+    let bot = setup.bot;
+    let (mut viewer, mut service) = in_control(&setup).await;
+    let call = service.look(bot, "").await;
+    service.show(call, "a", &JPEG).await;
+    viewer.sees(&JPEG).await;
+
+    let open = json!({ "type": "open", "url": URL });
+    viewer.send(&open).await;
+    let mut looks = Vec::new();
+    let (opening, action) = service.action(bot, &mut looks).await;
+    assert_eq!(action, open);
+    let look = match looks.pop() {
+        Some(look) => look,
+        None => service.look(bot, "a").await,
+    };
+    service.show(look, "b", &LATER).await;
+    viewer.sees(&LATER).await;
+    viewer.send(&json!({ "type": "shown" })).await;
+    // A new address or tab is told without a picture, and once.
+    let moved = json!({ "seen": "b", "url": "https://example.com/new", "tabs": [] });
+    for _ in 0..2 {
+        let look = service.look(bot, "b").await;
+        service.reply(look, &moved.to_string(), false, &[]).await;
+    }
+    assert_eq!(
+        viewer.answer().await,
+        json!({ "type": "page", "url": "https://example.com/new", "tabs": [] })
+    );
+    let old = service.look(bot, "b").await;
+    viewer.hears_nothing().await;
+
+    // The look under way could still bring the page from before the answer.
+    service.reply(opening, "", false, &[]).await;
+    assert_eq!(viewer.answer().await, ok());
+    let new = service.look(bot, "").await;
+    service.show(old, "c", &LATER).await;
+    viewer.hears_nothing().await;
+    // Even one that looks the same is sent, so that the viewer may go on.
+    service.show(new, "d", &JPEG).await;
+    viewer.sees(&JPEG).await;
+
+    // Input for the same page interrupts no look, unless it fails.
+    let scroll = json!({ "type": "scroll", "delta": 10 });
+    let look = service.look(bot, "d").await;
+    for (failed, answer) in [(false, ok()), (true, error("unavailable"))] {
+        viewer.send(&scroll).await;
+        let (call, action) = service.task(bot).await;
+        assert_eq!(action, scroll);
+        service.reply(call, "", failed, &[]).await;
+        assert_eq!(viewer.answer().await, answer);
+    }
+    service.look(bot, "").await;
+    drop(look);
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_slow_viewer_gets_the_latest_picture_and_a_paused_one_none() {
+    let setup = Setup::start().await;
+    let bot = setup.bot;
+    let mut service = Backend::Default(setup.browser.serve());
+    let mut viewer = setup.view(Target::Default).await;
+    // Nothing is asked of the browser before the viewer wants it.
+    assert!(
+        tokio::time::timeout(QUIET, service.task(bot))
+            .await
+            .is_err()
+    );
+    viewer.watch().await;
+    let mut seen = "";
+    for next in ["a", "b", "c"] {
+        let look = service.look(bot, seen).await;
+        service.show(look, next, &JPEG).await;
+        viewer.sees(&JPEG).await;
+        seen = next;
+    }
+    assert!(
+        tokio::time::timeout(QUIET, service.task(bot))
+            .await
+            .is_err(),
+        "no look before a picture was shown"
+    );
+    viewer.send(&json!({ "type": "shown" })).await;
+    let look = service.look(bot, "c").await;
+
+    // What comes during a pause is not sent, but not lost either.
+    viewer.send(&json!({ "type": "pause" })).await;
+    // Answered after the pause was taken in.
+    assert_eq!(
+        viewer.ask(&json!({ "type": "release" })).await,
+        error("conflict")
+    );
+    service.show(look, "d", &JPEG).await;
+    viewer.hears_nothing().await;
+    viewer.watch().await;
+    let look = service.look(bot, "").await;
+    service.show(look, "e", &LATER).await;
+    viewer.sees(&LATER).await;
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_browser_from_before_watch_is_asked_for_single_pictures() {
+    let setup = Setup::start().await;
+    let bot = setup.bot;
+    let node = setup.node().await;
+    let (link, _) = MockNode::connect(setup.harness.addr(), &node.key).await;
+    let mut link = Backend::Node(Box::new(link));
+    let mut viewer = setup.view(Target::Node(node.id)).await;
+    viewer.watch().await;
+    let look = link.look(bot, "").await;
+    link.reply(look, UNKNOWN, true, &[]).await;
+    let page = json!({ "url": URL, "tabs": [] }).to_string();
+    // The same picture again is not sent again.
+    for (image, sent) in [(&JPEG[..], true), (&JPEG, false), (&LATER, true)] {
+        let (call, action) = link.task(bot).await;
+        assert_eq!(action, json!({ "type": "frame" }));
+        link.reply(call, &page, false, image).await;
+        if sent {
+            viewer.sees(image).await;
+            viewer.send(&json!({ "type": "shown" })).await;
+        }
+    }
+    // After a failure it may be a newer one.
+    let (call, _) = link.task(bot).await;
+    link.reply(call, "no browser", true, &[]).await;
+    assert_eq!(viewer.answer().await, missed("unavailable"));
+    link.look(bot, "").await;
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn many_viewers_look_without_taking_the_bots_places() {
+    let setup = Setup::start().await;
+    let bot = setup.bot;
+    let node = setup.node().await;
+    let (link, _) = MockNode::connect(setup.harness.addr(), &node.key).await;
+    let service = Backend::Default(setup.browser.serve());
+    for (target, mut link) in [
+        (Target::Node(node.id), Backend::Node(Box::new(link))),
+        (Target::Default, service),
+    ] {
+        let mut viewers = Vec::new();
+        let mut looks = Vec::new();
+        for _ in 0..=nodes::MAX_TASKS {
+            let mut viewer = setup.view(target).await;
+            viewer.watch().await;
+            looks.push(link.look(bot, "").await);
+            viewers.push(viewer);
+        }
+        let snapshot = json!({ "type": "snapshot" });
+        let running = setup.agent(target, snapshot.clone());
+        let (call, action) = link.task(bot).await;
+        assert_eq!(action, snapshot);
+        link.reply(call, "@e1", false, &[]).await;
+        running.await.expect("joined").expect("answered");
+        for (look, viewer) in looks.into_iter().zip(&mut viewers) {
+            link.show(look, "a", &JPEG).await;
+            viewer.sees(&JPEG).await;
+        }
+    }
     setup.harness.finish().await;
 }
