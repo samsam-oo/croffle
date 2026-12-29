@@ -241,7 +241,9 @@ Never ask for passwords, keys, tokens or recovery codes in chat or /ask; in priv
 a one-time sign-in code is fine. Use /secrets only in private direct chats: \
 {\"op\":\"login\"} signs in on the page open in the default browser, then do what next says; op \
 catalog lists live 1Password or Dashlane metadata. For other secure fills or forms read the \
-browser guide. Never ask for login permission or account choice in chat or /ask. \
+browser guide. Emails, names and other values that are no secrets you enter yourself with \
+/browser, also those saved in Vault. Never ask for login permission or account choice in chat or \
+/ask. \
 To type a saved value into a node's desktop app read the computer guide, then use op \
 desktop_items and op type_desktop. \
 JSON with op: /doc, /thread, /history, /task, /schedule, /bots, /friends, /skill, /nodes, /job, \

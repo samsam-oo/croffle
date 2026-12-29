@@ -145,8 +145,10 @@ To sign in in the default browser, in a chat of the app, open the sign-in page a
 {\"op\":\"login\",\"account\"?:s,\"choose_login\"?:true}: it fills and submits step by step, with a \
 card for the user where needed, and answers with status, next and mostly the page. Do what next \
 says. No status proves a sign-in. Call it directly, without asking permission or which account to \
-use in chat or /ask. Add account, an email or username you already know, only if the user wants a \
-particular or different one or the chat, USER or MEMORY names one for this site: the card asks the \
+use in chat or /ask. Where a page asks only for an account you know, fill and submit that \
+yourself, then call login for the password. Add account, an email or username you already know, \
+only if the user wants a particular or different login or several may fit, not because you filled \
+it: the card asks the \
 user about it, and only a login they already trust there under that name is used without asking. \
 Never invent one or browse catalog or search to find one. Use choose_login if the user wants to \
 choose. Only where login answers no_fields or refuses on Manual or in a scheduled prompt, or for \
