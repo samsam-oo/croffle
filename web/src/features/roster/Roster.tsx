@@ -43,6 +43,7 @@ import {
 import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
 import { newChatPage } from "../shell/navigation";
+import type { Unsent } from "../shell/unsent";
 import {
   Button,
   cn,
@@ -98,6 +99,7 @@ import {
 import { TreeDialogs, type TreeDialog } from "./TreeDialogs";
 import { LiftedRow, TreeRow, type QuickEvent } from "./TreeRow";
 import { useCompactChats } from "./useCompactChats";
+import { UpdateNotice } from "./UpdateNotice";
 import { useTreeDrag, type Mark, type TreeDragProps } from "./useTreeDrag";
 import { useUnread, useUnreadBadge } from "./useUnread";
 import { WorkspaceHistory } from "./WorkspaceHistory";
@@ -105,8 +107,24 @@ import type { SearchPlace } from "./WorkspaceSearch";
 
 /** How long a notice stays that leaves nothing to do. */
 const BRIEF_MS = 3000;
-/** How long one with "Undo" stays; matches its strip in tokens.css. */
-const UNDO_MS = 6000;
+/** How long the one of Organize stays, with "Undo". */
+const ORGANIZED_MS = 6000;
+/** How long the one of an archived chat or folder stays, with "Undo". */
+const ARCHIVED_MS = 2500;
+
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+
+/** Runs the strip of a notice down in `duration` ms; null without motion. */
+function runDown(strip: HTMLElement | null, duration: number) {
+  if (
+    strip === null ||
+    typeof strip.animate !== "function" ||
+    window.matchMedia(REDUCED_MOTION).matches
+  ) {
+    return null;
+  }
+  return strip.animate({ transform: ["scaleX(1)", "scaleX(0)"] }, { duration });
+}
 
 const NO_CHATS: ReadonlySet<number> = new Set();
 
@@ -166,6 +184,8 @@ interface Outcome {
   readonly text: string;
   readonly undo?: {
     readonly change: TreeChange;
+    /** How long it is offered, in ms, not counting pauses. */
+    readonly shownMs: number;
     /** What to say once it is undone. */
     readonly done: string;
     readonly problem: (error: unknown) => string;
@@ -265,6 +285,8 @@ interface RosterProps {
     readonly has: (id: number) => boolean;
     readonly newChat: () => Recipients | null;
   };
+  /** Whether a reload would lose something written here; by default not. */
+  readonly unsent?: Unsent | undefined;
   readonly onSelect: (id: number, focusComposer?: boolean) => void;
   /** Opens a chat at one of its messages. */
   readonly onSelectMessage: (id: number, cursor: bigint) => void;
@@ -294,7 +316,7 @@ type ListEngine = Pick<
 /** What the list shows of the log, and nothing else that comes with it. */
 interface ListProps extends Omit<
   RosterProps,
-  "engine" | "readingId" | "asking" | "above" | "critical" | "below"
+  "engine" | "readingId" | "asking" | "unsent" | "above" | "critical" | "below"
 > {
   readonly engine: ListEngine;
   readonly unread: ReadonlyMap<number, number>;
@@ -303,7 +325,10 @@ interface ListProps extends Omit<
 }
 
 /** What the caller scrolls along with the list, new with each event. */
-type Slots = Pick<RosterProps, "above" | "critical" | "below">;
+interface Slots extends Pick<RosterProps, "above" | "critical" | "below"> {
+  /** Stays at the bottom, among the list's own notices. */
+  readonly update?: ReactNode;
+}
 
 const SlotsContext = createContext<Slots>({});
 
@@ -354,6 +379,7 @@ export function Roster({
   readingId = selectedId,
   asking = NO_CHATS,
   drafts,
+  unsent,
   onSelect,
   onSelectMessage,
   onNewChat,
@@ -450,7 +476,20 @@ export function Roster({
     [status, bots, refresh, hasTree, changeTree, searchMessages],
   );
   return (
-    <SlotsContext value={{ above, critical, below }}>
+    <SlotsContext
+      value={{
+        above,
+        critical,
+        below,
+        update: (
+          <UpdateNotice
+            online={status === "online"}
+            unsent={unsent}
+            sending={(engine.pending?.length ?? 0) > 0}
+          />
+        ),
+      }}
+    >
       <RosterList
         {...rest}
         {...actions}
@@ -640,9 +679,11 @@ const RosterList = memo(function RosterList({
   const [noticeId, setNoticeId] = useState(0);
   const noticeClock = useRef<{
     readonly outcome: Outcome;
+    readonly strip: Animation | null;
     remaining: number;
     startedAt: number;
   } | null>(null);
+  const noticeStrip = useRef<HTMLSpanElement>(null);
   const [hoveredNotice, setHoveredNotice] = useState<Outcome | null>(null);
   const [focusedNotice, setFocusedNotice] = useState<Outcome | null>(null);
   const [organizing, setOrganizing] = useState(false);
@@ -661,11 +702,16 @@ const RosterList = memo(function RosterList({
     if (outcome === null) return;
     let clock = noticeClock.current;
     if (clock?.outcome !== outcome) {
-      const remaining = outcome.undo === undefined ? BRIEF_MS : UNDO_MS;
-      clock = { outcome, remaining, startedAt: 0 };
+      const remaining = outcome.undo?.shownMs ?? BRIEF_MS;
+      const strip = runDown(noticeStrip.current, remaining);
+      clock = { outcome, strip, remaining, startedAt: 0 };
       noticeClock.current = clock;
     }
-    if (noticePaused) return;
+    if (noticePaused) {
+      clock.strip?.pause();
+      return;
+    }
+    clock.strip?.play();
     clock.startedAt = Date.now();
     const timer = setTimeout(() => {
       setOutcome((now) => (now === outcome ? null : now));
@@ -853,6 +899,7 @@ const RosterList = memo(function RosterList({
                 text: "Organized chats",
                 undo: {
                   change: { op: "undo_organize", id },
+                  shownMs: ORGANIZED_MS,
                   done: "Organizing undone",
                   problem: undoProblem,
                 },
@@ -906,6 +953,7 @@ const RosterList = memo(function RosterList({
       text: `Archived ${title}`,
       undo: {
         change: { ...change, archived: false },
+        shownMs: ARCHIVED_MS,
         done: `Restored ${title}`,
         problem: changeProblem,
       },
@@ -1785,99 +1833,108 @@ const RosterList = memo(function RosterList({
         </div>
         <Slot name="below" />
       </div>
-      {/* Always mounted so its next text is announced. Only the desktop
-          notice floats over rows; a dragged row passes through it. */}
       <div
-        onPointerEnter={(event) => {
-          if (event.pointerType !== "touch") setHoveredNotice(outcome);
-        }}
-        onPointerLeave={(event) => {
-          if (event.pointerType !== "touch") setHoveredNotice(null);
-        }}
-        onFocus={(event) => {
-          if (
-            !(event.relatedTarget instanceof Node) ||
-            !event.currentTarget.contains(event.relatedTarget)
-          ) {
-            setFocusedNotice(outcome);
-          }
-        }}
-        onBlur={(event) => {
-          if (
-            !(event.relatedTarget instanceof Node) ||
-            !event.currentTarget.contains(event.relatedTarget)
-          ) {
-            setFocusedNotice(null);
-          }
-        }}
-        className={cn(
-          outcome === null
-            ? "sr-only"
-            : `
-              z-sticky flex items-center gap-1 overflow-hidden rounded-full
-              bg-popover py-0.5 pr-0.5 pl-3 text-xs text-foreground shadow-md
-              motion-safe:animate-rise-in
-              max-lg:relative max-lg:order-2 max-lg:mx-3 max-lg:mb-2
-              max-lg:shrink-0 max-lg:text-base
-              lg:absolute lg:inset-x-3 lg:bottom-2
-            `,
-          drag.dragging && "pointer-events-none",
-        )}
+        className="
+          relative shrink-0
+          max-lg:order-2
+        "
       >
-        <p
-          role="status"
-          className="
-            min-w-0 flex-1
-            max-lg:line-clamp-2 max-lg:wrap-anywhere
-            lg:truncate
-          "
-        >
-          {outcome === null ? null : (
-            <span title={outcome.text}>{outcome.text}</span>
+        {/* Always mounted so its next text is announced. Only the desktop
+            notice floats over rows, above the one for an update; a dragged
+            row passes through it. */}
+        <div
+          onPointerEnter={(event) => {
+            if (event.pointerType !== "touch") setHoveredNotice(outcome);
+          }}
+          onPointerLeave={(event) => {
+            if (event.pointerType !== "touch") setHoveredNotice(null);
+          }}
+          onFocus={(event) => {
+            if (
+              !(event.relatedTarget instanceof Node) ||
+              !event.currentTarget.contains(event.relatedTarget)
+            ) {
+              setFocusedNotice(outcome);
+            }
+          }}
+          onBlur={(event) => {
+            if (
+              !(event.relatedTarget instanceof Node) ||
+              !event.currentTarget.contains(event.relatedTarget)
+            ) {
+              setFocusedNotice(null);
+            }
+          }}
+          className={cn(
+            outcome === null
+              ? "sr-only"
+              : `
+                z-sticky flex items-center gap-1 overflow-hidden rounded-full
+                bg-popover py-0.5 pr-0.5 pl-3 text-xs text-foreground shadow-md
+                motion-safe:animate-rise-in
+                max-lg:relative max-lg:mx-3 max-lg:mb-2 max-lg:text-base
+                lg:absolute lg:inset-x-3 lg:bottom-2
+              `,
+            drag.dragging && "pointer-events-none",
           )}
-        </p>
-        {outcome?.undo === undefined ? null : (
-          <span
-            key={noticeId}
-            aria-hidden="true"
-            data-paused={noticePaused || undefined}
+        >
+          <p
+            role="status"
             className="
-              absolute inset-x-0 bottom-0 h-0.5 undo-notice-progress bg-primary
+              min-w-0 flex-1
+              max-lg:line-clamp-2 max-lg:wrap-anywhere
+              lg:truncate
             "
-          />
-        )}
-        {outcome === null ? null : (
-          <>
-            {outcome.undo === undefined ? null : (
+          >
+            {outcome === null ? null : (
+              <span title={outcome.text}>{outcome.text}</span>
+            )}
+          </p>
+          {outcome?.undo === undefined ? null : (
+            <span
+              key={noticeId}
+              ref={noticeStrip}
+              aria-hidden="true"
+              className="
+                absolute inset-x-0 bottom-0 h-0.5 undo-notice-progress
+                bg-primary
+              "
+            />
+          )}
+          {outcome === null ? null : (
+            <>
+              {outcome.undo === undefined ? null : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!canChange || undoing}
+                  onClick={() => {
+                    if (outcome.undo !== undefined) undo(outcome.undo);
+                  }}
+                  className="
+                    rounded-full px-2 text-foreground
+                    max-lg:text-base
+                  "
+                >
+                  Undo
+                </Button>
+              )}
               <Button
                 variant="ghost"
-                size="sm"
-                disabled={!canChange || undoing}
+                size="icon"
+                aria-label="Dismiss"
+                title="Dismiss"
                 onClick={() => {
-                  if (outcome.undo !== undefined) undo(outcome.undo);
+                  setOutcome(null);
                 }}
-                className="
-                  rounded-full px-2 text-foreground
-                  max-lg:text-base
-                "
               >
-                Undo
+                <X aria-hidden="true" className="size-4" />
               </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Dismiss"
-              title="Dismiss"
-              onClick={() => {
-                setOutcome(null);
-              }}
-            >
-              <X aria-hidden="true" className="size-4" />
-            </Button>
-          </>
-        )}
+            </>
+          )}
+        </div>
       </div>
+      <Slot name="update" />
       <p role="status" className="sr-only">
         {drag.announcement}
       </p>

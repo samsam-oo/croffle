@@ -119,6 +119,7 @@ import {
 import { Notice } from "./Notice";
 import { OfflineServer, useOfflineServer } from "./OfflineServer";
 import { PaneColumns } from "./PaneColumns";
+import { unsentOf, UnsentTexts } from "./unsent";
 import { useWide } from "./useWide";
 
 /** Which pane a narrow screen shows; wide screens show both. */
@@ -829,14 +830,14 @@ export function Workspace({
   // for this engine only.
   const [drafts, setDrafts] = useState(() => ({
     key: engine.key,
-    texts: new Map<bigint, string>(),
+    texts: new UnsentTexts(),
     histories: new ChatHistories(),
     guests: new ChatGuests(),
   }));
   if (drafts.key !== engine.key) {
     setDrafts({
       key: engine.key,
-      texts: new Map(),
+      texts: new UnsentTexts(),
       histories: new ChatHistories(),
       guests: new ChatGuests(),
     });
@@ -890,6 +891,10 @@ export function Workspace({
     route,
     destination,
     uncovered && !details.open,
+  );
+  const unsentDrafts = useMemo(
+    () => unsentOf(drafts.texts, people.drafts),
+    [drafts.texts, people.drafts],
   );
   const { rosterThreads, closedThreads } = useMemo(() => {
     const rosterThreads: SharedThread[] = [];
@@ -2087,6 +2092,7 @@ export function Workspace({
                       ? newChat.to
                       : null,
                 }}
+                unsent={unsentDrafts}
                 onSelect={openChat}
                 onSelectMessage={openMessage}
                 onNewChat={startNew}

@@ -7796,3 +7796,60 @@ describe("theme", () => {
     expect(root).toHaveClass("dark");
   });
 });
+
+describe("a newer client", () => {
+  it("warns that a reload clears what is unsent, for as long as anything is", async () => {
+    const built = document.createElement("script");
+    built.setAttribute("src", "/assets/index-a.js");
+    document.head.append(built);
+    onTestFinished(() => {
+      built.remove();
+    });
+    vi.stubGlobal("fetch", (path: string) =>
+      path === "/"
+        ? Promise.resolve(
+            new Response('<script src="/assets/index-b.js"></script>', {
+              headers: { "Content-Type": "text/html" },
+            }),
+          )
+        : Promise.reject(new TypeError("offline")),
+    );
+    const user = userEvent.setup();
+    const warning = () =>
+      screen.queryByText("Reloading clears unsent messages.");
+    render(<App />);
+    update({ status: "offline" });
+    update({ status: "online" });
+    expect(await screen.findByText("Croffle was updated")).toBeVisible();
+    expect(warning()).toBeNull();
+
+    await user.type(messageField(), "Hi");
+    expect(warning()).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Reload" }),
+    ).toHaveAccessibleDescription("Reloading clears unsent messages.");
+    // The draft stays with its chat.
+    await user.click(chatRow("Inbox", "General"));
+    expect(messageField()).toHaveValue("");
+    expect(warning()).toBeVisible();
+    await user.click(chatRow("Research", "General"));
+    await user.clear(messageField());
+    expect(warning()).toBeNull();
+
+    // A message that did not get through is on this page only, too.
+    const failed: PendingSend = {
+      id: 1n,
+      sessionId: 12n,
+      text: "Hello",
+      images: [],
+      imageCount: 0,
+      sentAtMs: 0,
+      state: "failed",
+      problem: null,
+    };
+    update({ pending: [failed] });
+    expect(warning()).toBeVisible();
+    update({ pending: [] });
+    expect(warning()).toBeNull();
+  });
+});

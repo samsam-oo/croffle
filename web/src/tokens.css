@@ -3168,8 +3168,9 @@
     }
   }
 }
+/* Gone at rest: the chat list runs it from its full width (Roster.tsx). */
 @utility undo-notice-progress {
-  animation: undo-notice-countdown 6s linear forwards;
+  transform: scaleX(0);
   transform-origin: left;
 }
 
@@ -3208,14 +3209,4 @@ html[data-theme-fade="elements"] ::after {
 /* A side sheet the browser has already moved in, on its way forward. */
 [data-variant="side-sheet"][data-still][data-state="open"] {
   animation: none;
-}
-
-.undo-notice-progress[data-paused="true"] {
-  animation-play-state: paused;
-}
-
-@keyframes undo-notice-countdown {
-  to {
-    transform: scaleX(0);
-  }
 }

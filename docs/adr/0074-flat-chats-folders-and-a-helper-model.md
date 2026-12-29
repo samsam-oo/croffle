@@ -153,6 +153,8 @@
   Since 2026-12-24 (owner-directed, note in 0126) the first press instead
   expands the button to the left to show "Organize", without a separate
   prompt or cancel button.
+  Since 2026-12-29 (owner-directed, notes in 0126) the archive notice goes
+  away by itself too, after 2.5 seconds.
 - Note (2026-12-22, Organize again): a user reported that Organize in
   effect still did nothing, and asked for a second press, so that it does
   not start by accident, and for the notice "No related chats found" to
