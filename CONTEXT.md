@@ -526,9 +526,10 @@ tied to a single bot: one node holds separate sessions for several bots.
     iOS also has two commands, `ios_theme` and `ios_haptic`, that match the area
     around the page and the keyboard to the page's theme and play one of
     four haptics; on iOS the shell also removes the
-    bar above the keyboard, which a tap on an empty area or a swipe down
-    closes instead, and keeps the page as a whole from bouncing or
-    scrolling. In addition to bottom tab taps, haptics mark a message
+    bar above the keyboard, which a tap on an empty area or a swipe up or
+    down closes instead, at once also where it scrolls (owner direction,
+    2026-12-29; not tried on an iPhone), and keeps the page as a whole from
+    bouncing or scrolling. In addition to bottom tab taps, haptics mark a message
     the user sends, a row picked up
     with a long press, a menu opened by touch (the chat list's menu button
     and a row's "…" button also open on a long press), and the first

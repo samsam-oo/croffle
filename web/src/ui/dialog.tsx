@@ -388,7 +388,7 @@ function DialogPanel({
       className={cn(
         onDismiss
           ? `
-            overflow-hidden edge-top edge-bottom
+            overflow-hidden edge-top
             motion-safe:state-closed:animate-sheet-hold
           `
           : `
@@ -411,8 +411,8 @@ function DialogPanel({
           onDismiss
             ? `
               relative z-modal mt-auto flex max-h-full min-h-0 w-full shrink-0
-              flex-col overflow-hidden rounded-t-2xl edge-right edge-left
-              bg-surface-raised text-foreground
+              flex-col overflow-hidden rounded-t-2xl edge-right edge-bottom
+              edge-left bg-surface-raised text-foreground
               motion-safe:animate-sheet-in motion-safe:transition-transform
               motion-safe:state-closed:animate-sheet-out
             `
@@ -601,7 +601,8 @@ export function SideSheetContent({
  * Escape/backdrop dismissal. The handle alone captures pointer input, keeping
  * the sheet body available for its own scrolling and controls. The caller
  * places `scroll-bottom` on the final scroller or `safe-bottom` below fixed
- * actions. The scrim already excludes the keyboard.
+ * actions. The sheet's surface runs on behind the keyboard, whose corners may
+ * be round; its content ends above. A height set on it includes that part.
  */
 export function BottomSheetContent(props: BottomSheetContentProps) {
   return <DialogPanel {...props} />;

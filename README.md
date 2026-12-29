@@ -2387,7 +2387,9 @@ On iOS the window takes the size of the device's screen; the shell sets
 an initial and a minimum window size only on desktop.
 
 Also on iOS, the shell drops the bar with arrows and a check mark above
-the keyboard: tap an empty area or swipe down to close the keyboard. The
+the keyboard: tap an empty area or swipe up or down to close the keyboard.
+It closes as soon as you start to scroll a chat or list, but not while you
+scroll a long draft or its suggestions. The
 area around the page, the status bar, and the keyboard follow the app's
 light or dark theme. The page as a whole neither bounces nor, unless you
 zoom in, scrolls, while lists in it do. A long press on a
@@ -2399,6 +2401,8 @@ and the first pairing; the one for picking up is the firmest. The
 Swift code for this is in `native/ios/` and needs iOS 15 or later. In the
 iOS 26.5 simulator the bar was gone, a tap on an empty area and a swipe
 down closed the keyboard, and the keyboard followed the theme both ways.
+Closing it on a swipe up, or right when a chat scrolls, is newer and has not
+been tried there or on an iPhone.
 The simulator plays no haptics. On a real iPhone, an earlier, fainter
 haptic for picking up a row could not be felt. Neither the firmer one nor
 tab feedback has been tried on an iPhone yet. The screenshot above is of

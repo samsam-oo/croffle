@@ -239,8 +239,8 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
     scrollView.showsHorizontalScrollIndicator = false
     // The page keeps clear of the safe areas itself (viewport-fit=cover).
     scrollView.contentInsetAdjustmentBehavior = .never
-    // Downward drags only, like the page's own swipe; on drag, any direction
-    // would close the keyboard.
+    // The page closes the keyboard on a swipe itself, except where the swipe
+    // scrolls a long draft or a popup; on drag, any would close it.
     scrollView.keyboardDismissMode = .interactive
     scrollView.delegate = self
 

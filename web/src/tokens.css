@@ -996,11 +996,12 @@
   --picker-name: 0rem;
   --picker-padding: 1.5rem;
   --picker-sheet: 0rem;
+  --picker-under: 0px;
   --picker-actions: calc(
     1px + var(--picker-padding) + var(--picker-main) + var(--picker-option) +
       var(--picker-name)
   );
-  height: 33rem;
+  height: calc(33rem + var(--picker-under));
   container: recipients / size;
 
   @media (pointer: coarse) {
@@ -1018,13 +1019,18 @@
 
   &[data-variant="bottom-sheet"] {
     --picker-sheet: calc(1.25rem + var(--bottom-gap));
+    --picker-under: var(--keyboard-inset);
   }
 
   /* Heading, search and list padding, then up to four two-line choices. */
   &[data-rows] {
-    height: min(
-      33rem,
-      8.25rem + var(--picker-sheet) + var(--picker-list) + var(--picker-actions)
+    height: calc(
+      var(--picker-under) +
+        min(
+          33rem,
+          8.25rem + var(--picker-sheet) + var(--picker-list) +
+            var(--picker-actions)
+        )
     );
   }
 
@@ -1091,12 +1097,13 @@
  * A detail sheet (DetailSheet) is as tall as its content, up to 1.5rem under
  * the top of the visible viewport, so some scrim stays to press. Where that
  * leaves less than 20rem, such as over the keyboard on a phone on its side,
- * it takes the whole height. Bound to the sheet, so it outweighs the sheet's
- * own `max-h-full` in any order.
+ * it takes the whole height. The part of the sheet behind the keyboard comes
+ * on top. Bound to the sheet, so it outweighs the sheet's own `max-h-full` in
+ * any order.
  */
 @utility detail-sheet-height {
   &:is([data-variant="bottom-sheet"]) {
-    max-height: min(100%, max(100% - 1.5rem, 20rem));
+    max-height: min(100%, max(100% - 1.5rem, 20rem + var(--keyboard-inset)));
   }
 }
 

@@ -43,8 +43,11 @@ export function syncTheme(dark: boolean): void {
 
 /** Movement up to this far, in CSS px, is still a tap. */
 const SLOP_PX = 10;
-/** A swipe down this far closes the keyboard. */
-const SWIPE_PX = 40;
+/**
+ * On the field itself a swipe must go this far: a finger that drags the caret
+ * may have moved before the selection does.
+ */
+const FIELD_SWIPE_PX = 40;
 /**
  * A finger resting this long is a press: it selects text, moves the caret,
  * opens a menu, or picks up a row. No later than the roster's long press.
@@ -64,6 +67,9 @@ const NO_KEYBOARD =
 const ANSWERS_TAP =
   "a[href],button,input,select,textarea,label,summary,[role=listbox],[role=menu],[role=toolbar]";
 
+/** The popups of a field. A swipe scrolls them, and they close without it. */
+const POPUP = "[role=listbox],[role=menu],[role=toolbar]";
+
 type Field = HTMLInputElement | HTMLTextAreaElement;
 
 /** One finger on the page while a text field has the focus. */
@@ -76,9 +82,9 @@ interface Gesture {
   /** The selection in the field, null for types that report none. */
   readonly from: number | null;
   readonly to: number | null;
-  /** Whether a swipe down moves content under the finger. */
-  readonly scrolls: boolean;
-  /** Whether the finger went beyond a tap, downward. */
+  /** Whether a swipe leaves the keyboard: up or down, or only up. */
+  readonly keeps: "swipe" | "upward" | null;
+  /** Whether the finger went beyond a tap, up or down. */
   swiping: boolean;
 }
 
@@ -104,7 +110,11 @@ function begin(event: TouchEvent): Gesture | null {
   }
   const field = focusedField();
   if (field === null) return null;
-  let scrolls = (window.visualViewport?.scale ?? 1) > ZOOMED;
+  let keeps: Gesture["keeps"] =
+    (window.visualViewport?.scale ?? 1) > ZOOMED ||
+    target.closest(POPUP) !== null
+      ? "swipe"
+      : null;
   for (
     let element: Element | null = target;
     element !== null &&
@@ -114,10 +124,10 @@ function begin(event: TouchEvent): Gesture | null {
   ) {
     // A drag handle, or the picture of a screen or browser under control.
     if (getComputedStyle(element).touchAction === "none") return null;
-    if (element.scrollTop > 0) {
-      // Through a long draft the finger may well end over the keyboard.
-      if (element instanceof HTMLTextAreaElement) return null;
-      scrolls = true;
+    // A long draft scrolls under the finger; from its top, only upward.
+    if (element instanceof HTMLTextAreaElement && keeps === null) {
+      if (element.scrollTop > 0) keeps = "swipe";
+      else if (element.scrollHeight > element.clientHeight) keeps = "upward";
     }
   }
   return {
@@ -128,15 +138,9 @@ function begin(event: TouchEvent): Gesture | null {
     at: event.timeStamp,
     from: field.selectionStart,
     to: field.selectionEnd,
-    scrolls,
+    keeps,
     swiping: false,
   };
-}
-
-/** Whether a finger at `y` is past the visible page, on the keyboard. */
-function onKeyboard(y: number): boolean {
-  const viewport = window.visualViewport;
-  return viewport ? y >= viewport.offsetTop + viewport.height : false;
 }
 
 /** Whether the finger may be selecting text or dragging the caret. */
@@ -151,11 +155,11 @@ function selects({ field, from, to }: Gesture): boolean {
 
 /**
  * In the iOS app, whose keyboard has no Done button, lets a tap beside the
- * controls or a swipe down take the focus from a text field and so close the
- * keyboard. Where the swipe scrolls, it closes only once the finger reaches
- * the keyboard, as in the system's own chats. An input method's composition,
- * a selection, a long press, a second finger, and a sideways or upward move
- * are left alone, as is anything a component handles itself. It only listens:
+ * controls or a swipe up or down take the focus from a text field and so close
+ * the keyboard, at once, also where the swipe scrolls. What scrolls with the
+ * field is left alone: a long draft, its popups, and a zoomed page. So are an
+ * input method's composition, a selection, a long press, a second finger, a
+ * sideways move, and anything a component handles itself. It only listens:
  * scrolling and clicks go on as they would. Returns the function that stops
  * it, or null outside the app.
  */
@@ -190,21 +194,22 @@ export function closeKeyboardByTouch(): (() => void) | null {
       }
       const across = Math.abs(touch.clientX - gesture.x);
       const down = touch.clientY - gesture.y;
+      const along = Math.abs(down);
       if (!gesture.swiping) {
         if (Math.hypot(across, down) <= SLOP_PX) return;
-        if (down <= across || event.timeStamp - gesture.at >= HOLD_MS) {
+        if (
+          along <= across ||
+          event.timeStamp - gesture.at >= HOLD_MS ||
+          gesture.keeps === "swipe" ||
+          (gesture.keeps === "upward" && down < 0)
+        ) {
           gesture = null;
           return;
         }
         gesture.swiping = true;
       }
-      if (
-        down < SWIPE_PX ||
-        down <= across ||
-        (gesture.scrolls && !onKeyboard(touch.clientY))
-      ) {
-        return;
-      }
+      const onField = gesture.field.contains(gesture.target);
+      if (along <= across || (onField && along < FIELD_SWIPE_PX)) return;
       if (selects(gesture)) gesture = null;
       else close(gesture);
     },

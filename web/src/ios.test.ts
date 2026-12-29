@@ -78,6 +78,10 @@ function swipeDown(target: Element) {
   swipe(target, [100, 100], [102, 120], [104, 150]);
 }
 
+function swipeUp(target: Element) {
+  swipe(target, [100, 150], [102, 130], [104, 100]);
+}
+
 /** A focused message field with a draft, its caret at the end. */
 function focusedDraft() {
   const field = add("textarea");
@@ -278,46 +282,43 @@ describe("closing the iOS keyboard by touch", () => {
     expect(field).toHaveFocus();
   });
 
-  it("closes on a swipe down, on the field or beside it", () => {
+  it.each([
+    ["up", swipeUp],
+    ["down", swipeDown],
+  ])("closes on a swipe %s, on the field or beside it", (_, swiped) => {
     stop = closeKeyboardByTouch();
     const field = focusedDraft();
-    swipeDown(field);
+    swiped(field);
     expect(field).not.toHaveFocus();
 
     field.focus();
-    swipeDown(document.body);
+    swiped(document.body);
     expect(field).not.toHaveFocus();
   });
 
-  it.each<[string, readonly Point[]]>([
-    [
-      "short",
-      [
-        [100, 100],
-        [100, 125],
-      ],
-    ],
-    [
-      "sideways",
-      [
-        [100, 100],
-        [130, 110],
-        [180, 170],
-      ],
-    ],
-    [
-      "upward",
-      [
-        [100, 200],
-        [100, 180],
-        [100, 260],
-      ],
-    ],
-  ])("keeps the keyboard on a %s move", (_, path) => {
+  it("closes while the finger still moves, but on the field only further on", () => {
     stop = closeKeyboardByTouch();
     const field = focusedDraft();
-    swipe(field, ...path);
-    swipe(document.body, ...path);
+    touch("touchStart", field, [[100, 200]]);
+    touch("touchMove", field, [[100, 175]], 20);
+    expect(field).toHaveFocus();
+    touch("touchEnd", field, [], 40);
+
+    const message = add("p");
+    touch("touchStart", message, [[100, 200]]);
+    touch("touchMove", message, [[100, 192]], 20);
+    expect(field).toHaveFocus();
+    touch("touchMove", message, [[100, 188]], 40);
+    expect(field).not.toHaveFocus();
+  });
+
+  it("keeps the keyboard on a sideways move", () => {
+    stop = closeKeyboardByTouch();
+    const field = focusedDraft();
+    for (const target of [field, document.body]) {
+      swipe(target, [100, 100], [130, 110], [180, 170]);
+      swipe(target, [100, 200], [130, 190], [180, 130]);
+    }
     expect(field).toHaveFocus();
   });
 
@@ -403,30 +404,44 @@ describe("closing the iOS keyboard by touch", () => {
     expect(field).toHaveFocus();
   });
 
-  it("lets a long draft scroll, and closes from its top", () => {
-    vi.stubGlobal("visualViewport", { offsetTop: 0, height: 140, scale: 1 });
+  it("lets a long draft scroll, and closes on a swipe down from its top", () => {
     stop = closeKeyboardByTouch();
     const field = focusedDraft();
+    Object.defineProperty(field, "scrollHeight", { value: 300 });
+    Object.defineProperty(field, "clientHeight", { value: 100 });
     field.scrollTop = 30;
     swipeDown(field);
+    swipeUp(field);
     expect(field).toHaveFocus();
 
     field.scrollTop = 0;
+    swipeUp(field);
+    expect(field).toHaveFocus();
     swipeDown(field);
     expect(field).not.toHaveFocus();
   });
 
-  it("lets a list scroll until the finger reaches the keyboard", () => {
-    vi.stubGlobal("visualViewport", { offsetTop: 50, height: 400, scale: 1 });
+  it.each([
+    ["up", swipeUp],
+    ["down", swipeDown],
+  ])("closes at once as a list scrolls %s", (_, swiped) => {
     stop = closeKeyboardByTouch();
     const field = focusedDraft();
     const list = add("div");
     list.scrollTop = 200;
-    const message = add("p", list);
-    swipe(message, [100, 200], [100, 220], [100, 449]);
-    expect(field).toHaveFocus();
-    swipe(message, [100, 200], [100, 220], [100, 450]);
+    swiped(add("p", list));
     expect(field).not.toHaveFocus();
+  });
+
+  it("lets a field's popup scroll", () => {
+    stop = closeKeyboardByTouch();
+    const field = focusedDraft();
+    const list = add("div");
+    list.setAttribute("role", "listbox");
+    const option = add("div", list);
+    swipeUp(option);
+    swipeDown(option);
+    expect(field).toHaveFocus();
   });
 
   it("lets a zoomed page pan", () => {
@@ -434,6 +449,7 @@ describe("closing the iOS keyboard by touch", () => {
     stop = closeKeyboardByTouch();
     const field = focusedDraft();
     swipeDown(document.body);
+    swipeUp(document.body);
     expect(field).toHaveFocus();
   });
 
