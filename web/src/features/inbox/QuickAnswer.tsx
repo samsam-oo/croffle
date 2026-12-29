@@ -150,6 +150,7 @@ export function QuickAnswer({
         </form>
       ) : (
         <QuickOptions
+          compact
           question={question}
           onAnswer={(answer) => {
             void send(answer);

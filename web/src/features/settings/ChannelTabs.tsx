@@ -24,6 +24,7 @@ export function ChannelTabs<T extends string>({
   label,
   tabs,
   active,
+  wraps = false,
   onChange,
 }: {
   /** Leads the DOM IDs of the tabs and their panels. */
@@ -31,6 +32,8 @@ export function ChannelTabs<T extends string>({
   readonly label: string;
   readonly tabs: readonly Tab<T>[];
   readonly active: T;
+  /** Many tabs: no label is cut, and those without room take another row. */
+  readonly wraps?: boolean;
   readonly onChange: (id: T) => void;
 }) {
   const at = tabs.findIndex(({ id }) => id === active);
@@ -63,7 +66,10 @@ export function ChannelTabs<T extends string>({
         onChange(tab.id);
         document.getElementById(tabId(base, tab.id))?.focus();
       }}
-      className="flex gap-0.5 rounded-lg bg-input p-0.5"
+      className={cn(
+        "flex gap-0.5 rounded-lg bg-input p-0.5",
+        wraps && "flex-wrap",
+      )}
     >
       {tabs.map(({ id, label: name, unsaved = false }) => {
         const selected = id === active;
@@ -82,9 +88,10 @@ export function ChannelTabs<T extends string>({
             }}
             className={cn(
               `
-                min-w-0 flex-auto px-2 text-sm
+                flex-auto px-2 text-sm
                 sm:flex-1
               `,
+              !wraps && "min-w-0",
               selected &&
                 `
                   bg-surface-raised font-semibold text-foreground shadow-sm

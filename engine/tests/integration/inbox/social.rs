@@ -17,6 +17,12 @@ async fn friend_occurrences_and_new_direct_messages_belong_only_to_the_recipient
     owner.post(SOCIAL, &invite).await;
     let first = only(&poll(&bob, empty.header("etag").expect("empty tag")).await);
     assert_eq!(first["target"], owner.user);
+    assert_eq!(
+        first["sender"],
+        json!({"kind":"person", "id":owner.user, "name":first["title"]})
+    );
+    assert_eq!(first["chat"], Value::Null);
+    assert_eq!(first["unread"], 1);
     assert_eq!(first["kind"], "friend");
     assert_eq!(first["pending"], true);
     assert_eq!(owner.get(INBOX).await["items"], json!([]));
@@ -44,6 +50,7 @@ async fn friend_occurrences_and_new_direct_messages_belong_only_to_the_recipient
     let latest = bob.read(INBOX).await;
     let item = only(&latest);
     assert_eq!(item["count"], 2);
+    assert_eq!(item["unread"], 2);
     assert_eq!(item["read"], false);
     assert_eq!(item["body"], "Second");
     assert_ne!(item["target"], message["target"]);
@@ -51,6 +58,12 @@ async fn friend_occurrences_and_new_direct_messages_belong_only_to_the_recipient
     assert_eq!(carol.get(INBOX).await["items"], json!([]));
     let tag = latest.header("etag").expect("message tag");
     assert_eq!(poll(&bob, tag).await.status, 304);
+    bob.post(INBOX, &json!({"read":[item["id"]]})).await;
+    assert_eq!(only(&poll(&bob, tag).await)["unread"], 0);
+    owner.post(PEOPLE, &send("Third")).await;
+    let next = only(&bob.read(INBOX).await);
+    assert_eq!(next["count"], 3);
+    assert_eq!(next["unread"], 1);
     bob.post(SOCIAL, &json!({"op":"block", "user":owner.user}))
         .await;
     assert_eq!(poll(&bob, tag).await.status, 200);
@@ -117,6 +130,18 @@ async fn group_activity_requires_a_mention_a_personal_reply_or_the_right_consent
     };
     assert_eq!(find("mention")["body"], "(@OWNER), ready?");
     assert_eq!(find("mention")["count"], 1);
+    let sam = json!({"kind":"person", "id":peer, "name":"Sam"});
+    assert_eq!(find("mention")["sender"], sam);
+    assert_eq!(find("reply")["sender"], sam);
+    assert_eq!(
+        find("offer")["sender"],
+        json!({"kind":"bot", "id":null, "name":"Atlas"})
+    );
+    for item in items {
+        assert_eq!(item["chat"], "Outing");
+        assert_eq!(item["unread"], item["count"]);
+        assert_eq!(item["action"], Value::Null);
+    }
     assert_eq!(find("reply")["body"], "Friday");
     assert_eq!(find("reply")["count"], 2);
     assert_eq!(find("offer")["target"], pending["id"]);
@@ -152,7 +177,26 @@ async fn group_activity_requires_a_mention_a_personal_reply_or_the_right_consent
     let request = only(&poll(&owner, empty.header("etag").expect("tag")).await);
     assert_eq!(request["target"], confirm["id"]);
     assert_eq!(request["kind"], "request");
+    assert_eq!(request["sender"], sam);
     assert!(!request.to_string().contains("private"));
+    // The owner of a bot asked in private learns no more than the title has.
+    let direct = async |change: &str| {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE croffle.people_rooms SET timeline = timeline {change}"
+        )))
+        .execute(&harness.pool)
+        .await
+        .expect("change the room");
+    };
+    direct(r#"|| '{"direct":true}'"#).await;
+    let hidden = only(&owner.read(INBOX).await);
+    assert_eq!(hidden["title"], "Atlas · Sam");
+    assert_eq!(hidden["chat"], "Atlas");
+    assert_eq!(
+        hidden["sender"],
+        json!({"kind":"person", "id":null, "name":"Sam"})
+    );
+    direct("- 'direct'").await;
     let pending = &owner.get(PEOPLE).await["pending"][0];
     assert_eq!(pending["draft"], "private draft");
     assert!(pending.get("rule").is_none());

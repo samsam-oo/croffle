@@ -8,7 +8,8 @@
     "lit": "#ffe3b0",
     "deep": "#7a2c0c",
     "rim": "#ffc387",
-    "ink": "#341207"
+    "ink": "#341207",
+    "blush": "#ff5f4d"
   },
   {
     "name": "berry",
@@ -19,7 +20,8 @@
     "lit": "#ffc4de",
     "deep": "#6e0a48",
     "rim": "#ff93c8",
-    "ink": "#36031e"
+    "ink": "#36031e",
+    "blush": "#ffb4d4"
   },
   {
     "name": "sky",
@@ -30,7 +32,8 @@
     "lit": "#d3f0ff",
     "deep": "#143a9e",
     "rim": "#93dcff",
-    "ink": "#061a4a"
+    "ink": "#061a4a",
+    "blush": "#ff9cc4"
   },
   {
     "name": "mint",
@@ -41,7 +44,8 @@
     "lit": "#dcffee",
     "deep": "#06605c",
     "rim": "#a4ffe4",
-    "ink": "#03302c"
+    "ink": "#03302c",
+    "blush": "#ff9aa2"
   },
   {
     "name": "lemon",
@@ -52,7 +56,8 @@
     "lit": "#fff7c4",
     "deep": "#a85a04",
     "rim": "#fff0a8",
-    "ink": "#472304"
+    "ink": "#472304",
+    "blush": "#ff7440"
   },
   {
     "name": "violet",
@@ -63,7 +68,8 @@
     "lit": "#e9e0ff",
     "deep": "#371a8c",
     "rim": "#ccb8ff",
-    "ink": "#180945"
+    "ink": "#180945",
+    "blush": "#ff92dc"
   },
   {
     "name": "coral",
@@ -74,7 +80,8 @@
     "lit": "#ffdccd",
     "deep": "#93142c",
     "rim": "#ffb5a0",
-    "ink": "#42060f"
+    "ink": "#42060f",
+    "blush": "#ffd0b8"
   },
   {
     "name": "graphite",
@@ -85,6 +92,7 @@
     "lit": "#f3f6fc",
     "deep": "#1f232d",
     "rim": "#e4eaf7",
-    "ink": "#0b0d13"
+    "ink": "#0b0d13",
+    "blush": "#f28a98"
   }
 ]

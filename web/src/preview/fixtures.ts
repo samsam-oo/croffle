@@ -28,6 +28,7 @@ import {
   validFolderMoves,
 } from "../features/connection/tree";
 import { addBotAi } from "./ai";
+import { ASK, connectInbox, type InboxDemo } from "./inbox";
 import { MANAGED, MANAGER, connectManaged, type ManagedChats } from "./manage";
 
 /**
@@ -660,6 +661,12 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
       ["user", "Warn me when the root disk passes 85%."],
       ["ai_started"],
       ["assistant", "Done: I'll post here when / crosses 85%."],
+      ["user", "Clean up old builds whenever it does."],
+      ["ai_started"],
+      [
+        "approval_requested",
+        '/run@2 find "$HOME/builds" -maxdepth 2 -name "release-*" -mtime +30 -print0 | while IFS= read -r -d "" build; do du -sh "$build"; mv "$build" "$HOME/.trash/"; done && find "$HOME/builds" -maxdepth 2 -name "*.log" -mtime +7 -delete && find "$HOME/Library/Caches/builds" -type d -empty -delete && find "$HOME/Library/Logs/builds" -type f -size +50M -mtime +14 -exec gzip {} + && df -h / | tail -1 >> "$HOME/logs/disk.txt" && tail -5 "$HOME/logs/disk.txt" && find "$HOME/.trash" -maxdepth 1 -mtime +60 -print | sort > "$HOME/logs/old-trash.txt"',
+      ],
     ],
   ],
   [
@@ -688,6 +695,9 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
         "assistant",
         "Here's a warmer opening: “Welcome aboard! We're glad you're here.”",
       ],
+      ["user", "I like it. Send it to everyone who joined this week."],
+      ["ai_started"],
+      ["ask_requested", ASK],
     ],
   ],
   [
@@ -955,12 +965,14 @@ interface Demo
 }
 
 /**
- * Juniper waits on approval 1; Maple replies; Atlas runs a tool; Wren is
- * done; Quill failed; Sage has no message yet. Every run of tool calls shows
- * under its count: five show in Atlas, two of them still running side by side
- * and one that failed meanwhile, three done in Wren, and three with a failure
- * in Quill; a single call shows in Juniper and Wren. Atlas also has a command
- * that ran in the background and the note of its end, a run that reads and updates each kind of memory, and one that pages
+ * Juniper waits on approval 1, "Disk usage alerts" on approval 2, and the
+ * onboarding email on an answer (see inbox.ts); Maple replies; Atlas runs a
+ * tool; Wren is done; Quill failed; Sage has no message yet. Every run of
+ * tool calls shows under its count: five show in Atlas, two of them still
+ * running side by side and one that failed meanwhile, three done in Wren, and
+ * three with a failure in Quill; a single call shows in Juniper and Wren.
+ * Atlas also has a command that ran in the background and the note of its end,
+ * a run that reads and updates each kind of memory, and one that pages
  * through Gmail's tools, calls two, and opens a site, then a web search
  * with one successful and one failed page read. "Release week" has notices
  * from and to other chats, "Newsletter outline" one whose reply failed, and
@@ -1099,7 +1111,9 @@ const DEMO: Demo = {
               ? 0n
               : isManaged(sessionId)
                 ? sessionId
-                : 1n,
+                : sessionId === 7n
+                  ? 2n
+                  : 1n,
           callId: up === undefined ? 0n : first + BigInt(index - up),
           createdAtMs: BigInt(time),
           ...(botId === undefined ? {} : { botId }),
@@ -1175,8 +1189,15 @@ function createDemo() {
       ]);
     },
   };
+  const inbox: InboxDemo = {
+    bots: () => state.bots,
+    chats: () => readTree(state).chats,
+    events: () => state.events,
+    add,
+  };
   return {
     managed,
+    inbox,
     get: () => state,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -1242,7 +1263,7 @@ function createDemo() {
                   kind: "result",
                   sessionId,
                   approvalId,
-                  text: "Moved 2 to Trash",
+                  text: approvalId === 1n ? "Moved 2 to Trash" : "Done",
                 },
               ]
             : []),
@@ -1371,6 +1392,7 @@ export function useFixtureEngine(): Engine {
   // Before any effect of the chat shown, which reads its approval's request
   // at once and takes a refusal for its end.
   useLayoutEffect(() => connectManaged(demo.managed), [demo]);
+  useLayoutEffect(() => connectInbox(demo.inbox), [demo]);
 
   return useMemo(
     () => ({

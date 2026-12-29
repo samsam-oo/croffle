@@ -1107,8 +1107,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   16 CSS pixels with Left and Right, Home and End for the narrowest and
   widest width, and a double click back to the default, 17.5rem since the
   proposed [0300](docs/adr/0300-calm-floating-chat-layout.md). The
-  bot list is at least 14rem, the screen panel 17rem, and the
-  conversation 23rem; a saved width is kept while the window is too
+  bot list is at least 14rem (22rem with the Inbox in its place, proposed
+  [0327](docs/adr/0327-the-inbox-beside-the-chat.md)), the screen panel 17rem,
+  and the conversation 23rem; a saved width is kept while the window is too
   narrow for it. Changed sides are kept in one `localStorage` entry,
   `croffle.pane-widths` (optional `roster` and `screen`, positive
   integer CSS pixels), written only on a change or reset and removed
@@ -1137,7 +1138,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   headless Chromium only, not on a real iPhone, Android phone or Mac window,
   nor in Safari. The proposed
   [0307](docs/adr/0307-customize-a-bots-picture.md) lets the user choose the
-  shape, color and accessories of a pastry instead.
+  shape, color and accessories of a pastry instead. Since the proposed
+  [0328](docs/adr/0328-bots-show-how-they-feel.md) (look approved by the owner,
+  2026-12-30) the pastries are matte, have one of six personalities, from the name
+  or chosen, and show what the bot is doing. They move only in the chat header,
+  beside the reply being written and in the profile. Status text and icons stay.
+  Not verified in Safari or on real phones.
 - Model choice (owner direction, 2026-12-20; defaults in the proposed
   [0029](docs/adr/0029-per-conversation-model-choice.md)): a bot's
   saved model is its default, shown as "Auto" when empty (the CLI picks;
@@ -1684,10 +1690,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   picture or name in a direct chat, Profile in a new chat with just that
   bot and Settings → Bots → the bot → General → Open profile
   lead to the [same view](docs/documents.md#bot-profile).
-  Edit its display name, photo, bio and personality, and the shape, color
-  and accessories of its drawn picture (owner direction, 2026-12-29; details
-  drafted in the proposed
-  [0307](docs/adr/0307-customize-a-bots-picture.md)). A SOUL edit in
+  Edit its display name, photo, bio and personality, and the shape, color,
+  personality and accessories of its drawn picture (owner direction, 2026-12-29;
+  details drafted in the proposed
+  [0307](docs/adr/0307-customize-a-bots-picture.md) and
+  [0328](docs/adr/0328-bots-show-how-they-feel.md)). A SOUL edit in
   response to the user's own direct chat can also explicitly rename it.
   After a rename the direct-chat context includes `bot_name`, even if
   the documents are empty.
@@ -2083,9 +2090,13 @@ tied to a single bot: one node holds separate sessions for several bots.
   its bots' avatars, names, title, and live state, "Pinned" ones first. A
   chat with one bot goes by the bot, and its own title follows unless it is
   "General". "Pinned" is the only heading that is not a folder. Below it,
-  chats and folders stand in the user's order, an open folder as a card
-  around its contents (owner direction, 2026-12-29; proposed
-  [0300](docs/adr/0300-calm-floating-chat-layout.md)). An
+  chats and folders stand in the user's order (owner direction, 2026-12-29;
+  proposed [0300](docs/adr/0300-calm-floating-chat-layout.md)), after a thin
+  line. An open folder is a card around its contents. A closed one is only
+  its head, with up to three faces of the bots inside, and has no fill
+  unless it holds the open chat (line and folders directed by the owner,
+  2026-12-30; proposed
+  [0326](docs/adr/0326-folder-heads-and-a-line-under-pinned.md)). An
   archive icon archives a chat, on mobile (narrower than 64rem, or touch)
   only "Archive" in "Actions for <title>" (owner direction, 2026-12-22;
   proposed [0103](docs/adr/0103-compact-mode-for-the-chat-list.md));
@@ -2106,10 +2117,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0224](docs/adr/0224-private-folders-for-shared-rooms.md), proposed).
   Move private chats and folders by dragging or Ctrl+X/⌘X and Ctrl+V/⌘V, and
   Alt+Up and Alt+Down reorder; there is still no Move button, menu
-  item, or dialog. While a private chat is dragged, a line divides "Pinned"
-  from the other chats; with nothing pinned, both appear only then. Dropping
-  a private chat just above the line pins it and just below
-  unpins it, without changing its folder or order (asked for by the user,
+  item, or dialog. The line that divides "Pinned" from the other chats is
+  stronger while a private chat is dragged; with nothing pinned, both appear
+  only then. Dropping a private chat just above the line pins it and just
+  below unpins it, without changing its folder or order (asked for by the user,
   2026-12-22). A move, pin, or unpin shows at once, without waiting for
   the engine, and the rows glide to their new places, or jump there with
   reduced motion (asked for by the user, 2026-12-22). Moves are sent in
@@ -3276,7 +3287,17 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0218](docs/adr/0218-inbox-bell-count.md)). Read marks sync across
   that account's devices. A focused conversation counts as read; Inbox
   itself does not mark the list read. Neither view needs alerts enabled.
-  On phones, Unread only sits beside the Inbox title and filters any view.
+  From 64rem it takes the chat list's place in the rail, at least 22rem wide,
+  and an item's chat opens beside it with its message field (chosen by the
+  owner from rendered variants, 2026-12-30; proposed
+  [0327](docs/adr/0327-the-inbox-beside-the-chat.md)). The history entry
+  remembers that a chat was opened from Inbox, so Back, Forward and a reload
+  keep both; the arrow, the bell and the search shortcut bring back the chat
+  list as it was. Rows name who wrote, the chat and the unread number. Simple
+  questions, friend requests, failures and approvals whose complete action
+  the feed gives (`action`, at most 2000 characters) can be settled in the
+  list; `/manage` requests and the rest only open.
+  Unread only sits beside the Inbox title and filters any view.
   Coming back from a conversation keeps the view and Unread only setting.
   In All with Unread only off, Ideas sit between Needs attention and
   recent activity, without alerts, badges, read marks or pending counts.
@@ -4104,10 +4125,13 @@ These items are not decided. Do not treat any of them as a requirement.
 | Bot documents | proposed | Directed by the owner on 2026-12-20 ([0031](docs/adr/0031-bot-documents-memory-and-search.md)): an agent memory in the manner of OpenMausBot (methodology only), kept as documents in the database instead of files, related by links rather than paths, journals and ADR-style knowledge in the same table, no separate memory table, a SOUL and a MEMORY document per bot (SOUL changes with identity, MEMORY is a condensed summary that points to other documents), front matter stored separately, very flexible search, initially no UI (superseded by 0166), a local Korean-capable embedding model with pgvector, and an automatic review in a separate model session. The owner agreed to the `bot_contexts` link and to SOUL changes by the agent only with approval and never by the review. Drafted defaults: fields and limits, the wire shape, search fields and ranking, `multilingual-e5-small` in a TEI container, the idle trigger and bounds, and events. Open: the model's quality on Korean, the review's frequency and cost (on by default; since 0109 set per bot), version retention, and who may rewrite SOUL. The review itself is replaced by Capture and Consolidation per the proposed [0090](docs/adr/0090-capture-consolidation-and-skill-learning.md). |
 | Bot profile and memory browser | proposed | The user asked on 2026-12-26 to build the profile for viewing a bot's identity and exploring and correcting its memories ([0166](docs/adr/0166-bot-profile-and-memory-browser.md)). The layout, versioned edits, source filters and archive or clear behavior are drafts. Open: per-fact evidence and how to prevent relearning. |
 | Customize a bot's picture | proposed | Owner direction, 2026-12-29 ([0307](docs/adr/0307-customize-a-bots-picture.md)): a bot's picture can be customized with a concept, such as glasses, and the user can decide its color and shape. Drafted, not approved individually: which shapes, colors and accessories there are, "Auto" from the name for shape and color, one picker with tabs in Edit profile, a photo hiding but keeping the choices, the `look` field, migrations `0135` and `0137`, and the engine checking only its form. Friends and shared rooms still see the picture that comes from the name. Open: acceptance, real phones and Safari. Amends 0300 item 9 and 0166 item 2 in part. |
+| Bots show how they feel | proposed | Owner direction, 2026-12-29 and 2026-12-30 ([0328](docs/adr/0328-bots-show-how-they-feel.md)): more three-dimensional, matte characters without waffle holes, each with a personality, a face fitted to its shape, bold expressions for working, stopped and so on, and real hops; look approved from a rendered preview, 2026-12-30. Drafted, not approved individually: the nine moods and when they show, the six personalities, "Auto" from the name, a sixth word in `look` (migration `0142`), movement only in the chat header, the reply being written and the profile, reduced motion, and status text and icons staying. Photos show no mood, and other people's bots show the personality of their name. Open: acceptance, real phones and Safari. Amends 0300 item 9 and 0307 in part. |
 | Capture, Consolidation, and Skill Learning | proposed | On 2026-12-22 the owner agreed to a proposal ([0090](docs/adr/0090-capture-consolidation-and-skill-learning.md)), as a direction: six questions decide where something belongs (SOUL, USER, MEMORY, documents, skills, tasks), and background work is split into these three. OpenMausBot is a methodology reference only. Drafted, not owner-approved: 2 minutes or 6 turns, the quote check, topic documents and the archive, last days, one tool-less model call for Capture and none for Consolidation, Skill Learning off by default with 10 steps and disabled drafts only, `/thread` notes for one chat and leaving such a chat out of automatic learning for good, migrations `0052` to `0054`. Open: the higher cost of Capture while on by default, a cap on calls, a way back for chats that had notes, and how long the archive is kept. Supersedes 0031 item 11 and, for documents the engine made, item 4 in part; amends 0038, 0039, 0045, 0060, and 0067 in part. That Skill Learning is off by default, writes only disabled drafts, and is set by variables is superseded by 0109, and leaving out all channels by 0144 for Discord. |
 | Automatic learning set per bot | proposed | Directed by the owner on 2026-12-22 ([0109](docs/adr/0109-automatic-learning-on-by-default-and-set-per-bot.md)): no environment variables for automatic learning, everything on by default, settings per bot for whoever does not want that, and a setting for whether a learned skill starts disabled or active. Drafted, not owner-approved: separate switches for memory and skills, 10 steps and the range 3 to 100, automatic activation on by default, a Manual "Skills" approval (no longer, per 0275) and proposed updates keeping a skill disabled, never sending turns from while a review was off, starting Capture anew at the upgrade without taking old values over (migration `0063`), `bot.<id>.learning`, `GET`/`POST /api/ai/learning`, the `/manage` operations, and the labels. Open: whether "everything" was meant to include automatic activation, a notice when a skill becomes active, a default for new bots, and a cap on calls. Supersedes 0090 items 2, 6, 8, and 9 in part; amends 0039, 0053, and 0104 in part. |
 | Theme on this device | proposed | Asked for on 2026-12-20 as a bug fix: a chosen theme survives a reload on this browser or device ([0033](docs/adr/0033-remember-theme-on-this-device.md)). Drafted, not owner-approved: the `localStorage` entry `croffle.theme`, light without a valid entry, kept through Disconnect, and never sent to the engine. Amends the session-only theme of 0014 and 0026 and, for this one entry, the web storage rule of 0007. Since 2026-12-29 (owner direction: the theme must survive a restart on phones, a mode that follows the system, and a smooth change) [0297](docs/adr/0297-light-dark-and-system-on-every-device.md) drafts Light, Dark and System on every device, with System as the start, and every app keeping the choice in its own file. Open: acceptance, and real iPhones, Android phones, Macs and Windows PCs. |
 | Calm floating chat layout, pastry avatars and a Korean font | proposed | Owner direction, 2026-12-29: the app should feel more premium. Chosen by the owner from rendered variants: the floating layout, croffle-shaped avatars, folders as grouped cards with tight spacing, no "Chats" heading, Pretendard for Korean and two-line previews by default at every width. [0300](docs/adr/0300-calm-floating-chat-layout.md) drafts the rest, above all tones and sizes, an open top-level folder as a card, and phones keeping their structure. Open: acceptance, where the licence texts of the bundled fonts go, and real iPhones, Android phones, Mac windows and Safari. Supersedes parts of 0027, 0040, 0103, 0126, 0162, 0182 and 0200, among others. |
+| Folder heads with faces and a line under pinned chats | proposed | Owner direction, 2026-12-30: closed folders with small faces, picked from rendered variants, but without a fill unless selected, and a visible divider under the pinned chats. [0326](docs/adr/0326-folder-heads-and-a-line-under-pinned.md) drafts the rest, above all sizes and gaps, which faces show, and the fill of a folder closed over the open chat. Open: acceptance, real phones and Safari. Supersedes 0300 items 7 and 8 in part. |
+| Inbox beside the chat | proposed | Chosen by the owner from rendered variants, 2026-12-30: on wide screens the Inbox takes the chat list's place in the rail and the real chat opens beside it. [0327](docs/adr/0327-the-inbox-beside-the-chat.md) drafts the rows, approving and denying in the list, what a reload and leaving it do, and the fields `sender`, `chat`, `unread` and `action` of `GET /api/inbox`. Not tried on a real phone or in Safari. |
 | Resizable workspace panes | proposed | Asked for by the user on 2026-12-20: the left and right workspace panes can be made wider or narrower freely and are remembered like the theme ([0043](docs/adr/0043-resizable-workspace-panes.md)). Drafted, not owner-approved: desktop only, the dividers and their keys, the width limits that keep the conversation at least 23rem, the `localStorage` entry `croffle.pane-widths` with only changed sides, kept through Disconnect, and never sent to the engine. Amends the web storage rule of 0007 and 0018 item 4 for this entry, and 0027 item 2 where the conversation is always the widest column; the two widths are the only inline `style` allowlist entries, `--workspace-roster` and `--workspace-screen`, amending the empty allowlist of 0014 item 11. The screen divider and its width go away with [0071](docs/adr/0071-nodes-in-settings-and-a-floating-screen.md) (proposed). |
 | At-a-glance UI | proposed | Directed by the owner on 2026-12-20 ([0032](docs/adr/0032-at-a-glance-ui-and-first-view-review.md)): every UI is understandable at a glance, and each one is reviewed after it is built to check that. Drafted defaults: the [first-view review](docs/quality.md#first-view-review) steps and evidence, the review not counted as user testing or replaced by lint, and the Connect AI card leading with one task (amends [0025](docs/adr/0025-m7-ai-sign-in-from-chat.md) item 1; the card is removed by 0092). Open: usability tests with people, and whether a second reviewer is required. |
 | Ordered account and model steps | proposed | Directed by the owner on 2026-12-20 ([0034](docs/adr/0034-ordered-account-and-model-steps.md)): models are registered in order (first, second, third) instead of one provider and model above an unrelated account order. Drafted defaults: each step one account with one model, the automatic step only on its own, `[]` as a savable "not connected", refusing identical repeats, the `{bot_id, steps}` API without the old shape, migration `0018`, 512 steps and the 96 KiB limits, removal dropping steps, the chat override on the first step only, the quick switch, and the "Model order" list in Settings. Later owner directions the same day: an effort setting, Fast mode where a model supports it, and compact choices instead of wide selects; drafted are effort per step and for one chat with fixed provider levels, Fast mode on a fixed model list, the `ChatModel` fields `effort`, `use_saved_model`, and `fast`, and the model as the only select (account and effort as buttons with inline choices). Amends 0021 items 4, 6, and 7, 0025 item 5, 0029 items 2 to 4, 0030 items 2 and 5, and, for those choices, 0024 item 1. |

@@ -1,42 +1,27 @@
 import {
-  AtSign,
   Bell,
-  Check,
   CheckCheck,
-  ChevronRight,
-  CircleAlert,
-  CircleCheck,
-  Clock,
+  ChevronLeft,
   Inbox as Tray,
-  LockKeyhole,
-  MessageCircle,
-  MessageCircleQuestionMark,
-  MessagesSquare,
-  ShieldAlert,
-  UserPlus,
+  ListFilter,
 } from "lucide-react";
 import {
-  memo,
   useContext,
-  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
-  useRef,
-  useState,
-  type ReactNode,
+  type RefObject,
 } from "react";
 
 import { selectionFeedback } from "../../haptics";
-import { Badge, Button, Checkbox, cn, Tooltip } from "../../ui";
-import type { AskingView } from "../chat/asking/useAsking";
-import { PlainText } from "../chat/PlainText";
-import type { Engine } from "../connection";
-import { chatTime, useToday } from "../roster/chatTime";
+import { Badge, Button, cn, Tooltip } from "../../ui";
+import { botLabels } from "../labels";
+import { useToday } from "../roster/chatTime";
 import { MobileNavigation, NavigationButton } from "../shell/MobileNavigation";
 import type { Item } from "./api";
+import { chatOf } from "./chosen";
 import { InboxIdeas } from "./InboxIdeas";
-import { inlineQuestion, QuickAnswer } from "./QuickAnswer";
+import { InboxRow, ListHeading, type RowSource } from "./InboxRow";
 import type { InboxState } from "./useInbox";
 
 /** Reading an item clears its unread mark, not an outstanding decision. */
@@ -52,14 +37,17 @@ function useTotals(items: readonly Item[]) {
   }, [items]);
 }
 
+/** Beside the chat list's other controls it closes what it opened. */
 export function InboxButton({
   state,
   active,
   onOpen,
+  onClose,
 }: {
   readonly state: InboxState;
   readonly active: boolean;
   readonly onOpen: () => void;
+  readonly onClose: () => void;
 }) {
   const status = useId();
   const { pending, unread } = useTotals(state.items);
@@ -107,18 +95,16 @@ export function InboxButton({
     );
   }
   return (
-    <Tooltip label="Open Inbox" align="start">
+    <Tooltip label={active ? "Close Inbox" : "Open Inbox"} align="start">
       {(trigger) => (
         <>
           <Button
             {...trigger}
             size="icon"
             variant="ghost"
-            aria-label="Open Inbox"
             aria-describedby={status}
-            aria-current={active ? "page" : undefined}
             className={cn(active && "bg-selected text-foreground")}
-            onClick={onOpen}
+            onClick={active ? onClose : onOpen}
           >
             <Bell aria-hidden="true" className="size-4" />
           </Button>
@@ -137,51 +123,23 @@ type Filter = (typeof filters)[number];
 const timeline = ["Today", "Yesterday", "Recent"] as const;
 type Heading = "Needs attention" | (typeof timeline)[number];
 
-const sources = {
-  reply: { Icon: MessageCircle, label: "Reply", filter: "Replies" },
-  mention: { Icon: AtSign, label: "Mention", filter: "Replies" },
-  scheduled: { Icon: Clock, label: "Scheduled result", filter: "Replies" },
-  question: {
-    Icon: MessageCircleQuestionMark,
-    label: "Question",
-    filter: null,
-  },
-  failure: { Icon: CircleAlert, label: "Failed task", filter: null },
-  vault: { Icon: LockKeyhole, label: "Vault activity", filter: null },
-  approval: { Icon: ShieldAlert, label: "Approval", filter: "Requests" },
-  friend: { Icon: UserPlus, label: "Friend request", filter: "Requests" },
-  request: { Icon: LockKeyhole, label: "Private request", filter: "Requests" },
-  offer: {
-    Icon: MessagesSquare,
-    label: "Follow-up request",
-    filter: "Requests",
-  },
+/** The filter each kind is under, apart from "Needs attention". */
+const filterOf: Readonly<Partial<Record<Item["kind"], Filter>>> = {
+  reply: "Replies",
+  mention: "Replies",
+  scheduled: "Replies",
+  approval: "Requests",
+  friend: "Requests",
+  request: "Requests",
+  offer: "Requests",
 };
-
-function sourceLabel({ kind, count, session, pending }: Item) {
-  if (kind === "reply" && count > 1) return `${String(count)} replies`;
-  if (kind === "mention" && count > 1) return `${String(count)} mentions`;
-  if (kind === "scheduled" && count > 1)
-    return `${String(count)} scheduled results`;
-  if (kind === "failure" && !pending) return "Failed task · Resolved";
-  if (kind === "approval" && session === "0") {
-    return pending ? "Review channel approval" : "Channel approval";
-  }
-  if (pending) {
-    if (kind === "question") return "Answer needed";
-    if (kind === "approval") return "Review approval";
-    if (kind === "request") return "Review private request";
-    if (kind === "friend") return "Review friend request";
-    if (kind === "offer") return "Review follow-up request";
-  }
-  return sources[kind].label;
-}
 
 function groupItems(
   items: readonly Item[],
   today: number,
-  filter: Filter,
-  unreadOnly: boolean,
+  { filter, unreadOnly }: InboxView,
+  /** Stays listed while it is open, although opening it marked it read. */
+  chosen: Item | null,
 ) {
   const day = new Date(today);
   const yesterday = day.setDate(day.getDate() - 1);
@@ -192,11 +150,11 @@ function groupItems(
     Recent: [],
   };
   for (const item of items) {
-    if (unreadOnly && item.read) continue;
+    if (unreadOnly && item.read && item !== chosen) continue;
     if (filter === "Needs attention" && !item.pending) continue;
     if (
       (filter === "Replies" || filter === "Requests") &&
-      sources[item.kind].filter !== filter
+      filterOf[item.kind] !== filter
     )
       continue;
     if (item.pending) groups["Needs attention"].push(item);
@@ -207,209 +165,33 @@ function groupItems(
   return { groups, yesterday };
 }
 
-/** Only the list's place survives leaving it, never a question or draft. */
-export interface InboxPosition {
+/**
+ * What the list shows. The workspace keeps this and the place it is scrolled
+ * to while the list is away, never a question or draft.
+ */
+export interface InboxView {
   readonly filter: Filter;
   readonly unreadOnly: boolean;
-  readonly scrollTop: number;
 }
 
-interface Props {
-  readonly state: InboxState;
-  readonly position?: InboxPosition | null;
-  readonly remember?: ((position: InboxPosition) => void) | undefined;
-  /** Inert under a back swipe. No editors or additional requests. */
+export const ALL_ACTIVITY: InboxView = { filter: "All", unreadOnly: false };
+
+interface Props extends RowSource {
+  readonly view: InboxView;
+  readonly onView: (view: InboxView) => void;
+  /** The scrolling list, which takes the focus as the Inbox opens. */
+  readonly listRef: RefObject<HTMLElement | null>;
+  /** How far down the list was when it was last left. */
+  readonly placeRef: RefObject<number>;
+  /** Inert under a back swipe. No additional requests. */
   readonly preview?: boolean;
-  /** Null on mobile, where the bottom bar replaces the back button. */
-  readonly back: ReactNode;
+  /** Absent on mobile, where the bottom bar replaces the back button. */
+  readonly onBack?: (() => void) | undefined;
+  /** The item whose chat is open beside the list. */
+  readonly chosen?: Item | null;
+  /** The chat open beside the list, as `chatOf` names it. */
+  readonly openChat?: string | null;
   readonly onOpen: (item: Item) => void;
-  readonly asking: AskingView;
-  readonly engine: Engine;
-}
-
-const fullDate = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-
-// Streaming a reply elsewhere changes Workspace's callbacks but not the
-// timestamps or untrusted text that the activity list needs to format.
-const Summary = memo(function Summary({
-  item,
-  day,
-  labelId,
-  question,
-}: {
-  readonly item: Item;
-  readonly day: number;
-  readonly labelId: string;
-  readonly question: string | undefined;
-}) {
-  const { kind, at, title, pending, read } = item;
-  const { Icon } = sources[kind];
-  const body = question ?? item.body;
-  const time = chatTime(at, day);
-  const failure = pending && kind === "failure";
-  return (
-    <>
-      <span
-        aria-hidden="true"
-        className={cn(
-          `
-            relative flex h-8 w-8 shrink-0 items-center justify-center
-            rounded-full
-          `,
-          failure
-            ? "bg-destructive/10 text-destructive"
-            : pending
-              ? "bg-waiting/10 text-waiting"
-              : "bg-muted text-muted-foreground",
-        )}
-      >
-        <Icon className="size-4" />
-        {!read && (
-          <span
-            className="
-              absolute top-0 right-0 h-2 w-2 rounded-full bg-primary
-              forced-colors:border forced-colors:border-current
-            "
-          />
-        )}
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span
-          className="
-            flex items-baseline justify-between gap-2 text-xs
-            text-muted-foreground
-            max-lg:flex-wrap max-lg:gap-y-0
-          "
-        >
-          {!read && <span className="sr-only">Unread</span>}
-          <span
-            className={cn(
-              "max-lg:text-base",
-              failure && "text-destructive",
-              pending && !failure && "text-waiting",
-            )}
-          >
-            {sourceLabel(item)}
-          </span>
-          {time !== null && (
-            <time
-              dateTime={new Date(at).toISOString()}
-              title={fullDate.format(at)}
-              className="shrink-0 font-normal tabular-nums"
-            >
-              {time}
-            </time>
-          )}
-        </span>
-        <span id={labelId} className="flex min-w-0 flex-col gap-0.5">
-          <bdi
-            className={cn(
-              `
-                truncate text-base
-                max-lg:text-lg
-              `,
-              !read && "font-semibold",
-            )}
-          >
-            <PlainText text={title} strict />
-          </bdi>
-          {body !== "" && (
-            <bdi
-              className={cn(
-                "font-normal wrap-anywhere",
-                question === undefined ? "line-clamp-2" : "whitespace-pre-wrap",
-                read && !pending && "text-muted-foreground",
-              )}
-            >
-              <PlainText text={body} />
-            </bdi>
-          )}
-        </span>
-      </span>
-      <ChevronRight
-        aria-hidden="true"
-        className="size-4 shrink-0 self-center text-muted-foreground"
-      />
-    </>
-  );
-});
-
-function Row({
-  item,
-  day,
-  asking,
-  onOpen,
-  state,
-  online,
-  preview,
-}: Pick<Props, "asking" | "onOpen" | "state" | "preview"> & {
-  readonly item: Item;
-  readonly day: number;
-  readonly online: boolean;
-}) {
-  const labelId = useId();
-  const quick = inlineQuestion(item, asking.requests);
-  const failure = item.pending && item.kind === "failure";
-  return (
-    <li className={cn("rounded-xl", item.pending && "bg-surface")}>
-      <Button
-        variant="ghost"
-        className="
-          w-full items-start rounded-xl p-3 text-left whitespace-normal
-          text-foreground
-          max-lg:text-base
-        "
-        onClick={() => {
-          onOpen(item);
-        }}
-      >
-        <Summary
-          item={item}
-          day={day}
-          labelId={labelId}
-          question={quick?.body}
-        />
-      </Button>
-      {!preview && (quick !== null || failure) && (
-        <div
-          className="
-            px-3 pb-3
-            sm:ml-10
-          "
-        >
-          {quick ? (
-            <QuickAnswer
-              key={quick.requestId}
-              requestId={quick.requestId}
-              question={quick.question}
-              labelId={labelId}
-              item={item}
-              state={state}
-              submit={asking.submit}
-              online={online}
-            />
-          ) : (
-            <Button
-              size="sm"
-              variant="secondary"
-              className="max-lg:text-base"
-              aria-describedby={labelId}
-              disabled={!online}
-              onClick={() => {
-                state.resolve(item.id);
-              }}
-            >
-              <Check aria-hidden="true" className="size-4" />
-              Mark resolved
-            </Button>
-          )}
-        </div>
-      )}
-    </li>
-  );
 }
 
 const empty = {
@@ -419,40 +201,50 @@ const empty = {
   Requests: "No requests",
 };
 
+/**
+ * Everything that happened, what waits for the user first. On wide screens
+ * it has the chat list's place in the rail with the item's chat beside it,
+ * on narrow ones a screen of its own.
+ */
 export function Inbox({
   state,
-  back,
-  onOpen,
-  asking,
   engine,
-  position,
-  remember,
+  asking,
+  people,
+  view,
+  onView,
+  listRef,
+  placeRef,
   preview = false,
+  onBack,
+  chosen = null,
+  openChat = null,
+  onOpen,
 }: Props) {
   const { items, error, loading } = state;
+  const { bots } = engine;
+  const { filter, unreadOnly } = view;
   const online = engine.status === "online";
   const titleId = useId();
   const today = useToday();
-  const [filter, setFilter] = useState<Filter>(position?.filter ?? "All");
-  const [unreadOnly, setUnreadOnly] = useState(position?.unreadOnly ?? false);
-  const mobile = back === null;
-  const list = useRef<HTMLElement>(null);
-  const [start] = useState(position?.scrollTop ?? 0);
-  const leaving = useEffectEvent((element: HTMLElement) => {
-    remember?.({ filter, unreadOnly, scrollTop: element.scrollTop });
-  });
+  const mobile = onBack === undefined;
   useLayoutEffect(() => {
-    const element = list.current;
+    const element = listRef.current;
     if (!element) return;
-    if (start > 0) element.scrollTop = start;
+    element.scrollTop = placeRef.current;
     return () => {
-      leaving(element);
+      placeRef.current = element.scrollTop;
     };
-  }, [start]);
+  }, [listRef, placeRef]);
   const { pending, unread } = useTotals(items);
   const { groups, yesterday } = useMemo(
-    () => groupItems(items, today, filter, unreadOnly),
-    [items, today, filter, unreadOnly],
+    () => groupItems(items, today, view, chosen),
+    [items, today, view, chosen],
+  );
+  const names = useMemo(() => botLabels(bots), [bots]);
+  const pictures = useMemo(
+    () => new Map(people?.contacts.map(({ id, avatar }) => [id, avatar])),
+    [people?.contacts],
   );
   const filtered = filter !== "All" || unreadOnly;
   const none =
@@ -460,22 +252,13 @@ export function Inbox({
     timeline.every((heading) => groups[heading].length === 0);
   const emptyState = useMemo(() => {
     if (!online || error || loading || !none) return null;
-    const EmptyIcon = filtered ? CircleCheck : Tray;
     return (
-      <div className="flex flex-col items-center gap-2 py-12 text-center">
-        <span
-          className="
-            flex h-12 w-12 items-center justify-center rounded-full bg-muted
-            text-muted-foreground
-          "
-        >
-          <EmptyIcon aria-hidden="true" className="size-6" />
-        </span>
+      <div className="flex flex-col items-center gap-3 px-3 py-12 text-center">
         <p
           role="status"
           className="
-            text-base font-medium
-            max-lg:text-lg
+            text-sm text-muted-foreground
+            max-lg:text-base
           "
         >
           {unreadOnly ? "No unread items" : empty[filter]}
@@ -487,8 +270,7 @@ export function Inbox({
             className="max-lg:text-base"
             onClick={() => {
               if (mobile) selectionFeedback();
-              setFilter("All");
-              setUnreadOnly(false);
+              onView(ALL_ACTIVITY);
             }}
           >
             Show all activity
@@ -496,31 +278,17 @@ export function Inbox({
         )}
       </div>
     );
-  }, [online, error, loading, none, filtered, filter, unreadOnly, mobile]);
-
-  const unreadFilter = (
-    <Checkbox
-      className={cn(
-        `
-          gap-2 px-2
-          max-lg:text-base
-        `,
-        mobile
-          ? `
-            rounded-lg font-medium
-            hover:bg-muted
-            aria-checked:bg-selected
-          `
-          : "ml-auto",
-      )}
-      label="Unread only"
-      checked={unreadOnly}
-      onCheckedChange={(next) => {
-        if (mobile) selectionFeedback();
-        setUnreadOnly(next);
-      }}
-    />
-  );
+  }, [
+    online,
+    error,
+    loading,
+    none,
+    filtered,
+    filter,
+    unreadOnly,
+    mobile,
+    onView,
+  ]);
 
   function markAllRead() {
     // All means the whole Inbox, not just this filter. Resolving
@@ -537,27 +305,51 @@ export function Inbox({
     if (rows.length === 0) return null;
     return (
       <div key={heading}>
-        <h3
-          className="
-            px-2 py-2 text-sm font-semibold text-muted-foreground
-            max-lg:text-base max-lg:font-medium
-          "
+        <ListHeading>{heading}</ListHeading>
+        <ol
+          aria-label={heading}
+          className={cn(
+            "flex flex-col",
+            heading === "Needs attention" ? "gap-1" : "gap-0.5",
+          )}
         >
-          {heading}
-        </h3>
-        <ol aria-label={heading} className="flex flex-col gap-1">
-          {rows.map((item) => (
-            <Row
-              key={item.id}
-              item={item}
-              day={heading === "Yesterday" ? yesterday : today}
-              state={state}
-              asking={asking}
-              online={online}
-              onOpen={onOpen}
-              preview={preview}
-            />
-          ))}
+          {rows.map((item) => {
+            const { sender } = item;
+            const isChosen = item.id === chosen?.id;
+            return (
+              <InboxRow
+                key={item.id}
+                item={item}
+                day={heading === "Yesterday" ? yesterday : today}
+                // An older engine names nobody but in the title.
+                name={
+                  item.kind === "vault"
+                    ? "Vault"
+                    : ((sender?.kind === "bot" && sender.id !== null
+                        ? names.get(Number(sender.id))
+                        : undefined) ??
+                      sender?.name ??
+                      item.title)
+                }
+                avatar={
+                  sender?.kind === "person" && sender.id !== null
+                    ? (pictures.get(sender.id) ?? "")
+                    : ""
+                }
+                chosen={isChosen}
+                answered={
+                  item.kind === "friend"
+                    ? isChosen
+                    : openChat !== null && chatOf(item) === openChat
+                }
+                state={state}
+                engine={engine}
+                asking={asking}
+                people={people}
+                onOpen={onOpen}
+              />
+            );
+          })}
         </ol>
       </div>
     );
@@ -567,121 +359,152 @@ export function Inbox({
     <>
       <header
         className="
-          mx-auto flex w-full shrink-0 flex-col gap-3 px-4
-          lg:thread-width lg:px-6 lg:pt-4
+          flex shrink-0 flex-col gap-2
+          max-lg:pb-2
+          lg:px-3 lg:rail-gap lg:pb-1
         "
       >
         <div
           className="
-            flex items-center gap-2
-            max-lg:-mx-4 max-lg:-mb-2 max-lg:tab-header
-            lg:min-h-12 lg:py-1
+            flex items-center
+            max-lg:tab-header max-lg:pb-0
+            lg:gap-2
           "
         >
-          {back}
+          {mobile ? null : (
+            <Tooltip label="Back to chats" align="start" placement="below">
+              {(trigger) => (
+                <Button
+                  {...trigger}
+                  variant="ghost"
+                  size="icon"
+                  className="
+                    bg-sidebar-raised
+                    hover:bg-secondary
+                  "
+                  onClick={onBack}
+                >
+                  <ChevronLeft aria-hidden="true" className="size-4" />
+                </Button>
+              )}
+            </Tooltip>
+          )}
           <h2
             id={titleId}
             className="
-              mr-auto text-xl font-semibold
+              mr-auto text-base font-semibold
               max-lg:text-2xl max-lg:tracking-tight
             "
           >
             Inbox
           </h2>
-          {mobile && unreadFilter}
-          {mobile ? (
+          <span className="flex shrink-0 items-center">
+            <Tooltip label="Unread only" align="end" placement="below">
+              {(trigger) => (
+                <Button
+                  {...trigger}
+                  variant="ghost"
+                  size="icon"
+                  aria-pressed={unreadOnly}
+                  className="
+                    aria-pressed:bg-selected aria-pressed:text-foreground
+                    aria-pressed:hover:bg-selected
+                    aria-pressed:hover:text-foreground
+                    aria-pressed:active:bg-selected
+                  "
+                  onClick={() => {
+                    if (mobile) selectionFeedback();
+                    onView({ filter, unreadOnly: !unreadOnly });
+                  }}
+                >
+                  <ListFilter
+                    aria-hidden="true"
+                    className="
+                      size-5
+                      lg:size-4
+                    "
+                  />
+                </Button>
+              )}
+            </Tooltip>
             <Tooltip label="Mark all read" align="end" placement="below">
               {(trigger) => (
                 <Button
                   {...trigger}
                   variant="ghost"
-                  size="sm"
-                  className="
-                    text-base
-                    max-sm:w-12 max-sm:px-0
-                  "
+                  size="icon"
                   disabled={!online || unread === 0}
                   onClick={markAllRead}
                 >
-                  <CheckCheck aria-hidden="true" className="size-5" />
-                  <span className="max-sm:hidden">Mark all read</span>
+                  <CheckCheck
+                    aria-hidden="true"
+                    className="
+                      size-5
+                      lg:size-4
+                    "
+                  />
                 </Button>
               )}
             </Tooltip>
-          ) : (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={!online || unread === 0}
-              onClick={markAllRead}
-            >
-              <CheckCheck aria-hidden="true" className="size-4" />
-              Mark all read
-            </Button>
-          )}
+          </span>
         </div>
         <div
+          role="group"
+          aria-label="Inbox filters"
           className="
-            flex flex-wrap items-center justify-between gap-x-2 gap-y-1
+            flex flex-wrap gap-0.5
+            max-lg:px-2
+            lg:-mx-1
           "
         >
-          <div
-            role="group"
-            aria-label="Inbox filters"
-            className="
-              flex max-w-full rounded-xl bg-muted p-1
-              max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1
-            "
-          >
-            {filters.map((label) => (
-              <Button
-                key={label}
-                size="sm"
-                variant="ghost"
-                aria-pressed={filter === label}
-                className="
-                  min-w-0 flex-auto rounded-lg px-2 whitespace-normal
-                  hover:bg-secondary
-                  max-lg:text-base
-                  sm:px-3
-                  lg:text-sm
-                "
-                onClick={() => {
-                  if (filter === label) return;
-                  if (mobile) selectionFeedback();
-                  setFilter(label);
-                }}
-              >
-                {label}
-                {label === "Needs attention" && pending > 0 && (
-                  <span className="wrap-anywhere tabular-nums">{pending}</span>
-                )}
-              </Button>
-            ))}
-          </div>
-          {!mobile && unreadFilter}
+          {filters.map((label) => (
+            <Button
+              key={label}
+              size="sm"
+              variant="ghost"
+              aria-pressed={filter === label}
+              className="
+                rounded-full
+                aria-pressed:bg-selected aria-pressed:text-foreground
+                aria-pressed:hover:bg-selected
+                aria-pressed:hover:text-foreground
+                aria-pressed:active:bg-selected
+                max-lg:text-sm
+                lg:px-2
+              "
+              onClick={() => {
+                if (filter === label) return;
+                if (mobile) selectionFeedback();
+                onView({ filter: label, unreadOnly });
+              }}
+            >
+              {label}
+              {label === "Needs attention" && pending > 0 && (
+                <span className="text-muted-foreground tabular-nums">
+                  {pending}
+                </span>
+              )}
+            </Button>
+          ))}
         </div>
       </header>
       <section
-        ref={list}
+        ref={listRef}
         aria-labelledby={titleId}
         tabIndex={0}
         className="
-          min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4
-          lg:scroll-bottom
+          min-h-0 flex-1 rail-fade overflow-y-auto overscroll-contain px-2
+          focus-visible:inset-ring-2 focus-visible:inset-ring-ring
+          focus-visible:outline-hidden
+          max-lg:pb-4
         "
       >
-        <div
-          className="
-            mx-auto flex w-full flex-col gap-3 px-4 pt-3
-            lg:thread-width lg:px-6
-          "
-        >
+        <div className="flex w-full flex-col gap-2">
           {!online ? (
             <p
               role="status"
               className="
-                px-2 text-sm text-muted-foreground
+                px-3 py-2 text-sm text-muted-foreground
                 max-lg:text-base
               "
             >
@@ -691,7 +514,7 @@ export function Inbox({
             <div
               className="
                 flex flex-wrap items-center justify-between gap-2 rounded-xl
-                bg-surface p-3
+                nest-card-1 p-3
               "
             >
               <p
@@ -733,5 +556,43 @@ export function Inbox({
         </div>
       </section>
     </>
+  );
+}
+
+/** The pane beside the list until an item is chosen. */
+export function NothingChosen({ state }: { readonly state: InboxState }) {
+  const { pending } = useTotals(state.items);
+  if (state.loading) return null;
+  return (
+    <div
+      className="
+        flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8
+        pb-16 text-center
+      "
+    >
+      <span
+        aria-hidden="true"
+        className="
+          flex h-12 w-12 items-center justify-center rounded-full
+          bg-surface-raised text-muted-foreground
+        "
+      >
+        <Tray className="size-5" />
+      </span>
+      <div className="flex flex-col gap-0.5">
+        {state.items.length === 0 ? null : (
+          <p className="text-base font-medium">
+            Choose an item to read it here
+          </p>
+        )}
+        <p className="text-sm text-muted-foreground">
+          {pending === 0
+            ? empty["Needs attention"]
+            : pending === 1
+              ? "1 item needs your attention"
+              : `${String(pending)} items need your attention`}
+        </p>
+      </div>
+    </div>
   );
 }

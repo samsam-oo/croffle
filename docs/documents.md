@@ -2,7 +2,8 @@
 
 - Status: proposed for the [bot profile](#bot-profile) in
   [ADR 0166](adr/0166-bot-profile-and-memory-browser.md) and the bot's drawn
-  picture in [ADR 0307](adr/0307-customize-a-bots-picture.md), for documents in
+  picture in [ADR 0307](adr/0307-customize-a-bots-picture.md) and
+  [ADR 0328](adr/0328-bots-show-how-they-feel.md), for documents in
   [ADR 0031](adr/0031-bot-documents-memory-and-search.md), for the
   built-in memory skill in
   [ADR 0038](adr/0038-built-in-memory-skill.md), and for `/history`,
@@ -127,14 +128,21 @@ The model must make the [edit](#agent-tool-doc); saying it did is not
 proof. Check the profile. This does not rename a Discord or Slack account.
 
 **Drawn picture.** A bot without a photo is a small pastry. In **Edit
-profile**, choose its **Shape** and **Color**, and what it wears under
-**Eyes**, **Head** and **Neck**, such as round glasses, a beret and a bow tie.
-Shape and color start on Auto, which takes them from the bot's name. When you
+profile**, choose its **Shape**, **Color** and **Personality**, and what it wears
+under **Eyes**, **Head** and **Neck**, such as round glasses, a beret and a bow
+tie. The first three start on Auto, which takes them from the bot's name. When you
 rename the bot, Auto follows the new name and your own choices stay. A photo
 hides the drawn picture until you reset it. Only you see your choices:
 friends and other people in shared rooms see the picture that comes from the
 name. The bot itself can neither see nor change them
 ([ADR 0307](adr/0307-customize-a-bots-picture.md), proposed).
+
+The face shows what the bot is doing in a chat, for example that it works,
+waits for you or was stopped. Its personality is how it shows that, and does not
+change how the bot answers. The picture moves in the chat header, beside the
+reply being written and in the profile, unless your system asks for less motion.
+A photo shows none of this
+([ADR 0328](adr/0328-bots-show-how-they-feel.md), proposed).
 
 ### Check or correct a memory
 
@@ -1047,15 +1055,16 @@ summary shows its first 160 and is preserved if the bio is unchanged.
 `bot_profile_changed` with the bot ID and no profile data so devices
 can refresh the roster.
 
-**Drawn picture.** `look` is `""` when nothing is chosen, or 1 to 5 different
-words separated by single spaces, such as `"heart violet round-glasses"`. The
-app writes at most one word each for shape, color, eyes, head and neck. A part
-without a word is automatic (shape and color, from the name) or absent. A word
-has 1 to 16 characters, only `a` to `z` and `-`, and starts with a letter. On
-`save`, a missing `look` leaves it unchanged and `""` clears every choice. The
-engine checks only this form, not whether a word means anything. The app doesn't
-draw words it doesn't know. `photo` and `look` are stored independently, and
-both are returned even while the photo hides the drawn picture.
+**Drawn picture.** `look` is `""` when nothing is chosen, or 1 to 6 different
+words separated by single spaces, such as `"heart violet round-glasses shy"`. The
+app writes at most one word each for shape, color, eyes, head, neck and
+personality. A part without a word is automatic (shape, color and personality,
+from the name) or absent. A word has 1 to 16 characters, only `a` to `z` and `-`,
+and starts with a letter. On `save`, a missing `look` leaves it unchanged and
+`""` clears every choice. The engine checks only this form, not whether a word
+means anything. The app doesn't draw words it doesn't know. `photo` and `look`
+are stored independently, and both are returned even while the photo hides the
+drawn picture.
 
 **Pages.** `{"total":n,"items":[…]}` with `offset` 0–10000 and `limit`
 1–50. Use `"q":""` for newest first, or [keyword search](#search) with up to

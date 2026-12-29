@@ -25,6 +25,8 @@ import {
   type Activity,
   type Item,
 } from "../chat/timeline";
+import type { Mood } from "../bots/mood";
+import { moodsIn } from "../chat/moods";
 import type { ChatState } from "./explorer";
 
 /** Longest preview kept, in UTF-16 code units; the row truncates it visually. */
@@ -39,6 +41,11 @@ const busyStates: Readonly<Record<Exclude<Activity, "idle">, ChatState>> = {
 /** What the explorer tells about one chat besides its title. */
 export interface ChatSummary {
   readonly state: ChatState;
+  /**
+   * What the bot of a direct chat shows where that is not `state`: it was
+   * stopped, or `state` is of a guest.
+   */
+  readonly mood?: Mood;
   /** One line about the chat's latest message, or null before there is one. */
   readonly preview: string | null;
   /**
@@ -141,6 +148,29 @@ function commandLabel(
   return match !== null && (unread || match.index === 0)
     ? (verbLabels[match[1] ?? ""] ?? null)
     : null;
+}
+
+/**
+ * What the avatar of a chat's row shows: the state of a direct chat's bot. The
+ * bots of a group stay idle, as the row does not tell which one it is about.
+ */
+export function rowMood(
+  { members }: Pick<ChatRoom, "members">,
+  state: ChatState | undefined,
+  own: Mood | undefined,
+  offline: boolean,
+): Mood {
+  if (offline) {
+    return "offline";
+  }
+  if (members.length > 0) {
+    return "idle";
+  }
+  // A question comes from the list of those, not the log. One of a guest at
+  // work is not the bot's own.
+  return state === "asking" && own !== "idle"
+    ? state
+    : (own ?? state ?? "idle");
 }
 
 function stateOf(items: readonly Item[]): ChatState {
@@ -512,7 +542,15 @@ export function summarize(
       const { preview, createdAtMs } =
         latestOf(own, items, lastMessage, speakers) ??
         listed(lastMessage, speakers);
-      return { state: stateOf(items), preview, createdAtMs };
+      const state = stateOf(items);
+      const summary = { state, preview, createdAtMs };
+      if (members.length > 0) {
+        return summary;
+      }
+      const last = moodsIn(items, own, botId).get(botId) ?? "idle";
+      // A reply that ended leaves the chat idle, and so the bot.
+      const mood = last === "done" && state !== "done" ? "idle" : last;
+      return mood === state ? summary : { ...summary, mood };
     },
   );
 }

@@ -1392,10 +1392,16 @@
 /* The front avatar of a pair is set off by the color behind it,
  * drawn along its own outline, so round, square or cut-out shapes all fit. */
 @utility avatar-cut {
-  filter: drop-shadow(1.5px 0 0 var(--cut, var(--sidebar)))
-    drop-shadow(-1.5px 0 0 var(--cut, var(--sidebar)))
-    drop-shadow(0 1.5px 0 var(--cut, var(--sidebar)))
-    drop-shadow(0 -1.5px 0 var(--cut, var(--sidebar)));
+  --gap: var(--cut-width, 1.5px);
+  filter: drop-shadow(var(--gap) 0 0 var(--cut, var(--sidebar)))
+    drop-shadow(calc(-1 * var(--gap)) 0 0 var(--cut, var(--sidebar)))
+    drop-shadow(0 var(--gap) 0 var(--cut, var(--sidebar)))
+    drop-shadow(0 calc(-1 * var(--gap)) 0 var(--cut, var(--sidebar)));
+}
+
+/* Small faces that barely overlap stay whole with a finer line. */
+@utility cut-fine {
+  --cut-width: 1px;
 }
 
 @utility cut-selected {
@@ -1411,7 +1417,8 @@
 }
 
 /* An open folder is a card a step off the rail, one in it a second step.
- * Fills inside take the same steps from the card. */
+ * Fills inside take the same steps from the card. That of its head reaches
+ * the card's edge, so it is never the tone of the rail. */
 @utility nest-card-1 {
   --cut: var(--nest-1);
   --muted: var(--nest-1-muted);
@@ -1433,7 +1440,6 @@
  * folder row's end takes the inset back, so every badge shares one edge.
  */
 @utility nest-rows-* {
-  --item-gap: 0.25rem;
   --depth: --value(integer);
   --cards: clamp(0, var(--depth), 2);
   --row-start: calc(
@@ -1444,15 +1450,15 @@
 }
 
 /*
- * An item of the chat list. `data-folder` is `shut`, `open`, or on an open
- * folder drawn as a card `card`. Only a card keeps a gap to its neighbors,
- * which the lower one owns, so none adds up; everything else stacks as one
- * tight list.
+ * An item of the chat list. A folder that is a card while open (`data-folder`
+ * is `card`, or `closed`) keeps a gap to its neighbors, closed as well so that
+ * opening it moves nothing. The lower one owns the gap, so none adds up; chats
+ * stack as one tight list.
  */
 @utility roster-item {
-  [data-folder="card"] + &,
-  &[data-folder="card"]:not(:first-child) {
-    margin-top: var(--item-gap, 0.5rem);
+  [data-folder] + &,
+  &[data-folder]:not(:first-child) {
+    margin-top: 0.25rem;
   }
 
   &[data-folder="card"] {
@@ -1460,18 +1466,28 @@
   }
 }
 
-/* The gap below a card, where a drop lands after it. */
+/* The gap below a folder, where a drop lands after it. */
 @utility roster-gap {
-  bottom: calc(-1 * var(--item-gap, 0.5rem));
-  height: var(--item-gap, 0.5rem);
+  bottom: -0.25rem;
+  height: 0.25rem;
 }
 
-/* Half of the gap the pinned chats end in, on either side of their line. */
+/* The gap on either side of the line under the pinned chats, which the upper
+ * one holds. */
 @utility pin-strip {
-  height: 0.3125rem;
+  height: 0.5rem;
+
+  &[data-pin-target="true"] {
+    height: calc(0.5rem + 1px);
+  }
 }
 
-/* A quiet heading over a section, as tall as a folder that is one. */
+/* That line, from edge to edge of what the rows hold. */
+@utility pin-divider {
+  inset-inline: 0.625rem;
+}
+
+/* A quiet heading over a section. */
 @utility roster-label {
   display: flex;
   min-height: 1.75rem;
@@ -1483,9 +1499,26 @@
   padding: 0.5rem 0.5rem 0.5rem var(--row-start, 0.625rem);
 }
 
-/* The line a dragged item lands on starts where its content would. */
+/* The line a dragged item lands on starts where its content would. By a
+ * folder it is in the middle of the gap. */
 @utility roster-insertion {
   left: var(--row-start, 0px);
+
+  &[data-edge="before"] {
+    top: 0;
+  }
+
+  &[data-edge="after"] {
+    bottom: 0;
+  }
+
+  [data-folder] > &[data-edge="before"] {
+    top: -0.1875rem;
+  }
+
+  [data-folder] > &[data-edge="after"] {
+    bottom: -0.1875rem;
+  }
 }
 
 /* The fill of a row, and of the head of a card. */
@@ -1517,26 +1550,38 @@
   }
 }
 
-/* The same of a folder. Its badge makes way for the tools. */
+/* The same of a folder, whose head ends on one edge at every depth. */
 @utility roster-folder {
   &[data-tree-row][aria-expanded] {
     gap: 0.5rem;
-    padding-right: var(--row-end, 0.625rem);
   }
 
-  &[aria-expanded]:not([data-tree-parent]) {
-    gap: 0.25rem;
+  @media (width < 64rem) {
+    &[data-tree-row][aria-expanded] {
+      min-height: 3rem;
+    }
   }
 
   @media (width >= 64rem) and (pointer: fine) {
-    &[aria-expanded]:not([data-tree-parent]) {
-      min-height: 1.75rem;
-    }
-
-    :is(:hover, :has(:focus-visible)) > &[data-tree-row][aria-expanded] {
-      padding-right: 2.5rem;
+    &[data-tree-row][aria-expanded] {
+      padding-right: var(--row-end, 0.625rem);
     }
   }
+}
+
+/* A little higher between chats with two lines. */
+@utility roster-folder-roomy {
+  @media (width >= 64rem) and (pointer: fine) {
+    &[data-tree-row] {
+      min-height: 2.25rem;
+    }
+  }
+}
+
+/* A folder's tools that show on hover, laid over that head. */
+@utility roster-folder-tools {
+  gap: 0.5rem;
+  padding-right: var(--row-end, 0.625rem);
 }
 
 /* The first line of a chat's row over its preview. */
@@ -1544,11 +1589,6 @@
   height: 1.125rem;
   column-gap: 0.375rem;
   line-height: 1.125rem;
-}
-
-/* A folder's chevron turns, and fades where it only shows on hover. */
-@utility roster-chevron {
-  transition-property: rotate, opacity;
 }
 
 /* The list options over their button, within the narrowest rail. */
@@ -1604,7 +1644,7 @@
  * the visible viewport where that is less, so the buttons below stay near.
  */
 @utility exact-request {
-  max-height: min(16rem, var(--viewport-height) / 2);
+  max-height: min(var(--exact-height, 16rem), var(--viewport-height) / 2);
   scrollbar-gutter: stable;
 }
 
@@ -1666,6 +1706,83 @@
 @utility markdown-emphasis {
   font-style: italic;
   font-synthesis-style: auto;
+}
+
+/*
+ * Rows of the Inbox: an avatar of 36px, 40px on phones, and what stands
+ * under the message lines up with it. A row is one surface, although only
+ * its first part is the button that opens it.
+ */
+@utility avatar-row {
+  width: 2.25rem;
+  height: 2.25rem;
+
+  @media (width < 64rem) {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+}
+
+@utility inbox-item {
+  &:has(> button:hover) {
+    --cut: var(--muted);
+    background-color: var(--muted);
+  }
+
+  &[data-chosen] {
+    --cut: var(--selected);
+    background-color: var(--selected);
+  }
+}
+
+@utility inbox-row {
+  &[data-slot] {
+    column-gap: 0.75rem;
+    padding: 0.625rem;
+
+    @media (width < 64rem) {
+      padding: 0.75rem;
+    }
+  }
+}
+
+/* In a chat beside the Inbox, the message an item is about is a tone apart
+ * instead of ringed, as every choice in the list marks another one. */
+@utility inbox-chat {
+  @media (forced-colors: none) {
+    & [role="log"] [aria-current="true"] {
+      --tw-ring-shadow: 0 0 #0000;
+      --tw-ring-offset-shadow: 0 0 #0000;
+      background-color: var(--message-mark);
+    }
+  }
+}
+
+/* Its controls stand out from the raised card they are on, and a long request
+ * leaves room for the items after it. */
+@utility inbox-answers {
+  --exact-height: 8rem;
+  --input: var(--card-control);
+  --secondary: var(--card-control-hover);
+  padding: 0 0.625rem 0.75rem 3.625rem;
+
+  @media (width < 64rem) {
+    padding: 0 0.75rem 0.75rem 4rem;
+  }
+}
+
+/* The mark on an avatar's corner cuts it with the tone behind both. */
+@utility cut-fill {
+  background-color: var(--cut, var(--sidebar));
+}
+
+/* A list in the rail melts into it above the foot, and ends clear of that. */
+@utility rail-fade {
+  @media (width >= 64rem) {
+    padding-bottom: 1.5rem;
+    scroll-padding-bottom: 1.5rem;
+    mask-image: linear-gradient(to top, transparent, black 1.5rem);
+  }
 }
 
 /*
@@ -2571,8 +2688,8 @@
     --surface-sunken: oklch(0.945 0.002 286);
     --selected: oklch(0.923 0.0027 286);
     --nest-1: oklch(0.984 0.0008 286);
-    --nest-1-muted: oklch(0.958 0.0015 286);
-    --nest-1-selected: oklch(0.932 0.0027 286);
+    --nest-1-muted: oklch(0.946 0.0015 286);
+    --nest-1-selected: oklch(0.925 0.0027 286);
     --nest-2: oklch(1 0 0);
     --nest-2-muted: oklch(0.968 0.0013 286);
     --nest-2-selected: oklch(0.938 0.0027 286);
@@ -2590,6 +2707,9 @@
     --primary-foreground: oklch(0.985 0 0);
     --border: oklch(0.895 0.005 286);
     --input: oklch(0.964 0.0013 286);
+    --message-mark: oklch(0.925 0.0027 286);
+    --card-control: oklch(0.912 0.003 286);
+    --card-control-hover: oklch(0.885 0.004 286);
     --ring: oklch(0.595 0.01 286);
     --field-ring: oklch(0.64 0.006 286);
     --composer-ring: oklch(0.62 0.006 286);
@@ -2661,6 +2781,9 @@
     --primary-foreground: oklch(0.19 0 0);
     --border: oklch(0.315 0 0);
     --input: oklch(0.238 0 0);
+    --message-mark: oklch(0.295 0 0);
+    --card-control: oklch(0.302 0 0);
+    --card-control-hover: oklch(0.345 0 0);
     --ring: oklch(0.8 0 0);
     --field-ring: var(--ring);
     --composer-ring: oklch(0.55 0 0);

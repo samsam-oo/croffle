@@ -407,7 +407,8 @@ of a direct chat, or choose **Profile** in a new chat with just that bot.
 In Settings → Bots → the bot → General, choose **Open profile**.
 Choose **Edit profile** to change its name, picture, bio,
 role or personality. A bot without a photo is a small drawn pastry. Choose
-its shape and color, and accessories such as glasses, a hat or a bow tie.
+its shape, color and personality, and accessories such as glasses, a hat or a bow
+tie. Its face shows when it works, waits for you or is stopped.
 In **Memories**, search, browse by topic or follow
 links on the memory map. Open a note to check its history, visit a linked
 conversation when available, or correct the text. **About you** is shared
@@ -1271,10 +1272,10 @@ like tabs, in an order you set and your devices share (proposed
   (⌘X and ⌘V) move a chat or folder into or out
   of another folder. "New folder" creates a top-level folder. Folders
   can nest up to eight levels deep and hold chats with different bots.
-  While you drag a private bot chat, a line ends the "Pinned" chats:
-  drop just above it to pin the chat or just below to unpin it. With
-  nothing pinned yet, "Pinned" appears only then. Pinning preserves
-  the chat's folder: it returns there when you unpin it.
+  A line ends the "Pinned" chats. Drop a private bot chat just above it
+  to pin the chat or just below to unpin it. With nothing pinned yet,
+  "Pinned" appears while you drag one. Pinning preserves the chat's
+  folder: it returns there when you unpin it.
 - **Organize** puts folders above chats in the main list and inside
   every folder, even when no chats need filing. "Pinned" stays first.
   At each level, folders keep their relative order. So do shared rooms
@@ -1306,8 +1307,11 @@ On wide screens, the list starts with **Search chats** and round buttons
 for **New chat** and **New bot**. **Organize**, **New folder** and
 **Compact Mode** are in **Chat list options** (the three dots) at its foot.
 Each chat goes by its bot's name, followed by the chat's own title if it
-has one. An open folder is a card around its contents; chats outside
-folders sit between the folders, in your order.
+has one. A closed folder shows its title and up to three small faces of the
+bots inside, and is highlighted only while it holds the open chat. An open
+one is a card around its contents (proposed
+[ADR 0326](docs/adr/0326-folder-heads-and-a-line-under-pinned.md)).
+Chats outside folders sit between the folders, in your order.
 
 **Back** and **Forward** are at the top left beside the list, in the Mac
 app next to the window's own buttons. They retrace your steps within the
@@ -3162,8 +3166,9 @@ stored, and no chat.
 
 Choose **Inbox** on the bottom bar or the bell beside Friends on wide
 screens to see what needs you, even with
-[notifications](#notifications-optional) off. On a phone, **Unread only**
-sits beside the **Inbox** title. It works with any of these views:
+[notifications](#notifications-optional) off. Each row shows who wrote, in
+which chat, and how many messages are unread. **Unread only**, beside the
+**Inbox** title, works with any of these views:
 
 - **All** includes activity you've read and notices when a bot sends a
   [secure form](#vault-and-secure-forms), even automatically. Look in
@@ -3173,6 +3178,12 @@ sits beside the **Inbox** title. It works with any of these views:
 - **Replies** includes scheduled results, direct messages and mentions.
 - **Requests** includes approvals, friend requests and [shared bot
   offers and private requests](#questions-and-private-requests).
+
+On a wide screen, Inbox takes the place of the chat list. Choose an item to
+open its chat beside it and write there right away; Inbox stays, so you can go
+on to the next one. The arrow beside the title, the bell or the search shortcut
+bring the chat list back as you left it. A reload and the browser's Back and
+Forward keep what you see.
 
 On a phone, open a conversation from Inbox and tap **Back** to return
 to the same view with **Unread only** as you left it. If you're showing
@@ -3192,10 +3203,18 @@ is pending, it counts unread Inbox items instead. A group of replies
 counts once. The badge disappears at zero and shows **99+** for 99 or more.
 
 Open an item to go to the conversation or review
-the request. You can answer a simple question right in Inbox. **Mark all
+the request. Right in Inbox you can answer a simple question or a friend
+request and approve or deny an action. **Approve** and **Deny** show only
+below the complete action, exactly as in its chat; a long one scrolls.
+Changes to croffle itself, very long actions, ones that seem to hold a
+password or key, and requests from Discord or Slack have to be opened. While
+an item's chat is open beside Inbox, answer it there. **Mark all
 read** applies to the whole Inbox, even when filtered. It doesn't answer
 a question, grant permission or clear a failure. Choose **Mark resolved**
 when you've handled a failure; that doesn't retry the work.
+
+This needs a current engine. With an older one, rows show only a title, and
+approvals have to be opened.
 
 Inbox groups replies by conversation and shows the latest with a count.
 Ordinary activity covers the last seven days. Pending items stay at the

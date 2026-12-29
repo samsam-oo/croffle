@@ -22,7 +22,6 @@ import {
 } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
-import { BotAvatar } from "../bots/BotAvatar";
 import { PNG } from "../../test/socket";
 import { Input } from "../../ui";
 import type {
@@ -34,6 +33,18 @@ import type {
 } from "../connection";
 import { navigate } from "../shell/navigation";
 import { Conversation } from "./Conversation";
+
+/** Tells whose avatar it is, however it looks. */
+vi.mock(import("../bots/BotAvatar"), async (importOriginal) => {
+  const { BotAvatar } = await importOriginal();
+  return {
+    BotAvatar: (props: ComponentProps<typeof BotAvatar>) => (
+      <span data-avatar={props.name}>
+        <BotAvatar {...props} />
+      </span>
+    ),
+  };
+});
 
 const SELF = 3n;
 const bot: Bot = { id: 1, name: "Scout", sessionId: 10n };
@@ -205,28 +216,11 @@ function waitingBubbles(view: HTMLElement = log()): HTMLElement[] {
 /** An image that is not a bot's drawn avatar. */
 const PICTURE = "img:not([src^='data:image/svg+xml'])";
 
-/**
- * Whose avatar each entry of the log shows, of the bots `names`; null for
- * none. Of two that look alike, the one the entry names.
- */
-function avatars(
-  names: readonly string[],
-  view: HTMLElement = log(),
-): (string | null)[] {
-  const drawn = names.map((name) => {
-    const { container, unmount } = render(
-      <BotAvatar name={name} size="thread" />,
-    );
-    const picture = container.innerHTML;
-    unmount();
-    return { name, picture };
-  });
+/** Whose avatar each entry of the log shows; null for none. */
+function avatars(view: HTMLElement = log()): (string | null)[] {
   return entries(view).map(
     (entry) =>
-      drawn.find(
-        ({ name, picture }) =>
-          entry.innerHTML.includes(picture) && entry.textContent.includes(name),
-      )?.name ?? null,
+      entry.querySelector("[data-avatar]")?.getAttribute("data-avatar") ?? null,
   );
 }
 
@@ -2533,13 +2527,13 @@ describe("Conversation while a reply has nothing to show yet", () => {
       event("ai_started"),
     ]);
     const { entry, kept } = watchBubble();
-    expect(avatars(["Scout"])).toEqual([null, "Scout"]);
+    expect(avatars()).toEqual([null, "Scout"]);
 
     for (let call = 1; call <= 11; call += 1) {
       show(event("ai_tool", { text: "/shell command" }));
       kept();
       // From the first call on, their run is the one entry with the avatar.
-      expect(avatars(["Scout"])).toEqual([null, "Scout", null]);
+      expect(avatars()).toEqual([null, "Scout", null]);
       show(event("result", { text: "Command succeeded" }));
       kept();
     }
@@ -2557,7 +2551,7 @@ describe("Conversation while a reply has nothing to show yet", () => {
     expect(waitingBubbles()).toEqual([]);
     show(event("assistant", { text: "All fine." }));
     expect(waitingBubbles()).toEqual([]);
-    expect(avatars(["Scout"])).toEqual([null, "Scout", null]);
+    expect(avatars()).toEqual([null, "Scout", null]);
   });
 
   it.each([
@@ -2592,7 +2586,7 @@ describe("Conversation while a reply has nothing to show yet", () => {
     show(event("ai_tool", { text: "/schedule list" }));
     kept();
     // The words come before the calls: they alone have the avatar.
-    expect(avatars(["Scout"])).toEqual([null, "Scout", null, null]);
+    expect(avatars()).toEqual([null, "Scout", null, null]);
 
     show(...next());
     if (said === null) {
@@ -2621,7 +2615,7 @@ describe("Conversation while a reply has nothing to show yet", () => {
     );
     kept();
     expect(entries()).toHaveLength(3);
-    expect(avatars(["Scout"])).toEqual([null, "Scout", null]);
+    expect(avatars()).toEqual([null, "Scout", null]);
 
     // The words take their place above the call and open the run.
     show(
@@ -2634,7 +2628,7 @@ describe("Conversation while a reply has nothing to show yet", () => {
     fireEvent.click(runLine());
     expect(entries()[2]).toHaveTextContent("Checked Git status");
     expect(within(log()).getByText("Checked Git status")).toBeVisible();
-    expect(avatars(["Scout"])).toEqual([null, "Scout", null, null]);
+    expect(avatars()).toEqual([null, "Scout", null, null]);
   });
 
   it("keeps it in place when only blank lines came before a call", () => {
@@ -2652,7 +2646,7 @@ describe("Conversation while a reply has nothing to show yet", () => {
     kept();
     // No empty entry leads the run in place of the call.
     expect(entries()).toHaveLength(3);
-    expect(avatars(["Scout"])).toEqual([null, "Scout", null]);
+    expect(avatars()).toEqual([null, "Scout", null]);
   });
 
   it("keeps it below an approval while the user decides and the action runs", async () => {
@@ -3372,7 +3366,7 @@ describe("Conversation with tool calls in a row", () => {
       "Listed nodes",
     ]);
     // The bot shows again below the date, on the second run.
-    expect(avatars(["Scout"])).toEqual([null, "Scout", null, "Scout", null]);
+    expect(avatars()).toEqual([null, "Scout", null, "Scout", null]);
   });
 
   it("lists what each call was about and counts a failed MCP tool", async () => {
@@ -4223,7 +4217,6 @@ describe("Conversation in a group", () => {
   it("shows who runs calls, and each bot's own reply still to come", async () => {
     const byAda = { sessionId: 50n, botId: 2n };
     const byAnn = { sessionId: 50n, botId: 3n };
-    const names = ["Scout", "Ada", "Ann"];
     const events = [
       event("user", { text: "@Ada @Ann check", ...byAda }),
       event("ai_started", byAda),
@@ -4240,13 +4233,7 @@ describe("Conversation in a group", () => {
 
     // Each run of calls, however short, opens its own bot's messages, named
     // once, with that bot's reply waiting right below.
-    expect(avatars(names, groupLog())).toEqual([
-      null,
-      "Ada",
-      null,
-      "Ann",
-      null,
-    ]);
+    expect(avatars(groupLog())).toEqual([null, "Ada", null, "Ann", null]);
     const [, adaCalls, adaReply, annCall, annReply] = entries(groupLog());
     expect(adaCalls).toHaveTextContent(/^Ada.*3 tool calls/u);
     expect(annCall).toHaveTextContent(/^Ann.*1 tool call · Running…$/u);
@@ -4280,13 +4267,7 @@ describe("Conversation in a group", () => {
     const left = waitingBubbles(groupLog());
     expect(left).toHaveLength(1);
     expect(left[0]).toBe(annWaiting);
-    expect(avatars(names, groupLog())).toEqual([
-      null,
-      "Ada",
-      null,
-      "Ann",
-      null,
-    ]);
+    expect(avatars(groupLog())).toEqual([null, "Ada", null, "Ann", null]);
   });
 
   it("names a bot again when its replies run past midnight", () => {
@@ -4685,7 +4666,7 @@ describe("Conversation with a guest", () => {
     expect(items[5]).toHaveTextContent("YouTo Scout, Ann@Ann @Scout and now?");
     expect(items[6]).toHaveTextContent("ScoutSame here.");
     expect(items[7]).toHaveTextContent("Ann · replyingChecking");
-    expect(avatars(["Scout", "Ada", "Ann"])).toEqual([
+    expect(avatars()).toEqual([
       null,
       "Scout",
       null,

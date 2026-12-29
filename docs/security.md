@@ -2941,9 +2941,30 @@ still go through the original request and its access checks.
 
 Previews can disclose private conversations to anyone using a paired
 device. Treat names and excerpts as untrusted. Don't include channel
-messages, approval arguments or private reply drafts. A channel approval
-uses session `0`, not the hidden conversation's number. The seven-day
-window for ordinary activity does not delete history or backups.
+messages or private reply drafts. A channel approval uses session `0`,
+not the hidden conversation's number, and names no chat, sender or action.
+The seven-day window for ordinary activity does not delete history or
+backups.
+
+Besides the excerpt, an item has the following
+([ADR 0327](adr/0327-the-inbox-beside-the-chat.md), proposed). The feed goes
+only to the account's own paired devices, which can already read these chats
+and rooms.
+
+- `sender` and `chat`: who wrote, and the chat or room alone. A bot of the
+  account has its ID and a person their account ID; another person's bot has
+  none. The owner of a bot asked in private gets the requester's name but no
+  account ID.
+- `unread`: how many occurrences of the group came after the last one marked
+  read. The engine stores no other reading history for it.
+- `action`: the complete text of a pending approval, exactly as on the card in
+  its chat, so that it can be decided from the Inbox. It is never shortened: a
+  text over 2000 characters or one the secret guard refuses is `null`, and the
+  request can then only be reviewed in its chat. It is also `null` for a channel
+  approval and once the request is decided. A decision goes through the same
+  approval and its access checks as in the chat.
+
+None of these fields is used for alerts, alert previews or logs.
 
 [Secure form dispatches](#vault-and-secure-forms) and values typed on a
 node's desktop appear for up to seven days while among the latest 100

@@ -52,9 +52,9 @@ const CHANGES: Readonly<Record<string, true>> = {
 function apply(items: readonly Item[], change: Change): readonly Item[] {
   const ids = "read" in change ? new Set(change.read) : null;
   return items.map((item) => {
-    if (ids?.has(item.id)) return { ...item, read: true };
+    if (ids?.has(item.id)) return { ...item, read: true, unread: 0 };
     if ("resolve" in change && item.id === change.resolve)
-      return { ...item, read: true, pending: false };
+      return { ...item, read: true, unread: 0, pending: false };
     return item;
   });
 }
@@ -68,6 +68,7 @@ class Feed {
   #etag: string | null = null;
   #ids: ReadonlySet<string> = new Set();
   #view: string | null = null;
+  #listed = false;
   #requests: ReadonlySet<string> | null = null;
   #online = false;
   #baseline = true;
@@ -143,9 +144,14 @@ class Feed {
     }
   }
 
-  look(view: string | null, requests: readonly string[]): void {
-    const opening = view === "inbox" && this.#view !== view;
+  look(
+    view: string | null,
+    requests: readonly string[],
+    listed: boolean,
+  ): void {
+    const opening = listed && !this.#listed;
     this.#view = view;
+    this.#listed = listed;
     this.#requests = requests.length ? new Set(requests) : null;
     if (opening) this.poll();
     else this.#readVisible();
@@ -188,7 +194,7 @@ class Feed {
         const previous = this.#ids;
         const active = watching();
         const announce =
-          !this.#baseline && active && !(this.#view === "inbox" && focused());
+          !this.#baseline && active && !(this.#listed && focused());
         if (reply !== null) {
           this.#ids = reply.ids;
           this.#etag = reply.etag;
@@ -223,7 +229,6 @@ class Feed {
       !this.#online ||
       this.#snapshot.error ||
       view === null ||
-      view === "inbox" ||
       !visible() ||
       !focused()
     )
@@ -303,7 +308,11 @@ class Feed {
   }
 }
 
-/** `visibleRequests` names expanded private cards as `room:request`. */
+/**
+ * `view` is the chat or room on screen, whose activity counts as read, and
+ * `visibleRequests` names expanded private cards as `room:request`. While the
+ * list itself is `listed`, also beside a chat, it tells of everything new.
+ */
 export function useInbox(
   {
     key,
@@ -313,32 +322,34 @@ export function useInbox(
   }: Pick<Engine, "key" | "status" | "log" | "events">,
   view: string | null,
   visibleRequests: readonly string[] = NONE,
+  listed = false,
 ): InboxState {
   const feed = useMemo(() => new Feed(key), [key]);
   const current = useSyncExternalStore(feed.subscribe, feed.snapshot);
   const online = status === "online" && key !== "";
-  const inbox = view === "inbox";
+  // Of the two, the list keeps more alerts quiet.
+  const shown = listed ? "inbox" : view;
   useLayoutEffect(() => {
     if (!online) return;
-    return setInboxView(key, view);
-  }, [key, online, view]);
+    return setInboxView(key, shown);
+  }, [key, online, shown]);
   useLayoutEffect(() => {
     if (!online) return;
     return feed.connect();
   }, [feed, log, online]);
   useLayoutEffect(() => {
-    feed.look(view, visibleRequests);
-  }, [feed, view, visibleRequests]);
+    feed.look(view, visibleRequests, listed);
+  }, [feed, view, visibleRequests, listed]);
   useLayoutEffect(() => {
     feed.follow(events);
   }, [feed, events, online, log]);
   useLayoutEffect(() => {
     if (!online) return;
-    const timer = window.setInterval(feed.poll, inbox ? 3_000 : 15_000);
+    const timer = window.setInterval(feed.poll, listed ? 3_000 : 15_000);
     return () => {
       window.clearInterval(timer);
     };
-  }, [feed, online, inbox]);
+  }, [feed, online, listed]);
   return useMemo(
     () => ({
       ...current,

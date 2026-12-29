@@ -97,4 +97,13 @@ describe("rosterBox", () => {
     expect(rosterBox(900, 1100, REM).width).toBe(732);
     expect(rosterBox(900, 1920, REM).width).toBe(900);
   });
+
+  it("gives the Inbox at least 22rem, and more where the user chose more", () => {
+    expect(rosterBox(undefined, 1024, REM, true)).toEqual({
+      width: 352,
+      min: 352,
+      max: 656,
+    });
+    expect(rosterBox(450, 1100, REM, true).width).toBe(450);
+  });
 });

@@ -13,8 +13,10 @@ const WIDTHS = {
   tile: [24, 24],
   md: [32, 32],
   lg: [40, 40],
+  xl: [80, 80],
   thread: [32, 24],
   header: [40, 24],
+  row: [40, 36],
 } as const;
 const WIDE = "(min-width: 64rem)";
 

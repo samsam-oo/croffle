@@ -1,7 +1,6 @@
 import { ArrowRightLeft, CircleAlert, CircleStop } from "lucide-react";
 
 import type { Bot, Engine } from "../connection";
-import { BotAvatar } from "../bots/BotAvatar";
 import { cn } from "../../ui";
 import { actorName } from "./actors";
 import { bubble } from "./bubble";
@@ -10,6 +9,7 @@ import { MessageRow, Sender } from "./MessageRow";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
 import { usePacedLength } from "./paced";
 import { ReceiptTime } from "./ReceiptTime";
+import { RowAvatar } from "./RowAvatar";
 import { providerNames, replyErrorMessage } from "./text";
 import type { Reply as ReplyData } from "./timeline";
 
@@ -176,7 +176,7 @@ export function Reply({
       start={start}
       prompted={prompted}
       named={named}
-      avatar={<BotAvatar name={bot.name} botId={bot.id} size="thread" />}
+      avatar={<RowAvatar bot={bot} />}
       arriving={arriving}
       effect="fade"
     >

@@ -46,7 +46,8 @@ function within(box: PaneBox, width: number): number {
  * keys (Home and End for the bot list's smallest and largest width) and
  * reset to the default with a double click. A chosen width is
  * saved on this device; while the window has no room for it, the bot list is
- * narrower without forgetting it.
+ * narrower without forgetting it. The Inbox in its place shares the width,
+ * but is never narrower than its messages need.
  *
  * Until a width is chosen, the default in tokens.css applies
  * untouched. The panes come in as children, so a drag re-renders the grid
@@ -54,11 +55,14 @@ function within(box: PaneBox, width: number): number {
  */
 export function PaneColumns({
   wide,
+  inbox = false,
   rosterId,
   children,
 }: {
   /** Whether the panes show side by side. */
   readonly wide: boolean;
+  /** Whether the Inbox has the bot list's place. */
+  readonly inbox?: boolean;
   readonly rosterId: string;
   readonly children: ReactNode;
 }) {
@@ -107,7 +111,7 @@ export function PaneColumns({
   const chosen = drag?.width ?? preferred;
   const box =
     wide && room !== null && room.width > 0
-      ? rosterBox(chosen, room.width, room.rem)
+      ? rosterBox(chosen, room.width, room.rem, inbox)
       : null;
 
   /** Saves `width`, or without one the default. */
@@ -118,10 +122,11 @@ export function PaneColumns({
   useLocalAction("pane_width", ({ width }) => {
     if (width === null) {
       save(undefined);
-    } else if (box === null) {
+    } else if (box === null || room === null) {
       throw new Error("The chat list has no width to set in a narrow window.");
     } else {
-      save(within(box, width));
+      // Of the chat list, also while the Inbox stands in its place.
+      save(rosterBox(width, room.width, room.rem).width);
     }
   });
 
@@ -196,7 +201,8 @@ export function PaneColumns({
     <div
       ref={grid}
       style={{
-        "--workspace-roster": chosen === undefined ? undefined : box?.width,
+        "--workspace-roster":
+          chosen === undefined && !inbox ? undefined : box?.width,
       }}
       className="
         grid min-h-0 flex-1 grid-cols-1
@@ -210,7 +216,7 @@ export function PaneColumns({
           role="separator"
           tabIndex={0}
           aria-orientation="vertical"
-          aria-label="Resize bot list"
+          aria-label={inbox ? "Resize Inbox" : "Resize bot list"}
           aria-controls={rosterId}
           aria-valuenow={box?.width}
           aria-valuemin={box?.min}
