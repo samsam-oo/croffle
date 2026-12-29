@@ -51,7 +51,7 @@ const WRAPPERS: [(&str, &str); 9] = [
 impl Chat {
     /// Names the unnamed chat `session` in the background if the committed
     /// `user` event at cursor `user`, sent by `device`, is its first with
-    /// text. `opening` is that message without a group's leading mentions.
+    /// text. `opening` is that message without its leading mentions.
     pub(super) fn name_later(&self, device: i64, session: i64, user: i64, opening: &str) {
         let opening = opening.trim();
         if opening.is_empty() {

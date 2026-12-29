@@ -1,28 +1,39 @@
-//! Who answers a message in a group chat.
+//! Who answers a message in a chat.
 //!
-//! A group is a session whose `members` lists 2 to 64 bots, its lead
-//! (`sessions.bot_id`) among them; a direct chat has none. A message is
-//! addressed when it starts, after leading whitespace, with one or
-//! more whitespace-separated mentions, each followed by whitespace or the
-//! end: `@Name` addresses the member of that exact (case-sensitive) name,
-//! the longest name when several match; `@#<bot ID>` the member with that
-//! ID; and `@all` (exactly, lowercase) every member, the lead first, so a
-//! member named `all`, or a name `all` followed by whitespace begins, is
-//! reached by ID. Every addressed member answers once, in order of first
-//! mention. A leading mention that names no member, or names two members
-//! alike, is `Invalid`; a mention after the first other word is just text.
-//! The text after the mentions is what each member is asked: a node command
-//! in it is parsed and approved as in a direct chat, while the stored
-//! message keeps the mentions.
+//! A direct chat has one bot of its own (`sessions.bot_id`); a group is a
+//! session whose `members` lists 2 to 64 bots, its lead (the same column)
+//! among them. A message may also name any other bot of the account, a
+//! *guest*, which answers that message in the chat without joining it.
 //!
-//! A message that starts with no mention goes to the lead.
+//! A message is addressed when it starts, after leading whitespace, with one
+//! or more whitespace-separated mentions, each followed by whitespace or the
+//! end: `@Name` addresses the bot of that exact (case-sensitive) name, the
+//! longest name of all when several match, and between bots of that name the
+//! chat's own one; `@#<bot ID>` the bot with that ID; and `@all` (exactly,
+//! lowercase) every member of a group, the lead first, so a bot named `all`,
+//! or a name `all` followed by whitespace begins, is reached by ID. A mention
+//! names nobody when no name matches, or the longest one is that of several
+//! own bots, or of no own bot and several others. Every addressed bot answers
+//! once, in order of first mention, but a direct chat's own bot always comes
+//! first. A mention after the first other word is just text. The text after
+//! the mentions is what each bot is asked: a node command in it is parsed and
+//! approved as in the bot's own chat, while the stored message keeps the
+//! mentions.
+//!
+//! In a group a leading mention that names nobody is `Invalid`. A direct
+//! chat refuses none: there its leading mentions end at the first `@` that
+//! names nobody, `@all` included, and the rest is the message. What an app
+//! connected to a direct chat takes part in has no mentions at all: a message
+//! it sends, and any in its own chat (`sessions.connected_app`).
+//!
+//! A message that names nobody goes to the lead or the direct chat's bot.
 //!
 //! A member that alone answers a message brings other members in for it
 //! once ([`brought_in`]): those its successful reply mentions when it
 //! starts the same way, followed by a nonblank question, and those it
 //! called with `/room call` while it ran ([`crate::ai::tools::Calls`]).
 //! Any other reply text, a mention of no single member included, is just
-//! text.
+//! text. A reply never names a guest, and a guest brings in nobody.
 
 use sqlx::PgPool;
 
@@ -30,53 +41,63 @@ use crate::Fault;
 
 /// Whom a message is for, as [`responder`] finds.
 pub(super) struct Responder<'a> {
-    /// The distinct bots it addresses, in order and never empty: a direct
-    /// chat's own bot, a group's named members, or its lead alone for an
-    /// unaddressed message.
+    /// The distinct bots it addresses, in order and never empty: the named
+    /// ones, a direct chat's own bot first, or the chat's own bot or lead
+    /// alone for an unaddressed message.
     pub(super) bots: Vec<i64>,
     /// What they are asked: the text after its leading mentions, or all of
     /// it without one.
     pub(super) command: &'a str,
-    /// Whether the chat is a group.
-    pub(super) group: bool,
+    /// Those of `bots` that are guests.
+    pub(super) guests: Vec<i64>,
+    /// Whether each of `bots` answers with its own saved model alone: in a
+    /// group, and wherever a guest is named.
+    pub(super) own_models: bool,
     /// Whether the chat still waits for an automatic title.
     pub(super) unnamed: bool,
 }
 
-/// Whether `text` starts as a group message or reply with mentions does.
+/// Whether `text` starts as a message or reply with mentions does.
 pub(crate) fn mentions(text: &str) -> bool {
     text.trim_start().starts_with('@')
 }
 
-/// Whom `text` in `session` is for. `Invalid` for an unknown session, one
-/// that only holds a channel conversation, or a leading mention that
-/// addresses no single member.
+/// Whom `text` in `session` is for; `app` when a connected app sent it.
+/// `Invalid` for an unknown session, one that only holds a channel
+/// conversation, or in a group a leading mention that names nobody.
 pub(super) async fn responder<'a>(
     pool: &PgPool,
     session: i64,
     text: &'a str,
+    app: bool,
 ) -> Result<Responder<'a>, Fault> {
-    let (lead, members, unnamed): (i64, Vec<i64>, bool) = sqlx::query_as(
-        "SELECT bot_id, members, auto_title FROM croffle.sessions \
+    let (lead, members, unnamed, app_chat): (i64, Vec<i64>, bool, bool) = sqlx::query_as(
+        "SELECT bot_id, members, auto_title, connected_app FROM croffle.sessions \
          WHERE id = $1 AND NOT channel_only",
     )
     .bind(session)
     .fetch_optional(pool)
     .await?
     .ok_or(Fault::Invalid)?;
-    if members.is_empty() || !mentions(text) {
-        return Ok(Responder {
-            bots: vec![lead],
-            command: text,
-            group: !members.is_empty(),
-            unnamed,
-        });
+    let (mut bots, command) = if mentions(text) && !app && !app_chat {
+        let names: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM croffle.bots")
+            .fetch_all(pool)
+            .await?;
+        let names = names.iter().map(|(id, name)| (*id, name.as_str()));
+        Roster::new(lead, &members, names).addressed(text)?
+    } else {
+        (Vec::new(), text)
+    };
+    if bots.is_empty() {
+        bots.push(lead);
     }
-    let (bots, command) = targets(text, lead, &named(pool, &members).await?)?;
+    let mut guests = bots.clone();
+    guests.retain(|id| *id != lead && !members.contains(id));
     Ok(Responder {
+        own_models: !members.is_empty() || !guests.is_empty(),
         bots,
         command,
-        group: true,
+        guests,
         unnamed,
     })
 }
@@ -150,7 +171,16 @@ fn brought_in_among(
     lead: i64,
     named: &[(i64, String)],
 ) -> Vec<i64> {
-    let mut ids = match targets(reply, lead, named) {
+    let members = Roster {
+        lead,
+        group: true,
+        own: named
+            .iter()
+            .map(|(id, name)| (*id, name.as_str()))
+            .collect(),
+        others: Vec::new(),
+    };
+    let mut ids = match members.addressed(reply) {
         Ok((ids, question)) if !question.trim().is_empty() => ids,
         _ => Vec::new(),
     };
@@ -163,84 +193,126 @@ fn brought_in_among(
     ids
 }
 
-/// The members of the group `named` (each member's ID and name, `lead`
-/// among them) that the leading mentions of `text` address, as the module
-/// docs describe, with the text after them; none without a mention.
-pub(super) fn targets<'a>(
-    text: &'a str,
+/// The bots a mention in one chat may name, each with its ID and name.
+pub(super) struct Roster<'n> {
     lead: i64,
-    named: &[(i64, String)],
-) -> Result<(Vec<i64>, &'a str), Fault> {
-    let mut rest = text.trim_start();
-    let mut ids: Vec<i64> = Vec::new();
-    let mut add = |id: i64| {
-        if !ids.contains(&id) {
-            ids.push(id);
+    group: bool,
+    /// The members of a group, or the one bot of a direct chat.
+    own: Vec<(i64, &'n str)>,
+    /// The guests the chat may get.
+    others: Vec<(i64, &'n str)>,
+}
+
+impl<'n> Roster<'n> {
+    /// For the chat of `lead` and, in a group, `members`; `names` are those
+    /// of every bot of the account.
+    pub(super) fn new(
+        lead: i64,
+        members: &[i64],
+        names: impl IntoIterator<Item = (i64, &'n str)>,
+    ) -> Self {
+        let place = |id: i64| match members {
+            [] => (id == lead).then_some(0),
+            members => members.iter().position(|member| *member == id),
+        };
+        let (mut own, others): (Vec<_>, Vec<_>) =
+            names.into_iter().partition(|(id, _)| place(*id).is_some());
+        own.sort_by_key(|(id, _)| place(*id));
+        Self {
+            lead,
+            group: !members.is_empty(),
+            own,
+            others,
         }
-    };
-    while let Some(mention) = rest.strip_prefix('@') {
-        let (addressed, after) = addressee(mention, named).ok_or(Fault::Invalid)?;
-        match addressed {
-            Addressed::All => {
-                add(lead);
-                named.iter().for_each(|(id, _)| add(*id));
-            }
-            Addressed::One(id) => add(id),
-        }
-        rest = after.trim_start();
     }
-    Ok((ids, rest))
+
+    /// The bots that the leading mentions of `text` address, as the module
+    /// docs describe, with the text after them: none, with all of `text`,
+    /// when it names nobody. Only a group refuses a leading mention.
+    pub(super) fn addressed<'a>(&self, text: &'a str) -> Result<(Vec<i64>, &'a str), Fault> {
+        let mut rest = text.trim_start();
+        let mut ids: Vec<i64> = Vec::new();
+        let mut add = |id: i64| {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        };
+        while let Some(mention) = rest.strip_prefix('@') {
+            let after = match self.addressee(mention) {
+                Some((Addressed::All, after)) if self.group => {
+                    add(self.lead);
+                    self.own.iter().for_each(|(id, _)| add(*id));
+                    after
+                }
+                Some((Addressed::One(id), after)) => {
+                    add(id);
+                    after
+                }
+                _ if self.group => return Err(Fault::Invalid),
+                _ => break,
+            };
+            rest = after.trim_start();
+        }
+        if ids.is_empty() {
+            return Ok((ids, text));
+        }
+        if !self.group {
+            // Its turn alone resumes and stores the chat's provider session.
+            ids.sort_by_key(|id| *id != self.lead);
+        }
+        Ok((ids, rest))
+    }
+
+    /// Whom `mention` (text after a leading `@`) addresses, and the text
+    /// after the mention.
+    fn addressee<'a>(&self, mention: &'a str) -> Option<(Addressed, &'a str)> {
+        let ends = |rest: &str| rest.chars().next().is_none_or(char::is_whitespace);
+        if let Some(rest) = mention.strip_prefix("all").filter(|rest| ends(rest)) {
+            return Some((Addressed::All, rest));
+        }
+        if let Some(digits) = mention.strip_prefix('#') {
+            let len = digits
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(digits.len());
+            if len > 0 && ends(&digits[len..]) {
+                let id: i64 = digits[..len].parse().ok()?;
+                return self
+                    .own
+                    .iter()
+                    .chain(&self.others)
+                    .any(|(bot, _)| *bot == id)
+                    .then_some((Addressed::One(id), &digits[len..]));
+            }
+        }
+        // The longest name among `bots` with the bots that have it.
+        let longest = |bots: &[(i64, &str)]| {
+            let mut best: (usize, Vec<i64>) = (0, Vec::new());
+            for (id, name) in bots {
+                if name.len() < best.0.max(1) || !mention.strip_prefix(name).is_some_and(ends) {
+                    continue;
+                }
+                if name.len() > best.0 {
+                    best = (name.len(), Vec::new());
+                }
+                best.1.push(*id);
+            }
+            best
+        };
+        let (own, others) = (longest(&self.own), longest(&self.others));
+        let (len, ids) = if others.0 > own.0 { others } else { own };
+        match ids.as_slice() {
+            [id] => Some((Addressed::One(*id), &mention[len..])),
+            _ => None,
+        }
+    }
 }
 
 /// Whom one mention addresses.
 #[derive(Debug, PartialEq)]
 enum Addressed {
-    /// `@all`: every member.
+    /// `@all`: every member of a group.
     All,
     One(i64),
-}
-
-/// Whom `mention` (text after a leading `@`) addresses, and the text after
-/// the mention.
-fn addressee<'a>(mention: &'a str, members: &[(i64, String)]) -> Option<(Addressed, &'a str)> {
-    let ends = |rest: &str| rest.chars().next().is_none_or(char::is_whitespace);
-    if let Some(rest) = mention.strip_prefix("all").filter(|rest| ends(rest)) {
-        return Some((Addressed::All, rest));
-    }
-    if let Some(digits) = mention.strip_prefix('#') {
-        let len = digits
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(digits.len());
-        if len > 0 && ends(&digits[len..]) {
-            let id: i64 = digits[..len].parse().ok()?;
-            return members
-                .iter()
-                .any(|(member, _)| *member == id)
-                .then_some((Addressed::One(id), &digits[len..]));
-        }
-    }
-    let mut best: Option<(usize, i64)> = None;
-    let mut tied = false;
-    for (id, name) in members {
-        let Some(rest) = mention.strip_prefix(name.as_str()) else {
-            continue;
-        };
-        if name.is_empty() || !ends(rest) {
-            continue;
-        }
-        match best {
-            Some((longest, _)) if longest > name.len() => {}
-            Some((longest, _)) if longest == name.len() => tied = true,
-            _ => {
-                best = Some((name.len(), *id));
-                tied = false;
-            }
-        }
-    }
-    match best {
-        Some((len, id)) if !tied => Some((Addressed::One(id), &mention[len..])),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -260,15 +332,111 @@ mod tests {
         ]
     }
 
+    fn addressee(mention: &str) -> Option<(Addressed, &str)> {
+        let named = members();
+        let names = named.iter().map(|(id, name)| (*id, name.as_str()));
+        Roster::new(1, &[3, 1, 2, 4, 5, 6, 7], names).addressee(mention)
+    }
+
     fn id(mention: &str) -> Option<i64> {
-        match addressee(mention, &members()) {
+        match addressee(mention) {
             Some((Addressed::One(id), _)) => Some(id),
             _ => None,
         }
     }
 
     fn to(text: &str) -> Result<(Vec<i64>, &str), Fault> {
-        targets(text, 1, &members())
+        let named = members();
+        let names = named.iter().map(|(id, name)| (*id, name.as_str()));
+        Roster::new(1, &[3, 1, 2, 4, 5, 6, 7], names).addressed(text)
+    }
+
+    /// Every bot of an account, in no useful order.
+    const ACCOUNT: [(i64, &str); 11] = [
+        (9, "Scout"),
+        (3, "Bea"),
+        (1, "Al"),
+        (4, "Bea"),
+        (5, "Bea Two"),
+        (6, "Twin"),
+        (7, "Twin"),
+        (8, "all"),
+        (2, "가나"),
+        (10, "가나 다"),
+        (11, "Scout"),
+    ];
+
+    /// `text` in the direct chat of bot 1, `Al`.
+    fn direct(text: &str) -> (Vec<i64>, &str) {
+        Roster::new(1, &[], ACCOUNT)
+            .addressed(text)
+            .expect("a direct chat refuses nothing")
+    }
+
+    /// `text` in the group of bots 9 (`Scout`), its lead, 1, and 3 (`Bea`).
+    fn group(text: &str) -> Result<(Vec<i64>, &str), Fault> {
+        Roster::new(9, &[1, 9, 3], ACCOUNT).addressed(text)
+    }
+
+    #[test]
+    fn a_direct_chat_names_its_own_bot_first_and_any_guest() {
+        for (text, bots, command) in [
+            ("@Bea Two hi", vec![5], "hi"),
+            ("@#4 hi", vec![4], "hi"),
+            ("  @가나 다\u{3000}안녕", vec![10], "안녕"),
+            ("@가나 안녕", vec![2], "안녕"),
+            ("@#4 @가나 @Al 같이 봐줘", vec![1, 4, 2], "같이 봐줘"),
+            ("@가나 @#4 @가나 hi @Al", vec![2, 4], "hi @Al"),
+            ("@Al hi", vec![1], "hi"),
+            ("@가나 /run ls", vec![2], "/run ls"),
+            ("@가나", vec![2], ""),
+        ] {
+            assert_eq!(direct(text), (bots, command), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_direct_chat_reads_what_names_nobody_as_text() {
+        for text in [
+            "hi @가나",
+            " @Zed hi",
+            "@",
+            "@ hi",
+            "@Bea hi",
+            "@Twin hi",
+            "@가나다 hi",
+            "@#99 hi",
+            "@all hi",
+            "@all @가나 hi",
+        ] {
+            assert_eq!(direct(text), (vec![], text), "{text:?}");
+        }
+        // The mentions before it still count.
+        assert_eq!(direct("@가나  @Zed hi"), (vec![2], "@Zed hi"));
+        assert_eq!(direct("@가나 @all hi"), (vec![2], "@all hi"));
+        assert_eq!(direct("@가나 @Twin @Al"), (vec![2], "@Twin @Al"));
+        assert_eq!(direct("@#8 hi"), (vec![8], "hi"));
+    }
+
+    #[test]
+    fn a_group_names_guests_beside_its_members() {
+        assert_eq!(group("@가나 다 hi"), Ok((vec![10], "hi")));
+        assert_eq!(group("@가나 @Al hi"), Ok((vec![2, 1], "hi")));
+        // One member has the name, whatever guests have it.
+        assert_eq!(group("@Bea hi"), Ok((vec![3], "hi")));
+        assert_eq!(group("@Scout hi"), Ok((vec![9], "hi")));
+        // A guest's longer name still wins, and never joins `@all`.
+        assert_eq!(group("@Bea Two hi"), Ok((vec![5], "hi")));
+        assert_eq!(group("@all hi"), Ok((vec![9, 1, 3], "hi")));
+        assert_eq!(group("@#4 @all hi"), Ok((vec![4, 9, 1, 3], "hi")));
+        for text in ["@Twin hi", "@Al @Zed hi", "@가나다 hi", "@#99", "@ hi"] {
+            assert_eq!(group(text), Err(Fault::Invalid), "{text:?}");
+        }
+        // Two members of the name name nobody, also beside no guest.
+        assert_eq!(
+            Roster::new(3, &[3, 4], ACCOUNT).addressed("@Bea hi"),
+            Err(Fault::Invalid)
+        );
     }
 
     #[test]
@@ -282,7 +450,7 @@ mod tests {
         assert_eq!(id(" Al"), None);
         assert_eq!(id("가나\u{3000}안녕"), Some(7));
         assert_eq!(
-            addressee("Al Bo what?", &members()),
+            addressee("Al Bo what?"),
             Some((Addressed::One(2), " what?"))
         );
     }
@@ -300,13 +468,10 @@ mod tests {
 
     #[test]
     fn reserved_all_beats_names_it_begins() {
-        assert_eq!(addressee("all", &members()), Some((Addressed::All, "")));
-        assert_eq!(
-            addressee("all x hi", &members()),
-            Some((Addressed::All, " x hi"))
-        );
+        assert_eq!(addressee("all"), Some((Addressed::All, "")));
+        assert_eq!(addressee("all x hi"), Some((Addressed::All, " x hi")));
         assert_eq!(id("All hi"), None);
-        assert_eq!(addressee("allx hi", &members()), None);
+        assert_eq!(addressee("allx hi"), None);
     }
 
     #[test]

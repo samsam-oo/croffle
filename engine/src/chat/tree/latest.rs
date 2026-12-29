@@ -6,7 +6,7 @@
 //! one message: it has the cursor, sender, and time of its `assistant` event
 //! and the start of the whole reply as text. A typed node action is cut right
 //! after its verb and node, so that what was typed for a node stays out of
-//! the list; a group's leading mentions stay. Images the AI shows count as a
+//! the list; leading mentions stay. Images the AI shows count as a
 //! message of kind `assistant` with their caption, if any, as text; the end
 //! of their reply takes over only if the reply has text.
 
@@ -144,14 +144,13 @@ fn without_arguments<'a>(
     members: &[i64],
     names: &HashMap<i64, String>,
 ) -> &'a str {
-    let command = if members.is_empty() || !room::mentions(text) {
-        text
+    let command = if room::mentions(text) {
+        let names = names.iter().map(|(id, name)| (*id, name.as_str()));
+        room::Roster::new(lead, members, names)
+            .addressed(text)
+            .map_or(text, |(_, command)| command)
     } else {
-        let named: Vec<(i64, String)> = members
-            .iter()
-            .filter_map(|id| Some((*id, names.get(id)?.clone())))
-            .collect();
-        room::targets(text, lead, &named).map_or(text, |(_, command)| command)
+        text
     };
     if risk::parse_node(command).is_none() {
         return text;
@@ -210,7 +209,9 @@ mod tests {
             ("/say slack hi", direct, "/say slack hi"),
             ("why /run ls?", direct, "why /run ls?"),
             ("@Al why /run ls?", group, "@Al why /run ls?"),
-            ("@Al /run ls", direct, "@Al /run ls"),
+            ("@Al /run ls", direct, "@Al /run"),
+            ("@Al Bo /run ls", direct, "@Al Bo /run"),
+            ("@Zed /run ls", direct, "@Zed /run ls"),
         ] {
             assert_eq!(
                 without_arguments(text, 1, members, &names),

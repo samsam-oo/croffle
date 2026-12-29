@@ -164,8 +164,19 @@
 //! (`@Name`, `@#<bot ID>`, or `@all` for every member, lead first), or else
 //! its lead, as the `room` module describes; a mention in that prefix that
 //! addresses no single member is `Invalid` before anything is stored. Each
-//! turn's events carry its answering member as `bot_id`; the `user` event
-//! carries the first addressed member and keeps the mentions.
+//! turn's events carry its answering bot as `bot_id`; the `user` event
+//! carries the first addressed one and keeps the mentions.
+//!
+//! In a group and in a direct chat alike such a mention may also name any
+//! other bot of the account, a *guest*. It answers that one message like a
+//! member addressed there, in a turn of its own under its own model, tools
+//! and approval settings, and stays outside the chat: it brings in nobody,
+//! and nothing that starts later on its own may be left for it
+//! ([`tools`]). Everything below about members addressed by a message holds
+//! for guests as well. In a direct chat the chat's own bot answers only when
+//! it is named too, and then its turn is the first of the batch, since only
+//! `ai_turn` continues the chat's provider session. The own bot's next turn
+//! is told what it missed (module `ai::group`).
 //!
 //! A message for one member is taken as that member's own bot would take it
 //! in a direct chat: the text after the mentions is parsed as
@@ -174,7 +185,8 @@
 //!
 //! Every member always answers with its own saved model, account, effort,
 //! and Fast mode, whoever brings it in: a model override in any group
-//! message is `Invalid` before anything is stored.
+//! message, or one that names a guest, is `Invalid` before anything is
+//! stored.
 //!
 //! A message that addresses several members is answered by all of them at
 //! once. It is plain chat for each of them: a node action in it is
@@ -574,12 +586,13 @@ impl Chat {
     /// model, effort, or Fast mode of the bot's first step for this turn
     /// only, as the [`crate::ai`] module describes; it is never stored.
     ///
-    /// In a group chat the addressed member, or without a leading mention
-    /// the lead, answers (see the module docs), exactly as its own bot
-    /// would in a direct chat; several members answer concurrently, and
-    /// this returns once all of them ended. A leading `@` that addresses no
-    /// single member is `Invalid`, and so is a node action in a message to
-    /// several members, or any `model`: each member keeps its saved one.
+    /// The bots its leading mentions address answer, or without one the
+    /// chat's own bot or lead (see the module docs), each exactly as it
+    /// would in its own direct chat; several answer concurrently, and this
+    /// returns once all of them ended. In a group a leading `@` that
+    /// addresses no single bot is `Invalid`. So are a node action in a
+    /// message to several bots, and any `model` in a group or for a guest:
+    /// each bot keeps its saved one.
     ///
     /// Credential-shaped text is `Invalid` and never stored.
     pub async fn send(
@@ -595,15 +608,17 @@ impl Chat {
         let Responder {
             bots,
             command,
-            group,
+            guests,
+            own_models,
             unnamed,
-        } = room::responder(&self.pool, session, text).await?;
-        let request = parse(&bots, command, group, model)?;
+        } = room::responder(&self.pool, session, text, false).await?;
+        let request = parse(&bots, command, own_models, model)?;
         let lease = Lease::acquire(&self.pool, session, None).await?;
         let turn = Turn {
             device,
             session,
             bots,
+            guests,
             text,
             uploads: &[],
             command,
@@ -699,10 +714,11 @@ impl Chat {
         let Responder {
             bots,
             command,
-            group,
+            guests,
+            own_models,
             unnamed,
-        } = room::responder(&self.pool, session, text).await?;
-        let request = parse(&bots, command, group, model)?;
+        } = room::responder(&self.pool, session, text, connection.is_some()).await?;
+        let request = parse(&bots, command, own_models, model)?;
         if request.is_some() && !uploads.is_empty() {
             return Err(Fault::Invalid);
         }
@@ -765,6 +781,7 @@ impl Chat {
             device,
             session,
             bots,
+            guests,
             text,
             uploads,
             command,
@@ -850,6 +867,7 @@ impl Chat {
             device,
             session,
             bots,
+            guests,
             text,
             uploads,
             command,
@@ -874,6 +892,7 @@ impl Chat {
         // Locks the session row before the event log, like every writer of
         // a turn's ending.
         close_open(&mut tx, session).await?;
+        hold_guests(&mut tx, &guests).await?;
         let approval_id = if risky {
             sqlx::query_scalar(
                 "INSERT INTO croffle.approvals (session_id, requested_by, action) \
@@ -903,7 +922,8 @@ impl Chat {
             if unnamed && asked.is_none() {
                 self.name_later(device, session, user, command);
             }
-            let calls = tools::Calls::default();
+            // A guest brings in nobody, nor do several bots.
+            let calls = (bots.len() == 1 && guests.is_empty()).then(tools::Calls::default);
             let images = pictures(&self.pool, user, uploads).await;
             // Each turn checks the device before its adapter starts.
             let batch: Vec<Running<'_>> = bots
@@ -919,7 +939,7 @@ impl Chat {
                     app_chat: connection.is_none(),
                     model,
                     channels,
-                    calls: (bots.len() == 1).then_some(&calls),
+                    calls: calls.as_ref(),
                     connection,
                 })
                 .collect();
@@ -930,7 +950,7 @@ impl Chat {
             drop(recorded);
             if let [running] = batch.as_slice() {
                 let ending = self.reply_with(running, steering.pop().flatten()).await?;
-                if let Ending::Reply(reply) = &ending {
+                if let (Ending::Reply(reply), Some(calls)) = (&ending, &calls) {
                     let called = calls.called();
                     self.follow_up(running, user, reply, &called, lease).await?;
                 }
@@ -1633,8 +1653,8 @@ impl Chat {
     /// Approves or denies a pending approval on behalf of any active device.
     /// The first decision wins; later ones get `Conflict`. Returns the
     /// action to dispatch when a chat command is approved. The decision and
-    /// the action belong to the bot that asked for the approval, in a group
-    /// the answering member and never the lead in its place; an approval
+    /// the action belong to the bot that asked for the approval, the
+    /// answering member or guest and never the lead in its place; an approval
     /// of a direct chat without that record belongs to the chat's bot.
     ///
     /// An approval of an AI tool call is decided only while its turn runs
@@ -1855,7 +1875,7 @@ async fn fail_open(
     .execute(&mut **tx)
     .await?;
     for turn in std::iter::once(first).chain(parallel) {
-        // The turn's own bot: in a group, the member that was answering.
+        // The turn's own bot: in a group or for a guest, the one answering.
         let (actor, bot): (i64, i64) =
             sqlx::query_as("SELECT actor_id, bot_id FROM croffle.events WHERE cursor = $1")
                 .bind(turn)
@@ -2022,18 +2042,36 @@ async fn start_turns(
     Ok(turns)
 }
 
+/// Keeps the `guests` of a message from being deleted while `tx` starts
+/// their turns; `Invalid` when one is gone. Unlike a member, a guest does not
+/// take the chat along when it is deleted.
+async fn hold_guests(tx: &mut Transaction<'_, Postgres>, guests: &[i64]) -> Result<(), Fault> {
+    if guests.is_empty() {
+        return Ok(());
+    }
+    let held = sqlx::query("SELECT id FROM croffle.bots WHERE id = ANY ($1) FOR KEY SHARE")
+        .bind(guests)
+        .execute(&mut **tx)
+        .await?;
+    if held.rows_affected() == guests.len() as u64 {
+        Ok(())
+    } else {
+        Err(Fault::Invalid)
+    }
+}
+
 /// The node action `command` asks the addressed `bots` for. A message to
 /// several bots is plain chat for each of them: a node action in it is
-/// `Invalid`, so that it never runs once per bot. So is any `model` in a
-/// `group`, whose members always answer with their own saved models.
+/// `Invalid`, so that it never runs once per bot. So is any `model` where
+/// the bots answer with their `own_models`.
 fn parse<'a>(
     bots: &[i64],
     command: &'a str,
-    group: bool,
+    own_models: bool,
     model: Option<&ModelOverride>,
 ) -> Result<Option<risk::Request<'a>>, Fault> {
     let request = risk::parse_node(command);
-    if (bots.len() > 1 && request.is_some()) || (group && model.is_some()) {
+    if (bots.len() > 1 && request.is_some()) || (own_models && model.is_some()) {
         return Err(Fault::Invalid);
     }
     Ok(request)
@@ -2073,16 +2111,18 @@ impl<'a> Message<'a> {
 struct Turn<'a> {
     device: i64,
     session: i64,
-    /// The distinct bots that answer, in order, never empty: the chat's
-    /// bot, or a group's addressed members or else its lead. Several only
-    /// for plain chat.
+    /// The distinct bots that answer, in order, never empty: the addressed
+    /// ones, or else the chat's own bot or lead. Several only for plain
+    /// chat.
     bots: Vec<i64>,
+    /// Those of `bots` that are no part of the chat.
+    guests: Vec<i64>,
     /// The message as stored and answered by the AI; empty only with
     /// `uploads`.
     text: &'a str,
     /// IDs of the images uploaded for it; none with a node action.
     uploads: &'a [String],
-    /// `text` without a group's leading mentions: what a node action and
+    /// `text` without its leading mentions: what a node action and
     /// its approval carry.
     command: &'a str,
     request: Option<risk::Request<'a>>,

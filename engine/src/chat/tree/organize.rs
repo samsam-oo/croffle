@@ -563,7 +563,8 @@ async fn messages(
 }
 
 /// Both excerpts and keywords use only what remains after leading mentions.
-/// Skip commands and messages with a credential anywhere in the full text.
+/// Skip commands, also behind a mention of a bot that is gone, and messages
+/// with a credential anywhere in the full text.
 fn eligible<'a>(
     text: &'a str,
     lead: i64,
@@ -573,21 +574,15 @@ fn eligible<'a>(
     let space = |c: char| c.is_whitespace() || c.is_control();
     let mut said = text.trim_start_matches(space);
     if room::mentions(said) {
-        let members = if members.is_empty() {
-            std::slice::from_ref(&lead)
-        } else {
-            members
-        };
-        let named: Vec<(i64, String)> = members
-            .iter()
-            .filter_map(|id| Some((*id, names.get(id)?.clone())))
-            .collect();
-        said = room::targets(said, lead, &named)
+        let names = names.iter().map(|(id, name)| (*id, name.as_str()));
+        said = room::Roster::new(lead, members, names)
+            .addressed(said)
             .ok()?
             .1
             .trim_start_matches(space);
     }
-    (!said.is_empty() && !said.starts_with('/') && guard::check(text).is_ok()).then_some(said)
+    (!said.is_empty() && !said.starts_with(['/', '@']) && guard::check(text).is_ok())
+        .then_some(said)
 }
 
 impl Candidate {
@@ -1105,6 +1100,9 @@ Chats:
             ("/computer says no", direct, None),
             ("@Al Bo /run ls", group, None),
             ("@Al /run ls", direct, None),
+            ("@Al Bo plan it", direct, Some("plan it")),
+            ("@Al Bo /run ls", direct, None),
+            ("@Gone /run ls", direct, None),
             ("\u{1}@Al Bo /run ls", group, None),
             ("@all\n@#2 /read@3 a", group, None),
             ("@Gone /run ls", group, None),
