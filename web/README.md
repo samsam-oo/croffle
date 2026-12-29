@@ -89,7 +89,9 @@ Changing your own bot's photo or
 [drawn picture](../docs/adr/0307-customize-a-bots-picture.md) (proposed)
 updates its avatar in chat lists, headers, replies and bot pickers. Both
 stay in your workspace, even when you share the bot with a friend or bring
-it into an independent room.
+it into an independent room. The drawn picture shows
+[what the bot is doing](../docs/adr/0328-bots-show-how-they-feel.md) (proposed)
+and moves in the chat header, beside the reply being written and in the profile.
 
 Only the owner and admins can find or open `/settings/members` and
 `/settings/federation` under **Settings → Administration**. Federation

@@ -1,8 +1,10 @@
 import { useRef } from "react";
 import { cn } from "../../ui";
-import { botFigure } from "./botFigure";
+import { botFigure, figureWords } from "./botFigure";
 import { useBotPicture } from "./BotPictures";
-import { useBitmap } from "./figureBitmap";
+import { useBitmap, type BitmapSize } from "./figureBitmap";
+import { LiveFigure } from "./LiveFigure";
+import type { Mood } from "./mood";
 
 /**
  * A bot's own photo when available, otherwise its name's own pastry with what
@@ -11,6 +13,8 @@ import { useBitmap } from "./figureBitmap";
 export function BotAvatar({
   name,
   botId,
+  mood = "idle",
+  alive = false,
   photo,
   look,
   size = "md",
@@ -18,6 +22,10 @@ export function BotAvatar({
   readonly name: string;
   /** Only the paired user's own bot, never a remote room member's ID. */
   readonly botId?: number | undefined;
+  /** What the drawn face shows, and whether it moves; a photo does neither. */
+  readonly mood?: Mood;
+  /** For the one or two that matter: each is a hundred elements. */
+  readonly alive?: boolean;
   /**
    * Only an inline JPEG from the paired engine or the profile editor. With
    * this or `look`, the avatar shows just these and not the bot's own.
@@ -37,17 +45,8 @@ export function BotAvatar({
   );
   const picture = photo ?? own.photo;
   const drawn = picture === "";
-  const src = useBitmap(
-    drawn
-      ? botFigure(
-          name,
-          size === "sm" ? "low" : size === "xl" ? "high" : "medium",
-          look ?? own.look,
-        )
-      : `data:image/jpeg;base64,${picture}`,
-    // The largest stands alone on a page that rests.
-    drawn && size !== "xl" ? size : undefined,
-  );
+  const detail = size === "sm" ? "low" : size === "xl" ? "high" : "medium";
+  const parts = look ?? own.look;
   return (
     <span
       ref={target}
@@ -73,12 +72,39 @@ export function BotAvatar({
           `,
       )}
     >
-      {/* The row or button around it is what a press or a drag is for. */}
-      <img
-        alt=""
-        src={src}
-        className="pointer-events-none h-full w-full object-cover"
-      />
+      {drawn && alive ? (
+        <LiveFigure
+          words={figureWords(name, parts)}
+          detail={detail}
+          mood={mood}
+        />
+      ) : (
+        <Still
+          src={
+            drawn
+              ? botFigure(name, detail, parts, mood)
+              : `data:image/jpeg;base64,${picture}`
+          }
+          size={drawn ? size : undefined}
+        />
+      )}
     </span>
+  );
+}
+
+function Still({
+  src,
+  size,
+}: {
+  readonly src: string;
+  readonly size: BitmapSize | undefined;
+}) {
+  // The row or button around it is what a press or a drag is for.
+  return (
+    <img
+      alt=""
+      src={useBitmap(src, size)}
+      className="pointer-events-none h-full w-full object-cover"
+    />
   );
 }

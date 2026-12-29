@@ -181,7 +181,9 @@ async fn a_look_versions_the_profile_and_stays_until_a_save_changes_it() {
     assert_eq!(bare["photo"], PHOTO);
     assert_eq!(bare["soul"]["version"], 4);
 
-    let longest = ["a", "b", "c", "d", "e"].map(|c| c.repeat(16)).join(" ");
+    let longest = ["a", "b", "c", "d", "e", "f"]
+        .map(|c| c.repeat(16))
+        .join(" ");
     save["version"] = json!(4);
     save["look"] = json!(longest);
     let longest_saved = ok(post(&harness, &key, &save.to_string()).await);
@@ -295,7 +297,8 @@ async fn malformed_or_unauthorized_profiles_do_not_change_identity() {
         ("look", "beret  scarf".to_owned()),
         ("look", "beret\nscarf".to_owned()),
         ("look", "beret scarf beret".to_owned()),
-        ("look", "a b c d e f".to_owned()),
+        ("look", "a b c d e a".to_owned()),
+        ("look", "a b c d e f g".to_owned()),
         ("look", "a".repeat(17)),
         ("metadata", "extra".to_owned()),
     ] {

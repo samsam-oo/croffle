@@ -1,6 +1,5 @@
 import { ChevronDown, ChevronRight, CircleAlert } from "lucide-react";
 import {
-  Fragment,
   memo,
   useCallback,
   useContext,
@@ -87,12 +86,14 @@ import { FieldDock } from "./MessageField";
 import { MessageRow, Sender } from "./MessageRow";
 import { MessageSkeleton } from "./MessageSkeleton";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
+import { FaceContext, facesOf, RESTING, type Face } from "./moods";
 import { NoticeStack, type Place } from "./NoticeStack";
 import { Outcome } from "./Outcome";
 import { PlainText } from "./PlainText";
 import { ReceiptTime } from "./ReceiptTime";
 import { Receipts } from "./receipts";
 import { Reply } from "./Reply";
+import { RowAvatar } from "./RowAvatar";
 import type { ChatHistories } from "./histories";
 import { ImageGallery } from "./ImageGallery";
 import { GroupLeads, RowGroups, rowsOf, type RowView } from "./rows";
@@ -113,6 +114,7 @@ import { useLatestRows } from "./useLatestRows";
 import { useLogPages } from "./useLogPages";
 import { askKey, useMessageLog } from "./useMessageLog";
 import { useMessageActions } from "./useMessageActions";
+import { useMoods } from "./useMoods";
 import { UserMessage } from "./UserMessage";
 
 /**
@@ -134,6 +136,7 @@ const activityStates: Readonly<
 
 const NONE_CLIPPED: ReadonlySet<string> = new Set();
 const NO_SHOTS: ReadonlyMap<string, Shot> = new Map();
+const NO_FACES: ReadonlyMap<string, Face> = new Map();
 const NONE_SENT: readonly PendingSend[] = [];
 
 /** The message a link asked for, or none, as this chat last opened it. */
@@ -667,7 +670,7 @@ const Entry = memo(function Entry({
           start={start}
           prompted={prompted}
           named={named}
-          avatar={<BotAvatar name={by.name} botId={by.id} size="thread" />}
+          avatar={<RowAvatar bot={by} />}
           arriving={arriving}
           effect="rise"
         >
@@ -736,9 +739,7 @@ const Entry = memo(function Entry({
                 `,
             )}
           >
-            {start ? (
-              <BotAvatar name={by.name} botId={by.id} size="thread" />
-            ) : null}
+            {start ? <RowAvatar bot={by} /> : null}
           </Lane>
           {/* A group of calls never moves as it first shows. */}
           <Arrival
@@ -886,11 +887,14 @@ const Entries = memo(function Entries({
   approving,
   resending,
   shots,
+  faces,
   linkedKey,
   lastSent,
 }: Pick<EntryProps, "approving" | "resending" | "shots"> & {
   readonly rows: readonly RowView[];
   readonly shared: LogProps;
+  /** What the avatars that are not still and idle show, by row key. */
+  readonly faces: ReadonlyMap<string, Face>;
   /** The key of the message a link just opened. */
   readonly linkedKey: string | null;
   /** Stands for `arrivals` among the messages that wait for their events. */
@@ -899,7 +903,7 @@ const Entries = memo(function Entries({
   return rows.map(({ key, day, ...row }) => {
     const { item, pending } = row;
     return (
-      <Fragment key={key}>
+      <FaceContext key={key} value={faces.get(key) ?? RESTING}>
         {day === undefined ? null : <DayDivider time={day} />}
         <Entry
           {...shared}
@@ -923,7 +927,7 @@ const Entries = memo(function Entries({
           }
           linked={item.key === linkedKey}
         />
-      </Fragment>
+      </FaceContext>
     );
   });
 });
@@ -1028,6 +1032,7 @@ export function Conversation({
     breaks: new Kept<ReadonlyMap<string, number>>(),
     keys: new Kept<readonly string[]>(),
     groups: new RowGroups(),
+    faces: new Kept<ReadonlyMap<string, Face>>(),
   }));
   const title = room?.title ?? bot.name;
   const bots = useMemo(() => kept.bots.of(engine.bots), [kept, engine.bots]);
@@ -1296,6 +1301,38 @@ export function Conversation({
       ),
     [openAsks, bot.sessionId],
   );
+  const { moods, rest, turns } = useMoods({
+    chat: bot.sessionId,
+    items: live,
+    events: engine.events,
+    own: group ? null : bot.id,
+    asks,
+    // Not `connecting`, the first time only: from then on it is `offline`
+    // until the engine answers again.
+    offline: engine.status === "offline",
+  });
+  const headingAvatar = useMemo(
+    () =>
+      participants === undefined ? (
+        <BotAvatar
+          name={bot.name}
+          botId={bot.id}
+          size="header"
+          mood={moods.get(bot.id) ?? rest}
+          alive
+        />
+      ) : (
+        <ChatAvatar
+          names={participants.map(({ name }) => name || "Unknown bot")}
+          botIds={participants.map(({ id }) => id)}
+          large={!wide}
+          mood={rest}
+          moods={moods}
+          alive
+        />
+      ),
+    [participants, bot.name, bot.id, wide, moods, rest],
+  );
   // The other bots that answer here, or ask from a turn no longer loaded.
   // The same list until there is another one, so no event draws `actions`
   // again by itself.
@@ -1451,6 +1488,11 @@ export function Conversation({
       }),
     );
   }, [kept, rows, items, breaks, confirmed, sent, group, speaker, bot]);
+  // Older messages, shown without the latest ones, are none of a turn now.
+  const faces = useMemo(
+    () => kept.faces.of(history.newer ? NO_FACES : facesOf(groups, turns)),
+    [kept, history.newer, groups, turns],
+  );
   const lastAsk = asks.at(-1);
   const submitAsk = async (submission: Submission) => {
     if (asking === undefined || !online) {
@@ -1675,9 +1717,7 @@ export function Conversation({
                 popup
                 disabled={!profiles?.online}
                 onClick={showProfile}
-                avatar={
-                  <BotAvatar name={bot.name} botId={bot.id} size="header" />
-                }
+                avatar={headingAvatar}
                 title={bot.name}
                 detail={ownTitle}
                 status={pillStatus}
@@ -1687,14 +1727,7 @@ export function Conversation({
                 ref={trigger}
                 opens="Chat details"
                 onClick={details.show}
-                avatar={
-                  <ChatAvatar
-                    names={participants.map(
-                      ({ name }) => name || "Unknown bot",
-                    )}
-                    botIds={participants.map(({ id }) => id)}
-                  />
-                }
+                avatar={headingAvatar}
                 title={title}
                 detail={participants.map(({ label }) => label).join(", ")}
                 status={pillStatus}
@@ -1716,9 +1749,7 @@ export function Conversation({
             >
               <span className="sr-only">{profileHint}</span>{" "}
               <HeadingLines
-                avatar={
-                  <BotAvatar name={bot.name} botId={bot.id} size="header" />
-                }
+                avatar={headingAvatar}
                 title={
                   <span className="flex items-center gap-1">
                     <span className="truncate text-lg font-semibold">
@@ -1758,7 +1789,7 @@ export function Conversation({
                       max-sm:*:scale-80
                     "
                   >
-                    {groupAvatar}
+                    {headingAvatar}
                   </span>
                 }
                 title={
@@ -1841,6 +1872,7 @@ export function Conversation({
                 }
                 resending={resending}
                 shots={shots}
+                faces={own.some(({ key }) => faces.has(key)) ? faces : NO_FACES}
                 linkedKey={linkedKey}
                 lastSent={watch.lastSent}
               />

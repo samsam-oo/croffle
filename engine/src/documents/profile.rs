@@ -22,7 +22,7 @@ use crate::{Fault, api, chat, guard};
 
 const MAX_BIO_CHARS: usize = 160;
 const MAX_PHOTO_BYTES: usize = 32 * 1024;
-const MAX_LOOK_WORDS: usize = 5;
+const MAX_LOOK_WORDS: usize = 6;
 const MAX_LOOK_WORD_BYTES: usize = 16;
 
 #[derive(Deserialize)]

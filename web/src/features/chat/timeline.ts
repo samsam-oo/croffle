@@ -1567,7 +1567,7 @@ function unsaid(item: Item): boolean {
 }
 
 /** A tool call or approved action still running, or an approval waiting. */
-function underWay(item: Item | undefined): boolean {
+export function underWay(item: Item | undefined): boolean {
   switch (item?.type) {
     case "tool":
       return item.outcome === null && !item.settled;

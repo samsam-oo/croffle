@@ -13,6 +13,7 @@ const GROUPS: readonly {
 }[] = [
   { id: "shape", label: "Shape", empty: "Auto" },
   { id: "glaze", label: "Color", empty: "Auto" },
+  { id: "temper", label: "Personality", empty: "Auto" },
   { id: "eyes", label: "Eyes", empty: "None" },
   { id: "head", label: "Head", empty: "None" },
   { id: "neck", label: "Neck", empty: "None" },
@@ -56,6 +57,7 @@ export const LookPicker = memo(function LookPicker({
         label="Parts of the look"
         tabs={GROUPS}
         active={shown}
+        wraps
         onChange={setShown}
       />
       {GROUPS.map(({ id: slot, empty }) => (

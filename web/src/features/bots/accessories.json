@@ -6,8 +6,7 @@
     "lower": "#232733",
     "bottom": "#171a23",
     "lit": "#b4bfda",
-    "deep": "#07080d",
-    "rim": "#8d98b5"
+    "deep": "#07080d"
   },
   "night": {
     "near": [],
@@ -16,8 +15,7 @@
     "lower": "#353f66",
     "bottom": "#252d4d",
     "lit": "#d3dcff",
-    "deep": "#0d1226",
-    "rim": "#a5b3e6"
+    "deep": "#0d1226"
   },
   "cocoa": {
     "near": [],
@@ -26,8 +24,7 @@
     "lower": "#652b15",
     "bottom": "#48190b",
     "lit": "#ffcfa3",
-    "deep": "#260b04",
-    "rim": "#e09a6c"
+    "deep": "#260b04"
   },
   "white": {
     "near": [],
@@ -36,8 +33,7 @@
     "lower": "#e0e5f0",
     "bottom": "#b7c0d6",
     "lit": "#ffffff",
-    "deep": "#717d9c",
-    "rim": "#ffffff"
+    "deep": "#717d9c"
   },
   "cream": {
     "near": [],
@@ -46,8 +42,7 @@
     "lower": "#eedab5",
     "bottom": "#cfae7c",
     "lit": "#ffffff",
-    "deep": "#8c6636",
-    "rim": "#fff8e8"
+    "deep": "#8c6636"
   },
   "gold": {
     "near": [],
@@ -56,8 +51,7 @@
     "lower": "#eda51f",
     "bottom": "#b96a0b",
     "lit": "#fffbdc",
-    "deep": "#7c3f02",
-    "rim": "#ffe994"
+    "deep": "#7c3f02"
   },
   "red": {
     "near": ["berry", "coral"],
@@ -66,8 +60,7 @@
     "lower": "#cf2637",
     "bottom": "#9a1230",
     "lit": "#ffd3cb",
-    "deep": "#5f0920",
-    "rim": "#ff9d94"
+    "deep": "#5f0920"
   },
   "pink": {
     "near": ["berry", "coral"],
@@ -76,8 +69,7 @@
     "lower": "#f05f9d",
     "bottom": "#c2397b",
     "lit": "#ffedf5",
-    "deep": "#84184d",
-    "rim": "#ffcae1"
+    "deep": "#84184d"
   },
   "navy": {
     "near": ["sky", "violet"],
@@ -86,8 +78,7 @@
     "lower": "#2d459c",
     "bottom": "#1e2f73",
     "lit": "#c3d2ff",
-    "deep": "#0e1742",
-    "rim": "#94adf8"
+    "deep": "#0e1742"
   },
   "green": {
     "near": ["mint"],
@@ -96,8 +87,7 @@
     "lower": "#1f8b4f",
     "bottom": "#0f623d",
     "lit": "#d9ffe0",
-    "deep": "#043823",
-    "rim": "#9df0b6"
+    "deep": "#043823"
   },
   "violet": {
     "near": ["violet"],
@@ -106,7 +96,6 @@
     "lower": "#7a4fe6",
     "bottom": "#5830bf",
     "lit": "#ece4ff",
-    "deep": "#331785",
-    "rim": "#ccb8ff"
+    "deep": "#331785"
   }
 }

@@ -75,6 +75,7 @@ import {
 } from "./explorer";
 import {
   plainPreview,
+  rowMood,
   summarize,
   Summaries,
   type ChatSummary,
@@ -472,6 +473,7 @@ const ChatRow = memo(function ChatRow({
   names,
   compact,
   canChange,
+  offline,
   summary,
   state,
   unread,
@@ -489,6 +491,7 @@ const ChatRow = memo(function ChatRow({
   readonly names: ReadonlyMap<number, string>;
   readonly compact: boolean;
   readonly canChange: boolean;
+  readonly offline: boolean;
   readonly summary: ChatSummary | undefined;
   readonly state: ChatState | undefined;
   readonly unread: number | undefined;
@@ -511,7 +514,13 @@ const ChatRow = memo(function ChatRow({
       state={state}
       details={compact ? undefined : summary}
       unread={unread}
-      icon={<ChatAvatar {...recipients(chat, names)} large={!compact} />}
+      icon={
+        <ChatAvatar
+          {...recipients(chat, names)}
+          large={!compact}
+          mood={rowMood(chat, state, summary?.mood, offline)}
+        />
+      }
       current={current}
       selectedRef={selectedRef}
       description={[
@@ -1016,6 +1025,7 @@ const RosterList = memo(function RosterList({
         names={names}
         compact={compact}
         canChange={canChange}
+        offline={engine.status === "offline"}
         summary={summaries.get(chat.id)}
         state={states.get(chat.id)}
         unread={unread.get(chat.id)}

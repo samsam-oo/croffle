@@ -1,6 +1,6 @@
 /** What a bot's drawn picture is made of: at most one part in each slot. */
 
-export type Slot = "shape" | "glaze" | "eyes" | "head" | "neck";
+export type Slot = "shape" | "glaze" | "eyes" | "head" | "neck" | "temper";
 
 export interface Part {
   readonly id: string;
@@ -42,11 +42,25 @@ export const PARTS: readonly Part[] = [
   { id: "bow-tie", slot: "neck", label: "Bow tie" },
   { id: "necktie", slot: "neck", label: "Necktie" },
   { id: "scarf", slot: "neck", label: "Scarf" },
+  { id: "relaxed", slot: "temper", label: "Relaxed" },
+  { id: "lively", slot: "temper", label: "Lively" },
+  { id: "meticulous", slot: "temper", label: "Meticulous" },
+  { id: "shy", slot: "temper", label: "Shy" },
+  { id: "cool", slot: "temper", label: "Cool" },
+  { id: "quirky", slot: "temper", label: "Quirky" },
 ];
 
-const SLOTS: readonly Slot[] = ["shape", "glaze", "eyes", "head", "neck"];
+/** In the order of the words. A new one goes last: saved looks stay the same. */
+const SLOTS: readonly Slot[] = [
+  "shape",
+  "glaze",
+  "eyes",
+  "head",
+  "neck",
+  "temper",
+];
 /** As many as the engine keeps. */
-const MOST = 5;
+const MOST = 6;
 
 const byId = new Map(PARTS.map((part) => [part.id, part]));
 

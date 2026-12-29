@@ -406,7 +406,8 @@ of a direct chat, or choose **Profile** in a new chat with just that bot.
 In Settings → Bots → the bot → General, choose **Open profile**.
 Choose **Edit profile** to change its name, picture, bio,
 role or personality. A bot without a photo is a small drawn pastry. Choose
-its shape and color, and accessories such as glasses, a hat or a bow tie.
+its shape, color and personality, and accessories such as glasses, a hat or a bow
+tie. Its face shows when it works, waits for you or is stopped.
 In **Memories**, search, browse by topic or follow
 links on the memory map. Open a note to check its history, visit a linked
 conversation when available, or correct the text. **About you** is shared
