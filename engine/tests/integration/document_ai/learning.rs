@@ -689,6 +689,30 @@ async fn only_the_users_own_direct_work_is_reviewed() {
     let mut channel = step.clone();
     channel.push(("ai_tool", "/recent slack"));
     turn(&env, "user", "channel-marker", &channel).await;
+    // So may that of a turn that sent a notice, whose only log is its event,
+    // or that was given one from another chat.
+    let mut told = step.clone();
+    told.push((
+        "notice_sent",
+        "Notice to bot Scout (#2), chat (#3):\n\nDone.",
+    ));
+    turn(&env, "user", "sent-marker", &told).await;
+    turn(&env, "user", "given-marker", &step).await;
+    sqlx::query(
+        "WITH other AS (\
+             INSERT INTO croffle.sessions (bot_id, is_primary) VALUES ($1, false) RETURNING id), \
+         given AS (SELECT max(cursor) AS turn FROM croffle.events WHERE kind = 'ai_started') \
+         INSERT INTO croffle.notices (source_session_id, source_bot_id, source_turn, session_id, \
+             bot_id, device_id, text, wake, state, turn) \
+         SELECT other.id, $1, given.turn, $2, $1, $3, 'Done.', false, 'read', given.turn \
+         FROM other, given",
+    )
+    .bind(env.bot)
+    .bind(env.session)
+    .bind(env.device)
+    .execute(&env.pool)
+    .await
+    .expect("give a notice");
     assert_eq!(learn(&env).await, 0);
 
     // Neither goes along when the chat is due.
@@ -697,7 +721,12 @@ async fn only_the_users_own_direct_work_is_reviewed() {
     let reviews = env.reviews("codex");
     assert_eq!(reviews.len(), 1, "{reviews:?}");
     assert!(reviews[0].contains("direct-marker"), "{}", reviews[0]);
-    for left in ["scheduled-marker", "channel-marker"] {
+    for left in [
+        "scheduled-marker",
+        "channel-marker",
+        "sent-marker",
+        "given-marker",
+    ] {
         assert!(!reviews[0].contains(left), "{left}: {}", reviews[0]);
     }
     assert!(skills(&env).await.is_empty(), "NO_CHANGE writes nothing");

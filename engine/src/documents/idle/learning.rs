@@ -25,11 +25,11 @@
 //! in `croffle.discord_turns` count, whether or not they feed MEMORY: a
 //! person's message on Discord, the reply posted to it, and the tool events
 //! logged between the two. A turn that listed channels, read messages
-//! outside this chat, or worked with other bots is left out whole: its reply
-//! may repeat them. A step is a tool call with its `result` event, which
-//! names the call since several may run at the same time (`steps`), unless
-//! that says it failed; what the bot does with its own documents and
-//! skills is no step.
+//! outside this chat, worked with other bots, or sent or was given a notice
+//! ([`crate::chat::notice`]) is left out whole: its reply may repeat them. A
+//! step is a tool call with its `result` event, which names the call since
+//! several may run at the same time (`steps`), unless that says it failed;
+//! what the bot does with its own documents and skills is no step.
 //!
 //! A review sends at most [`MAX_TURNS`] turns with steps, oldest first: the
 //! start of the user's message ([`MAX_REQUEST_BYTES`]) and of the reply
@@ -659,7 +659,8 @@ async fn load(
            AND t.cursor > o.since \
            AND EXISTS (SELECT 1 FROM croffle.events e WHERE e.session_id = a.session_id \
                AND e.bot_id = a.bot_id AND e.cursor > t.cursor AND e.cursor < a.cursor \
-               AND e.kind IN ('ai_tool', 'approval_requested')) AND ",
+               AND e.kind IN ('ai_tool', 'approval_requested')) \
+           AND NOT EXISTS (SELECT 1 FROM croffle.notices n WHERE n.turn = t.cursor) AND ",
         direct!("a"),
         " ORDER BY a.cursor LIMIT $6) \
          UNION ALL \
@@ -697,10 +698,11 @@ async fn load(
         last.0
     };
     // The text of an outcome stays in the database; only whether it reports
-    // a failure is read.
+    // a failure is read. A sent notice has no other call in the log.
     let calls: Vec<Call> = sqlx::query_as(
         "SELECT e.cursor, e.approval_id, e.call_id, \
-             CASE WHEN e.kind IN ('ai_tool', 'approval_requested') THEN left(e.text, $4) END \
+             CASE WHEN e.kind IN ('ai_tool', 'approval_requested') THEN left(e.text, $4) \
+                  WHEN e.kind = 'notice_sent' THEN '/notify send' END \
                  AS action, \
              e.kind = 'error' OR e.text LIKE 'error: %' OR e.text = ANY($5) \
                  OR e.text ~ '\\[exit status -?0*[1-9][0-9]*\\]$' \
@@ -708,7 +710,7 @@ async fn load(
          FROM croffle.events e \
          WHERE e.session_id = $1 AND e.cursor > $2 AND e.cursor < $3 \
            AND e.bot_id = (SELECT s.bot_id FROM croffle.sessions s WHERE s.id = $1) \
-           AND e.kind IN ('ai_tool', 'approval_requested', 'result', 'error') \
+           AND e.kind IN ('ai_tool', 'approval_requested', 'notice_sent', 'result', 'error') \
          ORDER BY e.cursor",
     )
     .bind(session)
@@ -847,7 +849,7 @@ enum Kind {
     Work(String),
     /// The bot's own documents, notes, and skills, or an unknown tool.
     Own,
-    /// Reads a channel or other chats, or works with other bots.
+    /// Reads a channel or other chats, or works with other bots or chats.
     Foreign,
 }
 
@@ -861,7 +863,7 @@ fn classify(action: &str) -> Kind {
     let verb = head.split_once('@').map_or(head, |(verb, _)| verb);
     let operation = operation(rest.trim_start());
     match (verb, operation.as_deref()) {
-        ("/recent" | "/history" | "/bots" | "/room", _)
+        ("/recent" | "/history" | "/bots" | "/notify" | "/room", _)
         | ("/discord" | "/slack", Some("channels" | "recent"))
         | ("/manage", Some("history")) => Kind::Foreign,
         ("/discord" | "/slack", Some(operation)) if history::supports(operation) => Kind::Foreign,
@@ -1192,6 +1194,7 @@ mod tests {
             ("/slack send", work("/slack send")),
             ("/history read", Kind::Foreign),
             ("/bots delegate", Kind::Foreign),
+            ("/notify list", Kind::Foreign),
         ] {
             assert_eq!(classify(action), expected, "{action}");
         }
