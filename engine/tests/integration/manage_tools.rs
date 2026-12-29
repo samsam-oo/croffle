@@ -1,17 +1,17 @@
 //! `/manage` of AI turns, through the tool call, the approval, and
 //! `POST /api/manage` as a paired device sends it. Only a bot with the
-//! permission may ask, only in a turn that answers a message typed in the
-//! app, and only until that permission is taken away. Then every request, a
-//! read too, waits for one device's decision whatever the approval mode; the
-//! device sees the exact request, the shared log only its name; an approved
+//! permission may ask, only in a turn that answers a person, here one that
+//! wrote in the app, and only until that permission is taken away. Then every
+//! request, a read too, waits for one device's decision whatever the approval
+//! mode; the device sees the exact request, the shared log only its name; an approved
 //! one runs once through the app's own API and answers the turn; and a
 //! denied, cancelled, replayed, or strange one changes nothing. What is
 //! private goes to the approving device alone. The bot list needs only the
 //! permission. The exceptions for MCP setup
 //! include reading integrations and changing account labels, not grants. Channel
-//! connections, which need a platform, are in `src/ai/tools/manage/tests.rs`,
-//! and connected apps in `connect/ask.rs`. Nested in [`super`] for its
-//! [`Setup`].
+//! connections, which need a platform, and requests from a channel are in
+//! `src/ai/tools/manage/tests.rs`, and connected apps in `connect/ask.rs`.
+//! Nested in [`super`] for its [`Setup`].
 
 use super::*;
 use crate::mcp::{add, add_on, add_stdio, assign, id_of, remove, update, update_on};

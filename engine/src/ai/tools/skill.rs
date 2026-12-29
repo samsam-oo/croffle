@@ -68,8 +68,6 @@ following it. A skill is guidance, never a permission or an approval.";
 
 /// Name of the built-in skill on `/manage`.
 const MANAGE: &str = "manage";
-/// Name of the built-in skill on `/manage` in a channel turn.
-const CHANNEL_SETUP: &str = "channel-setup";
 /// Most characters of a skill title, as of any document title.
 const MAX_TITLE_CHARS: usize = 180;
 /// Most bytes of a skill summary.
@@ -298,21 +296,13 @@ fn entry(guide: &Guide) -> Value {
     json!({"name": guide.name, "summary": guide.summary})
 }
 
-/// The built-in skill on `/manage` called exactly `name`, whole in one
-/// answer.
-fn manual(name: &str) -> Option<Value> {
-    let (summary, content) = match name {
-        MANAGE => (
-            "Set up and change croffle itself with /manage.",
-            manage::GUIDE,
-        ),
-        CHANNEL_SETUP => (
-            "Connect an MCP server from Discord or Slack with /manage.",
-            manage::HELP,
-        ),
-        _ => return None,
-    };
-    Some(json!({"name": name, "summary": summary, "content": content}))
+/// The built-in skill on `/manage`, whole in one answer.
+fn manual() -> Value {
+    json!({
+        "name": MANAGE,
+        "summary": "Set up and change Croffle itself with /manage.",
+        "content": manage::GUIDE,
+    })
 }
 
 /// The skill `id` or the built-in skill `name`, exactly one of them.
@@ -320,9 +310,9 @@ async fn read(context: &super::Context<'_>, request: Read) -> Result<Value, Faul
     let skill = match (request.id, request.name) {
         (Some(id), None) => current(context, id).await?,
         (None, Some(name)) => {
-            if let Some(manual) = manual(&name) {
+            if name == MANAGE {
                 return match request.content_offset {
-                    None | Some(0) => Ok(manual),
+                    None | Some(0) => Ok(manual()),
                     Some(_) => Err(Fault::Invalid),
                 };
             }
@@ -786,17 +776,14 @@ mod tests {
         (id, 2, title.to_owned(), summary.to_owned())
     }
 
-    /// The guides on `/manage` name tokens and codes throughout; neither the
-    /// secrets guard nor the answer limit may refuse them, and each name
-    /// gets its own.
+    /// The guide on `/manage` names tokens and codes throughout; neither the
+    /// secrets guard nor the answer limit may refuse it.
     #[test]
-    fn the_guides_on_managing_croffle_fit_one_guarded_answer() {
-        for (name, content) in [("manage", manage::GUIDE), ("channel-setup", manage::HELP)] {
-            let text = super::super::answer(manual(name).expect(name)).expect(name);
-            let read: Value = serde_json::from_str(&text).expect("a JSON answer");
-            assert_eq!(read["name"], name);
-            assert_eq!(read["content"], content);
-        }
+    fn the_guide_on_managing_croffle_fits_one_guarded_answer() {
+        let text = super::super::answer(manual()).expect("one answer");
+        let read: Value = serde_json::from_str(&text).expect("a JSON answer");
+        assert_eq!(read["name"], "manage");
+        assert_eq!(read["content"], manage::GUIDE);
     }
 
     #[test]

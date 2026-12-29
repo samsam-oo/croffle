@@ -215,13 +215,6 @@ pub(crate) async fn sign_ins(tx: &mut Transaction<'_, Postgres>) -> Result<Value
     Ok(json!({"enabled": oauth::store::enabled(), "servers": servers}))
 }
 
-/// Whether a server may be registered as `name` at `url` for the engine to
-/// call, as far as these two tell; the registration checks them again.
-pub(crate) fn addable(name: &str, url: &str, listed: &transport::Listed) -> Result<(), Fault> {
-    settings::mcp_name(name)?;
-    endpoint(url, None, listed)
-}
-
 /// Makes the change `body` of `POST /api/mcp` in `tx` for `device`, with
 /// every check of that route, and answers the registry after it. `None`, and
 /// nothing changed, for one that takes a device's own request: an update, a

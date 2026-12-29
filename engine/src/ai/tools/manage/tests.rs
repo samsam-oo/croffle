@@ -2,8 +2,8 @@
 //! message typed in the app, from [`tools::execute`] over the engine's own
 //! HTTP server to a loopback platform: the person's device enters the
 //! tokens, and the turn, the event log, and the database never get them.
-//! Also sign-ins asked for in a channel whose server the bot loses, and who
-//! may still go on once a sign-in ended; the rest of channel turns is in
+//! Also what a turn in a channel conversation may ask for, and who may still
+//! go on once a sign-in ended; whole channel answers are in
 //! `channels/conversation/tests/app.rs`, whole sign-ins in the integration
 //! tests (`mcp_oauth.rs`).
 //! The other requests are in the integration tests (`manage_tools.rs`).
@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use url::Url;
 
 use super::dispatch::Plan;
-use super::{Origin, execute_channel, signed_in, starts_mcp_sign_in};
+use super::{changes, execute_channel, signed_in, starts_mcp_sign_in};
 use crate::ai::tools::{self, Context, Focus};
 use crate::auth::{Auth, Credentials, Kind};
 use crate::channels::registry::{self, Connection};
@@ -188,7 +188,8 @@ impl Engine {
         engine
     }
 
-    /// Moves on to a running turn of a new channel conversation of the bot.
+    /// Moves on to a running turn that answers a person in a new channel
+    /// conversation of the bot.
     async fn in_channel(&mut self) {
         self.session = sqlx::query_scalar(
             "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
@@ -198,14 +199,32 @@ impl Engine {
         .fetch_one(&self.database.pool)
         .await
         .expect("add a channel conversation");
-        let started = v1::Event {
-            kind: "ai_started".to_owned(),
-            bot_id: self.bot,
-            session_id: self.session,
-            ..v1::Event::default()
+        self.start_turn(None).await;
+    }
+
+    /// Moves on to a running turn of the conversation, started by a new
+    /// event of the kind `cause`, or without one, as an answer in a channel is,
+    /// by a message received there.
+    async fn start_turn(&mut self, cause: Option<&str>) {
+        let append = async |kind: &str, text: String| {
+            let event = v1::Event {
+                kind: kind.to_owned(),
+                bot_id: self.bot,
+                session_id: self.session,
+                text,
+                ..v1::Event::default()
+            };
+            let stored = self.state.events.append(self.device, event).await;
+            stored.expect("event").cursor
         };
-        let started = self.state.events.append(self.device, started).await;
-        self.turn = started.expect("event").cursor;
+        let caused = match cause {
+            Some(kind) => append(kind, "Do it.".to_owned()).await.to_string(),
+            None => {
+                append("channel", "discord 600 in 7\nDo it.".to_owned()).await;
+                String::new()
+            }
+        };
+        self.turn = append("ai_started", caused).await;
         sqlx::query(
             "UPDATE croffle.sessions SET ai_turn = $2, \
              lease = nextval('croffle.session_leases'), \
@@ -229,16 +248,69 @@ impl Engine {
         listed["servers"][0]["id"].clone()
     }
 
-    /// What the turn learns of the sign-in to server `id` that the person's
-    /// device started and that ends as `ended` tells.
-    async fn signed_in(
-        &self,
-        origin: Origin,
-        id: &Value,
-        ended: oneshot::Receiver<bool>,
-    ) -> Result<String, Fault> {
-        let start = json!({ "op": "change_mcp_oauth", "body": { "op": "start", "id": id } });
-        let plan = Plan::parse(start).unwrap_or_else(|fault| panic!("{fault}"));
+    /// The registered MCP servers.
+    async fn servers(&self) -> Value {
+        let mut tx = self.database.pool.begin().await.expect("begin");
+        let servers = crate::mcp::registered(&mut tx).await.expect("servers");
+        serde_json::to_value(servers).expect("JSON")["servers"].take()
+    }
+
+    /// Rows of the event log and the approvals.
+    async fn stored_rows(&self) -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT (SELECT count(*) FROM croffle.events), \
+             (SELECT count(*) FROM croffle.approvals)",
+        )
+        .fetch_one(&self.database.pool)
+        .await
+        .expect("count")
+    }
+
+    /// Sends `request` in the turn as a channel answer does, under automatic
+    /// approval.
+    fn channel_call(&self, request: &Value) -> JoinHandle<Result<String, Fault>> {
+        let state = self.state.clone();
+        let (device, session, bot, turn) = (self.device, self.session, self.bot, self.turn);
+        let action = format!("/manage {request}");
+        tokio::spawn(async move {
+            let context = Context {
+                pool: &state.pool,
+                events: &state.events,
+                nodes: &state.nodes,
+                channels: &state.channels,
+                device,
+                session,
+                bot,
+                turn,
+                approval_mode: ApprovalMode::Auto,
+                calls: None,
+            };
+            execute_channel(&context, &action).await
+        })
+    }
+
+    /// What `request` ends with in a channel answer, which must ask nobody.
+    async fn channel_unasked(&self, request: &Value) -> Result<Value, Fault> {
+        let before = self.stored_rows().await.1;
+        let ended = tokio::time::timeout(WAIT, self.channel_call(request))
+            .await
+            .expect("it waits for nobody")
+            .expect("the call does not panic");
+        assert_eq!(self.stored_rows().await.1, before, "{request}");
+        ended.map(|text| serde_json::from_str(&text).expect("JSON answer"))
+    }
+
+    /// `request` of a channel answer, once it waits for an approval.
+    async fn channel_asks(&self, request: &Value) -> Asked {
+        let call = self.channel_call(request);
+        let op = request["op"].as_str().expect("op");
+        let approval = self.pending(&format!("/manage {op}")).await;
+        Asked { call, approval }
+    }
+
+    /// What the turn learns of the sign-in that the person's device started
+    /// and that ends as `ended` tells.
+    async fn signed_in(&self, ended: oneshot::Receiver<bool>) -> Result<String, Fault> {
         let context = Context {
             pool: &self.state.pool,
             events: &self.state.events,
@@ -251,7 +323,7 @@ impl Engine {
             approval_mode: ApprovalMode::Auto,
             calls: None,
         };
-        let waited = signed_in(&context, origin, self.person.id, &plan, ended);
+        let waited = signed_in(&context, self.person.id, ended);
         tokio::time::timeout(WAIT, waited)
             .await
             .expect("the wait ends in time")
@@ -448,11 +520,70 @@ fn the_native_callback_is_for_mcp_sign_ins_alone() {
     }
 }
 
+#[test]
+fn only_what_can_change_something_counts_as_a_change() {
+    let channels = json!({ "op": "test", "id": "a", "revision": 1, "message": {} });
+    for (request, expected) in [
+        (json!({ "op": "bots" }), false),
+        (
+            json!({ "op": "mcp", "body": { "page": { "offset": 1 } } }),
+            false,
+        ),
+        (
+            json!({ "op": "models", "body": { "account_id": 1 } }),
+            false,
+        ),
+        (
+            json!({ "op": "login", "body": { "account_id": 1, "action": "poll" } }),
+            false,
+        ),
+        (
+            json!({ "op": "login", "body": { "account_id": 1, "action": "start" } }),
+            true,
+        ),
+        (
+            json!({ "op": "change_integrations", "body": { "op": "poll", "attempt": "a" } }),
+            false,
+        ),
+        (
+            json!({ "op": "change_integrations", "body": { "op": "finish", "attempt": "a" } }),
+            true,
+        ),
+        (json!({ "op": "change_channels", "body": channels }), false),
+        (
+            json!({ "op": "change_mcp", "body": { "op": "remove", "id": "a" } }),
+            true,
+        ),
+        // Without the bots a channel answer fills in.
+        (
+            json!({ "op": "change_mcp", "body": {
+                "op": "add", "name": "Notes", "url": "https://mcp.example.com/mcp",
+            } }),
+            true,
+        ),
+        (
+            json!({ "op": "change_mcp_oauth", "body": { "op": "start", "id": "a" } }),
+            true,
+        ),
+        (json!({ "op": "pair_node" }), true),
+        (json!({ "op": "unknown" }), false),
+    ] {
+        assert_eq!(
+            changes(&format!("/manage {request}")),
+            expected,
+            "{request}"
+        );
+    }
+    assert!(!changes("/manage"));
+    assert!(!changes(r#"/mcp {"op":"list"}"#));
+}
+
 #[tokio::test]
-async fn a_sign_in_asked_for_in_a_channel_ends_when_the_bot_loses_the_server() {
+async fn a_channel_answer_manages_croffle_by_the_rules_of_the_app() {
     let mut engine = Engine::start().await;
     engine.in_channel().await;
-    let id = engine.add_server().await;
+    let bots = engine.channel_unasked(&json!({ "op": "bots" })).await;
+    assert_eq!(bots.expect("the bot list")["bots"][0]["id"], engine.bot);
 
     let start = json!({ "op": "change_mcp_oauth", "body": { "op": "start", "id": id } });
     let action = format!("/manage {start}");
@@ -482,7 +613,108 @@ async fn a_sign_in_asked_for_in_a_channel_ends_when_the_bot_loses_the_server() {
     let assign = json!({ "op": "assign", "id": id, "bot_ids": [] });
     assert_eq!(engine.post("/api/mcp", &assign).await.0, 200);
     let (status, heard) = engine.approve(asked, json!({})).await;
-    assert_eq!((status, heard.err()), (400, Some(Fault::Invalid)));
+    assert_eq!((status, heard), (200, Ok(json!({ "ok": true }))));
+    assert_eq!(engine.servers().await.as_array().map(Vec::len), Some(1));
+
+    // With MCP setup on Manual even a read waits, except for the bot list.
+    let approvals = json!({ "bot_id": engine.bot, "approvals": {
+        "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
+        "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
+        "mcp_setup": "manual",
+    } });
+    let (status, saved) = engine.post("/api/ai/approvals", &approvals).await;
+    assert_eq!(status, 200, "{saved}");
+    let bots = engine.channel_unasked(&json!({ "op": "bots" })).await;
+    assert!(bots.is_ok(), "{bots:?}");
+    let asked = engine.channel_asks(&json!({ "op": "mcp" })).await;
+    let (status, heard) = engine.approve(asked, json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        heard.expect("the servers")["servers"],
+        engine.servers().await
+    );
+    // The card names the bot that gets a server.
+    let asked = engine.channel_asks(&change(add("Later"))).await;
+    let (request, _) = engine.review(&asked).await;
+    assert_eq!(request["body"]["bot_ids"], json!([engine.bot]));
+    asked.call.abort();
+    engine.finish().await;
+}
+
+#[tokio::test]
+async fn a_token_asked_for_in_a_channel_is_entered_on_the_card_alone() {
+    let mut engine = Engine::start().await;
+    engine.in_channel().await;
+    let body = json!({ "op": "save", "config": engine.discord() });
+    let request = json!({ "op": "change_channels", "body": body });
+    let asked = engine.channel_asks(&request).await;
+    assert_eq!(engine.review(&asked).await.1, ["token"]);
+    let (status, heard) = engine
+        .approve(asked, json!({ "token": DISCORD_TOKEN }))
+        .await;
+    assert_eq!((status, heard.is_ok()), (200, true));
+    let stored = engine.stored().await;
+    assert_eq!(token(&engine, &stored), DISCORD_TOKEN);
+    engine.finish().await;
+}
+
+#[tokio::test]
+async fn a_page_carries_out_what_a_channel_asked_of_the_app() {
+    let mut engine = Engine::start().await;
+    engine.in_channel().await;
+    let theme = json!({ "op": "theme", "theme": "dark" });
+    let asked = engine
+        .channel_asks(&json!({ "op": "local", "body": theme }))
+        .await;
+    let approval = asked.approval;
+    let approve = json!({ "approval_id": approval, "action": "approve", "values": {} });
+    let (status, answer) = engine.post("/api/manage", &approve).await;
+    assert_eq!((status, &answer["local"]), (200, &theme));
+    let applied = json!({ "approval_id": approval, "action": "complete", "applied": true });
+    assert_eq!(engine.post("/api/manage", &applied).await.0, 200);
+    let heard = asked.call.await.expect("the call does not panic");
+    assert_eq!(heard, Ok(json!({ "applied": true }).to_string()));
+    engine.finish().await;
+}
+
+#[tokio::test]
+async fn a_channel_turn_without_the_permission_or_a_person_leaves_nothing() {
+    let mut engine = Engine::start().await;
+    engine.in_channel().await;
+    let requests = [
+        json!({ "op": "bots" }),
+        json!({ "op": "mcp" }),
+        json!({ "op": "devices" }),
+        json!({ "op": "change_mcp", "body": {
+            "op": "add", "name": "Notes", "url": "https://mcp.example.com/mcp",
+        } }),
+        json!({ "op": "change_mcp", "body": { "op": "remove", "id": "a" } }),
+    ];
+    let refused = async |engine: &Engine, why: &str| {
+        let before = engine.stored_rows().await;
+        for request in &requests {
+            let ended = engine.channel_unasked(request).await;
+            assert_eq!(ended, Err(Fault::Forbidden), "{why}: {request}");
+        }
+        assert_eq!(engine.stored_rows().await, before, "{why}");
+        assert_eq!(engine.servers().await, json!([]), "{why}");
+    };
+    for cause in [
+        "scheduled",
+        "check_back",
+        "bot_message",
+        "assignment",
+        "report",
+    ] {
+        engine.start_turn(Some(cause)).await;
+        refused(&engine, cause).await;
+    }
+
+    engine.start_turn(None).await;
+    let permissions = json!({ "bot_id": engine.bot, "permissions": { "manage": false } });
+    let (status, saved) = engine.post("/api/ai/permissions", &permissions).await;
+    assert_eq!(status, 200, "{saved}");
+    refused(&engine, "no permission").await;
     engine.finish().await;
 }
 
@@ -494,32 +726,59 @@ fn ended(connected: bool) -> oneshot::Receiver<bool> {
 }
 
 #[tokio::test]
-async fn a_channel_turn_goes_on_only_with_a_server_the_bot_still_has() {
+async fn a_sign_in_asked_for_in_a_channel_waits_for_the_person_and_its_end() {
     let mut engine = Engine::start().await;
     engine.in_channel().await;
     let id = engine.add_server().await;
-    let connected = Ok(r#"{"status":"connected"}"#.to_owned());
-    let heard = engine.signed_in(Origin::Channel, &id, ended(true)).await;
-    assert_eq!(heard, connected);
+    let start = json!({ "op": "change_mcp_oauth", "body": { "op": "start", "id": id } });
+    // Not through the app's own entry, whatever the approvals.
+    let context = Context {
+        pool: &engine.state.pool,
+        events: &engine.state.events,
+        nodes: &engine.state.nodes,
+        channels: &engine.state.channels,
+        device: engine.device,
+        session: engine.session,
+        bot: engine.bot,
+        turn: engine.turn,
+        approval_mode: ApprovalMode::Auto,
+        calls: None,
+    };
+    let app = tools::execute(&context, &Focus::default(), &format!("/manage {start}")).await;
+    assert_eq!(app.err(), Some(Fault::Forbidden));
 
-    let assign = json!({ "op": "assign", "id": id, "bot_ids": [] });
-    assert_eq!(engine.post("/api/mcp", &assign).await.0, 200);
-    let heard = engine.signed_in(Origin::Channel, &id, ended(true)).await;
-    assert_eq!(heard, Err(Fault::Invalid));
+    let asked = engine.channel_asks(&start).await;
+    assert_eq!(engine.review(&asked).await, (start, Vec::new()));
+    let denied = engine
+        .state
+        .chat
+        .decide(engine.person.id, asked.approval, false)
+        .await;
+    denied.expect("deny the sign-in");
+    let heard = asked.call.await.expect("the call does not panic");
+    assert_eq!(heard, Err(Fault::Forbidden));
+
+    let (done, ended) = oneshot::channel();
+    let person = async {
+        // Longer than the turn's checks while it waits.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        done.send(true).expect("the turn still waits");
+    };
+    let (heard, ()) = tokio::join!(engine.signed_in(ended), person);
+    assert_eq!(heard, Ok(json!({ "status": "connected" }).to_string()));
     engine.finish().await;
 }
 
 #[tokio::test]
 async fn a_sign_in_does_not_outlive_its_turn_or_the_device_that_started_it() {
     let engine = Engine::start().await;
-    let id = json!("a");
     // The sender stays, as while the person is still at the provider.
     let (_open, waiting) = oneshot::channel();
     let revoked = async {
         let revoked = engine.state.auth.revoke(engine.person.id).await;
         revoked.expect("revoke the device");
     };
-    let (heard, ()) = tokio::join!(engine.signed_in(Origin::App, &id, waiting), revoked);
+    let (heard, ()) = tokio::join!(engine.signed_in(waiting), revoked);
     assert_eq!(heard, Err(Fault::Unauthorized));
 
     sqlx::query("UPDATE croffle.sessions SET cancel_requested = true WHERE id = $1")
@@ -528,10 +787,10 @@ async fn a_sign_in_does_not_outlive_its_turn_or_the_device_that_started_it() {
         .await
         .expect("stop the turn");
     let (_open, waiting) = oneshot::channel();
-    let heard = engine.signed_in(Origin::App, &id, waiting).await;
+    let heard = engine.signed_in(waiting).await;
     assert_eq!(heard, Err(Fault::Conflict));
     // Nor does a success that arrives with the stop go through.
-    let heard = engine.signed_in(Origin::App, &id, ended(true)).await;
+    let heard = engine.signed_in(ended(true)).await;
     assert_eq!(heard, Err(Fault::Conflict));
     engine.finish().await;
 }

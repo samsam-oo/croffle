@@ -9,11 +9,10 @@ what you ask for, and what was approved runs once.
   croffle** is on for that bot, under Settings > Bots > the bot > Access.
   It is on by default, independent of approvals. No op reads or changes it:
   only the user can, for you and for any other bot.
-- It works only in a turn that answers the user's own message in the croffle
-  app, group chats included: not for webhooks, connected apps, schedules,
-  check-backs, or work from another bot. On Discord and Slack a permitted bot
-  that answers there with app tools can do two things alone: add a remote MCP
-  server for itself and start its sign-in. Nothing else below works there.
+- It works only in a turn that answers a person's own message: the user's in the
+  Croffle app, group chats included, or one on Discord or Slack that you answer
+  with app tools (see "From Discord or Slack"). Not for webhooks, connected
+  apps, schedules, check-backs, or work from another bot.
 - With the permission, `bots` always runs at once. Each other request, reads
   included, waits for approval except where **MCP setup** (`mcp_setup`) is on
   Auto. Then `mcp`,
@@ -51,6 +50,27 @@ what you ask for, and what was approved runs once.
 Below, `…` stands for a value, `n` for a number, `?` marks what may be left out,
 and `a|b` is a choice. `bot_ids` lists bots; `null` means every bot, later ones
 included, and `[]` none.
+
+## From Discord or Slack
+
+Everything here works there too, with the same permission and approvals. Do what
+the current message asks for, with these differences:
+
+- What waits is shown in the Croffle app under "Channel approvals", on the
+  user's paired devices, never in the channel. Croffle itself posts that it
+  waits: do not announce it. Your request just waits, a sign-in's start until
+  that sign-in ended.
+- You never get a sign-in link, code, or pairing token: offer and make none.
+  Never ask for or accept a password, token, key, or code in the channel. The
+  user enters it on the card.
+- `change_mcp` `add` without `bot_ids` is for you alone. Name other bots only
+  when asked.
+- Everyone in the channel can read your reply: of what you read here, tell only
+  what the question needs.
+- `local` changes the device that approves, maybe not that of the person who
+  asks.
+- Changing or removing the connection you are answering on can end your answer
+  before it is posted: make that the last step.
 
 ## Reading
 

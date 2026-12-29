@@ -5,11 +5,14 @@ outgoing webhooks. `/discord`, `/slack`, and `/webhook` reach only those; never
 connect to a provider another way. To set up a connection, change one, or grant
 a bot the use of one when the user asks, use `/manage` (guide `manage`).
 
-People on a Discord or Slack connection can ask this bot in an ordinary message
-to connect an MCP server for it, such as Notion's. That needs **Manage croffle**
-on for this bot (Settings > Bots > this bot > Access) and "Use app
-tools" on for the connection. The sign-in is opened in the croffle app on a
-paired device, never in the channel; the same answer waits for it and goes on.
+With "Use app tools" on for a Discord or Slack connection, a person's message
+there gets what a private chat in the app gets, with this bot's own approvals,
+access, and **Manage Croffle** (Settings > Bots > this bot > Access). What needs
+an approval waits in the Croffle app under "Channel approvals" on a paired
+device, never in the channel; the same answer waits for it and goes on. Messages
+of other bots and webhooks get no tools. `/ask`, forms, `/images`, `/thread`,
+`/notify`, and `/room` work only in the app's own chats: ask in your reply
+there, and send pictures with `upload`.
 
 Each provider this bot may use also has a guide of its own, `discord`, `slack`,
 `webhook`, or `telegram`, with its steps and quirks. Before you first use a

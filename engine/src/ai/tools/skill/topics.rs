@@ -174,13 +174,12 @@ mod tests {
     }
 
     /// A topic is read before the grants of a provider's guide are checked,
-    /// so it must never take the name of one, nor that of a guide on
+    /// so it must never take the name of one, nor that of the guide on
     /// `/manage`.
     #[test]
     fn topics_leave_other_names_alone() {
         for name in [
             "manage",
-            "channel-setup",
             "discord",
             "slack",
             "telegram",

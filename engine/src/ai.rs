@@ -273,10 +273,12 @@ documents; discord or slack for that platform's /discord or /slack, messages and
 for /webhook and the operator's fixed rooms (/say, /react, /recent); nodes for /nodes and, on the \
 user's computers, /run <shell command>, /read <path>, and /write <path>, a newline, and the \
 contents; computer for /computer, a node's screen; browser for /browser, your own web browser; \
-task for /task; schedule for /schedule, reminders and routines; bots for /bots, work for other \
-bots; skill for /skill, your own procedures, which {\"op\":\"list\"} names; channel-setup for \
-/manage, only when this message asks to connect an MCP server to you. @<node-id> right after /run, \
-/read, /write, /computer, or /browser picks a node. \
+task for /task; schedule for /schedule, reminders and routines; bots for /bots and /friends, work \
+for other bots; skill for /skill, your own procedures, which {\"op\":\"list\"} names; croffle-help \
+for how Croffle works, where a setting is, or why something in it failed; verify-project for a \
+repeatable way to run and check a project; history for /history recall, your other private chats; \
+manage for /manage, every change to Croffle itself. @<node-id> right after /run, /read, /write, \
+/computer, or /browser picks a node. \
 The guides also cover the app; where they differ, your channel instructions and this text count, \
 above all on targets and identity. /manage takes only what channel-setup shows, never the requests \
 of the guide manage. /ask, /thread, /history, /images, and /room are for chats in the app: here \

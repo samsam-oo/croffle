@@ -901,8 +901,26 @@ pub(crate) async fn lock_devices(
     }
 }
 
+/// SQL: turn `t`, an `ai_started` event of session `s`, answers a message a
+/// person sent in a channel conversation. Only a conversation's own turns
+/// name no cause there: a scheduled or delegated one always does. A message
+/// was received before it, by the event line the engine itself writes, which
+/// tells nothing of its sender: one of a bot or webhook gets no tools.
+macro_rules! channel_person {
+    () => {
+        "s.channel_only AND s.members = '{}' AND NOT s.connected_app \
+         AND t.kind = 'ai_started' AND t.bot_id = s.bot_id AND t.text = '' \
+         AND EXISTS (SELECT 1 FROM croffle.events u \
+             WHERE u.session_id = s.id AND u.bot_id = t.bot_id AND u.actor_id = t.actor_id \
+               AND u.cursor < t.cursor AND u.kind = 'channel' \
+               AND split_part(u.text, ' ', 3) = 'in')"
+    };
+}
+pub(super) use channel_person;
+
 /// `Forbidden` unless the turn answers a user's message: its `ai_started`
-/// is empty (following its `user` event) or names, as a canonical positive
+/// is empty (following its `user` event, or in a channel conversation the
+/// message received there) or names, as a canonical positive
 /// `bigint`, an earlier `user` event of the chat by the same device,
 /// queued or not, also one a group member answered first before asking
 /// this one by name. A turn started by anything else, such as a `scheduled`

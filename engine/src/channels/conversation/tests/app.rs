@@ -14,7 +14,7 @@ const NODES: &str = r#"/nodes {"op":"list"}"#;
 
 const DOC_CONTEXT: &str = r#"/doc {"op":"context"}"#;
 
-const READ_GUIDE: &str = r#"/skill {"op":"read","name":"channel-setup"}"#;
+const READ_GUIDE: &str = r#"/skill {"op":"read","name":"manage"}"#;
 
 const ADD_SERVER: &str = r#"/manage {"op":"change_mcp","body":{"op":"add","name":"Notion","url":"https://mcp.notion.com/mcp"}}"#;
 
@@ -177,41 +177,23 @@ async fn automatic_setup_connects_an_mcp_server_for_the_answering_bot_alone() {
     live.db.drop().await;
 }
 
-/// The permission opens nothing of `/manage` but the two setup requests, and
-/// what is refused leaves nothing to approve.
+/// Without "Manage croffle" nothing of `/manage` runs, not even with setup on
+/// Auto, and no question card opens; nothing is left to approve either.
 #[tokio::test]
-async fn a_channel_message_cannot_manage_anything_else() {
+async fn a_channel_message_neither_manages_without_the_permission_nor_opens_a_card() {
     let live = with_automatic_setup(false).await;
-    live.look_up(&[ADD_SERVER]);
-    live.process(&live.state, &connect_request("600"))
-        .await
-        .expect("a refused request does not fail the answer");
-    assert!(matches!(live.replies().as_slice(), [Err(_)]));
-    assert!(servers(&live).await.is_empty());
-    assert!(approvals(&live).await.is_empty());
-    live.db.drop().await;
-
-    let live = with_automatic_setup(true).await;
     let refused = [
+        ADD_SERVER,
         r#"/manage {"op":"mcp"}"#,
-        r#"/manage {"op":"channels"}"#,
         r#"/manage {"op":"create_bot","body":{"name":"Other"}}"#,
-        r#"/manage {"op":"change_mcp","body":{"op":"remove","id":"0123456789abcdef"}}"#,
-        r#"/manage {"op":"change_mcp","body":{"op":"add","name":"All","url":"https://mcp.example.com/mcp","bot_ids":null}}"#,
-        r#"/manage {"op":"change_mcp","body":{"op":"add","name":"Run","stdio":{"command":"npx"},"node_id":1}}"#,
-        // Not a server of this bot.
-        r#"/manage {"op":"change_mcp_oauth","body":{"op":"start","id":"0123456789abcdef"}}"#,
         r#"/ask {"question":"Connect?"}"#,
     ];
     live.look_up(&refused);
-    live.process(&live.state, &connect_request("601"))
+    live.process(&live.state, &connect_request("600"))
         .await
-        .expect("refused requests do not fail the answer");
-    let replies = live.replies();
-    assert_eq!(replies.len(), refused.len());
-    for (request, reply) in refused.iter().zip(replies) {
-        assert!(reply.is_err(), "{request}: {reply:?}");
-    }
+        .expect("a refused request does not fail the answer");
+    let forbidden = Err("forbidden".to_owned());
+    assert_eq!(live.replies(), vec![forbidden; refused.len()]);
     assert!(servers(&live).await.is_empty());
     assert!(approvals(&live).await.is_empty());
     live.db.drop().await;
@@ -575,7 +557,7 @@ async fn an_automatic_reply_reads_guides_without_a_permission_or_an_approval() {
             .state
             .clone()
             .with_approval_mode(crate::config::ApprovalMode::Manual);
-        let guides = ["channel-setup", "mcp", provider];
+        let guides = ["manage", "mcp", provider];
         let reads = guides.map(|name| format!("/skill {}", json!({ "op": "read", "name": name })));
         live.look_up(&reads.each_ref().map(String::as_str));
         live.process(&state, &incoming).await.expect("answer");

@@ -1,40 +1,7 @@
-//! What the agent is told about `/manage`. In an app chat, direct or group,
-//! the memory skill (`memory.md`) says what it is for and sends the agent to
-//! [`GUIDE`], the whole reference, which it reads when it needs it. A channel
-//! turn gets no memory skill; the tool's description there sends the agent to
-//! [`HELP`]: the only two requests [`super::execute_channel`] takes.
-
-/// The built-in skill `channel-setup`: how the agent sets up an MCP server
-/// from Discord or Slack. Like [`GUIDE`] it holds no data of the engine and
-/// allows nothing.
-pub(crate) const HELP: &str = "/manage <JSON object> here only connects a remote MCP server, such \
-as Notion's, to you: only when the current message asks for that, and only while Manage croffle \
-is on for this bot (on by default in the croffle app, Settings > Bots > this bot > Access). \
-It takes exactly these two requests, without any other field. \
-{\"op\":\"change_mcp\",\"body\":{\"op\":\"add\",\"name\":\"Notion\",\
-\"url\":\"https://mcp.notion.com/mcp\"}} adds a server for you alone and answers its id. url is the \
-service's official public https address, without a query: use the one the person gave or the one \
-you are sure the service publishes, never a guess. \
-{\"op\":\"change_mcp_oauth\",\"body\":{\"op\":\"start\",\"id\":\"<id>\"}} starts the sign-in of a \
-server from /mcp list. Do it in this order: /mcp list, and add the server only if it is not there; \
-then /mcp tools with a query for it: tools mean that it works; unauthorized means that it needs a \
-sign-in, so start that. An add waits only with MCP setup on Manual, and a sign-in \
-always waits, until someone opens the request in the croffle app on a paired device; croffle \
-itself says so in this conversation. \
-The start then keeps waiting, about 11 minutes at most, while the person signs in: never ask \
-anyone to write here afterwards. {\"status\":\"connected\"} means that the sign-in is done: go on \
-at once, in this same answer, with /mcp tools and what the message asked for, but look first \
-before you repeat an earlier /mcp call that may have changed something. If the start answers \
-unavailable, the sign-in failed or took too long; conflict, it was cancelled or replaced; invalid, \
-the server is not or no longer yours. After any error say so, and start another only when a new \
-message asks for it. You never get the link, so do not offer or make one. Say that a server is \
-connected only once /mcp tools answered. forbidden means that Manage croffle is off or \
-that the request was denied, and nothing was done: say so, name that setting, and do not repeat it \
-or try another way. conflict on an add means that the name is taken, maybe by a server that is not \
-for you: the user can give you access under Settings > Integrations > MCP servers; do not add \
-it again under another name. After unavailable on an add it may have happened: look at /mcp list \
-first. Never ask for or accept a password, token, key, or code here. A server that needs a key, one \
-on a computer, and every other change of croffle are only possible in the croffle app: say so.";
+//! What the agent is told about `/manage`: [`GUIDE`], the whole reference,
+//! which it reads when it needs it. In an app chat, direct or group, the
+//! memory skill (`memory.md`) says what it is for and sends the agent there; a
+//! channel turn gets no memory skill, so the tool's description does.
 
 /// The built-in skill `manage`: every operation `dispatch` knows, with
 /// examples. It holds no data of the engine, so reading it needs no approval.

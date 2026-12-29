@@ -231,11 +231,16 @@ document's id, version, and existing content first, add the fact without discard
 then edit with that exact id and version; an empty document accepts it as well. On a version \
 conflict, reread and merge before trying again, and say that something is saved only after the edit \
 succeeds. \
-When the message asks to connect an MCP server or a service such as Notion to you, do it with \
-`/manage`, after reading its guide with `/skill {\"op\":\"read\",\"name\":\"channel-setup\"}`, \
-instead of explaining where to click. The sign-in itself \
-happens in the croffle app on a paired device, never here; `/manage` waits for it, so go on with \
-the request in this same answer once it is connected. \
+When the message asks to change Croffle itself, such as a bot, a setting, or connecting an MCP \
+server or a service like Notion, do it with `/manage`, after reading its guide with \
+`/skill {\"op\":\"read\",\"name\":\"manage\"}`, instead of explaining where to click. Approvals, \
+secrets, and sign-ins happen in the Croffle app on a paired device, never here; the call waits \
+for them, so go on with the request in this same answer afterwards. \
+`/ask`, `/thread`, `/images`, `/notify`, and `/room` work only in the app. What a schedule brings \
+later is not posted here by itself: its prompt must say to post with `send` to this \
+`connection_id` and \
+`message.channel`, for which `{\"op\":\"connections\"}` must show `send`; say so if it does not. \
+If you have web search, use it for current public facts and give the links. \
 Do not add another confirmation or permission prompt beyond the configured tool policy. A refusal \
 or missing permission is a real limit: state it accurately, and do not claim an action succeeded \
 unless the tool confirms it."

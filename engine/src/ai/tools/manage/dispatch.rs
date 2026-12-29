@@ -477,13 +477,21 @@ impl Plan {
         }
     }
 
-    /// The server whose sign-in it starts, if it does.
-    pub(super) fn signs_in_to(&self) -> Option<&str> {
-        if self.op == Op::ChangeMcpOauth && self.verb() == "start" {
-            self.body.get("id")?.as_str()
-        } else {
-            None
-        }
+    /// Whether it starts the sign-in to an MCP server.
+    pub(super) fn signs_in(&self) -> bool {
+        self.op == Op::ChangeMcpOauth && self.verb() == "start"
+    }
+
+    /// Whether it changes nothing: a read, or a look at how something goes or
+    /// would go.
+    pub(super) fn only_reads(&self) -> bool {
+        self.page.is_some()
+            || matches!(
+                (self.op, self.verb()),
+                (Op::Login, "poll" | "check")
+                    | (Op::ChangeIntegrations, "poll")
+                    | (Op::ChangeChannels, "test")
+            )
     }
 
     /// Runs the request in `tx` for the turn's device and answers what the
@@ -549,7 +557,7 @@ impl Plan {
     /// names. Answers what the model may know, and the response to the
     /// device: `{"ok":true,"private"?:{…},"local"?:{…}}` with the cookies of
     /// the route. A refusal of the route is its fault. `completion` is for the
-    /// start of an MCP sign-in alone ([`signs_in_to`](Self::signs_in_to)); see
+    /// start of an MCP sign-in alone ([`signs_in`](Self::signs_in)); see
     /// [`mcp::oauth::post_with_completion`].
     pub(super) async fn run(
         &self,

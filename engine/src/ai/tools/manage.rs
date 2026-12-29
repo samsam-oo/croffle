@@ -2,13 +2,14 @@
 //! app's own API, for the agent, one approved request at a time.
 //!
 //! Only a bot with [`Permissions::manage`] enabled may ask, itself
-//! and not through another bot, and only in a turn that answers the user's
-//! message in the app: not one of a connected app, which `chat` refuses, nor
+//! and not through another bot, and only in a turn that answers a person:
+//! the user's message in the app, or a message in a channel conversation,
+//! through [`execute_channel`]. Both may ask for the same operations under the
+//! same rules. Not in a turn of a connected app, which `chat` refuses, nor in
 //! an automatic one (a schedule, a check-back, another bot's work, or a
-//! report). A turn that answers a person in a channel conversation may ask
-//! for two things about MCP servers, only through [`execute_channel`]. Any
-//! other request is `Forbidden` before anything is stored or shown. No
-//! operation reads or changes that permission.
+//! report), whichever conversation it runs in. Any other request is
+//! `Forbidden` before anything is stored or shown. No operation reads or
+//! changes that permission.
 //!
 //! The permission never replaces an approval. A request is stored only
 //! while the permission is locked, and turning it off denies every request
@@ -64,10 +65,9 @@
 //! at most [`COMPLETION_LIFETIME`], while its turn runs and both devices are
 //! active. It gets `{"status":"connected"}` once the grant is saved,
 //! `unavailable` when the sign-in failed or took too long, and `conflict`
-//! when it was cancelled or replaced or the turn ended; a server the bot of a
-//! channel turn lost meanwhile is `invalid`. Only that end is logged. A
-//! sign-in whose call is gone can still be finished on the device, and starts
-//! nothing here.
+//! when it was cancelled or replaced or the turn ended. Only that end is
+//! logged. A sign-in whose call is gone can still be finished on the device,
+//! and starts nothing here.
 //!
 //! An approval already decided, or whose turn no longer runs, is `conflict`,
 //! an unknown one `invalid`. The socket's `Decide` denies such an approval
@@ -95,8 +95,9 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::oneshot;
 use tokio::time::{self, MissedTickBehavior};
 
+use super::schedule::channel_person;
 use super::thread::cause;
-use super::{Closed, Context, DECISION_POLL, MAX_DOC_ANSWER};
+use super::{Closed, Context, DECISION_POLL, MAX_DOC_ANSWER, MAX_JSON_ACTION};
 use crate::auth::{Auth, Kind};
 use crate::config::ApprovalMode;
 use crate::documents::{self, Unique};
@@ -112,8 +113,7 @@ mod setup;
 mod tests;
 
 use dispatch::Plan;
-pub(super) use help::{GUIDE, HELP};
-pub(crate) use setup::execute_channel;
+pub(super) use help::GUIDE;
 
 /// Start of the approval text of every request; its operation follows.
 pub(crate) const PREFIX: &str = "/manage ";
@@ -149,12 +149,9 @@ enum Ran {
     Done(Result<String, Fault>),
     /// Its page tells here whether it carried out the `local` action.
     Applying(oneshot::Receiver<bool>),
-    /// The MCP sign-in `plan` started tells here whether it saved a grant;
+    /// The MCP sign-in it started tells here whether it saved a grant;
     /// closed when it was cancelled or replaced.
-    SigningIn {
-        plan: Plan,
-        ended: oneshot::Receiver<bool>,
-    },
+    SigningIn(oneshot::Receiver<bool>),
 }
 
 /// A `local` action handed to the page that approved it.
@@ -180,7 +177,6 @@ struct Caller {
     session: i64,
     bot: i64,
     turn: i64,
-    origin: Origin,
 }
 
 /// Forgets its request when the call ends.
@@ -265,17 +261,44 @@ pub(crate) fn is_request(action: &str) -> bool {
         .is_some_and(|(verb, _)| verb == PREFIX.trim_end())
 }
 
-/// `Ok` when the running turn is of `origin`, in the app one that answers
-/// the user's message, and its bot may manage croffle, `Forbidden`
-/// otherwise. The permission stays until `tx` ends. Lock order: the session
-/// row, the permission, approval rows, then the event log.
+/// Whether the `/manage` request `action` may change something: true unless
+/// it only reads or checks, which the same answer may repeat. False for one
+/// that is no known request, since it cannot run.
+pub(crate) fn changes(action: &str) -> bool {
+    parsed(action)
+        .and_then(|request| Plan::parse(Value::Object(request)))
+        .is_ok_and(|plan| !plan.only_reads())
+}
+
+/// The JSON object of the `/manage` request `action`; `Invalid` for anything
+/// else.
+fn parsed(action: &str) -> Result<Map<String, Value>, Fault> {
+    if !is_request(action) || action.len() > MAX_JSON_ACTION || action.contains('\0') {
+        return Err(Fault::Invalid);
+    }
+    let (_, body) = action
+        .split_once(char::is_whitespace)
+        .ok_or(Fault::Invalid)?;
+    match serde_json::from_str(body) {
+        Ok(Unique(Value::Object(request))) => Ok(request),
+        _ => Err(Fault::Invalid),
+    }
+}
+
+/// `Ok` when the running turn is of `origin`, answers a person's message,
+/// and its bot may manage croffle, `Forbidden` otherwise. The permission stays
+/// until `tx` ends. Lock order: the session row, the permission, approval rows,
+/// then the event log.
 async fn permitted(
     tx: &mut Transaction<'_, Postgres>,
     context: &Context<'_>,
     origin: Origin,
 ) -> Result<(), Fault> {
     let asked: bool = sqlx::query_scalar(concat!(
-        "SELECT CASE WHEN $3 THEN s.channel_only ELSE NOT s.channel_only AND ",
+        "SELECT CASE WHEN $3 THEN EXISTS (SELECT 1 FROM croffle.events t \
+             WHERE t.cursor = $2 AND t.session_id = s.id AND ",
+        channel_person!(),
+        ") ELSE NOT s.channel_only AND ",
         cause!("$2"),
         " IS NOT DISTINCT FROM 'user' END FROM croffle.sessions s WHERE s.id = $1"
     ))
@@ -322,15 +345,42 @@ pub(super) async fn execute(
     context: &Context<'_>,
     request: Map<String, Value>,
 ) -> Result<String, Fault> {
+    submit(context, Origin::App, request).await
+}
+
+/// [`execute`] for the `/manage` request `action` of a turn that answers a
+/// person's message in a channel conversation. The caller made sure that a
+/// person sent the message and that the conversation may use app tools.
+///
+/// An MCP server added without `bot_ids` is for the answering bot alone, as
+/// the approval then shows.
+pub(crate) async fn execute_channel(context: &Context<'_>, action: &str) -> Result<String, Fault> {
+    guard::check(action)?;
+    let mut request = parsed(action)?;
+    if request.get("op").and_then(Value::as_str) == Some("change_mcp")
+        && let Some(Value::Object(body)) = request.get_mut("body")
+        && body.get("op").and_then(Value::as_str) == Some("add")
+    {
+        body.entry("bot_ids")
+            .or_insert_with(|| json!([context.bot]));
+    }
+    submit(context, Origin::Channel, request).await
+}
+
+async fn submit(
+    context: &Context<'_>,
+    origin: Origin,
+    request: Map<String, Value>,
+) -> Result<String, Fault> {
     let request = Value::Object(request);
     documents::guarded(&request)?;
     let plan = Plan::parse(request)?;
     Auth::new(context.pool.clone())
         .check(context.device, Kind::Device)
         .await?;
-    match setup::alone(context, Origin::App, &plan).await? {
+    match setup::alone(context, origin, &plan).await? {
         Some(answer) => Ok(answer),
-        None => ask(context, Origin::App, plan).await,
+        None => ask(context, origin, plan).await,
     }
 }
 
@@ -347,7 +397,6 @@ async fn ask(context: &Context<'_>, origin: Origin, plan: Plan) -> Result<String
             session: context.session,
             bot: context.bot,
             turn: context.turn,
-            origin,
         },
         reply,
     };
@@ -368,9 +417,7 @@ async fn ask(context: &Context<'_>, origin: Origin, plan: Plan) -> Result<String
                 Err(Fault::Unavailable)
             }
         }
-        Ok(Ok(Ran::SigningIn { plan, ended })) => {
-            signed_in(context, origin, decider, &plan, ended).await
-        }
+        Ok(Ok(Ran::SigningIn(ended))) => signed_in(context, decider, ended).await,
         // The approval was stored, but what stored it never ran the request
         // to an end, so nobody else logs an outcome.
         Ok(Err(_)) | Err(_) => Err(Fault::Unavailable),
@@ -390,13 +437,11 @@ async fn carried_out(mut page: oneshot::Receiver<bool>) -> bool {
     page.try_recv().unwrap_or(false)
 }
 
-/// Waits for the end of the MCP sign-in that `plan` started on `decider`,
-/// while the turn may go on with it, and answers what the agent learns.
+/// Waits for the end of the MCP sign-in started on `decider`, while the turn
+/// may go on with it, and answers what the agent learns.
 async fn signed_in(
     context: &Context<'_>,
-    origin: Origin,
     decider: i64,
-    plan: &Plan,
     mut ended: oneshot::Receiver<bool>,
 ) -> Result<String, Fault> {
     let mut poll = time::interval(DECISION_POLL);
@@ -415,11 +460,8 @@ async fn signed_in(
     if !connected {
         return Err(Fault::Unavailable);
     }
-    // The turn may have ended, or the bot lost the server, since the last look.
+    // The turn may have ended since the last look.
     live(context, decider).await?;
-    if origin == Origin::Channel {
-        setup::in_scope(context, plan).await?;
-    }
     Ok(json!({"status": "connected"}).to_string())
 }
 
@@ -609,13 +651,9 @@ async fn run(
         super::record(&context, device, approval, Err(Fault::Conflict)).await?;
         return Err(Fault::Conflict);
     };
-    let (completion, ended) = plan.signs_in_to().map(|_| oneshot::channel()).unzip();
+    let (completion, ended) = plan.signs_in().then(oneshot::channel).unzip();
     let ran = async {
         live(&context, device).await?;
-        if caller.origin == Origin::Channel {
-            // The bot may have lost the server while the request waited.
-            setup::in_scope(&context, &plan).await?;
-        }
         // Bounded by the operation's own time limit.
         plan.run(
             state.clone(),
@@ -631,7 +669,7 @@ async fn run(
         (Ok((_, response)), Some(ended)) => {
             // The call logs how the sign-in ended. Without it the device can
             // still finish what it started.
-            if reply.send(Ran::SigningIn { plan, ended }).is_err() {
+            if reply.send(Ran::SigningIn(ended)).is_err() {
                 log(&context, device, approval, &Err(Fault::Conflict)).await;
             }
             return Ok(response);
