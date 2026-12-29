@@ -19,8 +19,8 @@ import { ProfileContext } from "../shell/navigation";
 import { Button, cn, Dialog } from "../../ui";
 import { Composer } from "./Composer";
 import {
+  addresseesOf,
   participantsOf,
-  recipientsOf,
   unmentioned,
   type Participant,
 } from "./mention";
@@ -64,21 +64,21 @@ function BotComposer({
 }) {
   const { bots } = engine;
   const participants = useMemo(
-    () => (to.length > 1 ? participantsOf(lead.id, to, bots) : undefined),
+    () => participantsOf(lead.id, to, bots),
     [to, lead.id, bots],
   );
   const [addressed, setAddressed] = useState<number | null>(null);
   const bot = { ...lead, sessionId: NEW_SESSION };
   const other =
-    participants?.some((participant) => participant.id === addressed) === true
-      ? bots.find((entry) => entry.id === addressed)
-      : undefined;
+    addressed === lead.id
+      ? undefined
+      : bots.find((entry) => entry.id === addressed);
   const chatAi = useChatAi({
     engineKey: engine.key,
     bot: other === undefined ? bot : { ...other, sessionId: NEW_SESSION },
     online: engine.status === "online",
     ai,
-    models: participants === undefined ? models : undefined,
+    models: to.length > 1 || other !== undefined ? undefined : models,
   });
 
   return (
@@ -142,7 +142,7 @@ function FirstThread({
 }: {
   readonly message: FirstMessage;
   readonly engine: Engine;
-  readonly participants: readonly Participant[] | undefined;
+  readonly participants: readonly Participant[];
 }) {
   const command = parseAction(unmentioned(text, participants)) !== null;
   return (
@@ -173,13 +173,7 @@ function FirstThread({
           images={images.length}
           previews={images}
           from={null}
-          to={
-            participants === undefined
-              ? null
-              : (recipientsOf(text, participants)
-                  ?.map(({ label }) => label)
-                  .join(", ") ?? null)
-          }
+          to={addresseesOf(text, participants)}
           start
           end
           arriving
