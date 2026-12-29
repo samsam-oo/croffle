@@ -28,14 +28,12 @@ export function ScopeChecks({
   return shown.map((scope) => {
     const detail = scopeDetails[scope];
     const detailId = `${detailsId}-${scope}`;
-    const chat = scope === CHAT;
-    const tone = chat ? "text-foreground" : "text-muted-foreground";
     return (
       <div
         key={scope}
         className={cn(
           "flex max-w-full flex-col items-start",
-          chat && "mb-2 rounded-xl bg-warning/10 px-3 py-2",
+          scope === CHAT && "mb-2 rounded-xl bg-warning/10 px-3 py-2",
         )}
       >
         <Checkbox
@@ -51,22 +49,10 @@ export function ScopeChecks({
             );
           }}
         />
-        {detail === undefined ? null : typeof detail === "string" ? (
-          <p id={detailId} className={cn("pb-1 pl-8 text-xs", tone)}>
+        {detail === undefined ? null : (
+          <p id={detailId} className="pb-1 pl-8 text-xs text-foreground">
             {detail}
           </p>
-        ) : (
-          <ul
-            id={detailId}
-            className={cn(
-              "flex list-disc flex-col gap-1 pb-1 pl-12 text-xs",
-              tone,
-            )}
-          >
-            {detail.map((point) => (
-              <li key={point}>{point}</li>
-            ))}
-          </ul>
         )}
       </div>
     );

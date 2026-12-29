@@ -33,7 +33,7 @@ export function ConsentForm({
   const botHint = useId();
   const scopesLabel = useId();
   const labels = useMemo(() => botLabels(app.bots), [app.bots]);
-  const chat = allowed.includes(CHAT);
+  const noBots = app.bots.length === 0;
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -46,7 +46,7 @@ export function ConsentForm({
       op: "allow",
       bot_id: botId,
       scopes: allowed,
-      ...(chat ? { enable_chat: true } : {}),
+      ...(allowed.includes(CHAT) ? { enable_chat: true } : {}),
     });
   };
 
@@ -63,10 +63,6 @@ export function ConsentForm({
         <Badge variant="warning" className="self-start">
           Not verified
         </Badge>
-        <p className="text-sm text-foreground">
-          The app chose its own name. Continue only if you just started this
-          from an app you trust.
-        </p>
         <div className="flex min-w-0 flex-col gap-1">
           <p className="text-sm font-medium wrap-anywhere text-foreground">
             {app.local
@@ -97,9 +93,9 @@ export function ConsentForm({
               label: labels.get(bot.id) ?? bot.name,
             })),
           ]}
-          disabled={sending || app.bots.length === 0}
+          disabled={sending || noBots}
           aria-invalid={missing ? true : undefined}
-          aria-describedby={botHint}
+          aria-describedby={missing || noBots ? botHint : undefined}
           onValueChange={(next) => {
             setBotId(Number(next));
             setMissing(false);
@@ -109,13 +105,11 @@ export function ConsentForm({
           <p id={botHint} role="alert" className="text-sm text-destructive">
             Choose a bot first.
           </p>
-        ) : (
+        ) : noBots ? (
           <p id={botHint} className="text-xs text-muted-foreground">
-            {app.bots.length === 0
-              ? "No bots yet. Deny this, create a bot, then start again from the app."
-              : "The app connects to this bot only."}
+            No bots yet. Create one, then start again from the app.
           </p>
-        )}
+        ) : null}
       </div>
 
       <div className="flex flex-col gap-2">
@@ -137,16 +131,8 @@ export function ConsentForm({
           </div>
         )}
         <p className="text-xs text-muted-foreground">
-          The app can always read the bot&apos;s name. To switch bots or add
-          permissions later, reconnect the app.
+          The app can always read the bot&apos;s name.
         </p>
-        {chat ? null : (
-          <p className="text-sm text-foreground">
-            {app.scopes.includes(CHAT)
-              ? "Chat is off, so the app cannot talk to the bot."
-              : "The app did not ask for chat, so it cannot talk to the bot."}
-          </p>
-        )}
       </div>
 
       <div className="flex flex-col gap-3">
@@ -168,7 +154,7 @@ export function ConsentForm({
           >
             Deny
           </Button>
-          <Button type="submit" disabled={sending || app.bots.length === 0}>
+          <Button type="submit" disabled={sending || noBots}>
             Allow access
           </Button>
         </div>

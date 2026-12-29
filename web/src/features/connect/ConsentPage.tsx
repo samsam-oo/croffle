@@ -162,12 +162,6 @@ export function ConsentPage({
             }}
           />
         ) : null}
-        {state.step === "done" ? (
-          <p className="text-base text-muted-foreground">
-            Your answer was sent. If the app does not open, go back to it
-            yourself; you can close this page.
-          </p>
-        ) : null}
         {state.step === "failed" || state.step === "done" ? (
           <Button variant="secondary" onClick={onClose} className="self-start">
             Open Croffle

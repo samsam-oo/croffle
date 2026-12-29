@@ -125,7 +125,6 @@ export interface Apps {
 export interface Attempt {
   readonly attempt: string;
   readonly url: string;
-  readonly host: string;
 }
 
 export interface Progress {
@@ -437,8 +436,10 @@ export async function startConnect(
       ...(reconnectId === null ? {} : { reconnect_id: reconnectId }),
     }),
   );
-  const url = signInPage(fields["url"]);
-  return { attempt: text(fields["attempt"]), url: url.href, host: url.host };
+  return {
+    attempt: text(fields["attempt"]),
+    url: signInPage(fields["url"]).href,
+  };
 }
 
 /** How a sign-in this device started is going. */
@@ -535,8 +536,8 @@ export function keyProblem(apiKey: string, provider?: string): string | null {
     return null;
   }
   return provider === COMPOSIO_PERSONAL
-    ? "This provider uses Composio For You. Paste a user API key, which starts with uak_."
-    : "This is a user API key, but this provider uses a project API key. To use Composio For You, add a provider.";
+    ? "This provider uses Composio For You. Paste a user API key (uak_…)."
+    : "This is a user API key, but this provider uses a project API key (ak_…).";
 }
 
 /**

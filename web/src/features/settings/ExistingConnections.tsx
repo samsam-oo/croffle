@@ -171,24 +171,6 @@ function detailsOf(accounts: readonly api.ExistingAccount[]): string[] {
   );
 }
 
-/**
- * The way from a project to the connections made on Composio's own site,
- * which no project key can show.
- */
-export function PersonalHint({ onAdd }: { readonly onAdd: () => void }) {
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <p className="min-w-0 flex-1 basis-1/2 text-xs text-muted-foreground">
-        Missing an app you connected in Composio For You? This developer project
-        does not include those.
-      </p>
-      <Button variant="secondary" size="sm" onClick={onAdd}>
-        Add Composio For You
-      </Button>
-    </div>
-  );
-}
-
 /** The choice between a connection the profile has and a new sign-in. */
 export function SourceChoice({
   source,
@@ -265,80 +247,66 @@ export function ExistingPicker({
       ? "Looking for more connections…"
       : "Looking for existing connections…";
   } else if (none) {
-    const empty = `No connections in ${personal ? "For You" : "this project"}.`;
-    status = full ? empty : `${empty} Use “Connect new” to sign in to an app.`;
+    status = `No connections in ${personal ? "For You" : "this project"}.`;
   } else if (failure === null && !full && !pickable) {
-    status =
-      "None of these can be added. Use “Connect new” to sign in to an app.";
+    status = "None of these can be added. Use “Connect new”.";
   }
 
   return (
     <div className="flex flex-col gap-2">
       {some ? (
-        <>
-          {full ? null : (
-            <p className="text-xs text-muted-foreground">
-              Choose only accounts you are allowed to use.
-              {personal
-                ? null
-                : " A project can hold accounts of several people."}
-            </p>
-          )}
-          <ul
-            aria-label="Existing connections"
-            // Without a row to focus, the list itself scrolls by keyboard.
-            tabIndex={pickable ? undefined : 0}
-            className="
-              flex bot-access-list flex-col overflow-y-auto rounded-lg bg-input
-              p-1
-              focus-visible:outline-2 focus-visible:outline-offset-2
-              focus-visible:outline-ring
-            "
-          >
-            {accounts.map((account, index) => {
-              const detail = details[index] ?? "";
-              const { reason } = account;
-              return (
-                <li key={account.id} className="flex min-w-0 flex-col">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={full || reason !== undefined}
-                    onClick={() => {
-                      onPick(account, detail);
-                    }}
-                    // Not faded when disabled: the reason must stay readable.
+        <ul
+          aria-label="Existing connections"
+          // Without a row to focus, the list itself scrolls by keyboard.
+          tabIndex={pickable ? undefined : 0}
+          className="
+            flex bot-access-list flex-col overflow-y-auto rounded-lg bg-input
+            p-1
+            focus-visible:outline-2 focus-visible:outline-offset-2
+            focus-visible:outline-ring
+          "
+        >
+          {accounts.map((account, index) => {
+            const detail = details[index] ?? "";
+            const { reason } = account;
+            return (
+              <li key={account.id} className="flex min-w-0 flex-col">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={full || reason !== undefined}
+                  onClick={() => {
+                    onPick(account, detail);
+                  }}
+                  // Not faded when disabled: the reason must stay readable.
+                  className="
+                    flex-wrap items-baseline justify-start gap-x-2 gap-y-0 py-1
+                    text-left text-sm whitespace-normal text-foreground
+                    disabled:text-muted-foreground disabled:opacity-100
+                  "
+                >
+                  <span className="max-w-full min-w-0 wrap-break-word">
+                    {api.appName(account.app)}
+                  </span>{" "}
+                  <span
                     className="
-                      flex-wrap items-baseline justify-start gap-x-2 gap-y-0
-                      py-1 text-left text-sm whitespace-normal text-foreground
-                      disabled:text-muted-foreground disabled:opacity-100
+                      max-w-full min-w-0 text-xs wrap-break-word
+                      text-muted-foreground
                     "
                   >
-                    <span className="max-w-full min-w-0 wrap-break-word">
-                      {api.appName(account.app)}
-                    </span>{" "}
-                    <span
-                      className="
-                        max-w-full min-w-0 text-xs wrap-break-word
-                        text-muted-foreground
-                      "
-                    >
-                      {detail}
-                    </span>
-                    {reason === undefined ? null : (
-                      <>
-                        {" "}
-                        <span className="ml-auto text-xs">
-                          {REASONS[reason]}
-                        </span>
-                      </>
-                    )}
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-        </>
+                    {detail}
+                  </span>
+                  {reason === undefined ? null : (
+                    <>
+                      {" "}
+                      <span className="ml-auto text-xs">{REASONS[reason]}</span>
+                    </>
+                  )}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
       ) : null}
       {/* Below the list, so that it never moves what is being chosen. */}
       <p

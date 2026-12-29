@@ -58,7 +58,6 @@ function TabLink({ url, label, primary = false }: Props) {
  * is not on the page, and it is never copied or logged.
  */
 function AppLink({ url, label, primary = false }: Props) {
-  const hintId = useId();
   const linkId = useId();
   const [outcome, setOutcome] = useState<"opening" | "sent" | "failed" | null>(
     null,
@@ -83,21 +82,26 @@ function AppLink({ url, label, primary = false }: Props) {
       <Button
         {...look(primary)}
         ref={primary ? focus : undefined}
-        aria-describedby={hintId}
         onClick={open}
         className={cn(primary && "self-stretch")}
       >
         <ExternalLink aria-hidden="true" className="size-4" />
         {label}
       </Button>
-      <p id={hintId} role="status" className="text-xs text-muted-foreground">
+      <p
+        role="status"
+        className="
+          text-xs text-muted-foreground
+          empty:-mt-1
+        "
+      >
         {outcome === "sent"
-          ? "Sent to your web browser. If nothing opened, show the link and open it there yourself."
-          : `Opens ${new URL(url).host} in your web browser.`}
+          ? "Sent to your web browser. If nothing opened, show the link."
+          : null}
       </p>
       <Problem>
         {outcome === "failed"
-          ? "This app could not open your web browser. Show the link and open it there yourself."
+          ? "This app could not open your web browser. Show the link."
           : null}
       </Problem>
       {shown ? (

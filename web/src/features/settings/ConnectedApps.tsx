@@ -44,16 +44,16 @@ type Change = (
 function failureText(code: string): string {
   switch (code) {
     case "invalid":
-      return "The engine refused this. Leave out passwords, keys, and other secrets, and refresh in case something changed.";
+      return "The engine refused this. Leave out passwords, keys, and other secrets.";
     case "conflict":
       return "Something changed first. Refresh and try again.";
     case "limited":
-      return "A limit was reached. Remove something you no longer need, or wait a moment and try again.";
+      return "A limit was reached. Remove something, or try again later.";
     case "forbidden":
     case "unauthorized":
       return "This device can no longer change connected apps.";
     default:
-      return "Could not reach the engine. Refresh to see whether the change was made.";
+      return "Could not reach the engine. Refresh to check the change.";
   }
 }
 
@@ -116,14 +116,12 @@ function Panel({
 
 function TextField({
   label,
-  help,
   value,
   problem,
   readOnly,
   onChange,
 }: {
   readonly label: string;
-  readonly help?: string | undefined;
   readonly value: string;
   readonly problem: string | null;
   /** Read-only, not disabled, while it is sent: the focus stays put. */
@@ -143,26 +141,15 @@ function TextField({
         readOnly={readOnly}
         autoComplete="off"
         aria-invalid={problem !== null}
-        aria-describedby={
-          problem === null && help === undefined ? undefined : noteId
-        }
+        aria-describedby={problem === null ? undefined : noteId}
         rows={3}
         onChange={(event) => {
           onChange(event.target.value);
         }}
       />
-      {problem !== null ? (
-        <p
-          key="problem"
-          id={noteId}
-          role="alert"
-          className="text-xs text-destructive"
-        >
+      {problem === null ? null : (
+        <p id={noteId} role="alert" className="text-xs text-destructive">
           {problem}
-        </p>
-      ) : help === undefined ? null : (
-        <p key="help" id={noteId} className="text-xs text-muted-foreground">
-          {help}
         </p>
       )}
     </div>
@@ -196,7 +183,6 @@ function FormButtons({
 /** A form of one text; a refused text stays in the field. */
 function TextForm({
   label,
-  help,
   submit,
   change,
   request,
@@ -205,7 +191,6 @@ function TextForm({
   onCancel,
 }: {
   readonly label: string;
-  readonly help?: string | undefined;
   readonly submit: string;
   readonly change: Change;
   readonly request: (text: string) => api.ConnectChange;
@@ -233,7 +218,6 @@ function TextForm({
     >
       <TextField
         label={label}
-        help={help}
         value={value}
         problem={tooLong}
         readOnly={busy}
@@ -401,28 +385,19 @@ function GrantRow({
               />
             </div>
           )}
-          <p className="text-xs text-muted-foreground">
-            The app can always read the bot&apos;s name. Reconnect it to add
-            permissions or change bots.
-          </p>
           <Problem>{refused}</Problem>
           {grant.scopes.includes("messages:read") ? (
             <TextForm
               label={`Message to ${name}`}
-              help="The app sees it when it next checks its messages."
               submit="Send message"
               change={change}
               request={(text) => ({ op: "send", grant_id: grant.id, text })}
               done="Message sent."
             />
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              This app is not allowed to read messages from you.
-            </p>
-          )}
+          ) : null}
           {leaving ? (
             <Confirm
-              question={`Disconnect ${name}? Its items in the app inbox are deleted. Its chat stays under Chats.`}
+              question={`Disconnect ${name}? Its items in the app inbox are deleted.`}
               confirm="Disconnect"
               keep="Keep"
               destructive
@@ -560,7 +535,7 @@ function ItemRow({
         <LongText text={item.text} full={expanded} />
         {pending && !information && !replyable ? (
           <p className="text-sm text-muted-foreground">
-            You cannot reply: this app is not allowed to read your answer.
+            You cannot reply: this app may not read your answer.
           </p>
         ) : null}
         {pending ? (
@@ -678,7 +653,7 @@ export function ConnectedApps({
     if (code === "invalid" && request.op === "permissions") {
       // This page was out of date: show what is really allowed.
       setFailure(await send({ op: "get" }, null));
-      return "These permissions were out of date, so nothing was saved. Check them and try again.";
+      return "These permissions were out of date. Check them and try again.";
     }
     return code === null ? null : failureText(code);
   };
@@ -746,7 +721,6 @@ export function ConnectedApps({
         id={CONNECTED_APPS_ID}
         href={botPanelHref(botId, CONNECTED_APPS_ID)}
         title="Connected apps"
-        description="Add this URL to an app that supports MCP, such as Claude or ChatGPT, then choose the bot and permissions in your browser. The app's chat is under Chats, titled “MCP · app name”."
       >
         <SettingsGroup>
           <SettingsRow
@@ -799,9 +773,7 @@ export function ConnectedApps({
             }
             description={
               failure === null ? undefined : (
-                <span role="alert">
-                  Could not refresh. Showing the last loaded state.
-                </span>
+                <span role="alert">Could not refresh.</span>
               )
             }
             control={
@@ -841,7 +813,6 @@ export function ConnectedApps({
           id={APP_INBOX_ID}
           href={botPanelHref(botId, APP_INBOX_ID)}
           title="App inbox"
-          description="Messages, information, and task requests for you to review. The bot does not see them in its chats."
         >
           <SettingsGroup>
             {items.length === 0 ? (

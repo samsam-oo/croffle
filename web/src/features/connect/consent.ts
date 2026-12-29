@@ -121,7 +121,7 @@ export function explain(error: unknown, answering = false): Failure {
   if (error.code === ELSEWHERE) {
     return {
       message:
-        "The answer named a different address than the one shown, so it was not opened. Start again from the app.",
+        "The answer named a different address. Start again from the app.",
       ended: true,
     };
   }
@@ -132,15 +132,14 @@ export function explain(error: unknown, answering = false): Failure {
     // The engine also answers so when the chosen bot's connections are full.
     return {
       message: answering
-        ? "Too many requests, or this bot has as many connected apps as it can. Wait a minute, choose another bot, or disconnect an app."
+        ? "Too many requests, or this bot has too many connected apps."
         : MESSAGES.limited,
       ended: false,
     };
   }
   return error.status >= 400 && error.status < 500
     ? {
-        message:
-          "This request expired, was already answered, or is not valid. Start again from the app.",
+        message: "This request is no longer valid. Start again from the app.",
         ended: true,
       }
     : { message: MESSAGES.unavailable, ended: false };

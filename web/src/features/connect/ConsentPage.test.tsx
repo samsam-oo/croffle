@@ -124,17 +124,14 @@ describe("ConsentPage", () => {
     expect(chat).toBe(first);
     expect(chat).not.toBeChecked();
     expect(chat).toHaveAccessibleDescription(
-      /Auto runs actions without asking.*Private data may reach the app/u,
+      /use tools, control computers, and change your data/u,
     );
-    expect(screen.getByText(/^Chat is off/u)).toBeInTheDocument();
-    expect(screen.getByText(/reconnect the app/u)).toBeInTheDocument();
     await pickOption(user, botField(), "Inbox");
     await user.click(button);
     await screen.findByRole("alert");
 
     server.answer = [200, { redirect_uri: RETURN }];
     await user.click(chat);
-    expect(screen.queryByText(/^Chat is off/u)).not.toBeInTheDocument();
     await user.click(button);
     await screen.findByRole("heading", { name: "Returning to Helper" });
     const choice = { op: "allow", request: REQUEST, bot_id: 2 };
@@ -148,7 +145,7 @@ describe("ConsentPage", () => {
     ]);
   });
 
-  it("says that searching knowledge is separate from chat, and lets it be refused", async () => {
+  it("lets searching knowledge be refused", async () => {
     server.inspect = [
       200,
       { ...APP, scopes: ["messages:read", "knowledge:read"] },
@@ -159,7 +156,6 @@ describe("ConsentPage", () => {
       name: "Search the bot's memory and knowledge documents",
     });
     expect(knowledge).toBeChecked();
-    expect(knowledge).toHaveAccessibleDescription(/doesn't limit chat/u);
     await user.click(knowledge);
     await pickOption(user, botField(), "Inbox");
     await user.click(button);
@@ -172,9 +168,7 @@ describe("ConsentPage", () => {
   it("explains no permission an app did not ask for", async () => {
     open();
     await allow();
-    expect(
-      screen.queryByText(/Private data may reach|doesn't limit chat/u),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/control computers/u)).not.toBeInTheDocument();
   });
 
   it("connects an app that asks for nothing, which reads only the bot's name", async () => {

@@ -594,7 +594,6 @@ describe("connecting", () => {
       "href",
       expect.stringMatching(/^https:\/\/docs\.composio\.dev\//u),
     );
-    expect(screen.getByText(/Composio is a cloud service/u)).toBeVisible();
     await paste(user, field, ` ${API_KEY} `);
     await user.keyboard("{Enter}");
 
@@ -1546,7 +1545,7 @@ describe("Composio For You", () => {
     engine.refuse.set("replace_key", { status: 409, error: "conflict" });
     await submitKey(user, OTHER_USER_KEY);
     expect(
-      await dialog.findByText(/The old key stays in use/u),
+      await dialog.findByText(/same Composio user and organization/u),
     ).toBeInTheDocument();
     await user.click(dialog.getByRole("button", { name: "Replace key" }));
     await waitFor(() => {
@@ -1867,9 +1866,7 @@ describe("existing connections", () => {
 
     work.reason = "disabled";
     await user.click(form.getByRole("button", { name: "Add account" }));
-    expect(
-      await screen.findByText(/something changed meanwhile/u),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/something changed/u)).toBeInTheDocument();
     expect(engine.accounts).toEqual([]);
 
     await user.click(form.getByRole("button", { name: "Back" }));
@@ -2296,7 +2293,7 @@ describe("connected accounts", () => {
       }),
     );
     expect(
-      await screen.findByText(/Gmail may still trust Composio/u),
+      await screen.findByText(/Remove Composio in your Gmail security/u),
     ).toBeInTheDocument();
     await waitFor(() => {
       expect(
@@ -2318,9 +2315,6 @@ describe("connected accounts", () => {
         name: "Disconnect Gmail · Work",
       }),
     );
-    expect(
-      screen.getByText(/Gmail still trusts Composio/u),
-    ).toBeInTheDocument();
     await user.click(
       screen.getByRole("button", { name: "Remove from Croffle" }),
     );
@@ -2410,7 +2404,7 @@ describe("connected accounts", () => {
     await paste(user, screen.getByLabelText("API key"), API_KEY);
     await user.keyboard("{Enter}");
     expect(
-      await screen.findByText(/The old key stays in use/u),
+      await screen.findByText(/same Composio project/u),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Replace key" }));

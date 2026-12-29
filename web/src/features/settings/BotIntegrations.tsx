@@ -56,10 +56,7 @@ export function BotIntegrations({
     ]),
   );
   return (
-    <SettingsSection
-      title="Connected accounts"
-      description="Change this in Settings → Integrations."
-    >
+    <SettingsSection title="Connected accounts">
       <SettingsGroup>
         {own.length === 0 ? (
           <SettingsRow label="No accounts for this bot." control={null} />

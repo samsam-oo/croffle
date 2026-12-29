@@ -1,4 +1,3 @@
-import { isTauri } from "@tauri-apps/api/core";
 import {
   useCallback,
   useEffect,
@@ -22,7 +21,6 @@ import type { Bot } from "../connection";
 import { ComposioLink } from "./ComposioLink";
 import {
   ExistingPicker,
-  PersonalHint,
   SourceChoice,
   useExisting,
   type Source,
@@ -35,10 +33,6 @@ import { Problem } from "./Problem";
 
 /** How long typing in the app search rests before it is sent. */
 export const SEARCH_MS = 250;
-
-/** What the provider sees, shown before its key is entered (ADR 0070). */
-export const DATA_NOTICE =
-  "Composio is a cloud service. It stores the sign-in to each app you connect, and receives what your bots send to and read from it. By default it keeps this content in its logs for up to one year. Results also go to the AI provider of the bot that uses them.";
 
 function codeOf(error: unknown): string {
   return error instanceof api.RequestError ? error.code : "";
@@ -67,15 +61,15 @@ function profileFailure(
   switch (codeOf(error)) {
     case "invalid":
       if (chosen) {
-        return "Composio refused this key or organization. Check the key and connect again.";
+        return "Composio refused this key or organization. Check the key and try again.";
       }
       return personal
-        ? "Composio refused this key. Copy your user API key again. If it still fails, run “composio login” for a new one."
-        : "Composio refused this key. Copy a project API key from dashboard.composio.dev and try again. Keys of its EU region do not work.";
+        ? "Composio refused this key. Copy it again, or run “composio login”."
+        : "Composio refused this key. Copy a project API key from dashboard.composio.dev.";
     case "conflict":
       return "Another provider already has this name.";
     case "limited":
-      return `The engine stores up to ${String(api.MAX_PROFILES)} providers, or there were too many requests. Try again later.`;
+      return `Too many requests, or all ${String(api.MAX_PROFILES)} providers are in use.`;
     default:
       return commonFailure(error);
   }
@@ -84,31 +78,31 @@ function profileFailure(
 function replaceFailure(error: unknown, personal: boolean): string {
   switch (codeOf(error)) {
     case "invalid":
-      return "Composio refused this key. The old key stays in use.";
+      return "Composio refused this key.";
     case "conflict":
       return personal
-        ? "This key could not be shown to belong to the same Composio user and organization. The old key stays in use. For another one, add a provider."
-        : "This key could not be shown to belong to the same Composio project. The old key stays in use. For another project, add a provider.";
+        ? "Use a key of the same Composio user and organization."
+        : "Use a key of the same Composio project.";
     default:
-      return `${commonFailure(error)} The old key stays in use.`;
+      return commonFailure(error);
   }
 }
 
 /** Why the apps or a sign-in could not be asked for. */
 function providerFailure(error: unknown): string {
   return codeOf(error) === "forbidden"
-    ? "Composio no longer accepts this provider's key. Replace the key, then try again."
+    ? "Composio no longer accepts this provider's key. Replace the key."
     : commonFailure(error);
 }
 
 function finishFailure(error: unknown): string {
   switch (codeOf(error)) {
     case "conflict":
-      return "Another account has this label, this sign-in is already connected, or something changed meanwhile. Try another label.";
+      return "Another account has this label or sign-in. Try another label.";
     case "invalid":
       return "This sign-in ended or changed. Close this and connect the app again.";
     case "limited":
-      return `The engine stores up to ${String(api.MAX_ACCOUNTS)} app accounts, or there were too many requests. Remove one or try again later.`;
+      return `Too many requests, or all ${String(api.MAX_ACCOUNTS)} app accounts are in use.`;
     default:
       return providerFailure(error);
   }
@@ -118,11 +112,11 @@ function finishFailure(error: unknown): string {
 function importFailure(error: unknown, asked: boolean): string {
   switch (codeOf(error)) {
     case "conflict":
-      return "Another account has this label, this connection was already added, or something changed meanwhile. Try another label, or go back and choose again.";
+      return "Another account has this label, or something changed. Try another label.";
     case "invalid":
       return asked
-        ? "Composio did not confirm this User ID for the connection. Check the User ID, or go back and choose again."
-        : "Composio did not confirm this connection. It may have ended or changed. Go back and choose again.";
+        ? "Composio did not confirm this User ID. Check it."
+        : "Composio did not confirm this connection. Go back and choose again.";
     default:
       return finishFailure(error);
   }
@@ -152,7 +146,6 @@ function KeyField({
       <HttpNote />
       <Field
         label="API key"
-        help="Kept encrypted on your engine. It is never shown again."
         problem={problem}
         type="password"
         placeholder={placeholder}
@@ -179,11 +172,12 @@ function KeyGuide({ personal }: { readonly personal: boolean }) {
       <p className="text-sm font-medium text-foreground">
         {personal ? "Composio For You" : "Developer project"}
       </p>
-      <p className="text-xs wrap-break-word text-muted-foreground">
-        {personal
-          ? "For apps you connected on Composio's site. Use your user API key (uak_…): run “composio login” on your computer, then copy the key from ~/.composio/user_data.json. It opens everything you can reach in Composio, so paste it only here. croffle uses it only for your For You connections."
-          : "For the connections of one project. Use its project API key (ak_…). It does not show your For You connections."}
-      </p>
+      {personal ? (
+        <p className="text-xs wrap-break-word text-muted-foreground">
+          Run “composio login”, then copy the key from
+          ~/.composio/user_data.json.
+        </p>
+      ) : null}
       <ComposioLink
         url={personal ? api.COMPOSIO_USER_KEY_URL : api.COMPOSIO_KEYS_URL}
         label={
@@ -222,7 +216,7 @@ function OrganizationField({
         disabled={busy}
         autoFocus
         aria-invalid={problem !== null}
-        aria-describedby={noteId}
+        aria-describedby={problem === null ? undefined : noteId}
         options={[
           { value: "", label: "Choose an organization", disabled: true },
           ...organizations.map((entry) => ({
@@ -236,18 +230,8 @@ function OrganizationField({
         ]}
         onValueChange={onChange}
       />
-      {problem === null ? (
-        <p key="help" id={noteId} className="text-xs text-muted-foreground">
-          This key reaches several organizations. Choose the one with your For
-          You connections. For another one, add a provider later.
-        </p>
-      ) : (
-        <p
-          key="problem"
-          id={noteId}
-          role="alert"
-          className="text-xs text-destructive"
-        >
+      {problem === null ? null : (
+        <p id={noteId} role="alert" className="text-xs text-destructive">
           {problem}
         </p>
       )}
@@ -397,9 +381,6 @@ export function ProfileForm({
           setProblem(null);
         }}
       />
-      <p className="text-xs leading-normal text-muted-foreground">
-        {DATA_NOTICE}
-      </p>
       <Problem>{problem?.field === null ? problem.text : null}</Problem>
       <DialogFooter className="flex-row justify-end">
         {cancel ? (
@@ -464,13 +445,8 @@ export function ReplaceKey({
 
   return (
     <>
-      <DialogHeader className="gap-0.5">
+      <DialogHeader>
         <DialogTitle>{`Replace the key of ${profile.name}`}</DialogTitle>
-        <DialogDescription>
-          {personal
-            ? "Use another user API key of the same Composio user and organization."
-            : "Use another project API key of the same Composio project."}
-        </DialogDescription>
       </DialogHeader>
       <form
         noValidate
@@ -717,11 +693,12 @@ function AccountForm({
     userId: string | null,
   ) => void;
 }) {
-  const same = accounts.filter((account) => account.app === app.slug);
   const [label, setLabel] = useState(() =>
     api.nextName(
       "Account",
-      same.map((account) => account.label),
+      accounts
+        .filter((account) => account.app === app.slug)
+        .map((account) => account.label),
     ),
   );
   const [access, setAccess] = useState<api.Access>(() =>
@@ -769,7 +746,7 @@ function AccountForm({
       {needsUserId ? (
         <Field
           label="Composio User ID"
-          help="This connection is private to one user of the Composio project. Its details in Composio show the User ID."
+          help="Shown in the connection's details in Composio."
           problem={userProblem}
           value={userId}
           autoComplete="off"
@@ -787,7 +764,6 @@ function AccountForm({
       ) : null}
       <Field
         label="Label"
-        help="Tells your accounts apart, such as Work or Personal. Bots see it."
         problem={problem}
         value={label}
         autoComplete="off"
@@ -816,19 +792,9 @@ function AccountForm({
             disabled={busy}
             onChange={setAccess}
           />
-          {same.length > 0 ? (
-            <p className="text-xs text-muted-foreground">
-              {`Each bot can use every ${app.name} account you give it.`}
-            </p>
-          ) : null}
         </div>
       ) : null}
       <Problem>{failure}</Problem>
-      {existing === null ? (
-        <p className="text-xs text-muted-foreground">
-          If you cancel, Composio keeps this sign-in until you delete it there.
-        </p>
-      ) : null}
       <DialogFooter className="flex-row justify-end">
         {existing === null ? (
           <DialogClose asChild>
@@ -1155,30 +1121,27 @@ export function ConnectApp({
       : undefined;
 
   let title = "Connect an app";
-  let description = "No bot can use the account before you add it here.";
+  let description: string | null = null;
   if (reconnect !== null) {
     title = `Reconnect ${api.accountName(reconnect)}`;
     if (signInAs !== null) {
-      description = `Sign in as ${signInAs} to keep its label and bots.`;
+      description = `Sign in as ${signInAs}.`;
     }
   } else if (step.kind === "import") {
     title = `Add ${api.appName(step.account.app)}`;
   } else if (step.kind !== "choose") {
     title = `Connect ${name}`;
   } else if (full) {
-    description = `All ${String(api.MAX_ACCOUNTS)} app accounts are in use. Disconnect one to add another. Until then, you can only view the connections.`;
-  } else {
-    description =
-      source === "existing"
-        ? `Use an account already connected in ${personal ? "Composio For You" : "this Composio project"}. No new sign-in needed.`
-        : `Pick the app, then sign in to it in ${isTauri() ? "your web browser" : "a new tab"}.`;
+    description = `All ${String(api.MAX_ACCOUNTS)} app accounts are in use. Disconnect one to add another.`;
   }
 
   return (
     <>
       <DialogHeader className="gap-0.5">
         <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>{description}</DialogDescription>
+        {description === null ? null : (
+          <DialogDescription>{description}</DialogDescription>
+        )}
       </DialogHeader>
 
       {step.kind === "choose" ? (
@@ -1268,7 +1231,15 @@ export function ConnectApp({
               )}
               {personalIds.length === 0 &&
               profiles.length < api.MAX_PROFILES ? (
-                <PersonalHint onAdd={onAddProfile} />
+                // A project key never shows Composio For You's connections.
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={onAddProfile}
+                  className="self-start"
+                >
+                  Add Composio For You
+                </Button>
               ) : null}
             </>
           )}
@@ -1279,12 +1250,12 @@ export function ConnectApp({
         <>
           <p role="status" className="text-sm wrap-break-word">
             {step.account.identity === null
-              ? `Composio connection ${step.detail}. Composio does not say whose account it is, so add it only if you know it.`
+              ? `Composio connection ${step.detail}, owner unknown. Add it only if you know it.`
               : `Connected in Composio as ${step.detail}`}
           </p>
           {twin === undefined ? null : (
             <p className="text-sm wrap-break-word text-muted-foreground">
-              {`${api.accountName(twin)} has the same sign-in name. This adds a second account.`}
+              {`${api.accountName(twin)} has the same sign-in name.`}
             </p>
           )}
           <AccountForm
@@ -1321,18 +1292,11 @@ export function ConnectApp({
       ) : null}
 
       {step.kind === "waiting" ? (
-        <>
-          <ComposioLink
-            url={step.link.url}
-            label={`Sign in to ${name}`}
-            primary
-          />
-          <p role="status" className="text-sm text-muted-foreground">
-            {isTauri()
-              ? "When you finish there, come back: this continues by itself."
-              : `Opens ${step.link.host} in a new tab. When you finish there, come back: this continues by itself.`}
-          </p>
-        </>
+        <ComposioLink
+          url={step.link.url}
+          label={`Sign in to ${name}`}
+          primary
+        />
       ) : null}
 
       {step.kind === "failed" ? (
@@ -1370,7 +1334,7 @@ export function ConnectApp({
         known !== undefined ? (
           <>
             <p role="status" className="text-sm wrap-break-word">
-              {`${identity ?? ""} is already connected as ${api.accountName(known)}, so nothing was added. Composio keeps the extra sign-in until you delete it there.`}
+              {`${identity ?? ""} is already connected as ${api.accountName(known)}. Delete the extra sign-in in Composio.`}
             </p>
             <DialogFooter className="flex-row justify-end">
               <DialogClose asChild>
@@ -1392,12 +1356,13 @@ export function ConnectApp({
           <>
             <p role="status" className="text-sm wrap-break-word">
               {identity === null
-                ? `Signed in to ${name}. Composio does not say as whom, so add it only if you just signed in yourself.`
+                ? `Signed in to ${name}, account unknown. Add it only if you just signed in yourself.`
                 : `Connected as ${identity}`}
             </p>
             {reconnect === null ? null : (
               <p className="text-sm wrap-break-word text-warning">
-                {`This could not be confirmed as the same account as ${api.accountName(reconnect)}. It becomes a new account without bots; ${reconnect.label} stays as it was.`}
+                Not confirmed as the same account. It becomes a new account
+                without bots.
               </p>
             )}
             <AccountForm

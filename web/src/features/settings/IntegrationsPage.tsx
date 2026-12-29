@@ -18,7 +18,6 @@ import {
   DetailSheet,
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogExit,
   DialogHeader,
   DialogTitle,
@@ -38,7 +37,6 @@ import { useSettingsSheet } from "./detailRoute";
 import {
   commonFailure,
   ConnectApp,
-  DATA_NOTICE,
   ProfileForm,
   ReplaceKey,
 } from "./IntegrationForms";
@@ -83,9 +81,9 @@ function accountFailure(error: unknown): string {
     case "conflict":
       return "Something changed first. Try again.";
     case "invalid":
-      return "The engine refused this change. The account or a bot may have changed on another device.";
+      return "The engine refused this change. The account or a bot may have changed.";
     case "forbidden":
-      return "Composio no longer accepts this provider's key. Replace the key, then try again.";
+      return "Composio no longer accepts this provider's key. Replace the key.";
     default:
       return commonFailure(error);
   }
@@ -186,18 +184,13 @@ function Disconnect({
   useEffect(() => {
     keep.current?.focus();
   }, []);
-  const app = api.appName(account.app);
   const held = account.status === "revocation_failed";
   const imported = account.imported === true;
-  let question = `Disconnect ${api.accountName(account)}? Bots stop using it at once.`;
-  let effect = `Revoking also asks Composio to give up and delete the sign-in. If you only remove it from croffle, Composio keeps the sign-in, and ${app} still trusts Composio.`;
+  let question = `Disconnect ${api.accountName(account)}?`;
   if (held) {
-    question = `Forget ${api.accountName(account)}?`;
-    effect = `Composio still holds its sign-in, and ${app} still trusts Composio. Delete it in Composio yourself.`;
+    question = `Forget ${api.accountName(account)}? Delete its sign-in in Composio.`;
   } else if (imported) {
-    question = `Remove ${api.accountName(account)} from croffle? Bots stop using it at once.`;
-    effect =
-      "The connection stays in Composio for its other uses. To end it, delete it there.";
+    question = `Remove ${api.accountName(account)} from Croffle?`;
   }
   return (
     <div
@@ -208,7 +201,6 @@ function Disconnect({
       <p id={questionId} className="text-sm wrap-break-word text-foreground">
         {question}
       </p>
-      <p className="text-xs text-muted-foreground">{effect}</p>
       <div className="flex flex-wrap gap-2">
         {held || imported ? null : (
           <Button
@@ -358,7 +350,7 @@ function AccountRow({
     trouble = "Still connected at Composio. No bot can use it.";
   } else if (account.status === "reconnect") {
     trouble = imported
-      ? "This connection stopped working. Repair it in Composio, then remove it here and add it again."
+      ? "Stopped working. Repair it in Composio, then remove and add it again."
       : "Sign-in expired. Reconnect needed.";
   }
   let removeWord = "Disconnect";
@@ -425,35 +417,18 @@ function AccountRow({
           onRename(label);
         }}
       />
-      {imported ? (
-        <p className="text-xs text-muted-foreground">
-          Its sign-in is managed in Composio.
-        </p>
-      ) : account.status === "connected" ? (
-        <div
-          className={cn(
-            "flex",
-            phone
-              ? "flex-row-reverse items-center justify-between gap-3"
-              : "flex-col items-start gap-1",
-          )}
+      {!imported && account.status === "connected" ? (
+        <Button
+          variant={phone ? "outline" : "ghost"}
+          size="sm"
+          disabled={!connectable}
+          onClick={(event) => {
+            onReconnect(event.currentTarget);
+          }}
+          className={cn(phone ? "self-end" : "self-start")}
         >
-          <Button
-            variant={phone ? "outline" : "ghost"}
-            size="sm"
-            disabled={!connectable}
-            onClick={(event) => {
-              onReconnect(event.currentTarget);
-            }}
-          >
-            Sign in again
-          </Button>
-          <p className="min-w-0 text-xs text-muted-foreground">
-            {phone
-              ? "The same account keeps its label and bots."
-              : "Label and bots stay when it is the same account."}
-          </p>
-        </div>
+          Sign in again
+        </Button>
       ) : null}
     </>
   );
@@ -506,7 +481,7 @@ function AccountRow({
           {sheet ? (
             <DetailSheet
               title={name}
-              description="Which bots can use this app account, its label, and its sign-in."
+              description="Bots, label, and sign-in"
               onClose={onClose}
               returnFocus={returnFocus}
               action={
@@ -786,8 +761,8 @@ function ProfileRow({
           <Confirm
             question={
               count === 0
-                ? `Remove ${profile.name}? croffle deletes its key.`
-                : `Remove ${profile.name}? croffle deletes its key and forgets these accounts, which stay signed in at Composio: ${names}.`
+                ? `Remove ${profile.name}? This deletes its key.`
+                : `Remove ${profile.name}? This deletes its key and removes these accounts: ${names}.`
             }
             confirm="Remove provider"
             keep="Keep"
@@ -1091,14 +1066,14 @@ export function IntegrationsPage({
           setFailure({
             id: account.id,
             text: revoked
-              ? `${app} access was revoked, but Composio did not delete the sign-in. Try again.`
+              ? "Composio did not delete the sign-in. Try again."
               : "Composio did not revoke or delete the sign-in. Try again.",
           });
         } else if (revoked) {
           setNote(`Removed ${name} and revoked its access.`);
         } else {
           setLeftover(
-            `Removed ${name}, and Composio deleted its sign-in, but ${app} may still trust Composio. Remove Composio in the security settings of your ${app} account.`,
+            `Removed ${name}. Remove Composio in your ${app} security settings, too.`,
           );
         }
       },
@@ -1140,7 +1115,7 @@ export function IntegrationsPage({
       >
         {state === null
           ? "Check the connection to the engine."
-          : "Could not refresh the integrations. Showing the last loaded ones."}
+          : "Could not refresh the integrations."}
       </Problem>
     );
   const loading = state === null && loadFailure === null;
@@ -1186,13 +1161,11 @@ export function IntegrationsPage({
           )
         }
         description={
-          accounts.length === 0 ? undefined : (
+          full ? (
             <span id={limitId}>
-              {full
-                ? `All ${String(api.MAX_ACCOUNTS)} app accounts are in use. Disconnect one to add another.`
-                : "Each bot can use every account you give it, one per call. Tool calls follow that bot’s “MCP tools” approval."}
+              {`All ${String(api.MAX_ACCOUNTS)} app accounts are in use. Disconnect one to add another.`}
             </span>
-          )
+          ) : undefined
         }
       >
         <Announcer note={note} />
@@ -1207,7 +1180,7 @@ export function IntegrationsPage({
             )
           ) : !hasProfiles && connectable ? (
             <p className="px-3 py-2 text-sm text-muted-foreground">
-              Set up Composio under App provider below to connect apps.
+              Set up Composio under App provider below.
             </p>
           ) : accounts.length === 0 ? (
             <p className="px-3 py-2 text-sm text-muted-foreground">
@@ -1304,7 +1277,6 @@ export function IntegrationsPage({
         id="app-provider"
         title="App provider"
         busy={loading}
-        description={hasProfiles ? DATA_NOTICE : undefined}
         action={
           !hasProfiles || profiles.length >= api.MAX_PROFILES ? undefined : (
             <Button
@@ -1402,6 +1374,7 @@ export function IntegrationsPage({
       >
         {dialog === null ? null : (
           <DialogContent
+            aria-describedby={undefined}
             // As in the MCP server dialog: the Settings window's shortcuts
             // must not reach the page below.
             onKeyDown={(event) => {
@@ -1421,12 +1394,8 @@ export function IntegrationsPage({
           >
             {dialog.kind === "profile" ? (
               <>
-                <DialogHeader className="gap-0.5">
+                <DialogHeader>
                   <DialogTitle>Add provider</DialogTitle>
-                  <DialogDescription>
-                    Your Composio For You connections, or another developer
-                    project.
-                  </DialogDescription>
                 </DialogHeader>
                 <ProfileForm
                   engineKey={engineKey}

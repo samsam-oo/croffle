@@ -48,20 +48,9 @@ export const scopeLabels: Readonly<Record<string, string>> = {
   "tasks:read": "Read the status and results of its tasks",
 };
 
-/**
- * What a permission gives away, where its label alone does not say so: one
- * line, or the points of a list.
- */
-export const scopeDetails: Readonly<
-  Record<string, string | readonly string[]>
-> = {
-  [CHAT]: [
-    "The bot can read chat history and update your profile, memory, and documents.",
-    "It can use tools and control computers. Auto runs actions without asking.",
-    "Private data may reach the app and its AI provider.",
-  ],
-  [KNOWLEDGE]:
-    "Private data may reach the app and its AI provider. Turning this off doesn't limit chat.",
+/** What a permission gives away, where its label alone does not say so. */
+export const scopeDetails: Readonly<Record<string, string>> = {
+  [CHAT]: "The bot can use tools, control computers, and change your data.",
 };
 
 /** The longest message or reply the engine takes, in UTF-8 bytes. */

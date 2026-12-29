@@ -248,16 +248,13 @@ describe("connected apps of a bot", () => {
     });
   });
 
-  it("shows an app without permissions as reading only the bot's name", async () => {
+  it("offers no permissions for an app that has none", async () => {
     engine.grants = [grant(1, "Desk app", [])];
     const user = userEvent.setup();
     show();
     await user.click(
       await screen.findByRole("button", { name: "Manage Desk app" }),
     );
-    expect(
-      screen.getByText(/^The app can always read the bot's name\./u),
-    ).toBeInTheDocument();
     expect(
       screen.queryByRole("group", { name: "Permissions of Desk app" }),
     ).not.toBeInTheDocument();
@@ -333,7 +330,7 @@ describe("connected apps of a bot", () => {
     expect(chat).toHaveAccessibleName(CHAT);
     expect(chat).not.toBeChecked();
     expect(chat).toHaveAccessibleDescription(
-      /Auto runs actions without asking.*Private data may reach the app/u,
+      /use tools, control computers, and change your data/u,
     );
 
     await user.click(messages);
@@ -389,9 +386,6 @@ describe("connected apps of a bot", () => {
     const knowledge = screen.getByRole("checkbox", { name: KNOWLEDGE });
     const ask = screen.getByRole("checkbox", { name: CHAT });
     expect(knowledge).not.toBeChecked();
-    expect(knowledge).toHaveAccessibleDescription(
-      /Private data may reach the app.*doesn't limit chat/u,
-    );
 
     await user.click(knowledge);
     expect(
