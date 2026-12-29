@@ -540,6 +540,42 @@ async fn recall_requires_a_private_user_turn_and_excludes_nonprivate_sources() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn recall_answers_a_person_in_a_channel_without_other_channel_chats() {
+    let mut setup = Setup::start().await;
+    let archived = setup.direct_chat(setup.bot, true).await;
+    setup
+        .add_to(setup.bot, archived, "import_user", "Apricot picnic")
+        .await;
+    for text in ["Apricot elsewhere", "Apricot here"] {
+        setup.session = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions (bot_id, is_primary, channel_only) \
+             VALUES ($1, false, true) RETURNING id",
+        )
+        .bind(setup.bot)
+        .fetch_one(&setup.pool)
+        .await
+        .expect("add a conversation");
+        setup.add("import_user", text).await;
+    }
+    let recall = json!({"op":"recall", "q":"Apricot"});
+    // Nobody wrote there yet.
+    setup.run("").await;
+    assert_eq!(setup.call(recall.clone()).await, Err(Fault::Forbidden));
+    setup
+        .add("channel", "slack 1.2 in U7\nWhat about the apricots?")
+        .await;
+    setup.run("").await;
+    let found = setup.search(recall.clone()).await;
+    let results = found["results"].as_array().expect("results");
+    assert_eq!(results.len(), 1, "{found}");
+    assert_eq!(results[0]["snippet"], "Apricot picnic");
+    let scheduled = setup.add("scheduled", "Look for apricots").await;
+    setup.run(&scheduled.to_string()).await;
+    assert_eq!(setup.call(recall).await, Err(Fault::Forbidden));
+    setup.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn recall_accepts_only_a_bounded_keyword_query() {
     let mut setup = Setup::start().await;
     let current = setup.add("user", "Look it up").await;

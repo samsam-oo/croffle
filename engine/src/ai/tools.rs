@@ -32,7 +32,9 @@
 //!   instructions for approval. Bot, history and
 //!   node replies are untrusted.
 //! - `/friends` lists eligible friends' bots or asks one a question.
-//!   Only a private app turn answering the user may do either. Even on Auto
+//!   Only an app turn answering the user, in a direct chat or as a member of a
+//!   group, or one answering a person in a channel conversation, may do
+//!   either. Even on Auto
 //!   an active device must approve the exact question and both identities.
 //!   Only the public reply or offer is returned, never as an instruction.
 //! - `/browser` with a JSON action, the turn's bot's own browser in the
@@ -177,7 +179,8 @@
 //! its fault code; a success only of a `/memory` call or `context`, as `ok`,
 //! which tells how long it took. An `edit` or `link`
 //! of the bot's SOUL document is at most [`MAX_CHAT_TEXT_BYTES`] and runs
-//! with `approved` set. Only an owner's private app turn may include a
+//! with `approved` set. Only an owner's private app turn, or an answer to a
+//! person in a channel conversation, may include a
 //! roster rename (`bot_name`) in that edit. When the bot's policy sets SOUL changes to
 //! [`ApprovalMode::Auto`] it is logged like a MEMORY change. Under
 //! [`ApprovalMode::Manual`] it waits for an approval like a risky action,
@@ -630,12 +633,17 @@ async fn grouped(context: &Context<'_>) -> Result<bool, Fault> {
 /// after revocation. In a group only its members can act as private owners.
 async fn private_app(context: &Context<'_>) -> Result<(), Fault> {
     schedule::interactive(context).await?;
-    let direct: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1 \
-         AND bot_id = $2 AND members = '{}' AND NOT channel_only AND NOT connected_app)",
-    )
+    let direct: bool = sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s \
+         JOIN croffle.events t ON t.session_id = s.id AND t.cursor = $3 \
+         WHERE s.id = $1 AND s.bot_id = $2 AND (s.members = '{}' AND NOT s.channel_only \
+             AND NOT s.connected_app OR ",
+        schedule::channel_person!(),
+        "))"
+    ))
     .bind(context.session)
     .bind(context.bot)
+    .bind(context.turn)
     .fetch_one(context.pool)
     .await?;
     if direct || grouped(context).await? {

@@ -159,7 +159,8 @@ op is one of: \
 {\"op\":\"create\",\"title\":\"…\",\"content\":\"<Markdown>\",\"summary\"?,\"tags\"?:[…],\"aliases\"?:[…],\
 \"status\"?,\"metadata\"?:{…},\"links\"?:[ids],\"sources\"?:[event cursors]}; \
 {\"op\":\"edit\",\"id\":n,\"version\":n, …any create fields} changes only the given fields; \
-only in a private app chat when the owner explicitly renames this bot, include \
+only in a private app chat, or answering a person on Discord or Slack, when the owner explicitly \
+renames this bot, include \
 \"bot_name\":\"<new name>\" (1–64 characters) in that same SOUL edit; \
 {\"op\":\"link\",\"id\":n,\"version\":n,\"target_id\":n,\"remove\"?:true} adds or removes one outbound link. \
 version is the Document version you last read; a stale one is conflict, so read again. \

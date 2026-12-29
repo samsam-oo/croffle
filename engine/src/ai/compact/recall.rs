@@ -1,6 +1,8 @@
 //! What a user's message in a private chat brings back: excerpts of this
 //! bot's learned topic notes and of its other private chats, as one block
-//! in front of the message. `/history` `recall` searches the same chats.
+//! in front of the message. `/history` `recall` searches the same chats, also
+//! for the user's message in a group the bot belongs to and for a person's
+//! message in a channel conversation, themselves never searched.
 //!
 //! From imports every message counts, from live chats what the user wrote
 //! and the finished replies of turns the user started. Neither a fault nor

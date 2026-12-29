@@ -285,6 +285,9 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
         .expect("check for owner requests");
     assert_eq!(jisu.get(PEOPLE).await["pending"], json!([]));
 
+    let target = format!("{}:{sender}", mina.user);
+    ask_from_a_channel(&harness, &state, &jisu, recipient, &target).await;
+
     // Selecting Scout for a new room cannot replace the reciprocal grant
     // for a private turn.
     mina.post(
@@ -308,6 +311,100 @@ async fn a_private_question_needs_fresh_consent_and_only_the_public_reply_return
     client.close().await;
     drop(state);
     finish(harness).await;
+}
+
+/// A person's message in a hidden channel conversation asks the same way: a
+/// paired device decides, and the reply comes back in the same call.
+async fn ask_from_a_channel(
+    harness: &Harness,
+    state: &AppState,
+    owner: &Device,
+    bot: i64,
+    target: &str,
+) {
+    let pool = &harness.pool;
+    let session: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+         VALUES ($1, false, 'Channel', true) RETURNING id",
+    )
+    .bind(bot)
+    .fetch_one(pool)
+    .await
+    .expect("conversation");
+    let events = state.events();
+    let append = async |kind: &str, text: &str| {
+        let event = v1::Event {
+            session_id: session,
+            bot_id: bot,
+            kind: kind.to_owned(),
+            text: text.to_owned(),
+            ..v1::Event::default()
+        };
+        let stored = events.append(owner.number, event).await;
+        stored.expect("event").cursor
+    };
+    append("channel", &format!("slack 1.2 in U7\n{BRIEF}")).await;
+    let turn = append("ai_started", "").await;
+    sqlx::query(
+        "UPDATE croffle.sessions SET ai_turn = $2, lease = nextval('croffle.session_leases'), \
+         lease_expires = now() + interval '1 hour' WHERE id = $1",
+    )
+    .bind(session)
+    .bind(turn)
+    .execute(pool)
+    .await
+    .expect("lease");
+    let context = tools::Context {
+        pool,
+        nodes: &Hub::default(),
+        channels: &Channels::default(),
+        events,
+        session,
+        turn,
+        device: owner.number,
+        bot,
+        approval_mode: ApprovalMode::Auto,
+        calls: None,
+    };
+    let question = "Are you free at noon?";
+    let ask = json!({"op":"ask", "target":target, "text":question});
+    let ask = format!("/friends {ask}");
+    let focus = tools::Focus::default();
+    let (mut client, _, _) = Client::connect(owner.addr, &owner.key, 0).await;
+    let (answer, ()) = tokio::join!(tools::execute(&context, &focus, &ask), async {
+        let asked = until(&mut client, "approval_requested").await;
+        // Devices never learn of the hidden conversation.
+        assert_eq!(asked.session_id, 0);
+        assert!(asked.text.ends_with(question));
+        client.send(decide(asked.approval_id, true)).await;
+        // As the friend's own worker, which belongs to another workspace.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let answered = sqlx::query(
+                    "UPDATE croffle.local_rooms r SET timeline = jsonb_set(r.timeline, \
+                         '{messages}', r.timeline->'messages' || jsonb_build_array( \
+                             q.m || jsonb_build_object('id', repeat('0a', 16), 'kind', 'reply', \
+                                 'text', 'Yes, at noon.', 'reply_to', q.m->>'id'))) \
+                     FROM croffle.local_rooms o \
+                     CROSS JOIN LATERAL jsonb_array_elements(o.timeline->'messages') q(m) \
+                     WHERE o.id = r.id AND q.m->>'text' = $1",
+                )
+                .bind(question)
+                .execute(pool)
+                .await
+                .expect("reply");
+                if answered.rows_affected() == 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("question sent in time");
+    });
+    client.close().await;
+    let answer: Value = serde_json::from_str(&answer.expect("a reply").text).expect("JSON");
+    assert_eq!(answer, json!({"kind":"reply", "text":"Yes, at noon."}));
 }
 
 #[tokio::test]

@@ -1,6 +1,8 @@
-//! A private app turn can propose one public question, never a human post
+//! A private app turn, or an answer to a person in a channel conversation,
+//! can propose one public question, never a human post
 //! or an answer to an offer. The approval belongs to this call, not to the
-//! model. Only the shared room's own worker can answer the question.
+//! model: a paired device decides it, for a channel under "Channel
+//! approvals". Only the shared room's own worker can answer the question.
 
 use std::time::Duration;
 
@@ -14,7 +16,8 @@ use crate::accounts::{self, directory};
 use crate::{Fault, guard, people};
 
 pub(super) const HELP: &str = "/friends <JSON object> only in a chat of the app answering the \
-user. {\"op\":\"list\"} answers {bots:[{name,username,bot,target}],next}, bots shared by \
+user, or answering a person on Discord or Slack. \
+{\"op\":\"list\"} answers {bots:[{name,username,bot,target}],next}, bots shared by \
 friends who also have access to this bot. If next is not null, repeat with offset set to it. \
 {\"op\":\"ask\",\"target\":\"…\",\"text\":\"…\"} uses a target string from list. text is the exact \
 public question (1 to 4096 bytes). One proposal per turn. Always waits for device approval; \
