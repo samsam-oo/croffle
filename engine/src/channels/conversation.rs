@@ -38,8 +38,8 @@
 //! A webhook event is read alone: its chat only lists the runs, and no run
 //! quotes another delivery.
 //!
-//! While a request to set up an MCP server waits for a paired device, one
-//! fixed notice says so where the reply will be ([`app`]).
+//! While an action of the turn waits for a paired device, one fixed notice
+//! says so where the reply will be ([`app`]).
 //!
 //! A reply goes only where the policy put it, once: a message is stored
 //! before its turn, and a stored one is never answered again. Text that may

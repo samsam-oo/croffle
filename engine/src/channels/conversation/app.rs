@@ -25,7 +25,7 @@ use crate::http::AppState;
 use crate::{Fault, guard};
 
 /// What [`notice`] posts, in Korean for a message with Hangul in it.
-const NOTICE: &str = "This needs your OK in the croffle app. Open croffle on a paired device to \
+const NOTICE: &str = "This needs an OK in the Croffle app. Open Croffle on a paired device to \
 continue; I'll wait here.";
 const NOTICE_KOREAN: &str = "Croffle 앱에서 확인이 필요해요. 페어링된 기기에서 Croffle을 열어 \
 계속해 주세요. 여기서 기다릴게요.";
@@ -353,7 +353,7 @@ async fn run_leased(
                                 _ = tool_poll.tick() => {
                                     registry::current(pool, c).await?;
                                     lease.check().await?;
-                                    if manages && !noticed && lease.waits_for_device().await? {
+                                    if !noticed && lease.waits_for_device().await? {
                                         noticed = true;
                                         notice(source).await;
                                     }

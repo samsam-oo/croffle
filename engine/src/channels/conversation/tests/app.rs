@@ -51,11 +51,18 @@ async fn with_setup(manage: bool, setup: &str) -> Live {
 
 /// Sets the `mcp_setup` mode of the answering bot to `mode`.
 async fn set_up_mcp(live: &Live, mode: &str) {
-    let approvals = json!({
+    approve(live, "mcp_setup", mode).await;
+}
+
+/// Sets the approval mode `kind` of the answering bot to `mode` and every
+/// other one to automatic.
+async fn approve(live: &Live, kind: &str, mode: &str) {
+    let mut approvals = json!({
         "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
         "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
-        "mcp_setup": mode,
+        "mcp_setup": "auto",
     });
+    approvals[kind] = mode.into();
     store(
         live,
         &settings::approvals_key(live.c.config.owner),
@@ -196,6 +203,56 @@ async fn a_channel_message_neither_manages_without_the_permission_nor_opens_a_ca
     assert_eq!(live.replies(), vec![forbidden; refused.len()]);
     assert!(servers(&live).await.is_empty());
     assert!(approvals(&live).await.is_empty());
+    live.db.drop().await;
+}
+
+/// Any approval an answer waits for is told in the conversation, but once and
+/// without what it is for.
+#[tokio::test]
+async fn the_conversation_is_told_once_that_an_answer_waits_for_approvals() {
+    let live = with_setup(false, "auto").await;
+    approve(&live, "channels", "manual").await;
+    live.look_up(&[
+        r#"/discord {"op":"upload","files":[{"name":"first.txt","text":"one"}]}"#,
+        r#"/discord {"op":"upload","files":[{"name":"second.txt","text":"two"}]}"#,
+    ]);
+    let asked = connect_request("600");
+    let denying = async {
+        for count in 1..=2 {
+            let waiting = async {
+                while approvals(&live).await.len() < count {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            };
+            timeout(Duration::from_secs(10), waiting)
+                .await
+                .expect("an approval");
+            live.fake.until("channels/600/messages", 1).await;
+            // Longer than the turn takes between two looks at its call.
+            sleep(Duration::from_millis(1200)).await;
+            let (id, _, state) = approvals(&live).await.pop().expect("an approval");
+            assert_eq!(state, "pending");
+            live.state
+                .chat
+                .decide(live.c.sponsor, id, false)
+                .await
+                .expect("deny the upload");
+        }
+    };
+    let ((), answered) = tokio::join!(denying, live.process(&live.state, &asked));
+    answered.expect("answer");
+    assert_eq!(live.replies(), vec![Err("forbidden".to_owned()); 2]);
+    let posted: Vec<String> = live
+        .calls()
+        .into_iter()
+        .filter(|(method, _)| method == "channels/600/messages")
+        .map(|(_, body)| body["content"].as_str().expect("text").to_owned())
+        .collect();
+    let [notice, answer] = posted.as_slice() else {
+        panic!("one notice and the answer: {posted:?}");
+    };
+    assert!(notice.contains("Croffle 앱") && !notice.contains("first.txt"));
+    assert_eq!(answer, "Done.");
     live.db.drop().await;
 }
 
