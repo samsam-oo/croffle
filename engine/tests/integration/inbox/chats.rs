@@ -197,11 +197,34 @@ async fn upgrade_retires_the_picker_but_keeps_the_account_grants_and_history() {
     let server = TestServer::start(pool.clone()).await;
     let h = Harness { db, pool, server };
     let d = Device::owner(&h).await;
-    let (session, bot) = create_chat(&d, "Scout").await;
-    event(&h, &d, session, bot, "user", "Find mail").await;
-    let start = event(&h, &d, session, bot, "ai_started", "").await;
+    // This engine writes bots and events only to its own schema.
+    let (bot, session): (i64, i64) = sqlx::query_as(
+        "WITH bot AS ( \
+             INSERT INTO croffle.bots (name, created_by) VALUES ('Scout', $1) RETURNING id \
+         ) INSERT INTO croffle.sessions (bot_id) SELECT id FROM bot RETURNING bot_id, id",
+    )
+    .bind(d.number)
+    .fetch_one(&h.pool)
+    .await
+    .expect("add a bot");
+    let old_event = async |session: i64, bot: i64, kind: &str, text: &str| -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
+             VALUES ($1, $2, $3, $4, 0, $5) RETURNING cursor",
+        )
+        .bind(d.number)
+        .bind(kind)
+        .bind(bot)
+        .bind(session)
+        .bind(text)
+        .fetch_one(&h.pool)
+        .await
+        .expect("add an event")
+    };
+    old_event(session, bot, "user", "Find mail").await;
+    let start = old_event(session, bot, "ai_started", "").await;
     running(&h, session, start).await;
-    let asked = event(&h, &d, 0, 0, "settings_changed", "integration_choices").await;
+    let asked = old_event(0, 0, "settings_changed", "integration_choices").await;
     let id = "b".repeat(32);
     sqlx::query(
         "WITH profile AS ( \

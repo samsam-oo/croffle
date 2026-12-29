@@ -198,7 +198,7 @@ async fn a_members_import_keeps_notes_and_each_original_conversation_private() {
 }
 
 #[tokio::test]
-async fn importing_into_a_member_workspace_adds_one_private_bot_with_disabled_skills() {
+async fn importing_into_a_member_workspace_adds_one_private_bot_and_its_skills() {
     let (harness, _home) = start().await;
     let owner = Device::owner(&harness).await;
     let member = owner.invite("bob").await;
@@ -277,7 +277,9 @@ async fn importing_into_a_member_workspace_adds_one_private_bot_with_disabled_sk
             .iter()
             .find(|item| item["title"] == expected["title"])
             .expect("skill by title");
-        assert_eq!(skill["enabled"], false);
+        // On from the start, except one too long to be enabled.
+        let content = expected["content"].as_str().expect("input content");
+        assert_eq!(skill["enabled"], content.len() <= 8 * 1024);
         let doc = member
             .post(PROFILE, &json!({"op":"read","bot_id":bot,"id":skill["id"]}))
             .await;

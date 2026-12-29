@@ -359,7 +359,7 @@ async fn node_routes_are_guarded() {
         .assert_json(400, invalid);
     let declared = format!(
         "Content-Length: {}",
-        croffle_engine::http::MAX_JSON_BYTES + 1
+        croffle_engine::http::MAX_NODE_GRANT_BYTES + 1
     );
     support::request(addr, "POST", scopes, &[JSON, &declared])
         .await
