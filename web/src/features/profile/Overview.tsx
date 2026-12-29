@@ -1,4 +1,10 @@
-import { ChevronRight, MessageCirclePlus, Moon, UserRound } from "lucide-react";
+import {
+  CalendarClock,
+  ChevronRight,
+  MessageCirclePlus,
+  Moon,
+  UserRound,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button, cn } from "../../ui";
@@ -13,6 +19,7 @@ import {
   type Profile,
 } from "./api";
 import { Problem } from "../settings/Problem";
+import { navigate } from "../shell/navigation";
 import { useProfileRead, type ProfileRead } from "./useProfileRead";
 
 export function recentMemories(key: string, id: number) {
@@ -184,7 +191,7 @@ export function Overview({
   readonly browse: BrowseProps;
   readonly recent: ProfileRead<Page<Entry>>;
 }) {
-  const { profile, onOpen } = browse;
+  const { bot, profile, onOpen } = browse;
   return (
     <div className="flex flex-col gap-5">
       <Personality content={profile.soul.content} />
@@ -204,6 +211,29 @@ export function Overview({
         />
         <span className="min-w-0 flex-1 text-base font-semibold">
           About you
+        </span>
+        <ChevronRight
+          aria-hidden="true"
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+      </Button>
+      <Button
+        variant="ghost"
+        className="
+          -mt-3 w-full justify-start gap-3 rounded-xl bg-surface px-4 py-3
+          text-left whitespace-normal text-foreground
+        "
+        onClick={() => {
+          // In place of the profile, so Back leads to where that was opened.
+          navigate("settings", `schedules/bots/${String(bot.id)}`, "replace");
+        }}
+      >
+        <CalendarClock
+          aria-hidden="true"
+          className="size-5 shrink-0 text-muted-foreground"
+        />
+        <span className="min-w-0 flex-1 text-base font-semibold">
+          Schedules
         </span>
         <ChevronRight
           aria-hidden="true"

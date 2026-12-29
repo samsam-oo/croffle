@@ -1,65 +1,92 @@
 import { MessageCircle, MessageCirclePlus } from "lucide-react";
-import { useId, type ReactNode } from "react";
+import { useId, type ReactNode, type Ref } from "react";
 
-import { BotAvatar } from "../features/bots/BotAvatar";
-import type { Bot, ChatRoom } from "../features/connection";
-import { Badge, Button } from "../ui";
+import { Badge, Button } from "../../ui";
+import { BotAvatar } from "../bots/BotAvatar";
 import {
-  briefTime,
-  chatLabel,
-  firstLine,
-  nextRun,
-  ruleWords,
-  type Schedule,
-} from "./schedules";
+  PRIMARY_TITLE,
+  type Bot,
+  type ChatRoom,
+  type ChatTree,
+} from "../connection";
+import { botLabels } from "../labels";
+import { PROVIDERS } from "../settings/channels";
+import type { Schedule } from "./api";
+import { briefTime, firstLine, ruleWords } from "./words";
+
+/** The page's ID in Settings and the DOM ID its search result jumps to. */
+export const SCHEDULES_ID = "schedules";
+
+export const OFFLINE = "Connect to the engine to change schedules.";
 
 /** The bots and chats that schedules name. */
 export interface Places {
   readonly bots: readonly Bot[];
-  readonly chats: readonly ChatRoom[];
+  /** What each bot is called in a list. */
+  readonly names: ReadonlyMap<number, string>;
+  /** Undefined until loaded. */
+  readonly tree: ChatTree | undefined;
 }
 
-export function botName({ bots }: Places, id: number): string {
-  return bots.find((bot) => bot.id === id)?.name ?? "Unknown bot";
+export function placesOf(
+  bots: readonly Bot[],
+  tree: ChatTree | undefined,
+): Places {
+  return { bots, names: botLabels(bots), tree };
 }
 
-/** What the chat list calls the chat with this ID. */
-export function chatName({ bots, chats }: Places, id: number): string {
-  const chat = chats.find((entry) => entry.id === id);
-  return chat === undefined ? "Deleted chat" : chatLabel(chat, bots);
+export function botName({ names }: Places, id: number): string {
+  return names.get(id) ?? "Unknown bot";
+}
+
+export function chatOf(places: Places, id: number): ChatRoom | undefined {
+  return places.tree?.chats.find((chat) => chat.id === id);
+}
+
+/** Its home chat as the chat list calls it, or its channel by platform. */
+export function homeName(schedule: Schedule, places: Places): string {
+  const { channel } = schedule;
+  if (channel !== null) {
+    const known = Object.entries(PROVIDERS).find(
+      ([provider]) => provider === channel.provider,
+    );
+    // Without its connection the engine no longer knows the platform.
+    return [known?.[1] ?? "Channel", channel.name]
+      .filter((part) => part !== "")
+      .join(" · ");
+  }
+  const chat = chatOf(places, schedule.session_id);
+  if (chat === undefined) {
+    return places.tree === undefined ? "Existing chat" : "Unknown chat";
+  }
+  if (chat.members.length > 0) return chat.title;
+  const name = botName(places, chat.botId);
+  return chat.title === PRIMARY_TITLE ? name : `${name} · ${chat.title}`;
 }
 
 /** Its bot and where it runs, without naming the bot twice. */
 function whereText(schedule: Schedule, places: Places): string {
-  const bot = botName(places, schedule.bot);
+  const bot = botName(places, schedule.bot_id);
   if (schedule.new_chat) return `${bot} · New chat each time`;
-  const chat = chatName(places, schedule.chat);
-  return chat === bot || chat.startsWith(`${bot} · `)
-    ? chat
-    : `${bot} · ${chat}`;
-}
-
-/** What the last run left to look at, if anything. */
-function attention(schedule: Schedule): string | null {
-  switch (schedule.runs[0]?.outcome) {
-    case "failed":
-      return "Last run failed";
-    case "waiting":
-      return "Waiting for approval";
-    default:
-      return null;
-  }
+  const home = homeName(schedule, places);
+  return home === bot || home.startsWith(`${bot} · `)
+    ? home
+    : `${bot} · ${home}`;
 }
 
 /** One schedule; the whole row opens it. */
 export function ScheduleRow({
+  ref,
   schedule,
   places,
+  now,
   grouped = false,
   onOpen,
 }: {
+  readonly ref?: Ref<HTMLButtonElement> | undefined;
   readonly schedule: Schedule;
   readonly places: Places;
+  readonly now: number;
   /**
    * In the list of every chat, under a heading that says the day or that it is
    * paused; else in the list of its own chat.
@@ -67,15 +94,14 @@ export function ScheduleRow({
   readonly grouped?: boolean;
   readonly onOpen: () => void;
 }) {
-  const next = schedule.paused ? null : nextRun(schedule);
-  const time = next === null ? null : briefTime(next, !grouped);
+  const { bot_id, due_at_ms, last_run, new_chat, paused, text } = schedule;
   // A chat's own list says where only if it is somewhere else.
-  const where =
-    grouped || schedule.new_chat ? whereText(schedule, places) : null;
-  const problem = attention(schedule);
-  const Where = schedule.new_chat ? MessageCirclePlus : MessageCircle;
+  const where = grouped || new_chat ? whereText(schedule, places) : null;
+  const Where = new_chat ? MessageCirclePlus : MessageCircle;
+  const time = paused ? "Paused" : briefTime(due_at_ms, now, !grouped);
   return (
     <Button
+      ref={ref}
       variant="ghost"
       aria-haspopup="dialog"
       onClick={onOpen}
@@ -85,15 +111,15 @@ export function ScheduleRow({
         max-sm:items-start
       "
     >
-      <BotAvatar name={botName(places, schedule.bot)} botId={schedule.bot} />
+      <BotAvatar name={botName(places, bot_id)} botId={bot_id} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-baseline gap-3">
           <span className="min-w-0 flex-1 truncate text-base font-medium">
-            {firstLine(schedule.text)}
+            {firstLine(text)}
           </span>
-          {grouped && schedule.paused ? null : (
+          {grouped && paused ? null : (
             <span className="shrink-0 text-sm font-medium tabular-nums">
-              {schedule.paused ? "Paused" : time}
+              {time}
             </span>
           )}
         </span>
@@ -111,17 +137,15 @@ export function ScheduleRow({
               <span className="min-w-0 wrap-anywhere">{where}</span>
             </span>
           )}
-          {problem === null ? null : (
-            <Badge
-              variant={
-                problem === "Last run failed" ? "destructive" : "warning"
-              }
-              dot
-              className="sm:ml-auto"
-            >
-              {problem}
+          {last_run?.outcome === "failed" ? (
+            <Badge variant="destructive" dot className="sm:ml-auto">
+              Last run failed
             </Badge>
-          )}
+          ) : last_run?.outcome === "waiting" ? (
+            <Badge variant="warning" dot className="sm:ml-auto">
+              Waiting for approval
+            </Badge>
+          ) : null}
         </span>
       </span>
     </Button>
@@ -131,11 +155,13 @@ export function ScheduleRow({
 /** Where a prompt runs; a reminder always comes back to its own chat. */
 export function RunsIn({
   value,
+  disabled = false,
   onChange,
   children,
 }: {
   /** Whether every run opens a new chat. */
   readonly value: boolean;
+  readonly disabled?: boolean;
   readonly onChange: (newChat: boolean) => void;
   /** Which chat, shown only while it runs in the existing one. */
   readonly children: ReactNode;
@@ -156,9 +182,10 @@ export function RunsIn({
             key={String(newChat)}
             size="sm"
             variant="ghost"
+            disabled={disabled}
             aria-pressed={value === newChat}
             onClick={() => {
-              onChange(newChat);
+              if (value !== newChat) onChange(newChat);
             }}
             className="
               min-w-0 rounded-lg px-2 text-sm whitespace-normal

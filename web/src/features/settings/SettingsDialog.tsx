@@ -3,6 +3,7 @@ import {
   Bot as BotIcon,
   Blocks,
   Cable,
+  CalendarClock,
   Globe,
   KeyRound,
   MessagesSquare,
@@ -68,6 +69,8 @@ import {
   useRouteParam,
 } from "../shell/navigation";
 import { NODE_STATES } from "../shell/nodeStates";
+import { SCHEDULES_ID } from "../schedules/ScheduleParts";
+import { SchedulesPage } from "../schedules/SchedulesPage";
 import type { ThemeChoice } from "../theme/theme";
 import { VaultPage } from "../vault/VaultPage";
 import { AppearancePage } from "./AppearancePage";
@@ -92,7 +95,11 @@ import { ChannelsPage } from "./ChannelsPage";
 import { ChannelStore } from "./channelStore";
 import { ConnectedApps } from "./ConnectedApps";
 import { DeleteBot } from "./DeleteBot";
-import { parseSettingsDetail, settingsDetailPage } from "./detailRoute";
+import {
+  parseSchedulesBot,
+  parseSettingsDetail,
+  settingsDetailPage,
+} from "./detailRoute";
 import { DevicesPage } from "./DevicesPage";
 import { FEDERATION_ID, FederationPage } from "./FederationPage";
 import { INTEGRATIONS_TARGET, IntegrationsPage } from "./IntegrationsPage";
@@ -236,6 +243,20 @@ const PAGES: readonly {
         id: "vault-activity",
         title: "Activity",
         keywords: "vault usage log history",
+      },
+    ],
+  },
+  {
+    id: SCHEDULES_ID,
+    title: "Schedules",
+    group: "",
+    icon: CalendarClock,
+    items: [
+      {
+        id: SCHEDULES_ID,
+        title: "Schedules",
+        keywords:
+          "automation routine reminder prompt cron repeat time daily weekly pause resume run now new chat",
       },
     ],
   },
@@ -431,7 +452,8 @@ const FORMER_PAGES: ReadonlyMap<string, string> = new Map([
 /**
  * The place a `settings` route names: a page's ID, also with what the page
  * has open (which it reads itself; see `useSettingsDetail`) or with one of
- * its settings as `<page>/items/<item ID>`, `bot-settings/<bot ID>`, also
+ * its settings as `<page>/items/<item ID>`, `schedules/bots/<bot ID>`,
+ * `bot-settings/<bot ID>`, also
  * with a part of that bot's page (see BOT_PANELS), or null for the list.
  * Undefined for anything else, which opens nothing.
  */
@@ -450,6 +472,9 @@ function parsePlace(
       subpage: null,
       item: section === "integrations" ? integrationsItem : null,
     };
+  }
+  if (parseSchedulesBot(value) !== null) {
+    return { section: SCHEDULES_ID, subpage: null, item: null };
   }
   const [section = "", second, third, ...rest] = value.split("/");
   const formerItem = FORMER_PAGES.get(section);
@@ -969,6 +994,20 @@ export function SettingsDialog({
             engineKey={engineKey}
             bots={bots}
             nodes={nodesEngine.nodes}
+          />
+        );
+      case SCHEDULES_ID:
+        // A page left on a phone would go on reading behind the list.
+        if (place?.section !== id) return null;
+        return (
+          <SchedulesPage
+            key={engineKey}
+            engineKey={engineKey}
+            online={online}
+            events={events}
+            bots={bots}
+            tree={tree}
+            botId={botId}
           />
         );
       case "integrations":

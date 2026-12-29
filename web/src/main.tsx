@@ -56,23 +56,6 @@ async function start(): Promise<void> {
         {frame ? <DesignPreviewApp /> : <DesignPreview />}
       </StrictMode>,
     );
-  } else if (
-    import.meta.env.DEV &&
-    (window.location.hash === "#design-preview-schedules" ||
-      window.location.hash === "#design-preview-schedules-app")
-  ) {
-    // Also dev only: the draft of a page to manage schedules (ADR 0330).
-    const { SchedulesDraft, SchedulesDraftApp } =
-      await import("./preview/SchedulesDraft");
-    root.render(
-      <StrictMode>
-        {window.location.hash === "#design-preview-schedules" ? (
-          <SchedulesDraft />
-        ) : (
-          <SchedulesDraftApp />
-        )}
-      </StrictMode>,
-    );
   } else {
     root.render(
       <StrictMode>

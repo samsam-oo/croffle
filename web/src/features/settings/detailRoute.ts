@@ -46,6 +46,7 @@ const SHAPES: ReadonlyMap<string, DetailShape> = new Map<string, DetailShape>([
   ["nodes", { isId: isNumber, views: ["scopes"] }],
   ["devices", { isId: isNumber, views: [] }],
   ["ai-accounts", { isId: isNumber, views: ["edit"], newViews: [] }],
+  ["schedules", { isId: isNumber, views: ["edit"], newViews: [] }],
   [
     "mcp",
     {
@@ -100,12 +101,23 @@ export function settingsDetailPage(section: string): string {
   return section === "mcp" ? "integrations" : section;
 }
 
+/** The bot of `schedules/bots/<bot ID>`, the list of its schedules only. */
+export function parseSchedulesBot(route: string): number | null {
+  const [section, bots, id = null, ...rest] = route.split("/");
+  return section === "schedules" && bots === "bots" && rest.length === 0
+    ? parseRouteId(id)
+    : null;
+}
+
 /** A list may be open at a search result or at its former page address. */
 function isSheetList(section: string, route: string | null): boolean {
   const page = settingsDetailPage(section);
   return (
     route === page ||
     route?.startsWith(`${page}/items/`) === true ||
+    (route !== null &&
+      page === "schedules" &&
+      parseSchedulesBot(route) !== null) ||
     (page === "integrations" && (route === "mcp" || route === "mcp/items/mcp"))
   );
 }
@@ -152,6 +164,15 @@ export function useSettingsDetail(section: string): SettingsDetail {
     [section, route],
   );
   return { id: detail?.id ?? null, view: detail?.view ?? null, show };
+}
+
+/** The bot whose schedules the list shows, also behind an open one. */
+export function useSchedulesBot(): number | null {
+  const route = useSettingsRoute() ?? "";
+  return useHeld(
+    parseSchedulesBot(route),
+    parseSettingsDetail(route)?.section === "schedules",
+  );
 }
 
 /** What a history entry holds here, beside what `navigation.ts` keeps. */

@@ -540,6 +540,4 @@ asks for reduced motion. Chat history and reopened chats do not replay the
 arrival of their messages.
 
 Design preview (dev only, fixture data, no engine): open `/#design-preview`
-on either server. `/#design-preview-schedules` shows the draft of a page to manage
-schedules ([ADR 0330](../docs/adr/0330-a-page-to-manage-schedules.md), proposed)
-the same way, with a choice of its states. The app has no such page.
+on either server.

@@ -1296,7 +1296,7 @@ like tabs, in an order you set and your devices share (proposed
   Reminders and scheduled prompts of an archived chat keep running, and the
   chat comes back each time one does. From an archived folder it moves to the
   top level; the folder's other chats stay hidden. To keep the chat archived,
-  ask its bot to cancel the schedule first.
+  pause or delete them first under [Schedules](#schedules).
 
 On wide screens, the list starts with **Search chats** and round buttons
 for **New chat** and **New bot**. **Organize**, **New folder** and
@@ -2209,6 +2209,7 @@ to jump to a setting by name.
 - **Integrations** has MCP servers, Apps, and App provider on one page.
 - **[Vault](#vault-and-secure-forms)** has items, providers,
   lock controls and recent activity. Edits take effect when you save them.
+- **[Schedules](#schedules)** lists everything your bots do at a set time.
 - **Bots** shows up to six bots based on recent and frequent chats.
   "Show more" lists the rest in place; "Show less" hides them again.
 - **Connections** includes Nodes, Devices, Channels and Server where available.
@@ -2260,6 +2261,42 @@ Outside those dialogs and Vault, a switch, a choice, or a new order is stored
 at once, a text field when you press Enter or leave it, and a failed save
 says so with a button to retry. Removing an account or revoking a device
 still asks first.
+
+#### Schedules
+
+Settings → **Schedules** shows what your bots do at a set time, from all
+chats, soonest first. Choose a bot at the top to see only its schedules. "Chat
+details" of a group lists the schedules of that chat, and "Schedules" in a
+bot's profile opens the page for that bot.
+
+To make one, choose **New schedule**: write what the bot should do, choose when,
+and whether it runs in an existing chat or in a new chat each time. The bot is
+above the text. Times are in your time zone unless you press it and choose
+another. For anything else, such as every 30 minutes, the last day of the month
+or a reminder, ask the bot in a chat. It then shows up here too.
+
+Choose a schedule to see all of it and its last 20 runs. Each run opens the
+chat at its first message.
+
+- **Run now** runs it once more. Its next time stays the same.
+- **Pause** keeps it without running it. "Resume" goes on with the next time
+  from then on; what it missed is skipped.
+- **Edit** changes the text, the time and where it runs. The bot and the chat it
+  belongs to stay. Saving is your approval of the new version, given by the
+  device you use: the schedule ends when you revoke that device.
+- **Delete** is under "More actions" (⋯) and cannot be undone. The chats of
+  earlier runs stay.
+
+A one-time schedule leaves the list once it has run. A chat can have 64
+schedules.
+
+A schedule made in Discord or Slack is listed too, with the name of the
+connection, but its conversation doesn't open in the app. **Its results are not
+posted to Discord or Slack by themselves**; ask the bot to
+[post them](docs/channels.md#bots-that-write-first) as part of the prompt. Every device you paired can
+see and change all schedules. This is proposed
+([ADR 0330](docs/adr/0330-a-page-to-manage-schedules.md)) and has not been tried
+with a real AI CLI.
 
 #### Keyboard shortcuts
 
@@ -2337,6 +2374,8 @@ pages you opened. Each address starts with your engine's own, for example
 | `/chats` | The chat list, on a phone. |
 | `/settings/general` | General, the first Settings page. |
 | `/settings/vault` | [Vault](#vault-and-secure-forms) for this workspace. |
+| `/settings/schedules` | [Schedules](#schedules) of all bots; `/settings/schedules/bots/2` shows only those of bot number 2. |
+| `/settings/schedules/7` | Schedule number 7; `/settings/schedules/7/edit` opens its form and `/settings/schedules/new` an empty one. |
 | `/settings/bot-settings/2` | Bot number 2 under Bots, on its General tab. |
 | `/settings/bot-settings/2/approvals` | One part of that page, on its tab: `model-order`, `asking`, or `learning` (General), `approvals` or `permissions` (Access), `channels` (Channels), `connected-apps` or `app-inbox` (Apps). |
 | `/settings/general/items/reports` | Search opens and marks the setting without putting your search text in the address. Other General items are `theme`, `reply-finished` ("Replies and questions"), and `helper-model`. |

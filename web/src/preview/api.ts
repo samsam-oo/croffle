@@ -22,6 +22,7 @@ import type {
 } from "../features/vault/api";
 import { aiState, saveBotAi } from "./ai";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
+import { schedules } from "./schedules";
 
 /**
  * Static stand-in for the engine's JSON API inside the DEV design preview
@@ -30,7 +31,8 @@ import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
  * model orders (see ai.ts), what they learn and may do, the helper model, the
  * MCP servers with their changes, and the Composio For You profiles (see
  * `USER_KEYS`) and existing app accounts added stay until the frame reloads,
- * as do the changes the AI asked for (see manage.ts) once approved; every
+ * as do the schedules (see schedules.ts) and the changes the AI asked for (see
+ * manage.ts) once approved; every
  * other request is refused with `503 {"error":"unavailable"}`. Never calls
  * the real `fetch`.
  * The model names are synthetic: real ones only ever come from the CLI.
@@ -1380,9 +1382,11 @@ export function installFixtureApi(): void {
                     ? channels(method, init?.body)
                     : url.pathname === INTEGRATIONS_PATH
                       ? integrations(method, init?.body)
-                      : method === "POST" && url.pathname === "/api/manage"
-                        ? manage(init?.body)
-                        : undefined;
+                      : url.pathname === "/api/schedules"
+                        ? schedules(method, init?.body)
+                        : method === "POST" && url.pathname === "/api/manage"
+                          ? manage(init?.body)
+                          : undefined;
     return Promise.resolve(
       found === undefined
         ? refusal(503, "unavailable")

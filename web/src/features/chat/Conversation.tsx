@@ -64,6 +64,7 @@ import { ChatHeader, HeadingPill, LogEdges } from "./ChatHeader";
 import { Composer, type ComposerHandle } from "./Composer";
 import { DayDivider } from "./DayDivider";
 import { answering, ChatGuests } from "./guests";
+import { ChatSchedules } from "../schedules/ChatSchedules";
 import { dayBreaks, dayKey } from "./days";
 import { Kept, KeptList } from "./kept";
 import { Lane } from "./Lane";
@@ -2097,6 +2098,7 @@ export function Conversation({
           returnFocus={trigger}
         >
           <GroupParticipants participants={participants} status={status} />
+          <ChatSchedules engine={engine} sessionId={bot.sessionId} />
         </ChatDetails>
       ) : null}
     </div>

@@ -24,6 +24,9 @@ describe("settings detail addresses", () => {
     [`mcp/${HEX}/signin`, HEX, "signin"],
     [`mcp/${HEX}/edit`, HEX, "edit"],
     ["mcp/new", "new", null],
+    ["schedules/7", "7", null],
+    ["schedules/7/edit", "7", "edit"],
+    ["schedules/new", "new", null],
     [`integrations/app_${HEX}`, `app_${HEX}`, "access"],
     [`integrations/app_${HEX}/edit`, `app_${HEX}`, "edit"],
   ])("reads %s", (route, id, view) => {
@@ -49,6 +52,9 @@ describe("settings detail addresses", () => {
     "mcp/new/edit",
     `integrations/${HEX}`,
     "integrations/new",
+    "schedules/07",
+    "schedules/new/edit",
+    "schedules/bots/3",
     "appearance/1",
     "constructor/1",
   ])("refuses %s", (route) => {

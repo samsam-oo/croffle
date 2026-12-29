@@ -1110,6 +1110,14 @@ const DEMO: Demo = {
   }, []),
 };
 
+/** The newest event of a chat as the preview starts, for links to it. */
+export function lastCursor(chat: number): number {
+  const last = DEMO.events.findLast(
+    ({ sessionId }) => sessionId === BigInt(chat),
+  );
+  return Number(last?.cursor ?? 1n);
+}
+
 /**
  * One preview's state and its memory-only actions. As with the real engine's
  * client, the actions never change and always act on the newest state, so a
