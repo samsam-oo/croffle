@@ -11,7 +11,6 @@ import { createPortal } from "react-dom";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
   Input,
@@ -131,6 +130,7 @@ export function useMessageLink(): {
         }}
       >
         <DialogContent
+          aria-describedby={undefined}
           onCloseAutoFocus={(event) => {
             // Without a trigger Radix would focus nothing: return focus here.
             event.preventDefault();
@@ -141,10 +141,6 @@ export function useMessageLink(): {
         >
           <DialogHeader>
             <DialogTitle>Copy message link</DialogTitle>
-            <DialogDescription>
-              The browser did not copy the link. Select it here and copy it
-              yourself.
-            </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-2">
             <label

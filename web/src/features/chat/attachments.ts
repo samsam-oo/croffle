@@ -98,7 +98,7 @@ export function uploadProblem(error: unknown): string {
       case 415:
         return "Not sent. The engine refused an image. Remove it and try again.";
       case 429:
-        return "Not sent. Too many requests at once. Wait a moment and try again.";
+        return "Not sent. Too many requests. Wait a moment and try again.";
     }
   }
   return NOT_SENT;

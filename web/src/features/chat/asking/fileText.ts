@@ -10,11 +10,10 @@ const MAX_NAME = 128;
 /** What a long name keeps of its end, with the extension. */
 const NAME_END = 28;
 
-const TOO_LONG =
-  "This file holds more than 16 KB of text. Choose a smaller one.";
+const TOO_LONG = "More than 16 KB of text. Choose a smaller file.";
 const NO_TEXT = "Only text, CSV, and Excel (.xlsx) files can be sent.";
 const OLD_WORKBOOK =
-  "Old or password-protected Office files cannot be read. Save it as .xlsx without a password, or as CSV.";
+  "Cannot read old or password-protected Office files. Save it as CSV.";
 
 /** First bytes of a ZIP archive, which an .xlsx is. */
 const ZIP = [0x50, 0x4b, 0x03, 0x04];

@@ -266,8 +266,7 @@ export function pairingToken(input: string, origin: string): PairingInput {
   }
   if (url.origin !== origin) {
     return {
-      error:
-        "This link is for a different engine address. Open it on that address.",
+      error: "This link is for another engine address. Open it there.",
     };
   }
   const token = url.hash.startsWith(PAIR) ? url.hash.slice(PAIR.length) : "";

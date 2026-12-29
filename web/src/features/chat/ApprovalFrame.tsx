@@ -185,4 +185,4 @@ export function Caution({ children }: { readonly children: ReactNode }) {
 }
 
 export const HIDDEN_CHARACTERS =
-  "Contains hidden characters, shown as U+ codes. Check before approving.";
+  "Contains hidden characters, shown as U+ codes.";

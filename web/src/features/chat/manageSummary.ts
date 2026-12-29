@@ -9,7 +9,6 @@ import type { Json } from "../connection/http";
 import { botLabels, displayLabels } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
 import { SCOPES } from "../screen/scopes";
-import { audienceText } from "../settings/ChannelAccess";
 import {
   closedConfig,
   defaultRules,
@@ -25,7 +24,7 @@ import type { ManageRequest } from "./manage";
 
 export interface Summary {
   readonly rows: readonly (readonly [name: string, value: string])[];
-  /** What to know about these very settings before approving them. */
+  /** What it does to this device or to a node that the rows do not name. */
   readonly cautions: readonly string[];
 }
 
@@ -251,9 +250,8 @@ function channel(
   sent: Fields,
   whole: boolean,
   botOf: (value: Json | undefined) => string,
-): Summary {
+): Summary["rows"] {
   const rows: [string, string][] = [];
-  const cautions: string[] = [];
   const provider = (Object.keys(PROVIDERS) as Provider[]).find(
     (known) => known === sent["provider"],
   );
@@ -268,11 +266,6 @@ function channel(
       : sent;
   const reader = new Reader(config);
   reader.take("provider");
-  if (provider === "discord" || provider === "slack") {
-    cautions.push(
-      "The answering bot defaults to all typed and raw API actions within its provider scopes; explicit permission rules, including denies, override that. Raw API also requires all_rooms and no blocked_rooms. Existing app-tools and history opt-outs remain in force.",
-    );
-  }
   const name = reader.take("name");
   const title = [
     provider === undefined ? null : PROVIDERS[provider],
@@ -292,8 +285,6 @@ function channel(
 
   // Only people and channels of a platform are let in or kept out.
   const chat = provider === undefined ? null : isChat(provider);
-  const everywhere = config["all_rooms"];
-  const everyone = config["all_users"];
   const given = fieldsOf(reader.take("rules"));
   if (chat !== false) {
     const where = access(reader, "rooms", "every channel the bot can see");
@@ -306,23 +297,6 @@ function channel(
         rows.push([fieldName(roles), listed(itemsOf(ids))]);
       }
     }
-    if (everyone === true) {
-      cautions.push(
-        // A change leaves out what it keeps, which may be open too.
-        (provider !== undefined && isChat(provider)
-          ? audienceText(
-              provider,
-              {
-                all_rooms: everywhere !== false,
-                all_users: true,
-                dm: given?.["dm"] !== false,
-              },
-              owner === undefined ? "the bot" : botOf(owner),
-            )
-          : null) ??
-          "Everyone who can reach the bot there can use its AI account.",
-      );
-    }
   }
 
   const permissions = reader.take("permissions");
@@ -331,25 +305,6 @@ function channel(
       "Action permissions",
       permissionRules(permissions, botOf) ?? "No rules",
     ]);
-    if (!whole) {
-      cautions.push(
-        "This patch merges permission rules: omitted bots and keys keep their stored values; false explicitly denies a matching action.",
-      );
-    }
-    const botRules = fieldsOf(permissions) ?? {};
-    const ruleNames = Object.values(botRules).flatMap((rules) =>
-      Object.keys(fieldsOf(rules) ?? {}),
-    );
-    if (ruleNames.some((rule) => rule === "*" || rule.endsWith(".*"))) {
-      cautions.push(
-        "Permission matching uses an exact key first, then the longest .* prefix, then *; * includes raw API actions unless a more specific rule denies them.",
-      );
-    }
-    if (ruleNames.some((rule) => rule === "api.*" || rule.startsWith("api."))) {
-      cautions.push(
-        "Raw bot API rules can expose the bot token’s full platform scope, including non-channel reads and admin or moderator actions. People allowed to reach this connection can request them; they follow the configured Channels approval mode, so Automatic can run them without another prompt. To restrict raw API, deny api.* and any narrower API rules too.",
-      );
-    }
   }
 
   const grants = reader.take("grants");
@@ -368,18 +323,6 @@ function channel(
         allowed.length === 0 ? "Nothing" : allowed.join("; "),
       ]);
     }
-  }
-
-  const overrides = fieldsOf(reader.take("overrides"));
-  if (
-    [given, ...Object.values(overrides ?? {}).map(fieldsOf)].some(
-      (rules) => rules?.["platform_history"] === true,
-    ) ||
-    itemsOf(grants).some((entry) => fieldsOf(entry)?.["history"] === true)
-  ) {
-    cautions.push(
-      "Older messages, even from before the connection, can be looked up there and sent to your AI provider.",
-    );
   }
 
   const start =
@@ -418,28 +361,6 @@ function channel(
           : `${what}, ${typeof scope === "string" ? named(MEMORY_FOR, scope) : "unknown"}${scope === "selected" ? ` (${listed(users)})` : ""}${inRooms ? ", also in channels" : ", in direct messages"}`,
       ]);
     }
-    const shares =
-      given["memory"] === true ||
-      given["user_profile"] === true ||
-      (!whole && given["memory_scope"] !== undefined);
-    if (given["app_tools"] === true) {
-      cautions.push(
-        "The bot can use available screens, read files, take control, and run commands, subject to node scopes and approvals.",
-      );
-    }
-    if (shares || given["memory_in_rooms"] === true) {
-      cautions.push(
-        whole && given["memory_scope"] === "all"
-          ? "Everyone allowed to reach this bot may ask for private details from its memory or profile."
-          : whole
-            ? "People named by the memory or profile settings may ask for private details."
-            : // A change that leaves out for whom may meet a stored wider choice.
-              "The stored memory/profile audience may include everyone allowed to reach this bot, who may ask it for private details.",
-      );
-    }
-    if (given["answer_bots"] === true) {
-      cautions.push("It also answers other bots and webhooks.");
-    }
     for (const [key, value] of rules.rest()) {
       if (start === null) {
         rows.push([fieldName(key), words(value) ?? "See the exact request"]);
@@ -449,12 +370,9 @@ function channel(
     }
   }
 
-  const rooms = Object.keys(overrides ?? {});
+  const rooms = Object.keys(fieldsOf(reader.take("overrides")) ?? {});
   if (rooms.length > 0) {
     rows.push(["Own rules in", listed(rooms)]);
-    cautions.push(
-      "Some channels have rules of their own. Check them in the exact request.",
-    );
   }
   const directions = reader.take("instructions");
   if (directions !== undefined && (directions !== "" || !whole)) {
@@ -475,7 +393,7 @@ function channel(
         : `Not the defaults: ${changed.join(", ")}`,
     ]);
   }
-  return { rows, cautions };
+  return rows;
 }
 
 /** What a request is about, with the names the user knows. */
@@ -517,9 +435,7 @@ export function manageSummary(
     const linked = devices.find((device) => device.linked_device_id === id);
     if (linked !== undefined) {
       const name = displayLabels(devices, deviceName).get(linked.id);
-      cautions.push(
-        `The node set up on it, ${name ?? deviceName(linked)}, stops and is removed too.`,
-      );
+      cautions.push(`Its node, ${name ?? deviceName(linked)}, is removed too.`);
     }
   } else if (id !== undefined) {
     rows.push(["Node", nodeOf(BigInt(id))]);
@@ -527,9 +443,7 @@ export function manageSummary(
 
   const config = fieldsOf(reader.take("config"));
   if (config !== null) {
-    const found = channel(config, kind === "save", botOf);
-    rows.push(...found.rows);
-    cautions.push(...found.cautions);
+    rows.push(...channel(config, kind === "save", botOf));
   }
 
   for (const [key, value] of reader.rest()) {
@@ -600,16 +514,6 @@ export function manageSummary(
             .filter(([, set]) => set === mode)
             .map(([action]) => named(APPROVAL_LABELS, action));
           if (kinds.length > 0) rows.push([name, kinds.join(", ")]);
-        }
-        if (policy["computer"] === "auto") {
-          cautions.push(
-            "Computer use on Auto lets the bot use signed-in accounts and fill or submit automatic Vault items without asking. In private direct chats it can also fill or submit the only matching login from a connection you grant it. Site scripts can read values filled on the page.",
-          );
-        }
-        if (policy["mcp_setup"] === "auto") {
-          cautions.push(
-            "With MCP setup on Auto, a bot that may manage croffle can add MCP servers without asking you, even for itself from Discord or Slack. In your app chats it can also choose which bots use those servers and view and rename connected app accounts without asking you.",
-          );
         }
         break;
       }

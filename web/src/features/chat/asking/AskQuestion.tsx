@@ -165,7 +165,7 @@ export function AskQuestion({
         </p>
       ) : way === "skipped" ? (
         <p role="status" className="text-sm text-foreground">
-          Skipped. {botName} gets no answer to this.
+          Skipped
         </p>
       ) : onQuickAnswer === undefined ? (
         <QuestionInput

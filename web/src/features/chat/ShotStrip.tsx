@@ -1,7 +1,6 @@
 import {
   Button,
   Dialog,
-  DialogDescription,
   DialogTitle,
   DialogTrigger,
   ImageDialogContent,
@@ -30,11 +29,8 @@ export function ShotStrip({ shot: { title, url } }: { readonly shot: Shot }) {
           />
         </Button>
       </DialogTrigger>
-      <ImageDialogContent src={url} alt={name}>
+      <ImageDialogContent src={url} alt={name} aria-describedby={undefined}>
         <DialogTitle className="sr-only">{name}</DialogTitle>
-        <DialogDescription className="sr-only">
-          The picture the AI got from this step
-        </DialogDescription>
       </ImageDialogContent>
     </Dialog>
   );

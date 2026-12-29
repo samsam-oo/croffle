@@ -79,6 +79,7 @@ export function ChannelApprovals({
         }}
       >
         <DialogContent
+          {...(approval && { "aria-describedby": undefined })}
           onOpenAutoFocus={(event) => {
             const panel = event.currentTarget;
             const card =
@@ -93,11 +94,11 @@ export function ChannelApprovals({
         >
           <DialogHeader>
             <DialogTitle>Channel approvals</DialogTitle>
-            <DialogDescription>
-              {approval === undefined
-                ? "This request is no longer waiting for approval."
-                : "Review the request from a linked channel."}
-            </DialogDescription>
+            {approval === undefined && (
+              <DialogDescription>
+                This request is no longer waiting for approval.
+              </DialogDescription>
+            )}
           </DialogHeader>
           {approval && (
             <ApprovalCard approval={approval} engine={engine} channelRequest />

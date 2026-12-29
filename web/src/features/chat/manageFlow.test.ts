@@ -184,7 +184,7 @@ describe("MCP sign-in approval failures", () => {
     const flow = await approveFailedFlow();
 
     expect(flow.snapshot().problem).toBe(
-      "Open croffle over HTTPS or use localhost on the engine computer, then try signing in again.",
+      "Open Croffle over HTTPS or use localhost on the engine computer.",
     );
     expect(calls.filter(({ path }) => path === "/api/mcp/oauth")).toHaveLength(
       1,
@@ -195,7 +195,7 @@ describe("MCP sign-in approval failures", () => {
     const flow = await approveFailedFlow();
 
     expect(flow.snapshot().problem).toBe(
-      "The engine blocked a sign-in address. Check the MCP server URL and the allowed OAuth endpoints.",
+      "The engine blocked a sign-in address. Check the allowed OAuth endpoints.",
     );
   });
 
@@ -457,7 +457,7 @@ describe("an approved MCP sign-in", () => {
       follow: { kind: "mcp", state: "failed", url: null },
     });
     expect(flow.snapshot().follow?.problem).toContain(
-      "could not open your browser",
+      "Could not open a browser",
     );
     await waitFor(() => {
       expect(sent("cancel")).toHaveLength(1);
@@ -490,7 +490,7 @@ describe("an approved MCP sign-in", () => {
     vi.mocked(invoke).mockRejectedValueOnce("forbidden");
     const flow = await approveFailedFlow();
     expect(flow.snapshot().problem).toBe(
-      "The engine blocked a sign-in address. Check the MCP server URL and the allowed OAuth endpoints.",
+      "The engine blocked a sign-in address. Check the allowed OAuth endpoints.",
     );
   });
 });

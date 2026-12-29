@@ -22,9 +22,9 @@ function createProblem(error: unknown): string {
       case 400:
       case 404:
       case 409:
-        return "Not sent. The engine refused this chat. Check who it is to and try again.";
+        return "Not sent. The engine refused this chat. Check who it is to.";
       case 429:
-        return "Not sent. Too many requests at once. Wait a moment and try again.";
+        return "Not sent. Too many requests. Wait a moment and try again.";
     }
   }
   return "Not sent. Check the connection and try again.";

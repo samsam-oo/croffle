@@ -59,17 +59,6 @@ import type { Item } from "./timeline";
 
 type Approval = Extract<Item, { type: "approval" }>;
 
-/**
- * The requests that can leave a link, a code, or a token to the user after
- * their result. That of an MCP sign-in comes only once it ended.
- */
-const PRIVATE: Partial<Record<ManageOp, true>> = {
-  login: true,
-  change_integrations: true,
-  change_channels: true,
-  pair_node: true,
-};
-
 /** More lines than these may not show at once. */
 const LONG_LINES = 8;
 
@@ -141,9 +130,7 @@ function ExactRequest({
   const lines = exact.split("\n").length;
   return (
     <>
-      {!whole && lines > LONG_LINES ? (
-        <p>{`${String(lines)} lines. Scroll to read them all.`}</p>
-      ) : null}
+      {!whole && lines > LONG_LINES ? <p>{`${String(lines)} lines`}</p> : null}
       <pre
         // Focusable, so that the arrow keys scroll it too.
         tabIndex={0}
@@ -328,31 +315,6 @@ function RequestDetails({
   );
 }
 
-/** What approving lets the bot do, before anything else is asked. */
-function Warning({
-  op,
-  reads,
-}: {
-  readonly op: ManageOp;
-  readonly reads: boolean;
-}) {
-  if (op === "local") {
-    return (
-      <Caution>
-        The bot controls this page on the device you approve on.
-      </Caution>
-    );
-  }
-  return (
-    <Caution>
-      {reads
-        ? "The bot and its AI provider get these private details. "
-        : "Changes croffle for all your devices. The bot gets the result. "}
-      It may share this with others here or a connected app.
-    </Caution>
-  );
-}
-
 /** Whether this page denied the request, until the engine tells so. */
 function useDenied(online: boolean) {
   const [denied, setDenied] = useState(false);
@@ -365,7 +327,7 @@ function useDenied(online: boolean) {
   return [denied, setDenied] as const;
 }
 
-const DENIAL_SENT = "Decision sent. Waiting for the engine.";
+const DENIAL_SENT = "Decision sent.";
 
 /**
  * The credentials only the user can enter, and the decision. What is typed
@@ -446,11 +408,6 @@ function DecisionForm({
 
   return (
     <form noValidate onSubmit={submit} className="flex flex-col gap-3">
-      {fields.length === 0 ? null : (
-        <p className="text-sm text-muted-foreground">
-          Enter this only here, never in the chat. The bot does not see it.
-        </p>
-      )}
       {provider === null ? null : (
         <SecretFields
           provider={provider}
@@ -473,11 +430,6 @@ function DecisionForm({
               single === "api_key"
                 ? "Composio API key"
                 : "Code from the sign-in page"
-            }
-            help={
-              single === "api_key"
-                ? "Encrypted on your engine and never shown again."
-                : "Sent once and never stored."
             }
             problem={refused}
             value={secret}
@@ -551,8 +503,8 @@ function PlugIcon() {
 }
 
 /**
- * Which server a sign-in is for, by its registered address, and what follows
- * from it. The server's full ID is only in the exact request.
+ * Which server a sign-in is for, by its registered address. The server's full
+ * ID is only in the exact request.
  */
 function SignInTarget({
   review: { request, exact, mcpServer },
@@ -586,11 +538,6 @@ function SignInTarget({
             </span>
           </>
         ) : null}
-      </p>
-      <p className="text-sm text-muted-foreground">
-        {phone
-          ? "Bots with access share this sign-in and can act as you there."
-          : "Bots with access to this server share the sign-in and can act as you there."}
       </p>
       <SummaryRows rows={rows} />
       {origin === null ? null : (
@@ -634,8 +581,7 @@ function SignInDecision({
     <>
       {outdated ? (
         <p className="text-sm text-foreground">
-          This version of the app cannot open sign-in pages. Update the app, or
-          open croffle in a web browser and approve this there.
+          This app cannot open sign-in pages. Update it or use a web browser.
         </p>
       ) : null}
       {denied ? (
@@ -738,7 +684,6 @@ function PageCodeForm({ flow }: { readonly flow: ManageFlow }) {
       <Field
         {...SECRET_INPUT}
         label="Code from the sign-in page"
-        help="Enter it only here, never in the chat."
         problem={problem}
         value={code}
         onChange={(event) => {
@@ -793,10 +738,7 @@ function FollowSteps({
       return url === null && code === null ? null : (
         <>
           {code === null ? null : (
-            <>
-              <Hint>Enter this code on the sign-in page.</Hint>
-              <CopyText label="Sign-in code" value={code} />
-            </>
+            <CopyText label="Sign-in code" value={code} />
           )}
           {url === null ? null : (
             <>
@@ -816,27 +758,21 @@ function FollowSteps({
       return url === null ? null : (
         <>
           <ComposioLink url={url} label={`Continue to ${new URL(url).host}`} />
-          <Hint>
-            When you finish there, tell the bot. It then asks you again before
-            it keeps the account.
-          </Hint>
+          <Hint>When you finish there, tell the bot.</Hint>
         </>
       );
     case "node":
       return token === null ? null : (
         <>
           <Hint>
-            {`On the computer to add, run ${PAIR_COMMAND} and paste this link at the prompt. Anyone with it can pair a node, once.`}
+            {`On the computer to add, run ${PAIR_COMMAND} and paste this link.`}
           </Hint>
           <CopyText
             label="Pairing link"
             value={inviteLink(window.location.origin, token)}
           />
           {isLoopback(window.location.hostname) ? (
-            <Caution>
-              This link only works on this computer. For another one, open
-              croffle at an address it can reach and ask again.
-            </Caution>
+            <Caution>This link only works on this computer.</Caution>
           ) : null}
         </>
       );
@@ -848,15 +784,15 @@ function waitingStatus({ kind, url, code }: Follow): string {
     case "login":
       return url === null && code === null
         ? "Getting the sign-in page…"
-        : "Waiting for you to sign in. You have up to 10 minutes.";
+        : "Sign in within 10 minutes.";
     case "mcp":
       return url === null
-        ? "Finish in your browser within 10 minutes. This card updates automatically."
-        : "Sign in from this browser within 10 minutes. This card updates automatically.";
+        ? "Finish in your browser within 10 minutes."
+        : "Sign in from this browser within 10 minutes.";
     case "app":
-      return "Waiting for you to sign in. The link works for 10 minutes.";
+      return "Sign in within 10 minutes.";
     case "node":
-      return "Waiting for the node. The link works for 5 minutes.";
+      return "The link works for 5 minutes.";
   }
 }
 
@@ -869,7 +805,7 @@ function followStatus(follow: Follow): string {
       return "Checking the code…";
     case "done":
       return kind === "node"
-        ? "The node is paired. Approve what it may do in Settings → Nodes."
+        ? "Paired. Approve what it may do in Settings → Nodes."
         : "Signed in. Tell the bot it can go on.";
     case "failed":
       return "This did not finish.";
@@ -882,18 +818,12 @@ function followStatus(follow: Follow): string {
   }
 }
 
-/** The end of an MCP sign-in as the card's title has it, and what is next. */
+/** The end of an MCP sign-in as the card's title has it, and any next step. */
 const MCP_ENDS: Partial<
-  Record<Follow["state"], readonly [state: string, next: string]>
+  Record<Follow["state"], readonly [state: string, next: string | null]>
 > = {
-  done: [
-    "Signed in.",
-    "If the bot is still replying, it continues without another message from you.",
-  ],
-  stopped: [
-    "Sign-in cancelled.",
-    "Ask the bot again when you want to sign in.",
-  ],
+  done: ["Signed in.", null],
+  stopped: ["Sign-in cancelled.", null],
   expired: ["Expired.", "Ask the bot to start the sign-in again."],
 };
 
@@ -959,12 +889,7 @@ function FollowPanel({
           )}
         </p>
       )}
-      {waiting && !mcp ? (
-        <>
-          <Hint>Shown only on this device. The bot cannot see it.</Hint>
-          {steps}
-        </>
-      ) : null}
+      {waiting && !mcp ? steps : null}
       <Problem>{follow.problem}</Problem>
       {!waiting ? null : mcp ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1136,13 +1061,12 @@ export function ManageCard({
   let status: string | null = null;
   if (decision !== null) {
     status = decision.expired
-      ? "Expired because the reply that asked for it ended"
+      ? "The reply that asked for it ended"
       : `${decision.approve ? "Approved" : "Denied"} by ${actorName(decision.actorId, engine)}`;
   }
 
   const body = (
     <>
-      {deciding && !signIn ? <Warning op={op} reads={text.reads} /> : null}
       {deciding && !signIn && review !== null ? (
         <RequestDetails review={review} engine={engine} card={card} deciding />
       ) : null}
@@ -1199,11 +1123,6 @@ export function ManageCard({
           A sign-in continues only in the page that approved it.
         </p>
       ) : null}
-      {outcome?.kind === "result" && step !== "done" && PRIVATE[op] ? (
-        <p className="text-sm text-muted-foreground">
-          A link or code for it shows only in the page that approved it.
-        </p>
-      ) : null}
     </>
   );
   return (
@@ -1247,7 +1166,9 @@ export function ManageCard({
             <p className="text-sm font-medium wrap-anywhere text-foreground">
               {text.label}
             </p>
-            <p className="text-sm text-muted-foreground">{text.scope}</p>
+            {text.scope === undefined ? null : (
+              <p className="text-sm text-muted-foreground">{text.scope}</p>
+            )}
           </>
         ) : null
       }

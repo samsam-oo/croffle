@@ -23,16 +23,16 @@ function body(value: object): NonNullable<ManageRequest["body"]> {
 }
 
 function summarize(op: ManageOp, value: object, id?: number) {
-  const { rows, cautions } = manageSummary(
+  const { rows } = manageSummary(
     { op, body: body(value), ...(id === undefined ? {} : { id }) },
     engine,
   );
-  return { rows: Object.fromEntries(rows), cautions: cautions.join(" ") };
+  return { rows: Object.fromEntries(rows) };
 }
 
 describe("a request in words", () => {
   it("tells who and what a new open Slack connection reaches", () => {
-    const { rows, cautions } = summarize("change_channels", {
+    const { rows } = summarize("change_channels", {
       op: "save",
       config: {
         ...newConfig("slack", "Support", 1),
@@ -52,19 +52,10 @@ describe("a request in words", () => {
         "Memory and your profile, for everyone it answers, also in channels",
       "The rest": "Croffle’s defaults",
     });
-    expect(cautions).toContain("Juniper’s AI account");
-    expect(cautions).toContain(
-      "answering bot defaults to all typed and raw API actions",
-    );
-    expect(cautions).toContain("Older messages");
-    expect(cautions).toContain("Everyone allowed to reach this bot");
-    expect(cautions).toContain(
-      "available screens, read files, take control, and run commands",
-    );
   });
 
   it("shows every positive and negative action permission rule and its API scope", () => {
-    const { rows, cautions } = summarize("change_channels", {
+    const { rows } = summarize("change_channels", {
       op: "patch",
       id: "abc",
       revision: 2,
@@ -78,16 +69,9 @@ describe("a request in words", () => {
     expect(rows["Action permissions"]).toBe(
       "Juniper: files.upload allow; Maple: * allow, messages.delete deny, api.* allow",
     );
-    expect(cautions).toContain(
-      "omitted bots and keys keep their stored values",
-    );
-    expect(cautions).toContain("full platform scope");
-    expect(cautions).toContain("more specific rule denies them");
-    expect(cautions).toContain("longest .* prefix");
-    expect(cautions).toContain("Automatic can run them without another prompt");
   });
 
-  it("warns when older messages can be looked up, by answers or by a bot", () => {
+  it("tells when older messages can be looked up, by answers or by a bot", () => {
     const patch = (config: object) =>
       summarize("change_channels", {
         op: "patch",
@@ -97,21 +81,15 @@ describe("a request in words", () => {
       });
     const answers = patch({ rules: { platform_history: true } });
     expect(answers.rows["Reads platform history"]).toBe("Yes");
-    expect(answers.cautions).toContain("Older messages");
     const alone = patch({ grants: [{ bot: 2, history: true }] });
     expect(alone.rows["On its own"]).toBe("Maple: read history");
-    expect(alone.cautions).toContain("Older messages");
-    expect(
-      patch({ overrides: { C0EXAMPLE1: { platform_history: true } } }).cautions,
-    ).toContain("Older messages");
-    expect(
-      patch({ rules: { platform_history: false } }).cautions,
-    ).not.toContain("Older messages");
+    const own = patch({ overrides: { C0EXAMPLE: { platform_history: true } } });
+    expect(own.rows["Own rules in"]).toBe("C0EXAMPLE");
   });
 
-  it("names every setting of a save that differs, and warns of shared memory", () => {
+  it("names every setting of a save that differs, and who shares its memory", () => {
     const start = newConfig("discord", "Team", 1);
-    const { rows, cautions } = summarize("change_channels", {
+    const { rows } = summarize("change_channels", {
       op: "save",
       config: {
         ...start,
@@ -131,14 +109,10 @@ describe("a request in words", () => {
     expect(rows["The rest"]).toBe(
       "Not the defaults: answers other bots, messages a minute",
     );
-    expect(cautions).toContain(
-      "Everyone allowed to reach this bot may ask for private details from its memory or profile.",
-    );
-    expect(cautions).toContain("answers other bots");
   });
 
   it("takes what a save leaves out as off, like the engine", () => {
-    const { rows, cautions } = summarize("change_channels", {
+    const { rows } = summarize("change_channels", {
       op: "save",
       config: { provider: "discord", name: "Team", owner: 1 },
     });
@@ -151,11 +125,10 @@ describe("a request in words", () => {
       "Reads platform history": "No",
       Memory: "Off",
     });
-    expect(cautions).not.toContain("Older messages");
   });
 
-  it("shows only what a change gives, and warns when it opens access", () => {
-    const { rows, cautions } = summarize("change_channels", {
+  it("shows only what a change gives", () => {
+    const { rows } = summarize("change_channels", {
       op: "patch",
       id: "abc",
       revision: 2,
@@ -167,23 +140,6 @@ describe("a request in words", () => {
       "Uses app tools": "Yes",
       ID: "abc",
     });
-    expect(cautions).toContain("AI account");
-    expect(cautions).toContain(
-      "available screens, read files, take control, and run commands",
-    );
-  });
-
-  it("warns when a change turns on memory without telling for whom", () => {
-    expect(
-      summarize("change_channels", {
-        op: "patch",
-        id: "abc",
-        revision: 2,
-        config: { rules: { memory: true } },
-      }).cautions,
-    ).toContain(
-      "The stored memory/profile audience may include everyone allowed to reach this bot",
-    );
   });
 
   it("names an MCP server's address, caller, and bots", () => {
@@ -254,21 +210,6 @@ describe("a request in words", () => {
       "Runs alone": "MCP tools, Bot handoffs",
       "Asks first": "Commands and files, MCP setup, Computer use",
     });
-    expect(asks.cautions).toBe("");
-    const browser = summarize("set_approvals", {
-      bot_id: 1,
-      approvals: { ...approvals, computer: "auto" },
-    });
-    expect(browser.cautions).toMatch(/signed-in accounts.*without asking/);
-    expect(browser.cautions).toMatch(
-      /private direct chats.*fill or submit the only matching login.*Site scripts can read/,
-    );
-    const auto = summarize("set_approvals", {
-      bot_id: 1,
-      approvals: { ...approvals, mcp_setup: "auto" },
-    });
-    expect(auto.cautions).toContain("without asking you");
-    expect(auto.cautions).toContain("view and rename connected app accounts");
   });
 
   it("names what a node would allow, and its bots only when they change", () => {

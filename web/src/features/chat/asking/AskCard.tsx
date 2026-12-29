@@ -34,11 +34,11 @@ function TimeLeft({ until }: { readonly until: number }) {
     };
   }, [left]);
   // Only the engine closes a request: this clock may be wrong.
-  if (left <= 0) return <>Time to answer is about over</>;
+  if (left <= 0) return <>Time is about over</>;
   return left <= MINUTE_MS ? (
-    <>Less than a minute left to answer</>
+    <>Less than a minute left</>
   ) : (
-    <>{String(Math.ceil(left / MINUTE_MS))} min left to answer</>
+    <>{String(Math.ceil(left / MINUTE_MS))} min left</>
   );
 }
 
@@ -169,7 +169,7 @@ export function AskCard({
   const send = (from: Draft) => {
     const answers = answersToSend(shown, from);
     if (tooLarge(answers)) {
-      setProblem("These answers are too long together. Shorten one of them.");
+      setProblem("These answers are too long together. Shorten one.");
       return;
     }
     void submit({

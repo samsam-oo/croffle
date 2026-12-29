@@ -3,7 +3,6 @@ import { Maximize2 } from "lucide-react";
 import {
   Button,
   Dialog,
-  DialogDescription,
   DialogTitle,
   DialogTrigger,
   ImageDialogContent,
@@ -31,11 +30,8 @@ export function Enlarge({
           <Maximize2 aria-hidden="true" className="size-4" />
         </Button>
       </DialogTrigger>
-      <ImageDialogContent src={url} alt={name}>
+      <ImageDialogContent src={url} alt={name} aria-describedby={undefined}>
         <DialogTitle className="sr-only">{name}</DialogTitle>
-        <DialogDescription className="sr-only">
-          The picture this question is about, larger
-        </DialogDescription>
       </ImageDialogContent>
     </Dialog>
   );
@@ -55,8 +51,7 @@ export function ScreenPicture({
           text-muted-foreground
         "
       >
-        No recent screenshot on this device. Open Screen to see what the bot
-        sees.
+        No recent screenshot. Open Screen to see what the bot sees.
       </p>
     );
   }
@@ -71,7 +66,7 @@ export function ScreenPicture({
         <Enlarge url={screenshot} name="Latest screenshot" />
       </div>
       <figcaption className="text-xs text-muted-foreground">
-        Latest screenshot. The screen may have changed since.
+        Latest screenshot
       </figcaption>
     </figure>
   );

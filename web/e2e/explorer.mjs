@@ -1487,7 +1487,7 @@ export async function checkChatExplorer(page, kit) {
   const cards = await approvals.count();
   await send(page, `@${OTHER} /run printf croffle-${command}`);
   const ran = room.getByRole("listitem").filter({ hasText: output });
-  const unavailable = room.getByText(/no online node has the needed scope/);
+  const unavailable = room.getByText(/No online node with the needed scope/);
   await until(
     "the command's output or the unavailable error",
     async () => (await ran.count()) > 0 || (await unavailable.count()) > 0,

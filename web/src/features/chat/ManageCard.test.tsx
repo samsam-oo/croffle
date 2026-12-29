@@ -247,7 +247,6 @@ describe("a bot's request to change croffle", () => {
     expect(
       within(resolved).getByRole("region", { name: "Exact request" }),
     ).toHaveTextContent('"name": "TeamU+202Eroom"');
-    expect(screen.queryByText(/Changes croffle/u)).not.toBeInTheDocument();
     expect(engine.decide).not.toHaveBeenCalled();
     expect(engine.refresh).toHaveBeenCalledOnce();
   });
@@ -283,9 +282,7 @@ describe("a bot's request to change croffle", () => {
     ];
     const engine = engineWith();
     render(<ApprovalCard approval={approval("bots")} engine={engine} />);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "cannot be approved",
-    );
+    expect(await screen.findByRole("alert")).toBeVisible();
     expect(button("Approve")).toBeDisabled();
 
     fireEvent.click(button("Deny"));
@@ -315,7 +312,7 @@ describe("a bot's request to change croffle", () => {
       }),
     ).toHaveAttribute("href", SIGN_IN_URL);
     expect(screen.getByRole("status")).toHaveTextContent(
-      /^Sign in from this browser within 10 minutes\. This card updates automatically\.$/u,
+      /^Sign in from this browser within 10 minutes\.$/u,
     );
     expect(sent("approve").map(({ body }) => body)).toEqual([
       { approval_id: Number(approvalId), action: "approve", values: {} },
@@ -327,9 +324,7 @@ describe("a bot's request to change croffle", () => {
 
     signInIs(false, "connected");
     await act(() => vi.advanceTimersByTimeAsync(2500));
-    expect(screen.getByRole("status")).toHaveTextContent(
-      /^Signed in\. If the bot is still replying, it continues without another message from you\.$/u,
-    );
+    expect(screen.getByRole("status")).toHaveTextContent(/^Signed in\.$/u);
     expect(
       screen.getByRole("article", { name: "Tracker sign-in Signed in" }),
     ).toBeInTheDocument();
@@ -350,7 +345,7 @@ describe("a bot's request to change croffle", () => {
     );
     await approve(SIGN_IN);
     expect(
-      await screen.findByText(/no link or code this app can use/u),
+      await screen.findByText(/no usable link or code/u),
     ).toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
@@ -473,7 +468,7 @@ describe("a bot's request to change croffle", () => {
     );
     expect(
       screen.getByRole("article", { name: "Pair a new node Done" }),
-    ).toHaveTextContent("shows only in the page that approved it");
+    ).toBeInTheDocument();
   });
 });
 
@@ -638,9 +633,7 @@ describe("a bot's request to sign in to an MCP server", () => {
       /^read write$/u,
     );
     expect(container).not.toHaveTextContent(TRACKER.id);
-    expect(container).not.toHaveTextContent(
-      /Approval needed|Changes croffle|Requested by/u,
-    );
+    expect(container).not.toHaveTextContent(/Approval needed|Requested by/u);
 
     expect(details).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(details);
@@ -741,7 +734,7 @@ describe("a bot's request to sign in to an MCP server", () => {
     [
       "Cancelled",
       "status",
-      /^Sign-in cancelled\. Ask the bot again when you want to sign in\.$/u,
+      /^Sign-in cancelled\.$/u,
       () => {
         fireEvent.click(button("Cancel sign-in"));
         return Promise.resolve();
@@ -811,7 +804,7 @@ describe("a bot's request to sign in to an MCP server", () => {
     expect(
       within(pending).getByRole("group", { name: "Only on this device" }),
     ).toHaveTextContent(
-      /^Finish in your browser within 10 minutes\. This card updates automatically\.\s*Cancel sign-in$/u,
+      /^Finish in your browser within 10 minutes\.\s*Cancel sign-in$/u,
     );
     expect(within(pending).queryByRole("link")).not.toBeInTheDocument();
     expect(native).toHaveBeenCalledExactlyOnceWith("mcp_sign_in", {

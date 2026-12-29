@@ -322,7 +322,7 @@ export function replyErrorMessage(code: string): string {
     case "limited":
       return "Every account in this bot's order is rate limited or out of quota.";
     case "unauthorized":
-      return "No AI account could answer. Check AI Accounts and the bot’s default model in Settings.";
+      return "No AI account could answer. Check AI Accounts in Settings.";
     case "unavailable":
       return "The reply was interrupted before it finished.";
     case "interrupted":
@@ -353,11 +353,11 @@ export function errorMessage(code: string, channel = false): string {
   if (channel) {
     switch (code) {
       case "unavailable":
-        return "Not sent. No room is linked for this platform, or it could not be reached.";
+        return "Not sent. No linked room could be reached.";
       case "forbidden":
         return "Not allowed. The device that links this room is no longer active.";
       case "invalid":
-        return "Rejected as invalid. Check the command format and that its message is from the linked room.";
+        return "Rejected as invalid. Check the command format and linked room.";
       case "limited":
         return "Too many messages to this room. Try again shortly.";
       case "conflict":
@@ -366,7 +366,7 @@ export function errorMessage(code: string, channel = false): string {
   }
   switch (code) {
     case "unavailable":
-      return "Unavailable. No reply came back, or no online node has the needed scope.";
+      return "Unavailable. No online node with the needed scope replied.";
     case "forbidden":
       return "Not allowed. The node does not grant the scope this action needs.";
     case "invalid":

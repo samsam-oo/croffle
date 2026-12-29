@@ -115,13 +115,12 @@ export interface View {
 }
 
 const ENDED = "This request is no longer waiting for an answer.";
-const UNREAD = "Could not load the exact request, so it cannot be approved.";
+const UNREAD = "Could not load the request.";
 const UNANSWERED =
-  "The engine did not answer. The request may have run, so check before you approve it again.";
-const UNUSABLE =
-  "The request ran, but the engine's answer has no link or code this app can use. Ask the bot to try again.";
+  "No answer; the request may have run. Check before approving again.";
+const UNUSABLE = "The answer has no usable link or code. Ask the bot again.";
 const UNOPENED =
-  "Approved, but the app could not open your browser. Set a default browser on this device, then sign in under Settings → Integrations → MCP servers or ask the bot again.";
+  "Could not open a browser. Set a default, then ask the bot again.";
 
 /** The server a sign-in is for was edited while its card waited. */
 const MOVED = "This server was changed after you were asked. Check it again.";
@@ -339,13 +338,13 @@ async function mcpStartProblem(
       return manageFault("forbidden");
     }
     if (!state.enabled) {
-      return "MCP sign-in is off. Ask the engine operator to configure its OAuth encryption key.";
+      return "MCP sign-in is off. The engine needs an OAuth encryption key.";
     }
     // The app window brings its own callback; this one is for browsers.
     if (state.redirectUri === null && !native) {
-      return "Open croffle over HTTPS or use localhost on the engine computer, then try signing in again.";
+      return "Open Croffle over HTTPS or use localhost on the engine computer.";
     }
-    return "The engine blocked a sign-in address. Check the MCP server URL and the allowed OAuth endpoints.";
+    return "The engine blocked a sign-in address. Check the allowed OAuth endpoints.";
   } catch (error) {
     return answered(error) && error.code === "unauthorized"
       ? manageFault(error.code)
@@ -527,9 +526,7 @@ export class ManageFlow {
       // What this page did stands, and is never done twice to tell it.
       this.#show({
         note:
-          problem === null
-            ? "Done here, but the bot could not be told about it."
-            : null,
+          problem === null ? "Done here, but the bot could not be told." : null,
       });
     }
   }
@@ -591,7 +588,7 @@ export class ManageFlow {
       if (turn === this.#turn) {
         this.#follow({
           problem:
-            "The engine did not confirm it. The sign-in ends by itself within 10 minutes.",
+            "The engine did not confirm it. The sign-in ends within 10 minutes.",
         });
       }
     }

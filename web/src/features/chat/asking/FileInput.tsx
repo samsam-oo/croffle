@@ -144,8 +144,7 @@ export function FileInput({ question, answer, onChange }: WidgetProps) {
           {file === undefined ? "Choose file" : "Choose another file"}
         </Button>
         <p id={hintId} className="text-xs text-muted-foreground">
-          Text, CSV, or Excel (.xlsx), up to 16 KB of text. An Excel file is
-          sent as CSV, without hidden sheets.
+          Text, CSV, or Excel (.xlsx), up to 16 KB of text
         </p>
       </div>
       <p role="status" className="sr-only">

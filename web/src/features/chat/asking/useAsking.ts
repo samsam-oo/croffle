@@ -143,7 +143,7 @@ export function submitProblem(error: unknown): string {
     case "conflict":
       return CLOSED;
     case "invalid":
-      return "The engine did not accept these answers. Check them and try again. Passwords and keys are never accepted.";
+      return "The engine refused these answers. Remove any passwords or keys.";
     case "limited":
       return "Too many requests. Try again in a moment.";
     default:

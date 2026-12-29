@@ -101,7 +101,6 @@ export function RankingInput({ question, answer, onChange }: WidgetProps) {
   };
 
   const preview = drag === null ? order : moved(order, drag.from, drag.to);
-  const count = String(order.length);
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <ol
@@ -222,23 +221,19 @@ export function RankingInput({ question, answer, onChange }: WidgetProps) {
         {said}
       </p>
       {confirmed ? null : (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-xs text-muted-foreground">
-            First is 1, last is {count}.
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setSaid("Order set.");
-              onChange({ state: "answered", options: order });
-              // The button goes away with this answer.
-              list.current?.focus();
-            }}
-          >
-            Use this order
-          </Button>
-        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="self-start"
+          onClick={() => {
+            setSaid("Order set.");
+            onChange({ state: "answered", options: order });
+            // The button goes away with this answer.
+            list.current?.focus();
+          }}
+        >
+          Use this order
+        </Button>
       )}
     </div>
   );

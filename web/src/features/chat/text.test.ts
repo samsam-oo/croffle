@@ -232,7 +232,7 @@ describe("byteLength", () => {
 describe("replyErrorMessage", () => {
   it("points to Settings when no account could answer", () => {
     expect(replyErrorMessage("unauthorized")).toBe(
-      "No AI account could answer. Check AI Accounts and the bot’s default model in Settings.",
+      "No AI account could answer. Check AI Accounts in Settings.",
     );
   });
 

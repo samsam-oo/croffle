@@ -597,9 +597,6 @@ describe("Composer to several participants", () => {
     const field = several(engineWith({ send }));
 
     await user.type(field, "who can check this?");
-    expect(field).toHaveAccessibleDescription(
-      /The lead answers and can bring in others\./u,
-    );
     await user.keyboard("{Enter}");
     expect(send).toHaveBeenCalledExactlyOnceWith(
       bot.sessionId,
@@ -797,7 +794,7 @@ describe("Composer images", () => {
     });
     await user.keyboard("{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Not sent. Too many requests at once.",
+      "Not sent. Too many requests.",
     );
     expect(engine.send).not.toHaveBeenCalled();
     expect(field()).toHaveValue("look");

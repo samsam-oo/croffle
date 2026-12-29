@@ -85,8 +85,7 @@ function ActionSummary({
       <span className="font-medium text-foreground">
         {channelLabels[channel.verb]}
       </span>{" "}
-      to the {platformNames[channel.platform]} room linked when this was
-      requested
+      to the linked {platformNames[channel.platform]} room
     </p>
   ) : null;
 }
@@ -245,7 +244,7 @@ function ActionCard({
       ) : decision === null ? (
         <div className="flex flex-wrap items-center gap-2">
           <p className="mr-auto min-w-0 text-xs text-muted-foreground">
-            {sent ? "Decision sent. Waiting for the engine." : requested}
+            {sent ? "Decision sent." : requested}
           </p>
           {/* The pair wraps as one, so Deny and Approve stay side by side. */}
           <div className="ml-auto flex shrink-0 gap-2">
@@ -272,14 +271,12 @@ function ActionCard({
         <div className="flex flex-col gap-0.5">
           <p className="text-sm text-muted-foreground">
             {decision.expired
-              ? "Expired because the reply that asked for it ended"
+              ? "The reply that asked for it ended"
               : `${title} by ${actorName(decision.actorId, engine)}`}
             {decision.approve && !outcome && !clipped
               ? connection || parseChannelCommand(approval.action)
                 ? " · sending"
-                : defaultBrowser
-                  ? " · running"
-                  : " · running on a node"
+                : " · running"
               : null}
           </p>
           <p className="text-xs text-muted-foreground">{requested}</p>

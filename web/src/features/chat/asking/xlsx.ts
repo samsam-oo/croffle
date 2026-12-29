@@ -25,8 +25,7 @@ const DAY_SECONDS = 86_400;
 export class WorkbookError extends Error {}
 
 const DAMAGED = "This Excel file could not be read. Save it as CSV instead.";
-const TOO_COMPLEX =
-  "This Excel file is too large. Save the part to send as CSV.";
+const TOO_COMPLEX = "This Excel file is too large. Save part of it as CSV.";
 
 type Bytes = Uint8Array<ArrayBuffer>;
 

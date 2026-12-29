@@ -166,7 +166,6 @@ export function usePickerSearch(
 export function PickerFrame({
   title,
   count,
-  description,
   group,
   navigation,
   wide,
@@ -191,7 +190,6 @@ export function PickerFrame({
 }: {
   readonly title: string;
   readonly count: ReactNode;
-  readonly description?: ReactNode;
   readonly group: string;
   readonly navigation?: ReactNode;
   readonly wide: boolean;
@@ -266,13 +264,7 @@ export function PickerFrame({
             "
           >
             <DialogTitle className="text-xl">{title}</DialogTitle>
-            {description ? (
-              <p className="text-base text-muted-foreground">{count}</p>
-            ) : (
-              <DialogDescription className="text-base">
-                {count}
-              </DialogDescription>
-            )}
+            <DialogDescription className="text-base">{count}</DialogDescription>
           </div>
         ) : (
           <>
@@ -366,34 +358,17 @@ export function PickerFrame({
         onKeyDown={(event) => {
           moveInList(event, list.current);
         }}
-        className={cn(
-          `
-            min-h-12 flex-1 overflow-y-auto px-2 py-1
-            lg:overscroll-contain
-            recipient-short:max-lg:py-0
-          `,
-          !description && "recipient-short:max-lg:min-h-8",
-        )}
+        className="
+          min-h-12 flex-1 overflow-y-auto px-2 py-1
+          lg:overscroll-contain
+          recipient-short:max-lg:min-h-8 recipient-short:max-lg:py-0
+        "
       >
         {rows}
       </div>
-      {description ? (
-        <DialogDescription
-          className="
-            shrink-0 px-4 py-2 text-base wrap-anywhere
-            recipient-short:py-0
-          "
-        >
-          {description}
-        </DialogDescription>
-      ) : null}
-      {description ? (
-        children
-      ) : (
-        <div className="flex recipient-actions shrink-0 flex-col justify-end">
-          {children}
-        </div>
-      )}
+      <div className="flex recipient-actions shrink-0 flex-col justify-end">
+        {children}
+      </div>
     </div>
   );
   const escape = (event: globalThis.KeyboardEvent) => {
@@ -441,8 +416,8 @@ export function PickerFrame({
   } satisfies DialogContentProps;
   const sizing = {
     "data-rows": rowCount <= 4 ? Math.max(1, rowCount) : undefined,
-    "data-disclosure": description ? true : undefined,
     "data-group": canGroup ? true : undefined,
+    "data-share": onAddressKey ? undefined : true,
   };
   return wide ? (
     <DialogContent

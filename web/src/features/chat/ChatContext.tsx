@@ -19,7 +19,6 @@ import {
   Button,
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -110,7 +109,7 @@ function notice(reading: Reading): string | null {
     case "ready":
       return "Shorter context ready for your next message.";
     case "failed":
-      return "Could not compact context. Your messages are still here.";
+      return "Could not compact context.";
     case "idle":
       if (reading.accountId === null) return "No replies on this account yet.";
       return reading.canCompact
@@ -290,7 +289,7 @@ export function ChatContext({
         typeof action !== "string"
           ? "Could not save these settings. Try again."
           : error instanceof RequestError && error.status === 409
-            ? "This chat isn’t ready to compact. Check its current status."
+            ? "This chat isn’t ready to compact."
             : "Could not start compaction. Try again.",
       );
     } finally {
@@ -340,6 +339,7 @@ export function ChatContext({
         </DialogTrigger>
       ) : null}
       <DialogContent
+        aria-describedby={undefined}
         onOpenAutoFocus={(event) => {
           // Opening a status view must not put a paid action under Enter.
           if (event.currentTarget instanceof HTMLElement) {
@@ -350,10 +350,6 @@ export function ChatContext({
       >
         <DialogHeader>
           <DialogTitle>Context</DialogTitle>
-          <DialogDescription className="max-lg:text-base">
-            Compacting makes room for new messages. The AI may lose details, but
-            your chat history stays intact.
-          </DialogDescription>
         </DialogHeader>
         {reading !== null && meter !== null ? (
           <>
@@ -418,18 +414,7 @@ export function ChatContext({
             >
               <h3 className="font-medium">Private chats with {bot}</h3>
               <div className="flex items-center justify-between gap-3">
-                <div>
-                  Auto Compact
-                  <p
-                    className="
-                      text-muted-foreground
-                      max-lg:text-base
-                    "
-                  >
-                    Shorten long conversations while idle. Like manual
-                    compaction, this can use paid AI quota.
-                  </p>
-                </div>
+                <span>Auto Compact</span>
                 <Switch
                   label="Auto Compact"
                   checked={reading.autoCompact}
@@ -440,18 +425,7 @@ export function ChatContext({
                 />
               </div>
               <div className="flex items-center justify-between gap-3">
-                <div>
-                  Keep Warm
-                  <p
-                    className="
-                      text-muted-foreground
-                      max-lg:text-base
-                    "
-                  >
-                    Keep a process ready briefly for a faster reply. Uses
-                    memory, not AI quota.
-                  </p>
-                </div>
+                <span>Keep Warm</span>
                 <Switch
                   label="Keep Warm"
                   checked={reading.keepWarm}
@@ -463,18 +437,7 @@ export function ChatContext({
               </div>
               {reading.recall === null ? null : (
                 <div className="flex items-center justify-between gap-3">
-                  <div>
-                    Recall notes and other chats
-                    <p
-                      className="
-                        text-muted-foreground
-                        max-lg:text-base
-                      "
-                    >
-                      Look up related notes and earlier private chats for each
-                      message. Matching excerpts go to the AI provider.
-                    </p>
-                  </div>
+                  <span>Recall notes and other chats</span>
                   <Switch
                     label="Recall notes and other chats"
                     checked={reading.recall}
@@ -488,11 +451,7 @@ export function ChatContext({
             </div>
           </>
         ) : error === null ? (
-          <p role="status">
-            {ready
-              ? "Loading context…"
-              : "Wait for the AI account to load, then try again."}
-          </p>
+          <p role="status">Loading context…</p>
         ) : null}
         {error === null ? null : (
           <p

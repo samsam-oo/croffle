@@ -203,7 +203,7 @@ export function answerProblem(
   // or could not, has no content.
   if ("content" in value) {
     return value.content === ""
-      ? "This file is not ready. Wait until it is read, choose another, or remove it."
+      ? "This file is not ready. Wait, choose another, or remove it."
       : null;
   }
   if (value.start === "" || value.end === "") return "Choose both dates.";
