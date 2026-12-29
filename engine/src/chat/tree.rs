@@ -15,6 +15,7 @@
 //! includes its `parent_id` in the response; roots omit it.
 //! `archived` marks only the item itself: clients hide what lies in an
 //! archived folder, and an archived chat stays usable. Nothing is deleted.
+//! A schedule that runs in a hidden chat brings it back ([`unhide`]).
 //!
 //! A chat that only holds the conversation of a channel connection
 //! (`sessions.channel_only`) is internal: it is in no list below, counts
@@ -580,6 +581,40 @@ fn connected_title(app: &str) -> String {
         return "MCP".to_owned();
     }
     title
+}
+
+/// Shows chat `$1` again when it or a folder around it is archived. Clearing
+/// its own flag is not enough in an archived folder, so it leaves that one
+/// for the root; the folder and everything else in it stay hidden. Its pin,
+/// title and place in the order stay, and `placed_by_hand` too, as nobody
+/// moved it.
+const UNHIDE: &str = "\
+    UPDATE croffle.sessions s SET archived = false, \
+        folder_id = CASE WHEN folder.hidden THEN NULL ELSE s.folder_id END \
+    FROM (SELECT EXISTS ( \
+        SELECT 1 FROM croffle.archived_chat_folders f \
+        JOIN croffle.sessions c ON c.folder_id = f.id WHERE c.id = $1 \
+    ) AS hidden) folder \
+    WHERE s.id = $1 AND NOT s.channel_only AND (s.archived OR folder.hidden)";
+
+/// Brings chat `session` back into the list if archiving hides it, with the
+/// `chat_tree` event stored as `device`; a visible or channel-only chat is
+/// left alone, without an event. The caller holds [`lock`], taken before
+/// any row, and the session row, and commits and notifies.
+pub(super) async fn unhide(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    device: i64,
+) -> Result<(), Fault> {
+    let shown = sqlx::query(UNHIDE)
+        .bind(session)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+    if shown > 0 {
+        events::append_in(tx, device, notice()).await?;
+    }
+    Ok(())
 }
 
 /// Makes `tx` the only one changing the tree until it ends.

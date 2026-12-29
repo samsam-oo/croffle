@@ -12,7 +12,8 @@
 //! ([`notice::pending`]), and the commands that ended unseen
 //! ([`job::pending`]), and goes through all of them together,
 //! oldest first, so neither kind nor any one session holds the others
-//! back. Each item is delivered in its own transaction, which locks the
+//! back. Each item is delivered in its own transaction, which locks, for a
+//! schedule, the chat list ([`tree::lock`]), and then for every item the
 //! acting device, then the session, then the schedule or work rows
 //! (`FOR UPDATE SKIP LOCKED`, readiness checked again), and only then
 //! appends events. In that same transaction a schedule moves to
@@ -28,6 +29,14 @@
 //! the repetitions missed meanwhile are skipped. A row another transaction
 //! holds is left for a later pass. A revoked approving device has no rows
 //! left: revocation deletes them with the device.
+//!
+//! The transaction that delivers a schedule also brings its chat back into
+//! the list when the chat or a folder around it is archived
+//! ([`tree::unhide`]). The chat list lock puts it and a concurrent archive
+//! in one order, whichever comes last deciding. It comes before the device:
+//! a tree change may hold it while waiting for a device that is being
+//! revoked. An item that is not delivered, bot work, and a notice leave the
+//! list alone.
 //!
 //! All events of an item are in its session, with the approving device
 //! (the requester under automatic approval) as actor:
@@ -97,7 +106,7 @@ use sqlx::{Postgres, Transaction};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
 
-use super::{Chat, Lease, Running, close_open, event, handoff, job, notice, start_turn};
+use super::{Chat, Lease, Running, close_open, event, handoff, job, notice, start_turn, tree};
 use crate::Fault;
 use crate::channels::Channels;
 use crate::events;
@@ -348,6 +357,7 @@ fn joined_turn(joined: Result<(), JoinError>) {
 /// `false` when it was not delivered now.
 async fn remind(chat: &Chat, id: i64, session: i64) -> Result<bool, Fault> {
     let mut tx = chat.pool.begin().await?;
+    tree::lock(&mut tx).await?;
     let device: Option<i64> = sqlx::query_scalar(
         "SELECT d.id FROM croffle.schedules s \
          JOIN croffle.devices d ON d.id = s.device_id AND d.kind = 'device' \
@@ -359,9 +369,10 @@ async fn remind(chat: &Chat, id: i64, session: i64) -> Result<bool, Fault> {
     let Some(device) = device else {
         return Ok(false);
     };
-    // Only needs the session to stay.
+    // As strong as `unhide` needs: raising it once the schedule is locked
+    // could deadlock with an upgrade, which locks the two in this order.
     let bot: Option<i64> =
-        sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1 FOR KEY SHARE")
+        sqlx::query_scalar("SELECT bot_id FROM croffle.sessions WHERE id = $1 FOR NO KEY UPDATE")
             .bind(session)
             .fetch_optional(&mut *tx)
             .await?;
@@ -383,6 +394,7 @@ async fn remind(chat: &Chat, id: i64, session: i64) -> Result<bool, Fault> {
         return Ok(false);
     };
     advance(&mut tx, id, once).await?;
+    tree::unhide(&mut tx, session, device).await?;
     events::append_in(&mut tx, device, event("reminder", bot, session, 0, &body)).await?;
     chat.commit(tx).await?;
     Ok(true)
@@ -498,6 +510,9 @@ async fn launch(
         lease.release().await;
         return Ok(false);
     };
+    if matches!(job, Job::Schedule { .. }) {
+        tree::unhide(&mut tx, session, device).await?;
+    }
     let cause = events::append_in(&mut tx, device, event(kind, bot, session, 0, &text)).await?;
     let turn = start_turn(&mut tx, device, bot, session, Some(cause.cursor)).await?;
     match job {
@@ -578,8 +593,9 @@ type Claimed = (
 );
 
 /// Claims the due scheduled prompt or waking reminder `id` of `session`:
-/// locks its approving device, the session under `token`, and the row, in
-/// that order, and moves the row to its next occurrence or deletes it.
+/// locks the chat list, its approving device, the session under `token`, and
+/// the row, in that order, and moves the row to its next occurrence or
+/// deletes it.
 /// `None` when the row is gone, no longer due, held by another
 /// transaction, no longer one that starts a turn, its device is no longer
 /// active, or the lease is lost.
@@ -589,6 +605,7 @@ async fn claim_schedule(
     session: i64,
     token: Option<i64>,
 ) -> Result<Option<Start>, Fault> {
+    tree::lock(tx).await?;
     let device: Option<i64> = sqlx::query_scalar(
         "SELECT d.id FROM croffle.schedules s \
          JOIN croffle.devices d ON d.id = s.device_id AND d.kind = 'device' \

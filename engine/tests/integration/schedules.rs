@@ -49,6 +49,8 @@ mod handoffs;
 mod jobs;
 #[path = "notices.rs"]
 mod notices;
+#[path = "schedule_archive.rs"]
+mod schedule_archive;
 
 /// Longest wait for a turn, an approval, or a fake to react.
 const WAIT: Duration = Duration::from_secs(30);
