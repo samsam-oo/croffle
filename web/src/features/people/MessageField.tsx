@@ -12,7 +12,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { Button, cn, composes, Textarea } from "../../ui";
-import { Caution, ExactText } from "../chat/ApprovalFrame";
+import { ExactText } from "../chat/ApprovalFrame";
 import {
   completeMention,
   draftAddresses,
@@ -276,10 +276,6 @@ export function MessageField({
         {confirmation}
         <p className="text-sm font-medium">Private brief</p>
         <ExactText>{text}</ExactText>
-        <Caution>
-          Your AI provider sees the brief. Your bot posts without further review
-          and may reveal private details.
-        </Caution>
         <div className="flex flex-wrap justify-end gap-2">
           <Button
             variant="ghost"

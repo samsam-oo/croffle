@@ -266,9 +266,6 @@ describe("Pair another device", () => {
     const qr = await screen.findByRole("img", code);
     expect(qr).toBeVisible();
     expect(qr.getAttribute("src")).toMatch(/^data:image\/svg\+xml,/u);
-    expect(
-      screen.getByText(/Anyone with either can access your account/u),
-    ).toBeVisible();
     const field = screen.getByRole("textbox", { name: "Pairing link" });
     const url = `${window.location.origin}/#pair=${token}`;
     expect(field).toHaveValue(url);

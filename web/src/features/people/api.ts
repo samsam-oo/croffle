@@ -563,24 +563,24 @@ export function directoryProblem(
     error.status === 503 &&
     error.code === "member_setup_unavailable"
   ) {
-    return "This server can’t create member workspaces. Ask the server operator to check database permissions.";
+    return "Can’t create member workspaces. Ask the server operator to check database permissions.";
   }
   if (action.op === "chat" && action.direct) {
-    const multiple = action.members[0]?.bot_ids !== undefined;
-    const chat = multiple ? "private chat" : "1:1 chat";
+    const chat =
+      action.members[0]?.bot_ids === undefined ? "1:1 chat" : "private chat";
     if (error instanceof RequestError) {
       // Engines predating direct chats reject the unknown field as invalid.
       if (
         (error.status === 400 && error.code === "invalid") ||
         (error.status === 404 && error.code === "not_found")
       )
-        return `The engine didn’t accept this ${chat} request. Ask the server operator to check for an engine update.`;
+        return `The engine didn’t accept this ${chat}. Ask its operator to update it.`;
       if (error.status === 403 && error.code === "forbidden")
-        return `The engine denied access to this ${chat}. Refresh to check your access.`;
+        return `No access to this ${chat}. Refresh and try again.`;
       if (error.status === 429 && error.code === "limited")
-        return "The chat limit has been reached. One of you needs to close an active chat first.";
+        return "Chat limit reached. One of you must close a chat first.";
     }
-    return `Could not verify a ${chat} with ${multiple ? "these bots" : "this bot"}. Refresh before trying again.`;
+    return `Could not verify this ${chat}. Refresh before trying again.`;
   }
   switch (error instanceof RequestError ? error.status : 0) {
     case 409:
@@ -589,7 +589,7 @@ export function directoryProblem(
       if (action.op === "request")
         return "You already have a connection or a pending request.";
       if (action.op === "expand")
-        return "The chat or access changed, or a chat with these bots already exists. Refresh and check your chats.";
+        return "The chat changed or already exists. Refresh and check your chats.";
       return "This changed on another device. Refresh and try again.";
     case 429:
       return "Limit reached. Wait a moment before trying again.";
@@ -598,12 +598,10 @@ export function directoryProblem(
     case 404:
       if (action.op === "request")
         return action.username.includes("@")
-          ? "Could not send the request. Check the full address and ask your admin whether federation is enabled for that server."
+          ? "Could not send the request. Check the address or your server’s federation."
           : "Could not send the request. Check the username.";
-      if (action.op === "expand" || (action.op === "chat" && action.fresh))
-        return "Check that everyone is friends and that your friends’ bots are available to everyone in the chat.";
-      if (action.op === "chat")
-        return "Check that everyone is friends and each bot is shared with everyone in the chat.";
+      if (action.op === "expand" || action.op === "chat")
+        return "Everyone must be friends, with each bot shared with everyone.";
       return "The engine refused this change. Check the details and your permissions.";
     default:
       return "Could not confirm this change. Refresh before trying again.";
@@ -657,8 +655,8 @@ export function problem(error: unknown, action: Action): string {
       if (action.op === "join")
         return "Could not join. Check the host and ask for a fresh invite.";
       if (action.op === "invite")
-        return "Use a reachable HTTPS engine address to invite people. HTTP only works on loopback.";
-      return "The engine refused this request. Check the room and remove any keys or secrets from your text.";
+        return "Use a reachable HTTPS engine address to invite people.";
+      return "The engine refused this. Remove any keys or secrets from your text.";
     default:
       return "Could not confirm this change. Check the room before trying again.";
   }

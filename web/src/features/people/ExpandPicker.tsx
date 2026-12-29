@@ -300,12 +300,7 @@ function Picker({
           ? "Private chat"
           : `${String(members.length)} of ${String(peopleLimit)} people`}{" "}
         · {count} of {botLimit} bots
-        {separate ? (
-          <span className="block">
-            Separate group with the bot owner. No private messages will be
-            copied.
-          </span>
-        ) : !room.direct && changed ? (
+        {!separate && !room.direct && changed ? (
           <span className="block">
             New members can see the full chat history.
           </span>

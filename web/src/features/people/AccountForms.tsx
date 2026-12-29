@@ -64,8 +64,7 @@ function DevicePairingCode({ url }: { readonly url: string }) {
   return (
     <>
       <p>
-        On your other device, open croffle and choose{" "}
-        <strong>Scan QR code</strong>.
+        In Croffle on your other device, choose <strong>Scan QR code</strong>.
       </p>
       <img
         src={qr}
@@ -73,10 +72,6 @@ function DevicePairingCode({ url }: { readonly url: string }) {
         draggable={false}
         className="aspect-square w-2/3 self-center rounded-xl"
       />
-      <p>
-        Keep this code and link private. Anyone with either can access your
-        account.
-      </p>
     </>
   );
 }
@@ -106,9 +101,9 @@ export function PairingLink({
   }, [token]);
   const field = useRef<HTMLInputElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const instructions = useRef<HTMLParagraphElement>(null);
+  const limits = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    (heading.current ?? instructions.current)?.focus();
+    (heading.current ?? limits.current)?.focus();
   }, []);
   const [notice, setNotice] = useState("");
   const url = token === null ? "" : `${window.location.origin}/#pair=${token}`;
@@ -139,15 +134,15 @@ export function PairingLink({
         <p role="status">Link expired.</p>
       ) : (
         <>
-          {invitation ? (
-            <p ref={instructions} tabIndex={-1} className="focus:outline-none">
-              Share privately. Anyone with the link can join and choose their
-              own username and display name.
-            </p>
-          ) : (
-            <DevicePairingCode url={url} />
-          )}
-          <p className="text-sm text-muted-foreground">
+          {invitation ? null : <DevicePairingCode url={url} />}
+          <p
+            ref={limits}
+            tabIndex={-1}
+            className="
+              text-sm text-muted-foreground
+              focus:outline-none
+            "
+          >
             One use · Expires in 5 minutes
           </p>
           <Input
@@ -237,10 +232,6 @@ function SwitchAccount({
           {parsed.error}
         </p>
       ) : null}
-      <p className="text-sm wrap-anywhere text-muted-foreground">
-        To return to @{username}, you’ll need a new link from another paired
-        device.
-      </p>
       <Checkbox
         checked={consent}
         onCheckedChange={setConsent}
@@ -471,7 +462,6 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
             autoComplete="off"
             maxLength={280}
             aria-invalid={longStatus}
-            placeholder="What’s on your mind?"
             onChange={(event) => {
               setStatus(event.target.value);
             }}

@@ -77,9 +77,6 @@ export function RoomForm({
           <bdi dir="ltr" className="font-mono wrap-anywhere">
             {origin}
           </bdi>
-          <p className="text-sm">
-            Verify this address. The host controls history and member names.
-          </p>
         </div>
       ) : null}
       <p className="wrap-anywhere">
@@ -87,8 +84,7 @@ export function RoomForm({
         <bdi>
           <PlainText text={profile.name} strict />
         </bdi>
-        ), account ID, {bot !== null ? "bot and " : "and "}messages. Others can
-        join until the room starts.
+        ), account ID, {bot !== null ? "bot and " : "and "}messages.
       </p>
       <div className="flex w-full flex-wrap items-center gap-2">
         <span className="font-medium">Bring a bot</span>
@@ -109,14 +105,6 @@ export function RoomForm({
           }}
         />
       </div>
-      {bot !== null ? (
-        <div className="flex w-full flex-col gap-2 rounded-xl bg-warning/10 p-3">
-          <p className="font-medium">Anyone in this room can ask your bot.</p>
-          <p className="text-sm">
-            Replies use your AI quota and may reveal private memory.
-          </p>
-        </div>
-      ) : null}
       {origin !== null ? (
         <Checkbox
           checked={trusted}

@@ -1,5 +1,5 @@
 import { Ban, Check, Ellipsis, MessageCircle, UserMinus } from "lucide-react";
-import { useId, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import {
   Button,
@@ -102,6 +102,7 @@ function MoreActions({
       >
         {confirm === null ? null : (
           <DialogContent
+            {...(friend ? {} : { "aria-describedby": undefined })}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               trigger.current?.focus({ preventScroll: true });
@@ -113,14 +114,11 @@ function MoreActions({
                   ? `Block ${handle(contact.username)}?`
                   : `Remove ${handle(contact.username)} as a friend?`}
               </DialogTitle>
-              <DialogDescription>
-                {friend
-                  ? "Bot sharing ends and shared chats close. Past messages stay visible."
-                  : "This cancels the friend request."}
-                {confirm === "block"
-                  ? " They can’t send you friend requests."
-                  : null}
-              </DialogDescription>
+              {friend ? (
+                <DialogDescription>
+                  Bot sharing ends and shared chats close.
+                </DialogDescription>
+              ) : null}
             </DialogHeader>
             <DialogFooter>
               <DialogClose asChild>
@@ -257,13 +255,6 @@ function ShareBots({
                 {selected.length}/{MAX_ROOM_BOTS} selected
               </span>
             }
-            description={
-              <>
-                {handle(contact.username)} and their bots can ask. Replies use
-                your AI quota and may reveal private memory. Stop sharing
-                anytime.
-              </>
-            }
             group="Bots to share"
             wide={wide}
             disabled={api.busy}
@@ -345,7 +336,6 @@ function FriendBots({
   readonly available: readonly Choice[];
   readonly ask: (remote: number, sending: number | null) => void;
 }) {
-  const audience = useId();
   const [sender, setSender] = useState<number | null>(null);
   const [selected, setSelected] = useState<readonly Choice[] | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -416,14 +406,6 @@ function FriendBots({
                   </p>
                 ) : null}
               </div>
-            ) : null}
-            {sender !== null ? (
-              <p
-                id={audience}
-                className="px-1 text-sm wrap-anywhere text-muted-foreground"
-              >
-                You and {handle(contact.username)} can read every message.
-              </p>
             ) : null}
             {multiple || selected !== null ? (
               <div
@@ -523,7 +505,6 @@ function FriendBots({
                         w-full gap-3 rounded-xl px-1 py-2 text-left
                         whitespace-normal text-foreground
                       "
-                      aria-describedby={sender === null ? undefined : audience}
                       disabled={api.busy || missing}
                       onClick={() => {
                         ask(id, sender);

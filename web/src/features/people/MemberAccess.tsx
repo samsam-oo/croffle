@@ -8,7 +8,7 @@ export const roles = { owner: "Owner", admin: "Admin", member: "Member" };
 
 interface Choice {
   readonly label: string;
-  readonly detail: string;
+  readonly detail?: string;
   readonly action: AccountAction;
 }
 
@@ -28,24 +28,17 @@ function choices(me: User, member: User): Choice[] {
   if (me.role === "owner" && (admin || !member.suspended)) {
     options.push({
       label: admin ? "Make member" : "Make admin",
-      detail: admin
-        ? "They’ll no longer be able to invite or suspend members."
-        : "They’ll be able to invite and suspend members.",
       action: { op: "role", user, role: admin ? "member" : "admin" },
     });
   }
   options.push({
     label: member.suspended ? "Restore access" : "Suspend account",
-    detail: member.suspended
-      ? "They’ll be able to use their account again."
-      : "They’ll lose access on all devices until their account is restored.",
     action: { op: "suspend", user, suspended: !member.suspended },
   });
   if (me.role === "owner" && !member.suspended) {
     options.push({
       label: "Transfer ownership",
-      detail:
-        "They’ll own this server. You’ll become an admin. Only the new owner can transfer it back.",
+      detail: "Only the new owner can transfer it back.",
       action: { op: "transfer", user },
     });
   }
@@ -102,14 +95,7 @@ export function MemberAccess({
           <h3 className="font-semibold wrap-anywhere">
             {selected.label} · @{member.username}
           </h3>
-          <p>{selected.detail}</p>
-          {selected.action.op === "transfer" ||
-          (selected.action.op === "role" &&
-            selected.action.role === "admin") ? (
-            <p className="text-sm text-muted-foreground">
-              They must already have a paired device.
-            </p>
-          ) : null}
+          {selected.detail === undefined ? null : <p>{selected.detail}</p>}
           <div className="flex flex-wrap gap-2">
             <Button
               ref={cancel}

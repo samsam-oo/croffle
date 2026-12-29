@@ -15,7 +15,6 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
-  DialogDescription,
   DialogTitle,
   DialogTrigger,
   Input,
@@ -30,38 +29,40 @@ import type { PeopleApi, User } from "./types";
 
 function FriendPanel({
   title,
-  description,
   close,
   children,
 }: {
   readonly title: string;
-  readonly description: string;
   readonly close: () => void;
   readonly children: ReactNode;
 }) {
   const wide = useWide();
   const header = (
-    <>
-      <DialogTitle
-        className="
-          col-start-1 row-start-1 flex min-h-8 items-center pr-12 text-xl
-          max-lg:ml-4
-        "
-      >
-        {title}
-      </DialogTitle>
-      <DialogDescription className="sr-only">{description}</DialogDescription>
-    </>
+    <DialogTitle
+      className="
+        col-start-1 row-start-1 flex min-h-8 items-center pr-12 text-xl
+        max-lg:ml-4
+      "
+    >
+      {title}
+    </DialogTitle>
   );
   if (wide)
     return (
-      <DialogContent className="mcp-dialog-width gap-4 pt-4">
+      <DialogContent
+        aria-describedby={undefined}
+        className="mcp-dialog-width gap-4 pt-4"
+      >
         {header}
         {children}
       </DialogContent>
     );
   return (
-    <BottomSheetContent onDismiss={close} className="detail-sheet-height">
+    <BottomSheetContent
+      aria-describedby={undefined}
+      onDismiss={close}
+      className="detail-sheet-height"
+    >
       <div className="grid min-h-0 grid-cols-1">
         {header}
         <div
@@ -113,7 +114,6 @@ export function FriendAddress({
       {open ? (
         <FriendPanel
           title="My QR code"
-          description="Scan to add me as a friend. This link can’t pair a device."
           close={() => {
             setOpen(false);
           }}
@@ -264,6 +264,13 @@ export function FriendRequest({
   const invalid = touched && input.trim() !== "" && username === null;
   const remote =
     username?.includes("@") && !(domain && username.endsWith(`@${domain}`));
+  const note = !online ? (
+    <p role="alert">Reconnect to send a friend request.</p>
+  ) : error || invalid ? (
+    <p role="alert" className="text-destructive">
+      {error || "Enter a username, name@example.com or a complete friend link."}
+    </p>
+  ) : null;
   // Dismissing a pending request must never close a subsequent dialog.
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -273,11 +280,7 @@ export function FriendRequest({
     };
   }, []);
   return (
-    <FriendPanel
-      title="Add friend"
-      description="Enter a username, address or friend link."
-      close={close}
-    >
+    <FriendPanel title="Add friend" close={close}>
       <form
         className="flex flex-col gap-4"
         onSubmit={(event) => {
@@ -299,7 +302,7 @@ export function FriendRequest({
             value={input}
             required
             placeholder="Username or name@example.com"
-            aria-describedby={hint}
+            aria-describedby={note === null ? undefined : hint}
             autoCapitalize="none"
             autoCorrect="off"
             autoComplete="off"
@@ -320,23 +323,14 @@ export function FriendRequest({
               );
             }}
           />
-          <div
-            id={hint}
-            className="text-sm wrap-anywhere text-muted-foreground"
-          >
-            {!online ? (
-              <p role="alert">Reconnect to send a friend request.</p>
-            ) : error || invalid ? (
-              <p role="alert" className="text-destructive">
-                {error ||
-                  "Enter a username, name@example.com or a complete friend link."}
-              </p>
-            ) : remote ? (
-              "They’ll see your name and friend address."
-            ) : (
-              "You can also paste a friend link."
-            )}
-          </div>
+          {note === null ? null : (
+            <div
+              id={hint}
+              className="text-sm wrap-anywhere text-muted-foreground"
+            >
+              {note}
+            </div>
+          )}
         </div>
         <FriendActions>
           <Button

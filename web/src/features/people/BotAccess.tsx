@@ -56,7 +56,7 @@ function StopSharing({ api, contact, bot }: Props & { readonly bot: Choice }) {
             Stop sharing {bot.label} with {handle(contact.username)}?
           </DialogTitle>
           <DialogDescription>
-            Affected chats will close. Past messages stay visible.
+            Chats that use this bot will close.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
