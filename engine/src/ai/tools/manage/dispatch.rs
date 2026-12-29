@@ -23,7 +23,7 @@
 //! - The start of an MCP sign-in is only its beginning: how that sign-in ends
 //!   reaches the `completion` given to [`Plan::run`].
 //!
-//! Where [`setup`](super::setup) may skip the approval, [`Plan::set_up`] runs
+//! Where [`setup`](super::setup) skips the approval, [`Plan::set_up`] runs
 //! the few requests it covers for the turn's device instead, with the code
 //! their routes share but no request of that device.
 //!
@@ -52,7 +52,7 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::oneshot;
 use tokio::time;
 
-use super::setup::Registry;
+use super::setup::{Registry, Unasked};
 use crate::ai::tools::{Context, MAX_DOC_ANSWER, cut, parse, schedule, size};
 use crate::ai::{catalog, data, login};
 use crate::channels::{self, registry};
@@ -463,13 +463,16 @@ impl Plan {
         self.name
     }
 
-    /// Which registry to lock if [`set_up`](Self::set_up) may run this
-    /// request without a card. Other requests always wait for a device.
-    pub(super) fn setup_registry(&self) -> Option<Registry> {
+    /// What lets [`set_up`](Self::set_up) run this request without a card.
+    /// Other requests always wait for a device.
+    pub(super) fn unasked(&self) -> Option<Unasked> {
         match self.op {
-            Op::Mcp | Op::McpOauth | Op::ChangeMcp => Some(Registry::Mcp),
-            Op::Integrations => Some(Registry::Integrations),
-            Op::ChangeIntegrations if self.verb() == "rename" => Some(Registry::Integrations),
+            Op::Bots => Some(Unasked::Permitted),
+            Op::Mcp | Op::McpOauth | Op::ChangeMcp => Some(Unasked::Setup(Registry::Mcp)),
+            Op::Integrations => Some(Unasked::Setup(Registry::Integrations)),
+            Op::ChangeIntegrations if self.verb() == "rename" => {
+                Some(Unasked::Setup(Registry::Integrations))
+            }
             _ => None,
         }
     }
@@ -483,9 +486,9 @@ impl Plan {
         }
     }
 
-    /// Runs the setup request in `tx` for `device` and answers what the
-    /// model may know. The caller locked the registry and checked the bot's
-    /// rights. `None` and nothing done when a device must approve it.
+    /// Runs the request in `tx` for the turn's device and answers what the
+    /// model may know. The caller locked the registry, if any, and checked the
+    /// bot's rights. `None` and nothing done when a device must approve it.
     pub(super) async fn set_up(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -494,6 +497,7 @@ impl Plan {
         let device = context.device;
         let servers = |registry| serde_json::to_value(registry).map_err(|_| Fault::Unavailable);
         let answer = match self.op {
+            Op::Bots => json!({"bots": chat::bots(&mut **tx).await?}),
             Op::Mcp => servers(mcp::registered(tx).await?)?,
             Op::ChangeMcp => {
                 let listed = mcp::transport::Listed::for_pool(context.pool);

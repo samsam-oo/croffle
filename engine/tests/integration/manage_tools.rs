@@ -6,7 +6,8 @@
 //! device sees the exact request, the shared log only its name; an approved
 //! one runs once through the app's own API and answers the turn; and a
 //! denied, cancelled, replayed, or strange one changes nothing. What is
-//! private goes to the approving device alone. The exceptions for MCP setup
+//! private goes to the approving device alone. The bot list needs only the
+//! permission. The exceptions for MCP setup
 //! include reading integrations and changing account labels, not grants. Channel
 //! connections, which need a platform, are in `src/ai/tools/manage/tests.rs`,
 //! and connected apps in `connect/ask.rs`. Nested in [`super`] for its
@@ -582,6 +583,41 @@ fn integration(body: Value) -> Value {
 }
 
 #[tokio::test]
+async fn the_bot_list_needs_only_the_permission() {
+    let setup = permitted().await;
+    setup.chat_of("alpha").await;
+    let manual = [
+        "commands",
+        "computer",
+        "channels",
+        "soul",
+        "skills",
+        "schedules",
+        "bots",
+        "mcp",
+        "mcp_setup",
+    ];
+    setup.store_approvals(setup.bot, &manual).await;
+    let before = setup.log().await.len();
+    let listed = alone(&setup, &json!({ "op": "bots" })).await;
+    let bots = read(&setup, "/api/bots").await;
+    assert_eq!(bots.as_array().map(Vec::len), Some(2));
+    assert_eq!(listed, Ok(json!({ "bots": bots })));
+    let device = setup.device.id;
+    assert_eq!(
+        setup.log().await[before..],
+        [
+            entry("ai_tool", 0, device, "/manage bots"),
+            entry("result", 0, device, "ok"),
+        ]
+    );
+    let past = json!({ "op": "bots", "body": { "page": { "offset": 1 } } });
+    let rest = alone(&setup, &past).await;
+    assert_eq!(rest, Ok(json!({ "bots": [bots[1]] })));
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
 async fn mcp_setup_covers_the_settings_overview_and_an_account_label_not_its_grants() {
     let setup = permitted().await;
     let profile = "a".repeat(32);
@@ -776,6 +812,7 @@ async fn automatic_mcp_setup_needs_the_permission_and_the_users_message() {
         json!({ "op": "change_mcp", "body": add("Notes", URL, json!(null)) }),
         json!({ "op": "integrations" }),
         integration(json!({ "op": "rename", "id": "a", "label": "Home" })),
+        json!({ "op": "bots" }),
     ];
     let refused = async |turn: Turn| {
         let before = setup.log().await.len();

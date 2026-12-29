@@ -14,8 +14,9 @@ what you ask for, and what was approved runs once.
   check-backs, or work from another bot. On Discord and Slack a permitted bot
   that answers there with app tools can do two things alone: add a remote MCP
   server for itself and start its sign-in. Nothing else below works there.
-- With the permission, each request, reads included, waits for approval except
-  where **MCP setup** (`mcp_setup`) is on Auto. Then `mcp`,
+- With the permission, `bots` always runs at once. Each other request, reads
+  included, waits for approval except where **MCP setup** (`mcp_setup`) is on
+  Auto. Then `mcp`,
   `mcp_oauth`, and `integrations` run at once, as do `change_mcp` to add a
   server by address without `node_id` or `assign` one that croffle calls, and
   `change_integrations` to `rename` an account. Assigning an app account,

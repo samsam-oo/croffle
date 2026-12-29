@@ -1529,7 +1529,10 @@ rules below are drafted. Operations and examples are in
 - **Turning it off** ends that bot's waiting requests for good, also if you
   turn it on again at once. It does not stop or undo what was approved.
 - **No standing access.** A bot holds no device key and gets no right to
-  these routes. Except for [MCP setup on Auto](#mcp-setup-without-a-card),
+  these routes. Except for reading the bot list, the names and IDs of your
+  bots and their main chats
+  ([ADR 0274](adr/0274-read-the-bot-list-without-a-card.md), proposed), and
+  [MCP setup on Auto](#mcp-setup-without-a-card),
   each request, reads included, needs its own approval by an active paired
   device while the turn still runs, and runs once with that device's rights.
   No schedule or earlier approval stands in for it. Once approved it runs

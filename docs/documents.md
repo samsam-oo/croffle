@@ -2730,6 +2730,8 @@ bot has [permission](#who-may-use-it) (the default), ask in plain words:
 - "Tidy up my chats" or "switch the app to dark."
 
 **Every request asks you first**, even a lookup, except for
+reading the bot list (`bots`,
+[ADR 0274](adr/0274-read-the-bot-list-without-a-card.md), proposed) and
 [MCP setup on Auto](#mcp-setup-without-a-card) (the default).
 A card in the chat shows
 exactly what will happen, on any of your paired devices. Approve it only if
@@ -2751,8 +2753,9 @@ including after an upgrade. A saved choice to turn it off stays off,
 even with approvals on Auto ([ADR 0252](adr/0252-bot-access-defaults.md), proposed).
 
 - **It does not replace the approval.** With it the bot may ask. You still
-  approve every single request, also one that only reads; the one exception
-  is [below](#mcp-setup-without-a-card).
+  approve every single request, also one that only reads. The exceptions are
+  the bot list, which runs at once whatever the approvals say, and those
+  [below](#mcp-setup-without-a-card).
 - **It counts only for your own messages in the app** (and, for two MCP
   requests, [in Discord and Slack](#mcp-setup-from-discord-and-slack)), in direct and group
   chats. In a group, the bot that makes the request needs it itself, also one
@@ -2800,6 +2803,7 @@ to their own server and have it send data there without review.
 | `change_mcp_oauth` `cancel`, `disconnect` | Asks | Asks |
 | `integrations` (the settings snapshot) | Runs at once | Asks |
 | `change_integrations` `rename` (an account label) | Runs at once | Asks |
+| `bots` (the bot list; needs only "Manage croffle") | Runs at once | Runs at once |
 | All other requests, including account assignment, removal, sign-in and credentials | Asks | Asks |
 
 The two integration requests are for your own direct or group chat in
@@ -2854,12 +2858,12 @@ neither by `/skill list` nor in the
 | | The guide | A read with `/manage`, such as `channels` |
 |---|---|---|
 | Holds | Fixed instructions: operations, request shapes, examples, rules for secrets and failures | What is set up in this engine now |
-| Asks you first | No | Yes, except `mcp`, `mcp_oauth` and `integrations` with "MCP setup" on Auto |
+| Asks you first | No | Yes, except `bots`, and `mcp`, `mcp_oauth` and `integrations` with "MCP setup" on Auto |
 | Same for every engine of a version | Yes, nothing of yours is in it | No |
 
 Reading the guide shows the agent nothing about your setup and allows
 nothing: a `/manage` request still needs the bot's permission and, but for
-[MCP setup on Auto](#mcp-setup-without-a-card), your
+the bot list and [MCP setup on Auto](#mcp-setup-without-a-card), your
 approval. IDs, revisions, and current settings come only from a live read.
 
 The guide tells the agent to act only on the user's own current message and
@@ -2932,7 +2936,7 @@ Setting up Discord and Slack this way is described in
 [channels.md](channels.md#let-the-ai-set-it-up).
 
 - **Approval.** One per request and for exactly that request, but for
-  [MCP setup on Auto](#mcp-setup-without-a-card); it cannot be
+  the bot list and [MCP setup on Auto](#mcp-setup-without-a-card); it cannot be
   used again. Any active paired device can decide, and the first decision
   wins. The request then runs with the rights of that device. A denial is
   `forbidden`. When the turn ends or is stopped, the bot's permission is

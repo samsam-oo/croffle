@@ -194,7 +194,8 @@ information, and task requests; not run against a real AI app), and the AI
 using croffle's own features when asked, such as registering an MCP server
 or setting up Discord, through the agent's `/manage` with a permission per
 bot that is on by default and an approval on a paired device for every
-request except [MCP setup on Auto](documents.md#mcp-setup-without-a-card),
+request except reading the bot list and
+[MCP setup on Auto](documents.md#mcp-setup-without-a-card),
 which also covers reading integration settings and renaming app accounts
 in the user's own app chats (not run with a real AI CLI), connecting
 an MCP server by asking the bot in Discord or Slack, with approval

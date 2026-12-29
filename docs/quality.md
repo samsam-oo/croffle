@@ -953,7 +953,10 @@ understand a screen stays unverified until people are tested with it.
   permission, also with every approval on Auto, and in turns of connected
   apps, other bots, and schedules with it; one bot's permission never
   counting for another in a group; permitted requests still waiting for
-  approval outside the exceptions below; and a waiting request that cannot be opened or approved after
+  approval outside the exceptions below and the bot list, which needs the
+  permission alone
+  ([ADR 0274](adr/0274-read-the-bot-list-without-a-card.md), proposed);
+  and a waiting request that cannot be opened or approved after
   the permission was turned off, or off and on again, while an approved one
   runs to its end. Since ADR 0140 it also means `mcp_setup` on Auto running
   only the [listed requests](documents.md#mcp-setup-without-a-card) and

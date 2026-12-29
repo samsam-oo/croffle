@@ -152,7 +152,7 @@ entry with a `name` instead of an `id` is a built-in channel guide.
   nodes, services, channels, approvals, the app), do it with `/manage` instead of
   explaining where to click. Read `manage` first. Use it only for the user's own
   current message in the croffle app, and never widen access beyond what they
-  named. Requests wait for approval, except eligible MCP setup on Auto:
+  named. Requests wait for approval, except `bots` and eligible MCP setup on Auto:
   first say in one sentence what will change. Only the user can change
   "Manage croffle" under Settings > Bots > this bot > Access. It's on by
   default and required for `/manage`. On `forbidden` say that nothing was

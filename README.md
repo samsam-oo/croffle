@@ -498,7 +498,8 @@ research", or "switch to dark", and it does that itself. It can do so only in
 reply to your own messages in the app, not for a connected app, another bot, or
 a schedule. From Discord or Slack it can only
 [connect an MCP server](docs/channels.md#connect-an-mcp-server-from-the-channel).
-Most requests ask first, even lookups. By default **MCP setup** is on
+Most requests ask first, even lookups; reading the bot list never does.
+By default **MCP setup** is on
 **Auto**, which lets it check MCP servers and sign-in
 status, add a server by URL and choose bots for servers the engine calls.
 In your own app chats it can also read integration settings and rename an

@@ -317,6 +317,24 @@ pub struct Bot {
     pub session_id: i64,
 }
 
+/// Every bot with its primary direct chat, oldest first.
+pub(crate) async fn bots(db: impl PgExecutor<'_>) -> Result<Vec<Bot>, Fault> {
+    let rows: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT b.id, b.name, s.id FROM croffle.bots b \
+         JOIN croffle.sessions s ON s.bot_id = b.id AND s.is_primary ORDER BY b.id",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, session_id)| Bot {
+            id,
+            name,
+            session_id,
+        })
+        .collect())
+}
+
 /// A node action that may be dispatched: allowed by the risk classifier or
 /// the approval mode, or approved by an active device. `text` is the
 /// original action text.
@@ -517,23 +535,10 @@ impl Chat {
         Ok(session)
     }
 
-    /// Every bot with its primary direct chat, oldest first.
+    /// [`bots`] for an active device.
     pub async fn list(&self, device: i64) -> Result<Vec<Bot>, Fault> {
         self.active(device).await?;
-        let rows: Vec<(i64, String, i64)> = sqlx::query_as(
-            "SELECT b.id, b.name, s.id FROM croffle.bots b \
-             JOIN croffle.sessions s ON s.bot_id = b.id AND s.is_primary ORDER BY b.id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(id, name, session_id)| Bot {
-                id,
-                name,
-                session_id,
-            })
-            .collect())
+        bots(&self.pool).await
     }
 
     /// The bot that owns `session`, a group's lead, for an active device.

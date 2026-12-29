@@ -1,9 +1,11 @@
 //! MCP setup without an approval, and MCP servers from a channel message.
 //!
-//! With `mcp_setup` of the bot's [`Approvals`](crate::settings::Approvals)
-//! set to [`ApprovalMode::Auto`], [`alone`] runs these requests at once for
-//! the turn's device, through the same code as the route and in one
-//! transaction that also logs them, as `/manage <op>` and `ok`:
+//! [`alone`] runs a few requests at once for the turn's device, through the
+//! same code as the route and in one transaction that also logs them, as
+//! `/manage <op>` and `ok`. The permission is enough for `bots`,
+//! the bot list, whatever the approvals say. With `mcp_setup` of the bot's
+//! [`Approvals`](crate::settings::Approvals) set to [`ApprovalMode::Auto`],
+//! these run too:
 //!
 //! - `mcp` and `mcp_oauth`, the registered servers and their sign-ins;
 //! - `change_mcp` with `add` of a URL the engine calls, and with `assign` of
@@ -11,12 +13,12 @@
 //! - in the app only, `integrations` and `change_integrations` with `rename`:
 //!   the Settings overview and an account's label, never a grant.
 //!
-//! That transaction holds the turn, the device, the permission, and the mode
-//! as they were checked. The mode grants nothing: without the permission the
-//! request is `Forbidden`. Anything that concerns a node or a program,
-//! removes a server, or signs in or out waits for an approval as ever. The
-//! approval of a sign-in is the user's own tap that opens the provider's
-//! page, so it is needed in every mode.
+//! That transaction holds the turn, the device, the permission, and any mode
+//! it needs as they were checked. The mode grants nothing: without the
+//! permission the request is `Forbidden`. Anything that concerns a node or a
+//! program, edits or removes a server, or signs in or out waits for an
+//! approval as ever. The approval of a sign-in is the user's own tap that
+//! opens the provider's page, so it is needed in every mode.
 //!
 //! A message in a channel conversation may ask for two things, through
 //! [`execute_channel`] alone:
@@ -44,32 +46,46 @@ pub(super) enum Registry {
     Integrations,
 }
 
-/// Runs `plan` at once where the bot's user lets it handle MCP setup on
-/// its own; `None`, with nothing done or logged, when it has to be asked for.
+/// What lets a request run without a card.
+pub(super) enum Unasked {
+    /// The permission to manage croffle alone.
+    Permitted,
+    /// `mcp_setup` on Auto as well, under this registry's lock.
+    Setup(Registry),
+}
+
+/// Runs `plan` at once where the bot needs nobody's approval for it; `None`,
+/// with nothing done or logged, when it has to be asked for.
 pub(super) async fn alone(
     context: &Context<'_>,
     origin: Origin,
     plan: &Plan,
 ) -> Result<Option<String>, Fault> {
-    let Some(registry) = plan.setup_registry() else {
-        return Ok(None);
+    let registry = match plan.unasked() {
+        None => return Ok(None),
+        Some(Unasked::Permitted) => None,
+        Some(Unasked::Setup(registry)) => Some(registry),
     };
-    if context.approvals().await?.mcp_setup != ApprovalMode::Auto {
+    if registry.is_some() && context.approvals().await?.mcp_setup != ApprovalMode::Auto {
         return Ok(None);
     }
     let mut tx = context.pool.begin().await?;
-    // Both locks come before every row; the rows as `settings` orders them.
-    settings::lock_learning(&mut tx, context.bot).await?;
-    match registry {
-        Registry::Mcp => settings::lock_mcp(&mut tx).await?,
-        Registry::Integrations => integrations::registry::lock(&mut tx).await?,
+    if let Some(registry) = &registry {
+        // Both locks come before every row; the rows as `settings` orders them.
+        settings::lock_learning(&mut tx, context.bot).await?;
+        match registry {
+            Registry::Mcp => settings::lock_mcp(&mut tx).await?,
+            Registry::Integrations => integrations::registry::lock(&mut tx).await?,
+        }
     }
     running(&mut *tx, context).await?;
     settings::lock_writer(&mut tx, context.device).await?;
     permitted(&mut tx, context, origin).await?;
-    let approvals = settings::approvals_in(&mut tx, context.bot, context.approval_mode).await?;
-    if approvals.mcp_setup != ApprovalMode::Auto {
-        return Ok(None);
+    if registry.is_some() {
+        let approvals = settings::approvals_in(&mut tx, context.bot, context.approval_mode).await?;
+        if approvals.mcp_setup != ApprovalMode::Auto {
+            return Ok(None);
+        }
     }
     let action = format!("{PREFIX}{}", plan.op());
     let answer = match plan.set_up(&mut tx, context).await {
