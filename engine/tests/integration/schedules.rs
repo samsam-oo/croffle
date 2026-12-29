@@ -51,6 +51,8 @@ mod jobs;
 mod notices;
 #[path = "schedule_archive.rs"]
 mod schedule_archive;
+#[path = "schedule_new_chat.rs"]
+mod schedule_new_chat;
 
 /// Longest wait for a turn, an approval, or a fake to react.
 const WAIT: Duration = Duration::from_secs(30);

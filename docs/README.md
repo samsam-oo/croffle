@@ -56,7 +56,8 @@ and a coarse client label), where revoking deletes the device and
 keeps only its number in history, and an agent-only `/schedule` tool
 for approved reminders and scheduled or recurring prompts (also by cron
 expression) delivered in
-the original chat (no schedule manager), with reminders that wake the bot
+the original chat or, for prompts, in a new chat for each run (no schedule
+manager), with reminders that wake the bot
 for a check-back turn in that chat and an agent-only `/bots` tool for
 one-way messages and parallel delegation to other bots with one report
 turn on the results, and an agent-only
@@ -589,6 +590,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0314](adr/0314-token-use-of-every-ai-run.md) | Token use of every AI run | proposed; cutting token use like OpenMausBot owner-directed 2026-12-29; one row per CLI run in `croffle.ai_usage` (migration `0139`), its kinds, outcomes and counts, no content, unknown counts empty and SQL only drafted; counts of real CLIs unverified |
 | [0315](adr/0315-bounded-mcp-results-with-queries.md) | Bounded MCP results that can be queried | proposed; cutting token use like OpenMausBot owner-directed 2026-12-29; the form of a cut answer, results held in engine memory for an hour (4 MiB each, 64 MiB in all), `/mcp query` with a small JMESPath subset of our own, its checks and label, and `CROFFLE_MCP_RESULT_BUDGET` drafted; amends 0062 item 8 in part, extends 0100 and 0302; not run against a real MCP server or AI CLI |
 | [0316](adr/0316-compact-claude-turns-at-a-set-size.md) | Compact Claude turns at a set size | proposed; cutting token use like OpenMausBot owner-directed 2026-12-29; 200,000 tokens, or 1,000,000 for Opus 5.6 and the `[1m]` picks, by environment variable, `CROFFLE_CLAUDE_AUTOCOMPACT` and idle delays from the smaller window drafted; Codex unchanged; amends 0191 in part; real CLI unverified |
+| [0329](adr/0329-schedules-in-a-new-chat.md) | Schedules in a new chat | proposed; a choice between the existing chat and a new chat for each run owner-directed 2026-12-30; `new_chat` (default off, prompts only, migration `0143`), the run chat's bots, folder and title, one run at a time, 1024 places kept free, managing the schedule from a run's chat, and none for channel and connected app chats drafted; amends 0044, 0120, 0286 and 0295 in part; not tried with a real AI CLI |
 
 ## Adding an ADR
 

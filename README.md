@@ -438,8 +438,8 @@ In [Inbox](#inbox) → **All**, turn off **Unread only** and open
 An idea does nothing on its own. Put it off for an hour, dismiss it,
 or edit and confirm a disabled skill draft or a
 recurring AI prompt. Check the prompt, times and zone before confirming:
-it will run in the bot's primary direct chat and can use tools under that
-bot's usual approvals.
+it will run in the bot's primary direct chat, or in a new chat each time if
+you choose so, and can use tools under that bot's usual approvals.
 
 Upgrading: `CROFFLE_IDLE_REVIEW`, `CROFFLE_SKILL_REVIEW`, and
 `CROFFLE_SKILL_REVIEW_STEPS` no longer do anything. If you had turned

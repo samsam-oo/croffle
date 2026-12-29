@@ -1,5 +1,6 @@
 //! A schedule that runs in an archived chat brings the chat back into the
-//! list, with one `chat_tree` event before its own. Out of an archived
+//! list, with one `chat_tree` event before its own (one that opens a chat for
+//! each run does not, see `schedule_new_chat.rs`). Out of an archived
 //! folder only that chat comes, to the root. A schedule that does not run
 //! leaves the list as it is, and an archive or a cancel at the same moment
 //! ends as if one had come after the other. Nested in `schedules.rs` for its
@@ -19,7 +20,7 @@ use crate::support::request;
 const TREE: &str = "/api/chat/tree";
 
 /// A change of the chat list; answers the ID of the item.
-async fn change(env: &Env, change: Value) -> i64 {
+pub(super) async fn change(env: &Env, change: Value) -> i64 {
     let response = env.post(TREE, &change).await;
     assert_eq!(response.status, 200, "{change}: {response:?}");
     serde_json::from_str::<Value>(&response.body).expect("JSON")["id"]
@@ -27,19 +28,19 @@ async fn change(env: &Env, change: Value) -> i64 {
         .expect("item ID")
 }
 
-async fn chat_in(env: &Env, title: &str, members: &[i64], folder: Option<i64>) -> i64 {
+pub(super) async fn chat_in(env: &Env, title: &str, members: &[i64], folder: Option<i64>) -> i64 {
     let chat = json!({"op": "chat", "bot_id": env.bot, "members": members, "title": title,
                       "folder_id": folder});
     change(env, chat).await
 }
 
-async fn folder_in(env: &Env, title: &str, parent: Option<i64>) -> i64 {
+pub(super) async fn folder_in(env: &Env, title: &str, parent: Option<i64>) -> i64 {
     let id = change(env, json!({"op": "folder", "title": title})).await;
     let moved = json!({"op": "move", "kind": "folder", "id": id, "folder_id": parent});
     change(env, moved).await
 }
 
-async fn archive(env: &Env, kind: &str, id: i64) {
+pub(super) async fn archive(env: &Env, kind: &str, id: i64) {
     change(
         env,
         json!({"op": "archive", "kind": kind, "id": id, "archived": true}),
@@ -48,7 +49,7 @@ async fn archive(env: &Env, kind: &str, id: i64) {
 }
 
 /// The chat list as devices read it.
-async fn tree(env: &Env) -> Value {
+pub(super) async fn tree(env: &Env) -> Value {
     let bearer = format!("Authorization: Bearer {}", env.key);
     let response = request(env.addr(), "GET", TREE, &[&bearer]).await;
     assert_eq!(response.status, 200, "{response:?}");
@@ -66,7 +67,7 @@ fn item<'t>(tree: &'t Value, list: &str, id: i64) -> &'t Value {
 }
 
 /// The own archive flag and folder of chat `id`.
-async fn place(env: &Env, id: i64) -> (bool, Option<i64>) {
+pub(super) async fn place(env: &Env, id: i64) -> (bool, Option<i64>) {
     sqlx::query_as("SELECT archived, folder_id FROM croffle.sessions WHERE id = $1")
         .bind(id)
         .fetch_one(&env.pool)
@@ -75,7 +76,7 @@ async fn place(env: &Env, id: i64) -> (bool, Option<i64>) {
 }
 
 /// Cursor and actor of every `chat_tree` event after `after`.
-async fn changes(env: &Env, after: i64) -> Vec<(i64, i64)> {
+pub(super) async fn changes(env: &Env, after: i64) -> Vec<(i64, i64)> {
     sqlx::query_as(
         "SELECT cursor, actor_id FROM croffle.events \
          WHERE kind = 'chat_tree' AND cursor > $1 ORDER BY cursor",

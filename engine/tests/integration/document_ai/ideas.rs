@@ -155,6 +155,39 @@ async fn only_a_device_can_save_an_exact_current_idea_as_a_disabled_draft() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_confirmed_prompt_can_open_a_chat_for_each_run() {
+    let env = Env::start_in("codex", ApprovalMode::Manual).await;
+    let expires = publish(&env, env.bot, &[IDEA], 1440).await;
+    let action = json!({"op":"schedule", "bot_id":env.bot, "idea":IDEA, "expires_at_ms":expires,
+        "text":"Check the changelog.", "cron":"0 9 * * *", "zone":"Asia/Seoul", "new_chat":true});
+    let id = created(&env.post(DREAMS, &action).await);
+    let approval: String = sqlx::query_scalar(
+        "UPDATE croffle.schedules s SET due_at = now() - interval '1 minute' \
+         FROM croffle.approvals a \
+         WHERE s.id = $1 AND s.new_chat AND s.session_id = $2 AND a.id = s.approval_id \
+         RETURNING a.action",
+    )
+    .bind(id)
+    .bind(env.session)
+    .fetch_one(&env.pool)
+    .await
+    .expect("confirmed schedule");
+    assert!(approval.contains("in a new chat opened for each run, with the same bots"));
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    let before = env.latest().await;
+    assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
+    let events = env.after(before).await;
+    let run = events
+        .iter()
+        .find(|event| event.kind == "scheduled")
+        .expect("delivered")
+        .session_id;
+    assert_ne!(run, env.session);
+    assert!(in_session(events, env.session).is_empty());
+    env.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn confirmation_registers_and_delivers_only_the_edited_prompt_once() {
     let env = Env::start_in("codex", ApprovalMode::Manual).await;
     let expires = publish(&env, env.bot, &[IDEA, "prepare release notes?"], 1440).await;
@@ -166,6 +199,7 @@ async fn confirmation_registers_and_delivers_only_the_edited_prompt_once() {
         ("text", json!(" ")),
         ("cron", json!("@daily")),
         ("zone", json!("Nowhere/Here")),
+        ("new_chat", json!("yes")),
         ("session_id", json!(env.session)),
     ] {
         let mut invalid = action.clone();
@@ -198,6 +232,7 @@ async fn confirmation_registers_and_delivers_only_the_edited_prompt_once() {
     assert!(approval.contains("zone: Asia/Seoul\nrepeat: cron 0 9 * * *"));
     assert!(approval.ends_with(text));
     assert!(!approval.contains(IDEA));
+    assert!(!approval.contains("new chat"));
     sqlx::query("UPDATE croffle.schedules SET due_at = now() - interval '1 minute' WHERE id = $1")
         .bind(id)
         .execute(&env.pool)

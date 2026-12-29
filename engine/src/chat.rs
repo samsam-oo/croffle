@@ -248,7 +248,8 @@
 //!
 //! [`schedule`] runs reminders, scheduled prompts, bot messages, delegated
 //! work, reports, and waking notices from other chats. Each turn names its cause by event cursor in
-//! `ai_started`, never by adding a `user` event. A job's turn that ended
+//! `ai_started`, never by adding a `user` event. A scheduled prompt may open
+//! a chat of its own for each run. A job's turn that ended
 //! while work it delegated is open goes on in the turn that reports on that
 //! work ([`handoff`]). A legacy notification-only
 //! reminder still posts `reminder` without starting a turn.
@@ -2427,17 +2428,7 @@ pub(crate) struct Lease {
 
 impl Lease {
     async fn acquire(pool: &PgPool, session: i64, slot: Option<Slot>) -> Result<Self, Fault> {
-        let taken: Option<i64> = sqlx::query_scalar(
-            "UPDATE croffle.sessions \
-             SET lease = nextval('croffle.session_leases'), \
-                 lease_expires = now() + make_interval(secs => $2) \
-             WHERE id = $1 AND (lease IS NULL OR lease_expires < now()) \
-             RETURNING lease",
-        )
-        .bind(session)
-        .bind(LEASE.as_secs_f64())
-        .fetch_optional(pool)
-        .await?;
+        let taken = Self::take(pool, session).await?;
         let Some(token) = taken else {
             let exists: bool =
                 sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1)")
@@ -2456,6 +2447,41 @@ impl Lease {
             token: Some(token),
             slot,
         })
+    }
+
+    /// The lease of `session`, which `tx` just created, so that nobody else
+    /// sees the chat before its turn has it. Dropped without a commit, it
+    /// leaves nothing behind.
+    async fn on_created(
+        tx: &mut Transaction<'_, Postgres>,
+        pool: &PgPool,
+        session: i64,
+        slot: Slot,
+    ) -> Result<Self, Fault> {
+        let token = Self::take(&mut **tx, session)
+            .await?
+            .ok_or(Fault::Invalid)?;
+        Ok(Self {
+            pool: pool.clone(),
+            session,
+            token: Some(token),
+            slot: Some(slot),
+        })
+    }
+
+    /// Leases `session` if it is free; answers the token.
+    async fn take(db: impl PgExecutor<'_>, session: i64) -> Result<Option<i64>, Fault> {
+        Ok(sqlx::query_scalar(
+            "UPDATE croffle.sessions \
+             SET lease = nextval('croffle.session_leases'), \
+                 lease_expires = now() + make_interval(secs => $2) \
+             WHERE id = $1 AND (lease IS NULL OR lease_expires < now()) \
+             RETURNING lease",
+        )
+        .bind(session)
+        .bind(LEASE.as_secs_f64())
+        .fetch_optional(db)
+        .await?)
     }
 
     pub(crate) fn token(&self) -> i64 {

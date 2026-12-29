@@ -175,7 +175,12 @@ async fn upgrading_with_only_revoked_device_history_does_not_reopen_setup() {
     .fetch_one(&pool)
     .await
     .expect("legacy device on the default profile");
-    Auth::new(pool.clone()).revoke(id).await.expect("revoke");
+    // What a revocation did then: `Auth::revoke` needs the current schema.
+    sqlx::query("DELETE FROM croffle.devices WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .expect("revoke");
     let token = device_token(&db).await;
     let server = TestServer::start(pool.clone()).await;
     let addr = server.addr();
