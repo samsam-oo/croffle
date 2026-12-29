@@ -19,6 +19,7 @@ import type {
   HistoryPage,
   JoinProfile,
   LastMessage,
+  MessagePage,
   NodeInfo,
   ReadMark,
   TreeChange,
@@ -52,6 +53,10 @@ const DELETE_BOT_LIMIT_MS = 15_000;
 const MAX_HISTORY_BYTES = 4 * 1024 * 1024;
 /** Most events in one chat history page; the engine sends at most this. */
 const HISTORY_PAGE = 40;
+/** Most messages in one page of a search; the engine sends at most this. */
+const SEARCH_PAGE = 20;
+/** Longest wait for a page of a search, which the engine ends much sooner. */
+const SEARCH_LIMIT_MS = 15_000;
 /** Largest value of an engine id or cursor (int64). */
 const MAX_INT64 = 2n ** 63n - 1n;
 /** Engine error codes and event kinds. */
@@ -1038,4 +1043,49 @@ export async function loadHistory(
     return event;
   });
   return { events, more };
+}
+
+/**
+ * `POST /api/chat/search`: up to `SEARCH_PAGE` messages with every word of
+ * `query`, newest first, on from `before` if any. An imported message may
+ * have a later cursor than the text that was found. A reply that would not
+ * get further is refused.
+ */
+export async function searchMessages(
+  key: string,
+  query: string,
+  before: bigint | null,
+  signal: AbortSignal,
+): Promise<MessagePage> {
+  const fields = record(
+    await request(
+      "POST",
+      "/api/chat/search",
+      key,
+      before === null ? { q: query } : { q: query, before },
+      undefined,
+      SEARCH_LIMIT_MS,
+      signal,
+    ),
+  );
+  const hits = list(fields["results"] ?? null, SEARCH_PAGE).map((item) => {
+    const hit = record(item);
+    const role = hit["role"];
+    if (role !== "user" && role !== "assistant") {
+      throw invalid();
+    }
+    return {
+      cursor: int64(hit["cursor"], 1n),
+      sessionId: id(hit["session_id"]),
+      botId: count(hit["bot_id"]),
+      role,
+      createdAtMs: time(hit["created_at_ms"]),
+      snippet: text(hit["snippet"]),
+    } as const;
+  });
+  const next = optional(fields["next"], (value) => int64(value, 1n));
+  if (next !== null && before !== null && next >= before) {
+    throw invalid();
+  }
+  return { hits, next, partial: flag(fields["partial"]) };
 }

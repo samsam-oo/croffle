@@ -19,6 +19,7 @@ import type {
   LastMessage,
   LinkNeed,
   LinkRetry,
+  MessagePage,
   ModelOverride,
   NodeInfo,
   PendingSend,
@@ -1070,6 +1071,35 @@ export class EngineClient {
       next =
         "before" in next ? { before: edge.cursor } : { after: edge.cursor };
     }
+  };
+
+  readonly searchMessages = async (
+    query: string,
+    before: bigint | null,
+    signal: AbortSignal,
+  ): Promise<MessagePage> => {
+    const key = this.#key;
+    const log = this.#log;
+    const fresh = () => key !== "" && key === this.#key && log === this.#log;
+    let page: MessagePage | null = null;
+    let failure: unknown = null;
+    if (fresh()) {
+      try {
+        page = await api.searchMessages(key, query, before, signal);
+      } catch (error) {
+        failure = error;
+      }
+    }
+    if (!fresh()) {
+      throw new api.RequestError(0, "stale");
+    }
+    if (page === null) {
+      if (failure instanceof api.RequestError && failure.status === 401) {
+        this.#forget(MESSAGES.unauthorized);
+      }
+      throw failure;
+    }
+    return page;
   };
 
   #build(): Snapshot {

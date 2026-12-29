@@ -4355,6 +4355,33 @@ describe("workspace shortcuts", () => {
     expect(screen.queryByRole("region", { name: "Chat search" })).toBeNull();
   });
 
+  it("opens a found message at its own page", async () => {
+    const user = userEvent.setup();
+    const hits = [
+      {
+        cursor: 8n,
+        sessionId: 21,
+        botId: 1,
+        role: "user",
+        createdAtMs: 0,
+        snippet: "the budget",
+      },
+    ] as const;
+    fake.set(
+      makeEngine({
+        searchMessages: () =>
+          Promise.resolve({ hits, next: null, partial: false }),
+      }),
+    );
+    render(<App />);
+    await user.type(chatSearch(), "budget");
+    await user.click(
+      await chatResults().findByRole("option", { name: /^Plans,\s*You/u }),
+    );
+    expect(window.location.pathname).toBe("/chats/21/messages/8");
+    expect(screen.queryByRole("region", { name: "Chat search" })).toBeNull();
+  });
+
   it("expands unread chats and filters them separately from drafts", async () => {
     const user = userEvent.setup();
     const chats = Array.from({ length: 16 }, (_, index) =>

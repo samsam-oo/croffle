@@ -1599,6 +1599,16 @@ export function Workspace({
     if (typeof id === "number") navigate("chat", target);
     else openThread(id);
   };
+  const openMessage = (id: number, message: bigint) => {
+    newBot.forget();
+    botTrigger.current = null;
+    composerTarget.current = null;
+    // Its link may be open already but scrolled away, as in `onSource`.
+    if (routeSession === BigInt(id) && cursor === message) {
+      setRevisit((count) => count + 1);
+    }
+    navigate("chat", messagePage(BigInt(id), message));
+  };
 
   // What a bot may do here once this device's user approved it.
   const revealList = () => {
@@ -2076,6 +2086,7 @@ export function Workspace({
                       : null,
                 }}
                 onSelect={openChat}
+                onSelectMessage={openMessage}
                 onNewChat={startNew}
                 onCreateBot={() => {
                   openBot(false);

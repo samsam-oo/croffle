@@ -37,6 +37,7 @@ import {
   type ChatRoot,
   type ChatTree,
   type Engine,
+  type MessageHit,
   type TreeChange,
 } from "../connection";
 import { ThreadAvatar } from "../people/ThreadAvatar";
@@ -57,6 +58,13 @@ import {
 import { ChatAvatar } from "./ChatAvatar";
 import { ChatListOptions, ListOption } from "./ChatListOptions";
 import { FolderFaces } from "./FolderHead";
+import { MessageRows } from "./MessageResults";
+import {
+  queryWords,
+  searchNote,
+  useMessageSearch,
+  type FoundMessage,
+} from "./messageSearch";
 import { OrganizeButton, OrganizeOption } from "./OrganizeButton";
 import { RowGlide } from "./RowGlide";
 import {
@@ -258,6 +266,8 @@ interface RosterProps {
     readonly newChat: () => Recipients | null;
   };
   readonly onSelect: (id: number, focusComposer?: boolean) => void;
+  /** Opens a chat at one of its messages. */
+  readonly onSelectMessage: (id: number, cursor: bigint) => void;
   /** Opens the draft of a new chat. */
   readonly onNewChat: () => void;
   /** Opens the New bot page. */
@@ -273,7 +283,10 @@ interface RosterProps {
 }
 
 /** The parts of the engine the list shows, none of which an event changes. */
-type ListEngine = Pick<Engine, "status" | "bots" | "changeTree" | "refresh"> & {
+type ListEngine = Pick<
+  Engine,
+  "status" | "bots" | "changeTree" | "refresh" | "searchMessages"
+> & {
   /** The chat tree has loaded. */
   readonly hasTree: boolean;
 };
@@ -342,6 +355,7 @@ export function Roster({
   asking = NO_CHATS,
   drafts,
   onSelect,
+  onSelectMessage,
   onNewChat,
   onCreateBot,
   onReveal,
@@ -351,6 +365,7 @@ export function Roster({
   ...rest
 }: RosterProps) {
   const { status, bots, events, deviceId, changeTree, refresh } = engine;
+  const { searchMessages } = engine;
   const hasTree = engine.tree !== undefined;
   const unread = useUnread(engine, readingId);
   const [last] = useState(() => ({
@@ -375,6 +390,7 @@ export function Roster({
     drafts,
     open: shared?.open,
     onSelect,
+    onSelectMessage,
     onNewChat,
     onCreateBot,
     onReveal,
@@ -384,6 +400,7 @@ export function Roster({
       drafts,
       open: shared?.open,
       onSelect,
+      onSelectMessage,
       onNewChat,
       onCreateBot,
       onReveal,
@@ -399,6 +416,9 @@ export function Roster({
       latest.current.open?.(...to),
     onSelect: (...to: Parameters<RosterProps["onSelect"]>) => {
       latest.current.onSelect(...to);
+    },
+    onSelectMessage: (id: number, cursor: bigint) => {
+      latest.current.onSelectMessage(id, cursor);
     },
     onNewChat: () => {
       latest.current.onNewChat();
@@ -425,8 +445,9 @@ export function Roster({
       refresh,
       hasTree,
       ...(changeTree === undefined ? {} : { changeTree }),
+      ...(searchMessages === undefined ? {} : { searchMessages }),
     }),
-    [status, bots, refresh, hasTree, changeTree],
+    [status, bots, refresh, hasTree, changeTree, searchMessages],
   );
   return (
     <SlotsContext value={{ above, critical, below }}>
@@ -587,6 +608,7 @@ const RosterList = memo(function RosterList({
   optionsBar,
   drafts,
   onSelect,
+  onSelectMessage,
   onNewChat,
   onCreateBot,
   onReveal,
@@ -607,6 +629,8 @@ const RosterList = memo(function RosterList({
   // The two search surfaces do not inherit one another's query on resize.
   if (!wide && request !== undefined) setRequest(undefined);
   if (wide && query !== "") setQuery("");
+  const searchMessages = online ? engine.searchMessages : undefined;
+  const messages = useMessageSearch(wide ? undefined : searchMessages, query);
   const scroller = useRef<HTMLDivElement>(null);
   const firstPin = useRef<HTMLHeadingElement>(null);
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
@@ -1307,7 +1331,27 @@ const RosterList = memo(function RosterList({
     return places;
   };
 
+  /** A found message, or null when its chat is not in this list. */
+  const messageOf = (hit: MessageHit): FoundMessage | null => {
+    const chat = explorer.chats.get(hit.sessionId);
+    if (chat === undefined) return null;
+    return {
+      key: `message:${String(hit.cursor)}`,
+      title: chatTitle(chat, names),
+      speaker:
+        hit.role === "user" ? "You" : (names.get(hit.botId) ?? "Unknown bot"),
+      createdAtMs: hit.createdAtMs,
+      snippet: hit.snippet,
+      open: () => {
+        onSelectMessage(chat.id, hit.cursor);
+      },
+    };
+  };
+  const foundMessages = messages.hits.flatMap((hit) => messageOf(hit) ?? []);
+
   const sharedResults = results === null ? NO_THREADS : matchingThreads(query);
+  const titleHits = sharedResults.length > 0 || (results?.length ?? 0) > 0;
+  const note = searchNote(messages, titleHits, foundMessages.length);
   const pinned = results === null ? rowsOf("pinned") : [];
   const roots = explorer.items("loose");
   const loose = results === null ? looseRows(roots) : [];
@@ -1492,6 +1536,8 @@ const RosterList = memo(function RosterList({
             names={names}
             searchRef={searchRef}
             find={find}
+            searchMessages={searchMessages}
+            messageOf={messageOf}
             request={request}
           >
             <div
@@ -1626,21 +1672,30 @@ const RosterList = memo(function RosterList({
           }}
         >
           {results !== null ? (
-            results.length === 0 && sharedResults.length === 0 ? (
-              <p
-                className="
-                  px-3 py-2 text-sm text-muted-foreground
-                  max-lg:text-lg
-                "
-              >
-                No matching chats
-              </p>
-            ) : (
-              <ul aria-label="Search results" className="flex flex-col">
-                {sharedResults.map((thread) => roomRow(thread))}
-                {results.map((chat) => chatRow(chat, null))}
-              </ul>
-            )
+            <>
+              {titleHits ? (
+                <ul aria-label="Search results" className="flex flex-col">
+                  {sharedResults.map((thread) => roomRow(thread))}
+                  {results.map((chat) => chatRow(chat, null))}
+                </ul>
+              ) : null}
+              <MessageRows
+                search={messages}
+                messages={foundMessages}
+                words={queryWords(query)}
+              />
+              {note === null ? null : (
+                <p
+                  role="status"
+                  className="
+                    px-3 py-2 text-sm text-muted-foreground
+                    max-lg:text-lg
+                  "
+                >
+                  {note}
+                </p>
+              )}
+            </>
           ) : (
             <>
               {/* Each side of the line lights up as a whole. The areas that

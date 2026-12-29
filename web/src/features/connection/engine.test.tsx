@@ -2704,6 +2704,49 @@ describe("api actions", () => {
     expect(state().status).toBe("unpaired");
   });
 
+  it("searches messages from where the last page ended, and refuses an answer that gets no further", async () => {
+    const { engine } = await online();
+    const { signal } = new AbortController();
+    const found = {
+      cursor: 7,
+      session_id: 1,
+      bot_id: 0,
+      role: "user",
+      created_at_ms: 0,
+      snippet: "회의",
+    };
+    const reply = (results: unknown[], next: number | null) => {
+      route(
+        "POST",
+        "/api/chat/search",
+        200,
+        JSON.stringify({ results, next, partial: next !== null }),
+      );
+    };
+    reply([found], 5);
+    await expect(engine.searchMessages("회의", 9n, signal)).resolves.toEqual({
+      hits: [
+        {
+          cursor: 7n,
+          sessionId: 1,
+          botId: 0,
+          role: "user",
+          createdAtMs: 0,
+          snippet: "회의",
+        },
+      ],
+      next: 5n,
+      partial: true,
+    });
+    expect(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.body).toBe(
+      `{"q":"회의","before":9}`,
+    );
+    reply([found], 9);
+    await expect(
+      engine.searchMessages("회의", 9n, signal),
+    ).rejects.toMatchObject({ code: "invalid" });
+  });
+
   it("applies a grant from the engine's answer, not optimistically", async () => {
     route(
       "POST",
@@ -5170,6 +5213,7 @@ describe("dropping chats before the engine answers", () => {
       const engine = useEngine();
       return engine.tree === undefined ? null : (
         <Roster
+          onSelectMessage={vi.fn()}
           engine={engine}
           tree={engine.tree}
           selectedId={null}

@@ -250,6 +250,27 @@ export interface ChatHistory {
   readonly more: boolean;
 }
 
+/** A message whose text has every word of a search. */
+export interface MessageHit {
+  readonly cursor: bigint;
+  readonly sessionId: number;
+  readonly botId: number;
+  readonly role: "user" | "assistant";
+  /** 0 when unknown. */
+  readonly createdAtMs: number;
+  /** Plain text around the first match, on one line. */
+  readonly snippet: string;
+}
+
+/** One page of found messages, newest first. */
+export interface MessagePage {
+  readonly hits: readonly MessageHit[];
+  /** Where the search goes on; null once every message was searched. */
+  readonly next: bigint | null;
+  /** The engine stopped before the page was full. */
+  readonly partial: boolean;
+}
+
 /**
  * How far a chat or shared room was read: up to event `cursor` of chat
  * `chat`, or the first `count` messages of the timeline of room `room`.
@@ -516,6 +537,16 @@ export interface Engine {
    * the device like any other request; other failures leave `error` alone.
    */
   history?: (sessionId: bigint, page: HistoryPage) => Promise<ChatHistory>;
+  /**
+   * Searches the messages of the open chats, from the newest one or on from
+   * the `next` of the page before. Rejects as `history` does; an engine from
+   * before message search answers 404. Absent in older fixtures.
+   */
+  searchMessages?: (
+    query: string,
+    before: bigint | null,
+    signal: AbortSignal,
+  ) => Promise<MessagePage>;
   /**
    * Tells the account's other devices, in a moment, that this one showed the
    * messages up to `mark`; again after a reconnect if it could not. Failures

@@ -208,6 +208,7 @@ function show(
         selectedRef={selectedRef}
         searchRef={createRef<HTMLInputElement>()}
         onSelect={onSelect}
+        onSelectMessage={vi.fn()}
         onNewChat={onNewChat}
         onCreateBot={vi.fn()}
         {...extra}

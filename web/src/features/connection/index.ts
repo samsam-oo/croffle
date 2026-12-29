@@ -14,6 +14,8 @@ export type {
   LastMessage,
   LinkNeed,
   LinkRetry,
+  MessageHit,
+  MessagePage,
   ModelOverride,
   NodeInfo,
   PendingSend,
