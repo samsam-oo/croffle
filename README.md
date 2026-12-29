@@ -5491,6 +5491,14 @@ typing on a phone are there too; the small view is only for watching.
 "Return control" or Shift+Esc gives the browser back, as does minimizing,
 switching, stopping, or closing the view.
 
+**Zoom.** While you have control and the picture has the focus (click it
+once), ⌘ or Ctrl with `+` and `-` zooms the page between 50 and 200 %, and
+with `0` back to 100 %. This changes the page's real resolution: zoomed out,
+more of the page fits. It applies to all tabs. Once the bot looks at its
+browser again, it is back at 100 %. Anywhere else your browser keeps these
+keys. Phones have no control for it (proposed
+[ADR 0296](docs/adr/0296-zoom-in-the-live-browser-view.md)).
+
 **What the bot sees.** With "Computer use" on Auto, each action that worked
 shows the bot the page or what changed on it, so page text goes to your AI
 provider after every action. It can also send up to ten steps at once, for
@@ -5549,7 +5557,9 @@ not. A site can still end a sign-in on its own.
 the engine is new, bots get no page after an action and must look
 themselves, long pages are cut, most new actions fail, and the bot has to
 sign in field by field. If only the browser is new, snapshots of pages with
-fields to fill fail. A browser service from before the
+fields to fill fail. [Zoom](docs/adr/0296-zoom-in-the-live-browser-view.md)
+needs both; with an older one the view says "The browser could not do that."
+A browser service from before the
 [masking](#after-a-fill) still hides a page after a secure fill, as does the
 image pinned in the Dokploy template. A node that offers a browser needs the
 same update, though secure forms never use it. Chromium

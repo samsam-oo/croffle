@@ -76,6 +76,8 @@
   (proposed), items 4 to 6 and 8: more actions, several in one call,
   answers that show the page after an action on Auto, and longer texts in
   pages.
+- Amended in part by: [0296](0296-zoom-in-the-live-browser-view.md)
+  (proposed), only item 7: a viewer in control can also zoom the page.
 - Builds on: [0001](0001-product-scope-and-architecture.md) (nodes
   provide the browser and per-bot sessions),
   [0008](0008-screen-control-and-viewing.md) and

@@ -105,6 +105,8 @@ and names the network among the
   rules, and a server's address can be enough for a refusal. Then only
   another way in helps: an integration or API, a computer's own browser, or a
   browser on a node in another network.
+- Zoomed out to 50 % ([0296](0296-zoom-in-the-live-browser-view.md)) the
+  window is still larger than the screen.
 - Chromium still reports no mouse to style sheets (`hover: none`) and presses
   without pressure. Neither kept `linux` from passing, so both stay as they
   are.

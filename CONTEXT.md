@@ -183,6 +183,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   The service was tried in a real Chromium, the engine only against mocks;
   not tried with a real AI model or a node's browser.
 
+- **Zoom in the live browser view** (owner direction in chat, 2026-12-29: ⌘
+  with `+` and `-` must change the resolution; details drafted in proposed
+  [0296](docs/adr/0296-zoom-in-the-live-browser-view.md)): while a user
+  controls a bot's browser, ⌘ or Ctrl with `+`, `-` or `0` changes the page's
+  resolution between 50 and 200 %. Only a person can do it, and the bot's next
+  look sets it back to 100 %. Needs a new engine and browser service image,
+  which the Dokploy template doesn't pin yet, and nodes that offer a browser
+  need the update too.
+
 - **One-call sign-in** (the owner asked in chat to hide the automation flag
   and for sign-in behavior like OpenMausBot, 2026-12-29; details drafted in
   proposed [0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md)):
@@ -3952,6 +3961,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Browser action approvals | proposed | [0242](docs/adr/0242-browser-action-approvals.md): use the bot's Computer use setting for ordinary actions even on protected profiles. Keep secure submissions separate. Amends 0238 item 3 and 0240 item 4. |
 | Browser answers that show the page | proposed | Owner direction, 2026-12-28: improve browsing. [0261](docs/adr/0261-browser-answers-that-show-the-page.md) drafts the page or its changes after each action on Auto, new actions, up to ten steps in one call, clicks at a pixel and long texts in pages. Amends 0079, 0086, 0238, 0240, 0242 and 0258 in part. Amended in part by 0272 (next row). |
 | Masked secrets and one-time codes in chat | proposed | Owner direction, 2026-12-29: treat a page after a secure fill as OpenMausBot does (methodology reference only), let one-time codes typed in chat work, and don't hide so much from the AI. [0272](docs/adr/0272-masked-secrets-and-one-time-codes-in-chat.md) drafts masking only filled passwords, browser answers without withheld lines, which codes a bot may ask for and what stays forbidden in chat and on cards. Amends 0079, 0116, 0258, 0261 and 0269 in part. |
+| Zoom in the live browser view | proposed | Owner direction, 2026-12-29: ⌘ with `+` and `-` must change the resolution. [0296](docs/adr/0296-zoom-in-the-live-browser-view.md) drafts the steps, a real viewport size, zooming only by a person in control and the bot's next look setting it back. Open: acceptance, and a way to zoom on phones. Amends 0079 item 7 in part. |
 | Secure fill in sign-in frames | proposed | Owner direction, 2026-12-29: fix the sign-in at Apple, whose fields are in a separate frame. [0284](docs/adr/0284-secure-fill-in-sign-in-frames.md) drafts filling the only sign-in frame of a page, by the frame's origin. Amends 0258 and 0269 in part. Open: whether Apple accepts a sign-in in this browser. |
 | One desktop identity for the browser | proposed | Owner direction, 2026-12-28: improve browsing. [0262](docs/adr/0262-one-desktop-identity-for-the-browser.md) drafts one consistent Linux, Windows or Mac desktop per `CROFFLE_BROWSER_PLATFORM`. Amends 0236 item 3. Superseded in part by 0269 (next row) and 0299 (Dokploy also says Linux). Open: correcting the first request of a tab opened without an opener. |
 | One-call sign-in and no automation flag | proposed | Owner direction, 2026-12-29: hide the automation flag and add sign-in behavior like OpenMausBot (methodology reference only). [0269](docs/adr/0269-one-call-sign-in-and-no-automation-flag.md) drafts `/secrets` `login`, what submitting may send, sign-in notices and a take-control card. Consent per step is amended by 0270 (next row). Supersedes 0262 item 4 in part; amends 0258 and 0261 in part; extends 0116. Open: whether Google accepts a sign-in at all, and using the user's own Chrome. |
