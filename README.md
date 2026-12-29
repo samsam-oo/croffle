@@ -2173,7 +2173,9 @@ A separately configured standalone node is available only to the
 workspace that paired it, subject to that node's grants.
 
 **Dashlane.** The [reader](docs/security.md#browsing-dashlane) needs
-Linux (`amd64` or `arm64`) with seccomp. You can use the app on any
+Linux (`amd64` or `arm64`) with seccomp. On `amd64` the CPU needs AVX2: without
+it, the installer logs `Illegal instruction` and `dcli` stays unavailable. In a
+VM, choose the CPU type `host` or another with AVX2. You can use the app on any
 supported device. Use a dedicated account with only the logins you're
 willing to share with that host. **Service device keys contain
 the account's master password.** Even testing the connection can expose
