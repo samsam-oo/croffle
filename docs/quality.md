@@ -954,7 +954,9 @@ understand a screen stays unverified until people are tested with it.
   window and a restart of the service. A click after opening, switching or
   zooming must meet the page shown. Lock the Vault and revoke the device while
   a page moves: no picture may follow. Run the new engine against an older
-  service too.
+  service too. Leave a view of an animated page unused: it must end after 10
+  minutes, and Chromium must be gone 10 minutes after that
+  ([0310](adr/0310-end-unused-live-browser-views.md)).
 - For the [presented desktop](adr/0262-one-desktop-identity-for-the-browser.md),
   compare user agent, `navigator.platform`, client hints and request headers
   for each preset in a page, a cross-site frame and a worker, for the first

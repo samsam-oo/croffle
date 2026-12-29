@@ -5515,6 +5515,13 @@ connection gets fewer pictures, but always the latest. After you open or switch
 a page, clicks wait until you see it (proposed
 [ADR 0305](docs/adr/0305-real-time-live-browser-view.md)).
 
+**Unused views end.** After 10 minutes in which neither the bot nor a person did
+anything in the browser, the view ends on every device. The small one closes;
+the large one says so and offers "Reconnect". Only watching doesn't count. If
+you had control, the bot gets it back. When the bot uses its browser again, the
+view opens as before (proposed
+[ADR 0310](docs/adr/0310-end-unused-live-browser-views.md)).
+
 **Zoom.** While you have control and the picture has the focus (click it
 once), ⌘ or Ctrl with `+` and `-` zooms the page between 50 and 200 %, and
 with `0` back to 100 %. This changes the page's real resolution: zoomed out,
@@ -5572,8 +5579,9 @@ value the browser doesn't start.
 
 **Limits.** Only `http` and `https` pages; no uploads, downloads, local
 files or scripts from the bot; no sound. A browser
-closes after 10 minutes without use; its profile stays, its open tabs may
-not. A site can still end a sign-in on its own.
+closes after 10 minutes without use, counted from the end of an open view;
+its profile stays, its open tabs may not. A site can still end a sign-in on
+its own.
 
 **Update local builds.** After updating croffle, rebuild both images with
 `dc up --build -d`; the engine and the browser belong together. If only

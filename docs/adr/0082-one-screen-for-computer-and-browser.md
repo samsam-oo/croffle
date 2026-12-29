@@ -94,6 +94,9 @@
   sizes, the live browser title opens a compact bot-and-browser dropdown
   under the title over the picture. The existing Computer/Browser source
   switch is unchanged.
+- Amended in part by [0310](0310-end-unused-live-browser-views.md)
+  (proposed), only for a browser: a view that nobody uses for 10 minutes ends,
+  also when pinned or large.
 - Revised a seventh time on 2026-12-22, still a draft that is not accepted,
   after the owner found that the large view looks odd and squeezed on a
   phone, and suggested showing something pretty while the browser is at an

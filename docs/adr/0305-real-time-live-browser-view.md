@@ -16,6 +16,8 @@
 - Amends in part [0262](0262-one-desktop-identity-for-the-browser.md)
   (proposed), item 3: a second connection of the service to Chromium, which
   presents the same desktop.
+- Amended in part by [0310](0310-end-unused-live-browser-views.md) (proposed),
+  items 1 and 3: the engine ends a view that nobody uses for 10 minutes.
 
 ## Context
 

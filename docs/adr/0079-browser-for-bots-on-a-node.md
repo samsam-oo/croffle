@@ -82,6 +82,9 @@
   (proposed): item 7, pictures are pushed instead of asked for; the rejected
   video stream; and no CDP engine of our own, except fixed requests that
   capture the page for viewers.
+- Amended in part by: [0310](0310-end-unused-live-browser-views.md)
+  (proposed), items 7 and 8: the view, and control with it, ends after 10
+  minutes without activity.
 - Builds on: [0001](0001-product-scope-and-architecture.md) (nodes
   provide the browser and per-bot sessions),
   [0008](0008-screen-control-and-viewing.md) and
