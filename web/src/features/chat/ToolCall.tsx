@@ -25,8 +25,10 @@ import {
 } from "./text";
 import {
   agentErrorMessage,
+  COMMAND,
   failed,
   mcpFailed,
+  programsOf,
   scopeName,
   shellEnd,
   shellErrorMessage,
@@ -262,16 +264,26 @@ function Facts({
   state,
 }: {
   readonly tool: Tool;
-  /** What it does, as a plain request. */
-  readonly action: string;
+  /** What it does, as a plain request; null when the other facts say more. */
+  readonly action: string | null;
   readonly state: State;
 }) {
-  const { service, tool, scope, host, query, sources, page, continued } =
-    detail;
+  const {
+    service,
+    tool,
+    scope,
+    host,
+    query,
+    sources,
+    page,
+    continued,
+    purpose,
+  } = detail;
   const memory = scope === undefined ? undefined : scopeName(scope);
+  const programs = programsOf(detail);
   return (
     <dl className="flex min-w-0 flex-col gap-1">
-      <Fact label="Action">{action}</Fact>
+      {action === null ? null : <Fact label="Action">{action}</Fact>}
       {service === undefined ? null : (
         <Fact label="Service">
           <PlainText text={service} strict />
@@ -302,6 +314,18 @@ function Facts({
       {continued === true ? (
         <Fact label="Page">Continued from an earlier one</Fact>
       ) : null}
+      {purpose === undefined ? null : (
+        <Fact label="Purpose">
+          <PlainText text={purpose} strict />
+        </Fact>
+      )}
+      {programs === undefined ? null : (
+        <Fact label="Programs">
+          <span className="font-mono">
+            <PlainText text={programs} strict />
+          </span>
+        </Fact>
+      )}
       <Fact label="Status">{STATUS[state]}</Fact>
       {elapsedMs === undefined ? null : (
         <Fact label="Time">
@@ -395,6 +419,9 @@ export function ToolCall({ tool, clipped, shot }: CallProps) {
   const path = action === null || given === null ? null : action.target;
   const target = path ?? (detail === undefined ? null : targetOf(detail));
   const suffix = SUFFIX[state];
+  const mono =
+    path !== null ||
+    (detail?.programs !== undefined && detail.purpose === undefined);
   // Only the target is ever cut: what happened to it stays whole
   // beside it, and wraps on a narrow screen.
   const whole = cn("min-w-0 wrap-break-word", target !== null && "sm:shrink-0");
@@ -424,9 +451,7 @@ export function ToolCall({ tool, clipped, shot }: CallProps) {
           {target === null ? null : (
             <>
               {" "}
-              <span
-                className={cn("min-w-0 truncate", path !== null && "font-mono")}
-              >
+              <span className={cn("min-w-0 truncate", mono && "font-mono")}>
                 <PlainText text={target} strict />
               </span>
             </>
@@ -443,7 +468,16 @@ export function ToolCall({ tool, clipped, shot }: CallProps) {
       {() => (
         <>
           {known ? (
-            <Facts tool={tool} action={kind.phrase.base} state={state} />
+            <Facts
+              tool={tool}
+              // "Run a command" adds nothing to what it was for or ran.
+              action={
+                detail !== undefined && kind.phrase === COMMAND
+                  ? null
+                  : kind.phrase.base
+              }
+              state={state}
+            />
           ) : null}
           {given === null ? null : (
             <pre

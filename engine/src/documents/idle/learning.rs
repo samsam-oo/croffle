@@ -1125,6 +1125,10 @@ mod tests {
     fn step_names_never_carry_arguments() {
         for (action, expected) in [
             ("/shell tests", work("/shell tests")),
+            (
+                r#"/shell command {"purpose":"Private text","programs":["git push"],"more":true}"#,
+                work("/shell command"),
+            ),
             ("/run@3 cat /home/someone/private.txt", work("/run")),
             ("/read /home/someone/private.txt", work("/read")),
             ("/write notes.txt\nprivate text", work("/write")),

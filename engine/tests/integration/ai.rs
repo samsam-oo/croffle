@@ -2107,7 +2107,11 @@ async fn tool_calls_go_through_the_gate() {
             last_line(&env, &format!("web-{provider}-alpha")),
             "disabled"
         );
-        assert_eq!(turn.texts("ai_tool"), ["/shell list"], "{provider}");
+        assert_eq!(
+            turn.texts("ai_tool"),
+            [r#"/shell list {"programs":["ls"]}"#],
+            "{provider}"
+        );
         assert_eq!(turn.texts("error"), ["unavailable"], "{provider}");
         let reply = tool_reply(&env, provider);
         assert!(reply.contains("unavailable"), "{provider}: {reply}");
@@ -2172,7 +2176,11 @@ async fn automatic_mode_dispatches_risky_tool_calls_without_approval() {
         env.fakes.action("/run rm -rf /srv/data");
         let turn = env.say("clean up").await;
         turn.assert_reply("tool done");
-        assert_eq!(turn.texts("ai_tool"), ["/shell command"], "{provider}");
+        assert_eq!(
+            turn.texts("ai_tool"),
+            [r#"/shell command {"programs":["rm"]}"#],
+            "{provider}"
+        );
         assert_eq!(turn.texts("error"), ["unavailable"], "{provider}");
         assert!(
             turn.events
@@ -2278,13 +2286,13 @@ async fn tool_calls_mark_their_offset_in_the_reply() {
     assert_eq!(
         marks,
         [
-            ("ai_tool", "/shell command"),
+            ("ai_tool", r#"/shell command {"programs":["id"]}"#),
             ("ai_boundary", first.as_str()),
-            ("ai_tool", "/shell list"),
+            ("ai_tool", r#"/shell list {"programs":["ls"]}"#),
             ("ai_tool", "/nodes list"),
-            ("ai_tool", "/shell command"),
+            ("ai_tool", r#"/shell command {"programs":["pwd"]}"#),
             ("ai_boundary", second.as_str()),
-            ("ai_tool", "/shell command"),
+            ("ai_tool", r#"/shell command {"programs":["whoami"]}"#),
         ]
     );
     // Every boundary follows exactly the reply before its call, streamed.
@@ -2322,7 +2330,12 @@ async fn tool_calls_keep_a_split_credential_held() {
     env.fakes.plan("claude", TOKEN_A, "deltas");
     let turn = env.say("show me").await;
     turn.assert_failed("invalid");
-    assert_eq!(turn.texts("ai_tool"), ["/shell list"], "{:?}", turn.kinds());
+    assert_eq!(
+        turn.texts("ai_tool"),
+        [r#"/shell list {"programs":["ls"]}"#],
+        "{:?}",
+        turn.kinds()
+    );
     assert_eq!(turn.texts("ai_delta").concat(), "my login: ");
     for event in &turn.events {
         assert!(!event.text.contains("refresh"), "{}", event.text);

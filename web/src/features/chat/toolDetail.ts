@@ -17,13 +17,22 @@ export interface ToolDetail {
   readonly page?: number;
   /** A later page of the tools whose number is not known. */
   readonly continued?: boolean;
+  /** What the AI says a shell command is for: its own words, untrusted. */
+  readonly purpose?: string;
+  /** Programs of a shell command, by the engine's own names for them. */
+  readonly programs?: readonly string[];
+  /** The command runs more than `programs` names. */
+  readonly more?: boolean;
 }
 
 /** The labels the engine writes more after, and whatever follows them. */
 const DETAILED =
-  /^(\/mcp (?:list|tools|call)|\/memory (?:read|edit|link)|\/doc context|\/browser(?:@[1-9][0-9]*)? [a-z_]+|\/web (?:search|read)) ([\s\S]*)$/u;
+  /^(\/mcp (?:list|tools|call)|\/memory (?:read|edit|link)|\/doc context|\/browser(?:@[1-9][0-9]*)? [a-z_]+|\/web (?:search|read)|\/shell (?:tests|build|lint|status|diff|search|list|command)) ([\s\S]*)$/u;
 
-/** What each label may carry, the browser's without its node. */
+/**
+ * What each label may carry: the browser's without its node, and one for all
+ * kinds of shell command.
+ */
 const FIELDS: Readonly<Record<string, readonly (keyof ToolDetail)[]>> = {
   "/mcp tools": ["service", "page", "continued"],
   "/mcp call": ["service", "tool"],
@@ -35,6 +44,7 @@ const FIELDS: Readonly<Record<string, readonly (keyof ToolDetail)[]>> = {
   "/browser new_tab": ["host"],
   "/web search": ["query", "sources"],
   "/web read": ["sources"],
+  "/shell": ["purpose", "programs", "more"],
 };
 
 const MAX_SERVICE_BYTES = 64;
@@ -68,6 +78,19 @@ const SOURCE = /^(?:www\.)?[a-z0-9-]{1,19}\.[a-z]{2,63}$/u;
 const RESERVED =
   /\.(?:alt|arpa|corp|example|home|internal|intranet|invalid|lan|local|localdomain|localhost|onion|test)$/u;
 
+/** Whether a part of it looks like a key: long, of mixed case and digits. */
+function hasOpaqueRun(value: string): boolean {
+  return value
+    .split(/[^a-z0-9_+=]/iu)
+    .some(
+      (word) =>
+        word.length >= 24 &&
+        /[A-Z]/u.test(word) &&
+        /[a-z]/u.test(word) &&
+        /[0-9]/u.test(word),
+    );
+}
+
 function isQuery(value: string): boolean {
   return (
     value !== "" &&
@@ -76,17 +99,30 @@ function isQuery(value: string): boolean {
     !HIDDEN.test(value) &&
     !ADDRESS.test(value) &&
     !SENSITIVE.test(value) &&
-    !value
-      .split(/[^a-z0-9_+=]/iu)
-      .some(
-        (word) =>
-          word.length >= 24 &&
-          /[A-Z]/u.test(word) &&
-          /[a-z]/u.test(word) &&
-          /[0-9]/u.test(word),
-      )
+    !hasOpaqueRun(value)
   );
 }
+
+const MAX_PURPOSE_BYTES = 240;
+const DIGEST = /[a-f0-9]{64}/iu;
+
+function isPurpose(value: string): boolean {
+  return (
+    value !== "" &&
+    value === value.trim() &&
+    byteLength(value) <= MAX_PURPOSE_BYTES &&
+    !HIDDEN.test(value) &&
+    !NOT_A_NAME.test(value) &&
+    !DIGEST.test(value) &&
+    !hasOpaqueRun(value)
+  );
+}
+
+const MAX_PROGRAMS = 4;
+
+/** A program and up to two subcommands, as in `docker compose up`. */
+const PROGRAM =
+  /^(?=.{1,40}$)[a-z0-9][a-z0-9+._-]*(?: [a-z][a-z0-9_-]*){0,2}$/u;
 
 function isSource(value: unknown): boolean {
   return (
@@ -126,7 +162,22 @@ function isValid(
       );
     case "page":
       return Number.isSafeInteger(value) && Number(value) >= 1;
+    case "purpose":
+      return typeof value === "string" && isPurpose(value);
+    case "programs":
+      return (
+        Array.isArray(value) &&
+        value.length > 0 &&
+        value.length <= MAX_PROGRAMS &&
+        value.every(
+          (name, i) =>
+            typeof name === "string" &&
+            PROGRAM.test(name) &&
+            value.indexOf(name) === i,
+        )
+      );
     case "continued":
+    case "more":
       return value === true;
   }
 }
@@ -156,6 +207,7 @@ function parseDetail(
       fields.some((known) => known === field && isValid(action, known, given)),
     ) &&
     !(Object.hasOwn(value, "page") && Object.hasOwn(value, "continued")) &&
+    (!Object.hasOwn(value, "more") || Object.hasOwn(value, "programs")) &&
     // Only serialize checked fields: compact, with no field named twice.
     JSON.stringify(value) === json
     ? value
@@ -165,7 +217,9 @@ function parseDetail(
 /**
  * Splits an `ai_tool` text into its action and the detail the engine may add,
  * as in `/mcp call {"service":"Gmail"}`. Whatever else follows such a label is
- * dropped, so it can never show; any other text is the action as it is.
+ * dropped, so it can never show; any other text is the action as it is. A
+ * shell label the engine did not write tells nothing sure of its kind either,
+ * so it is then only some command.
  */
 export function parseToolLabel(text: string): {
   readonly action: string;
@@ -175,9 +229,12 @@ export function parseToolLabel(text: string): {
   if (action === undefined || json === undefined) {
     return { action: text, detail: null };
   }
-  const fields = FIELDS[action.replace(/@[0-9]+/u, "")];
+  const shell = action.startsWith("/shell ");
+  const fields = FIELDS[shell ? "/shell" : action.replace(/@[0-9]+/u, "")];
+  const detail =
+    fields === undefined ? null : parseDetail(action, json, fields);
   return {
-    action,
-    detail: fields === undefined ? null : parseDetail(action, json, fields),
+    action: shell && detail === null ? "/shell command" : action,
+    detail,
   };
 }

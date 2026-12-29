@@ -3662,15 +3662,35 @@ Whether real models heed the warning is unverified.
 ### Shell commands of the agent
 
 Proposed in
-[ADR 0088](adr/0088-shell-commands-kept-out-of-the-shared-log.md). It
+[ADR 0088](adr/0088-shell-commands-kept-out-of-the-shared-log.md) and, for
+the purpose and the programs,
+[ADR 0285](adr/0285-purpose-and-programs-of-shell-commands.md). It
 reduces what the shared event log holds; it does not make the shell safe
 or keep every secret out of the log.
 
 - **What is logged.** A `/run` of the agent that needs no approval is
-  `ai_tool` `/shell <op>` with one of eight fixed words, then `result`
+  `ai_tool` `/shell <op>` with one of eight fixed words and, where known,
+  a purpose and program names, then `result`
   `Command succeeded`, `Command failed`, or `Command finished`, or
-  `error` with a fault code. The command, its arguments, the node, and
-  the output never enter these events, also when the command fails.
+  `error` with a fault code. The engine never copies the command, its
+  arguments, the node, or the output into these events, also when the
+  command fails; only the agent could repeat some of it in the purpose.
+- **Purpose.** One sentence that the agent writes as a comment line above
+  the command ([form and limits](ai-engines.md#purpose-of-a-command)). The
+  secret guard checks the whole action first. Then the engine removes the
+  line, so that the risk classifier, the approval card, and the node get
+  exactly the command below it; the purpose never affects an approval. It is
+  left out of the log if it holds control or hidden characters, `://`,
+  something like an email address, 64 hex digits in a row, or a long opaque
+  run of mixed letters and digits. These checks go by form: a name or another
+  private detail in plain words passes, as in any reply.
+- **The purpose is not proof.** It is the agent's claim. It can be wrong or
+  missing, and text the agent read can steer it to describe something
+  harmless. The engine does not compare it with the command.
+- **Programs.** At most four names such as `git commit` or `curl`, written
+  from a fixed table in the engine and never copied from the command, so
+  arguments and paths cannot get in. They still tell every paired device
+  what kind of work ran. `more` marks a list that does not name every part.
 - **What still holds commands or output.** A `/run` typed in chat and its
   output; a `/run` that waits for an approval, with the exact command on
   the card, and its output; the paths and contents of `/read` and
@@ -3689,9 +3709,9 @@ or keep every secret out of the log.
   only after its turn had ended also shows on its own. Treat a secret that
   was in such a command or its output as exposed, and replace it at its
   source.
-- **Less to check afterwards.** The log no longer tells which command ran
-  or on which node. Manual shows a command before it runs, but only a
-  risky one.
+- **Less to check afterwards.** The log does not tell the exact command or
+  on which node it ran; the purpose and the programs are only hints. Manual
+  shows a command before it runs, but only a risky one.
 
 ### Provider web search
 
@@ -3731,8 +3751,10 @@ event log holds.
   tool, and the page of the tool list for `/mcp`; SOUL, USER, MEMORY, or
   chat notes for `/memory`; the fixed word `context` for `/doc context`;
   the host name for the browser's `open` and `new_tab`; and the checked
-  query and source hosts for `/web`. A service is the name a server was
-  registered with, or only the app's name for a connected account.
+  query and source hosts for `/web`. What a shell command's label may hold
+  is described [above](#shell-commands-of-the-agent). A service is the name
+  a server was registered with, or only the app's name for a connected
+  account.
   The fields are listed in
   [ai-engines.md](ai-engines.md#details-in-a-tool-label).
 - **Web steps.** Keep the trimmed search query only as one line of at
@@ -3765,9 +3787,8 @@ event log holds.
   had. It includes waiting, and nothing new is stored for it. `/web`
   steps show no duration because both events are written at completion.
 - **Unchanged.** Approval cards show, and store, the exact call as before;
-  shell commands keep their fixed words
-  ([above](#shell-commands-of-the-agent)); `/read` and `/write` still store
-  paths and contents. Older events get no details.
+  `/read` and `/write` still store paths and contents. Older events get no
+  details.
 
 ## M7 sign-in from chat
 
@@ -6733,7 +6754,8 @@ owner decision or a requirement.
 - Whether the agent's `/read` and `/write` are kept out of the event log
   like its shell commands, whether the exact command should be readable on
   request, and whether old records can be deleted
-  ([ADR 0088](adr/0088-shell-commands-kept-out-of-the-shared-log.md)).
+  ([ADR 0088](adr/0088-shell-commands-kept-out-of-the-shared-log.md),
+  [ADR 0285](adr/0285-purpose-and-programs-of-shell-commands.md)).
 - Whether agent screen observations get their own approval category or
   a stricter default, whether images should be masked before they leave
   the node, and how long CLI transcripts keep them

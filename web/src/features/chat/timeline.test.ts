@@ -1319,6 +1319,24 @@ describe("buildTimeline with tool details", () => {
       ["/web search", { query: "가".repeat(66) + "ab" }],
       ["/web search", { sources: ["example.com"] }],
       ["/web read", { sources: ["www.example.com"] }],
+      ["/shell command", { purpose: "package.json 확인 (v2.0)" }],
+      ["/shell command", { purpose: "가".repeat(79) + "…" }],
+      ["/shell tests", { purpose: "Check the login", programs: ["pnpm test"] }],
+      ["/shell build", { programs: ["cargo build"] }],
+      ["/shell lint", { programs: ["pnpm run lint"] }],
+      ["/shell status", { programs: ["git status"] }],
+      ["/shell diff", { programs: ["git diff"] }],
+      ["/shell search", { programs: ["rg"] }],
+      ["/shell list", { programs: ["ls"], more: true }],
+      [
+        "/shell command",
+        {
+          purpose: "Start it",
+          programs: ["docker compose up", "python3", "7z", "g++"],
+          more: true,
+        },
+      ],
+      ["/shell command", { programs: ["a".repeat(40)] }],
     ] as const) {
       expect(step(`${action} ${JSON.stringify(detail)}`)).toEqual([
         action,
@@ -1398,6 +1416,61 @@ describe("buildTimeline with tool details", () => {
     ] as const) {
       expect(step(`${action} ${rest}`), rest).toEqual([action, undefined]);
     }
+  });
+
+  it("reads a shell label that is not the engine's as only some command", () => {
+    const secret = "private";
+    for (const rest of [
+      secret,
+      "",
+      "{}",
+      `{"purpose":"${secret}`,
+      `{"purpose": "${secret}"}`,
+      `{"purpose":"${secret}"}\n${secret}`,
+      `{"purpose":"${secret}","command":"rm ${secret}"}`,
+      `{"purpose":"${secret}","service":"Gmail"}`,
+      // A purpose the engine would have left out or cut.
+      `{"purpose":""}`,
+      `{"purpose":" ${secret}"}`,
+      `{"purpose":1}`,
+      `{"purpose":"${"가".repeat(80)}a"}`,
+      `{"purpose":"${secret}\\nline"}`,
+      `{"purpose":"${secret}\\u0007"}`,
+      `{"purpose":"${secret}\u202e"}`,
+      `{"purpose":"${secret}\u200d"}`,
+      `{"purpose":"${secret}\u2028"}`,
+      `{"purpose":"Get https://example.com/${secret}"}`,
+      `{"purpose":"Mail dana@example.com"}`,
+      `{"purpose":"Check ${"0a".repeat(32)}"}`,
+      `{"purpose":"Use ${"aB3".repeat(8)}"}`,
+      // Programs that are not from a fixed table, or not a list of them.
+      `{"programs":"${secret}"}`,
+      `{"programs":[]}`,
+      `{"programs":[1]}`,
+      `{"programs":["rm","rm"]}`,
+      `{"programs":["a","b","c","d","e"]}`,
+      `{"programs":["${"a".repeat(41)}"]}`,
+      `{"programs":["/usr/bin/${secret}"]}`,
+      `{"programs":["rm -rf"]}`,
+      `{"programs":["git commit ${secret} now"]}`,
+      `{"programs":["Rm"]}`,
+      `{"programs":["rm\u200b"]}`,
+      `{"purpose":"Clean up","programs":["rm ${secret}/x"]}`,
+      // More than nothing named.
+      `{"more":true}`,
+      `{"purpose":"Clean up","more":true}`,
+      `{"programs":["rm"],"more":false}`,
+    ]) {
+      expect(step(`/shell tests ${rest}`), rest).toEqual([
+        "/shell command",
+        undefined,
+      ]);
+    }
+    // Only the operation's own label carries them.
+    expect(step('/mcp call {"purpose":"Clean up"}')).toEqual([
+      "/mcp call",
+      undefined,
+    ]);
   });
 
   it("keeps every other action as it was logged", () => {

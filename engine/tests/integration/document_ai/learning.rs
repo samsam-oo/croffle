@@ -232,7 +232,10 @@ async fn enough_tool_steps_write_one_enabled_skill() {
         "user",
         "Ship the release",
         &[
-            ("ai_tool", "/shell build"),
+            (
+                "ai_tool",
+                r#"/shell build {"purpose":"purpose-marker","programs":["pnpm build"]}"#,
+            ),
             ("result", "Command succeeded"),
             ("ai_tool", "/shell tests"),
             ("result", "Command failed"),
@@ -308,6 +311,8 @@ async fn enough_tool_steps_write_one_enabled_skill() {
         "output-marker",
         "service-marker",
         "tool-marker",
+        "purpose-marker",
+        "pnpm build",
     ] {
         assert!(!reviews[0].contains(private), "{private}: {}", reviews[0]);
     }

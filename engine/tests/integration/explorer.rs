@@ -2197,7 +2197,7 @@ async fn group_actions_follow_the_answering_bots_approval_policy() {
     assert!(of_kind(&turn, "approval_requested").is_empty(), "{turn:?}");
     assert_eq!(
         tool_log(&turn).first(),
-        Some(&("ai_tool", "/shell command"))
+        Some(&("ai_tool", r#"/shell command {"programs":["rm"]}"#))
     );
     assert_eq!(env.answers("alpha").len(), 1);
     // Only the lead has automatic Computer use in this room.

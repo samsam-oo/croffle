@@ -93,7 +93,9 @@
 //! classified as commands; both only make the result stricter. Whenever the
 //! text cannot be understood with confidence the action needs approval.
 
+use std::iter::Peekable;
 use std::mem::take;
+use std::str::Chars;
 
 use sqlx::PgPool;
 
@@ -336,6 +338,9 @@ enum Kind {
     Write,
     /// Target of an input redirection or a here-document delimiter.
     Input,
+    /// Delimiter of a here-document whose body [`lex`] skips; `indented`
+    /// after `<<-`.
+    Body { indented: bool },
 }
 
 struct Word {
@@ -350,11 +355,17 @@ struct Lexer {
     word: String,
     quoted: bool,
     kind: Kind,
+    /// Delimiters of here-documents that start on the next line, and
+    /// whether each may be indented.
+    bodies: Vec<(String, bool)>,
 }
 
 impl Lexer {
     fn end_word(&mut self) {
         if !self.word.is_empty() || self.quoted {
+            if let Kind::Body { indented } = self.kind {
+                self.bodies.push((self.word.clone(), indented));
+            }
             self.words.push(Word {
                 text: take(&mut self.word),
                 kind: take(&mut self.kind),
@@ -372,9 +383,30 @@ impl Lexer {
     }
 }
 
+/// The arguments of each simple command in `command`, without redirections,
+/// for naming its programs and never for deciding whether it may run. Unlike
+/// the classifier this follows `sh` in escapes, comments, and here-documents,
+/// whose bodies are left out. `None` when the text cannot be split for
+/// certain.
+pub(crate) fn commands(command: &str) -> Option<impl Iterator<Item = Vec<String>>> {
+    let segments = lex(command, true)?;
+    Some(segments.into_iter().map(|words| {
+        words
+            .into_iter()
+            .filter(|word| word.kind == Kind::Arg)
+            .map(|word| word.text)
+            .collect()
+    }))
+}
+
 /// Splits a command into simple-command segments at list, pipeline, and
 /// grouping operators. `None` means substitution or unbalanced quotes.
 fn split(command: &str) -> Option<Vec<Vec<Word>>> {
+    lex(command, false)
+}
+
+/// [`split`], or with `sh` the reading of [`commands`].
+fn lex(command: &str, sh: bool) -> Option<Vec<Vec<Word>>> {
     let mut lexer = Lexer::default();
     let mut quote = None;
     let mut chars = command.chars().peekable();
@@ -383,10 +415,30 @@ fn split(command: &str) -> Option<Vec<Vec<Word>>> {
         match (quote, c) {
             (Some('\''), '\'') => quote = None,
             (Some('\''), _) => lexer.word.push(c),
+            (_, '\\') if sh => match next {
+                Some('\n') => {
+                    chars.next();
+                }
+                Some(escaped) if escapes(quote.is_some(), escaped) => {
+                    lexer.word.push(escaped);
+                    chars.next();
+                }
+                _ => lexer.word.push(c),
+            },
             (Some(_), '"') => quote = None,
             (_, '`') => return None,
             (_, '$') if next == Some('(') => return None,
             (Some(_), _) => lexer.word.push(c),
+            // `$'...'` has escapes of its own, `^` is the escape of `cmd.exe`,
+            // and a parenthesis right after a word starts an array, a
+            // function, or a pattern.
+            (None, '$') if sh && next == Some('\'') => return None,
+            (None, '^') if sh && next.is_some_and(|n| "&|<>()".contains(n)) => return None,
+            (None, '(') if sh && (lexer.quoted || !lexer.word.is_empty()) => return None,
+            (None, '#') if sh && !lexer.quoted && lexer.word.is_empty() => {
+                while chars.next_if(|&n| n != '\n').is_some() {}
+            }
+            (None, '&') if sh && next == Some('>') => lexer.end_word(),
             (None, '\'' | '"') => {
                 quote = Some(c);
                 lexer.quoted = true;
@@ -398,14 +450,27 @@ fn split(command: &str) -> Option<Vec<Vec<Word>>> {
                     lexer.word.clear();
                 }
                 lexer.end_word();
-                lexer.kind = if c == '>' { Kind::Write } else { Kind::Input };
-                while chars
-                    .next_if(|&n| matches!(n, '<' | '>' | '|' | '&' | '-'))
-                    .is_some()
-                {}
+                let mut rest = (0, c);
+                while let Some(n) = chars.next_if(|&n| matches!(n, '<' | '>' | '|' | '&' | '-')) {
+                    rest = (rest.0 + 1, n);
+                }
+                lexer.kind = match rest {
+                    _ if c == '>' => Kind::Write,
+                    (1, '<') | (2, '-') if sh && next == Some('<') => Kind::Body {
+                        indented: rest.1 == '-',
+                    },
+                    _ => Kind::Input,
+                };
             }
             (None, ' ' | '\t' | '\r') => lexer.end_word(),
-            (None, '\n' | ';' | '|' | '&' | '(' | ')') => lexer.end_segment(),
+            (None, '\n' | ';' | '|' | '&' | '(' | ')') => {
+                lexer.end_segment();
+                if c == '\n' {
+                    for (end, indented) in lexer.bodies.drain(..) {
+                        skip_body(&mut chars, &end, indented)?;
+                    }
+                }
+            }
             (None, _) => lexer.word.push(c),
         }
     }
@@ -413,7 +478,36 @@ fn split(command: &str) -> Option<Vec<Vec<Word>>> {
         return None;
     }
     lexer.end_segment();
-    Some(lexer.segments)
+    lexer.bodies.is_empty().then_some(lexer.segments)
+}
+
+/// Whether a backslash in `sh` takes away the meaning of `next`. One before
+/// a letter or digit stays, so that Windows paths survive.
+fn escapes(quoted: bool, next: char) -> bool {
+    if quoted {
+        matches!(next, '"' | '\\' | '$' | '`')
+    } else {
+        !next.is_alphanumeric()
+    }
+}
+
+/// Moves `chars` past the here-document body that the line `end` closes;
+/// `None` without such a line.
+fn skip_body(chars: &mut Peekable<Chars<'_>>, end: &str, indented: bool) -> Option<()> {
+    let mut line = String::new();
+    while chars.peek().is_some() {
+        line.clear();
+        line.extend(chars.by_ref().take_while(|&c| c != '\n'));
+        let text = if indented {
+            line.trim_start_matches('\t')
+        } else {
+            &line
+        };
+        if text == end {
+            return Some(());
+        }
+    }
+    None
 }
 
 fn segment_risky(words: &[Word], cwd_outside: &mut bool) -> bool {
@@ -456,7 +550,7 @@ fn segment_risky(words: &[Word], cwd_outside: &mut bool) -> bool {
     }
 }
 
-fn is_assignment(word: &str) -> bool {
+pub(crate) fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -464,7 +558,7 @@ fn is_assignment(word: &str) -> bool {
 }
 
 /// Lower-case program name without directory or Windows executable suffix.
-fn command_name(word: &str) -> String {
+pub(crate) fn command_name(word: &str) -> String {
     let mut name = word
         .rsplit(['/', '\\'])
         .next()
@@ -761,14 +855,19 @@ pub(crate) fn text_sensitive(text: &str) -> bool {
                         .is_some_and(|authority| authority.contains('@'))
                 })
         })
-        || text
-            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '=')))
-            .any(|run| {
-                run.len() >= MIN_OPAQUE_TOKEN
-                    && run.bytes().any(|b| b.is_ascii_uppercase())
-                    && run.bytes().any(|b| b.is_ascii_lowercase())
-                    && run.bytes().any(|b| b.is_ascii_digit())
-            })
+        || key_shaped(text)
+}
+
+/// Whether text holds a croffle key-shaped hex run or an opaque token-like
+/// run.
+pub(crate) fn key_shaped(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '=')))
+        .any(|run| {
+            run.len() >= MIN_OPAQUE_TOKEN
+                && run.bytes().any(|b| b.is_ascii_uppercase())
+                && run.bytes().any(|b| b.is_ascii_lowercase())
+                && run.bytes().any(|b| b.is_ascii_digit())
+        })
         || text
             .split(|c: char| !c.is_ascii_hexdigit())
             .any(|run| run.len() >= KEY_HEX_DIGITS)

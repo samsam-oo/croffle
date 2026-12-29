@@ -2334,9 +2334,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   `ok`. The chat names these in the row, and opening it
   lists them with the status and the time between the call's two events,
   waiting included; it shows no time where that is unknown or the outcome
-  cannot be matched. Calls that waited for an approval, shell labels, and
-  file actions are as before, and older calls get no details. Every paired
-  device sees the added names, and they cannot be removed from the log.
+  cannot be matched. Calls that waited for an approval and file actions are
+  as before, shell labels have details of their own (next entry), and older
+  calls get no details. Every paired device sees the added names, and they
+  cannot be removed from the log.
 - Shell commands the AI runs on its own, kept out of the shared log (the
   owner said on 2026-12-22 that long commands are unreadable and asked
   whether secrets could be exposed; the answer is drafted, not approved,
@@ -2346,15 +2347,26 @@ tied to a single bot: one node holds separate sessions for several bots.
   `/shell <op>` (`tests`, `build`, `lint`, `status`, `diff`, `search`,
   `list`, or `command`) and a `result` `Command succeeded`, `Command
   failed`, or `Command finished`, or an `error` fault code, without the
-  command, its arguments, the node, or any output. The chat shows, for
-  example, "Ran tests" or "Ran a command", and hides the command and
-  output of older steps as far as it can match them. Steps that overlapped
+  command, its arguments, the node, or any output. Since the owner's
+  complaint of 2026-12-29 that every command reads "Ran a command" (the
+  answer drafted, not approved, in the proposed
+  [0285](docs/adr/0285-purpose-and-programs-of-shell-commands.md)) the label
+  can also hold a small JSON object: `purpose`, one sentence that the bot
+  writes as a comment line above the command and the engine removes before
+  classification, approval, and dispatch; `programs`, up to four names from a
+  fixed table in the engine, such as `pnpm install`; and `more` when these do
+  not name every part. The purpose is the bot's claim, not proof, and can
+  hold private text its checks do not recognize. The chat shows, for
+  example, "Ran tests" or "Ran a command", then the purpose or else the
+  programs, and hides the command and output of older steps, which stay
+  general, as far as it can match them. Steps that overlapped
   a command read "outcome unknown", without their results, since the app
   cannot match these. The command runs as before, and the AI gets its
   output as before. A `/run` typed by the user, one that waits for an
   approval, file actions, and the AI's own replies are stored and shown as
   before. Records from before the change are not rewritten or deleted and
-  still reach paired devices.
+  still reach paired devices. The exact command cannot be read later. Not
+  tried with a real AI model.
 - Built-in screen on macOS nodes (owner direction, 2026-12-20: a Mac
   node needs no VNC server; it captures the screen with ScreenCaptureKit,
   takes the user's "Take over" input as `CGEvent`s, and builds the RFB
@@ -3565,7 +3577,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   the target and time of tool steps are in the proposed
   [0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md);
   shell commands kept out of the shared log are in the proposed
-  [0088](docs/adr/0088-shell-commands-kept-out-of-the-shared-log.md);
+  [0088](docs/adr/0088-shell-commands-kept-out-of-the-shared-log.md), and
+  their purpose and programs in the proposed
+  [0285](docs/adr/0285-purpose-and-programs-of-shell-commands.md);
   Cua Driver bundled with Mac nodes is in the proposed
   [0069](docs/adr/0069-cua-driver-bundled-with-the-macos-node.md), and
   the ready-to-run Mac bundle with its AI cursor in the proposed
@@ -3891,14 +3905,15 @@ These items are not decided. Do not treat any of them as a requirement.
 | Tool call bursts and chat rendering | proposed | The user wants both excessive calls and chat stutter fixed ([0158](docs/adr/0158-tool-call-bursts-and-chat-rendering.md)). Drafted, not owner-approved: 8 calls at once across tools, one more every 2 seconds; end on the third refusal, fourth consecutive fault or 201st attempt. Render rows only in open lists and group consecutive live tool updates about every 200 ms without delaying urgent events. Superseded in part by 0283 for native web operations. Open: the timing and limits, especially for legitimate quick batches. |
 | Native web operations outside the burst limit | proposed | Approved by the owner on 2026-12-29 ([0283](docs/adr/0283-native-web-operations-outside-the-burst-limit.md)): searches and reads by the AI CLI's own web tools are exempt from the burst limit and stay in the total of 200 calls per reply, since they have already run when the engine sees them and the first excess ended legitimate research. Drafted, not confirmed separately: their outcomes neither add to nor break a row of faults. A runaway of web operations alone stops only after 200. |
 | Show a screenshot the AI just took in the chat | proposed | Directed by the user on 2026-12-24 ([0157](docs/adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md)), after a bot made 138 `/run` calls in 24 seconds, apparently to copy a screenshot off a node: a direct way to show one in the chat, and storing one they asked for is fine. Drafted, not owner-approved: `{"screenshot":n}` as an entry of `/images` with the number of 0148, only the newest picture of the same reply, no approval beyond taking it, the faults, and the guidance never to rebuild a picture or move large files in pieces. Every other screenshot stays live only. Whatever is visible on a shown one stays in the database and backups. Open: deleting chat images. Amends 0113 items 8 and 10, 0086 item 10, and a rejected alternative of 0148. |
-| Tool steps with their target and time | proposed | Directed by the owner on 2026-12-22 as a direction ([0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md)), after so much about tool calls was missing from the chat: compact rows that name the actual operation and target, a click for details with the time taken, and only a summary without original inputs and outputs in the shared log. Drafted, not owner-approved: the closed set of fields and their checks, the form of the label, `MCP tool failed` and `ok` as fixed results, the time as the difference of two event times, and nothing filled in for older calls. Open: whether site or service names can be kept out of the log, and a time for calls that waited for an approval. Supersedes 0062 item 8, 0067 item 5, 0079 item 6, 0081 items 1 to 3, and 0096 item 4 in part. |
+| Tool steps with their target and time | proposed | Directed by the owner on 2026-12-22 as a direction ([0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md)), after so much about tool calls was missing from the chat: compact rows that name the actual operation and target, a click for details with the time taken, and only a summary without original inputs and outputs in the shared log. Drafted, not owner-approved: the closed set of fields and their checks, the form of the label, `MCP tool failed` and `ok` as fixed results, the time as the difference of two event times, and nothing filled in for older calls. Open: whether site or service names can be kept out of the log, and a time for calls that waited for an approval. Supersedes 0062 item 8, 0067 item 5, 0079 item 6, 0081 items 1 to 3, and 0096 item 4 in part. Item 6 on shell commands superseded in part by 0285. |
 | Existing Composio connections | proposed | Directed by the owner on 2026-12-22 ([0091](docs/adr/0091-use-existing-composio-connections.md)): after a project key is entered, all of the project's existing connections show up by themselves, and the user picks one and gives it a label and bots without a new sign-in; a new connection is a separate action; several accounts are added one at a time; saved profiles get there as easily. Drafted, not owner-approved: the owner check with a "Composio User ID" asked for when needed, the reasons shown for connections that cannot be added, and no revoking, deleting, or reconnecting of such a connection by croffle. Amends 0070 items 6, 8, and 9. |
 | Composio For You connections | proposed | Directed by the owner on 2026-12-22 ([0094](docs/adr/0094-composio-for-you-connections.md)): the connections missing from croffle are the personal ones made on Composio's site, not a developer project's, and are to be offered beside the project flow. Drafted, not owner-approved: a user API key (`uak_…`) as the way in, a profile kind of its own with no exchange between the two, the choice of the organization, replacing a key only for the same person and organization, and the stored form. No migration. Open: what a first run with a real account shows, and a narrower key or one without Composio's CLI. Amends 0070 item 9 and 0091 items 2 and 4. |
 | Composio in the app window | proposed | Directed by the owner on 2026-12-22 ([0095](docs/adr/0095-composio-pages-from-the-app-window.md)): integrations work in the native shell, already installed ones included, instead of a message pointing to a web browser. Drafted, not owner-approved: the native command `open_composio` for Composio's two key pages and its sign-in links only, opening them in the system's browser on a click, and "Show link" to open an address by hand. Open: a run on each platform. MCP server sign-ins get commands of their own in 0134. Amends 0018 item 6 and 0070 items 6 and 9. |
 | Default model in Settings and for a new bot | proposed | Asked for by the user on 2026-12-22 ([0092](docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md)): remove the "Connect AI" screen, offer setting the default in Settings when there is no model, and choose the model when creating a bot. Drafted, not owner-approved: the button under the message field, its wording, and showing it only when not even a fallback answers; the optional "AI account" and "Model" in "New bot", with nothing chosen at first; and the optional `ai` in `POST /api/bots`, stored together with the bot. No new engine-wide setting. Open: whether "New bot" should offer effort, Fast mode, or fallbacks. The button to a bot's page is superseded by 0137. [0234](docs/adr/0234-refresh-models-and-choose-a-custom-id.md) adds a fresh model list and custom IDs in New bot. |
 | Select a bot's default model in chat | proposed | Directed by the user on 2026-12-24 ([0137](docs/adr/0137-select-a-bots-default-model-in-chat.md)): a short "Select model" that opens the selection in the chat replaces the long "Set default model in Settings". Drafted, not owner-approved: the same at every width; the dialog with "AI account" and "Model", nothing chosen at first, and "Set default"; saving for all chats of the bot, also from a draft or for the one bot a group message addresses; and saved steps kept as fallbacks. No choice for a group and no API change. Supersedes 0092 items 1 and 2 in part and amends 0085 item 10. Its two fields and its way of saving are superseded by 0147. |
 | One model list, and a guarded default | proposed | The user agreed on 2026-12-24 to improvements proposed for "Select model" ([0147](docs/adr/0147-one-model-list-and-a-guarded-default.md)): a time limit and a retry when saving gets no answer, the saved result shown at once, a change on another device noticed, and every account's models in one list. Drafted, not owner-approved: the list's groups and order; a second body of `POST /api/ai/settings` with the order the user saw, merged by the engine and refused with `conflict` when that order changed or something already answers the bot; 12 seconds; and no automatic retry. "Model order" in Settings, "New bot", and `GET /api/ai` are unchanged, without a migration. Supersedes 0137 items 2 and 6 in part and amends 0034 item 5. |
-| Shell commands kept out of the shared log | proposed | Drafted after the owner said on 2026-12-22 that long commands are unreadable and asked whether secrets could be exposed ([0088](docs/adr/0088-shell-commands-kept-out-of-the-shared-log.md)); the owner has not approved the answer: a label and a fixed outcome instead of the command and output for the AI's `/run` without an approval, the command and output of older tool steps hidden as far as the app can match them, and old records neither rewritten nor deleted. Typed `/run`, approvals, file actions, and what the AI receives are unchanged. Open: whether the exact command should be readable on request, whether the AI's file actions follow, and whether old records can be deleted. Supersedes 0081 and 0046 in part. |
+| Shell commands kept out of the shared log | proposed | Drafted after the owner said on 2026-12-22 that long commands are unreadable and asked whether secrets could be exposed ([0088](docs/adr/0088-shell-commands-kept-out-of-the-shared-log.md)); the owner has not approved the answer: a label and a fixed outcome instead of the command and output for the AI's `/run` without an approval, the command and output of older tool steps hidden as far as the app can match them, and old records neither rewritten nor deleted. Typed `/run`, approvals, file actions, and what the AI receives are unchanged. Open: whether the exact command should be readable on request, whether the AI's file actions follow, and whether old records can be deleted. Supersedes 0081 and 0046 in part. Items 2 and 5 superseded in part by 0285. |
+| Purpose and programs of shell commands | proposed | Drafted after the owner complained on 2026-12-29 that every command reads "Ran a command", so that they cannot tell what it is or does ([0285](docs/adr/0285-purpose-and-programs-of-shell-commands.md)); the owner has not approved the answer: an optional comment line above the command in which the bot says what it is for, removed before classification, approval and dispatch, up to four program names from a fixed table in the engine, the checks and limits, and the wording. The raw command, its arguments, the node and the output stay out of the log. The purpose is the bot's claim, can be wrong or missing, and can hold private text the checks do not recognize. Earlier commands stay general. Not tried with a real AI model. Open: whether the exact command should be readable on request. Supersedes 0088 items 2 and 5 and 0100 item 6 in part. |
 | Connected apps | proposed | Directed by the owner on 2026-12-22 ([0077](docs/adr/0077-external-ai-apps-connect-to-a-bot.md)): AI apps outside croffle talk to a bot, sign in through OAuth instead of a pairing token, and use exactly one address, `/mcp`, with the bot chosen while approving; addresses per bot were declined. Drafted, not owner-approved: the permissions and tools, consent on a paired device, items that wait for the user, limits, lifetimes, storage, and routes; its isolated `ask` is superseded by 0098, and its external profile and shared notes by 0119. Open: which permissions start on, whether a bot may see these messages in chat, badges, and several bots in one app. |
 | Connected apps reading the bot's knowledge | proposed | Directed by the owner on 2026-12-22 ([0093](docs/adr/0093-connected-apps-read-the-bots-live-knowledge.md)): connected apps are for sharing information and knowledge, so the bot answers them from what it already knows instead of notes written again. Drafted, not owner-approved: `knowledge:read` carrying it and starting checked, MEMORY and current knowledge documents without SOUL, USER, tasks, skills, or anything archived, excerpts and limits, the check after an answer, turning it off for earlier connections (migration `0056`), and the labels. Open: keeping single documents out of reach. What `ask` gets is superseded by 0098, and published notes by 0119. |
 | Connected apps chatting with the bot | proposed | Directed by the owner on 2026-12-22 ([0098](docs/adr/0098-connected-apps-chat-with-the-bot.md)): an app talking to its bot gets exactly what an ordinary conversation gives, not a separate review or an answer from memory alone. Drafted, not owner-approved: one visible direct chat per connection, the consent of its own that starts unchecked (`enable_chat`), turning `questions:ask` off for earlier connections (migration `0058`), the form of the answer, stopping when access ends, and the labels. Open: marking an app's messages in the chat, whether automatic learning may take them for the user's, several chats per app, and a limit per connection. |
@@ -4141,11 +4156,19 @@ These items are not decided. Do not treat any of them as a requirement.
   ([0048](docs/adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md),
   proposed).
 - **tool step**: One AI tool call shown in chat as a single line naming
-  the action in progress or done and, where the log has it, its target; it
-  opens only when there is more to read, such as the time it took
+  the action in progress or done and, where the log has it, its target or,
+  for a shell command, its purpose or programs; it opens only when there is
+  more to read, such as the time it took
   ([0048](docs/adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md),
-  [0081](docs/adr/0081-tool-steps-in-plain-words.md), and
-  [0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
+  [0081](docs/adr/0081-tool-steps-in-plain-words.md),
+  [0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md), and
+  [0285](docs/adr/0285-purpose-and-programs-of-shell-commands.md),
+  proposed).
+- **purpose** (of a shell command): One sentence in which the bot says what
+  a `/run` is for, written as a comment line above the command. The engine
+  removes it before the command is classified or sent and logs it with the
+  step. A claim of the bot, not proof
+  ([0285](docs/adr/0285-purpose-and-programs-of-shell-commands.md),
   proposed).
 - **tool step group**: One or more tool steps of one bot in a row, shown
   in chat below a line with their number, in a list that is closed until

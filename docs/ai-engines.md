@@ -1672,7 +1672,7 @@ croffle tool calls interleave with these:
 | Kind | Text | When |
 | --- | --- | --- |
 | `ai_boundary` | the decimal UTF-16 length of the reply before the call | right before a call runs, after the text released so far is stored, when the reply has grown since the turn's last boundary |
-| `ai_tool` | the exact command; for `/run` only `/shell <op>`, with `tests`, `build`, `lint`, `status`, `diff`, `search`, `list`, or `command` ([0088](adr/0088-shell-commands-kept-out-of-the-shared-log.md), proposed); for JSON tools such as `/mcp`, `/memory`, and `/browser` only the operation, for these three and `/doc context` with a few [safe details](#details-in-a-tool-label) | any command in the default auto mode, or in manual mode one the classifier does not mark risky |
+| `ai_tool` | the exact command; for `/run` only `/shell <op>`, with `tests`, `build`, `lint`, `status`, `diff`, `search`, `list`, or `command` ([0088](adr/0088-shell-commands-kept-out-of-the-shared-log.md), proposed), and where known its [purpose and programs](#purpose-of-a-command) ([0285](adr/0285-purpose-and-programs-of-shell-commands.md), proposed); for JSON tools such as `/mcp`, `/memory`, and `/browser` only the operation, for these three and `/doc context` with a few [safe details](#details-in-a-tool-label) | any command in the default auto mode, or in manual mode one the classifier does not mark risky |
 | `approval_requested` | the exact command | a risky command in manual mode; waits for a device |
 | `approval_approved`, `approval_denied` | | the decision; `approval_denied` with `expired` when the turn ended first |
 | `ask_requested` | the request's ID, 32 lowercase hex characters | the bot asks the user with `/ask` and waits ([0116](adr/0116-the-ai-asks-the-user-with-ask.md), proposed); the question itself is read with `GET /api/asking` |
@@ -1727,6 +1727,8 @@ words in between, without the logged command
 service, tool, page, kind of memory, or site its label names and, when
 opened, the time it took
 ([0100](adr/0100-safe-details-and-elapsed-time-of-tool-steps.md),
+proposed), for a shell command its purpose or programs
+([0285](adr/0285-purpose-and-programs-of-shell-commands.md),
 proposed), and above every run of them, also of one, a line with their
 number; the list of the calls,
 memory steps included, stays closed until the user opens it
@@ -1746,6 +1748,7 @@ proposed):
 
 | Label | Fields |
 | --- | --- |
+| `/shell <op>` | `purpose`, `programs`, `more`, in this order; see [below](#purpose-of-a-command) ([0285](adr/0285-purpose-and-programs-of-shell-commands.md), proposed) |
 | `/mcp tools` | `service`, `page` (from 1), or `continued` (`true`) instead of a page the engine cannot tell; with a `query` only `service` ([0111](adr/0111-find-service-tools-by-query-before-the-browser.md), proposed) |
 | `/mcp call` | `service`, `tool` |
 | `/memory read`, `edit`, `link` | `scope`: `soul`, `user`, `memory`, or `thread` |
@@ -1762,8 +1765,8 @@ For example `/mcp tools {"service":"Gmail","page":2}` or
 `/web search {"query":"solar eclipse dates","sources":["example.com"]}`.
 Every field is optional: one that is unknown or refused by its check is
 left out. With none, only the label remains. Apart from the checked web
-query the object excludes arguments. It omits answers, IDs and account
-names, and never includes a whole
+query, and from what the bot itself writes in a purpose, the object excludes
+arguments. It omits answers, IDs and account names, and never includes a whole
 address; what the checks do and do not catch is in
 [security.md](security.md#tool-details-in-the-shared-log).
 
@@ -1774,6 +1777,38 @@ events without a time, for calls that waited for an approval, and where it
 cannot tell which outcome belongs to the call. `/web` steps show no elapsed
 time: the engine records both events together on the CLI's completion
 report, not when the search or read began.
+
+#### Purpose of a command
+
+The agent can put a comment line above a `/run` to say what it is for
+([0285](adr/0285-purpose-and-programs-of-shell-commands.md), proposed; not
+tried with a real AI model):
+
+```text
+/run@3 # Install the web dependencies
+cd web && pnpm install
+```
+
+The line counts only in the agent's own `/run` or `/run@<id>`, if the command
+text starts with `# `, has a line break, and something that is not blank
+follows. Otherwise nothing is removed, as with `#!/bin/sh`. The secret guard
+checks the whole action; then the engine removes the line before it classifies
+the command, asks for an approval, or sends it to the node. Without an
+approval this is logged as:
+
+```text
+/shell command {"purpose":"Install the web dependencies","programs":["pnpm install"]}
+```
+
+| Field | Value |
+| --- | --- |
+| `purpose` | the comment, trimmed, 1 to 240 UTF-8 bytes on one line; a longer one is cut and ends in `…`. Left out whole if it holds a control, format, or hidden character, `://`, something like an email address, 64 hex digits in a row, or an opaque run of 24 or more characters mixing upper case, lower case, and digits |
+| `programs` | 1 to 4 different names in order of first appearance, such as `git commit` or `docker compose up`, each at most 40 bytes and from a fixed table in the engine, never copied from the command |
+| `more` | only `true`, and only with `programs`: a part of the command is not named, because its program is unknown or there are more than four |
+
+A command that waits for an approval gets none of these; its card shows the
+command without the comment line. The purpose is what the bot claims, not
+proof of what ran ([security.md](security.md#shell-commands-of-the-agent)).
 
 ## Real sign-in start check (script)
 
@@ -1922,7 +1957,8 @@ sign-in link.
    happens.
 8. With a paired node that has the `shell` scope (see the
    [README](../README.md#self-hosted-nodes)), ask `Use the croffle tool to
-   run "ls" on the node.` and expect `ai_tool` `/shell list` and `result`
+   run "ls" on the node.` and expect an `ai_tool` that starts with
+   `/shell list` (a purpose and `"programs":["ls"]` can follow) and `result`
    `Command succeeded`, with the file names only in the reply, then ask for
    a risky one, for example `Use the croffle tool to run "rm -rf
    /tmp/croffle-check" on the node.`: in the default auto mode expect

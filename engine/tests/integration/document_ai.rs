@@ -1343,7 +1343,10 @@ async fn idle_review_updates_memory_from_successful_turns_only() {
     env.fakes.plan("codex", TOKEN_A, "tool");
     env.fakes.action("/run ls");
     let tool = env.say(env.session, "list my files").await;
-    assert_eq!(tool_log(&tool)[0], entry("ai_tool", "/shell list"));
+    assert_eq!(
+        tool_log(&tool)[0],
+        entry("ai_tool", r#"/shell list {"programs":["ls"]}"#)
+    );
     let channel = v1::Event {
         kind: "channel".to_owned(),
         bot_id: env.bot,

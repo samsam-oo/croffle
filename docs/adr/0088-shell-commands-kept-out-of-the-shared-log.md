@@ -18,6 +18,10 @@
   - [0046](0046-automatic-approval-by-default.md) item 3, only that
     `ai_tool` holds the exact action and that `result` holds the output,
     and only for the AI's `/run`. What runs without asking stands.
+- Superseded in part by
+  [0285](0285-purpose-and-programs-of-shell-commands.md) (proposed): in items 2
+  and 5, the label and the step can also hold a short purpose written by the
+  bot and program names from a fixed list. The command stays out of the log.
 
 ## Context
 

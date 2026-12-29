@@ -26,9 +26,10 @@ export interface ToolKind {
   /** The node action, when it is one; never a shell command. */
   readonly action: Action | null;
   /**
-   * A shell command: `fixed` as the engine logs one now, only its kind and
-   * how it ended, or `raw` in older logs, with the command and its output.
-   * Neither text is ever shown.
+   * A shell command: `fixed` as the engine logs one now, its kind and how it
+   * ended, with what it was for and its programs only as a checked
+   * `ToolDetail`, or `raw` in older logs, with the command and its output.
+   * Neither text itself is ever shown.
    */
   readonly shell: "fixed" | "raw" | null;
   /** An agent operation (`/<family> <op>`); its result is only `ok`. */
@@ -48,7 +49,8 @@ const phrase = (doing: string, done: string, base: string): Phrase => ({
   base,
 });
 
-const COMMAND: Phrase = {
+/** A shell command of no kind the engine tells. */
+export const COMMAND: Phrase = {
   ...phrase("Running a command", "Ran a command", "Run a command"),
   failed: "Command failed",
 };
@@ -658,18 +660,27 @@ export function scopeName(scope: string): string | undefined {
   return Object.hasOwn(SCOPES, scope) ? SCOPES[scope] : undefined;
 }
 
+/** The programs a shell command ran, on one line, if the engine names any. */
+export function programsOf({ programs, more }: ToolDetail): string | undefined {
+  const names = programs?.join(", ");
+  return names !== undefined && more === true ? `${names}, …` : names;
+}
+
 /** What a call was about, on one line, or null when nothing is known. */
-export function targetOf({
-  service,
-  tool,
-  scope,
-  host,
-  query,
-  sources,
-  page,
-  continued,
-}: ToolDetail): string | null {
+export function targetOf(detail: ToolDetail): string | null {
+  const {
+    service,
+    tool,
+    scope,
+    host,
+    query,
+    sources,
+    page,
+    continued,
+    purpose,
+  } = detail;
   const parts = [
+    purpose ?? programsOf(detail),
     query ?? sources?.join(", "),
     service,
     tool,

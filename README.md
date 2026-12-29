@@ -535,8 +535,11 @@ The names of the guides are in
 [ADR 0151](docs/adr/0151-built-in-guides-for-discord-and-slack-answers.md), not
 run with a real AI CLI).
 
-When a bot runs a shell command without asking, the chat says only what
-it did, for example "Ran tests" or "Ran a command", and whether it failed.
+When a bot runs a shell command without asking, the chat says what it did,
+for example "Ran tests" or "Ran a command", and whether it failed. Next to it
+stands what the bot says the command was for or, without that, the programs it
+used, such as `pnpm install`. The purpose is the bot's own words, not proof of
+what ran, and reaches all your paired devices.
 The command and its output are not stored in the chat's shared history;
 to learn more, ask the bot. Commands you type, commands that wait for your
 approval, and files a bot reads or writes are still stored with their
@@ -545,7 +548,9 @@ output are hidden in the bot's steps where the app can tell what they
 belong to, but they are not deleted and still reach your paired devices, so
 replace any password or key that was in one. See
 [docs/security.md](docs/security.md#shell-commands-of-the-agent) (proposed
-[ADR 0088](docs/adr/0088-shell-commands-kept-out-of-the-shared-log.md)).
+[ADR 0088](docs/adr/0088-shell-commands-kept-out-of-the-shared-log.md) and
+[ADR 0285](docs/adr/0285-purpose-and-programs-of-shell-commands.md), not tried
+with a real AI model).
 
 Other steps name what the bot worked with where that is known: the service
 and tool of an MCP call, the page of a tool list, which kind of memory it

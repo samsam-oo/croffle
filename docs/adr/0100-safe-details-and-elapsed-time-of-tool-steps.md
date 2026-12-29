@@ -30,6 +30,10 @@
 - Superseded in part by:
   [0108](0108-tool-call-lists-closed-until-opened.md) (proposed), only in
   item 6 that the list of a run is open from the start: it starts closed.
+- Superseded in part by
+  [0285](0285-purpose-and-programs-of-shell-commands.md) (proposed), only in
+  item 6 on shell commands: their label can also hold a purpose and program
+  names.
 - Amended in part by:
   [0111](0111-find-service-tools-by-query-before-the-browser.md)
   (proposed), only in item 1: `/mcp tools` with a `query` names the service

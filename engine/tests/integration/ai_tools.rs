@@ -81,6 +81,9 @@ mod vault;
 /// Longest wait for one frame or state change.
 const WAIT: Duration = Duration::from_secs(15);
 const RISKY: &str = "/run rm -rf build";
+/// How the log names an `rm` and an `echo` that ran without an approval.
+const RM: &str = r#"/shell command {"programs":["rm"]}"#;
+const ECHO: &str = r#"/shell command {"programs":["echo"]}"#;
 /// The linked Slack room.
 const ROOM: &str = "C0ROOM";
 /// Lease length of the test turn, in seconds.
@@ -642,11 +645,11 @@ async fn allowed_actions_run_on_the_node_and_are_logged() {
     assert_eq!(
         setup.log().await,
         [
-            entry("ai_tool", 0, device, "/shell command"),
+            entry("ai_tool", 0, device, ECHO),
             entry("result", 0, device, "Command finished"),
             entry("ai_tool", 0, device, &read),
             entry("result", 0, device, "error: missing"),
-            entry("ai_tool", 0, device, "/shell list"),
+            entry("ai_tool", 0, device, r#"/shell list {"programs":["ls"]}"#),
             entry("error", 0, device, "invalid"),
         ]
     );
@@ -670,7 +673,7 @@ async fn refused_calls_store_and_dispatch_nothing() {
         ("/run echo \0", Fault::Invalid),
         // The logged label of a command is no action.
         ("/shell list", Fault::Invalid),
-        ("/shell command", Fault::Invalid),
+        (RM, Fault::Invalid),
         (oversized.as_str(), Fault::Invalid),
         (credential.as_str(), Fault::Invalid),
         ("/say nowhere hi", Fault::Invalid),
@@ -906,7 +909,7 @@ async fn automatic_mode_runs_risky_actions_like_allowed_ones() {
     assert_eq!(
         setup.log().await,
         [
-            entry("ai_tool", 0, device, "/shell command"),
+            entry("ai_tool", 0, device, RM),
             entry("result", 0, device, "Command finished"),
             entry("ai_tool", 0, device, click),
             entry(AI_SCREEN, 0, device, &setup.screen(setup.node.id)),
@@ -1118,7 +1121,7 @@ async fn only_observations_carry_images_within_the_node_grant() {
             entry("ai_tool", 0, device, screenshot),
             entry(AI_SCREEN, 0, device, &screen),
             entry("error", 0, device, "unavailable"),
-            entry("ai_tool", 0, device, "/shell command"),
+            entry("ai_tool", 0, device, ECHO),
             entry("error", 0, device, "unavailable"),
             entry("ai_tool", 0, device, &named),
             entry("error", 0, device, "forbidden"),
@@ -1465,7 +1468,7 @@ async fn bot_policies_decide_each_category_over_the_fallback() {
     assert_eq!(
         setup.log().await,
         [
-            entry("ai_tool", 0, device, "/shell command"),
+            entry("ai_tool", 0, device, RM),
             entry("result", 0, device, "Command finished"),
             entry("ai_tool", 0, device, sensitive),
             entry("result", 0, device, "sent"),
@@ -1537,7 +1540,7 @@ async fn saved_policies_decide_the_next_action_of_a_running_turn() {
         setup.log().await,
         [
             entry("approval_requested", held, device, RISKY),
-            entry("ai_tool", 0, device, "/shell command"),
+            entry("ai_tool", 0, device, RM),
             entry("result", 0, device, "Command finished"),
             entry("approval_requested", denied, device, last),
             entry("approval_denied", denied, other, ""),
@@ -1773,7 +1776,7 @@ async fn turns_of_one_group_batch_act_only_as_their_own_bots() {
         logged,
         [
             row("approval_requested", member, held, RISKY),
-            row("ai_tool", lead, 0, "/shell command"),
+            row("ai_tool", lead, 0, RM),
             row("result", lead, 0, "Command finished"),
             row("approval_approved", member, held, ""),
             row("result", member, held, "removed again"),

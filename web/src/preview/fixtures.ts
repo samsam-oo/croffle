@@ -752,6 +752,16 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
         "Browser action done",
       ),
       ...step("/shell status", 95, "Command succeeded"),
+      ...step(
+        '/shell command {"purpose":"Check how full the main disk is","programs":["df"]}',
+        120,
+        "Command succeeded",
+      ),
+      ...step(
+        '/shell command {"programs":["pnpm install","git commit"],"more":true}',
+        8400,
+        "Command failed",
+      ),
       [
         "assistant",
         "Yes, the new disk arrives Friday. I couldn't open the attached invoice.",

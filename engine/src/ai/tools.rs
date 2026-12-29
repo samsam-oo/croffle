@@ -127,15 +127,18 @@
 //! Anything else, including plain text and malformed commands, is
 //! `Invalid`; a channel command for a platform without a linked room is
 //! `Unavailable`. Credential-shaped action text is refused by
-//! [`guard::check`] before anything is stored. Nothing here executes
-//! anything itself.
+//! [`guard::check`] before anything is stored. A `/run` may start with a
+//! `# <purpose>` line above its command; once the guard has seen it, that
+//! line is taken off, so that the classifier, the approval, and the node all
+//! get the command alone. Nothing here executes anything itself.
 //!
 //! - An action the classifier allows, and every `/recent`, is logged as an
 //!   `ai_tool` event with its exact text and dispatched for the turn's
-//!   device; a `/run` is logged only as a fixed `/shell <op>` label, and its
+//!   device; a `/run` is logged only as a `/shell <op>` label, with the
+//!   purpose the bot gave and the names of well-known programs, and its
 //!   `result` only as [`COMMAND_SUCCEEDED`], [`COMMAND_FAILED`], or
-//!   [`COMMAND_FINISHED`], so that no command, node, or output is stored
-//!   (see [`shell`]). The outcome is logged as a `result` or `error` event, except
+//!   [`COMMAND_FINISHED`], so that no command, argument, node, or output is
+//!   stored (see [`shell`]). The outcome is logged as a `result` or `error` event, except
 //!   that a `/recent` answer is only logged when it fails and a screen
 //!   observation's `result` is only [`OBSERVED`] or [`OBSERVATION_FAILED`]
 //!   and that of an input bound to a window only [`INPUT_DONE`] or
@@ -401,7 +404,7 @@ pub async fn execute(
     if let Some(platform) = recent(action) {
         return read_recent(context, action, platform).await.map(Into::into);
     }
-    let request = risk::parse(action)?.ok_or(Fault::Invalid)?;
+    let mut request = risk::parse(action)?.ok_or(Fault::Invalid)?;
     // A channel command is bound to the room linked now.
     let room = match request.platform() {
         Some(platform) => {
@@ -411,6 +414,19 @@ pub async fn execute(
         None => None,
     };
     guard::check(action)?;
+    let mut purpose = None;
+    let mut bare = None;
+    if let Op::Run { command } = request.op
+        && let Some((line, command)) = shell::split(command)
+    {
+        purpose = Some(line);
+        request.op = Op::Run { command };
+        bare = Some(match request.node {
+            Some(node) => format!("/run@{node} {command}"),
+            None => format!("/run {command}"),
+        });
+    }
+    let action = bare.as_deref().unwrap_or(action);
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
 
@@ -448,7 +464,7 @@ pub async fn execute(
         .await?;
     // Nobody is shown the command first, so the log names it by a label.
     let shell = match request.op {
-        Op::Run { command } if !gated => Some(shell::label(command)),
+        Op::Run { command } if !gated => Some(shell::label(command, purpose)),
         _ => None,
     };
     let allowed = if gated {
@@ -472,7 +488,7 @@ pub async fn execute(
         }
         allowed
     } else {
-        ungated(context, shell.unwrap_or(action)).await?
+        ungated(context, shell.as_deref().unwrap_or(action)).await?
     };
     let mut outcome = dispatch(
         context,

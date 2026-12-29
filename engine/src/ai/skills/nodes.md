@@ -12,11 +12,17 @@ newline and the contents, and `/computer <JSON action>` for its desktop (guide
 `computer`). `/run`, `/read`, and `/write` take plain text, not JSON:
 
 ```
-/run@3 git status
+/run@3 # Check for unsaved changes in the shop project
+cd work/shop && git status
 /read@3 notes/today.txt
 /write@3 notes/today.txt
 First line of the new contents
 ```
+
+Start every `/run` with a `# <purpose>` line, as above: one short sentence in the
+user's language that says what the command is for. The user sees it in the chat
+instead of the command, so never put a secret, address, or key in it. The command
+starts on the next line; the node does not get the purpose.
 
 `@3` right after the verb names node 3; without it the action needs exactly one
 node with that scope. `/run` needs the tool `shell`, `/read` `read_file`, and

@@ -2948,6 +2948,36 @@ describe("Conversation with tool calls in a row", () => {
     },
   );
 
+  it("tells apart what several commands were for, beside an old one", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith({
+      events: [
+        event("ai_started"),
+        event("ai_tool", {
+          text: '/shell command {"purpose":"Install the web dependencies","programs":["pnpm install"]}',
+        }),
+        event("result", { text: "Command succeeded" }),
+        event("ai_tool", {
+          text: '/shell command {"programs":["pnpm install","git commit"],"more":true}',
+        }),
+        event("result", { text: "Command failed" }),
+        event("ai_tool", { text: `/run ${PRIVATE_COMMAND}` }),
+        event("result", { text: `${PRIVATE_OUTPUT}\n[exit status 0]` }),
+        event("assistant", { text: "All done." }),
+      ],
+    });
+    render(<Conversation engine={engine} bot={bot} />);
+    expect(runTexts()).toEqual(["3 tool calls · 1 failed"]);
+    await openRuns(user);
+    expect(shownCalls()).toEqual([
+      "Ran a command Install the web dependencies",
+      "Command failed pnpm install, git commit, …",
+      "Ran a command",
+    ]);
+    await openSteps(user);
+    expectNothingPrivate();
+  });
+
   it("hides a command's output logged after a step that logs none began", async () => {
     const user = userEvent.setup();
     const engine = engineWith({

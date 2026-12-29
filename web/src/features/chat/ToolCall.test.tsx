@@ -840,6 +840,114 @@ describe("ToolCall of a shell command", () => {
     expectPlain(show([call, ["result", "Command failed"]]), failure);
   });
 
+  it("says what a command was for, and its programs once opened", () => {
+    const at = 1_798_000_000_000;
+    const details = show([
+      [
+        "ai_tool",
+        '/shell command {"purpose":"웹 의존성 설치","programs":["pnpm install","git commit"],"more":true}',
+        at,
+      ],
+      ["result", "Command succeeded", at + 1500],
+    ]);
+    const line = "Ran a command 웹 의존성 설치";
+    expect(summary(details).textContent).toBe(line);
+    expect(summary(details)).toHaveAttribute("title", line);
+    expect(
+      within(summary(details)).getByText("웹 의존성 설치"),
+    ).not.toHaveClass("font-mono");
+    expect(details).not.toHaveAttribute("open");
+    // "Run a command" would add nothing to these.
+    expect(facts(details)).toEqual([
+      "Purpose: 웹 의존성 설치",
+      "Programs: pnpm install, git commit, …",
+      "Status: Done",
+      "Time: 1.5 s",
+    ]);
+    expect(
+      within(body(details)).getByText("pnpm install, git commit, …"),
+    ).toHaveClass("font-mono");
+    expect(details.outerHTML).not.toMatch(/\/shell|[{}]/u);
+  });
+
+  it.each([
+    ['{"programs":["pnpm install","git commit"]}', "pnpm install, git commit"],
+    ['{"programs":["curl"],"more":true}', "curl, …"],
+  ])("names the programs of %s without a purpose", (json, programs) => {
+    const details = show([
+      ["ai_tool", `/shell command ${json}`],
+      ["result", "Command succeeded"],
+    ]);
+    expect(summary(details).textContent).toBe(`Ran a command ${programs}`);
+    expect(summary(details)).toHaveAttribute(
+      "title",
+      `Ran a command ${programs}`,
+    );
+    expect(within(summary(details)).getByText(programs)).toHaveClass(
+      "font-mono",
+    );
+    expect(facts(details)).toEqual([`Programs: ${programs}`, "Status: Done"]);
+  });
+
+  it.each<[state: string, after: readonly Logged[], line: string]>([
+    ["runs", [], "Running tests… Check the login"],
+    ["failed", [["result", "Command failed"]], "Tests failed Check the login"],
+    [
+      "was refused",
+      [["error", "unavailable"]],
+      "Couldn't run tests Check the login",
+    ],
+    ["was stopped", [["ai_cancelled"]], "Run tests Check the login · stopped"],
+    [
+      "overlapped another",
+      [
+        ["ai_tool", '/shell command {"programs":["rm"]}'],
+        ["result", "Command failed"],
+        ["result", "Command succeeded"],
+        ["assistant", "Done."],
+      ],
+      "Ran tests Check the login · outcome unknown",
+    ],
+  ])("keeps what a command that %s was for", (_state, after, line) => {
+    const details = show([
+      ["ai_tool", '/shell tests {"purpose":"Check the login"}'],
+      ...after,
+    ]);
+    expect(summary(details).textContent).toBe(line);
+    expect(summary(details)).toHaveAttribute("title", line);
+    // Its kind says more than that it was a command.
+    expect(facts(details).slice(0, 2)).toEqual([
+      "Action: Run tests",
+      "Purpose: Check the login",
+    ]);
+  });
+
+  it("shows a purpose as written, never as markup", () => {
+    const purpose = "Fix **bold** `code` <b>tag</b> [l](x)";
+    const details = show([
+      ["ai_tool", `/shell command ${JSON.stringify({ purpose })}`],
+      ["result", "Command succeeded"],
+    ]);
+    expect(summary(details).textContent).toBe(`Ran a command ${purpose}`);
+    expect(facts(details)).toContain(`Purpose: ${purpose}`);
+    expect(details.querySelector("b, strong, code, a")).toBeNull();
+  });
+
+  it.each([
+    `{"purpose":"Clean fake-secret`,
+    `{"purpose":"Clean fake-secret\u200B"}`,
+    `{"purpose":"${"fake-secret ".repeat(21)}end"}`,
+    `{"purpose":"Clean up","more":true}`,
+    `{"purpose":"Clean up","command":"curl fake-secret"}`,
+    `{"purpose":"Clean up","programs":["curl https://vault.example"]}`,
+  ])("shows nothing of the untrustworthy details %j", (json) => {
+    const call = ["ai_tool", `/shell command ${json}`] as const;
+    expectPlain(show([call]), "Running a command…");
+    expectPlain(show([call, ["result", "Command failed"]]), "Command failed");
+    expect(document.body).not.toHaveTextContent("Clean up");
+    expectNoLeak();
+  });
+
   it("opens to what is known when the command was refused or its end is not known", () => {
     const call = ["ai_tool", "/shell tests"] as const;
     expectOpens(

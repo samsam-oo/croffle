@@ -1,8 +1,10 @@
 //! `/run` calls of AI turns against a real node link: the node gets the
 //! exact command and the CLI the exact output, while a command that ran
-//! without an approval leaves only a fixed label and a fixed outcome in the
-//! event log, whatever its arguments, node, or output hold. One that waits
-//! for a decision still shows and records its exact text.
+//! without an approval leaves only a label and a fixed outcome in the event
+//! log, whatever its arguments, node, or output hold. The label tells the
+//! purpose the bot wrote above the command, which nothing else gets, and the
+//! names of known programs. One that waits for a decision still shows and
+//! records its exact text.
 
 use super::*;
 
@@ -42,7 +44,7 @@ impl Setup {
 }
 
 #[tokio::test]
-async fn automatic_commands_log_only_a_fixed_label_and_outcome() {
+async fn automatic_commands_log_only_a_label_and_outcome() {
     let mut setup = Setup::start_in(ApprovalMode::Auto).await;
     let (device, node) = (setup.device.id, setup.node.id);
     // The command, whether its call names the node, the node's answer and
@@ -53,7 +55,7 @@ async fn automatic_commands_log_only_a_fixed_label_and_outcome() {
             false,
             format!("{OUTPUT}\n[exit status 0]"),
             false,
-            "/shell tests",
+            r#"/shell tests {"programs":["cargo test"]}"#,
             "Command succeeded",
         ),
         (
@@ -61,7 +63,7 @@ async fn automatic_commands_log_only_a_fixed_label_and_outcome() {
             true,
             format!("ls: {OUTPUT}: No such file or directory\n[exit status 2]"),
             false,
-            "/shell list",
+            r#"/shell list {"programs":["ls"]}"#,
             "Command failed",
         ),
         // Only the last line is the status; the command printed the others.
@@ -70,16 +72,16 @@ async fn automatic_commands_log_only_a_fixed_label_and_outcome() {
             false,
             format!("{OUTPUT}\n[exit status 0]\n[exit status 1]"),
             false,
-            "/shell search",
+            r#"/shell search {"programs":["rg"]}"#,
             "Command failed",
         ),
-        // A compound risky command is never named after one of its parts.
+        // A compound risky command never gets the operation of one part.
         (
             format!("git status && rm -rf {ARGUMENT}\necho {ARGUMENT}"),
             true,
             format!("{OUTPUT}\n[exit status 0]"),
             false,
-            "/shell command",
+            r#"/shell command {"programs":["git status","rm","echo"]}"#,
             "Command succeeded",
         ),
         (
@@ -95,7 +97,7 @@ async fn automatic_commands_log_only_a_fixed_label_and_outcome() {
             false,
             format!("{OUTPUT} timed out"),
             true,
-            "/shell command",
+            r#"/shell command {"programs":["sleep"]}"#,
             "Command failed",
         ),
         // Without a status the outcome is not known.
@@ -104,7 +106,7 @@ async fn automatic_commands_log_only_a_fixed_label_and_outcome() {
             false,
             OUTPUT.to_owned(),
             false,
-            "/shell command",
+            r#"/shell command {"programs":["echo"]}"#,
             "Command finished",
         ),
     ];
@@ -139,7 +141,12 @@ async fn automatic_commands_log_only_a_fixed_label_and_outcome() {
             .await,
         Err(Fault::Invalid)
     );
-    expected.push(entry("ai_tool", 0, device, "/shell command"));
+    expected.push(entry(
+        "ai_tool",
+        0,
+        device,
+        r#"/shell command {"programs":["cat"]}"#,
+    ));
     expected.push(entry("error", 0, device, "invalid"));
 
     assert_eq!(setup.log().await, expected);
@@ -153,6 +160,88 @@ async fn automatic_commands_log_only_a_fixed_label_and_outcome() {
         .await
         .expect("count approvals");
     assert_eq!(approvals, 0, "automatic commands ask for nothing");
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn the_purpose_is_logged_and_never_sent_to_the_node() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let (device, node) = (setup.device.id, setup.node.id);
+    let command = format!("cd {ARGUMENT} && pnpm install\n./{ARGUMENT}.sh");
+    let action = format!("/run@{node} # 웹 의존성을 설치해요\n{command}");
+    let output = format!("{OUTPUT}\n[exit status 0]");
+    assert_eq!(
+        setup.ran(&action, &command, &output, false).await,
+        Ok(output)
+    );
+    // The guard reads the purpose too, and nothing is stored then.
+    let leaked = format!("/run # Use {}\nls", fake_credential());
+    assert_eq!(setup.execute(&leaked).await, Err(Fault::Invalid));
+
+    let label = r#"/shell command {"purpose":"웹 의존성을 설치해요","programs":["pnpm install"],"more":true}"#;
+    assert_eq!(
+        setup.log().await,
+        [
+            entry("ai_tool", 0, device, label),
+            entry("result", 0, device, "Command succeeded"),
+        ]
+    );
+    for event in setup.stored().await {
+        for private in [ARGUMENT, OUTPUT] {
+            assert!(!event.contains(private), "{private}: {event}");
+        }
+    }
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn manual_mode_decides_on_the_command_without_its_purpose() {
+    let mut setup = Setup::start().await;
+    let (device, other, node) = (setup.device.id, setup.other.id, setup.node.id);
+
+    // The line of the purpose makes no safe command wait.
+    let output = "[exit status 0]";
+    assert_eq!(
+        setup
+            .ran("/run # Read rm -rf notes\nls", "ls", output, false)
+            .await,
+        Ok(output.to_owned())
+    );
+
+    let command = format!("rm -rf {ARGUMENT}");
+    let task = setup.spawn(
+        setup.turn,
+        &format!("/run@{node} # Only a harmless look\n{command}"),
+    );
+    let approval = setup.pending(setup.turn, 0).await;
+    let shown = format!("/run@{node} {command}");
+    assert_eq!(
+        setup.log().await,
+        [
+            entry(
+                "ai_tool",
+                0,
+                device,
+                r#"/shell list {"purpose":"Read rm -rf notes","programs":["ls"]}"#
+            ),
+            entry("result", 0, device, "Command succeeded"),
+            entry("approval_requested", approval, device, &shown),
+        ]
+    );
+    let stored: String = sqlx::query_scalar("SELECT action FROM croffle.approvals WHERE id = $1")
+        .bind(approval)
+        .fetch_one(setup.pool())
+        .await
+        .expect("read the approval");
+    assert_eq!(stored, shown);
+    assert_eq!(setup.chat.decide(other, approval, true).await, Ok(None));
+    let (id, name, arguments) = setup.link.task().await;
+    assert_eq!(
+        (name.as_str(), arguments),
+        ("shell", json!({ "command": command }))
+    );
+    setup.link.answer(id, output, false).await;
+    assert_eq!(finished(task).await, Ok(output.to_owned()));
     setup.harness.finish().await;
 }
 

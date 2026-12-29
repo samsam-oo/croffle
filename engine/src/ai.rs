@@ -243,10 +243,11 @@ To type a saved value into a node's desktop app read the computer guide, then us
 desktop_items and op type_desktop. \
 JSON with op: /doc, /thread, /history, /task, /schedule, /bots, /friends, /skill, /nodes, /mcp, \
 /discord, /slack, /webhook, /manage. Never add bot_id or session_id beside op. JSON with type: \
-/computer, /browser; neither: /images. Also /run <shell command>; /read <path>; /write <path> \
-then newline and contents; /room call <bot id>... or all; /say <platform> <text>; /react \
-<platform> <message-id> <emoji>; /recent <platform>. @<node-id> after /run, /read, /write, \
-/computer or /browser picks a node. Max 16 KiB; /ask 64 KiB; other op JSON or /images 128 KiB. \
+/computer, /browser; neither: /images. Also /run # <purpose> (a short sentence in the user's \
+language, shown in chat, no secrets), newline, <shell command>; /read <path>; /write <path> then \
+newline and contents; /room call <bot id>... or all; /say <platform> <text>; /react <platform> \
+<message-id> <emoji>; /recent <platform>. @<node-id> after /run, /read, /write, /computer or \
+/browser picks a node. Max 16 KiB; /ask 64 KiB; other op JSON or /images 128 KiB. \
 Before unfamiliar actions or after invalid, read the built-in guide: /skill {\"op\":\"read\",\
 \"name\":\"ask\"}. Follow content_next with content_offset until null. Never guess fields. \
 Try /mcp before browser or screen for services. Risky actions may await approval. Never bypass \
@@ -272,7 +273,9 @@ Guides by name: mcp for /mcp, data and actions in connected services; memory for
 documents; discord or slack for that platform's /discord or /slack, messages and files; channels \
 for /webhook and the operator's fixed rooms (/say, /react, /recent); nodes for /nodes and, on the \
 user's computers, /run <shell command>, /read <path>, and /write <path>, a newline, and the \
-contents; computer for /computer, a node's screen; browser for /browser, your own web browser; \
+contents; start a /run with the line # <purpose>, one short sentence in the user's language that \
+the user sees in the chat, without secrets, and put the command on the next line; computer for \
+/computer, a node's screen; browser for /browser, your own web browser; \
 task for /task; schedule for /schedule, reminders and routines; bots for /bots and /friends, work \
 for other bots; skill for /skill, your own procedures, which {\"op\":\"list\"} names; croffle-help \
 for how Croffle works, where a setting is, or why something in it failed; verify-project for a \
