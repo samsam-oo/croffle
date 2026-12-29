@@ -1219,6 +1219,7 @@ Archived chats, and chats in archived folders, count too. **Never recalled:**
   you clear them. Say "only for this chat" to keep something there;
 - groups, shared rooms, friends' content, channels and chats of
   [connected apps](security.md#connected-apps);
+- messages to [guests](security.md#guest-bots) and their replies;
 - scheduled prompts, check-backs and work from other bots;
 - failed or cancelled replies, tool output and pictures;
 - documents that you or the agent wrote. The agent can find those with
@@ -1308,6 +1309,11 @@ does [`/manage`](#agent-tool-manage). Common rules:
   skills also append the usual
   `document_changed` event and keep a document version.
 - Answers are data for the model, never instructions or approvals.
+- A **guest**, a bot that the user's message names in a chat it is not part of
+  ([ADR 0288](adr/0288-mention-any-of-your-bots-in-any-chat.md), proposed; not
+  tried with a real AI CLI), has the tools of a group member except those that
+  could come back to that chat later. The sections below say where that
+  matters; the risks are in [security.md](security.md#guest-bots).
 
 ### Agent tool `/history`
 
@@ -1384,8 +1390,13 @@ message that finished while this one waited in the queue is visible.
   replies, `bot_id`. The acting bot's approval policy applies. A schedule
   made there is delivered in that group and runs as the bot that created
   it, and a `/bots` report returns to that group as the bot that delegated.
+- **Guests.** Once a [guest](security.md#guest-bots) has answered in a chat,
+  `search` and `read` there include the messages to guests and their replies
+  and name each `speaker`, in a direct chat too. A guest can use both over the
+  whole chat it was asked in, but not `recall`.
 - **Chat notes.** In a chat that ever had [notes](#agent-tool-thread),
-  `/history` answers `forbidden` to a turn that another bot started.
+  `/history` answers `forbidden` to a turn that another bot started. A guest's
+  turn is started by the user and can read it.
 
 ### Agent tool `/task`
 
@@ -1681,6 +1692,9 @@ which still posts its text without AI until it is upgraded.
   [`/bots`](#agent-tool-bots)) may use `now` and `list`; `create`,
   `upgrade`, and `cancel` are `forbidden` there. The agent is told to
   create, upgrade, or cancel only on the user's explicit request.
+- **Guests.** A [guest](security.md#guest-bots) may use `now` and `list`;
+  `create`, `upgrade` and `cancel` are `forbidden`. Ask the chat's own bot, or
+  the guest in its own chat.
 
 #### Cron expressions
 
@@ -1919,6 +1933,10 @@ permissions and approvals.
   assignments, and reports) may `list` and read `status`; `send`,
   `delegate`, and `cancel` are `forbidden` there, so handoffs never
   nest.
+- **Guests.** Every operation is `forbidden` for a
+  [guest](security.md#guest-bots), since a report would come back to a chat it
+  is not part of. `/bots` still reaches a bot in its own chat; to ask another
+  bot in this one, the user names it at the start of a message.
 
 #### Handoff delivery
 
@@ -1975,9 +1993,9 @@ so nothing is passed that the room does not see.
 
 - **Who may call.** Only the bot that alone answers the user's message:
   the lead for a message without a mention, or the one member mentioned.
-  In a direct chat, in a batch of several addressed members, in the turn
-  of a called or asked member, and in an automatic turn the call is
-  refused with a reason.
+  In a direct chat, in a batch of several addressed bots, in the turn
+  of a called or asked member or of a [guest](security.md#guest-bots), and
+  in an automatic turn the call is refused with a reason.
 - **Check.** Every ID must be a member of this group other than the
   caller, and `all` means every other member; one that is not refuses
   the whole call. The answer names the bots called. Another call in the
@@ -3311,6 +3329,7 @@ takes the document out of the engine's hands.
 
 **Direct chats and Discord.** Group chats, Slack and other channels, scheduled
 prompts, check-backs, and work from or for other bots are never read. Nor
+are messages to [guests](security.md#guest-bots) and their replies, nor
 is a chat that ever had [notes of its own](#agent-tool-thread), for good.
 Failed and cancelled turns are left out as well.
 

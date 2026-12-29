@@ -1511,6 +1511,34 @@ other participants by starting its reply with their mentions and a
 question; those brought in answer once and bring in no one further
 (proposed
 [ADR 0054](docs/adr/0054-one-visible-question-between-group-members.md)).
+
+**Ask another of your bots without leaving the chat.** Start the message
+with its mention, as in `@Atlas What do you think of this plan?`. Any bot of
+your account can be asked this way, in a chat with one bot and in a private
+group it isn't in (proposed
+[ADR 0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md); not tried
+with a real AI CLI):
+
+- **Pick it.** Type `@` at the start. The chat's own bots come first, your
+  other bots follow under their own heading. You can name several; they
+  answer at the same time.
+- **It answers once.** The bot doesn't join the chat. The chat's own bot stays
+  quiet unless you name it too. Your next message without a mention goes to
+  the chat's own bot or the lead again.
+- **It can read this chat.** Recent messages go to that bot's AI provider, and
+  it can look up older ones. It doesn't get the MEMORY, chat notes or tool
+  results of the chat's bot.
+- **It works as itself,** with its own default model, tools and approval
+  settings. A command after its mention, as in `@Atlas /run ls`, is its own
+  too; name only one bot then. It can't make or cancel reminders here, hand
+  work to other bots or bring others in.
+- **The chat's own bot catches up.** In a chat with one bot, that bot learns
+  what you asked and what came back on its next turn.
+
+In a chat with one bot, an `@` that names none of your bots is ordinary text,
+and so is `@all`. In the chat of a [connected app](#what-chatting-allows),
+every `@` is text.
+
 To start a private group, choose **New chat → Add people**, select two
 or more of **My bots**, then choose **Write message**. The first bot
 leads. To change a private draft's recipients, choose **To**, check or

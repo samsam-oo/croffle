@@ -2126,9 +2126,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   several, a
   typed command cannot be sent ("A command goes to one participant.
   Mention only one.", above the field); and a leading
-  `@` that names no member shows no error but cannot be sent ("No
-  matching participants" when nothing matches); later `@`s and direct
-  chats are unchanged (asked for by the user on
+  `@` that names no bot shows no error but cannot be sent ("No
+  matching participants" when nothing matches); later `@`s
+  are unchanged (asked for by the user on
   2026-12-20; drafted notes in the proposed
   [0047](docs/adr/0047-chat-explorer-and-group-chats.md)). A bot that
   alone answers a user's message may also ask other members in the room
@@ -2169,6 +2169,22 @@ tied to a single bot: one node holds separate sessions for several bots.
   the conversation opened from Inbox. The screen preview starts over
   per chat. Older engines assume one session
   per bot: stop them before creating a second chat or a group chat.
+- Guests: other bots of the account in any private chat (owner direction,
+  2026-12-29; defaults in the proposed
+  [0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md); risks in
+  [docs/security.md](docs/security.md#guest-bots)): a message can start with
+  a mention of any bot of the account, in a direct chat and in a group that bot
+  is not in. The bot answers that message there, once, without joining. The
+  chat's own bot answers only when named too, and then starts first; the next
+  message without a mention goes to it or the lead. The longest name wins; of
+  equal names a bot of the chat wins, otherwise the mention names nobody. In
+  a direct chat an `@` that names no bot, and `@all`, are text. A group still
+  refuses an unknown leading mention. A guest sees what a group member sees,
+  works with its own model, tools and approvals, and cannot change schedules,
+  use `/bots` or bring others in. A message to a guest carries no model choice.
+  The own bot of a direct chat gets the exchange, quoted as data, on its next
+  turn. Learning and recall leave it out. In the chat of a connected app `@`
+  stays text. Not tried with a real AI CLI.
 - Replies split at tool calls, compact tool steps, smooth streaming,
   and interrupted turns
   (owner direction, 2026-12-20: tool steps read "Doing something…" and
@@ -3314,7 +3330,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   agent tools of 0039 and the active skill index with any real CLI or
   node, scheduled, check-back, bot message, assignment, report, and
   group chat turns (the lead bringing others in, questions between
-  members, concurrent replies, and
+  members, concurrent replies, guests, and
   their tools and approvals included), chat
   titles and Organize by the helper model, and `/mcp`, service names in
   the turn and tool search included, with any real
@@ -3432,6 +3448,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   with the lead answering at once and able to bring in others without a
   mention in the proposed
   [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md),
+  and other bots of the account answering as guests in the proposed
+  [0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md),
   and steering a running reply in the proposed
   [0065](docs/adr/0065-steering-a-running-reply.md),
   and one "Chats" list of reorderable bot and group roots, each group
@@ -3786,6 +3804,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Group chat bots with direct chat tools | proposed | Directed by the owner on 2026-12-20 ([0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md)) after group chat bots had almost no features: a bot in a group has exactly the permissions it has in a direct chat, with no separate handling; the owner's earlier direction that private memory never enters a group automatically stands. Drafted, not owner-approved: one turn path with every `croffle` tool, the built-in guidance, memory skill, and active skill index; each acting bot's own approval policy, never blanket approval; typed commands after a leading mention for that member; an account and model choice for the addressed bot, removed again by the owner's direction in the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md); schedules delivered in the group as the bot that made them and `/bots` handoffs reporting back as the delegating bot, separate from the visible question of 0054; a fresh session with SOUL, members, and the room transcript but no MEMORY, USER, other documents, or direct chats as context, with explicit tool use still possible and visible; no migration. Open: whether a group may restrict a member below its direct chat policy. Amends 0047 items 10, 12, and 13, 0054 item 5, 0060 items 5 and 7, 0023, 0029, 0031, 0038, 0039, 0040, 0044, 0045, 0053 item 4, 0055 item 5, and 0062 item 8. |
 | Several group members answering at once | proposed | Directed by the owner on 2026-12-20 ([0064](docs/adr/0064-several-group-members-answering-at-once.md)) after group chats felt too passive: `@all` and several leading mentions in one group message, with real concurrent replies chosen over sequential ones. The owner was unsure about messages without a mention. Drafted, not owner-approved: the lead stays the default and invites others with its own leading mentions when the request naturally calls for it, without announcing rules; `@all` exactly lowercase for every member, lead first, with a member named `all` reached by ID; mentions deduplicated in order; an unknown or ambiguous mention anywhere in the prefix refused with `invalid` before storing; one `user` event under the first addressed bot and one `ai_started` per member in one transaction; one live turn per bot as one batch under the single lease and queue, with migration `0031` `sessions.parallel_turns`; independent failures and time limits; Stop stopping the whole batch; one follow-up wave, from the reply to a single-member message only; a typed node command for several members refused; each member using its own saved model order, with any model choice refused, since the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md) also for a single addressed member; no new event or wire field. Open: opting a group out of `@all` or limiting how many answer at once. Amends 0037 items 2, 4, and 5, 0047 items 9 to 11, 0054 items 1 to 3, and 0063 items 3 and 4. Calling members without a mention added, and preferred in the guidance, by the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md). |
 | Every permission in group chats | proposed | Owner direction, 2026-12-29: bots need every permission in group chats too, after one refused to rename itself there. [0290](docs/adr/0290-group-chats-with-every-permission.md) opens renaming, `/secrets`, the signed-in browser, `take_control`, `/friends`, `/history` `recall` and remembered answers to members of a private group. Guests, shared rooms and connected apps stay out. Members may send `/notify` notices to direct chats, but a group gets none (0278, proposed). Open: `/thread`. |
+| Mention any of your bots in any private chat | proposed | Owner direction, 2026-12-29: other bots can be mentioned in a chat they are not part of, and in one-to-one chats too. [0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md) drafts the rest: the guest that answers once without joining, the rules for names, an unknown `@` staying text in one-to-one chats, what a guest sees and may do, the catch-up of the chat's own bot, no learning, and the list in the app. Not tried with a real AI CLI. Open: acceptance, and whether a guest should be easy to add to a group for good. Amends 0047, 0063 and 0064 in part. |
 | Flat Chats, optional folders, and a helper model | proposed | Directed by the owner on 2026-12-22 ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)) because Chats was too complicated and folders inside chats hard to grasp: top-level folders instead of groups, none by default, a button that organizes with a light model such as Luna that also names chats and is changed in Settings under "Other", a list like the tabs of the Aside browser, and a new chat that starts with whom to write to. Owner-approved from the assistant's proposal: one flat list with avatars, pins, dragging, and `×` that archives (an archive icon instead, with the "Undo" notice floating above "Settings", per the owner's correction later that day); no automatic "General" rows; folders of one level across bots; Organize only on request, leaving unrelated and hand-sorted chats alone, with an undo; a draft created by its first message, several bots making a group chat without a form; background titles; and organizing preferably from titles only. Clarified by the owner the same day: groups do not exist outside a conversation, not even in the database; "To" lists single bots only, and choosing several always starts a new independent chat. Drafted, not owner-approved: migrations `0039`, `0040`, and `0048`, `chat_order`, `placed_by_hand`, the changed `folder`, `move`, `reorder`, and `order` shapes, `organize` and `undo_organize`, at most 150 chats and a one-hour undo, how "Confirm organize" is cancelled, grouping in the engine what the helper left out, also when the helper fails (with the shown excerpt of a "New chat"), `GET`/`POST /api/ai/helper` with `ai.helper` and what Automatic picks, titles for group chats, removal of the agent's `/chat`, one "Archived chats" page, and labels and keys. Supersedes in part 0047, 0055, 0057, 0061, and 0066 and amends 0026 and 0056. What Organize sends and which chats it offers is superseded in part by the proposed 0155. Open: turning background titles off, and what becomes of empty folders. |
 | Organize with bounded chat context | proposed | Approved by the owner as a direction on 2026-12-24 ([0155](docs/adr/0155-organize-with-bounded-chat-context.md)): Organize may send the helper model the start of a chat's first message, bot names, and existing folder titles besides titles, and some of the chat's content, which the assistant read as the user's latest messages. Drafted, not owner-approved: that reading, up to 2 latest messages, 200 characters per excerpt, 64 KiB in all, and 8 KiB of folder titles; the messages left out (commands, connected apps' messages, text the secret guard refuses); "New chat" and used "General" chats offered too; one chat enough for an existing folder; a repeated chat keeping its first place; one log line of counts; and migration `0081`. Excerpts may hold personal content and go to another provider than the bot's. Compared only on made-up chats through a different client, not with a real AI CLI through the engine. Supersedes 0074 item 7 in part. Open: whether that reading is what the owner meant, and a setting that keeps Organize to titles. |
 | Organize by chat and folder topics | proposed | Owner-approved direction, 2026-12-26 ([0176](docs/adr/0176-organize-by-chat-and-folder-topics.md)): save and reuse project or topic summaries per chat, consider chats already in folders, and allow useful broader categories. Drafted: extract up to six keywords locally per chat or folder, use only saved chat titles for folder topics, and share the 8 KiB folder budget between titles and keywords. Supersedes 0155 in part. |
@@ -3942,7 +3961,8 @@ These items are not decided. Do not treat any of them as a requirement.
   chats with the same members are independent
   ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md),
   proposed). Leading `@Name`, `@#<id>`, or `@all` **mentions** name the
-  members who answer; without one, the lead answers. Several answer at
+  members, or **guests** (next entry), who answer; without one, the lead or
+  the direct chat's bot answers. Several answer at
   once as one **batch**
   ([0047](docs/adr/0047-chat-explorer-and-group-chats.md),
   [0064](docs/adr/0064-several-group-members-answering-at-once.md),
@@ -3952,6 +3972,10 @@ These items are not decided. Do not treat any of them as a requirement.
   ([0054](docs/adr/0054-one-visible-question-between-group-members.md),
   [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md),
   proposed).
+- **guest**: A bot that the user's message names in a private bot chat it is
+  not part of. It answers that message there and doesn't join. Not a member,
+  and not the guest engine or a guest key of a shared room
+  ([0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md), proposed).
 - **room call**: The agent's `/room call`, with which the bot that alone
   answers a group message brings in other members without a mention (a
   "shadow mention"). They answer after its reply, to the user's message;
