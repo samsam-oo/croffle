@@ -19,6 +19,7 @@ import { ViewerFrame } from "../screen/ViewerFrame";
 import { BrowserViewer } from "./BrowserViewer";
 import {
   MAX_ADDRESS,
+  MAX_SCROLL,
   MAX_TYPE_BYTES,
   byteLength,
   nextZoom,
@@ -33,10 +34,9 @@ import {
 import {
   browserUrl,
   CONNECT_TIMEOUT_MS,
-  FRAME_MS,
-  FRAME_RETRY_MS,
-  MAX_FRAME_FAILURES,
+  MAX_MISSED,
   REPLY_TIMEOUT_MS,
+  SILENCE_MS,
 } from "./session";
 
 /** Not a real key; only used to prove it stays out of URLs. */
@@ -57,6 +57,8 @@ const EMPTY = {
     { index: 1, title: "Other", active: false },
   ],
 };
+
+const PICTURES = new Set(["watch", "pause", "shown"]);
 
 /** A WebSocket the test drives by hand. */
 class FakeSocket {
@@ -97,10 +99,22 @@ class FakeSocket {
     );
   }
 
-  /** The JSON requests sent so far; the view always gives them a `type`. */
-  requests(): { type: string }[] {
+  /** The JSON messages sent so far; the view always gives them a `type`. */
+  messages(): { type: string }[] {
     return this.sent.flatMap((data) =>
       typeof data === "string" ? [JSON.parse(data) as { type: string }] : [],
+    );
+  }
+
+  /** Those that wait for an answer. */
+  requests() {
+    return this.messages().filter(({ type }) => !PICTURES.has(type));
+  }
+
+  /** The types of those about pictures, which nothing answers. */
+  pictures() {
+    return this.messages().flatMap(({ type }) =>
+      PICTURES.has(type) ? [type] : [],
     );
   }
 }
@@ -166,7 +180,7 @@ const field = () =>
   screen.getByLabelText<HTMLTextAreaElement>("Type on the page");
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
-/** Answers the outstanding request, then lets a picture be drawn. */
+/** Delivers a message, such as the answer to the outstanding request. */
 async function reply(socket: FakeSocket, value: unknown) {
   await act(async () => {
     socket.json(value);
@@ -174,16 +188,24 @@ async function reply(socket: FakeSocket, value: unknown) {
   });
 }
 
-/** Answers an outstanding picture request. */
+/** Pushes a picture without waiting until it is drawn. */
+function push(
+  socket: FakeSocket,
+  page: typeof PAGE = PAGE,
+  image: readonly number[] = PNG,
+) {
+  socket.json({ type: "frame", ...page });
+  socket.binary(image);
+}
+
+/** Pushes a picture and has it drawn. */
 async function frame(
   socket: FakeSocket,
   page: typeof PAGE = PAGE,
   image: readonly number[] = PNG,
 ) {
-  expect(socket.requests().at(-1)).toEqual({ type: "frame" });
   await act(async () => {
-    socket.json({ type: "frame", ...page });
-    socket.binary(image);
+    push(socket, page, image);
     await vi.advanceTimersByTimeAsync(0);
   });
 }
@@ -210,18 +232,13 @@ async function control(page: typeof PAGE = PAGE) {
   fireEvent.click(take);
   expect(socket.requests().at(-1)).toEqual({ type: "take" });
   await reply(socket, { type: "ok" });
-  await wait(FRAME_MS);
   await frame(socket, page);
   const from = socket.requests().length;
   return {
     socket,
     view,
-    /** The requests sent since control began, without pictures. */
-    actions: () =>
-      socket
-        .requests()
-        .slice(from)
-        .filter((request) => request.type !== "frame"),
+    /** The requests sent since control began. */
+    actions: () => socket.requests().slice(from),
   };
 }
 
@@ -346,19 +363,96 @@ describe("connection", () => {
     },
   );
 
-  it("asks for one picture at a time, and none while the page is hidden", async () => {
+  it("wants pictures only while the page is visible, and confirms each", async () => {
     const { socket } = await open();
-    await wait(FRAME_MS * 5);
-    expect(socket.requests()).toHaveLength(2);
+    expect(socket.pictures()).toEqual(["watch", "shown"]);
+    await frame(socket);
+    expect(socket.pictures()).toEqual(["watch", "shown", "shown"]);
 
     const visibility = vi.spyOn(document, "visibilityState", "get");
     visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    expect(socket.pictures().at(-1)).toBe("pause");
+    // One that was on its way is confirmed all the same.
     await frame(socket);
-    await wait(FRAME_MS * 5);
-    expect(socket.requests()).toHaveLength(2);
+    expect(socket.pictures().at(-1)).toBe("shown");
     visibility.mockReturnValue("visible");
     fireEvent(document, new Event("visibilitychange"));
-    expect(socket.requests()).toHaveLength(3);
+    expect(socket.pictures().at(-1)).toBe("watch");
+  });
+
+  it("asks for none when it is opened hidden", () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    render(<Host />);
+    const socket = lastSocket();
+    act(() => {
+      socket.binary(new TextEncoder().encode("ready"));
+    });
+    expect(socket.messages()).toEqual([]);
+  });
+
+  it("skips to the latest picture while one is drawn, confirming all", async () => {
+    const { socket } = await open();
+    const drawn = vi.mocked(createImageBitmap);
+    const picture = { width: 1000, height: 500, close: () => undefined };
+    let finish: (() => void) | undefined;
+    drawn.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => {
+            resolve(picture);
+          };
+        }),
+    );
+    drawn.mockClear();
+    const before = socket.pictures().length;
+    const later = { ...PAGE, url: "https://example.com/later" };
+    await act(async () => {
+      push(socket);
+      push(socket);
+      push(socket, later);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // The second is confirmed though it is never drawn.
+    expect(drawn).toHaveBeenCalledTimes(1);
+    expect(socket.pictures().slice(before)).toEqual(["shown"]);
+    await act(async () => {
+      finish?.();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(drawn).toHaveBeenCalledTimes(2);
+    expect(socket.pictures().slice(before)).toEqual([
+      "shown",
+      "shown",
+      "shown",
+    ]);
+    expect(screen.getByLabelText("Address")).toHaveValue(later.url);
+  });
+
+  it("shows a new address and new tabs without a new picture", async () => {
+    const { socket } = await open();
+    const before = socket.messages().length;
+    await reply(socket, {
+      type: "page",
+      ...PAGE,
+      url: "https://example.com/a",
+    });
+    expect(screen.getByLabelText("Address")).toHaveValue(
+      "https://example.com/a",
+    );
+    expect(socket.messages()).toHaveLength(before);
+  });
+
+  it("stays live on a page that does not change, but not without the engine", async () => {
+    const { socket } = await open();
+    for (let turn = 0; turn < 3; turn += 1) {
+      await wait(SILENCE_MS - 1);
+      await reply(socket, { type: "alive" });
+    }
+    expect(screen.getByRole("status")).toHaveTextContent("Live");
+    await wait(SILENCE_MS);
+    expect(socket.closed).toBe(true);
+    expect(screen.getByRole("alert")).toHaveTextContent("was lost");
   });
 
   it("explains a refusal and reconnects only on request, view only", async () => {
@@ -393,23 +487,34 @@ describe("connection", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("did not answer");
   });
 
-  it("keeps trying while the node is busy but not while the browser fails", async () => {
+  it("waits for a busy node and a restarting browser, but not forever", async () => {
     const { socket } = await open();
-    await wait(FRAME_MS);
-    for (let turn = 0; turn < MAX_FRAME_FAILURES + 2; turn += 1) {
-      await reply(socket, { type: "error", code: "limited" });
-      await wait(FRAME_RETRY_MS);
+    for (let turn = 0; turn < MAX_MISSED + 2; turn += 1) {
+      await reply(socket, { type: "missed", code: "limited" });
     }
-    expect(socket.closed).toBe(false);
+    expect(screen.getByRole("alert")).toHaveTextContent("The node is busy");
     await frame(socket);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
-    await wait(FRAME_MS);
-    for (let turn = 0; turn < MAX_FRAME_FAILURES; turn += 1) {
-      await reply(socket, { type: "error", code: "unavailable" });
-      await wait(FRAME_RETRY_MS);
+    // A single miss is not worth a word.
+    await reply(socket, { type: "missed", code: "unavailable" });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    for (let turn = 1; turn < MAX_MISSED - 1; turn += 1) {
+      await reply(socket, { type: "missed", code: "unavailable" });
     }
+    expect(screen.getByRole("alert")).toHaveTextContent("Trying again");
+    expect(socket.closed).toBe(false);
+    await reply(socket, { type: "missed", code: "unavailable" });
     expect(socket.closed).toBe(true);
+  });
+
+  it("explains a refusal that comes instead of an announced picture", async () => {
+    const { socket } = await open();
+    act(() => {
+      socket.json({ type: "frame", ...PAGE });
+      socket.json({ type: "error", code: "unauthorized" });
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("no longer paired");
   });
 
   it("closes on unmount and for another bot", async () => {
@@ -442,7 +547,7 @@ describe("size", () => {
     expect(surface()).toBe(picture);
     expect(FakeSocket.instances).toHaveLength(1);
     expect(socket.closed).toBe(false);
-    expect(socket.requests()).toEqual([{ type: "frame" }]);
+    expect(socket.requests()).toEqual([]);
   });
 
   it("sends the page nothing and keeps the picture while it is resized", async () => {
@@ -511,10 +616,7 @@ describe("size", () => {
     fireEvent.click(button("Expand screen"));
     expect(button("Take control")).toBeEnabled();
     poke();
-    expect(socket.requests().slice(1)).toEqual([
-      { type: "take" },
-      { type: "release" },
-    ]);
+    expect(socket.requests()).toEqual([{ type: "take" }, { type: "release" }]);
   });
 
   it("sends nothing for a drag that moves the view", async () => {
@@ -526,7 +628,7 @@ describe("size", () => {
     fireEvent.pointerUp(picture, { ...at, clientX: 60, clientY: 200 });
     fireEvent.click(picture, { detail: 1 });
     fireEvent.keyDown(picture, { key: "ArrowDown" });
-    expect(socket.requests()).toEqual([{ type: "frame" }]);
+    expect(socket.requests()).toEqual([]);
     // The click that ended the drag did not expand it.
     expect(button("Expand screen")).toBe(picture);
     expect(FakeSocket.instances).toHaveLength(1);
@@ -565,13 +667,10 @@ describe("control", () => {
     await reply(socket, { type: "ok" });
     // The picture is still the one from before the bot stopped.
     click(100, 200);
-    await wait(FRAME_MS);
     await frame(socket);
     click(100, 200);
     expect(socket.requests()).toEqual([
-      { type: "frame" },
       { type: "take" },
-      { type: "frame" },
       { type: "pointer", x: 200, y: 150 },
     ]);
   });
@@ -620,10 +719,7 @@ describe("control", () => {
     fireEvent.click(button("Take control"));
     fireEvent.click(button("Cancel takeover"));
     await reply(socket, { type: "ok" });
-    expect(socket.requests().slice(1)).toEqual([
-      { type: "take" },
-      { type: "release" },
-    ]);
+    expect(socket.requests()).toEqual([{ type: "take" }, { type: "release" }]);
   });
 
   it("drops the rest and says so when an action fails or control is lost", async () => {
@@ -633,7 +729,6 @@ describe("control", () => {
     await reply(socket, { type: "error", code: "unavailable" });
     expect(screen.getByRole("alert")).toHaveTextContent("could not do that");
     expect(button("Return control")).toBeInTheDocument();
-    await wait(FRAME_MS);
     await frame(socket);
 
     fireEvent.keyDown(field(), { key: "Home" });
@@ -649,7 +744,12 @@ describe("control", () => {
   it("closes the connection, which returns control, when no reply comes", async () => {
     const { socket } = await control();
     fireEvent.keyDown(field(), { key: "Tab" });
-    await wait(REPLY_TIMEOUT_MS);
+    // The engine is there, and so are pictures, but no answer.
+    for (let time = 0; time < REPLY_TIMEOUT_MS; time += 10_000) {
+      expect(socket.closed).toBe(false);
+      await frame(socket);
+      await wait(10_000);
+    }
     expect(socket.closed).toBe(true);
     expect(button("Reconnect")).toBeEnabled();
   });
@@ -664,7 +764,7 @@ describe("control", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(why);
     expect(button("Take control")).toBeEnabled();
     poke();
-    expect(socket.requests().slice(1)).toEqual([{ type: "take" }]);
+    expect(socket.requests()).toEqual([{ type: "take" }]);
     expect(socket.closed).toBe(false);
   });
 
@@ -678,7 +778,7 @@ describe("control", () => {
       screen.queryByRole("button", { name: /take/i }),
     ).not.toBeInTheDocument();
     poke();
-    expect(socket.requests().slice(1)).toEqual([{ type: "take" }]);
+    expect(socket.requests()).toEqual([{ type: "take" }]);
 
     // The next connection starts without it.
     fireEvent.click(button("Reconnect"));
@@ -695,10 +795,81 @@ describe("input", () => {
     await reply(socket, { type: "ok" });
     click(100, 200);
     expect(actions()).toEqual([{ type: "tab", index: 1 }]);
-    await wait(FRAME_MS);
     await frame(socket);
     click(100, 200);
     expect(actions()).toHaveLength(2);
+  });
+
+  it("shows pictures while an action runs, and clicks on none of them", async () => {
+    const { socket, actions } = await control();
+    fireEvent.click(button("Reload"));
+    const loading = { ...PAGE, url: "https://example.com/loading" };
+    await frame(socket, loading);
+    expect(screen.getByLabelText("Address")).toHaveValue(loading.url);
+    expect(screen.getByText("Waiting for the page")).toBeInTheDocument();
+    click(100, 200);
+    expect(actions()).toEqual([{ type: "reload" }]);
+
+    await reply(socket, { type: "ok" });
+    click(100, 200);
+    expect(actions()).toHaveLength(1);
+    // The first one from after it is enough.
+    await frame(socket);
+    expect(screen.getByText("You have control")).toBeInTheDocument();
+    click(100, 200);
+    expect(actions()).toHaveLength(2);
+  });
+
+  it("does not take a picture still being drawn for one after the action", async () => {
+    const { socket, actions } = await control();
+    let finish: (() => void) | undefined;
+    vi.mocked(createImageBitmap).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => {
+            resolve({ width: 1000, height: 500, close: () => undefined });
+          };
+        }),
+    );
+    await frame(socket);
+    fireEvent.click(button("Back"));
+    await reply(socket, { type: "ok" });
+    await act(async () => {
+      finish?.();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    click(100, 200);
+    expect(actions()).toEqual([{ type: "back" }]);
+    // Nor is a new address without a picture.
+    await reply(socket, {
+      type: "page",
+      ...PAGE,
+      url: "https://example.com/a",
+    });
+    click(100, 200);
+    expect(actions()).toHaveLength(1);
+    await frame(socket);
+    click(100, 200);
+    expect(actions()).toHaveLength(2);
+  });
+
+  it("sends input on the same page without waiting for any picture", async () => {
+    const { socket, actions } = await control();
+    // Two pictures that are never drawn do not hold it up.
+    vi.mocked(createImageBitmap).mockReturnValue(new Promise(() => undefined));
+    await frame(socket);
+    await frame(socket);
+    click(100, 200);
+    fireEvent.wheel(surface(), { deltaY: 10 });
+    fireEvent.input(field(), { target: { value: "a" } });
+    for (let turn = 0; turn < 3; turn += 1) {
+      await reply(socket, { type: "ok" });
+    }
+    expect(actions().map(({ type }) => type)).toEqual([
+      "pointer",
+      "scroll",
+      "type",
+    ]);
   });
 
   it("types composed text once, before the click that ended it", async () => {
@@ -735,6 +906,17 @@ describe("input", () => {
       { type: "type", text: "abc" },
       { type: "scroll", delta: 50 },
     ]);
+
+    // However far it was turned, one message scrolls only so much.
+    for (let turn = 0; turn < 3; turn += 1) {
+      fireEvent.wheel(surface(), { deltaY: MAX_SCROLL });
+      await reply(socket, { type: "alive" });
+    }
+    await reply(socket, { type: "ok" });
+    expect(actions().slice(3)).toEqual([
+      { type: "scroll", delta: MAX_SCROLL },
+      { type: "scroll", delta: MAX_SCROLL },
+    ]);
   });
 
   /** Whether the browser around may still zoom on `key`. */
@@ -765,7 +947,6 @@ describe("input", () => {
       { type: "zoom", percent: 75 },
     ]);
     pictures(1707);
-    await wait(FRAME_MS);
     await frame(socket);
     // The next step starts from what the picture shows.
     zoomKeyDown("+");
@@ -786,7 +967,6 @@ describe("input", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "The browser could not do that.",
     );
-    await wait(FRAME_MS);
     await frame(socket);
     expect(button("Return control")).toBeEnabled();
     zoomKeyDown("+");
@@ -881,18 +1061,25 @@ describe("empty tab", () => {
     expect(screen.getByLabelText("Address")).toHaveValue(PAGE.url);
   });
 
+  it("uncovers a page whose picture stays white", async () => {
+    const { socket } = await open(true, EMPTY);
+    expect(start()).toBeInTheDocument();
+    await reply(socket, { type: "page", ...PAGE });
+    expect(start()).not.toBeInTheDocument();
+    await reply(socket, { type: "page", ...EMPTY });
+    expect(start()).toBeInTheDocument();
+  });
+
   it("does not cover what was written to about:blank", async () => {
     const { socket } = await open(true, EMPTY);
     expect(start()).toBeInTheDocument();
 
     marked = true;
-    await wait(FRAME_MS);
     await frame(socket, EMPTY, WRITTEN);
     expect(start()).not.toBeInTheDocument();
     expect(screen.getByLabelText("Address")).toHaveValue(EMPTY.url);
 
     marked = false;
-    await wait(FRAME_MS);
     await frame(socket, EMPTY);
     expect(start()).toBeInTheDocument();
   });
@@ -907,24 +1094,18 @@ describe("empty tab", () => {
     poke();
 
     // The bot goes to the other tab, and back.
-    await wait(FRAME_MS);
     await frame(socket, {
       url: PAGE.url,
       tabs: EMPTY.tabs.map((tab) => ({ ...tab, active: !tab.active })),
     });
     expect(start()).not.toBeInTheDocument();
-    await wait(FRAME_MS);
     await frame(socket, EMPTY);
     expect(start()).toBeInTheDocument();
 
     // The stream is one throughout, and nothing but pictures was asked for.
     expect(surface()).toBe(picture);
     expect(FakeSocket.instances).toHaveLength(1);
-    expect(socket.requests()).toEqual([
-      { type: "frame" },
-      { type: "frame" },
-      { type: "frame" },
-    ]);
+    expect(socket.requests()).toEqual([]);
   });
 
   it("stays through a change of size without asking the browser for anything", async () => {
@@ -936,7 +1117,7 @@ describe("empty tab", () => {
     fireEvent.click(button("Minimize screen"));
     expect(start()).toBeInTheDocument();
     expect(FakeSocket.instances).toHaveLength(1);
-    expect(socket.requests()).toEqual([{ type: "frame" }]);
+    expect(socket.requests()).toEqual([]);
   });
 
   it("gives the page no input, only the address entered", async () => {
@@ -954,7 +1135,6 @@ describe("empty tab", () => {
 
     // What is being entered outlasts the next picture.
     fireEvent.change(address, { target: { value: "example.com/a" } });
-    await wait(FRAME_MS);
     await frame(socket, EMPTY);
     expect(address).toHaveValue("example.com/a");
     fireEvent.click(button("Go"));
@@ -966,7 +1146,6 @@ describe("empty tab", () => {
     poke();
     await reply(socket, { type: "ok" });
     poke();
-    await wait(FRAME_MS);
     await frame(socket);
     expect(start()).not.toBeInTheDocument();
     click(100, 200);
@@ -991,7 +1170,6 @@ describe("empty tab", () => {
     await reply(socket, { type: "ok" });
     expect(start()).toBeInTheDocument();
     poke();
-    await wait(FRAME_MS);
     await frame(socket);
     expect(start()).not.toBeInTheDocument();
     expect(actions()).toEqual([{ type: "tab", index: 1 }]);
@@ -1012,7 +1190,6 @@ describe("empty tab", () => {
         clientY: 200,
       };
       fireEvent.pointerDown(surface(), at);
-      await wait(FRAME_MS);
       await frame(socket, after);
       fireEvent.pointerUp(surface(), at);
       expect(actions()).toEqual([]);

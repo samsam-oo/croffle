@@ -121,7 +121,8 @@ function isWhite(canvas: HTMLCanvasElement): boolean {
  * Draws the pictures of one connection on the canvas of `target` and tells
  * `onBlank` for each whether it is an empty tab: `about:blank` with nothing on
  * it. The pixels are read back only for that address, and only when the
- * picture is not byte for byte the last one looked at.
+ * picture is not byte for byte the last one looked at. A null picture means
+ * that the one drawn is now of the page given.
  */
 function painter(
   target: RefObject<HTMLCanvasElement | null>,
@@ -130,24 +131,34 @@ function painter(
   let seen: { readonly bytes: Uint8Array; readonly blank: boolean } | null =
     null;
   let covered = false;
-  return async (picture: Blob, { url }: BrowserPage) => {
+  return async (picture: Blob | null, { url }: BrowserPage) => {
     // Before it is drawn, so that an empty page never shows in between.
+    const empty = url === BLANK_URL;
     const bytes =
-      url === BLANK_URL ? new Uint8Array(await picture.arrayBuffer()) : null;
+      empty && picture !== null
+        ? new Uint8Array(await picture.arrayBuffer())
+        : null;
     const canvas = target.current;
-    await drawPicture(canvas, picture);
-    if (bytes === null || canvas === null) {
+    if (picture !== null) {
+      await drawPicture(canvas, picture);
+    }
+    if (!empty || canvas === null) {
       covered = false;
       onBlank(false);
       return;
     }
-    if (
-      seen?.bytes.length !== bytes.length ||
-      !seen.bytes.every((byte, index) => byte === bytes[index])
-    ) {
-      seen = { bytes, blank: isWhite(canvas) };
+    let blank: boolean;
+    if (bytes === null) {
+      blank = isWhite(canvas);
+    } else {
+      if (
+        seen?.bytes.length !== bytes.length ||
+        !seen.bytes.every((byte, index) => byte === bytes[index])
+      ) {
+        seen = { bytes, blank: isWhite(canvas) };
+      }
+      ({ blank } = seen);
     }
-    const { blank } = seen;
     if (blank && !covered) {
       // Within the task that drew it, or the white picture may be painted
       // before the start screen covers it.

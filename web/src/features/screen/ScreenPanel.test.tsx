@@ -1084,10 +1084,6 @@ describe("choosing between the computer and the browser", () => {
     await user.click(button("Preview"));
     const first = accept();
     await user.click(button("Expand screen"));
-    // Ends the wait for the first picture, which needs no canvas then.
-    act(() => {
-      first.answer({ type: "error", code: "limited" });
-    });
     await user.click(button("Take control"));
     expect(first.sent.at(-1)).toBe('{"type":"take"}');
     act(() => {
@@ -1326,10 +1322,6 @@ describe("choosing another node while one is shown", () => {
     await user.click(button("Screen"));
     await user.click(button("Preview"));
     const first = accept();
-    // Ends the wait for the first picture, which needs no canvas then.
-    act(() => {
-      first.answer({ type: "error", code: "limited" });
-    });
     await user.click(button("Expand screen"));
     await user.click(button("Take control"));
     act(() => {
@@ -1371,10 +1363,6 @@ describe("choosing by the title of a live browser", () => {
     await user.click(button("Cloud"));
     await user.click(button("Preview"));
     const socket = accept();
-    // Ends the wait for the first picture, which needs no canvas then.
-    act(() => {
-      socket.answer({ type: "error", code: "limited" });
-    });
     return socket;
   }
 
@@ -3657,10 +3645,6 @@ describe("a bot acting on a screen", () => {
       const { receive } = start({ nodes: mixed });
       receive([browses(11, 10, 9)]);
       const socket = accept();
-      // Ends the wait for the first picture, which needs no canvas then.
-      act(() => {
-        socket.answer({ type: "error", code: "limited" });
-      });
       fireEvent.click(button("Expand screen"));
       fireEvent.click(button("Take control"));
       expect(socket.sent.at(-1)).toBe('{"type":"take"}');
@@ -4033,13 +4017,15 @@ describe("a bot acting on a screen", () => {
         const { receive } = start(onDefault);
         receive([browsesDefault(11, 10)]);
         const socket = accept();
-        // An engine that answers, so the connection itself does not time out.
-        act(() => {
-          socket.answer({ type: "error", code: "limited" });
-        });
         fireEvent.click(button("Pin screen"));
         receive([browses(12, 10, 9), event(13, "assistant")]);
-        await wait(LINGER * 2);
+        // An engine that is there, so the connection itself does not end.
+        for (let time = 0; time < LINGER * 2; time += 10_000) {
+          act(() => {
+            socket.answer({ type: "alive" });
+          });
+          await wait(10_000);
+        }
         expect(subject()).toBe("Ada · Default browser");
         expect(FakeSocket.history).toEqual(["+/api/browser/1"]);
       });
@@ -4509,10 +4495,6 @@ describe("the app's window, hidden by closing it", () => {
     await streaming("/api/nodes/9/browser/1");
     const socket = accept();
     await user.click(button("Expand screen"));
-    // Ends the wait for the first picture, which needs no canvas then.
-    act(() => {
-      socket.answer({ type: "error", code: "limited" });
-    });
     await user.click(button("Take control"));
     expect(socket.sent.at(-1)).toBe('{"type":"take"}');
 

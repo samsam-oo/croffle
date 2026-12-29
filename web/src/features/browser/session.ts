@@ -2,10 +2,13 @@
  * Live view of a bot's browser, through the engine socket
  * `GET /api/browser/{bot}` for the default one, or
  * `GET /api/nodes/{id}/browser/{bot}` for the one on a node (ADR 0079). Both
- * speak the same. The device key travels only in the first frame. After the
- * engine's binary `ready` the socket answers one JSON request at a time, so
- * every picture and every input waits for the reply before it: nothing piles
- * up at the engine, and what the user did is never sent twice.
+ * speak the same. The device key travels only in the first frame.
+ *
+ * After the engine's binary `ready` two things go on side by side (ADR 0305).
+ * The engine pushes pictures as the page changes; each is confirmed once drawn,
+ * and it sends no more than a few ahead of that. What the user does is sent one
+ * request at a time, each after the answer to the one before, so nothing piles
+ * up at the engine and nothing is ever sent twice. Neither waits for the other.
  */
 import { fromBinary } from "@bufbuild/protobuf";
 
@@ -22,12 +25,13 @@ import {
 export const CONNECT_TIMEOUT_MS = 15_000;
 /** Time for one reply; taking control waits for the bot's current step. */
 export const REPLY_TIMEOUT_MS = 60_000;
-/** Shortest time from asking for one picture to asking for the next. */
-export const FRAME_MS = 280;
-/** Pause after a picture the browser did not deliver. */
-export const FRAME_RETRY_MS = 2000;
-/** Pictures missed in a row before the view of an unresponsive browser ends. */
-export const MAX_FRAME_FAILURES = 5;
+/** The engine says at least every 2 s that it is there; after this it is not. */
+export const SILENCE_MS = 20_000;
+/**
+ * Looks the browser missed in a row before the view of an unresponsive one
+ * ends. The engine pauses between them, 2 s from the third on.
+ */
+export const MAX_MISSED = 10;
 /**
  * Most actions waiting for their turn; text and scrolling are joined, and of
  * several zooms only the last one waits.
@@ -42,6 +46,7 @@ const MAX_REPLY_CHARS = 1024 * 1024;
 const MAX_PICTURE = 4 * 1024 * 1024;
 const MAX_TABS = 1000;
 
+const LOST = "The connection to the browser was lost.";
 const UNEXPECTED = "The engine sent an unexpected reply.";
 const TOO_FAST = "The browser cannot keep up, so the last input was left out.";
 
@@ -67,8 +72,8 @@ export interface BrowserState {
   /** The page of the picture last drawn; null before the first. */
   readonly page: BrowserPage | null;
   /**
-   * The page may have changed since the picture shown, so input aimed at
-   * that picture is refused until the next one.
+   * The picture shown is from before something that made the page another one,
+   * so input aimed at it is refused until a newer one.
    */
   readonly settling: boolean;
   /** What went wrong last without ending the view. */
@@ -97,15 +102,20 @@ export interface BrowserSession {
 }
 
 /** The request whose reply is awaited. */
-type Pending =
-  | { readonly kind: "take" | "release" | "input" }
-  | {
-      readonly kind: "frame";
-      /** Value of `moves` this picture catches up with, or -1 for none. */
-      readonly moves: number;
-      /** The page of the picture that comes next, once announced. */
-      page: BrowserPage | null;
-    };
+interface Pending {
+  readonly kind: "take" | "release" | "input";
+  /** The picture shown says nothing about the page after it. */
+  readonly moves: boolean;
+}
+
+/** What is to be drawn next. */
+interface Upcoming {
+  /** Null when only the page's address or tabs changed. */
+  readonly picture: Blob | null;
+  readonly page: BrowserPage;
+  /** The value of `moves` it catches up with, or -1 for none. */
+  readonly moves: number;
+}
 
 /** Actions that do not depend on the picture shown. */
 const LEAVES: Partial<Record<BrowserAction["type"], true>> = {
@@ -194,9 +204,9 @@ function object(value: unknown): Record<string, unknown> | null {
 }
 
 type Reply =
-  | { readonly type: "ok" }
-  | { readonly type: "error"; readonly code: string }
-  | { readonly type: "frame"; readonly page: BrowserPage };
+  | { readonly type: "ok" | "alive" }
+  | { readonly type: "error" | "missed"; readonly code: string }
+  | { readonly type: "frame" | "page"; readonly page: BrowserPage };
 
 function parseReply(text: string): Reply | null {
   if (text.length > MAX_REPLY_CHARS) {
@@ -208,16 +218,20 @@ function parseReply(text: string): Reply | null {
   } catch {
     return null;
   }
-  switch (value?.["type"]) {
+  const type = value?.["type"];
+  switch (type) {
     case "ok":
-      return { type: "ok" };
-    case "error": {
-      const code = value["code"];
-      return typeof code === "string" ? { type: "error", code } : null;
+    case "alive":
+      return { type };
+    case "error":
+    case "missed": {
+      const code = value?.["code"];
+      return typeof code === "string" ? { type, code } : null;
     }
-    case "frame": {
-      const url = value["url"];
-      const list = value["tabs"];
+    case "frame":
+    case "page": {
+      const url = value?.["url"];
+      const list = value?.["tabs"];
       if (
         typeof url !== "string" ||
         !Array.isArray(list) ||
@@ -242,7 +256,7 @@ function parseReply(text: string): Reply | null {
         }
         tabs.push({ index, title, active });
       }
-      return { type: "frame", page: { url, tabs } };
+      return { type, page: { url, tabs } };
     }
     default:
       return null;
@@ -251,10 +265,11 @@ function parseReply(text: string): Reply | null {
 
 /**
  * Opens the browser of `botId` on `nodeId`, or its default browser for null,
- * view only until `setControl`. Each picture goes to `draw` with its page, and
- * the next is asked for only once that settled. Every change goes to `onState`
- * until the view fails or `close` is called; a view that ended is never
- * resumed.
+ * view only until `setControl`. Pictures go to `draw` with their page, one at a
+ * time and only the latest; null instead of one means that it still holds and
+ * only the page's address or tabs changed. None come while the document is
+ * hidden. Every change goes to `onState` until the view fails or `close` is
+ * called; a view that ended is never resumed.
  */
 export function openBrowser({
   nodeId,
@@ -267,7 +282,7 @@ export function openBrowser({
   readonly nodeId: number | null;
   readonly botId: bigint;
   readonly deviceKey: string;
-  readonly draw: (picture: Blob, page: BrowserPage) => Promise<void>;
+  readonly draw: (picture: Blob | null, page: BrowserPage) => Promise<void>;
   readonly onState: (state: BrowserState) => void;
   readonly base?: string;
 }): BrowserSession {
@@ -280,14 +295,18 @@ export function openBrowser({
   let waiting: BrowserAction[] = [];
   /** Counts what may have replaced the page shown. */
   let moves = 0;
-  let frameDue = true;
+  /** The page of the picture that comes next, once announced. */
+  let announced: BrowserPage | null = null;
+  let upcoming: Upcoming | null = null;
+  let drawing = false;
+  /** The engine was asked for pictures. */
+  let watching = false;
   let missed = 0;
-  /** The last request was input, so a due picture goes first. */
-  let afterInput = false;
   /** The notice is about pictures, so the next one clears it. */
-  let frameNotice = false;
-  let lastPage = "";
-  let frameTimer: number | undefined;
+  let missNotice = false;
+  /** The page last announced, which is not parsed again while it stays. */
+  let last: { readonly text: string; readonly page: BrowserPage } | null = null;
+  let silenceTimer: number | undefined;
   let replyTimer: number | undefined;
 
   const socket = new WebSocket(browserUrl(nodeId, botId, base), PROTOCOL);
@@ -322,9 +341,10 @@ export function openBrowser({
   const stop = () => {
     closed = true;
     waiting = [];
-    window.clearTimeout(frameTimer);
+    upcoming = null;
+    window.clearTimeout(silenceTimer);
     window.clearTimeout(replyTimer);
-    document.removeEventListener("visibilitychange", pump);
+    document.removeEventListener("visibilitychange", watch);
     socket.onopen = null;
     socket.onmessage = null;
     socket.onclose = null;
@@ -355,24 +375,35 @@ export function openBrowser({
     }, ms);
   };
 
-  const ask = (next: Pending, message: object) => {
-    pending = next;
-    afterInput = next.kind === "input";
-    expectReply(REPLY_TIMEOUT_MS, "The browser stopped answering.");
+  const tell = (message: object) => {
     socket.send(JSON.stringify(message));
   };
 
-  const scheduleFrame = (ms: number) => {
-    frameDue = false;
-    window.clearTimeout(frameTimer);
-    frameTimer = window.setTimeout(() => {
-      frameDue = true;
-      pump();
-    }, ms);
+  const ask = (next: Pending, message: object) => {
+    pending = next;
+    expectReply(REPLY_TIMEOUT_MS, "The browser stopped answering.");
+    tell(message);
+  };
+
+  /** Has the engine send pictures just while they can be seen. */
+  function watch() {
+    const wanted = document.visibilityState !== "hidden";
+    if (state.phase === "live" && wanted !== watching) {
+      watching = wanted;
+      tell({ type: wanted ? "watch" : "pause" });
+    }
+  }
+
+  /** Any message shows that the engine is there. */
+  const heard = () => {
+    window.clearTimeout(silenceTimer);
+    silenceTimer = window.setTimeout(() => {
+      fail(LOST);
+    }, SILENCE_MS);
   };
 
   /** Sends the next request once the last one was answered. */
-  function pump() {
+  const pump = () => {
     if (closed || state.phase !== "live" || pending !== null) {
       return;
     }
@@ -380,37 +411,22 @@ export function openBrowser({
       // Letting go counts from now on, before the engine confirms it.
       held = false;
       const type = wanted ? "take" : "release";
-      ask({ kind: type }, { type });
+      ask({ kind: type, moves: wanted }, { type });
       update();
       return;
     }
-    const wantsFrame = frameDue && document.visibilityState !== "hidden";
-    if (!(wantsFrame && afterInput)) {
-      const action = waiting.shift();
-      if (action !== undefined) {
-        ask({ kind: "input" }, action);
-        return;
-      }
+    const action = waiting.shift();
+    if (action !== undefined) {
+      ask({ kind: "input", moves: MOVES[action.type] === true }, action);
     }
-    if (wantsFrame) {
-      scheduleFrame(FRAME_MS);
-      ask(
-        {
-          kind: "frame",
-          moves: waiting.length === 0 ? moves : -1,
-          page: null,
-        },
-        { type: "frame" },
-      );
-    }
-  }
+  };
 
   const answered = () => {
     pending = null;
     window.clearTimeout(replyTimer);
   };
 
-  /** The page may differ from the picture: wait for the next one. */
+  /** The page may be another than the picture's: wait for a newer one. */
   const unsettle = () => {
     moves += 1;
     update({ settling: true });
@@ -419,14 +435,14 @@ export function openBrowser({
   const accepted = (request: Pending) => {
     if (request.kind === "take") {
       held = true;
-      frameNotice = false;
+      missNotice = false;
       // The bot worked on since the picture shown.
       update({ notice: null });
       unsettle();
     } else if (
       request.kind === "input" &&
       waiting.length === 0 &&
-      !frameNotice
+      !missNotice
     ) {
       update({ notice: null });
     } else {
@@ -442,7 +458,7 @@ export function openBrowser({
     switch (request.kind) {
       case "take":
         wanted = false;
-        frameNotice = false;
+        missNotice = false;
         update({
           notice:
             code === "conflict"
@@ -462,7 +478,7 @@ export function openBrowser({
       case "input":
         // What was still to come relied on this one.
         waiting = [];
-        frameNotice = false;
+        missNotice = false;
         if (code === "conflict") {
           wanted = false;
           held = false;
@@ -477,93 +493,141 @@ export function openBrowser({
           unsettle();
         }
         return;
-      case "frame":
-        missed += 1;
-        // A busy node, unlike a failing browser, is worth any wait.
-        if (code !== "limited" && missed >= MAX_FRAME_FAILURES) {
-          fail("The browser stopped answering.");
-          return;
-        }
-        scheduleFrame(FRAME_RETRY_MS);
-        if (missed > 1) {
-          frameNotice = true;
-          update({
-            notice:
-              code === "limited"
-                ? "The node is busy. Trying again."
-                : "The browser did not answer. Trying again.",
-          });
-        }
-        return;
     }
   };
 
-  const receiveText = (text: string) => {
-    const request = pending;
-    if (request?.kind === "frame" && request.page !== null) {
-      fail(UNEXPECTED);
-      return;
-    }
-    // A page that stays the same is not parsed again.
-    const same = request?.kind === "frame" && text === lastPage;
-    const reply: Reply | null =
-      same && state.page !== null
-        ? { type: "frame", page: state.page }
-        : parseReply(text);
-    if (reply === null) {
-      fail(UNEXPECTED);
-    } else if (reply.type === "frame") {
-      if (request?.kind === "frame") {
-        lastPage = text;
-        request.page = reply.page;
-      } else {
-        fail(UNEXPECTED);
-      }
-    } else if (reply.type === "error") {
-      answered();
-      refused(request, reply.code);
-      pump();
-    } else if (request === null || request.kind === "frame") {
-      fail(UNEXPECTED);
-    } else {
-      answered();
-      accepted(request);
-      pump();
+  /** The browser gave no picture; the engine asks it again by itself. */
+  const miss = (code: string) => {
+    missed += 1;
+    // A busy node, unlike a failing browser, is worth any wait.
+    if (code !== "limited" && missed >= MAX_MISSED) {
+      fail("The browser stopped answering.");
+    } else if (missed > 1) {
+      missNotice = true;
+      update({
+        notice:
+          code === "limited"
+            ? "The node is busy. Trying again."
+            : "The browser did not answer. Trying again.",
+      });
     }
   };
 
-  const receivePicture = (data: ArrayBuffer) => {
-    const request = pending;
-    if (request?.kind !== "frame" || request.page === null) {
-      const code = refusalCode(data);
-      fail(code === null ? UNEXPECTED : refusalReason(code, nodeId));
+  /** Draws what is `upcoming`, then what came meanwhile. */
+  const paint = () => {
+    if (drawing || upcoming === null) {
       return;
     }
-    const { page } = request;
-    const image = picture(new Uint8Array(data));
-    if (image === null) {
-      fail(UNEXPECTED);
-      return;
-    }
+    const { picture: image, page, moves: caughtUp } = upcoming;
+    upcoming = null;
+    drawing = true;
     draw(image, page).then(
       () => {
-        if (closed || pending !== request) {
+        drawing = false;
+        if (closed) {
           return;
         }
-        answered();
-        missed = 0;
+        if (image !== null) {
+          tell({ type: "shown" });
+        }
         update({
           page,
-          settling: state.settling && request.moves !== moves,
-          notice: frameNotice ? null : state.notice,
+          settling: state.settling && caughtUp !== moves,
+          notice: missNotice ? null : state.notice,
         });
-        frameNotice = false;
-        pump();
+        missNotice = false;
+        paint();
       },
       () => {
         fail("The browser picture could not be shown.");
       },
     );
+  };
+
+  /** Takes in a picture, or a page whose picture still holds. */
+  const show = (image: Blob | null, page: BrowserPage) => {
+    missed = 0;
+    const skipped = upcoming?.picture ?? null;
+    if (image === null) {
+      // Before the first picture there is nothing it could be about.
+      if (state.page !== null || drawing) {
+        upcoming = { picture: skipped, page, moves: upcoming?.moves ?? -1 };
+      }
+    } else {
+      if (skipped !== null) {
+        // Never drawn, as this one is newer, but the engine counts them.
+        tell({ type: "shown" });
+      }
+      // After the answer to what moved the page, the engine sends only
+      // pictures from after it.
+      const behind =
+        pending?.moves === true ||
+        waiting.some(({ type }) => MOVES[type] === true);
+      upcoming = { picture: image, page, moves: behind ? -1 : moves };
+    }
+    paint();
+  };
+
+  const receiveText = (text: string) => {
+    const reply: Reply | null =
+      last?.text === text
+        ? { type: "frame", page: last.page }
+        : parseReply(text);
+    if (reply === null) {
+      fail(UNEXPECTED);
+      return;
+    }
+    if (announced !== null) {
+      // The connection may end before the picture that was announced.
+      fail(
+        reply.type === "error" ? refusalReason(reply.code, nodeId) : UNEXPECTED,
+      );
+      return;
+    }
+    const request = pending;
+    switch (reply.type) {
+      case "alive":
+        return;
+      case "frame":
+        last = { text, page: reply.page };
+        announced = reply.page;
+        return;
+      case "page":
+        show(null, reply.page);
+        return;
+      case "missed":
+        miss(reply.code);
+        return;
+      case "error":
+        answered();
+        refused(request, reply.code);
+        pump();
+        return;
+      case "ok":
+        if (request === null) {
+          fail(UNEXPECTED);
+          return;
+        }
+        answered();
+        accepted(request);
+        pump();
+    }
+  };
+
+  const receivePicture = (data: ArrayBuffer) => {
+    if (announced === null) {
+      const code = refusalCode(data);
+      fail(code === null ? UNEXPECTED : refusalReason(code, nodeId));
+      return;
+    }
+    const image = picture(new Uint8Array(data));
+    if (image === null) {
+      fail(UNEXPECTED);
+      return;
+    }
+    const page = announced;
+    announced = null;
+    show(image, page);
   };
 
   const receiveReady = (data: unknown) => {
@@ -574,7 +638,8 @@ export function openBrowser({
     if (new TextDecoder().decode(data.slice(0, 6)) === "ready") {
       window.clearTimeout(replyTimer);
       update({ phase: "live" });
-      pump();
+      heard();
+      watch();
       return;
     }
     const code = refusalCode(data);
@@ -582,7 +647,7 @@ export function openBrowser({
   };
 
   expectReply(CONNECT_TIMEOUT_MS, "The engine did not answer.");
-  document.addEventListener("visibilitychange", pump);
+  document.addEventListener("visibilitychange", watch);
   socket.onopen = () => {
     socket.send(authenticateFrame(deviceKey, 0n));
   };
@@ -590,7 +655,10 @@ export function openBrowser({
     const { data } = event;
     if (state.phase !== "live") {
       receiveReady(data);
-    } else if (typeof data === "string") {
+      return;
+    }
+    heard();
+    if (typeof data === "string") {
       receiveText(data);
     } else if (data instanceof ArrayBuffer) {
       receivePicture(data);
@@ -601,7 +669,7 @@ export function openBrowser({
   socket.onclose = () => {
     fail(
       state.phase === "live"
-        ? "The connection to the browser was lost."
+        ? LOST
         : "The engine closed the browser connection.",
     );
   };
@@ -620,7 +688,7 @@ export function openBrowser({
       wanted = next;
       waiting = [];
       if (next) {
-        frameNotice = false;
+        missNotice = false;
         update({ notice: null });
       } else {
         update({ settling: false });
@@ -663,7 +731,7 @@ export function openBrowser({
           waiting.push({ type: "scroll", delta });
         }
       } else if (waiting.length >= MAX_WAITING) {
-        frameNotice = false;
+        missNotice = false;
         update({ notice: TOO_FAST });
         return false;
       } else {
