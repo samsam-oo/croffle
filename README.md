@@ -1151,6 +1151,8 @@ like tabs, in an order you set and your devices share (proposed
   with no chat open, it starts with the bot you used last. **To** opens
   the list of friends and bots with the draft's bots checked. **Add people**
   at the end of the **To** row opens the same list with nothing checked.
+  With two or more bots, [Tab](#keyboard-shortcuts) in the message changes
+  the one bot under **To** and keeps what you wrote.
   On a phone, both open a sheet at the bottom. Choose **Selected** to see
   just the friends and bots you checked and uncheck any you don't want.
   You write the first message at the bottom of the screen,
@@ -2260,6 +2262,7 @@ still asks first.
 | Open Settings | ⌘, | Ctrl+, |
 | Search chats | ⌘K | Ctrl+K |
 | New chat | ⌘N or ⇧⌘O | Ctrl+N or Ctrl+Shift+O |
+| Next or previous bot, in the message of a new chat | Tab or ⇧Tab | Tab or Shift+Tab |
 | Search settings, inside Settings | ⌘F or Ctrl+F | Ctrl+F or ⌘F |
 | Bold | ⌘B | Ctrl+B |
 | Italic | ⌘I | Ctrl+I |
@@ -2279,6 +2282,10 @@ only while you point at it, and neither on a touch screen.
   open, or while you type in another field. "New chat" also needs its
   button to be available.
 - The five formatting shortcuts work only in the message field.
+- Tab changes the bot only in a new private chat to a single bot, and only
+  if you have others. To leave the message field by keyboard there, press
+  Esc and then Tab (proposed
+  [ADR 0298](docs/adr/0298-tab-changes-the-bot-of-a-new-chat.md)).
 - Esc stops the reply in the open chat from the message field, from the
   messages, or with nothing focused. If suggestions, a menu, or a dialog is
   open, it closes that first.
