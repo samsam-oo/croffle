@@ -161,15 +161,9 @@ async fn a_command_starts_at_once_and_is_listed_read_and_stopped() {
     );
 
     let mut expected = Vec::new();
-    for label in [
-        "/job start",
-        "/shell command",
-        "/job list",
-        "/job read",
-        "/job stop",
-    ] {
+    for label in ["/job start", ECHO, "/job list", "/job read", "/job stop"] {
         expected.push(entry("ai_tool", 0, device, label));
-        let outcome = if label == "/shell command" {
+        let outcome = if label == ECHO {
             "Command finished"
         } else {
             "ok"

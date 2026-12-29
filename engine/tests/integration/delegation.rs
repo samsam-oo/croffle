@@ -26,7 +26,7 @@ const RESUMED: &str = "Resumed after a restart.\n\n";
 /// Reply of a fake that ran its tool calls, and of one on `bravo` that
 /// just answers.
 const HANDED_ON: &str = "tools done";
-const BRAVO_REPLY: &str = "Hello from bravoBye.";
+const BRAVO_REPLY: &str = "Hello from bravo\n\nBye.";
 
 /// The bots of a line with their chats; Scout and Ranger answer on the
 /// `bravo` account, Scribe and the user's bot on `alpha`.
@@ -194,7 +194,11 @@ async fn a_cut_job_and_a_cut_report_run_once_more() {
     let reports = texts(&env, env.session, "report").await;
     assert_eq!(reports.len(), 2);
     assert_eq!(reports[1], format!("{RESUMED}{}", reports[0]));
-    assert!(reports[0].contains(&quoted(BRAVO_REPLY)), "{}", reports[0]);
+    assert!(
+        reports[0].ends_with(quoted(BRAVO_REPLY).trim_end()),
+        "{}",
+        reports[0]
+    );
     let prompt = prompt_of(&env, "alpha");
     framed(&prompt, &reports[1]);
     assert!(prompt.contains("may already have taken effect"), "{prompt}");
@@ -608,7 +612,11 @@ async fn a_restart_does_not_repeat_a_job_that_waits() {
     replies(&env, TOKEN_A).await;
     let report = texts(&env, env.session, "report").await;
     assert_eq!(report.len(), 1);
-    assert!(report[0].contains(&quoted(BRAVO_REPLY)), "{}", report[0]);
+    assert!(
+        report[0].ends_with(quoted(BRAVO_REPLY).trim_end()),
+        "{}",
+        report[0]
+    );
     assert_eq!(state(&env, root, scout).await, "done");
     assert_eq!(texts(&env, scout_session, "assignment").await.len(), 1);
     assert_eq!(pass(&env).await, 0);

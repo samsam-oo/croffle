@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::handoffs::{add_bot, bravo_account, choose, events_in, prompt_of, send_in, wait_in};
-use super::{Env, joined, kinds};
+use super::{Env, joined, kinds, wait_runs};
 use crate::fakes::{TOKEN_A, TOKEN_B};
 use crate::support::request;
 
@@ -853,6 +853,8 @@ async fn a_waking_notice_runs_once_when_the_chat_is_free() {
     let mark = env.latest().await;
     let user = send_in(&env, target, "Build the billing client.");
     wait_in(&env, target, mark, "ai_started").await;
+    // The turn takes the notices of its chat between that event and its CLI.
+    wait_runs(&env, 1).await;
     let source = started(&env, (env.bot, env.session), "user").await;
     call(&env, source, &send(target, "A plain fact."))
         .await
