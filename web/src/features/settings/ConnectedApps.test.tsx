@@ -233,7 +233,7 @@ describe("connected apps of a bot", () => {
     engine.url = null;
     show();
     expect(
-      await screen.findByText("Open croffle over https:// to connect an app."),
+      await screen.findByText("Open Croffle over https:// to connect an app."),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Copy URL" }),

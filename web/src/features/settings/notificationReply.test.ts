@@ -115,7 +115,7 @@ it.each(["0", "inbox"])(
     ]) {
       await expect(
         sendNotificationResponse(engine(), target, response, () => true),
-      ).rejects.toThrow("Open croffle to review this request.");
+      ).rejects.toThrow("Open Croffle to review this request.");
     }
     expect(fetch).not.toHaveBeenCalled();
     expectNothingSent();

@@ -2322,7 +2322,7 @@ describe("connected accounts", () => {
       screen.getByText(/Gmail still trusts Composio/u),
     ).toBeInTheDocument();
     await user.click(
-      screen.getByRole("button", { name: "Remove from croffle" }),
+      screen.getByRole("button", { name: "Remove from Croffle" }),
     );
     await waitFor(() => {
       expect(
@@ -2364,7 +2364,7 @@ describe("connected accounts", () => {
     expect(
       work.queryByRole("button", { name: "Remove and revoke access" }),
     ).toBeNull();
-    await user.click(work.getByRole("button", { name: "Remove from croffle" }));
+    await user.click(work.getByRole("button", { name: "Remove from Croffle" }));
     await waitFor(() => {
       expect(
         screen.queryByRole("group", { name: "Account Gmail · Work" }),
@@ -2770,7 +2770,7 @@ describe("connected accounts on phones", () => {
     expect(sent("disconnect")).toEqual([]);
     await choose(user, "Forget", "Gmail · Work");
     await user.click(
-      sheet.getByRole("button", { name: "Remove from croffle" }),
+      sheet.getByRole("button", { name: "Remove from Croffle" }),
     );
     expect(await screen.findByText("No app accounts yet.")).toBeInTheDocument();
     await expectList();

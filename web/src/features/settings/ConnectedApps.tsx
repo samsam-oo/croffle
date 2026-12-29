@@ -753,7 +753,7 @@ export function ConnectedApps({
             label="MCP server URL"
             description={
               url === null ? (
-                "Open croffle over https:// to connect an app."
+                "Open Croffle over https:// to connect an app."
               ) : (
                 <>
                   <code className="break-all text-foreground select-all">

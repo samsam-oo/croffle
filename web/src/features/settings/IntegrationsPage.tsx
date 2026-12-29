@@ -230,7 +230,7 @@ function Disconnect({
             onDisconnect(false);
           }}
         >
-          Remove from croffle
+          Remove from Croffle
         </Button>
         <Button ref={keep} variant="outline" size="sm" onClick={onKeep}>
           Keep
@@ -1085,7 +1085,7 @@ export function IntegrationsPage({
           });
         }
         if (!revoke) {
-          setNote(`Removed ${name} from croffle.`);
+          setNote(`Removed ${name} from Croffle.`);
         } else if (!deleted) {
           patch(account.id, { status: "revocation_failed", botIds: [] });
           setFailure({
