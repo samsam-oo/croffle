@@ -5,7 +5,6 @@ import {
   Button,
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -95,9 +94,7 @@ export function ProfileEditor({
     try {
       setPhoto(await profilePhoto(file));
     } catch {
-      setError(
-        "Could not use that photo. Choose a JPEG, PNG or WebP up to 16 MB.",
-      );
+      setError("Choose a JPEG, PNG or WebP up to 16 MB.");
     } finally {
       setBusy(null);
     }
@@ -184,11 +181,7 @@ export function ProfileEditor({
               <Camera aria-hidden="true" className="size-4" />
               {busy === "photo" ? "Preparing…" : "Change photo"}
             </Button>
-            {photo === "" ? (
-              <p className="text-xs text-muted-foreground">
-                Generated from the bot’s name
-              </p>
-            ) : (
+            {photo !== "" && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -235,7 +228,6 @@ export function ProfileEditor({
             autoComplete="off"
             value={bio}
             readOnly={busy === "save" || busy === "reload"}
-            placeholder="A short introduction"
             aria-invalid={bioSize > 160}
             aria-describedby={`${bioId}-count`}
             onChange={(event) => {
@@ -262,29 +254,23 @@ export function ProfileEditor({
             rows={6}
             className="max-h-full"
             readOnly={busy === "save" || busy === "reload"}
-            placeholder="Describe what this bot does and how it should respond."
             aria-invalid={soulSize > MAX_DOCUMENT_BYTES}
-            aria-describedby={`${soulId}-hint`}
+            aria-describedby={`${soulId}-count`}
             onChange={(event) => {
               setSoul(event.target.value);
             }}
           />
           <p
-            id={`${soulId}-hint`}
-            className="
-              flex flex-wrap justify-between gap-2 text-xs text-muted-foreground
-            "
+            id={`${soulId}-count`}
+            className={cn(
+              "text-right text-xs tabular-nums",
+              soulSize > MAX_DOCUMENT_BYTES
+                ? "text-destructive"
+                : "text-muted-foreground",
+            )}
           >
-            <span>Guides this bot in every chat.</span>
-            <span
-              className={cn(
-                "tabular-nums",
-                soulSize > MAX_DOCUMENT_BYTES && "text-destructive",
-              )}
-            >
-              {soulSize.toLocaleString()} /{" "}
-              {MAX_DOCUMENT_BYTES.toLocaleString()} bytes
-            </span>
+            {soulSize.toLocaleString()} / {MAX_DOCUMENT_BYTES.toLocaleString()}{" "}
+            bytes
           </p>
         </div>
       </div>
@@ -328,12 +314,9 @@ export function ProfileEditor({
         </div>
       </div>
       <Dialog open={discard} onOpenChange={setDiscard}>
-        <DialogContent>
+        <DialogContent aria-describedby={undefined}>
           <DialogHeader>
             <DialogTitle>Discard changes?</DialogTitle>
-            <DialogDescription>
-              Changes to this bot’s profile haven’t been saved.
-            </DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button

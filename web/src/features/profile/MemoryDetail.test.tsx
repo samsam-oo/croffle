@@ -165,7 +165,7 @@ describe("memory detail", () => {
     },
   );
 
-  it("warns about all bots, keeps the shared memory on cancel and only clears the reviewed version", async () => {
+  it("keeps the shared memory on cancel and only clears the reviewed version", async () => {
     const writes: Action[] = [];
     const { press, onBack } = open(shared, (action) => {
       if (action.op === "read") return reply(shared);
@@ -173,12 +173,6 @@ describe("memory detail", () => {
       return reply({});
     });
     await press("Forget");
-    expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
-      /all bots on your account/,
-    );
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      /history and source conversations remain/,
-    );
     await press("Cancel");
     expect(writes).toEqual([]);
     await press("Forget");
@@ -203,9 +197,9 @@ describe("memory detail", () => {
   it("shows the full disabled skill and how to shorten it before enabling", async () => {
     const skill = { ...note, skill: true, content: `${"법".repeat(21_845)}!` };
     open(skill, () => reply(skill));
-    expect(
-      await screen.findByText(/ask the bot in a private chat/u),
-    ).toHaveTextContent(/8,192 bytes or less/u);
+    expect(await screen.findByText(/too long to enable/iu)).toHaveTextContent(
+      /8,192 bytes/u,
+    );
     expect(screen.getByRole("tabpanel", { name: "Read" })).toHaveTextContent(
       skill.content,
     );

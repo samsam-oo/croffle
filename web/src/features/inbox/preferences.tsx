@@ -6,7 +6,6 @@ import {
   Choice,
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -84,18 +83,14 @@ const categories = [
   {
     id: "important",
     label: "Important activity",
-    description:
-      "Questions, approvals, mentions, friend requests, shared requests, offers, failures and secure form use, including automatic use.",
   },
   {
     id: "replies",
     label: "Replies",
-    description: "New replies in chats and shared rooms.",
   },
   {
     id: "scheduled",
     label: "Scheduled replies",
-    description: "Replies to scheduled prompts and check-backs.",
   },
 ] as const;
 
@@ -109,11 +104,10 @@ export function NotificationCategories({
     <>
       {value !== null && (
         <SettingsGroup>
-          {categories.map(({ id, label, description }) => (
+          {categories.map(({ id, label }) => (
             <SettingsRow
               key={id}
               label={label}
-              description={description}
               control={
                 <Switch
                   label={label}
@@ -134,21 +128,9 @@ export function NotificationCategories({
 }
 
 const modes = [
-  {
-    mode: "default",
-    label: "Default",
-    detail: "Use this device’s notification settings.",
-  },
-  {
-    mode: "always",
-    label: "Always",
-    detail: "Notify me about all activity in this chat.",
-  },
-  {
-    mode: "muted",
-    label: "Muted",
-    detail: "Keep activity in the Inbox without alerts.",
-  },
+  { mode: "default", label: "Default" },
+  { mode: "always", label: "Always" },
+  { mode: "muted", label: "Muted" },
 ] as const;
 
 interface ChatProps {
@@ -163,13 +145,12 @@ function ChatChoices({ engineKey, chat }: ChatProps) {
     <>
       {value !== null && (
         <div className="flex flex-col gap-2" aria-busy={saving}>
-          {modes.map(({ mode, label, detail }) => (
+          {modes.map(({ mode, label }) => (
             <Choice
               key={mode}
               type="radio"
               name={name}
               label={label}
-              detail={detail}
               checked={(value.chats.get(chat) ?? "default") === mode}
               disabled={saving}
               onCheckedChange={() => {
@@ -192,13 +173,9 @@ export function ChatNotifications(props: ChatProps) {
           <Bell className="size-5" aria-hidden="true" />
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle>Chat notifications</DialogTitle>
-          <DialogDescription>
-            Applies when notifications are on for this device. This chat stays
-            quiet while you’re looking at it or your Inbox.
-          </DialogDescription>
         </DialogHeader>
         <ChatChoices key={props.engineKey} {...props} />
       </DialogContent>

@@ -5,14 +5,12 @@ import {
   Button,
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
 } from "../../ui";
 import {
   CONFIRMED,
-  IDEA_NOTICE,
   LATER_WINDOW,
   STALE_IDEA,
   Suggestions,
@@ -226,10 +224,9 @@ const AvailableIdeas = memo(function AvailableIdeas({
       ) : (
         fallback
       )}
-      <DialogContent>
+      <DialogContent aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle>Ideas</DialogTitle>
-          <DialogDescription>{IDEA_NOTICE}</DialogDescription>
         </DialogHeader>
         <Review
           engineKey={engineKey}

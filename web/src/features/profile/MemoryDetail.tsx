@@ -58,17 +58,11 @@ function Sources({ engine, bot, id, onSource }: Props) {
   if (data === undefined) return <Pending {...result} />;
   if (data.length === 0) {
     return (
-      <p className="text-sm text-muted-foreground">
-        No linked direct chat messages are available.
-      </p>
+      <p className="text-sm text-muted-foreground">No linked chat messages.</p>
     );
   }
   return (
     <section className="flex min-w-0 flex-col gap-2">
-      <p className="text-sm text-muted-foreground">
-        These direct chat messages are linked to the whole document, not to
-        individual facts or versions.
-      </p>
       {data.map(({ cursor, session_id, created_at_ms, preview }) => (
         <Button
           key={cursor}
@@ -402,18 +396,12 @@ function DocumentPage(
                 <Badge variant="secondary">{doc.status}</Badge>
               )}
             </div>
-            {doc.role === "user" && (
-              <p className="text-sm text-muted-foreground">
-                Shared by all bots on your account.
-              </p>
-            )}
             {version === undefined &&
               doc.skill &&
               exceedsBytes(doc.content, MAX_ENABLED_SKILL_BYTES) && (
                 <p className="text-sm text-muted-foreground">
-                  Before enabling this skill, ask the bot in a private chat to
-                  shorten it to {MAX_ENABLED_SKILL_BYTES.toLocaleString()} bytes
-                  or less.
+                  Too long to enable. Shorten it to{" "}
+                  {MAX_ENABLED_SKILL_BYTES.toLocaleString()} bytes.
                 </p>
               )}
           </header>

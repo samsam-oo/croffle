@@ -160,18 +160,13 @@ function DreamIdeas({ engine, bot, profile }: BrowseProps) {
       ) : data === null || expired === expires ? (
         <p className="text-muted-foreground">No ideas in the last 24 hours.</p>
       ) : (
-        <>
-          <ul className="flex flex-col gap-2 wrap-anywhere">
-            {data.ideas.map((idea) => (
-              <li key={idea}>
-                <PlainText text={idea} />
-              </li>
-            ))}
-          </ul>
-          <p className="text-xs text-muted-foreground">
-            Review in Bot settings → Automatic learning.
-          </p>
-        </>
+        <ul className="flex flex-col gap-2 wrap-anywhere">
+          {data.ideas.map((idea) => (
+            <li key={idea}>
+              <PlainText text={idea} />
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );
@@ -202,11 +197,8 @@ export function Overview({
           aria-hidden="true"
           className="size-5 shrink-0 text-muted-foreground"
         />
-        <span className="min-w-0 flex-1">
-          <span className="block text-base font-semibold">About you</span>
-          <span className="font-normal text-muted-foreground">
-            Shared by all your bots
-          </span>
+        <span className="min-w-0 flex-1 text-base font-semibold">
+          About you
         </span>
         <ChevronRight
           aria-hidden="true"

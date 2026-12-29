@@ -462,7 +462,7 @@ export async function listSources(
 export function profileProblem(error: unknown): string {
   switch (error instanceof RequestError ? error.status : 0) {
     case 409:
-      return "This changed since you opened it. Reload the latest version before trying again.";
+      return "This changed since you opened it. Reload before trying again.";
     case 401:
     case 403:
       return "This device no longer has access. Check your connection to the engine.";

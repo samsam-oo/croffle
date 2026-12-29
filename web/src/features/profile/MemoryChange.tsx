@@ -6,14 +6,12 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
   Textarea,
 } from "../../ui";
-import { PlainText } from "../chat/PlainText";
 import { RequestError } from "../connection/http";
 import { Problem } from "../settings/Problem";
 import {
@@ -33,37 +31,6 @@ interface Props {
   readonly doc: Doc;
   /** Forget returns no document; a save or explicit reload replaces it. */
   readonly onDone: (next: Doc | null) => void;
-}
-
-function Scope({ doc, edit }: { readonly doc: Doc; readonly edit: boolean }) {
-  if (doc.role === "user") {
-    return edit
-      ? "Changes to About you apply to all bots on your account."
-      : "This clears About you for all bots on your account, not just this bot. It doesn’t change your name or photo in People.";
-  }
-  if (doc.role === "memory") {
-    return edit
-      ? "This changes only this bot’s core memory."
-      : "This clears this bot’s core memory. Its other documents and your shared profile stay unchanged.";
-  }
-  return edit ? (
-    <>
-      Only the body of{" "}
-      <bdi>
-        <PlainText text={doc.title} />
-      </bdi>{" "}
-      will change. The title, summary and links stay the same.
-    </>
-  ) : (
-    <>
-      This archives{" "}
-      <bdi>
-        <PlainText text={doc.title} />
-      </bdi>{" "}
-      and removes it from this bot’s active memories. It doesn’t erase copies in
-      other documents.
-    </>
-  );
 }
 
 function ChangeDialog({
@@ -159,14 +126,11 @@ function ChangeDialog({
           </Button>
         )}
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle>{edit ? "Edit memory" : `${confirm}?`}</DialogTitle>
-          <DialogDescription className="wrap-anywhere">
-            <Scope doc={doc} edit={edit} />
-          </DialogDescription>
         </DialogHeader>
-        {edit ? (
+        {edit && (
           <label className="flex flex-col gap-2 text-sm font-medium">
             Memory content
             <Textarea
@@ -181,17 +145,11 @@ function ChangeDialog({
               }}
             />
           </label>
-        ) : (
-          <p className="text-sm">
-            Version history and source conversations remain. Bots may learn this
-            information again.
-          </p>
         )}
         <Problem>{error}</Problem>
         {conflict && edit && (
           <p className="text-sm text-muted-foreground">
-            Reloading discards your draft. Copy any changes you want to keep
-            first.
+            Reloading discards your draft.
           </p>
         )}
         <DialogFooter>
