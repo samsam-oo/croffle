@@ -6,6 +6,8 @@ export interface Participant {
   readonly id: number;
   /** In a shared room `id` is a negative mention slot; only our own bot has a local ID. */
   readonly botId?: number | undefined;
+  /** In a shared room, which bot it is, whatever slot it has by now. */
+  readonly key?: string;
   /** Its name as the engine matches it; empty for a bot that is gone. */
   readonly name: string;
   /** What to call it: its name, numbered where several bots share it. */
@@ -392,7 +394,9 @@ export function wireText(
 /**
  * A draft written for the participants `from`, for those of `to`: a mention
  * only the app reads keeps naming the same bot after names or participants
- * changed, and goes when that bot is no longer one of them.
+ * changed, and goes when that bot is no longer one of them. In a shared room
+ * every mention does, and one of a bot that is gone names no one instead: it
+ * must reach neither another bot nor everyone.
  */
 export function carryMentions(
   text: string,
@@ -406,11 +410,18 @@ export function carryMentions(
     text,
     leadingMentions(text, from, draftMentionAt).tokens,
     ({ target, alias }, written) => {
-      if (alias !== true || target === "all") {
+      if (target === "all" || (alias !== true && target.key === undefined)) {
         return written;
       }
-      const now = to.find((participant) => participant.id === target.id);
-      return now === undefined ? "" : mentionOf(now, to);
+      const now = to.find((participant) =>
+        target.key === undefined
+          ? participant.id === target.id
+          : participant.key === target.key,
+      );
+      if (now !== undefined) {
+        return mentionOf(now, to);
+      }
+      return target.key === undefined ? "" : `@"${target.label}"`;
     },
   );
 }

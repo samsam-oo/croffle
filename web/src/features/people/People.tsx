@@ -35,6 +35,7 @@ import {
 import { Contacts, type Destination } from "./Contacts";
 import { Delegation } from "./Delegation";
 import { RoomForm } from "./Forms";
+import { RoomDrafts } from "./drafts";
 import { Inbox, pendingForBot } from "./Inbox";
 import { Room } from "./Room";
 import { roomParticipants } from "./roomMentions";
@@ -111,6 +112,7 @@ interface PeopleView {
   membersNotice: ReactNode;
   back: { label: string; open: () => void } | null;
   review: (id: string) => void;
+  drafts: RoomDrafts;
   setReview: (open: boolean) => void;
   inbox: boolean;
 }
@@ -195,6 +197,7 @@ export function usePeople(
     exposed && !archived ? opened : null,
     engine,
   );
+  const [drafts] = useState(() => new RoomDrafts());
   const [pendingWrite, setPendingWrite] = useState<{
     sendingTo: string | null;
   } | null>(null);
@@ -449,6 +452,7 @@ export function usePeople(
       setInbox(id);
       openThread(id);
     },
+    drafts,
     data: rooms.data,
     domain: federation.failed ? undefined : federation.data,
     back: external ? backToFriends : null,
@@ -701,6 +705,7 @@ export function PeoplePane({
             submit={submit}
             busy={busy}
             posting={people.posting}
+            drafts={people.drafts}
             inbox={people.inbox}
             onReview={people.setReview}
             request={request}

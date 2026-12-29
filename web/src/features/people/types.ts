@@ -2,6 +2,9 @@ import { displayLabels } from "../labels";
 
 export { byteLength as bytes } from "../chat/text";
 
+/** Largest text of a post, a brief or a reply, in bytes of UTF-8. */
+export const MAX_POST_BYTES = 4096;
+
 export interface Profile {
   id: string;
   name: string;

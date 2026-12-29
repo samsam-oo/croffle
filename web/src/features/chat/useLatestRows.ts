@@ -8,7 +8,6 @@ import {
 } from "react";
 
 import { MOVING } from "../../ui";
-import type { Row } from "./rows";
 
 /**
  * Rows a chat opens with, its latest: what a phone shows. They come in while
@@ -28,7 +27,7 @@ const QUIET = 400;
 const INPUTS = ["pointerdown", "pointerup", "touchmove", "wheel", "keydown"];
 
 interface Opened {
-  readonly sessionId: bigint;
+  readonly chat: bigint | string;
   /** The first row shown; null for all of them, undefined before any came. */
   readonly first: string | null | undefined;
   /** The entrance is over. */
@@ -44,9 +43,9 @@ interface Opened {
  * go to any one of them. None joins while the page is in use or a pane slides,
  * so that never waits for them.
  */
-export function useLatestRows(
+export function useLatestRows<Row extends { readonly id: string }>(
   rows: readonly Row[],
-  sessionId: bigint,
+  chat: bigint | string,
   whole: boolean,
 ): {
   readonly shown: readonly Row[];
@@ -54,13 +53,13 @@ export function useLatestRows(
   readonly showEarlier: () => void;
 } {
   const [stored, setOpened] = useState<Opened>({
-    sessionId,
+    chat,
     first: undefined,
     rested: false,
   });
   let opened = stored;
-  if (opened.sessionId !== sessionId) {
-    opened = { sessionId, first: undefined, rested: false };
+  if (opened.chat !== chat) {
+    opened = { chat, first: undefined, rested: false };
   }
   if (whole) {
     if (opened.first !== null) {
@@ -92,11 +91,9 @@ export function useLatestRows(
   const next = start > MORE ? (rows[start - MORE]?.id ?? null) : null;
   const showEarlier = useCallback(() => {
     setOpened((now) =>
-      now.sessionId === sessionId && now.first === first
-        ? { ...now, first: next }
-        : now,
+      now.chat === chat && now.first === first ? { ...now, first: next } : now,
     );
-  }, [sessionId, first, next]);
+  }, [chat, first, next]);
 
   // When the page was last in use, across the joins.
   const used = useRef(Number.NEGATIVE_INFINITY);
@@ -129,7 +126,7 @@ export function useLatestRows(
       }
       startTransition(() => {
         setOpened((now) =>
-          now.sessionId === sessionId && now.first === first
+          now.chat === chat && now.first === first
             ? { ...now, first: next, rested: true }
             : now,
         );
@@ -139,7 +136,7 @@ export function useLatestRows(
     return () => {
       window.clearTimeout(timer);
     };
-  }, [earlier, sessionId, first, next, rested]);
+  }, [earlier, chat, first, next, rested]);
 
   const shown = useMemo(
     () => (start > 0 ? rows.slice(start) : rows),

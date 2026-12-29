@@ -21,6 +21,7 @@ import type { Bot } from "../connection";
 import { useWide } from "../shell/useWide";
 import { handle } from "./address";
 import { Conversation } from "./Conversation";
+import type { RoomDrafts } from "./drafts";
 import { ExpandPicker } from "./ExpandPicker";
 import { Inbox, pendingForBot } from "./Inbox";
 import { ProfileAvatar } from "./ProfileAvatar";
@@ -276,6 +277,7 @@ export function Room({
   onReview,
   request,
   message,
+  drafts,
   submit,
   ...props
 }: RoomProps & {
@@ -290,6 +292,7 @@ export function Room({
   readonly onReview: (open: boolean) => void;
   readonly request?: string | null;
   readonly message?: string | null;
+  readonly drafts?: RoomDrafts;
   readonly submit: Submit;
 }) {
   const { local, pending, busy } = props;
@@ -471,6 +474,7 @@ export function Room({
             {...props}
             peers={thread.authors ?? thread.peers}
             message={message ?? null}
+            drafts={drafts}
             panelLabel={reviewing ? "Private requests" : undefined}
           >
             {reviewing ? (

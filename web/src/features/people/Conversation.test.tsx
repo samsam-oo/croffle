@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { openOptions, pickOption } from "../../test/select";
+import { navigate } from "../shell/navigation";
 import { Conversation } from "./Conversation";
 import { Delegation } from "./Delegation";
 import { Inbox } from "./Inbox";
@@ -139,6 +140,11 @@ function phoneChat(room: Local) {
   };
 }
 
+/** The box that moves as the post with the bubble around `text` arrives. */
+function moving(text: HTMLElement | undefined) {
+  return text?.closest("[aria-keyshortcuts]")?.parentElement ?? null;
+}
+
 describe("Direct bot conversation", () => {
   const direct: Local = {
     ...local,
@@ -207,7 +213,7 @@ describe("Direct bot conversation", () => {
     const { user, log, poll } = phoneChat(multiple);
     await user.type(screen.getByRole("textbox"), "@all Friday?{Enter}");
     const bubble = log.getByText("Friday?");
-    expect(bubble).toHaveClass("max-lg:animate-send-in");
+    expect(moving(bubble)).toHaveClass("motion-safe:animate-send-in");
 
     const messages = [2, 3, 4].map((id) => ({
       ...question,
@@ -220,13 +226,19 @@ describe("Direct bot conversation", () => {
     poll(messages);
     expect(log.getByText("Friday?")).toBe(bubble);
     expect(log.getAllByRole("article")).toHaveLength(1);
-    expect(bubble).toHaveClass("max-lg:animate-send-in");
+    expect(moving(bubble)).toHaveClass("motion-safe:animate-send-in");
     poll([...messages]);
-    expect(bubble).toHaveClass("max-lg:animate-send-in");
-    fireEvent.animationEnd(bubble);
-    expect(bubble).not.toHaveClass("max-lg:animate-send-in");
+    expect(moving(bubble)).toHaveClass("motion-safe:animate-send-in");
+    // What React listens to where there is no `AnimationEvent`, as here.
+    fireEvent(
+      moving(bubble) ?? document.body,
+      new Event("webkitAnimationEnd", { bubbles: true }),
+    );
+    expect(moving(bubble)).not.toHaveClass("motion-safe:animate-send-in");
     poll([...messages]);
-    expect(log.getByText("Friday?")).not.toHaveClass("max-lg:animate-send-in");
+    expect(moving(log.getByText("Friday?"))).not.toHaveClass(
+      "motion-safe:animate-send-in",
+    );
   });
 
   it("never widens an ambiguous or failed direct mention to all bots", async () => {
@@ -1099,9 +1111,16 @@ describe("Shared conversation", () => {
     expect(field).toHaveValue("");
     const sent = log.getByRole("article", { name: "You" });
     const bubble = within(sent).getByText(question.text);
-    expect(bubble).toHaveClass("max-lg:animate-send-in");
-    fireEvent(bubble, new Event("animationcancel", { bubbles: true }));
-    expect(bubble).not.toHaveClass("max-lg:animate-send-in");
+    expect(moving(bubble)).toHaveClass("motion-safe:animate-send-in");
+    // Behind the chat list nothing plays, nor again on the way back.
+    act(() => {
+      navigate("workspace", "list");
+    });
+    expect(moving(bubble)).not.toHaveClass("motion-safe:animate-send-in");
+    act(() => {
+      navigate("workspace", "shared/room", "replace");
+    });
+    expect(moving(bubble)).not.toHaveClass("motion-safe:animate-send-in");
 
     // My bot's own post of the same text is not the one sent.
     const botPost = { ...question, id: "delegated" };
@@ -1115,8 +1134,10 @@ describe("Shared conversation", () => {
     ]);
     expect(log.getByRole("article", { name: "You" })).toBe(sent);
     expect(sent).toContainElement(bubble);
-    expect(bubble).not.toHaveClass("max-lg:animate-send-in");
-    expect(log.getByText("Friday!")).not.toHaveClass("max-lg:animate-send-in");
+    expect(moving(bubble)).not.toHaveClass("motion-safe:animate-send-in");
+    expect(moving(log.getByText("Friday!"))).not.toHaveClass(
+      "motion-safe:animate-send-in",
+    );
     await act(async () => {
       complete({});
       await promise;
@@ -1141,11 +1162,13 @@ describe("Shared conversation", () => {
 
     const post = { ...question, via_bot: false, target: null, text: "Hello" };
     poll([post]);
-    expect(log.getByText("Hello")).not.toHaveClass("max-lg:animate-send-in");
+    expect(moving(log.getByText("Hello"))).not.toHaveClass(
+      "motion-safe:animate-send-in",
+    );
     await user.click(screen.getByRole("button", { name: "Send message" }));
     const [earlier, sent] = log.getAllByText("Hello");
-    expect(earlier).not.toHaveClass("max-lg:animate-send-in");
-    expect(sent).toHaveClass("max-lg:animate-send-in");
+    expect(moving(earlier)).not.toHaveClass("motion-safe:animate-send-in");
+    expect(moving(sent)).toHaveClass("motion-safe:animate-send-in");
     poll([post, { ...post, id: "retry" }]);
     expect(log.getAllByText("Hello")).toEqual([earlier, sent]);
   });
@@ -1575,7 +1598,7 @@ describe("Shared conversation", () => {
         local={{ ...local, room: { ...room, status: "closed" } }}
       />,
     );
-    expect(screen.getByRole("status")).toHaveTextContent("Room closed");
+    expect(screen.getByText("Room closed.")).toHaveRole("status");
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(log).toHaveTextContent(question.text);

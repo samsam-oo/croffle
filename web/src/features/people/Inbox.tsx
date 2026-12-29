@@ -14,6 +14,7 @@ import { Audience, Speaker } from "./Conversation";
 import { roomBotLabel, roomBotPhotoId } from "./roomMentions";
 import {
   bytes,
+  MAX_POST_BYTES,
   isDirectReview,
   ownRoomBot,
   type Local,
@@ -53,7 +54,7 @@ function ReviewField({
         <Textarea
           className="max-h-max bg-background font-normal"
           autoComplete="off"
-          maxLength={4097}
+          maxLength={MAX_POST_BYTES + 1}
           readOnly={disabled}
           rows={2}
           value={value}
@@ -108,7 +109,7 @@ function Question({
   const directReview = isDirectReview(local);
   const locked = busy || step !== "editing";
   const text = mode === "direct" ? direct : reply;
-  const long = bytes(text) > 4096;
+  const long = bytes(text) > MAX_POST_BYTES;
   const invalid = text.trim() === "" || long;
 
   async function submit(decline: boolean) {

@@ -268,6 +268,22 @@ describe("a draft and the message it sends", () => {
     expect(carryMentions("@Scout (3) hi", before, [first, twin])).toBe(" hi");
     expect(carryMentions("@#5 hi", before, after)).toBe("@#5 hi");
   });
+
+  it("keeps meaning the same bot of a shared room, whose slots change, and no one once it is gone", () => {
+    const of = (id: number, key: string, label: string): Participant => ({
+      id,
+      key,
+      name: "Echo",
+      label,
+    });
+    const alone = [of(-1, "kai:1", "Echo")];
+    const joined = [of(-1, "ann:1", "Echo (1)"), of(-2, "kai:1", "Echo (2)")];
+    expect(carryMentions("@Echo hi", alone, joined)).toBe("@Echo (2) hi");
+    const left = joined.slice(0, 1);
+    const orphan = carryMentions("@Echo (2) hi", joined, left);
+    expect(recipientsOf(orphan, left)).toBeNull();
+    expect(carryMentions("@all hi", joined, left)).toBe("@all hi");
+  });
 });
 
 describe("participants of a group", () => {

@@ -2,12 +2,12 @@ import {
   Activity,
   memo,
   useCallback,
+  useEffect,
   useId,
-  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { flushSync } from "react-dom";
 
@@ -15,33 +15,52 @@ import { Badge, Button, cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { bubble } from "../chat/bubble";
 import { LogEdges } from "../chat/ChatHeader";
-import { EndFollower, endOf, nearEnd, pendingScroll } from "../chat/followEnd";
-import { Lane } from "../chat/Lane";
+import { Kept } from "../chat/kept";
+import { whileMarked } from "../chat/linked";
+import { FieldBox, FieldDock } from "../chat/MessageField";
+import {
+  EmptyLog,
+  JumpToLatest,
+  LogArea,
+  LogFoot,
+  MessageLog,
+} from "../chat/MessageLog";
+import { MessageRow, Sender } from "../chat/MessageRow";
+import { MessageText, type MessageMenuEvent } from "../chat/MessageText";
 import { PlainText } from "../chat/PlainText";
+import { Sending } from "../chat/SendState";
 import { reveal } from "../chat/text";
+import { useLatestRows } from "../chat/useLatestRows";
+import { useMessageActions } from "../chat/useMessageActions";
+import { useMessageLog } from "../chat/useMessageLog";
 import { useRouteParam } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
-import { MessageField, type MentionHandle } from "./MessageField";
+import { BriefField } from "./BriefField";
+import { RoomDrafts } from "./drafts";
 import { ProfileAvatar } from "./ProfileAvatar";
+import { RoomField, type RoomFieldHandle } from "./RoomField";
 import {
   chatParticipants,
   roomBotLabel,
   roomBotPhotoId,
   type RoomParticipant,
 } from "./roomMentions";
+import {
+  roomRows,
+  withSent,
+  type RoomRow,
+  type SendAction,
+  type Sent,
+} from "./roomRows";
 import type { SharedThread } from "./threads";
 import {
   activeMembers,
   memberLabel,
   roomBots,
-  type Action,
   type Local,
   type Message,
   type RoomProps,
 } from "./types";
-
-// Polling replaces the snapshot, not the text of existing posts.
-const PostText = memo(PlainText);
 
 /** Also shown beside a private decision, before the owner releases a reply. */
 export function Audience({ local }: { readonly local: Local }) {
@@ -223,556 +242,346 @@ export function Waiting({
   );
 }
 
-/** Each chain has one question. Follow immutable reply links, not the latest offer. */
-export function threads(messages: readonly Message[]) {
-  const questions = new Map<string, Message>();
-  const answered = new Set<string>();
-  for (const message of messages) {
-    if (message.reply_to !== null) {
-      answered.add(message.reply_to);
-      const question = questions.get(message.reply_to);
-      if (question !== undefined) questions.set(message.id, question);
-    } else if (message.target !== null) {
-      questions.set(message.id, message);
-    }
-  }
-  return { questions, answered };
-}
-
-/** A question, follow-up or decision always stands on its own. */
-function sameRun(message: Message, other: Message | undefined) {
-  return (
-    message.kind === "message" &&
-    message.target === null &&
-    message.reply_to === null &&
-    other?.kind === "message" &&
-    other.target === null &&
-    other.reply_to === null &&
-    other.author === message.author &&
-    other.via_bot === message.via_bot &&
-    other.author_bot === message.author_bot
-  );
-}
-
-type MessagesProps = Controls & {
-  readonly target: string | null;
+/** What a room's rows get besides their own, the same for all. */
+interface PostContext extends Controls {
   readonly peers: SharedThread["authors"];
-};
-
-const SEND_IN = "max-lg:animate-send-in";
-
-type SendAction = Extract<Action, { op: "send" }>;
-
-/** A post of mine shown before the room has it. */
-interface Sent {
-  /** Names it in the list, also once it has an ID. */
-  readonly key: string;
-  readonly action: SendAction;
-  /** How many posts the room had: its own comes after them. */
-  readonly after: number;
+  /** Opens the Quick actions of a text. */
+  readonly onActions: (event: MessageMenuEvent, text: string) => void;
+  /** Addresses the draft to a bot; null while nothing can. */
+  readonly onMention: ((bot: RoomParticipant) => void) | null;
 }
 
-/** Whether `message` is a post I wrote as `text`, not a reply or my bot's. */
-function isMine(message: Message, me: string, text: string) {
-  return (
-    message.author === me &&
-    !message.via_bot &&
-    message.kind === "message" &&
-    message.reply_to === null &&
-    message.text === text
+/** Whose post it is, at its side. */
+function PostAvatar({
+  local,
+  busy,
+  peers,
+  onMention,
+  message,
+}: Pick<PostContext, "local" | "busy" | "peers" | "onMention"> & {
+  readonly message: Message;
+}) {
+  const { members } = local.room;
+  const owner = members.find(({ id }) => id === message.author);
+  if (!message.via_bot)
+    return (
+      <ProfileAvatar
+        size="thread"
+        name={owner === undefined ? "" : memberLabel(owner, members)}
+        avatar={peers?.find(({ id }) => id === message.author)?.avatar ?? ""}
+      />
+    );
+  const bot = chatParticipants(local).find(
+    (item) =>
+      item.owner === message.author && item.bot.id === message.author_bot,
   );
-}
-
-/** What the room will hold for `sent`: a post, or a question to each target. */
-function provisional({ key, action }: Sent, me: string): Message[] {
-  const post = {
-    id: key,
-    author: me,
-    kind: "message" as const,
-    target: action.target,
-    ...(action.target_bot === undefined
-      ? {}
-      : { target_bot: action.target_bot }),
-    reply_to: null,
-    text: action.text,
-    via_bot: false,
-  };
-  return (
-    action.targets?.map(({ user, bot_id: bot }, index) => ({
-      ...post,
-      id: index === 0 ? key : `${key}:${String(index)}`,
-      batch: key,
-      target: user,
-      ...(bot === undefined ? {} : { target_bot: bot }),
-    })) ?? [post]
+  const name =
+    bot?.label ?? roomBotLabel(members, message.author, message.author_bot);
+  const avatar = (
+    <BotAvatar
+      name={name}
+      botId={
+        owner?.left_after !== undefined
+          ? roomBotPhotoId(local, owner.id, message.author_bot)
+          : bot?.botId
+      }
+      size="thread"
+    />
+  );
+  return onMention &&
+    bot &&
+    message.kind !== "message" &&
+    (local.local || bot.owner !== local.me) ? (
+    <Button
+      size="icon"
+      variant="ghost"
+      className="
+        pointer-coarse:-m-2
+        lg:pointer-coarse:-m-3
+        lg:pointer-fine:-m-1
+      "
+      aria-label={`Mention ${label(name)}`}
+      disabled={busy}
+      onMouseDown={(event) => {
+        event.preventDefault();
+      }}
+      onClick={() => {
+        onMention(bot);
+      }}
+    >
+      {avatar}
+    </Button>
+  ) : (
+    avatar
   );
 }
 
 /**
- * The room's posts with those `sent` it does not have yet at the end. The
- * first post of mine with the same text after it was sent takes its place,
- * and its key, so it shows once and stays the same element.
+ * One entry of the room's log: a post, with whom it is from and to, the
+ * question it answers, and what it waits for. Its text comes from another
+ * person or their bot, also from another server, and shows as any message
+ * does (MessageText), which runs and loads nothing. Memoized: scrolling and
+ * rows that join above render the log, not each post.
  */
-function withSent(
-  messages: readonly Message[],
-  sent: readonly Sent[],
-  me: string,
-) {
-  const keys = new Map<string, string>();
-  const shown = [...messages];
-  for (const entry of sent) {
-    const post = messages.find(
-      (message, index) =>
-        index >= entry.after &&
-        !keys.has(message.id) &&
-        isMine(message, me, entry.action.text),
-    );
-    if (post === undefined) {
-      shown.push(...provisional(entry, me));
-      continue;
-    }
-    keys.set(post.id, entry.key);
-    // The rest of a question to several is part of the same post.
-    if (post.batch !== undefined)
-      for (const { id, batch } of messages)
-        if (batch === post.batch && id !== post.id) keys.set(id, id);
-  }
-  return { messages: shown, keys };
-}
-
-// Clip the moving stack, not the scrollport: its translation must never add
-// to scrollHeight. An empty room still fills the available height.
-function Thread({ children }: { readonly children: ReactNode }) {
-  return (
-    <div
-      data-slot="room-thread"
-      className="
-        mx-auto flex min-h-full w-full thread-width flex-none flex-col
-        overflow-y-clip
-      "
-    >
-      <div
-        className="
-          flex flex-1 flex-col gap-1 py-3
-          sm:max-lg:py-6
-          lg:log-clear-start lg:pb-8
-        "
-      >
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function Timeline({
+const Post = memo(function Post({
   local,
   run,
   busy,
-  target,
   peers,
-  sent: outbox,
-  outgoingRef,
-  mentionRef,
-}: MessagesProps & {
-  readonly sent: readonly Sent[];
-  readonly outgoingRef: RefObject<string | null>;
-  readonly mentionRef: RefObject<MentionHandle | null> | null;
+  onActions,
+  onMention,
+  row: { posts, start, end, question, adjacent, answered },
+  sentAtMs,
+  arriving,
+  sought,
+  linked,
+  onSendMount,
+}: PostContext & {
+  readonly row: RoomRow;
+  /** When it was sent, while the room does not have it yet. */
+  readonly sentAtMs: number | undefined;
+  /** How it arrives in sight, if it does. */
+  readonly arriving: "send" | "rise" | "fade" | null;
+  /** The post a link asked for, and whether it is marked still. */
+  readonly sought: boolean;
+  readonly linked: boolean;
+  readonly onSendMount: (entry: HTMLLIElement | null) => void;
 }) {
   const { members, status, direct } = local.room;
-  const { messages, keys } = withSent(local.room.messages, outbox, local.me);
-  const participants = chatParticipants(local);
-  const multiple = direct && participants.length > 1;
-  const oneToOne = direct && !multiple;
-  const log = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
-  const [follower] = useState(() => new EndFollower());
-  // The position, and where the end was, as last looked at.
-  const lastTop = useRef(0);
-  const lastEnd = useRef(0);
-  const opened = useRef(false);
-  const post = useRef<HTMLElement>(null);
-  const reached = useRef<string | null>(null);
-  const finishSend = useRef<(() => void) | null>(null);
+  const [message] = posts;
+  const oneToOne = direct && chatParticipants(local).length === 1;
+  const mine = message.author === local.me && !message.via_bot;
+  const directReply = direct && message.via_bot && message.kind === "reply";
+  const showSender = oneToOne
+    ? !mine && !directReply
+    : !mine || message.target !== null;
+  const owner = mine
+    ? undefined
+    : members.find(({ id }) => id === message.author);
+  const name = owner === undefined ? "" : memberLabel(owner, members);
+  // A post that was there, or came in out of sight, never arrives.
+  const [fresh, setFresh] = useState(
+    () => arriving !== null && !document.hidden,
+  );
+  if (fresh && arriving === null) setFresh(false);
+  return (
+    <MessageRow
+      ref={fresh && arriving === "send" ? onSendMount : undefined}
+      mine={mine}
+      start={start}
+      named={!oneToOne}
+      avatar={
+        <PostAvatar
+          local={local}
+          busy={busy}
+          peers={peers}
+          onMention={onMention}
+          message={message}
+        />
+      }
+      arriving={fresh}
+      effect={arriving ?? "fade"}
+      label={
+        mine
+          ? "You"
+          : message.via_bot
+            ? `Bot ${label(roomBotLabel(members, message.author, message.author_bot))} · ${label(name)}`
+            : label(name)
+      }
+      sought={sought}
+    >
+      {start && showSender ? (
+        <Sender mine={mine}>
+          {mine ? null : message.via_bot ? (
+            <Speaker
+              local={local}
+              author={message.author}
+              bot
+              botId={message.author_bot}
+              badge
+            />
+          ) : (
+            <bdi>
+              <PlainText text={name} strict />
+            </bdi>
+          )}
+          {oneToOne || message.target === null ? null : (
+            <>
+              {mine ? "To " : " → "}
+              {posts.map((item, position) =>
+                item.target === null ? null : (
+                  <span key={item.id}>
+                    {position === 0 ? null : ", "}
+                    <Speaker
+                      local={local}
+                      author={item.target}
+                      bot
+                      botId={item.target_bot}
+                    />
+                  </span>
+                ),
+              )}
+            </>
+          )}
+        </Sender>
+      ) : null}
+      {question !== undefined &&
+      message.reply_to !== null &&
+      !(directReply && adjacent) ? (
+        <blockquote
+          className="
+            max-w-full rounded-lg bg-surface-raised px-2 py-1 text-sm
+            wrap-anywhere text-muted-foreground
+          "
+        >
+          <Speaker
+            local={local}
+            author={question.author}
+            bot={question.via_bot}
+            botId={question.author_bot}
+          />{" "}
+          asked:
+          <MessageText
+            text={question.text}
+            onQuickActions={onActions}
+            className="rounded-sm wrap-break-word whitespace-pre-wrap"
+          />
+        </blockquote>
+      ) : null}
+      <MessageText
+        text={message.text}
+        linked={linked}
+        onQuickActions={onActions}
+        className={cn(bubble(mine, end))}
+      />
+      {sentAtMs === undefined ? null : (
+        <Sending since={sentAtMs} timed={false} />
+      )}
+      {status === "active" && question !== undefined
+        ? posts.map((item) =>
+            answered.has(item.id) ? null : (
+              <Waiting
+                key={item.id}
+                local={local}
+                run={run}
+                busy={busy}
+                message={item}
+                question={item.reply_to === null ? item : question}
+              />
+            ),
+          )
+        : null}
+    </MessageRow>
+  );
+});
+
+/** The posts of a room, on the log every chat has (useMessageLog). */
+function RoomLog({
+  sent,
+  target,
+  ...context
+}: PostContext & {
+  readonly sent: readonly Sent[];
+  /** The post a link asks for. */
+  readonly target: string | null;
+}) {
+  const { local } = context;
+  const { id, status, direct, messages } = local.room;
+  const rows = useMemo(
+    () => roomRows(withSent(messages, sent, local.me)),
+    [messages, sent, local.me],
+  );
+  // A phone keeps the room mounted behind the chat list.
   const wide = useWide();
   const listOpen = useRouteParam("chat") === "list";
   const settings = useRouteParam("settings");
-  const visible =
-    !wide &&
-    !listOpen &&
-    settings === null &&
-    target === null &&
-    status === "active";
+  const visible = (wide || !listOpen) && settings === null;
+  // The first ones are just there; the others come in.
+  const [opened] = useState(rows.length);
 
-  // A phone keeps the room mounted behind the chat list. Don't bring back a
-  // send that started before leaving the pane or switching tabs.
-  useLayoutEffect(() => {
-    const clear = () => {
-      outgoingRef.current = null;
-      finishSend.current?.();
-    };
-    document.addEventListener("visibilitychange", clear);
-    return () => {
-      document.removeEventListener("visibilitychange", clear);
-      clear();
-    };
-  }, [outgoingRef, visible]);
-
-  useLayoutEffect(
-    () => () => {
-      follower.reset();
-    },
-    [follower],
+  // The one a link opened, once it is no longer marked.
+  const [seen, setSeen] = useState<string | null>(null);
+  if (target === null && seen !== null) setSeen(null);
+  const found =
+    target === null
+      ? undefined
+      : rows.find(({ posts }) => posts.some((post) => post.id === target));
+  const marked = found !== undefined && target !== seen;
+  useEffect(
+    () =>
+      marked
+        ? whileMarked(() => {
+            setSeen(target);
+          })
+        : undefined,
+    [marked, target],
   );
 
-  // Where the reader went in what there was to see. What came in since has
-  // yet to be followed.
-  const heed = useCallback(
-    (list: HTMLElement) => {
-      const moved = pendingScroll(list, lastTop.current);
-      const { turned } = follower;
-      follower.forget();
-      if (moved !== 0 || turned) {
-        follower.giveWay(moved);
-        following.current =
-          !follower.turned &&
-          nearEnd(list, lastEnd.current - lastTop.current - moved);
-      }
-      lastTop.current = list.scrollTop;
-    },
-    [follower],
+  const { shown, earlier, showEarlier } = useLatestRows(
+    rows,
+    id,
+    target !== null,
   );
-  // Goes to the end if the reader is there.
-  const follow = useCallback(
-    (list: HTMLElement, smooth: boolean, pushed = false) => {
-      if (following.current) {
-        follower.follow(
-          list,
-          list.querySelector("article")?.parentElement ?? null,
-          smooth,
-          { pushed },
-        );
-        lastTop.current = list.scrollTop;
-      }
-      lastEnd.current = endOf(list);
-    },
-    [follower],
+  const [kept] = useState(() => new Kept<readonly string[]>());
+  const keys = useMemo(
+    () => kept.of(shown.map((row) => row.id)),
+    [kept, shown],
   );
-
-  useLayoutEffect(() => {
-    const list = log.current;
-    if (list === null) return;
-    // The room snapshot may still be catching up with Inbox. Once the post
-    // arrives, leave scrolling to the reader, even when another poll lands.
-    if (target !== reached.current && post.current !== null) {
-      reached.current = target;
-      following.current = false;
-      follower.reset();
-      post.current.focus({ preventScroll: true });
-      if (typeof post.current.scrollIntoView === "function")
-        post.current.scrollIntoView({ block: "center" });
-    } else {
-      heed(list);
-    }
-    // A post that comes in moves the thread up to it. The first ones are
-    // just there.
-    follow(list, opened.current, outgoingRef.current !== null);
-    opened.current = true;
-  }, [messages.length, target, outgoingRef, follower, heed, follow]);
-
-  // The end also moves as the message field or a keyboard takes room, or a
-  // post changes its height.
-  useLayoutEffect(() => {
-    const list = log.current;
-    const thread = list?.firstElementChild;
-    if (!list || !thread || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      heed(list);
-      follow(list, follower.running);
-    });
-    observer.observe(list);
-    observer.observe(thread);
-    return () => {
-      observer.disconnect();
-    };
-  }, [follower, heed, follow]);
-
-  // Only as it first shows: neither its confirmation nor a later poll moves
-  // it again.
-  useLayoutEffect(() => {
-    const sent = outgoingRef.current;
-    if (sent === null) return;
-    outgoingRef.current = null;
-    const index = messages.findIndex(({ id }) => id === sent);
-    if (
-      index === -1 ||
-      !visible ||
-      document.hidden ||
-      !following.current ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      return;
-
-    const bubble = log.current?.querySelector<HTMLParagraphElement>(
-      `[data-post="${String(index)}"]`,
-    );
-    if (!bubble) return;
-    // A resize or a change in motion preference can cancel the animation
-    // without an animationend. Neither should leave it armed for replay.
-    const finish = (event?: Event) => {
-      if (event && event.target !== bubble) return;
-      bubble.removeEventListener("animationend", finish);
-      bubble.removeEventListener("animationcancel", finish);
-      bubble.classList.remove(SEND_IN);
-      if (finishSend.current === finish) finishSend.current = null;
-    };
-    finishSend.current = finish;
-    bubble.addEventListener("animationend", finish);
-    bubble.addEventListener("animationcancel", finish);
-    bubble.classList.add(SEND_IN);
+  const blank = rows.length === 0;
+  const log = useMessageLog({
+    chat: id,
+    keys,
+    blank,
+    pin: !blank,
+    goal: target,
+    linkedKey: marked ? found.id : null,
+    glides: true,
+    joining: earlier,
+    showEarlier,
   });
-
-  const { questions, answered } = threads(messages);
+  const { onSendMount, short, away } = log;
+  const skipped = rows.length - shown.length;
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      <div
-        ref={log}
-        role="log"
-        aria-label={direct ? "Direct messages" : "Room messages"}
-        tabIndex={0}
-        className="
-          peer flex min-h-0 flex-1 log-clear flex-col overflow-y-auto
-          overscroll-contain px-3
-          focus-visible:outline-none
-          max-lg:focus-visible:inset-ring-2 max-lg:focus-visible:inset-ring-ring
-          sm:px-6
-        "
-        onScroll={({ currentTarget }) => {
-          heed(currentTarget);
-        }}
+    <LogArea>
+      <MessageLog
+        log={log}
+        label={direct ? "Direct messages" : "Room messages"}
+        blank={blank}
+        empty={status === "active" ? <EmptyLog /> : null}
       >
-        <Thread>
-          {messages.length === 0 && status === "active" ? (
-            <p className="m-auto text-center text-sm text-muted-foreground">
-              No messages yet
-            </p>
-          ) : null}
-          {messages.map((message, index) => {
-            // A batch is appended atomically. Group only its consecutive original
-            // questions; their IDs still anchor separate replies and Inbox links.
-            if (
-              message.batch !== undefined &&
-              messages[index - 1]?.batch === message.batch
-            )
-              return null;
-            const group = [message];
-            if (message.batch !== undefined) {
-              for (let i = index + 1; i < messages.length; i++) {
-                const next = messages[i];
-                if (next?.batch !== message.batch) break;
-                group.push(next);
+        {shown.map((row, index) => {
+          const own = sent.find(({ key }) => key === row.id);
+          const [{ id: post, author, via_bot: bot }] = row.posts;
+          return (
+            <Post
+              key={row.id}
+              {...context}
+              row={row}
+              // The room's own post has an ID of its own.
+              sentAtMs={own?.key === post ? own.atMs : undefined}
+              arriving={
+                !visible || skipped + index < opened
+                  ? null
+                  : own !== undefined
+                    ? "send"
+                    : author === local.me && !bot
+                      ? "rise"
+                      : "fade"
               }
-            }
-            const linked =
-              target !== null && group.some((item) => item.id === target);
-            const mine = message.author === local.me && !message.via_bot;
-            const start = !sameRun(message, messages[index - 1]);
-            const end = !sameRun(message, messages[index + 1]);
-            const question = questions.get(message.id);
-            const directReply =
-              direct && message.via_bot && message.kind === "reply";
-            const showSender = oneToOne
-              ? !mine && !directReply
-              : !mine || message.target !== null;
-            const owner = mine
-              ? undefined
-              : members.find(({ id }) => id === message.author);
-            const name = owner === undefined ? "" : memberLabel(owner, members);
-            const bot = message.via_bot
-              ? participants.find(
-                  (item) =>
-                    item.owner === message.author &&
-                    item.bot.id === message.author_bot,
-                )
-              : undefined;
-            const botName = message.via_bot
-              ? (bot?.label ??
-                roomBotLabel(members, message.author, message.author_bot))
-              : "";
-            const botId =
-              message.via_bot && owner?.left_after !== undefined
-                ? roomBotPhotoId(local, owner.id, message.author_bot)
-                : bot?.botId;
-            const sender = mine
-              ? "You"
-              : message.via_bot
-                ? `Bot ${label(botName)} · ${label(name)}`
-                : label(name);
-            return (
-              <article
-                key={keys.get(message.id) ?? message.id}
-                ref={linked ? post : undefined}
-                tabIndex={linked ? -1 : undefined}
-                aria-label={sender}
-                className={cn(
-                  `
-                    flex gap-2 wrap-anywhere
-                    focus:rounded-lg focus:outline-2 focus:outline-ring
-                    sm:gap-3
-                    lg:gap-2
-                  `,
-                  start && index > 0 && "mt-3",
-                  mine
-                    ? `
-                      pl-8
-                      sm:pl-24
-                    `
-                    : `
-                      pr-8
-                      sm:pr-24
-                      lg:pr-10
-                    `,
-                )}
-              >
-                {mine ? null : (
-                  <Lane
-                    named={!oneToOne}
-                    className="
-                      pt-1
-                      lg:pt-0
-                    "
-                  >
-                    {!start ? null : !message.via_bot ? (
-                      <ProfileAvatar
-                        size="thread"
-                        name={name}
-                        avatar={
-                          peers?.find(({ id }) => id === message.author)
-                            ?.avatar ?? ""
-                        }
-                      />
-                    ) : mentionRef &&
-                      bot &&
-                      message.kind !== "message" &&
-                      (local.local || bot.owner !== local.me) ? (
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="
-                          pointer-coarse:-m-2
-                          lg:pointer-coarse:-m-3
-                          lg:pointer-fine:-m-1
-                        "
-                        aria-label={`Mention ${label(botName)}`}
-                        disabled={busy}
-                        onMouseDown={(event) => {
-                          event.preventDefault();
-                        }}
-                        onClick={() => {
-                          mentionRef.current?.mention(bot);
-                        }}
-                      >
-                        <BotAvatar name={botName} botId={botId} size="thread" />
-                      </Button>
-                    ) : (
-                      <BotAvatar name={botName} botId={botId} size="thread" />
-                    )}
-                  </Lane>
-                )}
-                <div
-                  className={cn(
-                    "flex min-w-0 flex-1 flex-col gap-1",
-                    mine ? "items-end" : "items-start",
-                  )}
-                >
-                  {start && showSender ? (
-                    <p
-                      className="
-                        max-w-full px-1 text-xs font-medium
-                        text-muted-foreground
-                      "
-                    >
-                      {mine ? null : message.via_bot ? (
-                        <Speaker
-                          local={local}
-                          author={message.author}
-                          bot
-                          botId={message.author_bot}
-                          badge
-                        />
-                      ) : (
-                        <bdi>
-                          <PostText text={name} strict />
-                        </bdi>
-                      )}
-                      {oneToOne || message.target === null ? null : (
-                        <>
-                          {mine ? "To " : " → "}
-                          {group.map((item, position) =>
-                            item.target === null ? null : (
-                              <span key={item.id}>
-                                {position === 0 ? null : ", "}
-                                <Speaker
-                                  local={local}
-                                  author={item.target}
-                                  bot
-                                  botId={item.target_bot}
-                                />
-                              </span>
-                            ),
-                          )}
-                        </>
-                      )}
-                    </p>
-                  ) : null}
-                  {question !== undefined &&
-                  message.reply_to !== null &&
-                  !(directReply && question === messages[index - 1]) ? (
-                    <blockquote
-                      className="
-                        max-w-full rounded-lg bg-surface-raised px-2 py-1
-                        text-sm whitespace-pre-wrap text-muted-foreground
-                      "
-                    >
-                      <Speaker
-                        local={local}
-                        author={question.author}
-                        bot={question.via_bot}
-                        botId={question.author_bot}
-                      />{" "}
-                      asked: <PostText text={question.text} />
-                    </blockquote>
-                  ) : null}
-                  <p
-                    data-post={mine ? index : undefined}
-                    className={cn(bubble(mine, end))}
-                  >
-                    <PostText text={message.text} />
-                  </p>
-                  {outbox.some(({ key }) => key === message.id) ? (
-                    <span className="sr-only">Sending</span>
-                  ) : null}
-                  {status === "active" && question !== undefined
-                    ? group.map((item) =>
-                        answered.has(item.id) ? null : (
-                          <Waiting
-                            key={item.id}
-                            local={local}
-                            run={run}
-                            busy={busy}
-                            message={item}
-                            question={item.reply_to === null ? item : question}
-                          />
-                        ),
-                      )
-                    : null}
-                </div>
-              </article>
-            );
-          })}
-        </Thread>
-      </div>
+              sought={row === found}
+              linked={marked && row === found}
+              onSendMount={onSendMount}
+            />
+          );
+        })}
+      </MessageLog>
       <LogEdges />
-    </div>
+      {away ? (
+        <LogFoot short={short}>
+          <JumpToLatest log={log} arriving={visible} />
+        </LogFoot>
+      ) : null}
+    </LogArea>
   );
 }
 
@@ -785,32 +594,6 @@ export function label(name: string) {
 
 function botTitle(bot: RoomParticipant) {
   return `${label(bot.label)} (${label(bot.ownerLabel)})`;
-}
-
-function Composer({ children }: { readonly children: ReactNode }) {
-  return (
-    <div className="relative flex max-h-2/3 shrink-0 flex-col">
-      <div
-        className="
-          scroll-bottom overflow-y-auto overscroll-contain px-3 pt-2
-          sm:px-6
-          lg:pt-0
-        "
-      >
-        <div
-          className="
-            mx-auto flex w-full thread-width flex-wrap items-center gap-x-2
-            rounded-2xl bg-input composer-box composer-focus
-            has-aria-invalid:inset-ring-2
-            has-aria-invalid:inset-ring-destructive
-            lg:pl-3
-          "
-        >
-          {children}
-        </div>
-      </div>
-    </div>
-  );
 }
 
 function PrivateBrief({
@@ -829,72 +612,73 @@ function PrivateBrief({
 }) {
   const route = useId();
   return (
-    <>
-      <div className="flex w-full items-center gap-2">
-        <p id={route} className="min-w-0 flex-1 text-sm wrap-anywhere">
-          Private ·{" "}
-          <bdi>
-            <PlainText text={sender.label} strict />
-          </bdi>{" "}
-          →{" "}
-          <bdi>
-            <PlainText text={recipient.label} strict />
-          </bdi>
-        </p>
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label="Cancel private brief"
-          disabled={busy}
-          onClick={cancel}
-        >
-          Cancel
-        </Button>
-      </div>
-      <MessageField
-        chatComposer
-        busy={busy}
-        label="Private brief"
-        describedBy={route}
-        confirmation={
-          <>
-            <p className="text-sm font-medium wrap-anywhere">
-              <Speaker
-                local={local}
-                author={local.me}
-                bot
-                botId={sender.bot.id}
-              />{" "}
-              will ask{" "}
-              <Speaker
-                local={local}
-                author={recipient.owner}
-                bot
-                botId={recipient.bot.id}
-              />
-              .
-            </p>
-            <Audience local={local} />
-          </>
-        }
-        send={async (text) => {
-          await run({
-            op: "send",
-            room: local.room.id,
-            text,
-            target: recipient.owner,
-            via_bot: true,
-            ...(recipient.bot.id === undefined
-              ? {}
-              : { target_bot: recipient.bot.id }),
-            ...(sender.bot.id === undefined
-              ? {}
-              : { author_bot: sender.bot.id }),
-          });
-          sent();
-        }}
-      />
-    </>
+    <div className="mx-auto w-full thread-width">
+      <FieldBox>
+        <div className="flex w-full items-center gap-2">
+          <p id={route} className="min-w-0 flex-1 text-sm wrap-anywhere">
+            Private ·{" "}
+            <bdi>
+              <PlainText text={sender.label} strict />
+            </bdi>{" "}
+            →{" "}
+            <bdi>
+              <PlainText text={recipient.label} strict />
+            </bdi>
+          </p>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label="Cancel private brief"
+            disabled={busy}
+            onClick={cancel}
+          >
+            Cancel
+          </Button>
+        </div>
+        <BriefField
+          autoFocus
+          busy={busy}
+          describedBy={route}
+          confirmation={
+            <>
+              <p className="text-sm font-medium wrap-anywhere">
+                <Speaker
+                  local={local}
+                  author={local.me}
+                  bot
+                  botId={sender.bot.id}
+                />{" "}
+                will ask{" "}
+                <Speaker
+                  local={local}
+                  author={recipient.owner}
+                  bot
+                  botId={recipient.bot.id}
+                />
+                .
+              </p>
+              <Audience local={local} />
+            </>
+          }
+          send={async (text) => {
+            await run({
+              op: "send",
+              room: local.room.id,
+              text,
+              target: recipient.owner,
+              via_bot: true,
+              ...(recipient.bot.id === undefined
+                ? {}
+                : { target_bot: recipient.bot.id }),
+              ...(sender.bot.id === undefined
+                ? {}
+                : { author_bot: sender.bot.id }),
+            });
+            sent();
+          }}
+        />
+      </FieldBox>
+    </div>
   );
 }
 
@@ -904,22 +688,34 @@ interface Brief {
   readonly botId: number | null;
 }
 
-function Messages({ local, run, busy, target, peers }: MessagesProps) {
+function Messages({
+  local,
+  run,
+  busy,
+  target,
+  peers,
+  drafts,
+}: Controls & {
+  readonly target: string | null;
+  readonly peers: SharedThread["authors"];
+  readonly drafts: RoomDrafts;
+}) {
   const { id, direct, status } = local.room;
   const participants = chatParticipants(local);
   const soleBot =
     direct && participants.length === 1 ? participants[0] : undefined;
-  const mentionRef = useRef<MentionHandle>(null);
+  const field = useRef<RoomFieldHandle>(null);
   const [brief, setBrief] = useState<Brief | null>(null);
-  const [draftKey, setDraftKey] = useState(0);
-  const outgoingRef = useRef<string | null>(null);
   const posted = useRef(0);
   const [outbox, setOutbox] = useState<readonly Sent[]>([]);
   async function publish(action: SendAction) {
     posted.current += 1;
-    const key = `sent:${String(posted.current)}`;
-    const entry = { key, action, after: local.room.messages.length };
-    outgoingRef.current = key;
+    const entry = {
+      key: `sent:${String(posted.current)}`,
+      action,
+      after: local.room.messages.length,
+      atMs: Date.now(),
+    };
     setOutbox((current) => [...current, entry]);
     try {
       await run(action);
@@ -928,17 +724,31 @@ function Messages({ local, run, busy, target, peers }: MessagesProps) {
       throw error;
     }
   }
+  // Only a public message quotes, and only while one can be written.
+  const writing = status === "active" && !brief;
+  const quote = useCallback((text: string) => {
+    field.current?.quote(text);
+  }, []);
+  const mention = useCallback((bot: RoomParticipant) => {
+    field.current?.mention(bot);
+  }, []);
+  const { open: onActions, overlays } = useMessageActions({
+    onQuote: writing ? quote : undefined,
+  });
   const timeline = (
-    <Timeline
-      local={local}
-      peers={peers}
-      busy={busy}
-      run={run}
-      target={target}
-      sent={outbox}
-      outgoingRef={outgoingRef}
-      mentionRef={status === "active" && !soleBot && !brief ? mentionRef : null}
-    />
+    <>
+      <RoomLog
+        local={local}
+        peers={peers}
+        busy={busy}
+        run={run}
+        target={target}
+        sent={outbox}
+        onActions={onActions}
+        onMention={writing && !soleBot ? mention : null}
+      />
+      {overlays}
+    </>
   );
   if (status !== "active") {
     if (brief) setBrief(null);
@@ -987,13 +797,14 @@ function Messages({ local, run, busy, target, peers }: MessagesProps) {
   return (
     <>
       {timeline}
-      <Composer>
+      <FieldDock scrolls={brief !== null}>
         {/* Keep the unsent public draft for Cancel, never as a brief. */}
-        <Activity mode={brief ? "hidden" : "visible"} key={draftKey}>
-          <MessageField
-            chatComposer
+        <Activity mode={brief ? "hidden" : "visible"}>
+          <RoomField
+            ref={field}
+            room={id}
+            drafts={drafts}
             busy={busy || brief !== null}
-            mentionRef={mentionRef}
             mentions={
               !soleBot && bots.length > 0
                 ? {
@@ -1057,15 +868,15 @@ function Messages({ local, run, busy, target, peers }: MessagesProps) {
               flushSync(() => {
                 setBrief(null);
               });
-              mentionRef.current?.focus();
+              field.current?.focus();
             }}
             sent={() => {
-              setDraftKey((current) => current + 1);
+              drafts.set(id, { text: "", bots: undefined });
               setBrief(null);
             }}
           />
         ) : null}
-      </Composer>
+      </FieldDock>
     </>
   );
 }
@@ -1078,12 +889,16 @@ export function Conversation({
   children,
   panelLabel,
   message = null,
+  drafts,
 }: RoomProps & {
   readonly children?: ReactNode;
   readonly peers?: SharedThread["authors"];
   readonly panelLabel?: string | undefined;
   readonly message?: string | null;
+  /** Unsent messages by room, kept above the chat for this page only. */
+  readonly drafts?: RoomDrafts | undefined;
 }) {
+  const [ownDrafts] = useState(() => new RoomDrafts());
   const { id, status } = local.room;
   // A direct bot owner gets only the confirmed request in Inbox, never a chat.
   if (status === "open" || (local.room.direct && local.bot_id !== null))
@@ -1113,6 +928,7 @@ export function Conversation({
         busy={busy}
         run={run}
         target={message}
+        drafts={drafts ?? ownDrafts}
       />
     </div>
   );

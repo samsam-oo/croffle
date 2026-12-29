@@ -2,12 +2,14 @@ import { ChevronDown, ChevronUp, MessagesSquare } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import { Button, SettingsSelect } from "../../ui";
+import { FieldBox } from "../chat/MessageField";
 import { PlainText } from "../chat/PlainText";
 import { botLabels } from "../labels";
 import { handle } from "./address";
-import { Audience, label, Speaker, threads, Waiting } from "./Conversation";
-import { MessageField } from "./MessageField";
+import { BriefField } from "./BriefField";
+import { Audience, label, Speaker, Waiting } from "./Conversation";
 import { roomParticipants } from "./roomMentions";
+import { threads } from "./roomRows";
 import type { Contact, Local, Message, RoomBot, RoomProps } from "./types";
 
 type Props = Pick<RoomProps, "busy" | "run"> & {
@@ -194,30 +196,30 @@ function BotQuestions({
             />
           ) : null}
           {target ? (
-            <MessageField
-              key={target.value}
-              label="Private brief"
-              busy={busy}
-              confirmation={
-                <p className="text-sm font-medium wrap-anywhere">
-                  <PlainText text={botName} strict /> will ask{" "}
-                  <bdi>{target.label}</bdi>. You and {target.address} see the
-                  question and reply.
-                </p>
-              }
-              send={async (text) => {
-                setSent("");
-                const room = await chat(target.user, target.bot, botId);
-                await run({
-                  op: "send",
-                  room,
-                  target: target.user,
-                  via_bot: true,
-                  text,
-                });
-                setSent(room);
-              }}
-            />
+            <FieldBox key={target.value}>
+              <BriefField
+                busy={busy}
+                confirmation={
+                  <p className="text-sm font-medium wrap-anywhere">
+                    <PlainText text={botName} strict /> will ask{" "}
+                    <bdi>{target.label}</bdi>. You and {target.address} see the
+                    question and reply.
+                  </p>
+                }
+                send={async (text) => {
+                  setSent("");
+                  const room = await chat(target.user, target.bot, botId);
+                  await run({
+                    op: "send",
+                    room,
+                    target: target.user,
+                    via_bot: true,
+                    text,
+                  });
+                  setSent(room);
+                }}
+              />
+            </FieldBox>
           ) : null}
           {sent ? (
             <p role="status" className="text-sm text-muted-foreground">

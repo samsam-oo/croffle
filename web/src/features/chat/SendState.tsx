@@ -12,7 +12,14 @@ const LATE_MS = 1000;
  * nothing moves once it is confirmed: that time, and after a while that it is
  * still being sent.
  */
-export function Sending({ since }: { readonly since: number }) {
+export function Sending({
+  since,
+  timed = true,
+}: {
+  readonly since: number;
+  /** Off where messages show no time: until it is late, nothing shows. */
+  readonly timed?: boolean;
+}) {
   // Which one is late: a retry starts over.
   const [late, setLate] = useState(() =>
     Date.now() - since < LATE_MS ? null : since,
@@ -32,8 +39,10 @@ export function Sending({ since }: { readonly since: number }) {
     <span className="relative px-2 text-xs text-muted-foreground">
       Sending…
     </span>
-  ) : (
+  ) : timed ? (
     <ReceiptTime time={since} label="Sending, " />
+  ) : (
+    <span className="sr-only">Sending</span>
   );
 }
 
