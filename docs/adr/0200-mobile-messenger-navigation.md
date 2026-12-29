@@ -12,6 +12,9 @@
   default and how the browser remembers a choice.
 - Proposed [0202](0202-mobile-tabs-and-new-chat.md) replaces the narrow
   Settings dialog with a fourth page and adds feedback to each tab tap.
+- Superseded in part by [0300](0300-calm-floating-chat-layout.md) (proposed),
+  only that wide screens start with compact rows: previews are the default at
+  every width.
 
 ## Context
 

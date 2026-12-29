@@ -60,6 +60,10 @@
 - Amended in part by
   [0268](0268-smooth-following-pane-slides-and-exits.md) (proposed): in
   item 3, two panes show while one slides over the other.
+- Superseded in part by [0300](0300-calm-floating-chat-layout.md)
+  (proposed): the brand at the top of the rail (item 2), the landscape
+  avatars (item 5) and the tone values (item 6). That the same name always
+  gives the same avatar, and the rest of this ADR, stand.
 
 ## Context
 

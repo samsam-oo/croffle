@@ -46,6 +46,11 @@
 - Proposed [0200](0200-mobile-messenger-navigation.md) amends items 2
   and 4: narrow browsers default to previews and both explicit choices
   are remembered.
+- Superseded in part by [0300](0300-calm-floating-chat-layout.md) (proposed;
+  owner-approved on 2026-12-29 that previews are the default at every width):
+  item 2's default. Amends where the switch is on wide screens (item 1) and
+  what a row with a preview shows (item 3): the bot's name first, the message
+  without Markdown marks, and no time on wide screens.
 
 ## Context
 

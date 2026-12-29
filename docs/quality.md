@@ -352,7 +352,11 @@ prints a summary of the gates that passed. Gates, in order:
   a Mac: after an update from a build that used the Keychain, no Keychain prompt
   appears and the app asks for pairing; pairing, the node, and notifications
   hold through a restart; and so do the theme, Compact Mode, and the chat list's
-  width, there and on Windows, also when changed right before quitting.
+  width, there and on Windows, also when changed right before quitting. The same
+  by hand on an iPhone and an Android phone
+  ([ADR 0297](adr/0297-light-dark-and-system-on-every-device.md), proposed),
+  closing the app right after the change; there also System while the phone
+  changes between light and dark, with the status bar and the iPhone's keyboard.
 - **Desktop menu and linked node**
   ([ADR 0138](adr/0138-desktop-menu-and-linked-node.md), proposed). On Linux
   the shell's tests compile the icon, menu, and node manager, which
@@ -507,27 +511,34 @@ prints a summary of the gates that passed. Gates, in order:
   "New chat" in their group chat, making
   another independent chat, a new bot created on a chosen account and
   model, titles and
-  Organize, confirmed by a second press, from the fake helper with an
-  undo, a hand-given name and a
+  Organize, on a wide screen with New folder and Compact Mode (off without
+  a choice) under "Chat list options" at the foot of the list, on a phone a
+  button beside the title, confirmed by a second press, from the fake
+  helper with an undo and the folders put first, rows that begin with the
+  bot's name, or with the title and then the bots in a group, whose heading
+  opens its participants with the lead marked, a hand-given name and a
   hand-moved chat not refiled, order, pins, and folders for
   chats of any bot by mouse, touch, and keyboard (Ctrl+X and Ctrl+V
   included), archiving with Undo and restoring from Settings → Other →
   Archived chats, and search; Settings → General → Helper model naming a
   chat on a chosen account and model and set back to Automatic; the
-  button "Sign in to AI in Settings" under the message field opening "AI
-  Accounts", no AI
-  switch in the chat header, and no account or model to pick; a Codex
+  button "Sign in to AI in Settings", in the pill of the chat header on a
+  wide screen and under the message field on a phone
+  ([ADR 0300](adr/0300-calm-floating-chat-layout.md), proposed), opening
+  "AI Accounts", no AI provider named in the chat header, and no account or
+  model to pick; a Codex
   sign-in there showing its device code and
   "Copy code", "Cancel sign-in" leaving no profile directory, and
   "Close" dropping the account; at a 390-pixel width the same way to
   Settings, a wrong Claude code ending in "Sign-in failed. Try again.", "Try
   again" with the right code, "Claude is connected" and "Done", no
   sign-in line in the chat afterwards, the account and
-  model button under the message field naming that account on "Auto"
+  model button in the same place naming that account on "Auto"
   with "Default" checked among its accounts and "Add account", and one
   Claude Code reply without a duplicate; the account and model popup
+  hanging 6 px under the pill, at its right end, on a wide screen, and
   opening 4 px above its button, aligned with it, within the message
-  form on a wide, a 390-pixel, and a 320-pixel screen without moving the
+  form on a 390-pixel and a 320-pixel screen, never moving the
   message field, another account's models ("Models for <account>",
   exactly the fake CLI's models, the hidden one left out) previewed in
   the same place and left with "Back to accounts", Escape, a press
@@ -582,7 +593,8 @@ prints a summary of the gates that passed. Gates, in order:
   sign-in dialog checked with axe and for no sideways scrolling at 390
   pixels; the floating screen before "Preview", moved by mouse and keyboard
   on the wide page and by a finger on a phone, and resized, without any
-  connection, left in the middle and at the very bottom, 8 pixels from the
+  connection, opening below the chat's header on a wide screen, left in the
+  middle and at the very bottom, 8 pixels from the
   edge, and moved to an edge by an arrow key without changing the other
   direction, then the same element in the same place and width once
   connected; the noVNC preview in it (the mock frame on the
@@ -599,8 +611,8 @@ prints a summary of the gates that passed. Gates, in order:
   with the same profile that stays paired (a non-extractable
   AES-GCM key in IndexedDB, nothing in `localStorage` but the theme
   entry `croffle.theme`, if the bot list was resized,
-  `croffle.pane-widths` with only its `roster` field, and, with Compact
-  Mode off, `croffle.compact-chats` as `false`, nothing in
+  `croffle.pane-widths` with only its `roster` field, and, once Compact
+  Mode was switched, `croffle.compact-chats` as a boolean, nothing in
   `sessionStorage`) and replays the
   conversation in the dark theme chosen before, removing the account
   after a first "Keep" with no profile directory left, "Disconnect"
@@ -684,7 +696,7 @@ explicit delegation (owner-delegated, 2026-12-19):
   `no-restricted-syntax` and `no-restricted-imports` and small local rules.
   `eslint-plugin-tailwindcss` is not used.
 - **Enforced categories:** spacing on a 4px grid with a fixed step list;
-  typography (Geist, fixed sizes and weights, token line height and letter
+  typography (Geist, with Pretendard for Korean letters, fixed sizes and weights, token line height and letter
   spacing); radius; semantic colors only, with the default palette removed
   and no raw color values in TSX; border width and shadows; sizes and icon
   sizes; named z-index layers; default breakpoints only; motion tokens; dark
@@ -1317,7 +1329,7 @@ profiles and data, with no debugger attached:
    and a way out, without an automatic restart loop.
 2. Change Windows appearance at runtime, including on setup. Check the
    title bar, Snap, keyboard focus and the page. Set an explicit theme,
-   switch servers and quit from the tray. Reopen with and without a
+   see setup keep it, switch servers and quit from the tray. Reopen with and without a
    run-time override. Check the initial background, saved origin,
    credentials and choices stay separate; the old node stops and Back
    cannot give the old page access to the new origin.
@@ -1488,6 +1500,28 @@ versions.
    system's own back gesture must not play a second slide.
 4. **Following.** While a reply grows, the thread glides. Scroll up with
    momentum: it stops and doesn't pull back.
+
+### Chat layout checks
+
+For proposed [ADR 0300](adr/0300-calm-floating-chat-layout.md) and
+[ADR 0297](adr/0297-light-dark-and-system-on-every-device.md). So far this was
+only looked at in headless Chromium. Use synthetic chats with a long bot name,
+a group, pins, chats between folders and folders three levels deep.
+
+1. **Mac window.** Back and Forward stand clear of the window buttons. The strip
+   above the list and the empty parts of the chat's top row drag the window and
+   zoom it on a double-click. Every button in that row still takes clicks.
+2. **Safari and a real iPhone.** Look at the avatars, the fades above and below
+   the thread, and the cards. Messages and links next to a fade must react.
+3. **Header.** Narrow the chat to its minimum width, then try a screen that
+   floats over it, a bot at work and a bot without a model. Nothing overlaps,
+   and the first message can be read in full.
+4. **Drag and drop.** Drop chats between, into and out of folders. Each lands
+   where the line shows, also right after an open folder.
+5. **Korean.** On a device without Pretendard, Korean text uses the bundled font,
+   and a page without Korean loads none of its files.
+6. **Theme.** Switch it while a reply is being written and a dialog is open. The
+   page fades as a whole, without a flash or a jump.
 
 ### Shared room checks
 

@@ -3,6 +3,9 @@
 - Status: proposed
 - Date: 2026-12-27
 - Deciders: project owner (Windows improvements requested; details drafted)
+- Amended in part by [0297](0297-light-dark-and-system-on-every-device.md)
+  (proposed): System is offered on every device, and the setup screen stays in
+  the theme of the server left.
 
 ## Context
 

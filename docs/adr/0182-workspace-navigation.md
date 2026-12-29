@@ -6,6 +6,10 @@
 - On wide screens only, supersedes the no-top-bar rule in
   [0027](0027-conversation-first-workspace.md) item 2 and the placement
   of search in [0126](0126-chat-list-and-live-viewer-controls.md) item 2.
+- Superseded in part by [0300](0300-calm-floating-chat-layout.md) (proposed):
+  no toolbar above both panes and no "Recent pages" button. Back and Forward
+  are at the top left of the chat pane, search is in the chat list, and recent
+  pages are in the search panel. What they do stands.
 
 ## Context
 

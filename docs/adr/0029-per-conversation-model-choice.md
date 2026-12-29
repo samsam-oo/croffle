@@ -63,6 +63,9 @@
   (proposed; owner-directed on 2026-12-22), which ends what 0063 brought
   back: a group chat has no choice for this chat, and a group message
   carrying one is refused with `invalid`. Direct chats are unchanged.
+- Superseded in part by [0300](0300-calm-floating-chat-layout.md)
+  (proposed), only where item 3 puts the picker below the chat input: on
+  wide screens it is in the chat header.
 
 ## Context
 

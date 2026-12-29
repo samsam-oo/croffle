@@ -122,9 +122,11 @@ screens. Both offer search and save each change as you make it (proposed
 [ADR 0026](docs/adr/0026-settings-window-and-autosave.md) and
 [ADR 0202](docs/adr/0202-mobile-tabs-and-new-chat.md)). A model is
 "Auto" (the CLI's own default) unless Settings sets one, and a small
-"Model for this chat" choice under the message field changes the first
-one for one direct chat on that device only (proposed
-[ADR 0029](docs/adr/0029-per-conversation-model-choice.md)). The Echo
+"Model for this chat" choice changes the first one for one direct chat on
+that device only. It is in the chat's header on wide screens and under the
+message field on phones (proposed
+[ADR 0029](docs/adr/0029-per-conversation-model-choice.md) and
+[ADR 0300](docs/adr/0300-calm-floating-chat-layout.md)). The Echo
 test provider is gone: a bot without an AI is "not connected" (proposed
 [ADR 0030](docs/adr/0030-remove-echo-provider.md)). Instead of one
 provider and model above an account list, each bot now has a numbered
@@ -1092,7 +1094,7 @@ read it; see
 [docs/security.md](docs/security.md#m4-app-and-device-keys). Bots give
 no AI reply until you sign in to an AI (node actions such as `/run` still
 work): after pairing, open Settings → AI Accounts, or press "Sign in to AI
-in Settings" under the message field
+in Settings" in the chat
 ([details below](#ai-engines-codex-and-claude-code)).
 
 On a phone, the bottom icons are **Friends**, **Chats**, **Inbox** and
@@ -1254,9 +1256,9 @@ like tabs, in an order you set and your devices share (proposed
   (⌘X and ⌘V) move a chat or folder into or out
   of another folder. "New folder" creates a top-level folder. Folders
   can nest up to eight levels deep and hold chats with different bots.
-  Drop a private bot chat just above the "Pinned" line to pin it or
-  just below to unpin it. With nothing pinned yet, "Pinned" and its
-  line appear while you drag a private bot chat. Pinning preserves
+  While you drag a private bot chat, a line ends the "Pinned" chats:
+  drop just above it to pin the chat or just below to unpin it. With
+  nothing pinned yet, "Pinned" appears only then. Pinning preserves
   the chat's folder: it returns there when you unpin it.
 - **Organize** puts folders above chats in the main list and inside
   every folder, even when no chats need filing. "Pinned" stays first.
@@ -1264,7 +1266,7 @@ like tabs, in an order you set and your devices share (proposed
   and private chats together after filing.
   Organize never files shared rooms or sends their details to the helper.
   You can reorder the list again afterward.
-  The first press only reveals "Organize"; press again to run it, or
+  The first press only asks; press again to run it, or
   press Escape or elsewhere to cancel. Organize also files related loose
   bot chats into matching folders up to eight levels deep. One chat can
   join an existing folder. A new folder needs at least two chats and
@@ -1281,16 +1283,20 @@ like tabs, in an order you set and your devices share (proposed
   until you restore the folder. It doesn't close those rooms or hide
   them from anyone else.
 
-On wide screens, **Back**, **Forward**, **Recent pages** (the clock),
-and **Search chats** share the top row with the Croffle logo, **Organize**,
-**New folder**, and **Chat list options**. **New chat** and **New bot**
-sit below the logo. This layout applies even in a browser on a Mac.
-Only the Mac app puts navigation and search in the window’s title bar.
-Use the arrows to retrace your steps or the clock to jump to a page.
-Both work only within the current workspace in this tab.
+On wide screens, the list starts with **Search chats** and round buttons
+for **New chat** and **New bot**. **Organize**, **New folder** and
+**Compact Mode** are in **Chat list options** (the three dots) at its foot.
+Each chat goes by its bot's name, followed by the chat's own title if it
+has one. An open folder is a card around its contents; chats outside
+folders sit between the folders, in your order.
+
+**Back** and **Forward** are at the top left beside the list, in the Mac
+app next to the window's own buttons. They retrace your steps within the
+current workspace in this tab (proposed
+[ADR 0300](docs/adr/0300-calm-floating-chat-layout.md)).
 
 Focus **Search chats** (⌘K on Mac, Ctrl+K elsewhere) to open a panel
-below the field without changing the sidebar. Before you type, you can
+over the chat without changing the list. Before you type, you can
 pick up a draft, open an unread chat, or revisit a recent place.
 **Search filters** limits matches to unread chats or drafts. The clock
 inside the panel, **Recent places**, lets you search recent pages by
@@ -1298,20 +1304,20 @@ title. Use Up and Down to highlight a result, Enter to open it, or Esc
 to close the panel. On narrow screens, typing filters the chat list
 itself. Neither search looks inside messages.
 
-On a phone, chats show larger avatars, the latest message's time and one
-line of its text by default. Wide screens start with one line per chat.
-Use **Chat list options → Compact Mode** to switch it on for one-line
-rows or off for previews. Your choice applies at any width on this browser
-or device only (proposed [ADR 0103](docs/adr/0103-compact-mode-for-the-chat-list.md)
-and [ADR 0200](docs/adr/0200-mobile-messenger-navigation.md)).
+By default each chat shows a second line with the start of its latest
+message, and on a phone also its time. For one-line rows without a preview,
+switch on **Chat list options → Compact Mode**. Your choice applies at any
+width on this browser or device only (proposed
+[ADR 0103](docs/adr/0103-compact-mode-for-the-chat-list.md)
+and [ADR 0300](docs/adr/0300-calm-floating-chat-layout.md)).
 In both views a badge counts
 the bots' new replies, and messages from your other devices, that came in
 since you opened the page; opening the chat clears it. A reload starts
 again at none. The [app icon](#notifications-optional) can also show an
 estimate while the app is closed.
 An open or closed folder shows the total unread messages in the chats
-listed inside it, excluding pinned and archived chats. The badge disappears
-when there’s nothing left to read.
+listed inside it, excluding pinned and archived chats. When there’s nothing
+left to read, it shows no number.
 
 Titles and Organize use the **helper model** in Settings → General →
 Helper model. "Automatic" uses Luna when a signed-in ChatGPT account
@@ -1342,10 +1348,13 @@ clearly share topic words. It reports a helper error only if neither
 filing nor order changed.
 
 On a phone, open **Settings** to disconnect or choose **General** to
-change the theme. On wide screens, Settings, the theme switch and
-Disconnect sit at the foot of the list. Paired devices are in Settings →
-Devices. The theme you
-choose is remembered on this browser or device,
+change the theme. On wide screens, Inbox, Friends and Settings sit at the
+foot of the list. The theme switch and Disconnect appear beside them when
+you point there or reach them with Tab, and always on a touch screen.
+Paired devices are in Settings →
+Devices. Choose
+Light, Dark or System, which follows your device and is where you start. Your
+choice is remembered on this browser or device,
 also after Disconnect. On a desktop you can drag the edge of the chat list
 (or use the arrow keys, Home, and End on it) to make it wider or
 narrower; the width is remembered the same way, and a double click on the
@@ -2225,7 +2234,8 @@ still asks first.
 
 You need not remember them: hover or focus "Settings", "New chat", or a
 formatting tool to see its shortcut. The empty "Search chats" and
-"Search settings" fields show theirs inside, except on a touch screen.
+"Search settings" fields show theirs inside, on wide screens "Search chats"
+only while you point at it, and neither on a touch screen.
 
 - The first three also work while you type a message or search chats, and
   a draft is kept. They do nothing while a dialog, a menu, or Settings is
@@ -2413,10 +2423,11 @@ On Android the device key is encrypted using Android Keystore. If the store
 cannot be read, the link stays unused. There is no plaintext or web storage
 fallback.
 
-In a wide Mac app window, the navigation arrows, clock, and chat search
-share the title bar with the close, minimize, and zoom buttons. Drag an
-empty part of the title bar to move the window or double-click it to zoom.
-macOS handles resizing from the edges and full screen.
+In a wide Mac app window, the Back and Forward arrows stand beside the
+close, minimize, and zoom buttons, above the chat list. Drag that strip or
+an empty part of the row above the chat to move the window, or double-click
+it to zoom. macOS handles resizing from the edges and full screen. This
+layout has not been tried in a real Mac window.
 
 **Build the desktop app.** For [Windows x64](#windows-x64) see below. On a Mac
 use Node 24, Rust from rustup, the Tauri CLI 2, and Apple's developer tools
@@ -2750,10 +2761,10 @@ then open **Croffle** from Start.
    from this dialog.
 
 The standard title bar keeps Windows controls and Snap. Setup follows
-Windows. In the app, **Settings → General → Appearance → System** follows
+Windows, or the theme of the server you just left. In the app, **Settings → General → Appearance → System** follows
 Windows changes as they happen. Each server starts on System unless
-you already chose Light or Dark. The sidebar switch picks the opposite
-light or dark theme until you select System again.
+you already chose Light or Dark. The sidebar switch goes through Light,
+Dark and System.
 
 **Closing the window leaves Croffle running.** Use the tray icon to open
 it or choose **Quit Croffle**. Turn on [live notifications and the unread
@@ -3002,10 +3013,11 @@ is revoked, its keys in them no longer work.
 If the app cannot use its files, for example because their permissions were
 changed, it says so and does not store the key anywhere else.
 
-**Mac and Windows: settings that stay.** The theme, Compact Mode, and the width
+**Settings that stay in the apps.** The theme, Compact Mode, and the width
 of the chat list are kept when you close the app, for each server separately.
-This needs a current app and a current engine. Choices from before the update
-have to be made once more. "Disconnect" keeps them. Nothing else of the page is
+This needs a current app and a current engine. An older iPhone or Linux app
+starts in the system's theme each time, and after its update you choose once
+more. "Disconnect" keeps them. Nothing else of the page is
 stored, and no chat.
 
 ### Inbox
@@ -3383,7 +3395,8 @@ makes that provider the default;
 otherwise nothing changes on its own. Choose the default model of a bot in
 Settings → Bots → the bot → "Model order", or for a new bot on the
 "New bot" page. While no account can answer a bot, one small button
-stands under the message field: "Sign in to AI in Settings", or, once an
+stands where the chat's model does otherwise: "Sign in to AI in Settings",
+or, once an
 account is signed in, "Select model", where you choose from one list of all
 signed-in accounts and their models right in the chat, and "Set default"
 saves the choice for all chats of that bot.
@@ -3409,8 +3422,9 @@ always has at least one step: until an account is chosen it shows
 "Choose an account" with "Auto" and cannot answer (croffle never picks
 another account for it), and removing an account removes its steps,
 leaving that same step when none is left. Whether a model or effort
-works for a turn is still up to the provider. Under the message field of
-a direct chat, never of a group chat, tap the model to see the signed-in
+works for a turn is still up to the provider. In a direct chat, never in a
+group chat, the model stands at the top right on wide screens and under the
+message field on phones. Press it to see the signed-in
 accounts ("Default" first, which follows the saved order), then the
 chosen account's models. "Effort for this chat" and Fast mode sit beside
 the model. On phones, the model and effort labels fit without being cut
@@ -3440,7 +3454,8 @@ then press Enter to send a node command or activate a chat control.
 Escape closes the list without stopping a reply.
 
 **Long chats.** In an existing private chat with one bot, open **Context**
-beside the model picker or type `/context` on its own. Check the AI account
+(the ring beside Send, on phones beside the model) or type `/context` on its
+own. Check the AI account
 and its last reported usage, then choose **Compact now** to shorten the
 context. `/compact` starts the request directly. Use either command
 without attachments.

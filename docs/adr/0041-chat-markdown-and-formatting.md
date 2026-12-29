@@ -13,6 +13,8 @@
 - Amended in part by: [0059](0059-phone-chat-in-the-visible-screen.md)
   (proposed), only item 1 below the `sm` breakpoint: ordinary messages
   there are `text-lg` (16px). The rest of this ADR stands.
+- Amended in part by: [0300](0300-calm-floating-chat-layout.md) (proposed),
+  only item 1 from 64rem up: messages there are `text-sm` (13px).
 
 ## Context
 

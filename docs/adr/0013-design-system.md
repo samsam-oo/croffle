@@ -29,6 +29,10 @@
   motion row of the token table: following a reply and phone pane slides
   run from scripts with constants of their own. The duration and easing
   tokens and reduced motion stand.
+- Note (2026-12-29): the proposed
+  [0300](0300-calm-floating-chat-layout.md) amends the typography row
+  (Pretendard draws Korean letters beside Geist) and the 2px focus ring
+  (1px around the message field). The scales and rules stand.
 
 ## Context
 

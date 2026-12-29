@@ -27,6 +27,8 @@
   the engine, not the app, merges the choice into the order, through a second
   body of the same route that refuses an order changed meanwhile. The rest
   stands.
+- Amended in part by [0300](0300-calm-floating-chat-layout.md) (proposed): on
+  wide screens the button is in the chat header.
 
 ## Context
 

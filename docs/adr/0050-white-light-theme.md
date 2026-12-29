@@ -20,6 +20,10 @@
   the same day, the owner corrected the draft: the bot's replies are in
   light gray bubbles again, not unfilled text on white (owner-directed).
   The values below are drafted defaults.
+- Amended in part by [0300](0300-calm-floating-chat-layout.md) (proposed):
+  other values for the grays of items 2 and 3, no avatar paper (item 5), and
+  a 1px outline around the message field (item 6). The white canvas and the
+  gray bubbles stand.
 
 ## Context
 

@@ -28,6 +28,11 @@
   unchanged.
 - Note (2026-12-26): proposed [0169](0169-unread-messages-on-folders.md)
   replaces only the chat count in item 3 with an unread message count.
+- Superseded in part by [0300](0300-calm-floating-chat-layout.md) (proposed):
+  on wide screens Organize and New folder are in Chat list options, and the
+  search shares its row with New chat and New bot (item 2); folders are cards
+  instead of tinted headers with a guide line (item 3). Organize still needs a
+  second press.
 
 ## Decision
 

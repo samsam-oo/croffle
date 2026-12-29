@@ -34,6 +34,11 @@
 - Proposed exception to items 1 and 3:
   [0162](0162-one-frame-around-the-chat-pane.md) frames only the chat
   pane when it sits beside the chat list.
+- Amended in part by: [0300](0300-calm-floating-chat-layout.md)
+  (proposed): on wide screens the chat header floats over the thread
+  (item 1), the tone values of item 2 change, avatars keep the outline of
+  their shape (item 4), and the frame of 0162 goes. The rest of this ADR
+  stands.
 
 ## Context
 

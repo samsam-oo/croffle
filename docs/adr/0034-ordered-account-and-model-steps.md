@@ -67,6 +67,9 @@
 - Amended in part by: [0105](0105-custom-select-menus.md) (proposed): the
   model select of item 14 is no longer native but opens croffle's own
   menu.
+- Amended in part by [0300](0300-calm-floating-chat-layout.md) (proposed):
+  on wide screens "Effort for this chat" and Fast mode of item 14 are in the
+  chat header with the model.
 - Amended in part by:
   [0147](0147-one-model-list-and-a-guarded-default.md) (proposed): besides
   the body of item 5, `POST /api/ai/settings` takes one that sets the default

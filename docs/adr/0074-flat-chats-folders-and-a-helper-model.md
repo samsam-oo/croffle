@@ -195,6 +195,10 @@
   bot names, and existing folder titles, "New chat" and used "General" chats
   are offered to it, one chat may join an existing folder, and a repeated
   chat no longer refuses the answer. The text above and below is unchanged.
+- Amended in part by [0300](0300-calm-floating-chat-layout.md) (proposed),
+  only what the list of item 1 looks like: the row of a chat with one bot
+  begins with the bot's name, an open folder is a card, and chats outside
+  folders have no heading. The text above and below is unchanged.
 
 ## Context
 

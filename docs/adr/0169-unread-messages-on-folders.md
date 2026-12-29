@@ -4,6 +4,9 @@
 - Date: 2026-12-26
 - Deciders: project owner (pending)
 - Supersedes only the folder count in [0126](0126-chat-list-and-live-viewer-controls.md), item 3.
+- Owner direction, 2026-12-29: folders show only the number of unread
+  messages, never how many chats they hold. This also holds for the folder
+  cards of [0300](0300-calm-floating-chat-layout.md) (proposed).
 
 ## Context
 

@@ -1252,8 +1252,9 @@ another chat with the same bot.
 
 **It is on for every bot.** Older private text can reach the AI provider
 this way without a separate request. To turn it off for a bot, open
-**Context** beside the model picker in a private chat with it (or type
-`/context`) and turn off **Recall notes and other chats**. This applies to
+**Context** in a private chat with it (the ring beside Send, on phones beside
+the model; or type `/context`) and turn off **Recall notes and other
+chats**. This applies to
 all of that bot's private direct chats and to your other devices. Then
 nothing is quoted, imported chats included, and `/history` `recall` answers
 `forbidden`. `/doc` `search`, SOUL, USER and MEMORY work as before.

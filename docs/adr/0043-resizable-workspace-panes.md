@@ -35,6 +35,9 @@
   [0150](0150-mac-app-without-the-keychain-and-saved-view-settings.md) amends
   item 4 in the Mac and Windows apps, which keep the width themselves instead
   of in `localStorage`. The text below is unchanged.
+- Note (2026-12-29): the proposed
+  [0300](0300-calm-floating-chat-layout.md) amends item 3: without a saved
+  width the bot list is 17.5rem wide. The limits stand.
 - Note: on 2026-12-20 the user asked that the left and right workspace
   sidebars can be made wider or narrower freely and that the widths are
   remembered like the theme (summarized). The bounds, controls, and

@@ -8,6 +8,8 @@
   with roughly six recent turns in the original words. Methodology only,
   not a source of code. The scope, controls, defaults and limits below
   are proposed, not owner decisions.
+- Amended in part by [0300](0300-calm-floating-chat-layout.md) (proposed): on
+  wide screens **Context** is beside Send, not beside the model.
 
 ## Context
 

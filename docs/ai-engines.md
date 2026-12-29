@@ -673,7 +673,8 @@ by itself, without attachments. The app handles these as controls, not
 messages to the bot. They do not apply to groups, shared rooms, connected
 apps, channel replies or scheduled work.
 
-- **`/context`** or **Context** beside the model picker shows the last
+- **`/context`** or **Context** (the ring beside Send, on phones beside the
+  model) shows the last
   reading, the last compaction when available, and the bot's switches.
   If you picked an account for this chat, you see that account's context.
   Otherwise you see the last account that answered in this chat, which
@@ -1010,7 +1011,6 @@ error and changes nothing. Scripts that posted
 `{bot_id, steps}` instead.
 
 **Account for one chat.** A web app with the account and model button
-under the message field
 ([ADR 0040](adr/0040-account-and-model-for-this-chat.md)) talking to an
 engine from before that change keeps a message for a picked account in
 the message field instead of sending it, because that engine would
@@ -1030,9 +1030,10 @@ the ordered account and model steps in
 [ADR 0034](adr/0034-ordered-account-and-model-steps.md), and the guided
 sign-in, the "Choose an account" step, and model lists from the CLIs in
 [ADR 0036](adr/0036-guided-sign-in-and-models-from-the-clis.md), and
-the account and model for one chat under the message field, without
-an AI switch in the chat header, in
-[ADR 0040](adr/0040-account-and-model-for-this-chat.md), and the
+the account and model for one chat in
+[ADR 0040](adr/0040-account-and-model-for-this-chat.md), in the chat
+header on wide screens since
+[ADR 0300](adr/0300-calm-floating-chat-layout.md), and the
 button to Settings and the model for a new bot in
 [ADR 0092](adr/0092-default-model-in-settings-and-for-a-new-bot.md), and
 "Select model" in a chat in
@@ -1049,8 +1050,9 @@ button to Settings and the model for a new bot in
    "ChatGPT 1" or "Claude 1" (the next free number; rename it later) and
    open the sign-in dialog; there is no form to fill.
 2. **From a chat.** While no signed-in account can answer the bot, one
-   small button stands under the message field, where the account and model
-   are shown otherwise. It appears once the accounts are loaded, and not
+   small button stands where the model is shown otherwise: at the top right
+   on wide screens, under the message field on phones. It appears once the
+   accounts are loaded, and not
    while a fallback answers:
    - "Sign in to AI in Settings", while no account is signed in, opens AI
      Accounts;
@@ -1109,8 +1111,8 @@ button to Settings and the model for a new bot in
    confirmation: the chat
    adds no line of its own after a sign-in, whichever provider signed in
    and also for "Sign in <name> again", and neither the dialog nor the
-   chat says that a bot now uses the account; the account and model
-   button under the message field names the account that answers
+   chat says that a bot now uses the account; the tooltip of the chat's
+   model button names the account that answers, and so does its list
    (step 6).
 4. **Cancel, retry, errors.** "Cancel sign-in" stops the CLI
    ("Stopping sign-in…", then "Sign-in cancelled."); a failure shows
@@ -1154,11 +1156,11 @@ button to Settings and the model for a new bot in
    chat's bot, or the lead of the current draft) has no own AI choice (a
    model chosen in "New bot" and a former Echo choice, now not connected,
    count as one). Every
-   device then receives a `settings_changed` event, and the button under
-   the message field names the new account. In every other case nothing
+   device then receives a `settings_changed` event, and the chat's model
+   button follows the new account. In every other case nothing
    changes on its own and the bot keeps its saved AI: choose the new
    account for the bot in Settings → Bots, or, once an account
-   answers, for one chat with the button under the message field. That
+   answers, for one chat with its model button. That
    first sign-in is the only
    chance: if it does not switch (because a choice existed, or the
    sign-in came from an API
@@ -1490,8 +1492,10 @@ through `POST /api/ai/models` (see
 - **For this chat (direct chats only).** A group chat has none of these
   controls and its bots answer with their saved model orders
   ([ADR 0085](adr/0085-lead-answers-and-may-bring-in-others.md),
-  proposed). In a direct chat, directly under the message field sits one
-  quiet line of controls that never wraps, once a signed-in account in the
+  proposed). A direct chat has one
+  quiet line of controls that never wraps, in a pill at the top right on
+  wide screens ([ADR 0300](adr/0300-calm-floating-chat-layout.md), proposed)
+  and directly under the message field on phones, once a signed-in account in the
   bot's order answers (the first one, possibly of a fallback step or an
   "All … accounts" step; never for the "Choose an account" step): the
   account and model button,
@@ -1499,10 +1503,10 @@ through `POST /api/ai/models` (see
   the model in use, "Fast mode for this chat" (a lightning toggle; never
   for "Auto", a model not in the list, or while the list first loads)
   ([ADR 0040](adr/0040-account-and-model-for-this-chat.md), proposed).
-  The account and model button shows "<account> · <model>" (for example
-  "Work · Auto") and a small chevron; screen readers hear "Account and
+  The account and model button shows the model (for example "Auto") and a
+  small chevron; screen readers hear "Account and
   model for this chat: <account> · <model>", and its tooltip names the
-  provider and whether it is the saved default or this chat only.
+  account, its provider, and whether the choice is for this chat only.
   Pressing it opens "Accounts for this chat", headed "Account":
   "Default", which ends this chat's whole choice (effort and Fast mode
   included) and follows Settings again; each signed-in account as
@@ -1521,8 +1525,9 @@ through `POST /api/ai/models` (see
   the list, and Escape, a click elsewhere, or moving the focus away
   closes it without changing anything. Nothing here saves a setting or
   changes an account; custom IDs are set only in Settings. "Effort for
-  this chat" is a gauge button showing the current level; it opens a short
-  list titled "Effort" directly above that button (it may cover the
+  this chat" is a button showing the current level; it opens a short
+  list titled "Effort", below the pill on wide screens and directly above
+  that button on phones (it may cover the
   message field while open, but never moves it), with "Default", which
   follows the saved effort of the step that answers, "Auto", and the
   levels the CLI reports for the model in use (for "Auto", those of the
@@ -1899,19 +1904,21 @@ sign-in link.
    pair the browser within five minutes.
 2. On a fresh database, choose "Create a bot" and name it. In the
    draft that opens, expect "Sign in to AI in
-   Settings" under the message field, and no AI switch in the chat header;
+   Settings" at the top right (on a phone under the message field);
    sending `hello` should end in a failed reply, not an
    echo. Press that button, then "Sign in with ChatGPT (Codex)" on "AI
    Accounts", and sign in (the link should be
    `https://auth.openai.com/codex/device`
    with a one-time code). Expect "ChatGPT is connected" and "Done", no
-   new line in the chat afterwards, and, with Settings closed, the button
-   "ChatGPT 1 · Auto" under the message field. Then open that button, press "Add
+   new line in the chat afterwards, and, with Settings closed, the model
+   button "Auto" in its place, with "ChatGPT 1" in its tooltip. Then open
+   that button, press "Add
    account" and "Add Claude account", and sign in (a `claude.ai` link,
    then paste the code the page shows into "Code from the sign-in
    page"). Expect "Claude is
-   connected", again no line in the chat, and the button still on
-   "ChatGPT 1", because the first sign-in already happened. In **Settings → AI Accounts** rename the
+   connected", again no line in the chat, and "ChatGPT 1" still the account
+   checked in that button's list, because the first sign-in already
+   happened. In **Settings → AI Accounts** rename the
    accounts to `codex-1` and `claude-1`, expect both rows to show "Signed
    in", and check that the link and code appear only on this device.
    Also start a third sign-in, press "Cancel sign-in", then close the
@@ -1928,10 +1935,10 @@ sign-in link.
    is resumed. Then write down which models, levels, and Fast
    mode "Model 1" and "Effort 1" offer in Settings and whether "Loading
    models…" ends in a list or "Models unavailable." (the CLI's own
-   answer; nothing in croffle's list is fixed). Then open the account
-   and model button under the message field, choose the account, then a
-   listed model (expect the button to show "<account> · <model>" as
-   picked), send another message, and write down whether it
+   answer; nothing in croffle's list is fixed). Then open the chat's
+   model button, choose the account, then a
+   listed model (expect the button to show that model, and its tooltip the
+   account), send another message, and write down whether it
    is answered or fails (a picked model never falls back); Settings must
    still show the saved "Model 1". Choose "Default" again. Then pick
    a level under "Effort for this chat", send a message, and write down

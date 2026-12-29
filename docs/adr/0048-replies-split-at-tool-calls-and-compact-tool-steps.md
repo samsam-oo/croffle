@@ -62,6 +62,9 @@
   group of them (0073) comes first. Display only: events, boundaries,
   grouping, approvals, and Stop are unchanged. The text below is
   unchanged.
+- Note (2026-12-29): the proposed
+  [0300](0300-calm-floating-chat-layout.md) amends the note above: on wide
+  screens a chat with one bot shows no avatar beside its messages.
 - These directions do not accept this ADR as a whole. Everything else
   below (the `ai_boundary` event and its offset, how the app splits
   replies in old logs, the labels, the reveal pace, what stays

@@ -24,6 +24,12 @@
   [0150](0150-mac-app-without-the-keychain-and-saved-view-settings.md) amends
   item 2 in the Mac and Windows apps, which keep the theme themselves instead
   of in `localStorage`. The text below is unchanged.
+- Superseded in part by
+  [0297](0297-light-dark-and-system-on-every-device.md) (proposed; the owner
+  asked on 2026-12-29 for a mode that follows the system and a theme that
+  survives a restart of the phone app): in items 1 and 2, light as the start,
+  no system detection and only two values. Every app keeps the choice itself.
+  The text below is unchanged.
 
 ## Context
 

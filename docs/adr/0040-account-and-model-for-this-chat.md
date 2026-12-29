@@ -63,6 +63,11 @@
   Settings, or, with an account signed in, a dialog that saves the bot's
   default ([0137](0137-select-a-bots-default-model-in-chat.md), proposed).
   The rest of this ADR stands.
+- Superseded in part by [0300](0300-calm-floating-chat-layout.md)
+  (proposed): on wide screens the choice is a pill at the right of the chat
+  header instead of a button under the message field, and at every width the
+  button names only the model. The account is in its tooltip and list. What a
+  choice does stands.
 
 ## Context
 

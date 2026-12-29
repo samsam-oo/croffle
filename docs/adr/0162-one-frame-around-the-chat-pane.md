@@ -4,6 +4,8 @@
 - Date: 2026-12-26
 - Deciders: project owner (pending)
 - Amends, in part: [0024](0024-tonal-chat-app-design.md) items 1 and 3.
+- Superseded in part by [0300](0300-calm-floating-chat-layout.md) (proposed):
+  the pane has no border. Its rounded corners and margins stand.
 
 ## Context
 
