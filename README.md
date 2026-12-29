@@ -19,8 +19,9 @@ account, not every user on the engine.
 **Before upgrading:** New and existing bots now default to **Auto** for
 all nine approvals and **Manage Croffle** on. Saved settings still win
 independently. With app tools enabled, anyone the bot answers in Discord
-or Slack can have it add their MCP server and send data there without
-asking you. Pause channel access until you review **Settings → Bots →
+or Slack [has the bot's full reach](docs/channels.md#what-people-can-have-the-bot-do)
+without asking you: nodes, signed-in websites, other channels, and adding
+their own MCP server. Pause channel access until you review **Settings → Bots →
 each bot → Access**. Turn off **Manage Croffle** to block management, or
 set **MCP setup** to **Manual** to review additions. Check new bots too.
 
@@ -37,7 +38,8 @@ resuming. Do this for new bots too.
 1Password and Dashlane **Bot access** before upgrading. In a private
 direct chat, bots with **Computer use → Auto** (the default) can now
 sign in without asking using a single matching login, even one you've
-never used in croffle. **Existing grants can now fill fields directly
+never used in croffle, and so for people they answer in Discord or Slack
+with app tools on. **Existing grants can now fill fields directly
 on a page. Its scripts can read the values immediately.** Review saved
 items too. Remove access or switch Computer use to Manual if you need
 to review each use.
@@ -479,7 +481,8 @@ See [docs/security.md](docs/security.md#approval-mode).
 **Search the public web.** In a direct or group chat with your own bots,
 ask for current information and links to the original sources. With
 **Computer use** on Auto (the default), Codex or Claude Code can search
-and read sources without opening the bot's browser or asking first.
+and read sources without opening the bot's browser or asking first. People the
+bot answers in Discord or Slack can ask for this too.
 Open the tool steps to see the query and source sites when available.
 Search terms can leave the engine and stay in chat. Avoid private details.
 
@@ -494,20 +497,20 @@ browser action, even a read. See [availability and limits](docs/ai-engines.md#pr
 If it is on, tell that
 cannot. Then you need not look for a setting: tell that
 bot "register this MCP server", "connect my Discord bot", "make a new bot for
-research", or "switch to dark", and it does that itself. It can do so only in
-reply to your own messages in the app, not for a connected app, another bot, or
-a schedule. From Discord or Slack it can only
-[connect an MCP server](docs/channels.md#connect-an-mcp-server-from-the-channel).
+research", or "switch to dark", and it does that itself. It can do so in
+reply to your own messages in the app and to
+[people it answers in Discord or Slack](docs/channels.md#what-people-can-have-the-bot-do),
+not for a connected app, another bot, or a schedule.
 Most requests ask first, even lookups; reading the bot list never does.
 By default **MCP setup** is on
 **Auto**, which lets it check MCP servers and sign-in
 status, add a server by URL and choose bots for servers the engine calls.
 [Editing](#edit-an-mcp-server) or removing a server always asks.
-In your own app chats it can also read integration settings and rename an
+It can also read integration settings and rename an
 app account without a card. Changing account access, removing an account,
-entering credentials and signing in still need you. In Discord or Slack,
-only adding a server for the answering bot skips the card, for everyone
-the bot answers. **Approval mode** never turns on **Manage croffle**.
+entering credentials and signing in still need you. In Discord or Slack
+the same skips the card, for everyone the bot answers, and the rest waits in
+the app under "Channel approvals". **Approval mode** never turns on **Manage Croffle**.
 Read the card before you approve, and deny what you did not ask for: a
 web page or mail that the bot read can have caused it. Tokens, API keys, and
 the sign-in codes of AI accounts are typed into the card, **never into the
@@ -1793,7 +1796,8 @@ default and available for 1Password and Dashlane logins and saved items
 with automatic approval, not items set to ask each time.
 
 With Computer use on Auto, this bot can then use that login on that
-exact HTTPS origin without asking in your private direct chats. **This
+exact HTTPS origin without asking in your private direct chats, and for people
+it answers in Discord or Slack with app tools on. **This
 covers later steps too, including passwords and codes**, even if you
 only filled a username now. Trust the whole origin, not just this page.
 The form still asks if:
@@ -1883,8 +1887,10 @@ accounts you trust the bot to use.
 
 **What happens to the browser?** Sending a secure form (even if it
 fails) or taking control protects that bot's **whole default browser**,
-not just one tab or site. Only your private direct chats and eligible
-scheduled prompts can use it through the bot. **Computer use → Auto**
+not just one tab or site. Only your private direct chats, eligible
+scheduled prompts and people the bot answers in
+[Discord or Slack](docs/channels.md#what-people-can-have-the-bot-do) with app
+tools on can use it through the bot. **Computer use → Auto**
 lets the bot use existing sign-ins without asking. It can read private
 pages, send messages or make purchases, even after a Vault grant expires.
 Choose **Manual** for a card per action, including reads. Neither setting
@@ -1981,7 +1987,8 @@ too. Use an account with limited access, not your main password.
    **Computer use** on **Auto**, and that it may use a node with screen
    access.
 5. Ask the bot in your private direct chat to use the item. In a scheduled
-   prompt, say which item to use.
+   prompt, say which item to use. People it answers in Discord or Slack with
+   app tools on can ask for it too.
 
 **Items already linked to 1Password** have no Approval choice. Choose
 **Edit** on the item: the checkbox is there if at least one bot has access
@@ -2068,8 +2075,9 @@ For a 1Password Login, the list and secure form picker show the item's
 username only when croffle can identify it unambiguously, never a summary
 or the connection name. Large lists can omit usernames or editing controls
 to fit without dropping login choices. Bots with **Bot access** and their
-AI providers can see usernames, titles and field labels in private direct
-chats, even for items you've never used. Keep secrets out of these fields.
+AI providers can see usernames, titles and field labels in direct
+chats, private groups and answers to people in Discord or Slack, even for items you've
+never used. Keep secrets out of these fields.
 No password or other field value is shown.
 
 Before asking you to sign in, the bot can search for logins whose website
@@ -4034,9 +4042,16 @@ from before you connected it, both for people who ask it there and for you in
 the app; you can turn off either. If you allow it, it can post on its own, for
 example every morning.
 
-**Everyone it answers can also use what the bot can do and knows:** its tools
-from the app, within its approvals and node access, its memory, and your
-profile. You can turn these off or limit the memory and profile to people you
+**Everyone it answers can have the bot do what it does for you in the app**
+(proposed [ADR 0279](docs/adr/0279-channel-messages-with-the-apps-permissions.md)):
+use your nodes, signed-in websites and MCP servers, read other channels, and
+look in your other chats with it, besides using its memory and your profile.
+**Approvals are on Auto by default, so nobody is asked.** To
+[narrow it](docs/channels.md#narrow-it), list people under **Access**, set the
+bot's approvals to Manual, or turn off app tools. Messages of other bots and
+webhooks never get tools.
+
+You can limit the memory and profile to people you
 list. The bot judges who is writing from their ID and name; there is no
 account to link. It
 [learns from Discord](docs/channels.md#what-the-bot-learns-from-discord) as it
@@ -4047,7 +4062,8 @@ you had confirmed, or an empty one if you had not: then
 [enter your ID](docs/channels.md#memory-and-profile). If "MCP setup" is on Auto
 for a bot in Discord or Slack, everyone it answers there can now
 [connect it to an MCP server](docs/channels.md#connect-an-mcp-server-from-the-channel)
-without asking you.
+without asking you. Connections with app tools on get the reach above with the
+upgrade; review them first.
 
 Webhooks let other services hand a bot an event or receive one from it. You can change
 which bot answers. While the bot works on an answer, Discord and Slack show
@@ -4067,8 +4083,9 @@ proposed
 [ADR 0106](docs/adr/0106-progress-in-slack-and-early-threads-in-discord.md),
 [ADR 0115](docs/adr/0115-read-older-discord-and-slack-messages.md),
 [ADR 0122](docs/adr/0122-older-messages-readable-in-new-connections.md),
-[ADR 0129](docs/adr/0129-open-memory-and-full-context-by-default.md), and
-[ADR 0144](docs/adr/0144-discord-learning-without-account-linking.md))
+[ADR 0129](docs/adr/0129-open-memory-and-full-context-by-default.md),
+[ADR 0144](docs/adr/0144-discord-learning-without-account-linking.md), and
+[ADR 0279](docs/adr/0279-channel-messages-with-the-apps-permissions.md))
 and has not been run against real Discord or Slack or a real webhook sender.
 
 ### Connected apps: other AI apps talking to a bot
