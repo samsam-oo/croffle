@@ -7,7 +7,8 @@ import { recipientsOf, type Participant } from "./mention";
 /**
  * The events the messages `sent` from device `deviceId` to one chat will be
  * once the engine stores them, under their pending IDs, so that they show the
- * same before and after. `bot` is the chat's bot or its lead.
+ * same before and after. `bot` is the chat's bot or its lead, and
+ * `participants` whom its messages can name.
  */
 export function sentEvents(
   sent: readonly PendingSend[],

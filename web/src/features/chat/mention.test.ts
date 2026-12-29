@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  addresseesOf,
   carryMentions,
   completeMention,
   draftMentions,
@@ -8,6 +9,7 @@ import {
   mentionRanges,
   mentionSuggestions,
   participantsOf,
+  readersOf,
   recipientsOf,
   shownMentions,
   unmentioned,
@@ -72,7 +74,7 @@ describe("mentions in a group", () => {
     expect(unmentioned("/run ls", people)).toBe("/run ls");
     // No single participant named: the text stays whole, never a command.
     expect(unmentioned("@Nobody /run ls", people)).toBe("@Nobody /run ls");
-    // A direct chat has no mentions.
+    // Without participants nothing is a mention.
     expect(unmentioned("@Ann /run ls", undefined)).toBe("@Ann /run ls");
   });
 
@@ -279,8 +281,17 @@ describe("participants of a group", () => {
       twin,
       named(2, "Ada"),
       named(77, "", "Unknown bot"),
+      { ...first, part: "guest" },
     ]);
-    expect(participantsOf(1, [], bots)).toBeUndefined();
+  });
+
+  it("has the one bot of a direct chat first, then every other as a guest", () => {
+    const bots = [scout, ann, annLee].map(({ id, name }) => ({ id, name }));
+    expect(participantsOf(3, [], bots)).toEqual([
+      { ...ann, part: "own" },
+      { ...scout, part: "guest" },
+      { ...annLee, part: "guest" },
+    ]);
   });
 });
 
@@ -443,5 +454,106 @@ describe("completing a mention", () => {
       { start: 7, end: 15, label: "@Ann Lee" },
     ]);
     expect(unmentioned(next, people)).toBe(" ship it");
+  });
+});
+
+describe("mentions of bots that are not of the chat", () => {
+  const guest = (participant: Participant): Participant => ({
+    ...participant,
+    part: "guest",
+  });
+  const own: Participant = { ...scout, part: "own" };
+  const visitor = guest(ann);
+  const lee = guest(annLee);
+  /** Scout's one-to-one chat. */
+  const direct = [own, visitor, lee];
+  /** A group of Scout and Max. */
+  const max = named(8, "Max");
+  const group = [scout, max, visitor, lee];
+
+  it("names a guest in both kinds of chat, the longest name first", () => {
+    for (const list of [direct, group]) {
+      expect(recipientsOf("@Ann Lee hi", list)).toEqual([lee]);
+      expect(recipientsOf("@#3 hi", list)).toEqual([visitor]);
+      expect(recipientsOf("hi @Ann", list)).toEqual([list[0]]);
+      expect(unmentioned("@Ann /run ls", list)).toBe(" /run ls");
+    }
+  });
+
+  it("starts the chat's own bot first, whatever the order", () => {
+    expect(recipientsOf("@Ann @Scout @Ann Lee hi", direct)).toEqual([
+      own,
+      visitor,
+      lee,
+    ]);
+    expect(recipientsOf("@Ann @Scout hi", group)).toEqual([visitor, scout]);
+  });
+
+  it("reads what names no one as text in a one-to-one chat only", () => {
+    for (const text of ["@Nobody hi", "@all hi", "@", "@#9 hi", "@media x"]) {
+      expect(recipientsOf(text, direct)).toEqual([own]);
+      expect(unmentioned(text, direct)).toBe(text);
+      expect(wireText(text, direct)).toBe(text);
+      expect(mentionRanges(text, direct)).toEqual([]);
+    }
+    expect(recipientsOf("@Ann @Nobody hi", direct)).toEqual([visitor]);
+    expect(unmentioned("@Ann @all hi", direct)).toBe(" @all hi");
+    expect(recipientsOf("@Ann @Nobody hi", group)).toBeNull();
+  });
+
+  it("never counts a guest as everyone", () => {
+    expect(recipientsOf("@Ann @all hi", group)).toEqual([visitor, scout, max]);
+    expect(suggest("@all @|", group)).toEqual([visitor, lee]);
+    expect(complete("@all hi|", visitor, group)).toBe('@all @"Ann" |hi');
+    expect(complete("@Max @Ann Lee hi|", "all", group)).toBe(
+      "@Ann Lee @all |hi",
+    );
+  });
+
+  it("means the chat's bot by a shared name, and a guest by its ID", () => {
+    const bots = [first, twin, named(7, "Scout", "Scout (3)")].map(
+      ({ id, name }) => ({ id, name }),
+    );
+    const list = participantsOf(5, [], bots);
+    expect(recipientsOf("@Scout hi", list)).toEqual([list[0]]);
+    expect(
+      list.map((bot) => wireText(`${mentionOf(bot, list)} hi`, list)),
+    ).toEqual(["@#5 hi", "@#1 hi", "@#7 hi"]);
+    // Between guests alone the name says nothing.
+    const guests = list.slice(1);
+    const ada: Participant = { ...named(2, "Ada"), part: "own" };
+    expect(recipientsOf("@Scout hi", [ada, ...guests])).toEqual([ada]);
+    expect(recipientsOf("@Scout hi", [max, ...guests])).toBeNull();
+  });
+
+  it("reaches a bot named like `@all` by its ID", () => {
+    const all = guest(named(9, "all"));
+    const list = [own, all];
+    expect(recipientsOf("@all hi", list)).toEqual([own]);
+    expect(wireText(`${mentionOf(all, list)} hi`, list)).toBe("@#9 hi");
+  });
+
+  it("offers guests after the chat's bots, and the own bot once one is named", () => {
+    expect(suggest("@|", group)).toEqual([scout, max, "all", visitor, lee]);
+    expect(suggest("@|", direct)).toEqual([visitor, lee]);
+    expect(suggest("@Ann Lee @|", direct)).toEqual([own, visitor]);
+    // Text, so there is nothing to say about it.
+    expect(suggest("@Nobody|", direct)).toBeNull();
+    expect(suggest("@Nobody|", group)).toEqual([]);
+  });
+
+  it("tells who a message is to only where that is not plain", () => {
+    expect(addresseesOf("hi", direct)).toBeNull();
+    expect(addresseesOf("@Ann @Scout hi", direct)).toBe("Scout, Ann");
+    expect(addresseesOf("hi", group)).toBe("Scout");
+  });
+
+  it("goes by the bot the engine asked for a stored message", () => {
+    expect(readersOf("@Ann hi", 3n, direct)).toBe(direct);
+    expect(readersOf("@Ann @Scout hi", 1n, direct)).toBe(direct);
+    // From before, from a connected app, or the guest was renamed.
+    expect(readersOf("@Ann hi", 1n, direct)).toBeUndefined();
+    expect(readersOf("@Bea hi", 3n, direct)).toBeUndefined();
+    expect(readersOf("@Bea hi", 3n, group)).toBe(group);
   });
 });

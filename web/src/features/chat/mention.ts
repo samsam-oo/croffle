@@ -1,7 +1,7 @@
 import { botLabels } from "../labels";
 import { leadFirst } from "./recipients";
 
-/** A bot of a group chat that a message can be addressed to. */
+/** A bot that a message of a chat can be addressed to. */
 export interface Participant {
   readonly id: number;
   /** In a shared room `id` is a negative mention slot; only our own bot has a local ID. */
@@ -10,13 +10,41 @@ export interface Participant {
   readonly name: string;
   /** What to call it: its name, numbered where several bots share it. */
   readonly label: string;
+  /**
+   * Left out for a member of a group or shared room. `"own"` is the bot of a
+   * one-to-one chat, and `"guest"` any other bot of the account, which
+   * answers only a message that names it.
+   */
+  readonly part?: "own" | "guest";
 }
 
 /**
  * What a mention can name: one participant, or `"all"` for `@all`, every
- * participant of the group.
+ * member of the group, never a guest.
  */
 export type MentionTarget = Participant | "all";
+
+/** Whether `target` is a bot that is not of the chat. */
+export function isGuest(target: MentionTarget): boolean {
+  return target !== "all" && target.part === "guest";
+}
+
+/**
+ * Whether `participants` are those of a one-to-one chat. There `@all` is
+ * text, and so is all from the first leading `@` on that names no one.
+ */
+export function oneToOne(participants: readonly Participant[]): boolean {
+  return participants[0]?.part === "own";
+}
+
+/** The members of a group, its lead first; undefined in a one-to-one chat. */
+export function membersOf(
+  participants: readonly Participant[],
+): readonly Participant[] | undefined {
+  return oneToOne(participants)
+    ? undefined
+    : participants.filter((participant) => !isGuest(participant));
+}
 
 /** A span of a message, as UTF-16 offsets from its start, end exclusive. */
 export interface Span {
@@ -57,19 +85,18 @@ function skipSpace(text: string, from: number): number {
 }
 
 /**
- * A group chat's participants, its `lead` first, named from `bots` and
- * labelled as everywhere else, numbered over all `bots`. Undefined for a
- * direct chat, without members.
+ * Whom a message of a private chat can name: the members of a group, its
+ * `lead` first, or the `lead` alone where there are no others, then the other
+ * `bots` of the account as guests. Named from `bots` and labelled as
+ * everywhere else, numbered over all `bots`.
  */
 export function participantsOf(
   lead: number,
   members: readonly number[],
   bots: readonly { readonly id: number; readonly name: string }[],
-): readonly Participant[] | undefined {
-  if (members.length === 0) {
-    return undefined;
-  }
-  const ids = leadFirst(lead, members);
+): readonly Participant[] {
+  const direct = members.length < 2;
+  const ids = direct ? [lead] : leadFirst(lead, members);
   const names = new Map(bots.map((bot) => [bot.id, bot.name]));
   const labels = botLabels([
     ...bots,
@@ -77,11 +104,19 @@ export function participantsOf(
       .filter((id) => !names.has(id))
       .map((id) => ({ id, name: "Unknown bot" })),
   ]);
-  return ids.map((id) => ({
+  const named = (id: number): Participant => ({
     id,
     name: names.get(id) ?? "",
     label: labels.get(id) ?? "",
-  }));
+  });
+  return [
+    ...ids.map((id): Participant =>
+      direct ? { ...named(id), part: "own" } : named(id),
+    ),
+    ...bots
+      .filter(({ id }) => !ids.includes(id))
+      .map(({ id }): Participant => ({ ...named(id), part: "guest" })),
+  ];
 }
 
 /** Text that begins with `at` and then white space or its end. */
@@ -95,7 +130,7 @@ function claims(text: string, at: string): boolean {
 
 /**
  * How a draft names `target` in its leading mentions, never by ID: `@all`
- * for every participant, else `@Name` where the engine reads that as this
+ * for every member, else `@Name` where the engine reads that as this
  * participant whatever follows. Otherwise a form the engine does not know,
  * which `wireText` turns into `@#ID`: the numbered label of a shared name,
  * `@Name (2)`, or, where that could still be read as something else (`@all`,
@@ -125,6 +160,7 @@ export function mentionOf(
   }
   if (
     !label.startsWith("#") &&
+    !claims(label, "all") &&
     !taken(label) &&
     mentionAt(`@${label}`, 0, participants) === null
   ) {
@@ -139,9 +175,10 @@ export function mentionOf(
 
 /**
  * The mention whose `@` is at `at` in `text`, the way the engine reads one:
- * `@#ID` of a participant, `@all`, else `@` and the single longest
- * participant name, each followed by white space or the end. Null when it
- * names no one, or two participants share the longest name.
+ * `@#ID` of a participant, `@all`, else `@` and the longest participant
+ * name, each followed by white space or the end. Of several with that name,
+ * the only one that is no guest is meant. Null when it names no one, such as
+ * `@all` in a one-to-one chat, or it could be either of two.
  */
 function mentionAt(
   text: string,
@@ -161,7 +198,9 @@ function mentionAt(
       : { target: named, start: at, end: at + 1 + numeric[0].length };
   }
   if (claims(rest, "all")) {
-    return { target: "all", start: at, end: at + 4 };
+    return oneToOne(participants)
+      ? null
+      : { target: "all", start: at, end: at + 4 };
   }
   let found: Participant | null = null;
   let tied = false;
@@ -170,10 +209,19 @@ function mentionAt(
     if (name === "" || !claims(rest, name)) {
       continue;
     }
-    if (found === null || name.length > found.name.length) {
+    if (
+      found === null ||
+      name.length > found.name.length ||
+      (name.length === found.name.length &&
+        isGuest(found) &&
+        !isGuest(participant))
+    ) {
       found = participant;
       tied = false;
-    } else if (name.length === found.name.length) {
+    } else if (
+      name.length === found.name.length &&
+      isGuest(found) === isGuest(participant)
+    ) {
       tied = true;
     }
   }
@@ -214,8 +262,8 @@ function draftMentionAt(
  * starts with `@`. `end` is
  * where the last mention ends, or the first character that is not white
  * space when there is none; `valid` is false when an `@` there names no
- * single participant, which the engine refuses, the mentions before it
- * still listed.
+ * single participant and the engine refuses it, the mentions before it
+ * still listed. In a one-to-one chat such an `@` starts the message instead.
  */
 function leadingMentions(
   text: string,
@@ -232,7 +280,7 @@ function leadingMentions(
   while (text.charAt(at) === "@") {
     const token = read(text, at, participants);
     if (token === null) {
-      return { tokens, end, valid: false };
+      return { tokens, end, valid: oneToOne(participants) };
     }
     tokens.push(token);
     end = token.end;
@@ -289,8 +337,8 @@ export function mentionRanges(
 
 /**
  * A stored message as people read it: its leading mentions by ID named as
- * a draft names them, everything else as written. All of it in a direct
- * chat (no participants), which has no mentions.
+ * a draft names them, everything else as written. All of it without
+ * participants, where nothing is a mention.
  */
 export function shownMentions(
   text: string,
@@ -368,11 +416,12 @@ export function carryMentions(
 }
 
 /**
- * The participants a message in a group goes to, in the order its leading
- * mentions name them, each once, `@all` standing for every participant,
- * the lead first; without a leading mention, the lead, the first of
- * `participants`. Null when an `@` among its leading mentions names no
- * single participant, which the engine refuses.
+ * The participants a message goes to, in the order its leading mentions name
+ * them, each once, `@all` standing for every member, the lead first, and a
+ * one-to-one chat's own bot before its guests; without a leading mention, the
+ * lead or own bot, the first of `participants`. Null when an `@` among the
+ * leading mentions of a group names no single participant, which the engine
+ * refuses.
  */
 export function recipientsOf(
   text: string,
@@ -393,18 +442,53 @@ export function recipientsOf(
   };
   for (const { target } of tokens) {
     if (target === "all") {
-      participants.forEach(add);
+      participants.filter((other) => !isGuest(other)).forEach(add);
     } else {
       add(target);
     }
   }
-  return found;
+  return found.sort(
+    (a, b) => Number(b.part === "own") - Number(a.part === "own"),
+  );
 }
 
 /**
- * The text the engine reads a command from: in a group, what follows its
- * leading mentions of `participants`; in a direct chat (no participants),
- * or where a leading `@` names no single participant, all of `text`.
+ * Who the message `text` is to, by label. Null when it is to the bot of a
+ * one-to-one chat alone, which goes without saying, or to no one.
+ */
+export function addresseesOf(
+  text: string,
+  participants: readonly Participant[],
+): string | null {
+  const to = recipientsOf(text, participants);
+  return to === null || to.every(({ part }) => part === "own")
+    ? null
+    : to.map(({ label }) => label).join(", ");
+}
+
+/**
+ * The participants to read the stored message `text` with, which the engine
+ * gave to bot `botId` first: `participants`, or undefined where its leading
+ * `@` is text. In a one-to-one chat it is when it would name another bot
+ * than that, as in a message from before mentions were read there, one in
+ * the chat of a connected app, or one to a bot renamed since.
+ */
+export function readersOf(
+  text: string,
+  botId: bigint,
+  participants: readonly Participant[] | undefined,
+): readonly Participant[] | undefined {
+  return participants !== undefined &&
+    oneToOne(participants) &&
+    recipientsOf(text, participants)?.[0]?.id !== Number(botId)
+    ? undefined
+    : participants;
+}
+
+/**
+ * The text the engine reads a command from: what follows its leading
+ * mentions of `participants`; without participants, or where a leading `@`
+ * names no single one, all of `text`.
  */
 export function unmentioned(
   text: string,
@@ -501,10 +585,12 @@ function matches(
 /**
  * While the caret is in one of the leading mentions of `text` being typed,
  * where its `@` is, what it reads as so far, and what matches what is typed
- * up to the caret: the participants no other leading mention names, then
- * `"all"` where the query starts `all` and someone is still left out. Null
- * when the caret is before the first `@`, past a line break in its mention,
- * or in the body after a mention and white space that no name goes on with.
+ * up to the caret: the participants of the chat no other leading mention
+ * names, then `"all"` where the query starts `all` and a member of the group
+ * is still left out, then the guests not named. A one-to-one chat's own bot,
+ * which answers anyway, only counts once a guest is named. Null when the
+ * caret is before the first `@`, past a line break in its mention, or in the
+ * body after a mention and white space that no name goes on with.
  */
 function typing(
   text: string,
@@ -545,16 +631,27 @@ function typing(
     draftMentionAt,
   ).tokens.filter((other) => other.start !== at);
   const everyone = others.some((other) => other.target === "all");
+  const joined = others.some((other) => isGuest(other.target));
   const left = participants.filter(
     (participant) =>
-      !everyone && !others.some((other) => other.target === participant),
+      !others.some((other) => other.target === participant) &&
+      (isGuest(participant) ||
+        (participant.part === "own" ? joined : !everyone)),
   );
-  const found: MentionTarget[] = left.filter((participant) =>
+  const matching = left.filter((participant) =>
     matches(participant, query, participants),
   );
-  if (participants.length > 1 && left.length > 0 && "all".startsWith(query)) {
+  const found: MentionTarget[] = matching.filter(
+    (participant) => !isGuest(participant),
+  );
+  if (
+    (membersOf(participants)?.length ?? 0) > 1 &&
+    left.some((participant) => !isGuest(participant)) &&
+    "all".startsWith(query)
+  ) {
     found.push("all");
   }
+  found.push(...matching.filter(isGuest));
   if (
     token !== null &&
     caret > token.end &&
@@ -568,9 +665,10 @@ function typing(
 
 /**
  * What to offer while a leading mention is typed in `text` and the caret
- * is in it: the participants that match, in their order, that no other
- * leading mention names, then `"all"` for `@all`; empty when none match.
- * Null when the caret is not in a mention being typed: there is none, the
+ * is in it: the chat's bots that match, in their order, that no other
+ * leading mention names, then `"all"` for `@all`, then the guests that match;
+ * empty when none do, or null in a one-to-one chat, where it is just text.
+ * Null too when the caret is not in a mention being typed: there is none, the
  * caret is before it, or a mention and white space are complete and no
  * longer name goes on with what follows.
  */
@@ -579,7 +677,8 @@ export function mentionSuggestions(
   caret: number,
   participants: readonly Participant[],
 ): readonly MentionTarget[] | null {
-  return typing(text, caret, participants)?.found ?? null;
+  const found = typing(text, caret, participants)?.found ?? null;
+  return found?.length === 0 && oneToOne(participants) ? null : found;
 }
 
 /**
@@ -587,9 +686,9 @@ export function mentionSuggestions(
  * mention and the one space that follows. The mention replaces the one
  * being typed at `caret` through the end of the word there; else it joins
  * the end of the leading mentions, which are kept, unless one names
- * `target` already. `@all` replaces the leading mentions, as it names
- * everyone. A line break after the replaced mention stays, and leading
- * white space goes.
+ * `target` already. `@all` replaces the leading mentions of members, as it
+ * names them all, and follows those of guests. A line break after the
+ * replaced mention stays, and leading white space goes.
  */
 export function completeMention(
   text: string,
@@ -616,18 +715,26 @@ export function completeMention(
     end = Math.max(typed.token?.end ?? typed.at, caret + word.length);
   } else if (
     leading.tokens.some(
-      (token) => token.target === "all" || token.target === target,
+      (token) =>
+        token.target === target || (token.target === "all" && !isGuest(target)),
     )
   ) {
     // Already addressed: the caret goes after the leading mentions.
     const after = Math.min(text.length, leading.end + 1);
     return { text, caret: after };
   }
+  let guests = "";
   if (target === "all") {
+    for (const token of leading.tokens) {
+      if (isGuest(token.target) && (token.end <= start || token.start >= end)) {
+        guests += `${text.slice(token.start, token.end)} `;
+      }
+    }
     start = first;
     end = Math.max(end, leading.end);
   }
   const before =
+    guests +
     text.slice(first, start) +
     (start === leading.end && start > first ? " " : "");
   const rest = text.slice(end);

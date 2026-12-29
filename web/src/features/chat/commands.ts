@@ -21,7 +21,7 @@ export function isLocalCommand(
   return LOCAL_COMMANDS.some((name) => name === text);
 }
 
-/** Only the first word, optionally addressed to one group participant. */
+/** Only the first word, optionally addressed to one participant. */
 export function commandSuggestions(
   text: string,
   participants: readonly Participant[] | undefined,
@@ -42,6 +42,8 @@ export function commandSuggestions(
     ) {
       return null;
     }
+    // The app's own commands take no mention.
+    local = false;
   } else if (!/^[ \t]*$/u.test(text.slice(0, slash))) {
     return null;
   }
