@@ -1566,8 +1566,9 @@ leads. To change a private draft's recipients, choose **To**, check or
 uncheck bots, then choose **Write message** even if you want just one bot.
 Ordinary chat messages show basic Markdown: bold `**`, italic `*`,
 strikethrough `~~`, inline code `` ` ``, quotes `>`, lists, headings, and
-fenced code, with line breaks kept; only `http` and `https` links become
-links, HTML is not interpreted, and images written in Markdown are not
+fenced code, with line breaks kept; web, e-mail, phone and
+[app links](#links-in-the-app) become links, HTML is not interpreted, and
+images written in Markdown are not
 loaded. Commands,
 approvals, and tool output stay literal. To format a draft, select text,
 open the formatting tools by right-clicking
@@ -2643,6 +2644,20 @@ project and both gateway settings, then reopen Croffle to sync. Delivery
 can be delayed or blocked by Android, especially after a force stop.
 See [verification steps](docs/quality.md#android-pairing-and-push);
 real Android pairing and delivery have not been verified.
+
+#### Links in the app
+
+A link opens outside the app's window: on Mac, Windows and Linux in your
+default browser, and on iPhone in a Safari view over the app. E-mail and phone
+links open their app. For any other app, such as `slack://…`, Croffle shows
+the address and asks first, every time. Choose **Open** only if you trust
+where the link came from. Some schemes, such as `file:` or `smb:`, never open
+and stay text in chats. On Android, links to other apps do not open yet. A
+copied link to a chat or message opens in the app itself.
+
+Update the app if links do nothing: older versions open none. This has not
+been tried on a real device yet. What is refused and why is under
+[Links out of the app](docs/security.md#links-out-of-the-app).
 
 #### Native app updates
 

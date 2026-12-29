@@ -338,7 +338,9 @@ prints a summary of the gates that passed. Gates, in order:
 - **Native shell.** `native/` is a Cargo workspace member, so gates 2, 5,
   8, 10, and 13 format, lint, check, test (origin policy, command checks,
   which addresses `open_composio` takes,
-  [ADR 0095](adr/0095-composio-pages-from-the-app-window.md), proposed, and
+  [ADR 0095](adr/0095-composio-pages-from-the-app-window.md), proposed,
+  which links leave the app,
+  [ADR 0293](adr/0293-links-that-open-from-the-app.md), proposed, and
   for choosing the server,
   [ADR 0114](adr/0114-choose-the-server-in-the-iphone-and-mac-app.md),
   proposed, the typed address, the check against loopback servers, the saved

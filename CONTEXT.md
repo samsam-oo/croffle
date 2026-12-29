@@ -587,6 +587,11 @@ tied to a single bot: one node holds separate sessions for several bots.
     ([0232](docs/adr/0232-ai-sign-in-from-the-app-window.md), proposed),
     and two for signing in to MCP servers
     ([0134](docs/adr/0134-mcp-sign-in-from-the-app-window.md), proposed),
+    links out of the app handed to the system: web pages to the default
+    browser, on iOS to a Safari view over the app, and other apps' schemes
+    only after a question
+    ([0293](docs/adr/0293-links-that-open-from-the-app.md), proposed,
+    owner-directed; not tried on a real device),
     plus dragging and
     zooming the window on macOS, where the page fills the window under the
     system's window buttons (directed by the owner on 2026-12-22).
@@ -835,7 +840,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   work next to Korean text, even with punctuation inside, as in
   `**Codex(코덱스)**야` and `~~취소(cancel)~~했다`; a single `~` stays
   literal. Only
-  absolute `http` and `https` URLs become links; HTML
+  absolute `http` and `https` URLs, and since the proposed
+  [0293](docs/adr/0293-links-that-open-from-the-app.md) `mailto:`, `tel:`
+  and app schemes that are not refused, become links; HTML
   is never interpreted, images written in Markdown are never loaded, and
   hidden characters
   are still spelled out (for example U+200B). Commands, approvals, and

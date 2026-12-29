@@ -89,6 +89,10 @@
   (proposed) amends "Actions are shown when the engine confirms them" in
   item 3 for one case: a chat message shows as soon as it is sent. For
   approvals, deletes, renames and everything else the sentence stands.
+- Note (2026-12-29): the proposed
+  [0293](0293-links-that-open-from-the-app.md) amends item 6: the window
+  still refuses other origins and new windows, but the shell hands links out
+  of the app to the system. The text below is unchanged.
 
 ## Context
 

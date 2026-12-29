@@ -15,6 +15,9 @@
   there are `text-lg` (16px). The rest of this ADR stands.
 - Amended in part by: [0300](0300-calm-floating-chat-layout.md) (proposed),
   only item 1 from 64rem up: messages there are `text-sm` (13px).
+- Amended in part by: [0293](0293-links-that-open-from-the-app.md)
+  (proposed), only which links item 3 allows: `mailto:`, `tel:` and app
+  schemes that are not refused become links too.
 
 ## Context
 

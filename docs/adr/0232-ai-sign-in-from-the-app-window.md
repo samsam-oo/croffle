@@ -4,6 +4,9 @@
 - Date: 2026-12-28
 - Deciders: project owner
 - Amends [0018](0018-m4-app-client-shell-and-device-credentials.md) item 6.
+- Amended in part by: [0293](0293-links-that-open-from-the-app.md)
+  (proposed): ordinary links open from the app too. The command here and its
+  checks are unchanged.
 
 ## Context
 
