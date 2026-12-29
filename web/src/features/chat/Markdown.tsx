@@ -1,5 +1,13 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { Square, SquareCheck } from "lucide-react";
-import type { Definition, Nodes, Parents, RootContent, Table } from "mdast";
+import type {
+  Definition,
+  Link,
+  Nodes,
+  Parents,
+  RootContent,
+  Table,
+} from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { cjkFriendlyExtension } from "micromark-extension-cjk-friendly";
@@ -15,9 +23,10 @@ import {
 } from "react";
 
 import { cn } from "../../ui";
+import { followOwn } from "../shell/navigation";
 import { sameElements } from "./kept";
 import { PlainText } from "./PlainText";
-import { reveal } from "./text";
+import { safeHref } from "./safeHref";
 
 /**
  * A mention in a message, as UTF-16 offsets from its start, end exclusive,
@@ -132,29 +141,6 @@ function leaf(
   return parts;
 }
 
-/**
- * The href of a link that may be followed: an absolute http(s) URL without
- * user information or hidden characters, normalized; null for anything else.
- */
-function safeHref(url: string): string | null {
-  if (
-    !/^https?:\/\//iu.test(url) ||
-    reveal(url, true).some((segment) => segment.hidden)
-  ) {
-    return null;
-  }
-  const parsed = URL.parse(url);
-  if (
-    parsed === null ||
-    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
-    parsed.username !== "" ||
-    parsed.password !== ""
-  ) {
-    return null;
-  }
-  return parsed.href;
-}
-
 /** The text `node` was parsed from, exactly as written, as far as it shows. */
 function sourceOf(node: Nodes, context: Context): string | null {
   const start = node.position?.start.offset;
@@ -173,12 +159,32 @@ function literal(node: Nodes, context: Context): ReactNode {
   return "children" in node ? children(node, context, true) : null;
 }
 
+/**
+ * Whether `node` is in angle brackets as code often is outside of code, such
+ * as `<std::string>` or `<xs:element>`, which reads as an address too.
+ */
+function looksLikeCode(node: Link, { source }: Context): boolean {
+  const start = node.position?.start.offset;
+  return (
+    start !== undefined &&
+    source[start] === "<" &&
+    !/^(?:mailto|tel):|:\/\//iu.test(node.url)
+  );
+}
+
 function link(href: string, content: ReactNode): ReactNode {
   return (
     <a
       href={href}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={(event) => {
+        // The app has no other window for a page of its own, and the system's
+        // browser may not be paired.
+        if (isTauri() && followOwn(href)) {
+          event.preventDefault();
+        }
+      }}
       className="underline underline-offset-2"
     >
       {content}
@@ -300,7 +306,7 @@ function render(
     case "break":
       return <br />;
     case "link": {
-      const href = safeHref(node.url);
+      const href = looksLikeCode(node, context) ? null : safeHref(node.url);
       return href === null
         ? literal(node, context)
         : link(href, children(node, context, true));

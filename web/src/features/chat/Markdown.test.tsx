@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Markdown } from "./Markdown";
 
@@ -112,6 +112,68 @@ describe("Markdown while revealed", () => {
     expect(container).toHaveTextContent(
       /^Intro\.\s*\[click\]\(javascript:alert\(1\)\) and \*\*m$/u,
     );
+  });
+});
+
+describe("Markdown links", () => {
+  it.each([
+    ["[open](slack://channel?id=C1)", "open", "slack://channel?id=C1"],
+    ["[song](spotify:track:1)", "song", "spotify:track:1"],
+    ["<mailto:ada@example.com>", "mailto:ada@example.com", undefined],
+    ["<vscode://file/a.ts>", "vscode://file/a.ts", undefined],
+    ["[a][b]\n\n[b]: zoommtg://join?x=1", "a", "zoommtg://join?x=1"],
+  ])("links %s to its app", (text, name, href = name) => {
+    render(<Markdown text={text} />);
+    const link = screen.getByRole("link", { name });
+    expect(link).toHaveAttribute("href", href);
+    expect(link).toHaveAttribute("target", "_blank");
+  });
+
+  it.each([
+    "[x](JavaScript:alert)",
+    "[x](file:///etc/hosts)",
+    "[x](search-ms:query=a)",
+    "<smb://host.example.com/share>",
+    "a vector<std::string> or <xs:element>",
+  ])("keeps %s as text", (text) => {
+    const { container } = render(<Markdown text={text} />);
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toBe(text);
+  });
+
+  describe("to this app itself", () => {
+    const page = `${window.location.origin}/chats/7/messages/12`;
+
+    /** Clicks a link to `href`; whether the browser was left to follow it. */
+    function click(href: string): boolean {
+      render(<Markdown text={`[page](${href})`} />);
+      return fireEvent.click(screen.getByRole("link", { name: "page" }));
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      window.history.replaceState(null, "", "/");
+    });
+
+    it("open in the native app's only window", () => {
+      vi.stubGlobal("isTauri", true);
+      expect(click(page)).toBe(false);
+      expect(window.location.href).toBe(page);
+    });
+
+    it.each([
+      `${window.location.origin}/api/bots`,
+      "https://example.com/chats/7",
+    ])("leave %s to the shell", (href) => {
+      vi.stubGlobal("isTauri", true);
+      expect(click(href)).toBe(true);
+      expect(window.location.pathname).toBe("/");
+    });
+
+    it("open a new tab in a browser", () => {
+      expect(click(page)).toBe(true);
+      expect(window.location.pathname).toBe("/");
+    });
   });
 });
 

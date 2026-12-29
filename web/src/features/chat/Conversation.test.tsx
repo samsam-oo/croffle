@@ -712,7 +712,7 @@ describe("Conversation", () => {
     expect(log().querySelector("strong, em, del, s")).toBeNull();
   });
 
-  it("links only absolute http(s) addresses and never loads images", () => {
+  it("links only safe absolute addresses and never loads images", () => {
     render(
       <Conversation
         engine={engineWith({
@@ -734,7 +734,11 @@ describe("Conversation", () => {
     );
 
     const docs = within(log()).getByRole("link", { name: "docs" });
-    expect(within(log()).getAllByRole("link")).toHaveLength(1);
+    expect(within(log()).getAllByRole("link")).toHaveLength(2);
+    expect(within(log()).getByRole("link", { name: "mail" })).toHaveAttribute(
+      "href",
+      "mailto:a@example.com",
+    );
     expect(docs).toHaveAttribute("href", "https://example.com/docs");
     expect(docs).toHaveAttribute("target", "_blank");
     expect(docs.getAttribute("rel")?.split(" ")).toEqual(

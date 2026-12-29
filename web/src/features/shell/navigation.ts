@@ -725,6 +725,28 @@ export function messageUrl(sessionId: bigint, cursor: bigint): string {
 }
 
 /**
+ * Opens the chat or settings page that the absolute address `href` names, and
+ * returns whether it is one of this app at this engine.
+ */
+export function followOwn(href: string): boolean {
+  const { origin, pathname, search } = new URL(href);
+  if (origin !== window.location.origin) {
+    return false;
+  }
+  const settings = valueAt(pathname, SETTINGS_PATH);
+  if (settings !== null) {
+    navigate("settings", settings);
+    return true;
+  }
+  const chat = chatPageAt(valueAt(pathname, CHATS_PATH), search.slice(1));
+  if (chat === null) {
+    return false;
+  }
+  navigate("workspace", chat);
+  return true;
+}
+
+/**
  * Takes any query but the bots of a new chat out of the address, and out of
  * the chat page remembered under the settings, in the same history entry.
  * Only the app's own pages are cleaned; any other address, such as one of a
