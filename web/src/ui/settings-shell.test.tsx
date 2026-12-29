@@ -42,7 +42,7 @@ const SECTIONS: readonly SettingsShellSection[] = [
 
 function AppearancePage() {
   return (
-    <SettingsPage title="Appearance" description="How croffle looks.">
+    <SettingsPage title="Appearance" description="How Croffle looks.">
       <SettingsSection title="Theme">
         <SettingsGroup>
           <SettingsRow

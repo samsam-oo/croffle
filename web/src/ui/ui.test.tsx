@@ -214,7 +214,7 @@ function AboutDialog() {
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>About croffle</DialogTitle>
+          <DialogTitle>About Croffle</DialogTitle>
           <DialogDescription>Placeholder build.</DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -235,7 +235,7 @@ describe("Dialog", () => {
 
     await user.click(trigger);
 
-    const dialog = screen.getByRole("dialog", { name: "About croffle" });
+    const dialog = screen.getByRole("dialog", { name: "About Croffle" });
     expect(dialog).toHaveAccessibleDescription("Placeholder build.");
     expect(dialog).toContainElement(document.activeElement as HTMLElement);
 

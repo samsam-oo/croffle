@@ -174,7 +174,7 @@ export function DesignPreview() {
       </div>
       <div className="flex min-h-0 flex-1 flex-col items-center">
         <iframe
-          title="croffle design preview"
+          title="Croffle design preview"
           src="/#design-preview-app"
           data-preview-width={width}
           className={cn(
