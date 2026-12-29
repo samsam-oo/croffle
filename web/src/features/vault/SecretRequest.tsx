@@ -6,7 +6,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
 } from "react";
+import { flushSync } from "react-dom";
 
 import {
   Button,
@@ -87,6 +89,8 @@ function isUsername({ id, kind }: Field) {
 interface OtherLogins {
   readonly items: readonly Item[];
   readonly unavailable: boolean;
+  /** More may follow: the engine holds a repeat of the search until then. */
+  readonly loading?: boolean;
 }
 
 /** What the user approved: typed values or one listed login. */
@@ -100,10 +104,9 @@ interface Choice {
   readonly next_steps?: true;
 }
 
-// Only ever mounted by the user's own press on a button.
-function focusInput(input: HTMLInputElement | null) {
-  input?.focus();
-}
+// How long Enter outside a field waits after a change of what it would
+// confirm, or after typing that was still meant for the chat.
+const PAUSE_MS = 700;
 
 // Keep the engine's ranking. Only the paired, request-scoped lookup can
 // supply nonmatches; never mix them into the ordinary picker.
@@ -312,6 +315,22 @@ function RequestForm({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const active = useRef<AbortController | null>(null);
+  const browsing = other !== undefined;
+  const panel = useRef<HTMLDivElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLButtonElement>(null);
+  const consent = useRef<HTMLButtonElement>(null);
+  const primary = useRef<HTMLButtonElement>(null);
+  const changed = useRef(0);
+  useLayoutEffect(() => {
+    changed.current = performance.now();
+  }, [browsing, itemId, busy]);
+  // Only the user's own press starts a search, so this never takes the focus
+  // from the chat.
+  useLayoutEffect(() => {
+    if (browsing) search.current?.focus();
+  }, [browsing]);
   useLayoutEffect(
     () => () => {
       active.current?.abort();
@@ -350,7 +369,6 @@ function RequestForm({
       entry,
     ];
   }, [choices, hasLive, request.item_id, suggested]);
-  const browsing = other !== undefined;
   const loading = other === "loading" || other === "approved";
   const results = typeof other === "object" ? other : undefined;
   const otherOptions = useMemo(() => {
@@ -419,6 +437,73 @@ function RequestForm({
     );
   }
 
+  function inputs() {
+    return [
+      ...(form.current?.querySelectorAll<HTMLElement>(
+        '[data-slot="input"], [data-slot="textarea"]',
+      ) ?? []),
+    ];
+  }
+
+  /** Picked in a list: the focus goes on to what is left to do. */
+  function pick(id: string) {
+    flushSync(() => {
+      choose(id);
+    });
+    const next =
+      id === "manual" ? inputs()[0] : (consent.current ?? primary.current);
+    next?.focus();
+  }
+
+  /** Enter: the next field, else what the primary button does, if it can. */
+  function goOn(from: EventTarget) {
+    if (busy || loading) return;
+    if (asking) {
+      approve(suggested);
+      return;
+    }
+    if (browsing && !otherOptions) {
+      void loadOther(query);
+      return;
+    }
+    const fields = manual ? inputs() : [];
+    const at = fields.findIndex((input) => input === from);
+    const following = at < 0 ? undefined : fields[at + 1];
+    if (following) following.focus();
+    else if (complete) submit();
+    else if (manual)
+      fields[request.fields.findIndex(({ id }) => !values.get(id))]?.focus();
+    // Another site's login is confirmed with Space or a press, never by Enter.
+    else (consent.current ?? picker.current)?.focus();
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const { target } = event;
+    const now = performance.now();
+    const loose = target === event.currentTarget;
+    if (event.key !== "Enter" || composes(event.nativeEvent)) {
+      if (loose) changed.current = now;
+      return;
+    }
+    if (
+      event.defaultPrevented ||
+      !(target instanceof Element) ||
+      target instanceof HTMLTextAreaElement
+    )
+      return;
+    const early =
+      now - changed.current < PAUSE_MS &&
+      (loose ||
+        target === primary.current ||
+        (target === search.current && complete));
+    const taken = loose || target.matches('input, [role="checkbox"]');
+    // A held key would run on into the next step.
+    const ignored = early || event.repeat;
+    if (taken || ignored) event.preventDefault();
+    if (loose && early) changed.current = now;
+    if (taken && !ignored) goOn(target);
+  }
+
   // Listing every login is slow, so wait for the user to type or press Search.
   function openSearch() {
     choose("");
@@ -437,34 +522,52 @@ function RequestForm({
 
   async function loadOther(text: string, approved = false) {
     if (request.item_id || loading) return;
+    lookup.current?.abort();
     choose("");
     setOther(approved ? "approved" : "loading");
     const controller = new AbortController();
     lookup.current = controller;
     const { signal } = controller;
-    const search = text.trim();
-    try {
-      const { items, unavailable } = await vaultRequest<OtherLogins>(
+    const wanted = text.trim();
+    function find() {
+      return vaultRequest<OtherLogins>(
         engineKey,
         PATH,
         {
           action: "other_logins",
           id: request.id,
-          ...(search ? { query: search } : {}),
+          ...(wanted ? { query: wanted } : {}),
         },
         signal,
       );
-      if (signal.aborted) return;
-      const listed = items.filter(
+    }
+    // This site's own logins belong to a proposed account, or fill in for
+    // matches that the card is missing.
+    const own =
+      suggested !== undefined || request.live_logins_unavailable === true;
+    function usable(items: readonly Item[]) {
+      return items.filter(
         (item) =>
           compatible(request, item) &&
           (liveKind(item)
-            ? item.origin === "" ||
-              (suggested !== undefined && item.origin === request.origin)
+            ? item.origin === "" || (own && item.origin === request.origin)
             : item.origin !== "" &&
               item.origin !== request.origin &&
               validOrigin(item.origin)),
       );
+    }
+    try {
+      let answer = await find();
+      while (!signal.aborted && answer.loading === true) {
+        const items = usable(answer.items);
+        // An approval waits for the whole list, and so does an empty one.
+        if (!approved && items.length)
+          setOther({ items, unavailable: false, loading: true });
+        answer = await find();
+      }
+      if (signal.aborted) return;
+      const { items, unavailable } = answer;
+      const listed = usable(items);
       const sole =
         suggested !== undefined && listed.length === 1 ? listed[0] : undefined;
       // The user approved exactly this account at exactly this site. Anything
@@ -477,16 +580,21 @@ function RequestForm({
         sole &&
         liveKind(sole) === "op" &&
         sole.origin === request.origin &&
-        sole.name.toLowerCase().endsWith(` · ${search.toLowerCase()}`)
+        sole.name.toLowerCase().endsWith(` · ${wanted.toLowerCase()}`)
       ) {
         // Coverage as shown when the user approved, before this lookup.
         void respond({ item_id: sole.id, once: true, ...coverage });
         return;
       }
       setOther({ unavailable, items: listed });
-      if (sole) setItemId(sole.id);
+      if (sole) setItemId((current) => current || sole.id);
     } catch {
-      if (!signal.aborted) setOther("error");
+      if (signal.aborted) return;
+      setOther((before) =>
+        typeof before === "object"
+          ? { items: before.items, unavailable: true }
+          : "error",
+      );
     }
   }
 
@@ -577,20 +685,20 @@ function RequestForm({
 
   const exact = results?.items.filter((item) => item.origin === request.origin);
   const heading =
-    suggested === undefined
-      ? "Logins from other sites"
-      : !results?.items.length
-        ? "Find a login"
-        : !exact?.length
-          ? "Logins from other sites"
-          : exact.length === results.items.length
-            ? "Logins for this site"
-            : "Logins for this and other sites";
+    suggested !== undefined && !results?.items.length
+      ? "Find a login"
+      : !exact?.length
+        ? "Logins from other sites"
+        : exact.length === results?.items.length
+          ? "Logins for this site"
+          : "Logins for this and other sites";
 
   return (
     <CreationDialogContent
+      ref={panel}
       wide={wide}
       onDismiss={onDismiss}
+      onKeyDown={onKeyDown}
       onOpenAutoFocus={(event) => {
         // Don't redirect typing from chat into a secret field or an action.
         if (event.currentTarget instanceof HTMLElement) {
@@ -625,11 +733,12 @@ function RequestForm({
         </DialogDescription>
       </DialogHeader>
       <form
+        ref={form}
         aria-busy={busy}
         autoComplete="off"
         className="flex min-w-0 flex-col gap-2 vault-fields"
         onSubmit={(event) => {
-          // Enter in a field (including a mobile keyboard's Done) is not consent.
+          // Never load a page. Enter goes through onKeyDown above.
           event.preventDefault();
         }}
       >
@@ -641,7 +750,8 @@ function RequestForm({
         >
           {!busy && !browsing && request.live_logins_unavailable === true && (
             <p role="status" className="text-sm text-muted-foreground">
-              Couldn’t check all connected accounts.
+              Some logins may be missing.
+              {!request.item_id && " Search to check again."}
             </p>
           )}
           {!busy && asking && (
@@ -659,11 +769,12 @@ function RequestForm({
             !(suggested && manual) &&
             choices.length > 0 && (
               <SettingsSelect
+                ref={picker}
                 aria-label="Fill from"
                 mobileField
                 options={sources}
                 value={itemId}
-                onValueChange={choose}
+                onValueChange={pick}
               />
             )}
           {!busy && suggested !== undefined && (
@@ -707,9 +818,9 @@ function RequestForm({
               <p className="text-sm font-medium">{heading}</p>
               <div className="flex items-center gap-2">
                 <Input
-                  ref={focusInput}
+                  ref={search}
                   type="search"
-                  enterKeyHint="search"
+                  enterKeyHint={otherOptions ? "go" : "search"}
                   aria-label={
                     suggested === undefined
                       ? "Search other logins"
@@ -720,23 +831,21 @@ function RequestForm({
                   autoCorrect="off"
                   spellCheck={false}
                   value={query}
-                  disabled={loading}
+                  // Not disabled: the focus stays, so that Enter goes on.
+                  readOnly={other === "approved"}
                   onChange={(event) => {
+                    lookup.current?.abort();
                     choose("");
                     setQuery(event.currentTarget.value);
                     setOther("search");
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !composes(event.nativeEvent)) {
-                      event.preventDefault();
-                      void loadOther(query);
-                    }
                   }}
                 />
                 <Button
                   variant={otherOptions ? "secondary" : "default"}
                   disabled={loading}
                   onClick={() => {
+                    // Disabling the button would drop the focus.
+                    panel.current?.focus({ preventScroll: true });
                     void loadOther(query);
                   }}
                 >
@@ -773,11 +882,16 @@ function RequestForm({
                     " Edit the search or enter it manually."}
                 </p>
               )}
-              {results && otherOptions && !results.unavailable && (
+              {results?.loading && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  Still loading logins…
+                </p>
+              )}
+              {otherOptions && !results?.loading && !results?.unavailable && (
                 <p role="status" className="sr-only">
-                  {results.items.length === 1
+                  {results?.items.length === 1
                     ? "1 login found."
-                    : `${String(results.items.length)} logins found.`}
+                    : `${String(results?.items.length)} logins found.`}
                 </p>
               )}
               {results?.unavailable && (
@@ -790,13 +904,14 @@ function RequestForm({
               )}
               {otherOptions && (
                 <SettingsSelect
+                  ref={picker}
                   aria-label={
                     suggested === undefined ? "Other logins" : "Found logins"
                   }
                   mobileField
                   options={otherOptions}
                   value={itemId}
-                  onValueChange={choose}
+                  onValueChange={pick}
                 />
               )}
             </>
@@ -847,12 +962,15 @@ function RequestForm({
               Processing…
             </p>
           ) : manual ? (
-            request.fields.map((field) => (
+            request.fields.map((field, index) => (
               <SecretValueInput
                 key={`${String(attempt)}:${field.id}`}
                 field={field}
-                // The card already shows the suggested account in clear.
-                requested={field !== username}
+                // An account name is no secret, unless the page hides it too.
+                requested={
+                  !isUsername(field) || field.input_type === "password"
+                }
+                enterKeyHint={index < request.fields.length - 1 ? "next" : "go"}
                 value={values.get(field.id) ?? ""}
                 required
                 disabled={busy}
@@ -903,6 +1021,7 @@ function RequestForm({
           )}
           {!busy && foreign && (
             <Checkbox
+              ref={consent}
               checked={confirmed}
               onCheckedChange={(checked) => {
                 setConfirmed(checked);
@@ -965,6 +1084,7 @@ function RequestForm({
           ) : (
             <Button
               key="submit"
+              ref={primary}
               aria-describedby={
                 selected
                   ? `${destination} ${chosen}${effect}${foreign ? ` ${warning}` : ""}${trusting ? ` ${lasting}` : ""}`

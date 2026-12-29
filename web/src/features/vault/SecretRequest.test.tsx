@@ -107,6 +107,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return {
+    promise,
+    resolve: (value: T) => {
+      resolve(value);
+    },
+  };
+}
+
 function nextPoll() {
   return act(() => vi.advanceTimersByTimeAsync(2000));
 }
@@ -293,7 +306,6 @@ describe("private secure forms", () => {
     expect(input).not.toHaveAttribute("name");
     await user.type(input, "not-a-real-password");
     expect(input).not.toHaveAttribute("value");
-    await user.keyboard("{Enter}");
     expect(posts).toEqual([]);
     await user.click(submit);
     await waitFor(() => {
@@ -396,7 +408,7 @@ describe("private secure forms", () => {
     expect(input).toHaveAttribute("type", "password");
     await user.click(panel.getByRole("checkbox", { name: "Save to Vault" }));
     await user.type(panel.getByLabelText("Email"), "test@example.com");
-    await user.type(input, "example{Enter}");
+    await user.type(input, "example");
     expect(posts).toEqual([]);
     await user.click(fill);
     expect(posts).toEqual([
@@ -520,7 +532,6 @@ describe("private secure forms", () => {
       expect(save).not.toBeChecked();
       if (optIn) await user.click(save);
       const email = panel.getByLabelText(emailField.label);
-      expect(email).toHaveAttribute("type", "password");
       await user.type(email, "test@example.com");
       expect(submit).toBeDisabled();
       const input = panel.getByLabelText(field.label);
@@ -538,6 +549,260 @@ describe("private secure forms", () => {
       ]);
     },
   );
+
+  it("shows usernames and emails, and masks every other requested value", async () => {
+    const text = { kind: "text", target: "a", input_type: "text" };
+    serve({
+      ...direct,
+      fields: [
+        { ...text, id: "Username", label: "Username" },
+        { ...text, id: "contact", label: "Contact", kind: "email" },
+        { ...text, id: "email", label: "Email" },
+        { ...text, id: "user", label: "Hidden", input_type: "password" },
+        { ...text, id: "answer", label: "Answer" },
+        directField,
+      ],
+    });
+    render(<SecretRequest {...chat} />);
+    const { panel } = await review("Fill once");
+    for (const label of ["Username", "Contact", "Email"]) {
+      expect(panel.getByLabelText(label)).toHaveAttribute("type", "text");
+      expect(panel.queryByRole("button", { name: `Show ${label}` })).toBeNull();
+    }
+    for (const label of ["Contact", "Email"])
+      expect(panel.getByLabelText(label)).toHaveAttribute("inputmode", "email");
+    for (const label of ["Hidden", "Answer", field.label]) {
+      expect(panel.getByLabelText(label)).toHaveAttribute("type", "password");
+      expect(
+        panel.getByRole("button", { name: `Show ${label}` }),
+      ).toBeVisible();
+    }
+  });
+
+  describe("Enter", () => {
+    const username = {
+      id: "username",
+      label: "Username",
+      kind: "text",
+      target: "login",
+    };
+    const both = { ...request, fields: [username, field] };
+
+    /** Enter outside a field waits until what it confirms has settled. */
+    function holdClock() {
+      vi.useFakeTimers({ toFake: ["performance"] });
+    }
+
+    function settle() {
+      vi.advanceTimersByTime(1000);
+    }
+
+    it("goes from the username to the password and submits once", async () => {
+      const { posts } = serve(both);
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review();
+      const name = panel.getByLabelText(username.label);
+      const password = panel.getByLabelText(field.label);
+      expect(name).toHaveAttribute("enterkeyhint", "next");
+      expect(password).toHaveAttribute("enterkeyhint", "go");
+      await user.type(name, "alex{Enter}");
+      expect(password).toHaveFocus();
+      expect(posts).toEqual([]);
+      await user.keyboard("example{Enter}{Enter}");
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(posts).toEqual([
+        {
+          id: request.id,
+          action: "submit",
+          values: { username: "alex", password: "example" },
+        },
+      ]);
+    });
+
+    it("goes back to a missing value instead of submitting", async () => {
+      const { posts } = serve(both);
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review();
+      await user.type(panel.getByLabelText(field.label), "example{Enter}");
+      expect(panel.getByLabelText(username.label)).toHaveFocus();
+      expect(posts).toEqual([]);
+    });
+
+    it("leaves the Enter of an input method and a held key alone", async () => {
+      const { posts } = serve(request);
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review();
+      const input = panel.getByLabelText(field.label);
+      await user.type(input, "example");
+      fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+      fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+      fireEvent.keyDown(input, { key: "Enter", repeat: true });
+      expect(input).toHaveValue("example");
+      expect(screen.queryByText("Processing…")).toBeNull();
+      expect(posts).toEqual([]);
+    });
+
+    it("does nothing while a submission runs", async () => {
+      holdClock();
+      const { posts, fetch } = serve(request);
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review();
+      const { promise, resolve: finish } = deferred<Response>();
+      fetch.mockReturnValueOnce(promise);
+      await user.type(panel.getByLabelText(field.label), "example{Enter}");
+      expect(panel.getByText("Processing…")).toBeVisible();
+      const calls = fetch.mock.calls.length;
+      settle();
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter" });
+      expect(fetch).toHaveBeenCalledTimes(calls);
+      finish(Response.json({ requests: [request] }));
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(posts).toHaveLength(1);
+    });
+
+    it("keeps line breaks in a multi-line field", async () => {
+      const { posts } = serve({
+        ...request,
+        fields: [{ ...field, id: "key", label: "Key", kind: "ssh_key" }],
+      });
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review();
+      const input = panel.getByLabelText("Key");
+      await user.type(input, "one{Enter}two");
+      expect(input).toHaveValue("one\ntwo");
+      expect(posts).toEqual([]);
+    });
+
+    it("approves the proposed account, but not with typing meant for the chat", async () => {
+      holdClock();
+      const { posts } = serve({
+        ...request,
+        account: "alex@example.com",
+        fields: [username],
+      });
+      render(<SecretRequest {...chat} />);
+      const { user } = await review("Use this account");
+      expect(screen.getByRole("dialog")).toHaveFocus();
+      await user.keyboard("{Enter}");
+      settle();
+      await user.keyboard("hello{Enter}");
+      expect(posts).toEqual([]);
+      settle();
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(posts).toEqual([
+          {
+            id: request.id,
+            action: "submit",
+            values: { username: "alex@example.com" },
+          },
+        ]);
+      });
+    });
+
+    it("searches, then submits the login that was picked", async () => {
+      holdClock();
+      const exact = [login, { ...login, id: "op:two", name: "Two" }];
+      const { posts } = serve(
+        { ...request, account: "alex@example.com" },
+        200,
+        () =>
+          Promise.resolve(Response.json({ items: exact, unavailable: false })),
+      );
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review("Use this account");
+      settle();
+      await user.keyboard("{Enter}");
+      const picker = await panel.findByRole("combobox");
+      const search = panel.getByRole("searchbox");
+      expect(search).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(picker).toHaveFocus();
+      await user.keyboard("{Enter}{ArrowDown}{Enter}");
+      expect(panel.getByRole("button", { name: "Submit once" })).toHaveFocus();
+      expect(posts).toHaveLength(1);
+      await user.keyboard("{Enter}");
+      expect(posts).toHaveLength(1);
+      settle();
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(posts).toEqual([
+          { ...browse, query: "alex@example.com" },
+          { id: request.id, action: "submit", item_id: "op:two", once: true },
+        ]);
+      });
+    });
+
+    it("doesn't submit the only result with a second press that came too soon", async () => {
+      holdClock();
+      const { posts } = serve(
+        { ...request, account: "alex@example.com" },
+        200,
+        () =>
+          Promise.resolve(
+            Response.json({ items: [login], unavailable: false }),
+          ),
+      );
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review("Use this account");
+      settle();
+      await user.keyboard("{Enter}");
+      expect(await panel.findByRole("combobox")).toHaveTextContent(login.name);
+      await user.keyboard("{Enter}");
+      expect(posts).toHaveLength(1);
+      settle();
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(posts).toHaveLength(2);
+      });
+      expect(posts[1]).toMatchObject({ action: "submit", item_id: login.id });
+    });
+
+    it("never gives the separate consent for a login of another site", async () => {
+      holdClock();
+      const { posts } = serve(request, 200, () =>
+        Promise.resolve(
+          Response.json({ items: [alternate], unavailable: false }),
+        ),
+      );
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review();
+      await user.click(panel.getByRole("button", { name: otherSites }));
+      await user.keyboard("{Enter}");
+      const picker = await panel.findByRole("combobox");
+      settle();
+      await user.keyboard("{Enter}");
+      expect(picker).toHaveFocus();
+      await user.keyboard("{Enter}{Enter}");
+      const consent = panel.getByRole("checkbox", { name: useNow });
+      expect(consent).toHaveFocus();
+      settle();
+      await user.keyboard("{Enter}{Enter}");
+      expect(consent).not.toBeChecked();
+      expect(posts).toEqual([browse]);
+      await user.keyboard(" ");
+      expect(consent).toBeChecked();
+      await user.click(panel.getByRole("checkbox", { name: trustSite }));
+      await user.click(panel.getByRole("checkbox", { name: trustSite }));
+      await user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(posts).toEqual([
+          browse,
+          {
+            id: request.id,
+            action: "submit",
+            item_id: alternate.id,
+            once: true,
+            other_site: request.origin,
+          },
+        ]);
+      });
+    });
+  });
 
   it("drops manual values and consent when switching to a matching Vault item", async () => {
     openOverHttp();
@@ -667,7 +932,7 @@ describe("private secure forms", () => {
     const { user, panel, submit } = await review();
     const account = `Dashlane · ${dashlane.name}`;
     expect(panel.getByRole("status")).toHaveTextContent(
-      "Couldn’t check all connected accounts",
+      "Some logins may be missing. Search to check again.",
     );
     expect(panel.getByRole("combobox")).toHaveTextContent(account);
     expect(panel.queryByText(/1Password/)).toBeNull();
@@ -708,12 +973,131 @@ describe("private secure forms", () => {
     ]);
   });
 
+  it("finds this site's own login by searching after a lookup failed", async () => {
+    const { posts } = serve(
+      { ...request, live_logins_unavailable: true },
+      200,
+      () =>
+        Promise.resolve(Response.json({ items: [login], unavailable: false })),
+    );
+    render(<SecretRequest {...chat} />);
+    const { user, panel } = await review();
+    await user.click(panel.getByRole("button", { name: otherSites }));
+    await user.click(panel.getByRole("button", { name: "Search" }));
+    await pickOption(
+      user,
+      await panel.findByRole("combobox"),
+      `1Password · ${login.name} · ${request.origin}`,
+    );
+    expect(panel.getByText("Logins for this site")).toBeVisible();
+    await user.click(panel.getByRole("button", { name: "Submit once" }));
+    expect(posts).toEqual([
+      browse,
+      { id: request.id, action: "submit", item_id: login.id, once: true },
+    ]);
+  });
+
+  describe("while the engine still loads login names", () => {
+    const more = { ...alternate, id: "op:more", name: "More" };
+    const partial = { items: [alternate], unavailable: false, loading: true };
+
+    /** Answers the first search at once and the repeat when told to. */
+    function hold(first: unknown) {
+      const { promise, resolve } = deferred<Response>();
+      return {
+        finish: resolve,
+        lookup: vi
+          .fn<() => Promise<Response>>()
+          .mockResolvedValueOnce(Response.json(first))
+          .mockReturnValueOnce(promise)
+          .mockResolvedValue(Response.json({ items: [], unavailable: false })),
+      };
+    }
+
+    it("asks again and keeps the choice made meanwhile", async () => {
+      const { finish, lookup } = hold(partial);
+      const { posts } = serve(request, 200, lookup);
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review();
+      await user.click(panel.getByRole("button", { name: otherSites }));
+      await user.keyboard("{Enter}");
+      const picker = await panel.findByRole("combobox");
+      expect(panel.getByRole("status")).toHaveTextContent(
+        "Still loading logins…",
+      );
+      await pickOption(user, picker, `1Password · ${alternate.name}`);
+      await user.click(panel.getByRole("checkbox", { name: useNow }));
+      finish(Response.json({ items: [more, alternate], unavailable: false }));
+      await waitFor(() => {
+        expect(panel.getByRole("status")).toHaveTextContent("2 logins found.");
+      });
+      expect(picker).toHaveTextContent(alternate.name);
+      expect(panel.getByRole("checkbox", { name: useNow })).toBeChecked();
+      expect(posts).toEqual([browse, browse]);
+    });
+
+    it("drops the late answer to a search that was edited", async () => {
+      const { finish, lookup } = hold(partial);
+      const { posts } = serve(request, 200, lookup);
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review();
+      await user.click(panel.getByRole("button", { name: otherSites }));
+      await user.keyboard("{Enter}");
+      await panel.findByRole("combobox");
+      await user.keyboard("work");
+      await act(async () => {
+        finish(Response.json({ ...partial, items: [more] }));
+        await Promise.resolve();
+      });
+      expect(panel.queryByRole("combobox")).toBeNull();
+      expect(posts).toEqual([browse, browse]);
+    });
+
+    it("keeps what it listed when asking again fails", async () => {
+      const lookup = vi
+        .fn<() => Promise<Response>>()
+        .mockResolvedValueOnce(Response.json(partial))
+        .mockRejectedValueOnce(new Error("offline"));
+      serve(request, 200, lookup);
+      render(<SecretRequest {...chat} />);
+      const { user, panel } = await review();
+      await user.click(panel.getByRole("button", { name: otherSites }));
+      await user.keyboard("{Enter}");
+      expect(
+        await panel.findByText(/^Some logins may be missing/),
+      ).toBeVisible();
+      expect(panel.getByRole("combobox")).toBeVisible();
+    });
+
+    it("lets an approved account wait for the whole list", async () => {
+      const account = "editor@example.com";
+      const exact = { items: [login], unavailable: false };
+      const { finish, lookup } = hold({ ...exact, loading: true });
+      const { posts } = serve({ ...request, account }, 200, lookup);
+      render(<SecretRequest {...chat} />);
+      const { user, panel, submit } = await review("Use this account");
+      await user.click(submit);
+      const query = { ...browse, query: account };
+      await waitFor(() => {
+        expect(posts).toEqual([query, query]);
+      });
+      expect(panel.getByRole("status")).toHaveTextContent(
+        "Looking for this login…",
+      );
+      finish(Response.json(exact));
+      await waitFor(() => {
+        expect(posts).toHaveLength(3);
+      });
+      expect(posts[2]).toMatchObject({ action: "submit", item_id: login.id });
+    });
+  });
+
   it("allows manual entry when live lookup fails", async () => {
     const { posts } = serve({ ...request, live_logins_unavailable: true });
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review();
     expect(panel.getByRole("status")).toHaveTextContent(
-      "Couldn’t check all connected accounts",
+      "Some logins may be missing. Search to check again.",
     );
     expect(panel.queryByRole("combobox")).toBeNull();
     await user.type(panel.getByLabelText(field.label), "manual");

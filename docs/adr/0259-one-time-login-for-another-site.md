@@ -7,6 +7,8 @@
 - Proposed amendment: [0265](0265-ask-for-the-account-first.md) lets the
   bot propose an account in item 1 and narrows the lookup of item 2. The
   separate confirmation in item 3 stands.
+- Note (2026-12-29): with proposed [0321](0321-enter-and-visible-usernames-in-the-secure-form.md)
+  Enter goes on in the form, but never gives that confirmation.
 
 ## Context
 
