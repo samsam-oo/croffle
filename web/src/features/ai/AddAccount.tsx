@@ -59,10 +59,7 @@ export function AddAccount({
   };
 
   return (
-    <SettingsSection
-      title="New account"
-      description="Name the account, then sign in on the provider's page."
-    >
+    <SettingsSection title="New account">
       <SettingsGroup>
         <SettingsRow
           label="Provider"
@@ -83,9 +80,7 @@ export function AddAccount({
         <SettingsRow
           label="Account name"
           description={
-            problem === null ? (
-              "Each account is its own sign-in on the engine."
-            ) : (
+            problem === null ? undefined : (
               <span role="alert" className="text-destructive">
                 {problem}
               </span>

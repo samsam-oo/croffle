@@ -99,7 +99,7 @@ function placing(
   const base = automatic ? explicit(state, choice) : choice.steps;
   if (everyOf !== null && base.length === 0) {
     return {
-      problem: `Model 1 has no ${PROVIDER_NAMES[everyOf]} account yet. Add one in AI Accounts or remove model 1 first.`,
+      problem: `Model 1 has no ${PROVIDER_NAMES[everyOf]} account yet. Add one in AI Accounts.`,
     };
   }
   if (base.length >= api.MAX_STEPS) {
@@ -336,12 +336,6 @@ export function BotOrder({
             const repeat =
               typing === null ? -1 : repeatOf(steps, index, typing.text.trim());
             const dragged = drag?.from === index;
-            const own =
-              step.provider !== null && step.accountId === null
-                ? accounts.filter(
-                    (account) => account.provider === step.provider,
-                  ).length
-                : null;
             const tune = (next: Tuning) => {
               if (step.provider !== null) {
                 change(
@@ -465,11 +459,11 @@ export function BotOrder({
                   ) : null
                 }
                 note={
-                  own === null || step.provider === null
+                  step.provider === null ||
+                  step.accountId !== null ||
+                  accounts.some((account) => account.provider === step.provider)
                     ? null
-                    : own === 0
-                      ? `No ${PROVIDER_NAMES[step.provider]} accounts yet. Add one in AI Accounts.`
-                      : `Every ${PROVIDER_NAMES[step.provider]} account, oldest first.`
+                    : `No ${PROVIDER_NAMES[step.provider]} accounts yet. Add one in AI Accounts.`
                 }
                 alert={null}
                 onAccount={(value) => {

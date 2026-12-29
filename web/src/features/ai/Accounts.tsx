@@ -9,14 +9,10 @@ import * as api from "./api";
 import { nextLabel } from "./connect";
 import { message, type Step } from "./login";
 import { LoginDialog } from "./LoginDialog";
-import { PROVIDER_NAMES, SIGN_IN_ACTIONS, SIGN_IN_NAMES } from "./names";
+import { PROVIDER_NAMES, SIGN_IN_ACTIONS } from "./names";
 
-/** The page's header, also shown while the accounts load. */
-export const ACCOUNTS_PAGE = {
-  title: "AI Accounts",
-  description:
-    "Each account is its own sign-in on the engine. Its files stay in the engine's private storage, never in the database.",
-} as const;
+/** The page's title, also shown while the accounts load. */
+export const ACCOUNTS_TITLE = "AI Accounts";
 
 /** The search target of the page (the settings item `accounts`). */
 const TARGET = "accounts";
@@ -52,7 +48,7 @@ function StaleNotice() {
     <SettingsSection>
       <SettingsGroup>
         <p role="alert" className="px-3 py-2 text-sm text-destructive">
-          Could not refresh the AI accounts. Showing the last loaded ones.
+          Could not refresh the AI accounts.
         </p>
       </SettingsGroup>
     </SettingsSection>
@@ -324,8 +320,7 @@ export function Accounts({
 
   return (
     <SettingsPage
-      title={ACCOUNTS_PAGE.title}
-      description={ACCOUNTS_PAGE.description}
+      title={ACCOUNTS_TITLE}
       action={
         <Button
           ref={addButton}
@@ -372,7 +367,6 @@ export function Accounts({
           key={provider}
           id={index === 0 ? TARGET : undefined}
           title={PROVIDER_NAMES[provider]}
-          description={`Signs in with a ${SIGN_IN_NAMES[provider]} account.`}
         >
           <SettingsGroup>
             <ul className="flex flex-col">

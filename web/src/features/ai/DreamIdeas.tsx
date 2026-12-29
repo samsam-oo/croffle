@@ -44,8 +44,6 @@ export function ZoneSelect({
 
 type Draft = Extract<IdeaAction, { op: "schedule" | "skill" }>;
 export const LATER_WINDOW = 75 * 60_000;
-export const IDEA_NOTICE =
-  "Suggestions expire after 24 hours. Review them before taking action.";
 
 /** HTML maxLength counts code units, but the engine limits UTF-8 bytes. */
 function tooLong(action: IdeaAction): string | null {
@@ -138,28 +136,19 @@ export function Ideas({
           ) : batch === null ? (
             "No ideas in the last 24 hours."
           ) : (
-            <>
-              {IDEA_NOTICE}
-              <Suggestions
-                batch={batch}
-                zone={zone}
-                canSnooze={canSnooze}
-                onApply={async (idea, action) => {
-                  setNotice(null);
-                  await applyIdea(
-                    engineKey,
-                    botId,
-                    idea,
-                    batch.expires,
-                    action,
-                  );
-                  refresh(CONFIRMED[action.op]);
-                }}
-                onStale={() => {
-                  refresh(STALE_IDEA);
-                }}
-              />
-            </>
+            <Suggestions
+              batch={batch}
+              zone={zone}
+              canSnooze={canSnooze}
+              onApply={async (idea, action) => {
+                setNotice(null);
+                await applyIdea(engineKey, botId, idea, batch.expires, action);
+                refresh(CONFIRMED[action.op]);
+              }}
+              onStale={() => {
+                refresh(STALE_IDEA);
+              }}
+            />
           )}
         </>
       }
@@ -353,11 +342,6 @@ function IdeaEditor({
     <>
       {draft.op === "schedule" ? (
         <>
-          <p>
-            Confirming lets this bot run your prompt repeatedly in its primary
-            direct chat. Each run uses the bot’s AI account and tool
-            permissions.
-          </p>
           <label>
             Prompt
             <Textarea
@@ -381,10 +365,7 @@ function IdeaEditor({
               }}
             />
           </label>
-          <p>
-            Minute, hour, day of month, month, weekday. For example, 0 9 * *
-            MON-FRI runs at 09:00 on weekdays.
-          </p>
+          <p>Minute, hour, day of month, month, weekday.</p>
           <div className="flex flex-wrap items-center gap-2">
             Automation time zone
             <ZoneSelect
@@ -399,10 +380,6 @@ function IdeaEditor({
         </>
       ) : (
         <>
-          <p>
-            This draft stays disabled until you enable it, even if new skills
-            normally turn on automatically.
-          </p>
           <label>
             Skill title
             <Input

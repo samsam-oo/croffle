@@ -2,9 +2,6 @@ import { ZapIcon } from "lucide-react";
 
 import { Button } from "../../ui";
 
-/** Shown on hover and read as the toggle's description. */
-const FAST_HINT = "Fast mode: quicker replies; higher cost may apply";
-
 /**
  * The Fast mode toggle beside a model choice: a lightning icon, gray while
  * off and amber while on (`aria-pressed`), never with a fill behind it.
@@ -30,7 +27,7 @@ export function FastToggle({
       size="icon"
       aria-label={label}
       aria-pressed={pressed}
-      title={FAST_HINT}
+      title="Fast mode"
       onClick={() => {
         onChange(!pressed);
       }}

@@ -104,17 +104,12 @@ export function HelperPage({
             accountId === null ? (
               offered.length === 0 ? (
                 "No connected account yet. Sign in to one in AI Accounts."
-              ) : (
-                "Automatic prefers Luna when a connected Codex account offers it, otherwise it uses a connected account's default model."
-              )
+              ) : undefined
             ) : usable ? undefined : (
               <span role="alert">
                 {chosen === undefined
-                  ? "This account was removed."
-                  : `${chosen.label} is not signed in. Check it in AI Accounts.`}{" "}
-                Until it works or you choose another account or Automatic, chats
-                are not named automatically. Organize can still match shared
-                words.
+                  ? "This account was removed. Choose another."
+                  : `${chosen.label} is not signed in. Check it in AI Accounts.`}
               </span>
             )
           }
@@ -174,9 +169,7 @@ export function HelperPage({
               </span>
             }
             description={
-              usable && models?.length === 0
-                ? "Models unavailable. The account's default model can still be used."
-                : undefined
+              usable && models?.length === 0 ? "Models unavailable." : undefined
             }
             control={
               <SettingsSelect
@@ -214,18 +207,10 @@ export function HelperPage({
       id={HELPER_ID}
       title="Helper model"
       busy={(accounts === null || choice === null) && !loadFailed}
-      description={
-        <>
-          <span role="status" className="block">
-            {STATUS[snapshot.state.kind]}
-          </span>
-          One choice for every bot and device, even when a bot uses another
-          account. This account gets the start of each chat’s first message to
-          name it. Organize sends chat and folder titles, bot names, short
-          excerpts of your messages and chat topics. For chats already in
-          folders, it sends keywords from their titles, not their messages. The
-          helper never replies in chat.
-        </>
+      action={
+        <span role="status" className="text-sm text-muted-foreground">
+          {STATUS[snapshot.state.kind]}
+        </span>
       }
     >
       <SettingsGroup>
@@ -233,10 +218,7 @@ export function HelperPage({
         {stale ? (
           <SettingsRow
             label={
-              <span role="alert">
-                Could not refresh the helper model. Showing the last loaded
-                choice.
-              </span>
+              <span role="alert">Could not refresh the helper model.</span>
             }
             control={retryLoad}
           />

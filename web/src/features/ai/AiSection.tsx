@@ -8,7 +8,7 @@ import {
   SettingsSection,
 } from "../../ui";
 import type { Bot } from "../connection";
-import { ACCOUNTS_PAGE, Accounts } from "./Accounts";
+import { ACCOUNTS_TITLE, Accounts } from "./Accounts";
 import type { AiSettings } from "./aiSettings";
 import { BotChoice } from "./BotChoice";
 import { HelperPage } from "./HelperPage";
@@ -113,10 +113,7 @@ export function AiSection({
   }
   if (state === null) {
     return (
-      <SettingsPage
-        title={ACCOUNTS_PAGE.title}
-        description={ACCOUNTS_PAGE.description}
-      >
+      <SettingsPage title={ACCOUNTS_TITLE}>
         <SettingsSection>
           <SettingsGroup>
             <SettingsRow

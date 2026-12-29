@@ -21,15 +21,12 @@ import type { PolicySettings } from "./usePolicies";
 /** What each kind of action covers. */
 const DESCRIPTIONS: Readonly<Record<ApprovalKind, string>> = {
   commands: "Risky commands and file access on nodes.",
-  mcp: "Call server and app tools. List tools on command-based servers.",
-  mcp_setup:
-    "Requires “Manage croffle”. Add or assign remote servers; in your app chats, view and rename connected app accounts. No automatic sign-in or account access changes.",
-  computer:
-    "Auto: node input, signed-in browser actions and direct web searches and reads in app chats. Without asking, the bot can fill or submit automatic Vault items and, in private direct chats, the only matching login from a connection you grant it. Site scripts can read values filled on the page. Manual: per-action approval, no direct web.",
-  channels:
-    "Risky posts and reactions, uploads, edits, deletions, pins and platform API calls.",
+  mcp: "Server and app tool calls.",
+  mcp_setup: "Add or assign servers, rename app accounts.",
+  computer: "Node input, signed-in browsing and web access.",
+  channels: "Risky posts, uploads, edits, deletions and platform API calls.",
   soul: "Edit or link SOUL.",
-  skills: "Enable skills. Manual keeps learned skills as drafts.",
+  skills: "Enable skills.",
   schedules: "Create or upgrade schedules.",
   bots: "Message or delegate to another bot.",
 };
@@ -51,7 +48,7 @@ const MIXED_OPTIONS = [
 const TEXTS: PolicyTexts = {
   name: "approvals",
   unavailable: "Could not load approvals.",
-  stale: "Refresh failed. Showing previous settings.",
+  stale: "Could not refresh approvals.",
   missing: "No approval settings for this bot yet.",
 };
 
@@ -81,20 +78,13 @@ export function Approvals({
       href={botPanelHref(botId, APPROVALS_ID)}
       title="Approvals"
       busy={snapshot.stored === null && snapshot.load === "loading"}
-      description={
-        <>
-          Auto (the default) runs without asking. Manual asks in chat. Changes
-          apply to the next allowed action (next reply for direct web access).{" "}
-          <PolicyStatus settings={settings} botId={botId} />
-        </>
-      }
+      action={<PolicyStatus settings={settings} botId={botId} />}
     >
       <PolicyNotices settings={settings} botId={botId} texts={TEXTS} />
       {approvals === null ? null : (
         <SettingsGroup>
           <SettingsRow
             label="Approval mode"
-            description="Sets all nine, including MCP setup. With “Manage croffle” and app tools on, Auto lets anyone the bot answers on Discord or Slack connect it to remote MCP servers."
             control={
               <SettingsSelect
                 aria-label="Approval mode"

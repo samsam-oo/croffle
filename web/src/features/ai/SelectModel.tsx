@@ -7,7 +7,6 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -40,10 +39,10 @@ function message(error: unknown): string {
     }
     // An unreadable reply is `invalid` too, but no refusal.
     if (error.code === "invalid" && error.status === 400) {
-      return "Not saved: the engine refused this choice. Check it and try again.";
+      return "Not saved: the engine refused this choice.";
     }
   }
-  return "The engine did not confirm this, so it may not be saved. Try again.";
+  return "The engine did not confirm this. Try again.";
 }
 
 /** In the model picker's place, as tall, while no account answers the bot. */
@@ -167,9 +166,7 @@ function AccountModels({
             lg:text-xs
           "
         >
-          {models === null
-            ? "Loading models…"
-            : "Models unavailable. Auto can still be used."}
+          {models === null ? "Loading models…" : "Models unavailable."}
         </p>
       ) : null}
     </div>
@@ -248,15 +245,8 @@ export function SelectModelDialog({
   } else if (!done && picked !== null && !signedIn) {
     problem = `${picked.accountName} is no longer signed in. Choose another account.`;
   } else if (!done && picked !== null && !listed && models !== null) {
-    problem = `${picked.modelName} is not available from this account right now. Choose another model or ${AUTO_LABEL}.`;
+    problem = `${picked.modelName} is not available from this account. Choose another model or ${AUTO_LABEL}.`;
   }
-
-  /** Saving spells out accounts that had Fast mode, which they then lose. */
-  const slower =
-    state !== null &&
-    saved !== undefined &&
-    saved.steps.some((step) => step.accountId === null && step.fast === true) &&
-    explicit(state, saved).length > 0;
 
   // The save that seemed to fail did reach the engine.
   const confirmed = failure !== null && done;
@@ -281,7 +271,7 @@ export function SelectModelDialog({
     const order = opened ?? saved;
     if (explicit(state, order).length >= api.MAX_STEPS) {
       setFailure(
-        `Not saved: ${bot.name} can have up to ${String(api.MAX_STEPS)} models. Remove one from its model order in Settings first.`,
+        `Not saved: ${bot.name} can have up to ${String(api.MAX_STEPS)} models. Remove one in Settings.`,
       );
       return;
     }
@@ -318,6 +308,7 @@ export function SelectModelDialog({
        * that the list has room for a whole choice.
        */}
       <DialogContent
+        aria-describedby={undefined}
         className="
           max-h-full overflow-hidden
           max-lg:gap-3 max-lg:overflow-y-auto max-lg:p-4
@@ -342,25 +333,6 @@ export function SelectModelDialog({
             sm:max-lg:pointer-coarse:landscape:gap-1
           "
         >
-          <DialogDescription
-            className="
-              wrap-anywhere
-              max-lg:text-base
-            "
-          >
-            {`Set the default account and model for ${bot.name} across all chats.`}
-          </DialogDescription>
-          {slower ? (
-            <p
-              className="
-                text-base text-muted-foreground
-                lg:text-xs
-              "
-            >
-              The accounts it used so far stay as fallbacks, without Fast mode.
-              You can turn it on again in Settings once they are signed in.
-            </p>
-          ) : null}
           {groups.length === 0 ? (
             <p
               className="
@@ -368,8 +340,7 @@ export function SelectModelDialog({
                 lg:text-xs
               "
             >
-              No AI account is signed in. Sign in to one in Settings → AI
-              Accounts first.
+              No AI account is signed in. Sign in under Settings → AI Accounts.
             </p>
           ) : (
             <div

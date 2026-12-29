@@ -35,7 +35,7 @@ const UNAVAILABLE: Readonly<Record<Step, string>> = {
   start: "The sign-in tool is not available on this engine right now.",
   poll: "The engine is unavailable right now. Start the sign-in again.",
   submit: "The engine is unavailable right now. Start the sign-in again.",
-  cancel: "The engine is unavailable right now. The sign-in ends by itself.",
+  cancel: "The engine is unavailable right now.",
   check: "Could not check the account right now. Try again.",
   remove:
     "Could not delete the sign-in files, so the account was kept. Try again.",
@@ -53,10 +53,10 @@ export function message(step: Step, error: unknown): string {
         : "The engine refused this. Reopen Settings and try again.";
     case "conflict":
       if (step === "remove") {
-        return "This account is in use. Try again once its replies and sign-in have ended.";
+        return "This account is in use. Try again later.";
       }
       return step === "start"
-        ? "This account is busy with a reply, a check, or another sign-in. Try again shortly."
+        ? "This account is busy. Try again shortly."
         : "This sign-in has ended. Start it again.";
     case "not_found":
       return "This account no longer exists.";
@@ -162,11 +162,8 @@ type Stopped =
   | { readonly result: "unknown"; readonly problem: string };
 
 /** Added when closing could not confirm that the sign-in ended. */
-const KEPT_NEW =
-  "The new account was kept in Settings, where you can check or remove it.";
-const NOT_REMOVED =
-  "Could not delete the new account. It stays in Settings, where you can remove it.";
-const CLOSE_AGAIN = "Close again to leave it as it is.";
+const KEPT_NEW = "The new account was kept in Settings.";
+const NOT_REMOVED = "Could not delete the new account. Remove it in Settings.";
 
 /**
  * One sign-in. Requests that change the flow (create, start, submit,
@@ -346,9 +343,7 @@ export class LoginFlow {
       }
       if (stopped.result === "unknown") {
         this.unresolved(
-          [stopped.problem, this.created ? KEPT_NEW : "", CLOSE_AGAIN]
-            .filter((part) => part !== "")
-            .join(" "),
+          this.created ? `${stopped.problem} ${KEPT_NEW}` : stopped.problem,
         );
         return;
       }

@@ -9,7 +9,7 @@ import type { PolicySettings } from "./usePolicies";
 const TEXTS: PolicyTexts = {
   name: "permissions",
   unavailable: "Permissions are not available right now.",
-  stale: "Could not refresh the permissions. Showing the last loaded ones.",
+  stale: "Could not refresh the permissions.",
   missing: "This bot's permissions are not available yet.",
 };
 
@@ -38,12 +38,7 @@ export function Permissions({
       href={botPanelHref(botId, PERMISSIONS_ID)}
       title="Permissions"
       busy={snapshot.stored === null && snapshot.load === "loading"}
-      description={
-        <>
-          What this bot may ask to do in croffle itself. Only you can change
-          this, not a bot. <PolicyStatus settings={settings} botId={botId} />
-        </>
-      }
+      action={<PolicyStatus settings={settings} botId={botId} />}
     >
       <PolicyNotices settings={settings} botId={botId} texts={TEXTS} />
       {permissions === null ? null : (
@@ -51,20 +46,11 @@ export function Permissions({
           <SwitchRow
             label="Manage Croffle"
             description={
-              <>
-                On by default. Lets this bot ask to read and change croffle in
-                your app chats, including other bots and their chats. From
-                Discord or Slack it can only connect MCP servers for itself.
-                Only MCP setup on Auto skips approval.
-                {failed && permissions.manage ? (
-                  <>
-                    {" "}
-                    <span className="text-warning">
-                      Turning this off was not saved. This bot still has access.
-                    </span>
-                  </>
-                ) : null}
-              </>
+              failed && permissions.manage ? (
+                <span className="text-warning">
+                  Turning this off was not saved. This bot still has access.
+                </span>
+              ) : undefined
             }
             checked={permissions.manage}
             disabled={false}

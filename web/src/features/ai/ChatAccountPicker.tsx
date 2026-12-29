@@ -32,9 +32,8 @@ const ADD_NAMES: Readonly<Record<AccountProvider, string>> = {
   codex: "ChatGPT (Codex)",
 };
 
-/** What the button's tip says the choice applies to. */
+/** What the button's tip says a choice other than the saved one applies to. */
 const CHAT_ONLY = "This chat only";
-const DEFAULT_SCOPE = "Default from Settings";
 
 /** The list's step: every account, or the models of one being looked at. */
 type View =
@@ -580,7 +579,7 @@ export function ChatAccountPicker({
   // elsewhere: the button and the list say so until it signs in again or
   // the chat goes back to Default.
   const signedOut = account.status !== "signed_in";
-  const tip = `${account.label} (${PROVIDER_NAMES[account.provider]}${signedOut ? ", signed out" : ""}) · ${modelText} — ${active ? CHAT_ONLY : DEFAULT_SCOPE}`;
+  const tip = `${account.label} (${PROVIDER_NAMES[account.provider]}${signedOut ? ", signed out" : ""}) · ${modelText}${active ? ` — ${CHAT_ONLY}` : ""}`;
   const savedText = modelLabel(
     savedElsewhere ? savedCatalog : models,
     savedModel,

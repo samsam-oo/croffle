@@ -39,22 +39,6 @@ import { Permissions } from "./Permissions";
 import type { Policy, PolicySnapshot } from "./policyAutosave";
 import { usePolicies } from "./usePolicies";
 
-/**
- * How an order is used, under the list: what a chat's own model choice
- * changes, and, once there are fallbacks, when they answer. The unbound
- * step asks for its account.
- */
-function orderNote(steps: readonly api.AiStep[]): string {
-  const primary =
-    "Chat overrides change only the primary model, effort, and Fast mode.";
-  if (steps[0]?.provider === null) {
-    return "Choose an account to connect this bot.";
-  }
-  return steps.length === 1
-    ? primary
-    : `Fallbacks run only before a reply starts. ${primary}`;
-}
-
 const STATUS: Readonly<Record<SaveState["kind"], string>> = {
   idle: "",
   saving: "Saving…",
@@ -120,7 +104,6 @@ function ProfileEntry({ botId }: { readonly botId: number }) {
       <SettingsGroup>
         <SettingsRow
           label="Profile"
-          description="Photo, personality, memories, and skills."
           control={
             <Button
               size="sm"
@@ -173,11 +156,11 @@ function ModelOrder({
       title="Model order"
       busy={state === null && !failed}
       description={
-        value === null ? undefined : problem === null ? (
-          orderNote(value.steps)
-        ) : (
+        problem !== null ? (
           <span role="alert">{problem}</span>
-        )
+        ) : value?.steps[0]?.provider === null ? (
+          "Choose an account to connect this bot."
+        ) : undefined
       }
     >
       {state !== null && value !== null ? (
@@ -344,10 +327,7 @@ export function BotChoice({
           {failed && state !== null ? (
             <SettingsRow
               label={
-                <span role="alert">
-                  Could not refresh the AI settings. Showing the last loaded
-                  ones.
-                </span>
+                <span role="alert">Could not refresh the AI settings.</span>
               }
               control={null}
             />

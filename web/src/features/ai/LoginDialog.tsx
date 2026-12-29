@@ -34,10 +34,7 @@ import type * as api from "./api";
 import { LoginFlow, STAGES, stageOf, type Stage, type View } from "./login";
 import { SIGN_IN_ACTIONS, SIGN_IN_NAMES } from "./names";
 
-const WAITING =
-  "Waiting for sign-in. Open the page, sign in there, then come back.";
-const REFUSED =
-  "The browser refused to copy. Select the text and copy it yourself.";
+const REFUSED = "The browser refused to copy. Copy the selected text yourself.";
 
 const STAGE_NAMES: Readonly<Record<Stage, string>> = {
   prepare: "Prepare",
@@ -53,12 +50,7 @@ function status(view: View, provider: api.AccountProvider): string {
     case "starting":
       return "Starting sign-in…";
     case "waiting":
-      if (view.url === null) {
-        return "Starting sign-in…";
-      }
-      return provider === "claude"
-        ? `${WAITING} Then paste the code it shows.`
-        : WAITING;
+      return view.url === null ? "Starting sign-in…" : "Waiting for sign-in…";
     case "verifying":
       return "Verifying the connection…";
     case "stopping":
@@ -163,11 +155,9 @@ function Stages({ view }: { readonly view: View }) {
 function Status({
   view,
   provider,
-  label,
 }: {
   readonly view: View;
   readonly provider: api.AccountProvider;
-  readonly label: string;
 }) {
   const { step } = view;
   const icon = "size-5 shrink-0";
@@ -207,11 +197,6 @@ function Status({
         >
           {status(view, provider)}
         </p>
-        {step === "connected" ? (
-          <p className="text-sm text-muted-foreground">
-            {`Account ${label} is signed in on this engine.`}
-          </p>
-        ) : null}
         {view.step === "failed" ? (
           <p role="alert" className="text-sm text-destructive">
             {view.problem}
@@ -257,8 +242,7 @@ function AppSignInButton({
       </Button>
       {state === "failed" ? (
         <p role="alert" className="text-sm text-destructive">
-          Could not open your browser. Copy the sign-in link below and paste it
-          into your browser.
+          Could not open your browser. Copy the sign-in link below.
         </p>
       ) : null}
     </>
@@ -421,11 +405,6 @@ function Waiting({
           </div>
         </div>
       )}
-      {url !== null && !canCopy ? (
-        <p className="text-xs text-muted-foreground">
-          Tap the link or code to select it, then copy it.
-        </p>
-      ) : null}
       <p aria-live="polite" className="text-xs text-muted-foreground">
         {notice}
       </p>
@@ -568,13 +547,10 @@ export function LoginDialog({
       >
         <DialogHeader>
           <DialogTitle>{SIGN_IN_ACTIONS[provider]}</DialogTitle>
-          {/* Once connected, the status names the account; no instructions. */}
-          <DialogDescription className={cn(connected && "sr-only")}>
-            {`Account ${label}. You sign in on the provider's own page; the sign-in stays on this engine.`}
-          </DialogDescription>
+          <DialogDescription>{`Account ${label}`}</DialogDescription>
         </DialogHeader>
         <Stages view={view} />
-        <Status view={view} provider={provider} label={label} />
+        <Status view={view} provider={provider} />
         {waiting === null ? null : (
           <Waiting
             view={waiting}

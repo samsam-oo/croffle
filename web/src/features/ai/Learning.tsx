@@ -24,8 +24,7 @@ import type { PolicySettings } from "./usePolicies";
 const TEXTS: PolicyTexts = {
   name: "automatic learning",
   unavailable: "Automatic learning settings are not available right now.",
-  stale:
-    "Could not refresh the automatic learning settings. Showing the last loaded ones.",
+  stale: "Could not refresh the automatic learning settings.",
   missing: "This bot's automatic learning settings are not available yet.",
 };
 
@@ -62,21 +61,13 @@ export function Learning({
       href={botPanelHref(botId, LEARNING_ID)}
       title="Automatic learning"
       busy={snapshot.stored === null && snapshot.load === "loading"}
-      description={
-        <>
-          croffle reviews this bot&apos;s direct chats and its Discord
-          conversations in the background. The reviews are extra model calls on
-          the bot&apos;s AI accounts. What happens while learning is off is not
-          reviewed later. <PolicyStatus settings={settings} botId={botId} />
-        </>
-      }
+      action={<PolicyStatus settings={settings} botId={botId} />}
     >
       <PolicyNotices settings={settings} botId={botId} texts={TEXTS} />
       {learning === null ? null : (
         <SettingsGroup>
           <SwitchRow
             label="Learn memories"
-            description="Keeps lasting facts in MEMORY and documents, for later replies. On Discord, only where the channel lets the bot use its memory. Reviews run when the bot's conversations go quiet, or after six turns."
             checked={learning.memory}
             disabled={false}
             onChange={(memory) => {
@@ -86,9 +77,7 @@ export function Learning({
           <SwitchRow
             label="Dream"
             description={
-              learning.memory
-                ? "Compares conversations with the same person to spot patterns, update memories and suggest ideas. One review a day, with up to two extra attempts if it fails."
-                : "Paused. Turn on Learn memories to let this bot compare chats."
+              learning.memory ? undefined : "Turn on Learn memories first."
             }
             checked={learning.dream}
             disabled={!learning.memory}
@@ -98,7 +87,6 @@ export function Learning({
           />
           <SettingsRow
             label="Dream hour"
-            description="Starts at or after this hour when the bot is idle. Failed reviews can retry after 15 minutes, then 30 minutes."
             control={
               <SettingsSelect
                 aria-label="Dream hour"
@@ -117,26 +105,21 @@ export function Learning({
           <SettingsRow
             label="Dream time zone"
             description={
-              <div className="flex flex-col items-start gap-1">
-                <span className="wrap-anywhere">
-                  This device: {localZone}. Changing zones keeps the same hour.
-                </span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="max-w-full whitespace-normal"
-                  disabled={
-                    !learning.memory ||
-                    !learning.dream ||
-                    learning.dream_zone === localZone
-                  }
-                  onClick={() => {
-                    store.change(botId, { ...learning, dream_zone: localZone });
-                  }}
-                >
-                  Use my local time
-                </Button>
-              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="max-w-full whitespace-normal"
+                disabled={
+                  !learning.memory ||
+                  !learning.dream ||
+                  learning.dream_zone === localZone
+                }
+                onClick={() => {
+                  store.change(botId, { ...learning, dream_zone: localZone });
+                }}
+              >
+                Use my local time
+              </Button>
             }
             control={
               <ZoneSelect
@@ -162,7 +145,6 @@ export function Learning({
           ) : null}
           <SwitchRow
             label="Learn skills"
-            description="Turns work that went well into reusable skills."
             checked={learning.skills}
             disabled={false}
             onChange={(skills) => {
@@ -173,7 +155,6 @@ export function Learning({
             <>
               <TextRow
                 label="Tool steps before a skill review"
-                help={`Successful steps in one chat, ${STEPS_RANGE}. Fewer steps mean more model calls.`}
                 value={String(learning.skill_steps)}
                 placeholder="10"
                 maxLength={8}

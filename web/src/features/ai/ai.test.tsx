@@ -1812,7 +1812,7 @@ describe("bot AI choice", () => {
     await user.click(addButton());
     await choose(user, "Account", 2, WORK);
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "Model 1 has no Claude Code account yet. Add one in AI Accounts or remove model 1 first.",
+      "Model 1 has no Claude Code account yet. Add one in AI Accounts.",
     );
     expect(shown("Account", 1)).toEqual(["All Claude Code accounts"]);
     expect(shown("Account", 2)).toEqual([WORK]);
@@ -3385,17 +3385,6 @@ describe("bot approvals", () => {
     const view = await showBot();
     await modeShown("Custom");
     expect(kindSelect("mcp_setup")).toHaveTextContent("Manual");
-    expect(
-      within(approvalsSection()).getByText(
-        /Manage croffle.*app tools.*Auto.*anyone.*Discord or Slack.*remote MCP servers/u,
-      ),
-    ).toBeVisible();
-    expect(approvalsSection()).toHaveTextContent(
-      /No automatic sign-in or account access changes/u,
-    );
-    expect(approvalsSection()).toHaveTextContent(
-      "view and rename connected app accounts",
-    );
 
     await pickOption(user, modeSelect(), "Auto");
     await waitFor(() => {
@@ -3749,7 +3738,7 @@ describe("bot approvals", () => {
     update({ approvalsRevision: 2n });
     expect(
       await within(approvalsSection()).findByRole("alert"),
-    ).toHaveTextContent(/Refresh failed.*previous settings/u);
+    ).toHaveTextContent(/Could not refresh approvals/u);
     expect(modeSelect().textContent).toBe("Auto");
     expect(modeSelect()).toBeEnabled();
 
@@ -3800,7 +3789,7 @@ describe("bot approvals", () => {
   it("keeps saying a refresh failed until one works", async () => {
     const { update } = await showBot();
     await modeShown("Auto");
-    const problem = /Refresh failed.*previous settings/u;
+    const problem = /Could not refresh approvals/u;
     server.offline.add("GET /api/ai/approvals");
     update({ approvalsRevision: 2n });
     await within(approvalsSection()).findByText(problem);
@@ -5295,11 +5284,7 @@ describe("accounts", () => {
     showAi({ page: "ai-accounts" });
 
     const row = await openAction(user, "Spare", "Remove");
-    expect(
-      within(row).getByText(
-        "Remove Spare? Its sign-in files are deleted from the engine.",
-      ),
-    ).toBeInTheDocument();
+    expect(within(row).getByText("Remove Spare?")).toBeInTheDocument();
     expect(within(row).getByRole("button", { name: "Keep" })).toHaveFocus();
     await user.click(within(row).getByRole("button", { name: "Keep" }));
     expect(
@@ -5596,11 +5581,6 @@ describe("login dialog", () => {
     );
     expect(currentStage(codexDialog())).toBe("Done");
     expect(
-      within(codexDialog()).getByText(
-        "Account ChatGPT 1 is signed in on this engine.",
-      ),
-    ).toBeInTheDocument();
-    expect(
       within(codexDialog()).getByRole("button", { name: "Done" }),
     ).toHaveFocus();
     expect(onConnected).toHaveBeenCalledTimes(1);
@@ -5806,7 +5786,7 @@ describe("login dialog", () => {
     await user.keyboard("{Escape}");
 
     expect(await within(codexDialog()).findByRole("alert")).toHaveTextContent(
-      "The engine is unavailable right now. The sign-in ends by itself. The new account was kept in Settings, where you can check or remove it. Close again to leave it as it is.",
+      "The new account was kept in Settings.",
     );
     expect(onClose).not.toHaveBeenCalled();
 
@@ -5831,7 +5811,7 @@ describe("login dialog", () => {
     );
 
     expect(await within(codexDialog()).findByRole("alert")).toHaveTextContent(
-      "The engine is unavailable right now. The sign-in ends by itself.",
+      "The engine is unavailable right now.",
     );
     expect(
       within(codexDialog()).queryByText("Sign-in cancelled."),
@@ -5847,7 +5827,7 @@ describe("login dialog", () => {
     await user.keyboard("{Escape}");
 
     expect(await within(codexDialog()).findByRole("alert")).toHaveTextContent(
-      "Could not delete the new account. It stays in Settings, where you can remove it.",
+      "Could not delete the new account.",
     );
     expect(onClose).not.toHaveBeenCalled();
 
@@ -6005,9 +5985,7 @@ describe("login dialog", () => {
       within(codexDialog()).getByRole("button", { name: "Copy code" }),
     );
     expect(
-      await within(codexDialog()).findByText(
-        "The browser refused to copy. Select the text and copy it yourself.",
-      ),
+      await within(codexDialog()).findByText(/The browser refused to copy/u),
     ).toBeInTheDocument();
     expect(window.getSelection()?.toString()).toBe(DEVICE_CODE);
   });
@@ -6021,11 +5999,6 @@ describe("login dialog", () => {
     expect(
       within(codexDialog()).queryByRole("button", { name: /^Copy/u }),
     ).not.toBeInTheDocument();
-    expect(
-      within(codexDialog()).getByText(
-        "Tap the link or code to select it, then copy it.",
-      ),
-    ).toBeInTheDocument();
     const link = within(codexDialog()).getByLabelText("Sign-in link");
     expect(link).toHaveValue(CODEX_URL);
     expect(link).toHaveAttribute("readonly");

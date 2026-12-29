@@ -470,11 +470,10 @@ function Harness({
 const SELECT_MODEL = "Select model";
 const SIGN_IN = "Sign in to AI in Settings";
 
-/** Opens the dialog under the message field that sets `bot`'s default. */
-async function openSelectModel(user: UserEvent, bot: string) {
+/** Opens the dialog that sets the bot's default. */
+async function openSelectModel(user: UserEvent) {
   await user.click(await screen.findByRole("button", { name: SELECT_MODEL }));
   const opened = await screen.findByRole("dialog", { name: SELECT_MODEL });
-  expect(opened).toHaveTextContent(bot);
   expect(opened.contains(document.activeElement)).toBe(true);
   return opened;
 }
@@ -651,7 +650,7 @@ describe("without a model that answers", () => {
     await openGeneral(user, "Second");
     const page = window.location.pathname;
 
-    const opened = await openSelectModel(user, "Second");
+    const opened = await openSelectModel(user);
     // Every signed-in account, oldest first, each with its own CLI's models.
     const groups = within(opened).getAllByRole("group");
     const expected = [
@@ -707,7 +706,7 @@ describe("without a model that answers", () => {
       "hello",
     );
 
-    const opened = await openSelectModel(user, "Helper");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Work (Codex)", "Auto");
     await user.click(within(opened).getByRole("button", { name: "Cancel" }));
     await selectModelClosed();
@@ -715,7 +714,7 @@ describe("without a model that answers", () => {
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
       "hello",
     );
-    const again = await openSelectModel(user, "Helper");
+    const again = await openSelectModel(user);
     expect(setDefault(again)).toBeDisabled();
     expect(
       within(again).queryByRole("radio", { checked: true }),
@@ -729,7 +728,7 @@ describe("without a model that answers", () => {
     server.refuse = true;
     render(<Harness />);
 
-    const opened = await openSelectModel(user, "Helper");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
     await user.click(setDefault(opened));
     expect(await within(opened).findByRole("alert")).toBeVisible();
@@ -750,7 +749,7 @@ describe("without a model that answers", () => {
     server.silent = "lost";
     render(<Harness />);
 
-    const opened = await openSelectModel(user, "Helper");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
     await user.click(setDefault(opened));
     await waitFor(() => {
@@ -787,7 +786,7 @@ describe("without a model that answers", () => {
     server.silent = "stored";
     render(<Harness />);
 
-    const opened = await openSelectModel(user, "Helper");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
     await user.click(setDefault(opened));
     await waitFor(() => {
@@ -804,7 +803,7 @@ describe("without a model that answers", () => {
     server.accounts = [account(3, "Work", "codex")];
     render(<Harness />);
 
-    const opened = await openSelectModel(user, "Helper");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
     server.unreadable = true;
     const { loads } = server;
@@ -820,7 +819,7 @@ describe("without a model that answers", () => {
     const user = userEvent.setup();
     server.accounts = [account(3, "Work", "codex")];
     const { rerender } = render(<Harness />);
-    const opened = await openSelectModel(user, "Helper");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
 
     // Read before the save, answered after it.
@@ -861,7 +860,7 @@ describe("without a model that answers", () => {
       account(4, "Home", "claude"),
     ];
     render(<Harness />);
-    const opened = await openSelectModel(user, "Helper");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Work (Codex)", "Auto");
 
     // Accounts sign out without an event: the refused save finds out.
@@ -904,7 +903,7 @@ describe("without a model that answers", () => {
     ];
     server.bots = [{ bot_id: 1, steps: old }];
     render(<Harness />);
-    const opened = await openSelectModel(user, "Helper");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Work (Codex)", "Fake Beta");
 
     server.bots = [{ bot_id: 1, steps: changed }];
@@ -931,38 +930,11 @@ describe("without a model that answers", () => {
     ]);
   });
 
-  it.each([
-    { name: "warns that a step for every account loses", accountId: null },
-    { name: "says nothing of one account's step, which keeps", accountId: 4 },
-  ])("$name Fast mode", async ({ accountId }) => {
-    const user = userEvent.setup();
-    server.accounts = [
-      account(4, "Home", "claude", "signed_out"),
-      account(3, "Work", "codex"),
-    ];
-    server.bots = [
-      {
-        bot_id: 1,
-        steps: [
-          step("claude", accountId, "fake-claude-dusk", {
-            effort: "max",
-            fast: true,
-          }),
-        ],
-      },
-    ];
-    render(<Harness />);
-    const opened = await openSelectModel(user, "Helper");
-    expect(within(opened).queryAllByText(/without Fast mode/)).toHaveLength(
-      accountId === null ? 1 : 0,
-    );
-  });
-
   it("does not overwrite a working model saved elsewhere during setup", async () => {
     const user = userEvent.setup();
     server.accounts = [account(3, "Work", "codex")];
     render(<Harness />);
-    const opened = await openSelectModel(user, "Helper");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Work (Codex)", "Auto");
     server.bots = [{ bot_id: 1, steps: [step("codex", 3, "fake-codex-beta")] }];
     await user.click(setDefault(opened));
@@ -996,7 +968,7 @@ describe("without a model that answers", () => {
     ];
     render(<Harness />);
 
-    const opened = await openSelectModel(user, "Helper");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Work (Codex)", "Auto");
     await user.click(setDefault(opened));
     expect(await within(opened).findByRole("alert")).toHaveTextContent(
@@ -1071,7 +1043,7 @@ describe("without a model that answers", () => {
     render(<Harness bots={[HELPER, SECOND]} changeTree={vi.fn()} />);
     await draftToSecond(user, "hello");
 
-    const opened = await openSelectModel(user, "Second");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Work (Codex)", "Fake Alpha");
     await user.click(setDefault(opened));
     expect(await chosen("Work · Fake Alpha")).toBeEnabled();
@@ -1673,7 +1645,7 @@ describe("model for one chat", () => {
 
     await user.clear(field);
     await user.type(field, "@Second go");
-    const opened = await openSelectModel(user, "Second");
+    const opened = await openSelectModel(user);
     await chooseModel(user, opened, "Home (Claude Code)", "Fake Dusk");
     await user.click(setDefault(opened));
     await selectModelClosed();

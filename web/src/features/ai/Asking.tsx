@@ -21,37 +21,21 @@ import { shownPolicy } from "./policyAutosave";
 import { PolicyNotices, PolicyStatus, type PolicyTexts } from "./PolicyNotices";
 import type { PolicySettings } from "./usePolicies";
 
-/** How the page names a mode and when a bot in it asks. */
-interface ModeText {
-  readonly label: string;
-  readonly description: string;
-}
-
-const MODES: Readonly<Record<AskingMode, ModeText>> = {
-  autonomous: {
-    label: "Autonomous",
-    description: "Asks only when it cannot go on without your answer.",
-  },
-  balanced: {
-    label: "Balanced",
-    description:
-      "Asks when your answer matters to the result and it cannot find it out itself.",
-  },
-  collaborative: {
-    label: "Collaborative",
-    description: "Also asks about your preferences and choices along the way.",
-  },
+const MODE_LABELS: Readonly<Record<AskingMode, string>> = {
+  autonomous: "Autonomous",
+  balanced: "Balanced",
+  collaborative: "Collaborative",
 };
 
 const MODE_OPTIONS = ASKING_MODES.map((value) => ({
   value,
-  label: MODES[value].label,
+  label: MODE_LABELS[value],
 }));
 
 const TEXTS: PolicyTexts = {
   name: "asking mode",
   unavailable: "The asking mode is not available right now.",
-  stale: "Could not refresh the asking mode. Showing the last loaded one.",
+  stale: "Could not refresh the asking mode.",
   missing: "This bot's asking mode is not available yet.",
 };
 
@@ -114,13 +98,9 @@ function ForgetRow({
       <SettingsRow
         label="Remembered answers"
         description={
-          <>
-            This bot may remember preferences from your answers for future
-            direct chats.{" "}
-            <span role="status" aria-label="Remembered answers">
-              {busy ? "Forgetting…" : state === "done" ? "Forgotten." : ""}
-            </span>
-          </>
+          <span role="status" aria-label="Remembered answers">
+            {busy ? "Forgetting…" : state === "done" ? "Forgotten." : ""}
+          </span>
         }
         control={
           <Button
@@ -157,7 +137,7 @@ function ForgetRow({
           className="mx-3 mb-2 rounded-lg bg-surface-sunken p-3"
         >
           <Confirm
-            question="Forget every answer this bot remembers? This cannot be undone."
+            question="Forget every answer this bot remembers?"
             confirm="Forget answers"
             keep="Keep"
             destructive
@@ -198,20 +178,13 @@ export function Asking({
       href={botPanelHref(botId, ASKING_ID)}
       title="Asking"
       busy={snapshot.stored === null && snapshot.load === "loading"}
-      description={
-        <>
-          How often this bot asks you questions while it works. This does not
-          change its approvals. Changes apply from the bot&apos;s next reply.{" "}
-          <PolicyStatus settings={settings} botId={botId} />
-        </>
-      }
+      action={<PolicyStatus settings={settings} botId={botId} />}
     >
       <PolicyNotices settings={settings} botId={botId} texts={TEXTS} />
       {mode === null ? null : (
         <SettingsGroup>
           <SettingsRow
             label="Asking mode"
-            description={MODES[mode].description}
             control={
               <SettingsSelect
                 aria-label="Asking mode"

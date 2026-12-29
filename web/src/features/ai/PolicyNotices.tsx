@@ -29,7 +29,11 @@ export function PolicyStatus<T extends Policy>({
   readonly botId: number;
 }) {
   const state = settings.snapshot.edits.get(botId)?.state.kind ?? "idle";
-  return <span role="status">{STATUS[state]}</span>;
+  return (
+    <span role="status" className="text-sm text-muted-foreground">
+      {STATUS[state]}
+    </span>
+  );
 }
 
 /**

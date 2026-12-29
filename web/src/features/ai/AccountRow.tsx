@@ -145,7 +145,7 @@ function Confirm({
           max-lg:text-base
         "
       >
-        Remove {account.label}? Its sign-in files are deleted from the engine.
+        Remove {account.label}?
       </p>
       <div className="flex flex-wrap gap-2">
         <Button

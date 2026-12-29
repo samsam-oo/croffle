@@ -406,7 +406,6 @@ export function CustomModel({
   const problemId = useId();
   const invalid =
     typing !== null && !MODEL.test(typing.trim()) ? MODEL_PROBLEM : problem;
-  const name = PROVIDER_NAMES[provider];
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <Input
@@ -417,7 +416,7 @@ export function CustomModel({
         aria-describedby={invalid === null ? undefined : problemId}
         value={typing ?? model}
         maxLength={96}
-        placeholder={`${name} model ID`}
+        placeholder={`${PROVIDER_NAMES[provider]} model ID`}
         autoComplete="off"
         autoCapitalize="none"
         autoCorrect="off"
@@ -448,18 +447,16 @@ export function CustomModel({
         >
           {invalid}
         </span>
-      ) : typing === null ? null : (
+      ) : remote ? (
         <span
           className="
             px-1 text-sm text-muted-foreground
             max-lg:text-base
           "
         >
-          {remote
-            ? "Changed on another device. Press Enter to keep yours."
-            : `Any model ID ${name} accepts. Saved on Enter or when you leave the field.`}
+          Changed on another device. Press Enter to keep yours.
         </span>
-      )}
+      ) : null}
     </div>
   );
 }
