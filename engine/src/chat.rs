@@ -303,6 +303,7 @@ pub(crate) mod read;
 pub(crate) mod room;
 pub(crate) mod runaway;
 pub mod schedule;
+pub(crate) mod search;
 mod title;
 pub(crate) mod tree;
 

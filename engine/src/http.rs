@@ -24,6 +24,7 @@
 //! `POST /api/chat/context`, `POST /api/chat/compact` and
 //! `POST /api/chat/context/settings` (see `ai/compact/api.rs`),
 //! `POST /api/chat/read` (see `chat/read.rs`),
+//! `POST /api/chat/search` (see `chat/search.rs`),
 //! `GET`/`POST /api/telemetry` and `POST /api/telemetry/report` (see
 //! [`crate::telemetry`]), `GET`/`POST /api/notifications`, `/api/notifications/web`,
 //! `GET /api/notifications/binding` and `POST /api/notifications/preview`
@@ -299,6 +300,7 @@ const JSON_ROUTES: &[&str] = &[
     "/api/chat/compact",
     "/api/chat/context/settings",
     "/api/chat/read",
+    "/api/chat/search",
     "/api/schedules",
     "/api/connect/consent",
 ];
@@ -609,6 +611,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/chat/read",
             post(account(chat::read::post)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/search",
+            post(account(chat::search::post)).fallback(method_not_allowed),
         )
         .route(
             "/api/chat/images",
@@ -1562,6 +1568,7 @@ mod tests {
             ("/api/chat/compact", MAX_JSON_BYTES),
             ("/api/chat/context/settings", MAX_JSON_BYTES),
             ("/api/chat/read", MAX_JSON_BYTES),
+            ("/api/chat/search", MAX_JSON_BYTES),
             ("/api/chat/images", images::MAX_BYTES),
             ("/mcp", MAX_CONNECT_BYTES),
             ("/api/connect", MAX_CONNECT_BYTES),

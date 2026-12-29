@@ -37,6 +37,7 @@ mod http;
 mod inbox;
 mod ingress;
 mod mcp;
+mod message_search;
 mod nodes;
 mod notifications;
 mod organize;
