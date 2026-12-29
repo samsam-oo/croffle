@@ -4777,7 +4777,7 @@ no other program needs them.
 | What you see | What to do |
 |---|---|
 | Croffle still shows access as off after "Allow" opened System Settings | Check the switch for Croffle, then choose "Check again". If the switch is on but access still shows as off, quit Croffle and open it again. |
-| Access is off again after every update although the switches are on | The installed build is signed ad hoc. [Sign Mac builds](#native-app-shell-largely-unverified) with your Apple team, then remove croffle from the lists once and allow it again. |
+| Access is off again after every update although the switches are on | The installed build is signed ad hoc. [Sign Mac builds](#native-app-shell-largely-unverified) with your Apple team, then remove Croffle from the lists once and allow it again. |
 | Both switches are on, but a bot still can't see or control the screen | Quit Croffle and open it again |
 | Part of Croffle is damaged | Reinstall Croffle. Computer Use stays off until then. |
 | "Custom driver" | `CROFFLE_CUA_DRIVER` is set. Check that program's permissions yourself, or unset it to use the included driver. |
