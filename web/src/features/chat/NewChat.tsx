@@ -295,6 +295,7 @@ function Draft({
             sending={sending}
           />
           <p role="status" className="sr-only">
+            {sending ? "Starting the chat…" : null}
           </p>
         </div>
       </div>
