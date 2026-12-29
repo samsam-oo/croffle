@@ -5031,6 +5031,74 @@ describe("screen of a conversation", () => {
     expect(screenButton()).not.toBeInTheDocument();
   });
 
+  it.each([
+    { layout: "wide", wide: true },
+    { layout: "narrow", wide: false },
+  ])(
+    "opens a live browser again back in its chat on a $layout screen",
+    async ({ wide }) => {
+      const sockets: string[] = [];
+      vi.stubGlobal(
+        "WebSocket",
+        class {
+          onopen: (() => void) | null = null;
+          onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
+          readonly path: string;
+          constructor(url: string) {
+            this.path = new URL(url).pathname;
+            sockets.push(`+${this.path}`);
+            queueMicrotask(() => {
+              this.onopen?.();
+              const data = new ArrayBuffer(5);
+              new Uint8Array(data).set(new TextEncoder().encode("ready"));
+              this.onmessage?.({ data });
+            });
+          }
+          send() {
+            return undefined;
+          }
+          close() {
+            sockets.push(`-${this.path}`);
+          }
+        },
+      );
+      stubViewport(wide);
+      const user = userEvent.setup();
+      update({ defaultBrowser: true, nodes: [] });
+      render(<App />);
+      await user.click(chatRow("Research", "Plans"));
+      await user.click(screen.getByRole("button", { name: "Screen" }));
+      await user.click(screen.getByRole("button", { name: "Preview" }));
+      const view = () => screen.queryByLabelText("Screen preview");
+      expect(view()).toHaveTextContent("Default browser");
+      expect(window.location.pathname).toBe("/chats/21/browser/default");
+
+      if (!wide) {
+        await user.click(screen.getByRole("button", { name: "Back to chats" }));
+        expect(view()).toBeNull();
+      }
+      await user.click(chatRow("Research", "General"));
+      expect(view()).toBeNull();
+      if (!wide) {
+        await user.click(screen.getByRole("button", { name: "Back to chats" }));
+      }
+      const { length } = window.history;
+      await user.click(chatRow("Research", "Plans"));
+      expect(view()).toHaveTextContent("Default browser");
+      expect(sockets.filter((path) => path.includes("browser"))).toEqual([
+        "+/api/browser/1",
+        "-/api/browser/1",
+        "+/api/browser/1",
+      ]);
+      expect(window.location.pathname).toBe("/chats/21");
+      expect(window.history).toHaveLength(length + 1);
+      if (wide) {
+        // The press on the chat put the cursor in its field, as ever.
+        expect(messageField()).toHaveFocus();
+      }
+    },
+  );
+
   it("stays with its chat when a wide screen narrows, and closes with the list", async () => {
     const resize = stubViewport(true);
     const user = userEvent.setup();

@@ -17,6 +17,11 @@
 - Amends in part [0082](0082-one-screen-for-computer-and-browser.md)
   (proposed), only for a browser: a view the user pinned or made large can end
   by itself.
+- Amended in part (2026-12-29) by
+  [0324](0324-the-live-browser-view-comes-back-with-its-chat.md) (proposed),
+  item 6: a view that ended because the user left the chat connects again when
+  they come back, if the browser was used within the 10 minutes. One that ended
+  as `idle` still does not.
 
 ## Context
 

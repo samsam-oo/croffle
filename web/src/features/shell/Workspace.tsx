@@ -68,6 +68,7 @@ import { BotProfile } from "../profile/BotProfile";
 import { archiveIndex, chatTitle, isUnusedPrimary } from "../roster/explorer";
 import { Roster } from "../roster/Roster";
 import { chatPageLabel } from "../roster/WorkspaceHistory";
+import { useLeftViews } from "../screen/leftViews";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
 import { ARCHIVE_ID, ClosedChats } from "../settings/ArchivePage";
@@ -842,6 +843,7 @@ export function Workspace({
       guests: new ChatGuests(),
     });
   }
+  const leftViews = useLeftViews(engine);
   const wide = useWide();
   const phone = usePhoneLayout();
   const [settingsPane, setSettingsPane] = useState<HTMLDivElement | null>(null);
@@ -1947,6 +1949,7 @@ export function Workspace({
                         bot={active.bot}
                         members={active.room.members}
                         guests={guests}
+                        views={leftViews}
                       />
                     </>
                   )
