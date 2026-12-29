@@ -2903,7 +2903,7 @@ describe("MCP server sign-in", () => {
     vi.stubGlobal("isTauri", true);
     rerender(<Page revision={3n} />);
     expect(
-      await within(dialog).findByText(/Open croffle in a web browser/u),
+      await within(dialog).findByText(/Open Croffle in a web browser/u),
     ).toBeInTheDocument();
     expect(
       within(dialog).queryByRole("button", { name: "Start sign-in" }),

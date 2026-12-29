@@ -531,7 +531,7 @@ it("gives an older Mac app the steps, and asks it nothing it cannot answer", asy
   root.removeAttribute("data-croffle-screen-setup");
   const panel = await openSetup();
   expect(await panel.findByText("Screen on this Mac")).toBeVisible();
-  expect(panel.getByText(/turn on both croffle and CuaDriver/u)).toBeVisible();
+  expect(panel.getByText(/turn on Croffle and CuaDriver/u)).toBeVisible();
   comeBack();
   expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
     "computer_info",

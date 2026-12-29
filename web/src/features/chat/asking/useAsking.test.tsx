@@ -449,6 +449,8 @@ describe("a question longer than the view", () => {
     expect(jump()).not.toBeInTheDocument();
     scrollTo(1200);
     expect(jump()).not.toBeInTheDocument();
+    // Without an input to go up it would pass for the layout's doing.
+    fireEvent.wheel(log, { deltaY: -1100 });
     scrollTo(100);
     expect(jump()).toBeInTheDocument();
   });

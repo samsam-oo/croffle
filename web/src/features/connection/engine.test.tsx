@@ -959,7 +959,7 @@ describe("pairing and authentication", () => {
       key: "",
       error: MESSAGES.stranded,
     });
-    expect(state().error).toContain("Settings → Devices");
+    expect(state().error).toContain("revoke the one that never connected");
     expect(state().error).not.toMatch(/\d/);
     expect(state().error).not.toContain(KEY);
   });
