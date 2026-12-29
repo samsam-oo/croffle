@@ -22,11 +22,10 @@
 //! this build, never a document, and never enabled, changed, or disabled.
 //! [`index`] names those of managed connections.
 //!
-//! The [`manual`]s of `/manage` are read by name the same way, by every bot:
-//! [`MANAGE`] on all of it, and [`CHANNEL_SETUP`] on the little of it an
-//! answer in a channel may ask for. No list or index names them: the memory
-//! skill and the tool's description do. So are the [`topics`], one on each
-//! of the agent's other actions.
+//! The [`manual`] of `/manage` is read by name the same way, by every bot. No
+//! list or index names it: the memory skill and the tool's description do.
+//! So are the [`topics`], one on each of the agent's other actions, on help
+//! with croffle, and on proving how a project runs.
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
