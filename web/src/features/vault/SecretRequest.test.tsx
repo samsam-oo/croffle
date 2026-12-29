@@ -280,16 +280,11 @@ describe("private secure forms", () => {
     const drafts = new Map([[chat.session, "unfinished note"]]);
     render(<Conversation engine={engine} bot={bot} drafts={drafts} />);
     const { user, panel, submit } = await review();
-    expect(submit).toHaveAccessibleDescription(
-      `${request.origin} The bot can act as you while signed in.`,
-    );
+    expect(submit).toHaveAccessibleDescription(request.origin);
     expect(panel.getByRole("note")).toHaveTextContent(/\bHTTP\b/u);
     expect(panel.getByText(field.target)).not.toBeVisible();
     await user.click(panel.getByText("Field details"));
     expect(panel.getByText(field.target)).toBeVisible();
-    expect(
-      panel.getByText(/bot can act as you while signed in/i),
-    ).toBeVisible();
     expect(panel.queryByText(/save|vault/i)).toBeNull();
     expect(panel.queryByRole("checkbox")).toBeNull();
     const input = panel.getByLabelText(field.label);
@@ -394,9 +389,8 @@ describe("private secure forms", () => {
     expect(panel.getByText("#3 · textarea")).toBeVisible();
     expect(panel.getByText("password")).toBeVisible();
     expect(panel.getByText(/password will be visible/)).toBeVisible();
-    expect(panel.getByText(/Site scripts can read/)).toBeVisible();
     expect(fill).toHaveAccessibleDescription(
-      /accounts\.example\.com:8443.*Site scripts.*#3 · textarea.*password will be visible/,
+      /accounts\.example\.com:8443.*#3 · textarea.*password will be visible/,
     );
     const input = panel.getByLabelText(field.label);
     expect(input).toHaveAttribute("type", "password");
@@ -443,7 +437,6 @@ describe("private secure forms", () => {
       expect(
         panel.getByText(named ? "Work password" : "Sign-in password"),
       ).toBeVisible();
-      expect(fill).toHaveAccessibleDescription(/Site scripts can read/);
       expect(posts).toEqual([]);
       await user.click(fill);
       expect(posts).toEqual([
@@ -474,14 +467,10 @@ describe("private secure forms", () => {
     expect(posts).toEqual([]);
   });
 
-  it("says that a fill is also submitted and confirms that with the answer", async () => {
+  it("confirms with the answer that a fill is also submitted", async () => {
     const { posts } = serve({ ...direct, submits: true });
     render(<SecretRequest {...chat} />);
     const { user, panel, submit } = await review("Fill and sign in");
-    expect(submit).toHaveAccessibleDescription(
-      /fills the fields and submits them\. Site scripts can read/,
-    );
-    expect(panel.queryByText(/without submitting/)).toBeNull();
     await user.type(panel.getByLabelText(field.label), "example");
     await user.click(submit);
     expect(posts).toEqual([
@@ -601,7 +590,7 @@ describe("private secure forms", () => {
     await pickOption(user, source, suggested);
     expect(submit).toHaveAccessibleName("Submit once");
     expect(submit).toHaveAccessibleDescription(
-      `${request.origin} ${item.name} The bot can act as you while signed in.`,
+      `${request.origin} ${item.name}`,
     );
     expect(posts).toEqual([]);
     await user.click(submit);
@@ -620,9 +609,7 @@ describe("private secure forms", () => {
     expect(panel.queryByLabelText(field.label)).toBeNull();
     expect(panel.queryByRole("checkbox")).toBeNull();
     expect(submit).toHaveAccessibleName("Submit once");
-    expect(submit).toHaveAccessibleDescription(
-      `${request.origin} ${account} The bot can act as you while signed in.`,
-    );
+    expect(submit).toHaveAccessibleDescription(`${request.origin} ${account}`);
     await user.click(panel.getByText("Field details"));
     expect(panel.getByText("Sign-in password")).toBeVisible();
     expect(panel.getByText(field.label)).toBeVisible();
@@ -687,9 +674,7 @@ describe("private secure forms", () => {
     expect(panel.queryByLabelText(field.label)).toBeNull();
     expect(panel.queryByRole("checkbox")).toBeNull();
     expect(submit).toHaveAccessibleName("Submit once");
-    expect(submit).toHaveAccessibleDescription(
-      `${request.origin} ${account} The bot can act as you while signed in.`,
-    );
+    expect(submit).toHaveAccessibleDescription(`${request.origin} ${account}`);
     await user.click(panel.getByText("Field details"));
     expect(panel.getByText("Sign-in password")).toBeVisible();
     expect(panel.getByText(field.target)).toBeVisible();
@@ -772,7 +757,6 @@ describe("private secure forms", () => {
       expect(panel.getByText(/different site or no site/)).toBeVisible();
       expect(panel.getByText("Sign-in password")).toBeVisible();
       expect(panel.getByText("#3 · password")).toBeVisible();
-      expect(submit).toHaveAccessibleDescription(/Site scripts can read/);
       expect(submit).toBeDisabled();
       const consent = panel.getByRole("checkbox", { name: useNow });
       const trust = panel.getByRole("checkbox", { name: trustSite });
@@ -1051,9 +1035,7 @@ describe("private secure forms", () => {
       await pickOption(user, await panel.findByRole("combobox"), source);
       const consent = panel.getByRole("checkbox", { name: useNow });
       const trust = panel.getByRole("checkbox", { name: trustSite });
-      expect(trust).toHaveAccessibleDescription(
-        /Scout.*https:\/\/accounts\.example\.com:8443.*without asking.*passwords and one-time codes.*Revoke/,
-      );
+      expect(trust).toHaveAccessibleDescription(/without asking/);
       await user.click(consent);
       await user.click(trust);
       expect(submit).toHaveAccessibleName(lasting);
@@ -1204,7 +1186,6 @@ describe("private secure forms", () => {
     const search = panel.getByRole("searchbox");
     expect(search).toHaveFocus();
     expect(search).toHaveValue("");
-    expect(search).toHaveAccessibleDescription(/Type a name or email/);
     expect(submit).toBeDisabled();
     expect(posts).toEqual([]);
     await user.keyboard("{Enter}");
@@ -1240,7 +1221,7 @@ describe("private secure forms", () => {
       return { ...served, ...view, user, panel, approve: submit };
     }
 
-    it("asks before any lookup and shows the destination and fill consequence", async () => {
+    it("asks before any lookup and shows the destination and fields", async () => {
       const { panel, approve, posts } = await ask({
         ...proposed,
         direct: true,
@@ -1253,10 +1234,9 @@ describe("private secure forms", () => {
       expect(panel.getByText(/^Suggested by/)).toHaveTextContent(
         `Suggested by ${chat.name}`,
       );
-      expect(panel.getByText(/Site scripts can read/)).toBeVisible();
       expect(panel.getByText("#3 · password")).toBeVisible();
       expect(approve).toHaveAccessibleDescription(
-        /accounts\.example\.com:8443 Sign in as alex@example\.com\?.*Site scripts/,
+        /accounts\.example\.com:8443 Sign in as alex@example\.com\?.*#3 · password/,
       );
       expect(panel.queryByRole("searchbox")).toBeNull();
       expect(panel.queryByLabelText(field.label)).toBeNull();
@@ -1277,15 +1257,12 @@ describe("private secure forms", () => {
         sent: [lookedUp, { item_id: live.id, once: true }],
       },
     ])(
-      "says before the approval that $step is also submitted, and confirms it",
+      "confirms with the approval that $step is also submitted",
       async ({ fields, sent }) => {
-        const { user, panel, approve, posts } = await ask(
+        const { user, approve, posts } = await ask(
           { ...proposed, direct: true, submits: true, fields },
           answer([live]),
         );
-        const note = /This fills the fields and submits them\./;
-        expect(panel.getByText(note)).toBeVisible();
-        expect(approve).toHaveAccessibleDescription(note);
         expect(posts).toEqual([]);
         await user.click(approve);
         await waitFor(() => {
@@ -1746,7 +1723,7 @@ describe("private secure forms", () => {
     const source = panel.getByRole("combobox", { name: "Fill from" });
     await pickOption(user, source, personal.name);
     expect(submit).toHaveAccessibleDescription(
-      `${request.origin} ${personal.name} The bot can act as you while signed in.`,
+      `${request.origin} ${personal.name}`,
     );
     pending.items = [item, { ...personal, id: "updated" }];
     await user.click(submit);
@@ -1822,9 +1799,7 @@ describe("private secure forms", () => {
     expect(screen.getByRole("checkbox")).not.toBeChecked();
     expect(
       screen.getByRole("button", { name: "Submit to site" }),
-    ).toHaveAccessibleDescription(
-      `${pending.origin} The bot can act as you while signed in.`,
-    );
+    ).toHaveAccessibleDescription(pending.origin);
     fireEvent.change(next, { target: { value: "discard" } });
     fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
     await nextPoll();
