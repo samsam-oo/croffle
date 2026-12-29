@@ -756,6 +756,35 @@ async fn a_connected_app_cannot_rename_the_bot() {
     env.finish(&[&client.access, TOKEN_A]).await;
 }
 
+/// A leading `@` is text in the chat of an app, for the app and for the user
+/// who writes there: no other bot of the account gets to read it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mention_in_an_apps_chat_names_nobody() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    let client = env.connect(env.alpha, &CHAT).await;
+    let mut app = App::open(&env).await;
+    let asked = env.ask(&client.access, "@Bravo what do you think?").await;
+    app.say(asked.session, "@Bravo and you?").await;
+    env.said(2).await;
+    env.until("both answers", async || {
+        env.count("SELECT count(*) FROM croffle.events WHERE kind = 'assistant'")
+            .await
+            == 2
+    })
+    .await;
+    let log = env.log(asked.session).await;
+    let texts: Vec<&str> = log
+        .iter()
+        .filter(|event| event.kind == "user")
+        .map(|event| event.text.as_str())
+        .collect();
+    assert_eq!(texts, ["@Bravo what do you think?", "@Bravo and you?"]);
+    assert!(log.iter().all(|event| event.bot_id == env.alpha), "{log:?}");
+    drop(app);
+    env.finish(&[&client.access, TOKEN_A]).await;
+}
+
 /// Managing croffle is for what the user asks in croffle: an app's message
 /// never reaches `/manage`, though the bot has the permission and the same
 /// words typed by the user in that very chat ask for an approval.

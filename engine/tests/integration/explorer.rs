@@ -74,24 +74,24 @@ const BEFORE_FLAT_CHATS: i64 = 38;
 /// A migrated database, fake CLIs, the AI runtime over them, a chat, the
 /// API served in-process, one paired device, and a bot whose AI
 /// is the fake Claude signed in as `alpha`.
-struct Env {
+pub(crate) struct Env {
     db: TestDb,
-    pool: PgPool,
-    fakes: Fakes,
-    ai: Ai,
-    events: Events,
-    chat: Chat,
+    pub(crate) pool: PgPool,
+    pub(crate) fakes: Fakes,
+    pub(crate) ai: Ai,
+    pub(crate) events: Events,
+    pub(crate) chat: Chat,
     auth: Auth,
     server: TestServer,
-    device: i64,
+    pub(crate) device: i64,
     key: String,
     /// The first bot and its primary chat.
-    bot: i64,
-    session: i64,
+    pub(crate) bot: i64,
+    pub(crate) session: i64,
 }
 
 impl Env {
-    async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         let db = TestDb::create().await;
         let pool = db.pool().await;
         Self::on(db, pool, Some("croffle")).await
@@ -156,7 +156,7 @@ impl Env {
         format!("Authorization: Bearer {}", self.key)
     }
 
-    async fn post(&self, path: &str, body: &Value) -> RawResponse {
+    pub(crate) async fn post(&self, path: &str, body: &Value) -> RawResponse {
         support::request_with_body(
             self.addr(),
             "POST",
@@ -204,7 +204,7 @@ impl Env {
     }
 
     /// A new direct chat of `bot` in no folder.
-    async fn direct(&self, bot: i64, title: &str) -> i64 {
+    pub(crate) async fn direct(&self, bot: i64, title: &str) -> i64 {
         self.change(
             json!({"op": "chat", "bot_id": bot, "members": [], "title": title, "folder_id": null}),
         )
@@ -212,7 +212,7 @@ impl Env {
     }
 
     /// A new group chat of `members` led by `lead` in no folder.
-    async fn group(&self, lead: i64, members: &[i64], title: &str) -> i64 {
+    pub(crate) async fn group(&self, lead: i64, members: &[i64], title: &str) -> i64 {
         self.change(json!({"op": "chat", "bot_id": lead, "members": members, "title": title, "folder_id": null}))
             .await
     }
@@ -342,7 +342,7 @@ impl Env {
     /// Adds a bot answering through a new account signed in with `token`,
     /// labelled by the fake's tag since labels are plain ASCII; returns the
     /// bot and its primary chat.
-    async fn bot_with(&self, name: &str, token: &str) -> (i64, i64) {
+    pub(crate) async fn bot_with(&self, name: &str, token: &str) -> (i64, i64) {
         let session = self.chat.create(self.device, name).await.expect("add bot");
         let bot = self
             .chat
@@ -358,12 +358,12 @@ impl Env {
     }
 
     /// [`Env::bot_with`] on the shared `alpha` account.
-    async fn bot(&self, name: &str) -> (i64, i64) {
+    pub(crate) async fn bot(&self, name: &str) -> (i64, i64) {
         self.bot_with(name, TOKEN_A).await
     }
 
     /// Replaces the MEMORY of `bot`.
-    async fn remember(&self, bot: i64, content: &str) {
+    pub(crate) async fn remember(&self, bot: i64, content: &str) {
         sqlx::query(
             "UPDATE croffle.documents SET content = $2 WHERE id = \
              (SELECT memory_document_id FROM croffle.bot_contexts WHERE bot_id = $1)",
@@ -425,7 +425,7 @@ impl Env {
     }
 
     /// Every provider session row, as text.
-    async fn provider_sessions(&self) -> Vec<String> {
+    pub(crate) async fn provider_sessions(&self) -> Vec<String> {
         sqlx::query_scalar(
             "SELECT t::text FROM croffle.ai_sessions t ORDER BY session_id, account_id",
         )
@@ -434,7 +434,7 @@ impl Env {
         .expect("read provider sessions")
     }
 
-    async fn latest(&self) -> i64 {
+    pub(crate) async fn latest(&self) -> i64 {
         self.events.latest().await.expect("latest cursor")
     }
 
@@ -452,7 +452,7 @@ impl Env {
         }
     }
 
-    async fn send(&self, session: i64, text: &str) -> Result<(), Fault> {
+    pub(crate) async fn send(&self, session: i64, text: &str) -> Result<(), Fault> {
         let sent = self
             .chat
             .send(self.device, session, text, None, &Channels::default())
@@ -463,14 +463,14 @@ impl Env {
 
     /// Sends `text` to `session`; the turn is finished on return. Answers
     /// the session's events of the turn.
-    async fn say(&self, session: i64, text: &str) -> Vec<v1::Event> {
+    pub(crate) async fn say(&self, session: i64, text: &str) -> Vec<v1::Event> {
         let before = self.latest().await;
         self.send(session, text).await.expect("chat answered");
         in_session(self.after(before).await, session)
     }
 
     /// Queues `text` in `session` and answers it in the background.
-    fn queue(&self, session: i64, text: &str) -> JoinHandle<Result<(), Fault>> {
+    pub(crate) fn queue(&self, session: i64, text: &str) -> JoinHandle<Result<(), Fault>> {
         let ticket = self.chat.queue(session).expect("a place in line");
         let (chat, device, text) = (self.chat.clone(), self.device, text.to_owned());
         tokio::spawn(async move {
@@ -481,7 +481,7 @@ impl Env {
     }
 
     /// The events of `session` after `after` once `done` holds for them.
-    async fn wait_until(
+    pub(crate) async fn wait_until(
         &self,
         after: i64,
         session: i64,
@@ -499,7 +499,7 @@ impl Env {
     }
 
     /// The message text of the last chat turn the account `tag` ran.
-    fn prompt(&self, tag: &str) -> String {
+    pub(crate) fn prompt(&self, tag: &str) -> String {
         let line = self.fakes.record(&format!("turn-claude-{tag}"));
         let message: Value = serde_json::from_str(line.trim_end()).expect("JSON turn record");
         message["message"]["content"]
@@ -519,7 +519,7 @@ impl Env {
 
     /// The answers the account `tag` received for its tool calls since the
     /// last look: success and text, in order.
-    fn answers(&self, tag: &str) -> Vec<(bool, String)> {
+    pub(crate) fn answers(&self, tag: &str) -> Vec<(bool, String)> {
         let name = format!("tool-claude-{tag}");
         let lines = self.fakes.lines(&name);
         let _ = std::fs::remove_file(self.fakes.rec().join(name));
@@ -537,7 +537,7 @@ impl Env {
     }
 
     /// Checks that no table holds a fake token, then drops everything.
-    async fn finish(self) {
+    pub(crate) async fn finish(self) {
         fakes::assert_no_secret(&self.pool, &[], &[TOKEN_A, TOKEN_B]).await;
         self.server.stop().await;
         self.pool.close().await;
@@ -560,12 +560,12 @@ fn in_session(events: Vec<v1::Event>, session: i64) -> Vec<v1::Event> {
         .collect()
 }
 
-fn of_kind<'e>(events: &'e [v1::Event], kind: &str) -> Vec<&'e v1::Event> {
+pub(crate) fn of_kind<'e>(events: &'e [v1::Event], kind: &str) -> Vec<&'e v1::Event> {
     events.iter().filter(|event| event.kind == kind).collect()
 }
 
 /// The kind of the event that ended a turn.
-fn ending(events: &[v1::Event]) -> &str {
+pub(crate) fn ending(events: &[v1::Event]) -> &str {
     events
         .iter()
         .rev()
@@ -635,7 +635,7 @@ fn folder_item(id: i64) -> (String, i64) {
 
 /// The JSON lines of the `<croffle-group>` block that leads `prompt`, and
 /// the message text after it.
-fn group_block(prompt: &str) -> (Vec<Value>, &str) {
+pub(crate) fn group_block(prompt: &str) -> (Vec<Value>, &str) {
     let rest = prompt
         .strip_prefix("<croffle-group>\n")
         .unwrap_or_else(|| panic!("no group block: {prompt}"));
@@ -651,7 +651,7 @@ fn group_block(prompt: &str) -> (Vec<Value>, &str) {
 }
 
 /// `(speaker, text)` of each room message a group block quotes.
-fn transcript(lines: &[Value]) -> Vec<(String, String)> {
+pub(crate) fn transcript(lines: &[Value]) -> Vec<(String, String)> {
     lines
         .iter()
         .filter(|line| line.get("speaker").is_some())
@@ -664,22 +664,22 @@ fn transcript(lines: &[Value]) -> Vec<(String, String)> {
         .collect()
 }
 
-fn said(speaker: &str, text: &str) -> (String, String) {
+pub(crate) fn said(speaker: &str, text: &str) -> (String, String) {
     (speaker.to_owned(), text.to_owned())
 }
 
 /// The `/history` search of `q`.
-fn search(q: &str) -> String {
+pub(crate) fn search(q: &str) -> String {
     format!("/history {}", json!({"op": "search", "q": q}))
 }
 
 /// A tool answer that is the fault `code`.
-fn fault(code: &str) -> (bool, String) {
+pub(crate) fn fault(code: &str) -> (bool, String) {
     (false, code.to_owned())
 }
 
 /// `(kind, text)` of the tool calls and outcomes of `events`, in order.
-fn tool_log(events: &[v1::Event]) -> Vec<(&str, &str)> {
+pub(crate) fn tool_log(events: &[v1::Event]) -> Vec<(&str, &str)> {
     events
         .iter()
         .filter(|event| ["ai_tool", "result", "error"].contains(&event.kind.as_str()))
@@ -709,7 +709,7 @@ fn user_cursor(events: &[v1::Event]) -> i64 {
 
 /// `(kind, bot, text)` of the user messages, turn starts, and endings of
 /// `events`, in order.
-fn log(events: &[v1::Event]) -> Vec<(String, i64, String)> {
+pub(crate) fn log(events: &[v1::Event]) -> Vec<(String, i64, String)> {
     events
         .iter()
         .filter(|event| {
@@ -726,7 +726,7 @@ fn log(events: &[v1::Event]) -> Vec<(String, i64, String)> {
         .collect()
 }
 
-fn entry(kind: &str, bot: i64, text: &str) -> (String, i64, String) {
+pub(crate) fn entry(kind: &str, bot: i64, text: &str) -> (String, i64, String) {
     (kind.to_owned(), bot, text.to_owned())
 }
 
@@ -1984,7 +1984,6 @@ async fn group_messages_go_to_the_lead_or_the_one_named_participant() {
     let (bea_two, _) = env.bot("Bea Two").await;
     let (dup, _) = env.bot("Dup").await;
     let (dup_too, _) = env.bot("Dup").await;
-    let (outsider, _) = env.bot("Outsider").await;
     let room = env
         .group(lead, &[lead, bea, bea_two, dup, dup_too], "Team")
         .await;
@@ -2017,13 +2016,11 @@ async fn group_messages_go_to_the_lead_or_the_one_named_participant() {
     let before = env.latest().await;
     for text in [
         "@Nobody hi".to_owned(),
-        "@Outsider hi".to_owned(),
         "@Dup which one?".to_owned(),
         "@Beatrice hi".to_owned(),
         "@bea hi".to_owned(),
         "@ hi".to_owned(),
         "@".to_owned(),
-        format!("@#{outsider} hi"),
         format!("@#{} hi", i64::from(i32::MAX)),
         format!("@#{bea}x hi"),
     ] {
@@ -2062,8 +2059,8 @@ async fn group_messages_go_to_the_lead_or_the_one_named_participant() {
     assert_eq!(env.latest().await, before, "nothing refused was stored");
     assert_eq!(env.fakes.tuning("claude").len(), runs, "no run started");
 
-    // A direct chat knows no addressee.
-    let turn = env.say(env.session, "@Bea hi").await;
+    // A direct chat refuses no mention: one that names nobody is text.
+    let turn = env.say(env.session, "@Nobody hi").await;
     assert_eq!(ending(&turn), "assistant");
     assert!(turn.iter().all(|event| event.bot_id == lead), "{turn:?}");
     env.finish().await;
@@ -3094,7 +3091,7 @@ fn turn_of(bot: i64) -> String {
 }
 
 /// `(bot, text)` of each `ai_started` of `events`, in order.
-fn starts(events: &[v1::Event]) -> Vec<(i64, String)> {
+pub(crate) fn starts(events: &[v1::Event]) -> Vec<(i64, String)> {
     of_kind(events, "ai_started")
         .iter()
         .map(|event| (event.bot_id, event.text.clone()))
@@ -3258,8 +3255,8 @@ async fn several_named_members_answer_at_the_same_time() {
 /// before; one to several stores one `user` event under the first and
 /// starts every turn at once naming it. A prefix with any mention of no
 /// single member, or a node action for several members, is
-/// refused before anything is stored, sent or queued; a direct chat knows
-/// no addressee.
+/// refused before anything is stored, sent or queued; a direct chat has no
+/// `@all`.
 #[tokio::test(flavor = "multi_thread")]
 async fn leading_mentions_address_each_named_member_once_in_order() {
     let env = Env::start().await;
@@ -3280,6 +3277,8 @@ async fn leading_mentions_address_each_named_member_once_in_order() {
             format!("@Bea @#{dup_too} 둘이 의견 좀 줘"),
             vec![bea, dup_too],
         ),
+        // A guest answers beside a member.
+        (format!("@Bea @#{outsider} 같이 봐줘"), vec![bea, outsider]),
         (
             format!("@#{dup} @Bea @#{dup} @Bea 같이 봐줘"),
             vec![dup, bea],
@@ -3334,7 +3333,7 @@ async fn leading_mentions_address_each_named_member_once_in_order() {
         "@All hi".to_owned(),
         "@ALL hi".to_owned(),
         "@all@Bea hi".to_owned(),
-        format!("@Bea @#{outsider} hi"),
+        format!("@Bea @#{} hi", i64::from(i32::MAX)),
         format!("@Bea @#{dup} {RISKY}"),
         "@all /run ls".to_owned(),
         format!("@Bea @Bea @#{all} /read notes.txt"),
@@ -3371,7 +3370,7 @@ async fn leading_mentions_address_each_named_member_once_in_order() {
         }))
     );
 
-    // A direct chat knows no addressee.
+    // `@all` is only for a group.
     let turn = env.say(env.session, "@all hi").await;
     assert_eq!(
         log(&turn),

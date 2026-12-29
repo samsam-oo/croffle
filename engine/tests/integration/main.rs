@@ -30,6 +30,7 @@ mod documents;
 mod events;
 mod explorer;
 mod fakes;
+mod guests;
 mod history_tools;
 mod http;
 mod inbox;
