@@ -239,7 +239,7 @@ async fn setup_is_handed_to_a_paired_device_and_the_conversation_told() {
     let [notice, answer] = posted.as_slice() else {
         panic!("one notice and the answer: {posted:?}");
     };
-    assert!(notice.contains("croffle 앱") && !notice.contains("Notion"));
+    assert!(notice.contains("Croffle 앱") && !notice.contains("Notion"));
     assert_eq!(answer, "Done.");
 
     set_up_mcp(&live, "auto").await;

@@ -27,7 +27,7 @@ use crate::{Fault, guard};
 /// What [`notice`] posts, in Korean for a message with Hangul in it.
 const NOTICE: &str = "This needs your OK in the croffle app. Open croffle on a paired device to \
 continue; I'll wait here.";
-const NOTICE_KOREAN: &str = "croffle 앱에서 확인이 필요해요. 페어링된 기기에서 croffle을 열어 \
+const NOTICE_KOREAN: &str = "Croffle 앱에서 확인이 필요해요. 페어링된 기기에서 Croffle을 열어 \
 계속해 주세요. 여기서 기다릴게요.";
 
 /// Runs one provider attempt sequence. Text before a tool call is working

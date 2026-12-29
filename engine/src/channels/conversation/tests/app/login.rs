@@ -237,7 +237,7 @@ async fn sign_ins(base: &str) {
         let [notice, answer] = posted.as_slice() else {
             panic!("one notice and the answer: {posted:?}");
         };
-        assert!(notice.contains("croffle 앱"), "{notice}");
+        assert!(notice.contains("Croffle 앱"), "{notice}");
         assert_eq!(answer, "Done.");
     }
     live.db.drop().await;

@@ -111,7 +111,7 @@ An upload is posted once it answers without an error. Upload errors: invalid mea
 or source, so correct the request; conflict that a newer image replaced the screenshot, several \
 connections fit, or this automatic reply already made the same request: unless it is or may be \
 posted already, take one new capture and use its number, or add connection_id; forbidden that \
-croffle's permissions, a denied approval, or the platform refused it, without saying which. Never \
+Croffle's permissions, a denied approval, or the platform refused it, without saying which. Never \
 repeat a failed upload blindly or make up a reason. \
 Uploads allow 1–10 files, each and total at most 10 MiB. Node paths require an approved node and \
 path. attachments/read_file take channel+message; read_file payload is attachment ID and offset \
@@ -230,7 +230,7 @@ macro_rules! chat {
              each file needs a `name` and exactly one source. `conflict`: a newer image replaced the \
              screenshot, several connections fit, or this automatic reply already made the same \
              request. Unless it is or may be posted already, take one new capture and use its \
-             number, or add `connection_id`. `forbidden`: croffle's permissions, a denied approval, \
+             number, or add `connection_id`. `forbidden`: Croffle's permissions, a denied approval, \
              or ", $name, " refused it. Only a `false` rule in `permissions` for `files.upload` or \
              `files.source.image` tells which; else say that you do not know. Never repeat a failed \
              upload blindly or make up a reason.\n",
@@ -294,7 +294,7 @@ static GUIDES: [Guide; 4] = [
              JSON as it is.\n\n\
              - Use the fields the user or the receiving service named; ask when you do not know \
              them. Never put secrets in a payload.\n\
-             - A webhook can start something outside croffle. Send only what the user asked for, \
+             - A webhook can start something outside Croffle. Send only what the user asked for, \
              once. After `unavailable` it may have arrived: do not send it again unless the user \
              agrees. `forbidden` means not granted or denied.\n\
              - To send later or regularly, create a `/schedule` prompt that names the connection \
@@ -710,7 +710,7 @@ fn approval_text(verb: &str, c: &Connection, op: &Operation) -> Result<String, F
     let quoted = |text: &str| serde_json::to_string(text).map_err(|_| Fault::Invalid);
     let mut text = format!(
         "{verb} {op} through a channel connection. Approve only this exact action: others can \
-         see or act on it outside croffle.\nconnection: {name} {id}",
+         see or act on it outside Croffle.\nconnection: {name} {id}",
         op = op.op,
         name = quoted(&c.config.name)?,
         id = c.id,
