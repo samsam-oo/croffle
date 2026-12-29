@@ -50,12 +50,15 @@ async fn only_the_latest_visible_outcome_per_chat_and_schedule_is_previewed() {
     for kind in ["scheduled", "check_back"] {
         let cause = send(bot, kind, "private note").await;
         send(bot, "ai_started", &cause.to_string()).await;
-        // Sending a notice splits the reply like any tool; one that arrives
-        // meanwhile does not.
+        // Sending a notice splits the reply like any tool. One that arrives
+        // meanwhile does not, nor does bringing in members, which the chat
+        // does not show.
         send(bot, "ai_boundary", "11").await;
         send(bot, "notice_sent", "private fact").await;
         send(bot, "ai_boundary", "21").await;
         send(bot, "notice", "private fact").await;
+        send(bot, "ai_tool", &format!("/room call {lead}")).await;
+        send(bot, "result", "ok").await;
         send(bot, "assistant", "Told them. Scheduled result").await;
     }
     let user = send(lead, "user", "For both").await;

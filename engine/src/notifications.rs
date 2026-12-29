@@ -149,7 +149,7 @@ mod hold;
 pub(crate) mod live;
 pub(crate) mod policy;
 mod web_push;
-pub(crate) use content::reply::Reply;
+pub(crate) use content::reply::{Reply, splitting};
 pub(crate) use content::text::{body, title};
 pub use web_push::SUBJECT as WEB_PUSH_SUBJECT;
 use web_push::Subscription;

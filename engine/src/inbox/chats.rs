@@ -181,10 +181,9 @@ const REPLIES: &str = concat!(
     JOIN croffle.bots b ON b.id = r.bot_id \
     JOIN croffle.events p ON p.session_id = r.session_id AND p.bot_id = r.bot_id \
         AND p.cursor > coalesce(r.turn, r.cursor - 1) AND p.cursor <= r.cursor \
-        AND (p.cursor = r.cursor OR p.kind IN ('ai_boundary', 'ai_steered', 'ai_tool', 'notice_sent', \
-            'approval_requested', 'ask_requested', 'assistant_images', 'assistant_part') \
-            OR p.kind IN ('result', 'error') AND p.call_id = 0 AND p.approval_id = 0) \
-    ORDER BY r.cursor DESC, p.cursor"
+        AND (p.cursor = r.cursor OR p.kind = 'assistant_part' OR ",
+    notifications::splitting!("p"),
+    ") ORDER BY r.cursor DESC, p.cursor"
 );
 
 async fn replies(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {

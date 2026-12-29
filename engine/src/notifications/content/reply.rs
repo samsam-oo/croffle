@@ -10,22 +10,56 @@ use sqlx::{PgPool, Row as _};
 use super::{Source, text};
 use crate::Fault;
 
-/// Event order puts all markers before the canonical ending. An outcome that
-/// names its call or approval marks nothing: that one may be from before the
-/// boundary. One that names neither is of a call refused before it logged
-/// anything else, or follows its call in an older log. Fetch no tool
-/// inputs, tool results, approval text or user messages, even for a split.
-/// A sent notice is a tool call with no other event; an arriving one is none.
-const REPLY: &str = "\
-    SELECT kind, CASE WHEN kind IN ('ai_boundary', 'ai_steered', 'assistant_part', 'assistant') \
-                      THEN text ELSE '' END AS text \
-    FROM croffle.events \
-    WHERE session_id = $1 AND bot_id = $2 AND cursor > $3 AND cursor <= $4 \
-        AND (kind IN ('ai_boundary', 'ai_steered', 'ai_tool', 'notice_sent', \
-                      'approval_requested', \
-                      'ask_requested', 'assistant_images', 'assistant_part', 'assistant') \
-            OR kind IN ('result', 'error') AND call_id = 0 AND approval_id = 0) \
-    ORDER BY cursor";
+/// Whether event `$e` says where a reply splits, as the app's chat does: at a
+/// boundary with a step after it, and at a steering message. Event order puts
+/// all markers before the canonical ending.
+///
+/// An outcome that names its call or approval marks nothing: that one may be
+/// from before the boundary. One that names neither is of a call refused
+/// before it logged anything else, or follows its call in an older log. A sent
+/// notice is a tool call with no other event; an arriving one is none. Members
+/// brought in with `/room call` answer on their own, so the app hides that
+/// step and keeps the words around it together. A refused one names no bots
+/// and shows.
+macro_rules! splitting {
+    ($e:literal) => {
+        concat!(
+            "(",
+            $e,
+            ".kind IN ('ai_boundary', 'ai_steered', 'notice_sent', 'approval_requested', \
+                'ask_requested', 'assistant_images') \
+            OR ",
+            $e,
+            ".kind = 'ai_tool' AND ",
+            $e,
+            ".text !~ '^/room call( [0-9]+)+$' \
+            OR (",
+            $e,
+            ".kind = 'error' OR ",
+            $e,
+            ".kind = 'result' AND ",
+            $e,
+            ".text <> 'ok') AND ",
+            $e,
+            ".call_id = 0 AND ",
+            $e,
+            ".approval_id = 0)"
+        )
+    };
+}
+pub(crate) use splitting;
+
+/// Fetch no tool inputs, tool results, approval text or user messages, even
+/// for a split.
+const REPLY: &str = concat!(
+    "SELECT e.kind, CASE WHEN e.kind IN ('ai_boundary', 'ai_steered', 'assistant_part', \
+            'assistant') THEN e.text ELSE '' END AS text \
+    FROM croffle.events e \
+    WHERE e.session_id = $1 AND e.bot_id = $2 AND e.cursor > $3 AND e.cursor <= $4 \
+        AND (e.kind IN ('assistant_part', 'assistant') OR ",
+    splitting!("e"),
+    ") ORDER BY e.cursor"
+);
 
 pub(super) async fn body(pool: &PgPool, source: &Source) -> Result<String, Fault> {
     let mut rows = sqlx::query(REPLY)
@@ -41,6 +75,8 @@ pub(super) async fn body(pool: &PgPool, source: &Source) -> Result<String, Fault
     Ok(reply.body(source.caption.as_deref()))
 }
 
+/// Finds the last message of a reply from its markers and then its canonical
+/// text, both in event order.
 #[derive(Default)]
 pub(crate) struct Reply {
     pending: Option<usize>,

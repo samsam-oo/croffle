@@ -968,12 +968,15 @@ async fn live_previews_follow_the_pairing_without_a_push_registration() {
 
         let scheduled = fx.event("scheduled", "private instructions").await;
         fx.event("ai_started", &scheduled.to_string()).await;
-        // Sending a notice splits the reply like any tool; one that arrives
-        // meanwhile does not.
+        // Sending a notice splits the reply like any tool. One that arrives
+        // meanwhile does not, nor does bringing in members, which the chat
+        // does not show.
         fx.event("ai_boundary", "6").await;
         fx.event("notice_sent", "private fact").await;
         fx.event("ai_boundary", "12").await;
         fx.event("notice", "private fact").await;
+        fx.event("ai_tool", "/room call 2 3").await;
+        fx.event("result", "ok").await;
         let cursor = fx.event("assistant", &format!("Told. {}", "가𐐀".repeat(61))).await;
         assert_eq!(live_alert(fx.preview(&mac, cursor).await), json!({
             "kind":"reply_finished", "session_id":fx.session.to_string(), "binding":binding,
