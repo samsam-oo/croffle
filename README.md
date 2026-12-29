@@ -5485,8 +5485,10 @@ not. A site can still end a sign-in on its own.
 the engine is new, bots get no page after an action and must look
 themselves, long pages are cut, most new actions fail, and the bot has to
 sign in field by field. If only the browser is new, snapshots of pages with
-fields to fill fail. A node that offers a browser needs the same update,
-though secure forms never use it. Chromium
+fields to fill fail. A browser service from before the
+[masking](#after-a-fill) still hides a page after a secure fill, as does the
+image pinned in the Dokploy template. A node that offers a browser needs the
+same update, though secure forms never use it. Chromium
 comes from Debian and is not pinned, so also rebuild it regularly for
 security updates: `dc build --no-cache --pull browser`, then `dc up -d`.
 
