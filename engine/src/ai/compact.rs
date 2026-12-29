@@ -13,7 +13,8 @@ use crate::config::ApprovalMode;
 
 /// Same access boundary at admission, publication, foreground resume and
 /// recall of other chats.
-/// `s` is the session row, `$1` the requested chat.
+/// `s` is the session row, `$1` the requested chat. `direct` is the same for
+/// the session row `$chat`, archived or not.
 macro_rules! private_chat {
     () => {
         concat!("s.id = $1 AND ", private_chat!(scope))
@@ -100,6 +101,14 @@ pub(super) mod recall;
 /// recalled notes and chats may use what's left. Documents, skills and
 /// services are separate. Never cut the user's input.
 const REPLAY_BYTES: usize = 48 * 1024;
+
+/// `value` as one line of JSON for a tagged prompt block, which nothing in it
+/// can close.
+pub(crate) fn json_line(value: &impl serde::Serialize) -> String {
+    serde_json::to_string(value)
+        .expect("plain data as JSON")
+        .replace('<', "\\u003c")
+}
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Reading {

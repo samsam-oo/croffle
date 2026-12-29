@@ -16,6 +16,7 @@ use sqlx::PgPool;
 use tokio::sync::OnceCell;
 use tokio::time::timeout;
 
+use super::json_line;
 use crate::documents::notes::{self, Note};
 use crate::{Fault, db, guard, keywords};
 
@@ -75,9 +76,9 @@ WITH ranked AS (
             FROM unnest($3::text[]) pattern OFFSET 0
         ) positions
     ) r
-    WHERE e.bot_id = $1 AND i.id <> $2 AND i.members = '{}'
-      AND NOT i.channel_only AND NOT i.connected_app AND i.notes_version = 0
-      AND NOT EXISTS (SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = i.id)
+    WHERE e.bot_id = $1 AND i.id <> $2 AND i.notes_version = 0 AND "#,
+    private_chat!(direct "i"),
+    r#"
       AND (e.kind IN ('import_user', 'import_assistant', 'import_user_part', 'import_assistant_part')
                AND croffle.import_words(e.text) LIKE ANY ($3::text[])
            OR e.kind IN ('user', 'assistant', 'assistant_part')
@@ -319,9 +320,7 @@ fn render(found: &Found, budget: usize) -> String {
 /// JSON each.
 fn push(lines: &mut String, excerpts: &[impl Serialize], room: usize) {
     for excerpt in excerpts {
-        let line = serde_json::to_string(excerpt)
-            .expect("recalled excerpt")
-            .replace('<', "\\u003c");
+        let line = json_line(excerpt);
         if lines.len() + line.len() < room {
             lines.push_str(&line);
             lines.push('\n');
