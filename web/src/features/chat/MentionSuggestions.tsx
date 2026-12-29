@@ -8,7 +8,7 @@ import {
 
 import { cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
-import type { MentionTarget } from "./mention";
+import { isGuest, type MentionTarget } from "./mention";
 
 interface SuggestionProps<T> {
   readonly id: string;
@@ -27,8 +27,14 @@ interface SuggestionProps<T> {
   readonly onClose: () => void;
 }
 
-/** The participants a leading `@` can mention, each with its avatar. */
-export function MentionSuggestions(props: SuggestionProps<MentionTarget>) {
+/**
+ * Whom a leading `@` can mention, each with its avatar: the bots of the chat,
+ * then the guests under a heading that says what naming one lets it do.
+ */
+export function MentionSuggestions({
+  name = "Participants",
+  ...props
+}: SuggestionProps<MentionTarget> & { readonly name?: string }) {
   if (props.options.length === 0) {
     return (
       <p
@@ -42,10 +48,16 @@ export function MentionSuggestions(props: SuggestionProps<MentionTarget>) {
       </p>
     );
   }
+  const guests = props.options.findIndex(isGuest);
   return (
     <Suggestions
       {...props}
-      name="Participants"
+      name={name}
+      section={
+        guests === -1
+          ? undefined
+          : { from: guests, heading: "Other bots · can read this chat" }
+      }
       iconOf={(target) =>
         target === "all" ? (
           <span
@@ -76,13 +88,15 @@ export function MentionSuggestions(props: SuggestionProps<MentionTarget>) {
  * never the page, to keep the active option in view. The list can also
  * take focus itself, so a long list can be scrolled from the keyboard: the
  * arrow keys, Home, and End then choose, Enter or Space picks, and Escape
- * closes it and returns to the field; focus leaving both closes it.
+ * closes it and returns to the field; focus leaving both closes it. The
+ * options of a `section`, the last ones, stand under its heading.
  */
 export function Suggestions<T>({
   id,
   name,
   iconOf,
   descriptionOf,
+  section,
   controls,
   options,
   active,
@@ -96,19 +110,27 @@ export function Suggestions<T>({
   readonly name: string;
   readonly iconOf?: (target: T) => ReactNode;
   readonly descriptionOf?: (target: T) => string;
+  readonly section?:
+    { readonly from: number; readonly heading: string } | undefined;
 }) {
   const list = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     const box = list.current;
-    const option = box?.children[active];
-    if (box === null || !(option instanceof HTMLElement)) {
+    const option = box?.querySelectorAll('[role="option"]')[active];
+    if (box === null || option === undefined) {
       return;
     }
     const view = box.getBoundingClientRect();
     const item = option.getBoundingClientRect();
-    if (item.top < view.top) {
-      box.scrollTop -= view.top - item.top;
+    // The first of the section brings its heading along.
+    const before = option.previousElementSibling;
+    const top =
+      before === null || before.role === "option"
+        ? item.top
+        : before.getBoundingClientRect().top;
+    if (top < view.top) {
+      box.scrollTop -= view.top - top;
     } else if (item.bottom > view.bottom) {
       box.scrollTop += item.bottom - view.bottom;
     }
@@ -144,6 +166,41 @@ export function Suggestions<T>({
     }
   };
 
+  const rowOf = (target: T, index: number) => (
+    <div
+      key={optionId(target)}
+      id={optionId(target)}
+      role="option"
+      aria-selected={index === active}
+      className="
+        flex min-h-10 shrink-0 cursor-pointer items-center gap-3 rounded-lg py-1
+        pr-4 pl-2 text-sm whitespace-nowrap transition-colors duration-150
+        ease-standard select-none
+        not-aria-selected:hover:bg-muted
+        aria-selected:bg-accent
+        pointer-coarse:min-h-11
+      "
+      onClick={() => {
+        onPick(target);
+      }}
+    >
+      {iconOf?.(target)}
+      <span
+        className={cn(
+          descriptionOf === undefined ? "truncate" : "w-20 shrink-0",
+        )}
+      >
+        {labelOf(target)}
+      </span>
+      {descriptionOf === undefined ? null : (
+        <span className="truncate text-xs text-muted-foreground">
+          {descriptionOf(target)}
+        </span>
+      )}
+    </div>
+  );
+  const from = section?.from ?? options.length;
+
   // It rises rather than scales in: the effect above measures the options.
   return (
     <div
@@ -174,39 +231,28 @@ export function Suggestions<T>({
         }
       }}
     >
-      {options.map((target, index) => (
+      {options.slice(0, from).map(rowOf)}
+      {section === undefined ? null : (
         <div
-          key={optionId(target)}
-          id={optionId(target)}
-          role="option"
-          aria-selected={index === active}
-          className="
-            flex min-h-10 shrink-0 cursor-pointer items-center gap-3 rounded-lg
-            py-1 pr-4 pl-2 text-sm whitespace-nowrap transition-colors
-            duration-150 ease-standard select-none
-            not-aria-selected:hover:bg-muted
-            aria-selected:bg-accent
-            pointer-coarse:min-h-11
-          "
-          onClick={() => {
-            onPick(target);
-          }}
+          role="group"
+          aria-labelledby={`${id}-section`}
+          className="flex shrink-0 flex-col"
         >
-          {iconOf?.(target)}
           <span
-            className={cn(
-              descriptionOf === undefined ? "truncate" : "w-20 shrink-0",
-            )}
+            id={`${id}-section`}
+            aria-hidden="true"
+            className="
+              px-2 pt-2 pb-1 text-xs whitespace-nowrap text-muted-foreground
+              select-none
+            "
           >
-            {labelOf(target)}
+            {section.heading}
           </span>
-          {descriptionOf === undefined ? null : (
-            <span className="truncate text-xs text-muted-foreground">
-              {descriptionOf(target)}
-            </span>
-          )}
+          {options
+            .slice(from)
+            .map((target, index) => rowOf(target, from + index))}
         </div>
-      ))}
+      )}
     </div>
   );
 }

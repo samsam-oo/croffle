@@ -52,7 +52,10 @@ import { FormatTools, shortcutFormat } from "./FormatTools";
 import {
   carryMentions,
   completeMention,
+  isGuest,
+  membersOf,
   mentionSuggestions,
+  oneToOne,
   recipientsOf,
   shownMentions,
   unmentioned,
@@ -106,9 +109,9 @@ function blocker(status: Engine["status"]): string | null {
 
 /**
  * How `target` is listed to mention: everyone as `@all`, and a participant
- * by its label, with "(lead)" for the lead.
+ * by its label, with "(lead)" for the `lead` of a group.
  */
-function participantLabel(target: MentionTarget, lead: number): string {
+function participantLabel(target: MentionTarget, lead: number | null): string {
   if (target === "all") {
     return "Everyone (@all)";
   }
@@ -183,18 +186,20 @@ export interface ComposerHandle {
  * the field. In a group chat, "Mention a participant" addresses the draft
  * to one more of its bots, or everyone with `@all`, keeping the mentions
  * already there; without a mention it goes to the lead, which can bring in
- * others. A group's bots answer with their own saved choices, so the row
+ * others. A group's bots, and the account's other bots a draft names as
+ * guests in any chat, answer with their own saved choices, so the row
  * under the field is empty, as tall as in a direct chat, unless the one bot
  * the draft goes to has no model set up.
  * A node command to several cannot be sent, as it would run once per bot.
  * Typing or editing a leading `@`, also after earlier mentions, lists the
- * participants not mentioned yet that match it, then everyone, just above
- * the field, focus staying in the field: the arrow keys choose, Enter or a
- * press puts the mention in, and Escape, a press outside, or the formatting
- * tools close the list until the next edit. A mention of no participant only
- * keeps the message from being sent; each valid mention is highlighted in
- * the field. A mention there never shows an ID; one the engine knows only
- * by ID becomes that in the message sent and in `drafts`.
+ * participants not mentioned yet that match it, then everyone, then the
+ * guests, just above the field, focus staying in the field: the arrow keys
+ * choose, Enter or a press puts the mention in, and Escape, a press outside,
+ * or the formatting tools close the list until the next edit. In a group, a
+ * mention of no one only keeps the message from being sent; in a direct chat
+ * it is text, and lists nothing. Each valid mention is highlighted in the
+ * field. A mention there never shows an ID; one the engine knows only by ID
+ * becomes that in the message sent and in `drafts`.
  * A leading slash offers commands in the same list. Enter, Tab or a press
  * fills in the command without sending. A complete local command instead
  * opens its controls on Enter.
@@ -240,7 +245,10 @@ export function Composer({
   readonly bot: Bot;
   /** What the field is labelled to message: the bot, or the group's title. */
   readonly name?: string;
-  /** A group chat's bots, the lead (`bot`) first; absent in a direct chat. */
+  /**
+   * Whom the draft can mention, `bot` first (see `participantsOf`); without
+   * them an `@` is text.
+   */
   readonly participants?: readonly Participant[] | undefined;
   /**
    * Unsent drafts by session, as they would be sent, kept above the chat
@@ -267,7 +275,7 @@ export function Composer({
   readonly contextAccounts?: ReadonlyMap<number, string> | null | undefined;
   /**
    * What a message asks for instead of the bot's saved first step; never
-   * given in a group.
+   * given in a group, and never sent with a message that names a guest.
    */
   readonly override?: ModelOverride | undefined;
   /**
@@ -374,16 +382,19 @@ export function Composer({
   const [cursor, setCursor] = useState<{
     readonly sessionId: bigint;
     readonly at: number;
-    readonly active: number;
+    /** Null until one is chosen: the first that is not everyone. */
+    readonly active: number | null;
   } | null>(null);
   // Escape closed the suggestions; the next edit opens them again.
   const [dismissed, setDismissed] = useState(false);
-  // Only follow the caret in direct chats for a possible command.
+  const group = participants !== undefined && !oneToOne(participants);
+  // Only follow the caret in direct chats for a possible command or mention.
   const follow = (input: HTMLTextAreaElement) => {
     const at = input.selectionStart;
     if (
-      participants === undefined &&
-      (at !== input.value.length || !/^[ \t]*\//u.test(input.value))
+      !group &&
+      (at !== input.value.length || !/^[ \t]*\//u.test(input.value)) &&
+      (participants === undefined || !/^\p{White_Space}*@/u.test(input.value))
     ) {
       setCursor(null);
       return;
@@ -391,7 +402,7 @@ export function Composer({
     setCursor((current) =>
       current?.sessionId === bot.sessionId && current.at === at
         ? current
-        : { sessionId: bot.sessionId, at, active: 0 },
+        : { sessionId: bot.sessionId, at, active: null },
     );
   };
 
@@ -415,21 +426,24 @@ export function Composer({
   const tooLong = bytes > MAX_MESSAGE_BYTES;
   // The engine rejects NUL characters; say so instead of a vague failure.
   const hasNul = text.includes("\0");
-  // In a group, who the message goes to; null for a mention of no one, which
+  // Who the message goes to; null in a group for a mention of no one, which
   // is not an error while it is being typed, but cannot be sent.
   const recipients =
     participants === undefined
       ? undefined
       : recipientsOf(message, participants);
   const several = (recipients?.length ?? 0) > 1;
+  // Guests answer with their saved models, so the engine takes no choice.
+  const guests = recipients?.some(isGuest) === true;
+  const choice = guests ? undefined : override;
+  const contextShown = contextAccounts !== undefined && !guests;
   const modelShown =
-    !several &&
-    ((model !== null && model !== undefined) || contextAccounts !== undefined);
+    !several && ((model !== null && model !== undefined) || contextShown);
   // On a phone, a group's buttons take a row of their own under the field,
   // which stands in for the model's while that one is empty.
-  const stacked = participants !== undefined && !large;
+  const stacked = group && !large;
   const buttonRow = stacked && !modelShown;
-  const direct = participants === undefined && !large;
+  const direct = !group && !large;
   // On touch phones with the field beside its actions, leave the field
   // room by reserving the last touch target of the model row for Attach.
   const attachBelow = takesImages && direct && (modelShown || modelRow);
@@ -477,7 +491,7 @@ export function Composer({
           : refusedImages
             ? "This engine takes no images. Remove them to send."
             : unknownMention
-              ? "Start with @ and a participant's name, or @all to send."
+              ? "Start with @ and a bot's name, or @all to send."
               : sharedCommand
                 ? "A command goes to one participant. Mention only one."
                 : imageCommand
@@ -509,7 +523,14 @@ export function Composer({
   const active =
     suggestions === null || cursor === null
       ? -1
-      : Math.min(cursor.active, suggestions.length - 1);
+      : Math.min(
+          cursor.active ??
+            Math.max(
+              0,
+              suggestions.findIndex((option) => option !== "all"),
+            ),
+          suggestions.length - 1,
+        );
   const activeOption = suggestions?.[active];
   const optionId = (target: MentionTarget | Command) =>
     `${listId}-${typeof target === "string" ? target : target.id.toString()}`;
@@ -575,7 +596,7 @@ export function Composer({
       write(next);
       clearProblem();
       setTools(null);
-      setCursor({ sessionId: bot.sessionId, at: caret, active: 0 });
+      setCursor({ sessionId: bot.sessionId, at: caret, active: null });
       setDismissed(false);
     });
     field.current?.focus();
@@ -652,14 +673,14 @@ export function Composer({
     const body = hasImages && message.trim() === "" ? "" : message;
     if (onSend !== undefined) {
       setTools(null);
-      onSend(body, override);
+      onSend(body, choice);
       return;
     }
     if (hasImages && uploadImage !== undefined) {
       setFailed(false);
       setTools(null);
       void attachments.send(sessionId, uploadImage, (ids) => {
-        const taken = engine.send(sessionId, body, override, ids, images);
+        const taken = engine.send(sessionId, body, choice, ids, images);
         if (taken) {
           haptic("impact");
         }
@@ -668,9 +689,9 @@ export function Composer({
       return;
     }
     const accepted =
-      override === undefined
+      choice === undefined
         ? engine.send(bot.sessionId, message)
-        : engine.send(bot.sessionId, message, override);
+        : engine.send(bot.sessionId, message, choice);
     setFailed(!accepted);
     if (accepted) {
       haptic("impact");
@@ -1193,7 +1214,9 @@ export function Composer({
                 title="Mention a participant"
                 aria-haspopup="menu"
                 onClick={(event) => {
-                  mentions.open(event, () => mentionActions(participants));
+                  mentions.open(event, () =>
+                    mentionActions(membersOf(participants) ?? []),
+                  );
                 }}
                 className="
                   mb-1
@@ -1371,12 +1394,15 @@ export function Composer({
         ) : targets !== null ? (
           <MentionSuggestions
             {...listProps}
+            name={group ? "Participants" : "Bots"}
             options={targets}
-            labelOf={(target) => participantLabel(target, bot.id)}
+            labelOf={(target) =>
+              participantLabel(target, group ? bot.id : null)
+            }
           />
         ) : null}
       </div>
-      {participants === undefined ? null : mentions.menu}
+      {group ? mentions.menu : null}
     </form>
   );
 }
