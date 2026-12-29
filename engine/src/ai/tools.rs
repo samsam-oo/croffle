@@ -31,6 +31,12 @@
 //!   schedule, or sending work to bots instead shows the exact
 //!   instructions for approval. Bot, history and
 //!   node replies are untrusted.
+//! - `/notify` with a JSON request, one fact for another private chat of the
+//!   user (see [`notify`]). `list` is logged like a `/history` request; a sent
+//!   notice only as its own `notice_sent` event, and a refused one as
+//!   `/notify send` with its fault. Only one to another bot's chat needs an
+//!   approval, where the policy sets bot handoffs to
+//!   [`ApprovalMode::Manual`].
 //! - `/job` with a JSON request, commands that run on a node in the
 //!   background (see [`job`]). `start` is decided like a `/run` with the same
 //!   command. Only `/job <op>` and `ok` or a fault code are logged; a `start`
@@ -273,13 +279,14 @@ mod job;
 pub(crate) mod manage;
 pub(super) mod mcp;
 mod nodes;
+mod notify;
 mod room;
 pub(crate) mod schedule;
 pub(crate) mod secret_input;
 mod shell;
 pub(crate) mod skill;
 mod task;
-pub(super) mod thread;
+pub(crate) mod thread;
 
 pub(crate) use access::{Access, MAX_SHARED};
 pub(crate) use channel::{PlatformDestination, platform_action};
@@ -412,8 +419,8 @@ pub async fn execute(
 ) -> Result<ToolOutput, Fault> {
     if let Some((
         verb @ ("/doc" | "/thread" | "/history" | "/task" | "/schedule" | "/skill" | "/nodes"
-        | "/job" | "/bots" | "/friends" | "/mcp" | "/discord" | "/slack" | "/webhook"
-        | "/manage"),
+        | "/job" | "/bots" | "/notify" | "/friends" | "/mcp" | "/discord" | "/slack"
+        | "/webhook" | "/manage"),
         body,
     )) = action.split_once(char::is_whitespace)
     {
@@ -563,6 +570,32 @@ async fn approved(
         action,
     )
     .await
+}
+
+/// `Ok` while `approval` is an approval of the turn, given by `decider`;
+/// else `Conflict`.
+async fn decided(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &Context<'_>,
+    decider: i64,
+    approval: i64,
+) -> Result<(), Fault> {
+    let approved: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.approvals \
+         WHERE id = $1 AND session_id = $2 AND ai_turn = $3 AND state = 'approved' \
+           AND decided_by = $4)",
+    )
+    .bind(approval)
+    .bind(context.session)
+    .bind(context.turn)
+    .bind(decider)
+    .fetch_one(&mut **tx)
+    .await?;
+    if approved {
+        Ok(())
+    } else {
+        Err(Fault::Conflict)
+    }
 }
 
 /// Stores `action` as requested and approved by `device` in `tx`, without
@@ -762,6 +795,7 @@ async fn structured(
         "/task" => &["create", "list", "read", "update", "complete"],
         "/schedule" => &["now", "create", "list", "cancel", "upgrade"],
         "/bots" => &["list", "send", "delegate", "status", "cancel"],
+        "/notify" => &["list", "send"],
         "/friends" => &["list", "ask"],
         "/skill" => &["create", "list", "read", "update", "enable", "disable"],
         "/nodes" => &["list", "capabilities"],
@@ -838,6 +872,7 @@ async fn structured(
         "/skill" => op == "enable",
         "/schedule" => matches!(op, "create" | "upgrade"),
         "/bots" => matches!(op, "send" | "delegate"),
+        "/notify" => notify::gated(context, op, &request).await?,
         "/mcp" => mcp::gated(context, op, &request).await?,
         "/discord" | "/slack" | "/webhook" => channel::gated(op, &request),
         _ => false,
@@ -857,7 +892,8 @@ async fn structured(
     };
     // These operations log their own outcome against the approval ID.
     let approval = (gated && context.manual()) || (verb == "/friends" && op == "ask");
-    if approval {
+    let notice = verb == "/notify" && op == "send";
+    if approval || notice {
         running(context.pool, context).await?;
     } else if verb == "/thread" {
         logged(context, thread::label(op)).await?;
@@ -873,6 +909,7 @@ async fn structured(
         "/skill" => skill::execute(context, op, request).await,
         "/nodes" => nodes::execute(context, op, request).await,
         "/bots" => bots::execute(context, op, request).await,
+        "/notify" => notify::execute(context, op, request, approval).await,
         "/friends" => friends::execute(context, focus, &auth, op, request).await,
         // Without its first event nothing ran, and no outcome is recorded.
         "/mcp" => mcp::execute(context, focus, op, request, gated).await?,
@@ -895,7 +932,8 @@ async fn structured(
         Ok(value) => answer(value).map(Into::into),
         Err(fault) => Err(fault),
     };
-    if !approval && (!matches!(verb, "/discord" | "/slack") || !channel::extended_op(op)) {
+    if !approval && !notice && (!matches!(verb, "/discord" | "/slack") || !channel::extended_op(op))
+    {
         record(
             context,
             context.device,
@@ -1363,7 +1401,7 @@ async fn expired(tx: &mut Transaction<'_, Postgres>, closed: Vec<Closed>) -> Res
 
 impl Context<'_> {
     /// Whether approval-gated work waits for a device's decision: inside a
-    /// gated `/skill`, `/schedule`, or `/bots` operation, as decided for it
+    /// gated `/skill`, `/schedule`, `/bots`, or `/notify` operation, as decided for it
     /// by [`Context::deciding`].
     fn manual(&self) -> bool {
         matches!(self.approval_mode, ApprovalMode::Manual)

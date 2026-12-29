@@ -247,7 +247,7 @@
 //! # Automatic turns
 //!
 //! [`schedule`] runs reminders, scheduled prompts, bot messages, delegated
-//! work and reports. Each turn names its cause by event cursor in
+//! work, reports, and waking notices from other chats. Each turn names its cause by event cursor in
 //! `ai_started`, never by adding a `user` event. A job's turn that ended
 //! while work it delegated is open goes on in the turn that reports on that
 //! work ([`handoff`]). A legacy notification-only
@@ -296,6 +296,7 @@ mod drain;
 pub(crate) mod handoff;
 pub mod job;
 mod lifecycle;
+pub(crate) mod notice;
 mod queue;
 pub(crate) mod read;
 pub(crate) mod room;

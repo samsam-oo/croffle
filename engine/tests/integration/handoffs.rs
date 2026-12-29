@@ -38,7 +38,7 @@ const SCOUT_BRIEF: &str = "List the open incidents of the payments service with 
 const SCRIBE_BRIEF: &str = "Draft a three-line weekly summary for the team channel.";
 
 /// Adds a bot and answers its ID and primary session.
-async fn add_bot(env: &Env, name: &str) -> (i64, i64) {
+pub(super) async fn add_bot(env: &Env, name: &str) -> (i64, i64) {
     let session = env.chat.create(env.device, name).await.expect("add bot");
     let bot = env
         .chat
@@ -57,7 +57,7 @@ async fn alpha_account(env: &Env) -> i64 {
 }
 
 /// Adds a Codex account that the fake considers signed in as `bravo`.
-async fn bravo_account(env: &Env) -> i64 {
+pub(super) async fn bravo_account(env: &Env) -> i64 {
     let response = env
         .post(
             "/api/ai/accounts",
@@ -78,7 +78,7 @@ async fn bravo_account(env: &Env) -> i64 {
 }
 
 /// Makes `bot` answer with the Codex `account` alone.
-async fn choose(env: &Env, bot: i64, account: i64) {
+pub(super) async fn choose(env: &Env, bot: i64, account: i64) {
     env.post(
         "/api/ai/settings",
         &json!({"bot_id": bot, "steps": [
@@ -102,7 +102,7 @@ async fn crew(env: &Env) -> ((i64, i64), (i64, i64)) {
 }
 
 /// Events of `session` after `after`.
-async fn events_in(env: &Env, session: i64, after: i64) -> Vec<v1::Event> {
+pub(super) async fn events_in(env: &Env, session: i64, after: i64) -> Vec<v1::Event> {
     let mut all = Vec::new();
     let mut cursor = after;
     loop {
@@ -116,7 +116,7 @@ async fn events_in(env: &Env, session: i64, after: i64) -> Vec<v1::Event> {
 }
 
 /// The first event of `kind` in `session` after `after`, once stored.
-async fn wait_in(env: &Env, session: i64, after: i64, kind: &str) -> v1::Event {
+pub(super) async fn wait_in(env: &Env, session: i64, after: i64, kind: &str) -> v1::Event {
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
         if let Some(event) = events_in(env, session, after)
@@ -135,7 +135,7 @@ async fn wait_in(env: &Env, session: i64, after: i64, kind: &str) -> v1::Event {
 }
 
 /// Sends `text` from the first device to `session` in the background.
-fn send_in(env: &Env, session: i64, text: &str) -> JoinHandle<Result<(), Fault>> {
+pub(super) fn send_in(env: &Env, session: i64, text: &str) -> JoinHandle<Result<(), Fault>> {
     let (chat, device) = (env.chat.clone(), env.device);
     let text = text.to_owned();
     tokio::spawn(async move {
@@ -171,7 +171,7 @@ fn ok_json(answer: &(bool, String)) -> Value {
 }
 
 /// The message text of the last Codex turn of the `tag` account.
-fn prompt_of(env: &Env, tag: &str) -> String {
+pub(super) fn prompt_of(env: &Env, tag: &str) -> String {
     let line = env.fakes.record(&format!("turn-codex-{tag}"));
     let message: Value = serde_json::from_str(line.trim_end()).expect("JSON turn record");
     message["params"]["input"][0]["text"]

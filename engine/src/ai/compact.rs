@@ -90,7 +90,7 @@ macro_rules! private_chat {
         )
     };
 }
-pub(super) use private_chat;
+pub(crate) use private_chat;
 
 pub(crate) mod api;
 mod history;

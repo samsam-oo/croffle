@@ -89,7 +89,9 @@
 //! (module `context`). A turn of an app chat ([`steer::Stream`]) also says
 //! how often the bot asks the user, unless that is the default, and in a
 //! private direct chat brings the preferences the bot kept from answers
-//! ([`tools::asking`]). A review
+//! ([`tools::asking`]). Notices from the user's other chats stand before the
+//! message of a direct turn that may take them, the same ones in each of its
+//! attempts ([`crate::chat::notice`]). A review
 //! ([`Ai::review`]) is a separate one-shot run with no tool, no channel
 //! helper, and no stored provider session; so is a run of the engine's own
 //! helper model ([`Ai::assist`]), which belongs to no bot. Only
@@ -167,12 +169,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, mpsc, oneshot};
+use tokio::sync::{OnceCell, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::Fault;
 use crate::ai::data::{Profile, Provider};
 use crate::ai::lookup::Lookup;
+use crate::chat::notice;
 use crate::config::ApprovalMode;
 use crate::guard;
 use crate::images::{MAX_BYTES, MAX_IMAGES, MAX_TOTAL, Picture};
@@ -246,7 +249,8 @@ browser guide. Emails, names and other values that are no secrets you enter your
 /ask. \
 To type a saved value into a node's desktop app read the computer guide, then use op \
 desktop_items and op type_desktop. \
-JSON with op: /doc, /thread, /history, /task, /schedule, /bots, /friends, /skill, /nodes, /job, \
+JSON with op: /doc, /thread, /history, /task, /schedule, /bots, /notify, /friends, /skill, \
+/nodes, /job, \
 /mcp, /discord, /slack, /webhook, /manage. Never add bot_id or session_id beside op. JSON with \
 type: /computer, /browser; neither: /images. Also /run # <purpose> (a short sentence in the user's \
 language, shown in chat, no secrets), newline, <shell command>, 10 s at most, longer ones \
@@ -745,6 +749,8 @@ impl Ai {
         } = stream;
         let app_chat = app_fallback.is_some();
         let query = compact::recall::Query::new(query);
+        // Claimed once, and only when a model is about to get them.
+        let noticed = OnceCell::new();
         let mut last = Fault::Unauthorized;
         // Accounts found signed out during this turn: their later steps
         // are skipped without asking the CLI again.
@@ -803,6 +809,9 @@ impl Ai {
                 let input: Cow<'_, str>;
                 let text = match &source {
                     Source::Direct(context) => {
+                        let prompt = noticed
+                            .get_or_try_init(|| notice::prompt(pool, bot, session, &prompt))
+                            .await?;
                         // Only what the chat's provider session has not seen.
                         let guests = if context.detached() || resume.detached() {
                             String::new()
@@ -812,7 +821,7 @@ impl Ai {
                         input = if guests.is_empty() {
                             Cow::Borrowed(prompt.as_ref())
                         } else {
-                            Cow::Owned(guests + &prompt)
+                            Cow::Owned(guests + prompt)
                         };
                         resume
                             .prompt(

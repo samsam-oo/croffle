@@ -8,8 +8,8 @@
 //! The kind of event a turn answers decides what it may do.
 //! Only a turn that answers the user's own message changes the notes. One
 //! that continues this chat by itself (a schedule, a check-back, or a
-//! report) still reads them. One started by another bot neither reads nor
-//! receives them, since its reply may go back to that bot. Once a chat has
+//! report) still reads them. One started by another bot, or by a notice from
+//! another chat, neither reads nor receives them. Once a chat has
 //! had notes, such a turn also runs in a provider session of its own
 //! (`Context::detached` in module `ai::context`) and may not use `/history`
 //! ([`history`]): the chat's earlier messages may hold what the notes do.

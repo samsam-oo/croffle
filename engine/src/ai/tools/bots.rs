@@ -365,20 +365,7 @@ async fn enqueue(
     super::schedule::lock_devices(&mut tx, &[context.device, decider]).await?;
     let approval = match decision {
         Some((_, approval)) => {
-            let approved: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM croffle.approvals \
-                 WHERE id = $1 AND session_id = $2 AND ai_turn = $3 AND state = 'approved' \
-                   AND decided_by = $4)",
-            )
-            .bind(approval)
-            .bind(context.session)
-            .bind(context.turn)
-            .bind(decider)
-            .fetch_one(&mut *tx)
-            .await?;
-            if !approved {
-                return Err(Fault::Conflict);
-            }
+            super::decided(&mut tx, context, decider, approval).await?;
             approval
         }
         None => super::approved(&mut tx, context, &plan.approval_text()).await?,

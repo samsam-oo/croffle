@@ -34,8 +34,8 @@
 //!   of `/api/people`, excluding closed rooms and private worker copies.
 //!   A room at the root omits `folder_id`; `rooms` is absent when empty.
 //!   `activity` is the cursor of the chat's newest
-//!   event other than its creation and channel messages, or 0, so an unused
-//!   primary chat has 0.
+//!   event other than its creation, notices, and channel messages, or 0, so
+//!   an unused primary chat has 0.
 //!   `last_message` is the newest message of the user or a bot, its `text`
 //!   the start of it on one line, at most 120 characters (module `latest`);
 //!   it is absent in a chat without one. `image_count` is there only for a
@@ -102,16 +102,17 @@ mod latest;
 mod organize;
 
 /// The SQL expression of a chat's `activity`, the session being aliased
-/// `s`: the cursor of its newest event other than those of creating it and
-/// channel messages, which no device sees, or 0. A macro so that queries
-/// can `concat!` it.
+/// `s`: the cursor of its newest event other than those of creating it,
+/// notices, and channel messages, which no device sees, or 0. A macro so
+/// that queries can `concat!` it.
 macro_rules! activity {
     () => {
         "coalesce((SELECT max(e.cursor) FROM croffle.events e WHERE e.session_id = s.id \
-         AND e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel')), 0)"
+         AND e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel', \
+             'notice', 'notice_sent')), 0)"
     };
 }
-use activity;
+pub(crate) use activity;
 
 /// The SQL expression of a chat's displayed title, the session being
 /// aliased `s`: its own, or for one titled `$1` ([`NEW_CHAT`]) the first
@@ -424,6 +425,11 @@ async fn load(state: &AppState) -> Result<Tree, Fault> {
 async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fault> {
     let mut tx = state.pool.begin().await?;
     lock(&mut tx).await?;
+    // A move may take chats into an archived folder.
+    let hides = matches!(
+        change,
+        Change::Move { .. } | Change::Archive { archived: true, .. }
+    );
     let id = match change {
         Change::Chat {
             bot_id,
@@ -471,6 +477,9 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<i64, Fau
         // `post` runs these itself.
         Change::Organize {} | Change::UndoOrganize { .. } => return Err(Fault::Invalid),
     };
+    if hides {
+        super::notice::drop_ineligible(&mut tx).await?;
+    }
     events::append_in(&mut tx, device, notice()).await?;
     tx.commit().await?;
     state.events.notify();

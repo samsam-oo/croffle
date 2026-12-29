@@ -47,6 +47,8 @@ use crate::support::{RawResponse, TestDb, TestServer, request_with_body};
 mod handoffs;
 #[path = "jobs.rs"]
 mod jobs;
+#[path = "notices.rs"]
+mod notices;
 
 /// Longest wait for a turn, an approval, or a fake to react.
 const WAIT: Duration = Duration::from_secs(30);
