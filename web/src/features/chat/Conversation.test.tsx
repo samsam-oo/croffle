@@ -1004,9 +1004,6 @@ describe("Conversation", () => {
     expect(
       within(card).getByText("Requested by the bot for you"),
     ).toBeInTheDocument();
-    expect(card).toHaveTextContent(
-      "Expired because the reply that asked for it ended",
-    );
     expect(within(card).queryByRole("button")).toBeNull();
     // An action still waiting for its outcome keeps the session running.
     const reading = toolCall("Reading file…");
@@ -1064,9 +1061,7 @@ describe("Conversation", () => {
       <Conversation engine={{ ...engine, events: approved }} bot={bot} />,
     );
     const running = screen.getByRole("article", { name: "Approved" });
-    expect(running).toHaveTextContent(
-      "Approved by another device · running on a node",
-    );
+    expect(running).toHaveTextContent("Approved by another device · running");
     expect(within(running).queryByRole("button")).not.toBeInTheDocument();
     expect(screen.getByText("Running")).toBeInTheDocument();
 
@@ -1089,7 +1084,7 @@ describe("Conversation", () => {
     const done = screen.getByRole("article", { name: "Approved" });
     expect(done).toHaveTextContent("Output · for another device");
     expect(done).toHaveTextContent("[exit status 0]");
-    expect(done).not.toHaveTextContent("running on a node");
+    expect(done).not.toHaveTextContent("running");
     expect(within(log()).getAllByRole("listitem")).toHaveLength(2);
   });
 
@@ -1281,7 +1276,7 @@ describe("Conversation", () => {
       "ok [exit status 0]",
     );
     expect(items[3]).toHaveTextContent(
-      "Error · Unavailable. No reply came back, or no online node has the needed scope.",
+      "Error · Unavailable. No online node with the needed scope replied.",
     );
     expect(items[5]).toHaveTextContent("No output");
   });
@@ -1310,7 +1305,7 @@ describe("Conversation", () => {
     const items = within(log()).getAllByRole("listitem");
     expect(items[1]).toHaveTextContent("Sent to the linked room · for you");
     expect(items[3]).toHaveTextContent(
-      "Error · Not sent. No room is linked for this platform, or it could not be reached.",
+      "Error · Not sent. No linked room could be reached.",
     );
     expect(items[5]).toHaveTextContent(
       "Error · Not sent. The linked room changed since the approval.",
@@ -1747,9 +1742,7 @@ describe("Conversation", () => {
     });
     expect(screen.getByText("Needs approval")).toBeInTheDocument();
     expect(card).toHaveTextContent("Requested by the bot for you");
-    expect(card).toHaveTextContent(
-      "Send message to the Slack room linked when this was requested",
-    );
+    expect(card).toHaveTextContent("Send message to the linked Slack room");
   });
 
   it("words the AI's channel actions for the room and marks read messages untrusted", async () => {
@@ -1781,7 +1774,7 @@ describe("Conversation", () => {
       within(reacted).getByText("Couldn't react in Discord room"),
     );
     expect(reacted).toHaveTextContent(
-      "Error · Not sent. No room is linked for this platform, or it could not be reached.",
+      "Error · Not sent. No linked room could be reached.",
     );
     const read = toolCall("Read Slack room");
     await user.click(within(read).getByText("Read Slack room"));
@@ -2868,9 +2861,6 @@ describe("Conversation with tool calls in a row", () => {
 
       // Nor does it show in a call that opens.
       await openSteps(user);
-      expect(
-        within(log()).getByText(/whether it succeeded was not recorded/u),
-      ).toBeVisible();
       expectNothingPrivate();
     },
   );
@@ -2936,13 +2926,6 @@ describe("Conversation with tool calls in a row", () => {
         lines.map((line) => `${line} · outcome unknown`),
       );
       await openSteps(user);
-      const notes = within(log()).getAllByText(
-        /its result cannot be told apart/u,
-      );
-      expect(notes).toHaveLength(2);
-      for (const note of notes) {
-        expect(note).toBeVisible();
-      }
       expect(log()).not.toHaveTextContent(/Output|milk/u);
       expectNothingPrivate();
     },

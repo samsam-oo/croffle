@@ -496,10 +496,7 @@ export function Composer({
                 ? "A command goes to one participant. Mention only one."
                 : imageCommand
                   ? "A command takes no images. Remove them or the command."
-                  : (blocked ??
-                    (participants === undefined
-                      ? "Enter to send, Shift+Enter for a new line."
-                      : "Enter to send, Shift+Enter for a new line. The lead answers and can bring in others."))));
+                  : (blocked ?? "Enter to send, Shift+Enter for a new line.")));
   // About images, where focus need not be in the field it describes.
   const alerting = hint === attached.problem;
   const suggesting =

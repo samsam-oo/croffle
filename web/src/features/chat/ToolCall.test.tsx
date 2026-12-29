@@ -267,8 +267,9 @@ describe("ToolCall", () => {
       /^Couldn't change MCP servers$/u,
     );
     // Unlike a memory step, it always logs how it went.
-    expect(summary(show([change, ["assistant", "Hi"]]))).toHaveTextContent(
-      /^Change MCP servers · no result$/u,
+    expectPlain(
+      show([change, ["assistant", "Hi"]]),
+      "Change MCP servers · no result",
     );
   });
 
@@ -295,9 +296,7 @@ describe("ToolCall", () => {
       expect(failed).not.toHaveTextContent(/SOUL|MEMORY|USER|document/u);
 
       const stopped = show([["ai_tool", action], ["ai_cancelled"]]);
-      expect(summary(stopped)).toHaveTextContent(
-        new RegExp(`^${base} · stopped$`, "u"),
-      );
+      expectPlain(stopped, `${base} · stopped`);
     },
   );
 
@@ -309,7 +308,7 @@ describe("ToolCall", () => {
     expect(summary(details).textContent).toBe(
       "Read file notes.txt · no result",
     );
-    expect(body(details)).toHaveTextContent("No result was recorded.");
+    body(details);
     expect(details).not.toHaveTextContent("Output");
   });
 
@@ -321,30 +320,17 @@ describe("ToolCall", () => {
     "never reads %s as done when its reply was stopped or failed first",
     (action, base) => {
       const stopped = show([["ai_tool", action], ["ai_cancelled"]]);
-      expect(summary(stopped)).toHaveTextContent(
-        new RegExp(`^${base} · stopped$`, "u"),
-      );
-      expect(body(stopped)).toHaveTextContent(
-        "The reply was stopped before a result was recorded.",
-      );
-      expect(stopped).not.toHaveTextContent("Done");
+      expectPlain(stopped, `${base} · stopped`);
 
       const failed = show([
         ["ai_tool", action],
         ["ai_failed", "unavailable"],
       ]);
-      expect(summary(failed)).toHaveTextContent(
-        new RegExp(`^${base} · reply failed$`, "u"),
-      );
-      expect(body(failed)).toHaveTextContent(
-        "The reply failed before a result was recorded.",
-      );
+      expectPlain(failed, `${base} · reply failed`);
 
       // A new turn starting means the one before was cut off.
       const cut = show([["ai_tool", action], ["ai_started"]]);
-      expect(summary(cut)).toHaveTextContent(
-        new RegExp(`^${base} · reply failed$`, "u"),
-      );
+      expectPlain(cut, `${base} · reply failed`);
     },
   );
 
@@ -361,10 +347,7 @@ describe("ToolCall", () => {
 
   it("shows no progress for a call whose end was not loaded", () => {
     const details = show([["ai_tool", "/schedule now"]], true);
-    expect(summary(details)).toHaveTextContent(/^Check time$/u);
-    expect(body(details)).toHaveTextContent(
-      "Its result is past the loaded messages.",
-    );
+    expectPlain(details, "Check time");
     expect(details.querySelector(".sign-in-spinner")).toBeNull();
   });
 
@@ -574,10 +557,10 @@ describe("ToolCall", () => {
       `Couldn't ${base.toLowerCase()} ${noun}`,
     );
     const stopped = show([["ai_tool", action], ["ai_cancelled"]]);
-    expect(summary(stopped).textContent).toBe(`${base} ${noun} · stopped`);
+    expectPlain(stopped, `${base} ${noun} · stopped`);
+    body(refused);
     // Neither the opened call nor its title or other attributes hold it.
     for (const call of [refused, stopped]) {
-      body(call);
       expect(call.outerHTML).not.toMatch(/vault|constructor/u);
       expect(call.outerHTML).not.toMatch(INTERNAL);
     }
@@ -948,28 +931,19 @@ describe("ToolCall of a shell command", () => {
     expectNoLeak();
   });
 
-  it("opens to what is known when the command was refused or its end is not known", () => {
+  it("says what is known when the command was refused or its end is not known", () => {
     const call = ["ai_tool", "/shell tests"] as const;
     expectOpens(
       show([call, ["error", "forbidden"]]),
       "Couldn't run tests",
       "Error · Not allowed. The node does not grant the scope this action needs.",
     );
-    expectOpens(
+    expectPlain(
       show([call, ["result", "Command finished"]]),
       "Ran tests · outcome unknown",
-      "The command finished, but whether it succeeded was not recorded.",
     );
-    expectOpens(
-      show([call, ["ai_cancelled"]]),
-      "Run tests · stopped",
-      "The reply was stopped before a result was recorded.",
-    );
-    expectOpens(
-      show([call], true),
-      "Run tests",
-      "Its result is past the loaded messages.",
-    );
+    expectPlain(show([call, ["ai_cancelled"]]), "Run tests · stopped");
+    expectPlain(show([call], true), "Run tests");
     expectNoLeak();
   });
 
@@ -979,7 +953,6 @@ describe("ToolCall of a shell command", () => {
       state: string,
       after: readonly (readonly [string, string?])[],
       line: string,
-      inside?: string,
     ]
   >([
     ["running", [], "Running a command…"],
@@ -999,28 +972,17 @@ describe("ToolCall of a shell command", () => {
       "over, with only its output saying so",
       [["result", `[exit status 0]\n${OUTPUT}`]],
       "Ran a command · outcome unknown",
-      "The command finished, but whether it succeeded was not recorded.",
     ],
     [
       "refused for a reason that is no fault code",
       [["error", OUTPUT]],
       "Couldn't run a command",
     ],
-    [
-      "stopped",
-      [["ai_cancelled"]],
-      "Run a command · stopped",
-      "The reply was stopped before a result was recorded.",
-    ],
+    ["stopped", [["ai_cancelled"]], "Run a command · stopped"],
   ])(
     "hides a private command and its output in an old log: %s",
-    (_state, after, line, inside) => {
-      const call = show([["ai_tool", `/run@2 ${COMMAND}`], ...after]);
-      if (inside === undefined) {
-        expectPlain(call, line);
-      } else {
-        expectOpens(call, line, inside);
-      }
+    (_state, after, line) => {
+      expectPlain(show([["ai_tool", `/run@2 ${COMMAND}`], ...after]), line);
       expectNoLeak();
     },
   );
@@ -1037,8 +999,7 @@ describe("ToolCall of a shell command", () => {
       ["ai_tool", action],
       ["result", OUTPUT],
     ]);
-    expect(summary(done).textContent).toBe("Ran a command · outcome unknown");
-    body(done);
+    expectPlain(done, "Ran a command · outcome unknown");
     expect(document.body.outerHTML).not.toContain("constructor");
     expectNoLeak();
   });

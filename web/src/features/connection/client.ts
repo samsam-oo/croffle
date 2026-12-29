@@ -163,26 +163,22 @@ function checkedName(name: string): string | null {
 }
 
 export const MESSAGES = {
-  badToken:
-    "This pairing link is invalid, expired, already used, or not a device link. Ask for a new invitation or pairing link for your account.",
+  badToken: "This pairing link is invalid or expired. Ask for a new one.",
   pairLimited: "Too many pairing attempts. Wait a minute and try again.",
   pairUnavailable: "The server could not check this link. Try again shortly.",
   saveFailed:
-    "Could not store the device key on this device, so the new pairing was undone. Fix the key store, then pair again with a new link.",
+    "Could not store the device key. Fix the key store, then pair again.",
   storeFailed:
-    "The device key store could not be read, so pairing is blocked and the link was not used. Unlock the system's key store or clear this site's stored data, then try again.",
+    "Could not read the device key store. Unlock it, then try again.",
   androidStoreFailed:
-    "The device key could not be read, so the pairing link was not used. Unlock your Android device and reopen croffle, then try again.",
-  keychainFailed:
-    "Keychain could not be read, so pairing is blocked and the link was not used. Unlock Keychain, then try again.",
-  computerFailed:
-    "The device key saved on this computer could not be read, so pairing is blocked and the link was not used. Reopen the app, then try again.",
+    "Could not read the device key. Unlock your device and reopen Croffle.",
+  keychainFailed: "Could not read Keychain. Unlock it, then try again.",
+  computerFailed: "Could not read the saved device key. Reopen the app.",
   storeUnsupported:
-    "This device has no supported secure key store, so it cannot be paired here. The link was not used; open it in a browser or the desktop app.",
+    "No supported key store. Open the link in a browser or the desktop app.",
   clearFailed:
     "Could not remove the stored device key. Close the app and try again.",
-  unauthorized:
-    "This device was revoked or its key is no longer valid. Pair it again.",
+  unauthorized: "This device is no longer paired. Pair it again.",
   unreachable: "Cannot reach the engine. Retrying…",
   unanswered: "The engine did not answer. Trying again…",
   requestFailed: "Cannot reach the engine. Check the connection and try again.",
@@ -194,13 +190,12 @@ export const MESSAGES = {
   limited: "Too many requests. Wait a moment and try again.",
   invalid: "The engine refused this request. Check it and try again.",
   botSignedOut:
-    "The bot was not created: its AI account is not signed in. Sign in under Settings → AI Accounts, or choose another account.",
-  botModel:
-    "The bot was not created: its AI account or model is no longer available. Choose another one and try again.",
+    "Bot not created: its AI account is signed out. Sign in or choose another.",
+  botModel: "Bot not created: its AI account or model is gone. Choose another.",
   nodeName: `Use a name of 1 to ${String(MAX_NAME_CHARS)} characters, without control characters.`,
   unavailable: "The engine could not finish this request. Try again.",
   stranded:
-    "Could not undo the new pairing, so it may still have access. On a paired device, open Settings → Devices and revoke the device paired just now that never connected; if none is listed, it is already gone. Without a paired device, pair one with a new link first.",
+    "Could not undo the pairing. On a paired device, revoke the one that never connected.",
 } as const;
 
 export interface Snapshot {
@@ -285,13 +280,13 @@ function botImportMessage(
   }
   switch (error.status) {
     case 400:
-      return "The engine refused the import. Deselect items with credentials or oversized messages. Check the titles, bot name and AI choice.";
+      return "The engine refused the import. Deselect items with credentials or long messages.";
     case 413:
       return imported.chats !== undefined || imported.notes !== undefined
-        ? "The import is too large. Deselect large chats or notes to keep the import within 32 MiB."
+        ? "The import is over 32 MiB. Deselect large chats or notes."
         : "The import is over 1 MiB. Shorten the text or select fewer skills.";
     case 404:
-      return "This engine does not support bot imports. Update the engine and try again.";
+      return "This engine cannot import bots. Update it and try again.";
     default:
       return botModelMessage(error);
   }

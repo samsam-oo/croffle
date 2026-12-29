@@ -208,15 +208,6 @@ const SUFFIX: Readonly<Partial<Record<State, string>>> = {
   ended: "· outcome unknown",
 };
 
-/** Said when opened, in place of an outcome the log does not have. */
-const MISSING: Readonly<Partial<Record<State, string>>> = {
-  stopped: "The reply was stopped before a result was recorded.",
-  interrupted: "The reply failed before a result was recorded.",
-  unknown: "No result was recorded.",
-  ended: "The command finished, but whether it succeeded was not recorded.",
-  clipped: "Its result is past the loaded messages.",
-};
-
 /** How a call stands, among the facts of an opened one. */
 const STATUS: Readonly<Record<State, string>> = {
   running: "Running",
@@ -399,10 +390,7 @@ export function ToolCall({ tool, clipped, shot }: CallProps) {
     outcome !== null && failure === null && informs(outcome.text, kind)
       ? outcome
       : null;
-  const missing =
-    state === "ended" && tool.unclear
-      ? "Steps may have run at the same time, so its result cannot be told apart."
-      : MISSING[state];
+  const suffix = SUFFIX[state];
   const { detail, elapsedMs } = tool;
   const known = detail !== undefined || elapsedMs !== undefined;
   if (
@@ -410,15 +398,17 @@ export function ToolCall({ tool, clipped, shot }: CallProps) {
     given === null &&
     !failure &&
     output === null &&
-    missing === undefined &&
     shot === undefined
   ) {
-    return <StatusLine icon={icon}>{label}</StatusLine>;
+    return (
+      <StatusLine icon={icon}>
+        {suffix === undefined ? label : `${label} ${suffix}`}
+      </StatusLine>
+    );
   }
   // The path, or what else it was about, on one line; all of it is inside.
   const path = action === null || given === null ? null : action.target;
   const target = path ?? (detail === undefined ? null : targetOf(detail));
-  const suffix = SUFFIX[state];
   const mono =
     path !== null ||
     (detail?.programs !== undefined && detail.purpose === undefined);
@@ -504,7 +494,6 @@ export function ToolCall({ tool, clipped, shot }: CallProps) {
             // Always verbatim: text read from a room may look like a delivery.
             <Outcome outcome={{ ...output, channel: false }} />
           )}
-          {missing === undefined ? null : <p>{missing}</p>}
           {shot === undefined ? null : <ShotStrip shot={shot} />}
         </>
       )}

@@ -394,20 +394,17 @@ function GroupParticipants({
       title="Participants"
       label="Participants"
       footer={
-        <>
-          <p>The lead answers by default.</p>
-          {status ? (
-            <p className="mt-1 flex items-center gap-2">
-              <span
-                aria-hidden="true"
-                className={cn("h-2 w-2 shrink-0 rounded-full", status.dot)}
-              />
-              <bdi>
-                <PlainText text={status.label} strict />
-              </bdi>
-            </p>
-          ) : null}
-        </>
+        status ? (
+          <p className="flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className={cn("h-2 w-2 shrink-0 rounded-full", status.dot)}
+            />
+            <bdi>
+              <PlainText text={status.label} strict />
+            </bdi>
+          </p>
+        ) : null
       }
     >
       {participants.map(({ id, name, label }, index) => (
