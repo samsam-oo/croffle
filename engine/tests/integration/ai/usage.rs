@@ -273,8 +273,14 @@ async fn every_claude_run_gets_its_models_window_and_codex_none() {
         .await;
     env.fakes.plan("claude", TOKEN_A, "metered");
     env.say("first").await.assert_reply("metered reply");
-    let used = last_line(&env, "pid-claude-alpha");
-    wait_until(|| last_line(&env, "pid-claude-alpha") != used).await;
+    // The process that answered has a turn record since before its reply;
+    // the prepared one, which may have started already, has none.
+    wait_until(|| {
+        let pid = last_line(&env, "pid-claude-alpha");
+        let turn = env.fakes.record(&format!("run-claude-alpha-{pid}-turn"));
+        !pid.is_empty() && turn.is_empty()
+    })
+    .await;
     let prepared = last_line(&env, "pid-claude-alpha");
     assert_eq!(window(&env, "claude").as_deref(), Some("1000000"));
     env.say("second").await.assert_reply("metered reply");

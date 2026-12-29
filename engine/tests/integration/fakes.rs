@@ -133,6 +133,8 @@ grant() {
 # itself in `skill-<cli>-<account>` and, for this run alone, in
 # `run-<cli>-<account>-<pid>-skill`), environment (values of the per-run
 # `CROFFLE_*` helper variables withheld), working directory, and process ID.
+# The environment is replaced whole: a prepared process records its own
+# while a test may be reading that of the turn before.
 remember() {
   rm -f "$REC/skill-$NAME-$tag"
   skill=
@@ -146,7 +148,8 @@ remember() {
     [ "$arg" != --append-system-prompt ] || skill=1
     printf '%s\n' "$arg"
   done > "$REC/argv-$NAME-$tag"
-  env | sed 's/^\(CROFFLE_[A-Za-z0-9_]*\)=.*/\1=<redacted>/' > "$REC/env-$NAME-$tag"
+  env | sed 's/^\(CROFFLE_[A-Za-z0-9_]*\)=.*/\1=<redacted>/' > "$REC/env-$NAME-$tag.$$"
+  mv "$REC/env-$NAME-$tag.$$" "$REC/env-$NAME-$tag"
   pwd > "$REC/cwd-$NAME-$tag"
   printf '%s\n' "$$" > "$REC/pid-$NAME-$tag"
 }
