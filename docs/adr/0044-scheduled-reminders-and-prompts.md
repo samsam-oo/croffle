@@ -44,6 +44,9 @@
 - Superseded in part by:
   [0286](0286-cancel-reminders-of-finished-work.md) (proposed), only item 6:
   the turn of a repeating schedule may cancel that schedule.
+- Amended in part by:
+  [0295](0295-schedules-bring-archived-chats-back.md) (proposed), only item 7:
+  delivery also brings an archived chat back into the list.
 
 ## Context
 

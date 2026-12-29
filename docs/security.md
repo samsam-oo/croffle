@@ -4636,6 +4636,10 @@ Group chats).
   Settings; that is a view rule, not access control: the engine still
   returns archived chats in the tree and serves their sessions to any
   active device, and restoring is a tree change any of them may make.
+  A schedule that runs in an archived chat brings it back by itself
+  ([ADR 0295](adr/0295-schedules-bring-archived-chats-back.md), proposed),
+  so the chat may be recalled and get notices again; cancel its schedules
+  to keep it archived.
 - **What the helper model sees.** The opening message of every new chat
   goes to the helper's account as well as to the chat's own bot. Organize
   ([ADR 0155](adr/0155-organize-with-bounded-chat-context.md) and

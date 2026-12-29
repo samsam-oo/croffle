@@ -39,6 +39,10 @@
   (proposed; the owner directed on 2026-12-22 that the app show no
   internal IDs), only in item 1: bots with the same name are numbered
   instead of told apart by their ID.
+- Amended in part by:
+  [0295](0295-schedules-bring-archived-chats-back.md) (proposed), only items 4
+  and 6 and the consequences: a schedule that runs in a hidden chat brings it
+  back, out of an archived folder to the top level.
 
 ## Context
 

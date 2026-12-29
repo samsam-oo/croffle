@@ -1291,6 +1291,10 @@ like tabs, in an order you set and your devices share (proposed
   Archiving a folder hides its whole branch, including shared rooms,
   until you restore the folder. It doesn't close those rooms or hide
   them from anyone else.
+  Reminders and scheduled prompts of an archived chat keep running, and the
+  chat comes back each time one does. From an archived folder it moves to the
+  top level; the folder's other chats stay hidden. To keep the chat archived,
+  ask its bot to cancel the schedule first.
 
 On wide screens, the list starts with **Search chats** and round buttons
 for **New chat** and **New bot**. **Organize**, **New folder** and

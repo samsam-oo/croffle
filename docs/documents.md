@@ -1990,6 +1990,11 @@ engine stops right after, that occurrence is lost, not repeated.
   occurrence strictly after now, counted from the original first due
   time or, with `cron`, the next match of the expression: missed
   repetitions are skipped, not replayed, and do not drift.
+- **Archived chats.** Archiving a chat doesn't stop its schedules. When one
+  runs, the same transaction brings the chat back into the list, announced by
+  a `chat_tree` event; from an archived folder it moves to the top level and
+  the folder stays archived. An occurrence that doesn't run changes nothing
+  ([ADR 0295](adr/0295-schedules-bring-archived-chats-back.md), proposed).
 - **Revocation.** Revoking the approving device deletes it and, by
   foreign key, its schedules.
 - A schedule sends no channel message or alert of its own. A reminder
