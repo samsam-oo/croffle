@@ -12,6 +12,9 @@
   [0198](0198-add-people-and-bots-to-a-chat.md),
   [0208](0208-bots-for-this-chat-only.md) and
   [0209](0209-mention-bots-in-shared-chats.md) to friends on other engines.
+- Superseded in part by [0301](0301-change-the-federation-domain.md)
+  (proposed): the domain can change (item 2), and an account ID with it
+  (item 1). 0301 also answers the open question.
 
 ## Context
 

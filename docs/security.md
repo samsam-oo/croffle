@@ -216,7 +216,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 |---|---|
 | Local accounts and friends | [ADR 0163](adr/0163-local-accounts-and-friends.md) (proposed). `GET`/`POST /api/accounts` and `GET`/`POST /api/social` require an active device; usual origin and JSON rules, POST limits 128 KiB and 544 KiB respectively. See [Local accounts](#local-accounts). |
 | Native app updates | `GET /api/app-versions` is public after ingress, with the usual origin and query restrictions and `Cache-Control: no-store`. Only two minimum versions, no account or installation data. See [Native app updates](#native-app-updates). |
-| Federation | [ADR 0210](adr/0210-friends-across-engines.md) (proposed). `GET`/`POST /api/federation` require a paired device; policy changes require owner or admin. Only `POST /api/federation/exchange` is for peer traffic. See [policy, verification and limits](#federation). |
+| Federation | [ADR 0210](adr/0210-friends-across-engines.md) and [ADR 0301](adr/0301-change-the-federation-domain.md) (proposed). `GET`/`POST /api/federation` require a paired device; policy changes require owner or admin. Only `POST /api/federation/exchange` is for peer traffic. See [policy, verification and limits](#federation). |
 | Shared rooms | [ADR 0159](adr/0159-independent-accounts.md) (proposed). `GET`/`POST /api/people` and `GET /api/people/pending` require a paired device. `POST /api/people/exchange` is a separate engine route with an invitation or room credential, no browser `Origin`. Both POST bodies: JSON up to 64 KiB; owner POST up to 120 s, exchange 10 s, exceptions to the general HTTP limits below. See [Shared rooms](#shared-rooms). |
 | Engine ingress | By default, the client address must be loopback, private IPv4 (the three RFC 1918 ranges), link-local (IPv4 RFC 3927, IPv6 `fe80::/10`), or IPv6 ULA (`fc00::/7`); IPv4-mapped IPv6 is checked as IPv4. Unspecified, multicast, and broadcast addresses are always rejected. `CROFFLE_TRAEFIK_HOST` selects [Dokploy ingress](#dokploy-ingress) instead of the following direct and keyed rules. With `CROFFLE_PROXY_KEY`, non-loopback peers must send exactly one matching `X-Croffle-Proxy-Key` (constant-time compare) and exactly one `X-Forwarded-For` holding one bare IP; peer and client both pass the policy. Without a key, any `X-Croffle-Proxy-Key` or `X-Forwarded-For` is rejected. Both direct and keyed modes reject `Forwarded` and `X-Real-IP` and allow loopback without proof or `X-Forwarded-For`. In every mode, ingress rejections return `403` `{"error":"forbidden"}` and proxy headers are stripped after admission. |
 | Engine HTTP | `GET`/`HEAD /healthz`: `200` when a database check succeeds within 2 s, otherwise `503` without error details. `POST /api/pair`, `GET`/`POST /api/bots`, `POST /api/bots/import`, `POST /api/bots/profile`, `GET /ws`, `GET /api/nodes`, `POST /api/nodes/pair`, `GET`/`POST /api/nodes/linked` (see Linked node), `POST /api/nodes/{id}/scopes`, `POST /api/nodes/{id}/name`, `GET /api/nodes/{id}/screen`, `GET /api/nodes/{id}/browser/{bot}`, `GET /api/browser/{bot}`, `GET /api/sessions/{id}/screenshots`, `GET /api/devices`, `POST /api/devices/{id}/revoke`, `GET`/`POST /api/telemetry`, `POST /api/telemetry/report`, `GET`/`POST /api/notifications`, `GET`/`POST /api/notifications/web`, `GET /api/notifications/binding`, `POST /api/notifications/preview`, `GET /api/ai`, `POST /api/ai/accounts`, `POST /api/ai/settings`, `GET`/`POST /api/ai/learning` and `GET`/`POST /api/ai/dreams` (see Learning settings and Dream ideas), `GET`/`POST /api/ai/permissions` (see Bot permissions), `GET`/`POST /api/ai/helper`, `POST /api/ai/models`, `POST /api/ai/login`, `POST /api/ai/rename`, `POST /api/ai/remove`, `POST /api/ai/cancel`, `POST /api/documents`, `GET`/`POST /api/chat/tree`, `POST /api/chat/images` and `GET /api/chat/images/{cursor}/{index}` (see Images in chat), `GET`/`POST /api/mcp`, `GET /api/mcp/nodes/{id}`, and `GET`/`POST /api/mcp/oauth` (see MCP servers, MCP through a node, and MCP OAuth sign-in), `GET /api/mcp/oauth/callback` and the fixed pages `GET /mcp/oauth/connected` and `/mcp/oauth/failed` (no device key; see MCP OAuth sign-in), `POST /api/mcp/oauth/callback` (device key; see MCP sign-in from the app window), the node link `GET /node`, and, when the web UI is loaded, `GET`/`HEAD` of `/`, the app's page paths, and `/assets/{name}` (see Engine web UI) are described below. Only the `POST` routes accept a body: `application/json` (else `415`; `POST /api/chat/images` takes `image/png` or `image/jpeg` instead), at most 1 KiB (else `413`; `POST /api/nodes/{id}/scopes`, `POST /api/nodes/{id}/bot-import` and both notification registration routes up to 8 KiB, `POST /api/bots/import` up to 32 MiB with notes or chats and 1 MiB otherwise, `POST /api/chat/images` up to 4 MiB, `POST /api/ai/settings` and `POST /api/documents` up to 128 KiB, `POST /api/bots/profile` up to 648 KiB, `POST /api/ai/dreams` up to 64 KiB, and `POST /api/chat/tree` up to 4 KiB, see Chat tree), unknown fields rejected. On `POST /api/*`, `GET /ws`, `GET /api/nodes/{id}/screen`, `GET /api/nodes/{id}/browser/{bot}`, `GET /api/browser/{bot}`, and `GET /api/sessions/{id}/screenshots`, an `Origin`, when present, must equal the request origin (scheme `http`, or `https` when Caddy with a valid proxy key sends `X-Forwarded-Proto: https` or [Dokploy ingress](#dokploy-ingress) validates HTTPS or WSS; `Host` authority, default ports normalized), else `403`; an absent `Origin` (non-browser client) is allowed. API errors are `{"error":"<code>"}` with `400`, `401`, `403`, `409`, `429`, or `503`. `POST /api/pair` also uses `422` to request a [profile for first owner setup or a member invitation](#pairing-with-a-profile). Everything else gets a fixed JSON error (`400` query string, except on a page path (see Engine web UI), `404`, `405`, `413` body, `414` URI over 2 KiB, `431` over 64 headers or 16 KiB head, `503` after 10 s, 60 s for `POST /api/chat/images` and `POST /api/pair`, 90 s for `POST /api/chat/tree`, 120 s for `POST /api/bots/import`, 180 s for `POST /api/nodes/{id}/bot-import`). HTTP/1.1 only, 10 s header-read timeout, at most 512 connections. No CORS headers; `nosniff` and `no-referrer` on every response, and `no-store` plus a `default-src 'none'; frame-ancestors 'none'` CSP on every response except where the web UI sets its own (see Engine web UI). No debug endpoints. |
@@ -4979,12 +4979,21 @@ accounts. The app uses its own engine; the engines exchange events directly.
 - `GET /api/federation` returns `enabled`, `domain`, `allowed` and
   `blocked`. A paired non-manager sees empty lists and no domain when
   disabled. Only the owner or an admin can replace all four fields with
-  `POST /api/federation` (64 KiB JSON). The first enable pins the home
-  domain on first activation, even if you disable it later. Before first
-  activation the unpinned domain can be edited while disabled. Changing
-  or clearing the pinned domain conflicts (`409`).
-  Keep control of its DNS and certificate. Losing control can let someone
-  impersonate the engine or receive future traffic.
+  `POST /api/federation` (64 KiB JSON).
+  Keep control of the domain's DNS and certificate. Losing control can let
+  someone impersonate the engine or receive future traffic, also after you
+  changed to another domain: peers that keep the old contact still trust it.
+- **Changing the domain** ([ADR 0301](adr/0301-change-the-federation-domain.md),
+  proposed). Once federation was enabled, another domain needs `"from"` with
+  the domain last loaded. Without it, or if it is outdated, the answer is
+  `409` `{"error":"conflict"}`. An enabled domain cannot be cleared again. If
+  anyone here has relations with other servers, the answer is `409` with
+  counts across all accounts, for example
+  `{"error":"domain_in_use","friends":3,"requests":1,"chats":2}`. Repeat the
+  request with `"confirm":true` to go ahead. One transaction then ends remote
+  friendships, requests and grants, closes shared chats and drops queued
+  deliveries. Peers aren't told and keep their copies. Exchanges for the old
+  name are refused, including a delivery that was verified just before.
 - Both domains must enable federation and permit the other. Match exact
   lowercase DNS names, not suffixes, URLs, ports or IP addresses. An
   empty allowlist permits all otherwise eligible domains. A block wins.
@@ -5016,9 +5025,9 @@ infrastructure and each operator to protect the endpoint and speak only
 for the right accounts.
 
 The control database keeps ordered outgoing events per destination and
-the last processed sequence per sender. Replays don't apply a change
-twice. A queued change is not a receipt. Transient failures back off
-from 2 to 256 seconds; an interrupted delivery has a 20-second lease.
+the last processed sequence per sender and own domain. Replays don't
+apply a change twice. A queued change is not a receipt. Transient failures
+back off from 2 to 256 seconds; an interrupted delivery has a 20-second lease.
 A permanent refusal need not be retried. A stalled peer can delay later
 events, including revocations. Protect queued payloads and backups like
 the chats themselves: they aren't end-to-end encrypted.
@@ -5039,12 +5048,14 @@ minute overall and 900 per IPv4 address or IPv6 `/64`.
   response creates an outgoing contact. An absent or blocked recipient
   need not appear. Crossed requests don't imply consent.
 - A local contact's `username` is bare; a remote contact's includes the
-  domain. A remote ID is bound to one domain and cannot replace a local
-  account. Renaming doesn't transfer friendships. A remote contact isn't
-  a local user, has no workspace here and cannot pair, sign in or hold
-  a role here. Active requests and friends can exchange profile updates
-  including name, username, status and embedded picture. Each account has
-  128 remote slots including pending requests, friends and its own blocks.
+  domain. A remote ID cannot replace a local account. It is bound to one
+  domain while anyone here has a request, a friendship or an open chat
+  with it. After that another domain can use the ID, but gets no earlier
+  access; blocks still apply. Renaming doesn't transfer friendships.
+  A remote contact isn't a local user, has no workspace here and cannot
+  pair, sign in or hold a role here. Active requests and friends can
+  exchange profile updates including name, username, status and embedded
+  picture. Each account has 128 remote slots including pending requests, friends and its own blocks.
   Unresolved requests count for seven days. Blocking removes the contact
   on the other side without sharing the block list. Unblocking doesn't
   restore access.

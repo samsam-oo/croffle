@@ -4070,13 +4070,27 @@ up. Its local CA and private LAN addresses aren't sufficient.
    a substitute for the proxy restriction. Never expose the HTTP port.
 4. As owner or admin, open **Settings → Administration → Federation**.
    Switch on **Enable federation** and enter **Public domain** in
-   lowercase, without `https://`, a port or a path. First activation
-   permanently pins that domain; after that it is shown read-only even
-   if federation is disabled. Before first activation, you can edit the
-   unpinned domain while federation is off. Open **Domain access** to
-   enter one exact peer domain per line under **Allowed domains** (empty
+   lowercase, without `https://`, a port or a path. Open **Domain access**
+   to enter one exact peer domain per line under **Allowed domains** (empty
    allows all). **Blocked domains** always wins. **Apply policy** appears
    when there are unsaved changes; apply them on each engine.
+
+**Changing the domain.** Set up DNS, the certificate and the proxy for the
+new name first, as in steps 1 and 2. Then change **Public domain**, also
+while federation is off. If anyone here has friends or shared chats on other
+servers, croffle shows how many and asks first:
+
+- Those friendships, requests and shared bots end, and the shared chats
+  close. Messages stay. Local friends and chats don't change.
+- The other servers aren't told. People there keep the old contact until
+  they remove it. Once everyone on that server has done so, both sides can
+  add each other again. That server needs a croffle version that allows
+  domain changes too.
+- Friend links and QR codes with the old address stop working.
+
+For a clean end on both sides, let everyone remove those friends some time
+before the change, while both servers are reachable
+([ADR 0301](docs/adr/0301-change-the-federation-domain.md), proposed).
 
 Keep the engines running. The creator's engine orders messages. Others
 keep copies; while the host is offline, existing history remains available

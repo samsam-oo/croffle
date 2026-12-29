@@ -374,8 +374,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   creator's engine orders posts. Participating engines keep copies, check
   local access and run their own bots. Delivery can lag. There is no
   global directory or new local account. Federation is off by default.
-  The owner or an admin sets a permanent public domain and domain policy
-  in Settings → Administration → Federation. Both engines need
+  The owner or an admin sets the public domain and domain policy
+  in Settings → Administration → Federation. Changing the domain ends
+  friendships and shared chats with other servers after a confirmation
+  (proposed [0301](docs/adr/0301-change-the-federation-domain.md)).
+  Both engines need
   [HTTPS ingress](README.md#hosting-a-shared-room). See
   [operator trust](docs/security.md#federation).
 - **Friends and Chats** (proposed [0159](docs/adr/0159-independent-accounts.md),
@@ -3886,7 +3889,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Bring your bot to New chat with friends | proposed | [0187](docs/adr/0187-bring-your-bot-to-new-chat.md): start a chat with your bot and local friends. Grants at creation superseded by 0208. |
 | Member invitations in Settings | proposed | Owner-directed 2026-12-26 ([0180](docs/adr/0180-member-invitations-in-settings.md)): only the owner and admins invite from Settings, not Friends. The recipient chooses both names during onboarding. The profile step in device pairing is drafted. Supersedes 0167 in part. |
 | First owner setup | proposed | Owner-directed 2026-12-26 ([0183](docs/adr/0183-first-owner-setup.md)): the first owner signs up and pairs in the same form as invited members. Draft: only the latest operator setup link works; pairing a node leaves setup open, revoking devices never reopens it. Supersedes 0180 in part. |
-| Friends across engines | proposed | Owner direction, 2026-12-27 ([0210](docs/adr/0210-friends-across-engines.md)): add `username@domain` in Friends and use the same chat and sharing controls. Draft: direct HTTPS delivery and a permanent home domain. Open: domain moves. |
+| Friends across engines | proposed | Owner direction, 2026-12-27 ([0210](docs/adr/0210-friends-across-engines.md)): add `username@domain` in Friends and use the same chat and sharing controls. Draft: direct HTTPS delivery. The permanent home domain is superseded by 0301 (next row). |
+| Change the federation domain | proposed | Owner direction, 2026-12-29: the Public domain must be changeable. [0301](docs/adr/0301-change-the-federation-domain.md) drafts a change that asks with counts, ends friendships and shared chats with other servers, keeps messages and local relations, and lets people add each other again. Peers aren't told. Checked on loopback only. Supersedes 0210 items 1 and 2 in part. Open: telling peers while the old name still works. |
 | Independent accounts and shared rooms | proposed | Asked for by the user on 2026-12-26 ([0159](docs/adr/0159-independent-accounts.md)): people and bots can ask one another, bots reason with private memory and ask the requester before asking the owner. One account per engine superseded by 0163; invitation and polling flow retained for legacy rooms only under 0210; private instructions superseded by 0226. Open: stronger identity and delivery assurances, and limits on AI cost. |
 | Tauri spike | open | Validate chat, the noVNC viewer, and CSS glass on a real iOS device ([0005](docs/adr/0005-client-app-and-ui-stack.md)). M4 adds the shell and its mobile build definition ([0018](docs/adr/0018-m4-app-client-shell-and-device-credentials.md)); on a real iPhone only its "New chat" screen with the iOS keyboard open has been seen, so none of the three is validated yet. |
 | Windows support in cua-driver | open | Cua Driver itself is MIT-licensed (its optional `cua-perception` extension is not and is not used), and its documentation describes Windows 10/11, macOS 14+, and 64-bit Linux (with limits); croffle has not verified any of them on a real desktop ([0008](docs/adr/0008-screen-control-and-viewing.md), [0017](docs/adr/0017-m3-self-hosted-nodes-and-computer-use-licensing.md)). The Windows desktop app includes it per the proposed [0280](docs/adr/0280-cua-driver-inside-the-desktop-app.md), also unverified. |

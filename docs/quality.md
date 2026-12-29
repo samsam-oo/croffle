@@ -1796,10 +1796,16 @@ output. Report which scenarios were actually exercised:
   turn; neither may ask through `/friends`.
 - Check [federation](security.md#federation) starts disabled. Use separate
   loopback engines. Exercise owner, admin, member and unpaired access to
-  policy, domain pinning across disable, mutual allowlists, blocks and
-  blocked-over-allowed precedence. Verify disabled or disallowed domains
-  cannot exchange. Refuse invalid domains, non-test HTTP, browser origins,
-  credentials, forged sender or destination, changed bodies and replays.
+  policy, mutual allowlists, blocks and blocked-over-allowed precedence.
+  Verify disabled or disallowed domains cannot exchange. Refuse invalid
+  domains, non-test HTTP, browser origins, credentials, forged sender or
+  destination, changed bodies and replays.
+- Change the public domain without remote relations, enabled and disabled:
+  no question. With friends and shared chats on another engine, cancel once,
+  then confirm. Check the counts, closed chats with their messages, untouched
+  local chats, and refusal of deliveries for the old name. Remove the old
+  contact on the other engine, add each other again, then change back. Apply
+  an old draft from a second device: the domain must not change back.
 - Use identical usernames locally and remotely. Check bare and local
   `@` forms, exact `username@domain`, links and QR codes. No automatic
   request, acceptance, account creation, pairing or grants. Try absent
