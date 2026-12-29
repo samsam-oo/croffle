@@ -57,10 +57,10 @@ pub(super) fn ask(request: &Request) -> bool {
     };
     PROMPT.replace(Some(request.clone()));
     let answer = HWND::NULL.MessageBox(
-        "Allow this croffle viewer to see your main display and control your keyboard and mouse?\n\n\
+        "Allow this Croffle viewer to see your main display and control your keyboard and mouse?\n\n\
          Only choose Yes if you expect this session. The viewer can act as you.\n\n\
          Press Ctrl+Alt+F8 here or stop the node to end sharing. This request expires in 8 seconds.",
-        "croffle — Share this PC?",
+        "Croffle — Share this PC?",
         co::MB::YESNO | co::MB::DEFBUTTON2 | co::MB::ICONWARNING | co::MB::TOPMOST | co::MB::SETFOREGROUND,
     );
     let pending = PROMPT.take().is_some();

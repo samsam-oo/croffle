@@ -3,8 +3,8 @@ import { readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 
 const [repo, version, archs, archive] = process.argv.slice(2);
-if (process.argv.length !== 6 || basename(archive) !== "croffle.app.tar.gz") {
-  throw new Error("Expected OWNER/REPO VERSION 'lipo architectures' path/to/croffle.app.tar.gz");
+if (process.argv.length !== 6 || basename(archive) !== "Croffle.app.tar.gz") {
+  throw new Error("Expected OWNER/REPO VERSION 'lipo architectures' path/to/Croffle.app.tar.gz");
 }
 const [owner, name, extra] = repo.split("/");
 if (extra !== undefined || !/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(owner) ||

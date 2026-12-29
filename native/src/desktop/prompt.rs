@@ -198,7 +198,7 @@ impl Desktop {
     ) -> Result<(), &'static str> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let notice = question.accept.is_none();
-        let title = if notice { "croffle" } else { question.title };
+        let title = if notice { "Croffle" } else { question.title };
         let (id, loaded, reply) = {
             let mut pending = lock(&self.prompt);
             // Check inside the lock, so invalidation either precedes this

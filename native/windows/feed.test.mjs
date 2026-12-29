@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 const version = "1.2.3";
-const name = `croffle_${version}_x64-setup.exe`;
+const name = `Croffle_${version}_x64-setup.exe`;
 const github = "https://github.com/example-org/my.fork/releases/latest/download/windows.json";
 const custom = "https://updates.example.com:8443/stable/windows.json";
 const base64 = (data) => Buffer.from(data).toString("base64");
@@ -60,9 +60,9 @@ test("do not emit an unusable or mismatched Windows feed", (t) => {
     { endpoint: "https://user@updates.example.com/windows.json" },
     { endpoint: "http://updates.example.com/windows.json" },
     { endpoint: `${custom}?download` },
-    { file: "croffle_1.2.3_x64.msi" },
-    { file: "croffle_1.2.3_arm64-setup.exe" },
-    { file: "croffle_01.2.3_x64-setup.exe", app: "01.2.3" },
+    { file: "Croffle_1.2.3_x64.msi" },
+    { file: "Croffle_1.2.3_arm64-setup.exe" },
+    { file: "Croffle_01.2.3_x64-setup.exe", app: "01.2.3" },
     { sig: signature(name, "1.2.2") },
     { sig: signature("renamed.exe") },
     { sig: signature(name, version, "87654321") },

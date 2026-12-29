@@ -2324,7 +2324,7 @@ Settings still shows them on. With an Apple Development certificate in the
 Mac's login keychain, run from `native/`:
 
 ```sh
-bash macos/sign-local.sh ../target/release/bundle/macos/croffle.app
+bash macos/sign-local.sh ../target/release/bundle/macos/Croffle.app
 ```
 
 This also works over SSH while you are logged in at that Mac: signing then
@@ -2349,8 +2349,8 @@ This has no Cua Driver inside. For Computer Use on a Mac see
 **Menu bar and tray (Mac and Windows).** The app has an icon in the Mac's menu
 bar or in the Windows notification area. Closing the window hides the app and
 ends any screen or browser view open in it; notifications go on. The first
-time, a separate croffle window explains where to find the app. "Open
-croffle" in the icon's menu brings the window back, "Quit croffle" ends the
+time, a separate Croffle window explains where to find the app. "Open
+Croffle" in the icon's menu brings the window back, "Quit Croffle" ends the
 app. If the system gives it no icon, closing
 the window quits. Between the two is the state of the
 [node on this computer](#share-this-computer-from-the-desktop-app), such as
@@ -2545,12 +2545,12 @@ From `native/`, make the first-install disk image separately, using a
 Developer ID Application identity and a Keychain profile for `notarytool`:
 
 ```sh
-app=../target/release/bundle/macos/croffle.app
+app=../target/release/bundle/macos/Croffle.app
 (
   set -e
   stage=$(mktemp -d)
   trap 'rm -r "$stage"' EXIT
-  ditto "$app" "$stage/croffle.app"
+  ditto "$app" "$stage/Croffle.app"
   hdiutil create -srcfolder "$stage" -volname croffle -format UDZO croffle.dmg
   codesign --timestamp --sign '<SIGNING_IDENTITY>' croffle.dmg
   xcrun notarytool submit croffle.dmg --keychain-profile '<PROFILE>' --wait
@@ -2571,11 +2571,11 @@ bash macos/package-update.sh "$app" samsam-oo/croffle
 ```
 
 The script checks the app signature and stapled ticket and writes
-`croffle.app.tar.gz`, `croffle.app.tar.gz.sig` and `latest.json` beside
+`Croffle.app.tar.gz`, `Croffle.app.tar.gz.sig` and `latest.json` beside
 the app. A universal app gives both `darwin-aarch64` and `darwin-x86_64`
 the same archive; a single-architecture app covers only that architecture.
 The feed includes the app version, signature contents and a fixed URL like
-`https://github.com/samsam-oo/croffle/releases/download/v1.2.3/croffle.app.tar.gz`.
+`https://github.com/samsam-oo/croffle/releases/download/v1.2.3/Croffle.app.tar.gz`.
 
 Nothing is published by these steps. For a release, attach the DMG and
 all three updater files to the matching `vX.Y.Z` tag before making it
@@ -2597,7 +2597,7 @@ GitHub downloads and signed Mac replacement are unverified.
 Use 64-bit Windows with the Microsoft Edge WebView2 Evergreen Runtime.
 You need a reachable engine serving the web app. Neither installer sets
 up an engine. Install either the [MSI or NSIS installer](#windows-installers),
-then open **croffle** from Start.
+then open **Croffle** from Start.
 
 1. Copy a [pairing link](#choose-the-server-iphone-and-mac) from your
    engine. Choose **Paste link** or use Ctrl+V in **Server address**.
@@ -2621,7 +2621,7 @@ you already chose Light or Dark. The sidebar switch picks the opposite
 light or dark theme until you select System again.
 
 **Closing the window leaves croffle running.** Use the tray icon to open
-it or choose **Quit croffle**. Turn on [live notifications and the unread
+it or choose **Quit Croffle**. Turn on [live notifications and the unread
 count](#notifications-optional) separately. For the bundled
 [linked node](#share-this-computer-from-the-desktop-app), choose **Set up
 node…** or **Review node…** to open Nodes in Settings. **Start node…**
@@ -2632,7 +2632,7 @@ immediate, even offline.
 want croffle to start when you sign in to Windows. **A node left on can
 start with it**, without asking again. **Turn off Start at login** removes
 the startup entry, not the node's saved choice. To leave the node off
-choose **Stop node**, not just **Quit croffle**.
+choose **Stop node**, not just **Quit Croffle**.
 
 **Computer Use comes with the app.** Bots can see and control the screen
 once Screen is allowed for the node. You don't install a driver or set
@@ -2726,7 +2726,7 @@ Supply `TAURI_SIGNING_PRIVATE_KEY_PATH` and
 never to the build or in source or logs. Use the final signed installer:
 
 ```powershell
-$installer = '..\target\x86_64-pc-windows-msvc\release\bundle\nsis\croffle_1.2.3_x64-setup.exe'
+$installer = '..\target\x86_64-pc-windows-msvc\release\bundle\nsis\Croffle_1.2.3_x64-setup.exe'
 pwsh -NoProfile -File windows/package-update.ps1 -Thumbprint $thumbprint -Installer $installer
 ```
 
@@ -4505,7 +4505,7 @@ cannot be used, the node does not start and "This computer" offers "Try again".
 **Later**, return to "This computer" for the current state, "Start node"
 or "Stop node". Starting it there asks for confirmation
 again; stopping never does, and works while the server is out of reach. No
-other device and no bot can start it. "Quit croffle" stops it too, also when
+other device and no bot can start it. "Quit Croffle" stops it too, also when
 the page does not load. "Cancel" discards edits to your choices.
 
 **Approved** or **Pending approval** beside the node's state tells you
@@ -4520,7 +4520,7 @@ app's review window.
 [ADR 0149](docs/adr/0149-desktop-node-starts-again-with-the-app.md)). Once you
 have started the node, it starts by itself, without asking, whenever you open
 the app. After "Stop node" it stays off, however often you open the app, until
-you start it again. "Quit croffle" alone does not turn it off for next time.
+you start it again. "Quit Croffle" alone does not turn it off for next time.
 
 - The app does not start at login unless you [opt in on Windows](#windows-x64).
 - If the node cannot start when the app opens, for example because the server is
@@ -4580,9 +4580,9 @@ verified in the app on a real Mac). Two switches for croffle cover all of it:
 
 | Row | For | Needs in System Settings → Privacy & Security |
 |---|---|---|
-| Live view | Watching this screen from croffle | Screen & System Audio Recording for croffle |
-| Take over | Your own mouse and keyboard from another device | Accessibility for croffle |
-| Computer Use | Bots seeing and controlling the screen | Both, for croffle |
+| Live view | Watching this screen from croffle | Screen & System Audio Recording for Croffle |
+| Take over | Your own mouse and keyboard from another device | Accessibility for Croffle |
+| Computer Use | Bots seeing and controlling the screen | Both, for Croffle |
 
 1. For Live view and Take over, choose "Allow" and review the request in
    croffle's separate window. This does not grant macOS access. Respond to
@@ -4601,9 +4601,9 @@ no other program needs them.
 
 | What you see | What to do |
 |---|---|
-| croffle still shows access as off after "Allow" opened System Settings | Check the switch for croffle, then choose "Check again". If the switch is on but access still shows as off, quit croffle and open it again. |
+| Croffle still shows access as off after "Allow" opened System Settings | Check the switch for Croffle, then choose "Check again". If the switch is on but access still shows as off, quit Croffle and open it again. |
 | Access is off again after every update although the switches are on | The installed build is signed ad hoc. [Sign Mac builds](#native-app-shell-largely-unverified) with your Apple team, then remove croffle from the lists once and allow it again. |
-| Both switches are on, but a bot still can't see or control the screen | Quit croffle and open it again |
+| Both switches are on, but a bot still can't see or control the screen | Quit Croffle and open it again |
 | Part of croffle is damaged | Reinstall croffle. Computer Use stays off until then. |
 | "Custom driver" | `CROFFLE_CUA_DRIVER` is set. Check that program's permissions yourself, or unset it to use the included driver. |
 | You chose "Cancel" or "Deny" | Nothing was changed. Choose "Allow" again, or turn the switch on in System Settings. |

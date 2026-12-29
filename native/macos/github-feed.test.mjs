@@ -12,7 +12,7 @@ const signature = Buffer.from("example signature").toString("base64");
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "croffle-feed-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const archive = join(dir, "croffle.app.tar.gz");
+  const archive = join(dir, "Croffle.app.tar.gz");
   writeFileSync(archive, "example archive");
   return ({ repo = "example-org/my.fork", version = "0.2.10", archs = "arm64", sig = signature }) => {
     writeFileSync(`${archive}.sig`, `${sig}\n`);
@@ -23,7 +23,7 @@ function fixture(t) {
 test("only advertise slices in the signed archive, sharing one versioned URL", (t) => {
   const run = fixture(t);
   const asset = {
-    url: "https://github.com/example-org/my.fork/releases/download/v0.2.10/croffle.app.tar.gz",
+    url: "https://github.com/example-org/my.fork/releases/download/v0.2.10/Croffle.app.tar.gz",
     signature,
   };
   for (const [archs, platforms] of [
@@ -49,7 +49,7 @@ test("invalid inputs never produce a publishable feed", (t) => {
     { archs: "" },
     { archs: "arm64 i386" },
     { sig: "" },
-    { sig: "croffle.app.tar.gz.sig" },
+    { sig: "Croffle.app.tar.gz.sig" },
   ]) {
     const result = run(input);
     assert.equal(result.status, 1, JSON.stringify(input));

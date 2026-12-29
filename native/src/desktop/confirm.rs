@@ -33,10 +33,10 @@ const RESTART: &str = "The node restarts, which ends its current work.";
 
 /// Ends every question about starting the node.
 const STARTS_WITH_APP: &str = if cfg!(windows) {
-    "The node starts again with croffle until you choose “Stop node”. \
+    "The node starts again with Croffle until you choose “Stop node”. \
      If you enable Start at login, this includes signing in to Windows."
 } else {
-    "The node also starts whenever you open croffle, until you choose “Stop node”."
+    "The node also starts whenever you open Croffle, until you choose “Stop node”."
 };
 
 /// Who may use this computer for what.

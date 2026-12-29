@@ -1232,7 +1232,7 @@ fn start() -> Result<(), String> {
                 app.manage(preferences::Turns::default());
             }
             let window = WebviewWindowBuilder::new(app, MAIN, page)
-                .title("croffle")
+                .title("Croffle")
                 .incognito(true)
                 .disable_drag_drop_handler()
                 .on_navigation(move |url| navigation.allows(url))

@@ -324,9 +324,9 @@ fn start_check(app: &AppHandle, manual: bool) {
             // Successful NSIS handoff never returns. If Windows refused to
             // start setup the tray and window have already been torn down.
             AsyncMessageDialog::new()
-                .set_title("croffle Update")
+                .set_title("Croffle Update")
                 .set_description(
-                    "Windows could not start setup. croffle will reopen without updating.",
+                    "Windows could not start setup. Croffle will reopen without updating.",
                 )
                 .show()
                 .await;
@@ -351,7 +351,7 @@ fn start_check(app: &AppHandle, manual: bool) {
             && let Some(message) = error.message(manual)
         {
             AsyncMessageDialog::new()
-                .set_title("croffle Update")
+                .set_title("Croffle Update")
                 .set_description(message)
                 .show()
                 .await;
@@ -407,8 +407,8 @@ async fn run(app: &AppHandle, channel: &Channel, manual: bool) -> Result<bool, F
     else {
         if manual {
             AsyncMessageDialog::new()
-                .set_title("croffle is up to date")
-                .set_description(format!("You have croffle {}.", app.package_info().version))
+                .set_title("Croffle is up to date")
+                .set_description(format!("You have Croffle {}.", app.package_info().version))
                 .show()
                 .await;
         }
@@ -432,9 +432,9 @@ async fn run(app: &AppHandle, channel: &Channel, manual: bool) -> Result<bool, F
         MessageButtons::OkCancelCustom(INSTALL.into(), "Cancel".into())
     };
     let answer = AsyncMessageDialog::new()
-        .set_title(format!("Update croffle to {}?", update.version))
+        .set_title(format!("Update Croffle to {}?", update.version))
         .set_description(
-            "croffle will download the update and restart. This interrupts work on this \
+            "Croffle will download the update and restart. This interrupts work on this \
              computer’s node. A node set to start with the app will start again.",
         )
         .set_buttons(buttons)

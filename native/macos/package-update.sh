@@ -3,7 +3,7 @@
 # Run after embed-push.sh (if used), Developer ID signing and stapling.
 set -euo pipefail
 if [[ $# -lt 1 || $# -gt 2 || $1 != *.app || ! -d $1 ]]; then
-  echo 'Usage: bash macos/package-update.sh <path-to-croffle.app> [OWNER/REPO]' >&2
+  echo 'Usage: bash macos/package-update.sh <path-to-Croffle.app> [OWNER/REPO]' >&2
   exit 1
 fi
 app=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -14,8 +14,8 @@ xcrun stapler validate "$app"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
 if [[ $# == 2 ]]; then
   executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
-  [[ $name == croffle.app && -n $executable && $executable != */* ]] || {
-    echo 'GitHub packaging requires croffle.app with a bundle executable.' >&2
+  [[ $name == Croffle.app && -n $executable && $executable != */* ]] || {
+    echo 'GitHub packaging requires Croffle.app with a bundle executable.' >&2
     exit 1
   }
   archs=$(lipo -archs "$app/Contents/MacOS/$executable")

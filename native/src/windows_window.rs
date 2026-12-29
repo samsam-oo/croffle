@@ -68,19 +68,19 @@ pub(super) fn on_event(window: &Window, event: &WindowEvent) {
 pub(super) fn recover(app: &AppHandle) -> ! {
     const MICROSOFT: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
     const DOWNLOAD: &str = "Open Microsoft page";
-    const RESTART: &str = "Restart croffle";
+    const RESTART: &str = "Restart Croffle";
     const QUIT: &str = "Quit";
 
     let dialog = || {
         MessageDialog::new()
-            .set_title("croffle — WebView2")
+            .set_title("Croffle — WebView2")
             .set_level(MessageLevel::Error)
     };
     let mut choice = dialog()
         .set_description(
-            "croffle couldn’t open its window. It needs the Microsoft Edge WebView2 Runtime.\n\n\
+            "Croffle couldn’t open its window. It needs the Microsoft Edge WebView2 Runtime.\n\n\
              Install the Evergreen Runtime from Microsoft. If it’s already installed, repair it \
-             in Windows Settings > Apps > Installed apps, then restart croffle.",
+             in Windows Settings > Apps > Installed apps, then restart Croffle.",
         )
         .set_buttons(MessageButtons::YesNoCancelCustom(
             DOWNLOAD.into(),
@@ -90,10 +90,10 @@ pub(super) fn recover(app: &AppHandle) -> ! {
         .show();
     if matches!(&choice, MessageDialogResult::Custom(button) if button == DOWNLOAD) {
         let message = match app.opener().open_url(MICROSOFT, None::<&str>) {
-            Ok(()) => "Finish installing or repairing WebView2, then restart croffle.".to_owned(),
+            Ok(()) => "Finish installing or repairing WebView2, then restart Croffle.".to_owned(),
             Err(_) => format!(
                 "Couldn’t open the browser. Visit {MICROSOFT} to install the Evergreen Runtime, \
-                 then restart croffle."
+                 then restart Croffle."
             ),
         };
         choice = dialog()

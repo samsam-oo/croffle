@@ -93,9 +93,9 @@ pub(super) fn stop(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         if save.await.is_err() {
             rfd::AsyncMessageDialog::new()
-                .set_title("croffle couldn’t save Stop node")
+                .set_title("Croffle couldn’t save Stop node")
                 .set_description(
-                    "The node stopped, but it may start again when croffle opens, \
+                    "The node stopped, but it may start again when Croffle opens, \
                                   including at Windows login. Check Windows Credential Manager.",
                 )
                 .set_level(rfd::MessageLevel::Warning)

@@ -271,8 +271,8 @@ private final class WebViewHost: NSObject, UIScrollViewDelegate {
     else { return }
 
     let alert = UIAlertController(
-      title: "Update croffle?",
-      message: "This server needs a newer version of croffle.",
+      title: "Update Croffle?",
+      message: "This server needs a newer version of Croffle.",
       preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
     alert.addAction(

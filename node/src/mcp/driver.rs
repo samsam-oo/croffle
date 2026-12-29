@@ -112,10 +112,10 @@ const BUNDLED_UNCHECKED: &str = "--computer-use could not check the CuaDriver.ap
                                  croffle with /usr/bin/codesign and /usr/bin/plutil";
 const BUNDLED_OLD: &str = "--computer-use needs the CuaDriver.app beside croffle to be \
                            version 0.78.0 or later; unpack croffle's macOS bundle again";
-const INCLUDED_DAMAGED: &str = "the Cua Driver included in croffle is damaged or was changed, so \
-                                it is not used; install croffle again on this computer";
-const INCLUDED_UNCHECKED: &str = "the Cua Driver included in croffle could not be checked, so it \
-                                  is not used; quit and reopen croffle on this computer";
+const INCLUDED_DAMAGED: &str = "the Cua Driver included in Croffle is damaged or was changed, so \
+                                it is not used; install Croffle again on this computer";
+const INCLUDED_UNCHECKED: &str = "the Cua Driver included in Croffle could not be checked, so it \
+                                  is not used; quit and reopen Croffle on this computer";
 
 /// Why the bundled app refuses tool calls until its user acts. Its own
 /// window guides them.
@@ -124,15 +124,15 @@ pub const NEEDS_PERMISSIONS: &str = "Cua Driver is waiting for macOS permissions
                                      Recording for CuaDriver in System Settings";
 /// Why the included driver refuses tool calls until croffle itself has both
 /// permissions.
-const CROFFLE_NEEDS_PERMISSIONS: &str = "croffle is missing macOS permissions: tell the user to \
-                                         turn on croffle under Accessibility and under Screen & \
+const CROFFLE_NEEDS_PERMISSIONS: &str = "Croffle is missing macOS permissions: tell the user to \
+                                         turn on Croffle under Accessibility and under Screen & \
                                          System Audio Recording in System Settings, then to quit \
-                                         and reopen croffle if it still fails";
+                                         and reopen Croffle if it still fails";
 const NOT_STARTED: &str = "the bundled Cua Driver did not start";
-const INCLUDED_NOT_STARTED: &str = "the Cua Driver included in croffle did not start";
+const INCLUDED_NOT_STARTED: &str = "the Cua Driver included in Croffle did not start";
 const NOT_ITS_OWN: &str = "the bundled Cua Driver does not run with its own macOS permissions, \
                            so the node does not use it";
-const NOT_CROFFLES: &str = "the Cua Driver included in croffle does not run with croffle's macOS \
+const NOT_CROFFLES: &str = "the Cua Driver included in Croffle does not run with Croffle's macOS \
                             permissions, so the node does not use it";
 
 /// Longest Unix socket path macOS accepts, without its final NUL.

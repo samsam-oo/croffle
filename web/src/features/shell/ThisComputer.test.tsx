@@ -499,8 +499,8 @@ it("offers one recovery if the home folder disappears during start", async () =>
 });
 
 it.each([
-  ["store", "Node stopped, but it may start again when you reopen croffle."],
-  ["unavailable", "The node did not stop. Quit croffle to stop it."],
+  ["store", "Node stopped, but it may start again when you reopen Croffle."],
+  ["unavailable", "The node did not stop. Quit Croffle to stop it."],
 ])("tells what a Stop that failed with %s left", async (code, problem) => {
   const user = userEvent.setup();
   const panel = open({ ...STOPPED, state: "ready" });
@@ -531,7 +531,7 @@ it("still warns once the node shows as stopped", async () => {
   });
   expect(panel.getByRole("status")).toHaveTextContent("Stopped");
   expect(panel.getByRole("alert")).toHaveTextContent(
-    "Node stopped, but it may start again when you reopen croffle.",
+    "Node stopped, but it may start again when you reopen Croffle.",
   );
 });
 

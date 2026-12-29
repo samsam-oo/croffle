@@ -149,8 +149,8 @@ const CHECK_CUA_DRIVER: &str = "; on the Mac, check that Screen Recording is on 
 const CHECK_CROFFLE: &str = if cfg!(windows) {
     ""
 } else {
-    "; tell the user to check that croffle is on under Screen & System Audio Recording in System \
-     Settings, then to quit and reopen croffle if it still fails"
+    "; tell the user to check that Croffle is on under Screen & System Audio Recording in System \
+     Settings, then to quit and reopen Croffle if it still fails"
 };
 
 /// One desktop has one pointer and keyboard: requests run one at a time.

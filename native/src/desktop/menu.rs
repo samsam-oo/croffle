@@ -144,12 +144,12 @@ pub(super) fn items(
         Item::Action(Action::Node, node)
     };
     let quit = if running(state) {
-        "Quit croffle and stop node"
+        "Quit Croffle and stop node"
     } else {
-        "Quit croffle"
+        "Quit Croffle"
     };
     [
-        Item::Action(Action::Open, "Open croffle"),
+        Item::Action(Action::Open, "Open Croffle"),
         Item::Separator,
         node,
     ]
@@ -168,16 +168,16 @@ mod tests {
     #[test]
     fn the_state_opens_the_node_and_quitting_says_what_it_stops() {
         for (state, quit) in [
-            ("off", "Quit croffle"),
-            ("stopped", "Quit croffle"),
-            ("connecting", "Quit croffle and stop node"),
-            ("ready", "Quit croffle and stop node"),
-            ("busy", "Quit croffle and stop node"),
-            ("waiting", "Quit croffle and stop node"),
-            ("denied", "Quit croffle and stop node"),
-            ("error", "Quit croffle"),
-            ("removed", "Quit croffle"),
-            ("orphan", "Quit croffle"),
+            ("off", "Quit Croffle"),
+            ("stopped", "Quit Croffle"),
+            ("connecting", "Quit Croffle and stop node"),
+            ("ready", "Quit Croffle and stop node"),
+            ("busy", "Quit Croffle and stop node"),
+            ("waiting", "Quit Croffle and stop node"),
+            ("denied", "Quit Croffle and stop node"),
+            ("error", "Quit Croffle"),
+            ("removed", "Quit Croffle"),
+            ("orphan", "Quit Croffle"),
         ] {
             let items: Vec<_> = items(state, None, Shortcuts::default()).collect();
             let node = Item::Action(Action::Node, status(state));

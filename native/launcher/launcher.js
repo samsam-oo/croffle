@@ -157,12 +157,12 @@ function describe(code, entered) {
       if (isWindows()) {
         return "This isn’t a croffle server. Check the address or ask your admin to check the engine and web app.";
       }
-      return "This address answered, but not as a croffle server.";
+      return "This address answered, but not as a Croffle server.";
     case "not_loaded":
       if (isWindows()) {
         return "The server page didn’t start in 12 seconds. Check your connection and choose Connect. If it keeps failing, check for engine and WebView2 updates.";
       }
-      return "croffle didn’t load. Check the connection and try again.";
+      return "Croffle didn’t load. Check the connection and try again.";
     case "pairing_required":
       return "This device isn’t paired yet. Paste the full pairing link.";
     case "not_paired":

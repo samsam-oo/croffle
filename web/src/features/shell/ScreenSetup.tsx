@@ -95,12 +95,12 @@ const DRIVER_ROWS: Readonly<Record<DriverState, DriverRow>> = {
   },
   included: {
     tone: "ready",
-    detail: "Ready · Screen Recording and Accessibility for croffle",
+    detail: "Ready · Screen Recording and Accessibility for Croffle",
   },
   damaged: {
     tone: "missing",
-    detail: "Off · Part of croffle is damaged",
-    hint: "Reinstall croffle.",
+    detail: "Off · Part of Croffle is damaged",
+    hint: "Reinstall Croffle.",
   },
   unknown: { tone: "open", detail: "Cua Driver could not be checked" },
 };
@@ -170,7 +170,7 @@ function ManualSteps() {
         CuaDriver under Screen Recording and Accessibility. Use + to add a
         missing app.
       </li>
-      <li>Quit and reopen croffle.</li>
+      <li>Quit and reopen Croffle.</li>
     </ol>
   );
 }
@@ -233,10 +233,10 @@ function Rows({
       <Row
         name={name}
         tone={allowed ? "ready" : "missing"}
-        detail={`${allowed ? "Ready" : "Off"} · ${access} for croffle`}
+        detail={`${allowed ? "Ready" : "Off"} · ${access} for Croffle`}
         hint={
           waiting
-            ? "Turn on croffle in System Settings. Already on? Quit and reopen croffle."
+            ? "Turn on Croffle in System Settings. Already on? Quit and reopen Croffle."
             : null
         }
         problem={refused === action ? REFUSED[action] : null}

@@ -125,10 +125,10 @@ it("tells croffle's access from Cua Driver's, and holds nothing up", async () =>
   const panel = await openSetup(user);
 
   expect(await row("Live view")).toHaveTextContent(
-    "Ready · Screen Recording for croffle",
+    "Ready · Screen Recording for Croffle",
   );
   expect(await row("Take over")).toHaveTextContent(
-    "Off · Accessibility for croffle",
+    "Off · Accessibility for Croffle",
   );
   expect(await row("Computer Use")).toHaveTextContent(
     "Off · Screen Recording and Accessibility for Cua Driver",
@@ -189,7 +189,7 @@ it("checks once more when the user comes back from System Settings", async () =>
     await panel.findByRole("button", { name: "Allow: Live view" }),
   );
   expect(mac.open.mock.calls).toEqual([["recording"]]);
-  expect(await row("Live view")).toHaveTextContent("Quit and reopen croffle.");
+  expect(await row("Live view")).toHaveTextContent("Quit and reopen Croffle.");
 
   const asked = mac.status.mock.calls.length;
   mac.status.mockResolvedValue(READY);
@@ -201,7 +201,7 @@ it("checks once more when the user comes back from System Settings", async () =>
   });
   await waitFor(() => {
     expect(panel.getByText("Live view").closest("li")).toHaveTextContent(
-      "Ready · Screen Recording for croffle",
+      "Ready · Screen Recording for Croffle",
     );
   });
   expect(mac.status).toHaveBeenCalledTimes(asked + 1);
@@ -227,7 +227,7 @@ it.each([
     const item = await row(name);
     expect(item).toHaveTextContent("Off");
     expect(item).toHaveTextContent("System Settings");
-    expect(item).toHaveTextContent("Quit and reopen croffle.");
+    expect(item).toHaveTextContent("Quit and reopen Croffle.");
     expect(panel.queryByRole("button", allow)).not.toBeInTheDocument();
     expect(
       panel.getByRole("button", { name: `Allow: ${other}` }),
@@ -289,7 +289,7 @@ it("shows a failure only where it belongs, and can try again", async () => {
   mac.open.mockResolvedValue({ ...off, accessibility: true });
   await user.click(allow);
   await waitFor(() => {
-    expect(takeOver).toHaveTextContent("Ready · Accessibility for croffle");
+    expect(takeOver).toHaveTextContent("Ready · Accessibility for Croffle");
   });
   expect(panel.queryByRole("alert")).not.toBeInTheDocument();
 });
@@ -422,7 +422,7 @@ it("needs only croffle's own access for the driver inside it", async () => {
   comeBack();
   await waitFor(() => {
     expect(driver).toHaveTextContent(
-      "Ready · Screen Recording and Accessibility for croffle",
+      "Ready · Screen Recording and Accessibility for Croffle",
     );
   });
   expect(within(driver).queryByRole("button")).not.toBeInTheDocument();
@@ -434,7 +434,7 @@ it("has a damaged croffle reinstalled, not Cua Driver", async () => {
   const panel = await openSetup();
   const driver = await row("Computer Use");
   expect(driver).toHaveTextContent("Off");
-  expect(driver).toHaveTextContent("Reinstall croffle.");
+  expect(driver).toHaveTextContent("Reinstall Croffle.");
   expect(within(driver).queryByRole("button")).not.toBeInTheDocument();
   expect(panel.queryByText(/Cua ?Driver/u)).not.toBeInTheDocument();
 });
@@ -491,7 +491,7 @@ it("falls back to the steps by hand while the check fails", async () => {
   expect(await panel.findByRole("alert")).toHaveTextContent(
     "Could not check what macOS allows.",
   );
-  expect(panel.getByText("Quit and reopen croffle.")).toBeVisible();
+  expect(panel.getByText("Quit and reopen Croffle.")).toBeVisible();
   expect(panel.getByRole("button", { name: "Allow and start" })).toBeEnabled();
 
   mac.status.mockResolvedValue(READY);

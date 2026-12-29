@@ -110,16 +110,16 @@ pub(super) fn change(app: &AppHandle, enable: bool) {
             let desktop = app.state::<Desktop>();
             desktop.dismiss_notice();
             let question = Question {
-                title: "Start croffle at Windows login?",
+                title: "Start Croffle at Windows login?",
                 accept: Some("Start at login"),
                 details: Vec::new(),
                 paragraphs: vec![
-                    "croffle will open automatically when you sign in to this Windows account."
+                    "Croffle will open automatically when you sign in to this Windows account."
                         .into(),
                     "A linked node you left on can start again without asking. Bots and paired \
                      devices may then use this computer with the access you allowed."
                         .into(),
-                    "Choose “Stop node” to keep the node off. To stop opening croffle at login, \
+                    "Choose “Stop node” to keep the node off. To stop opening Croffle at login, \
                      choose “Turn off Start at login” in the tray."
                         .into(),
                 ],
@@ -132,7 +132,7 @@ pub(super) fn change(app: &AppHandle, enable: bool) {
         refresh(&app);
         if saved.is_err() {
             rfd::AsyncMessageDialog::new()
-                .set_title("croffle couldn’t change Start at login")
+                .set_title("Croffle couldn’t change Start at login")
                 .set_description("Check Startup apps in Windows Settings for this account.")
                 .set_level(rfd::MessageLevel::Warning)
                 .show()

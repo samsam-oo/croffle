@@ -4,6 +4,9 @@
   },
   "bundle": {
     "windows": {
+      "wix": {
+        "upgradeCode": "65b59a9e-8a4d-518b-88a9-524edf404922"
+      },
       "digestAlgorithm": "sha256",
       "timestampUrl": "http://timestamp.digicert.com",
       "tsp": true

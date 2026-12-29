@@ -210,7 +210,7 @@ fn tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
     let state = app.state::<Desktop>().state();
     TrayIconBuilder::with_id("croffle")
         .icon(icon::image(menu::badge(state)))
-        .tooltip("croffle")
+        .tooltip("Croffle")
         .menu(&native_menu(app, state)?)
         .on_menu_event(|app, event| {
             if let Some(action) = Action::from_id(event.id().as_ref()) {
@@ -311,7 +311,7 @@ fn draw(app: &AppHandle, desktop: &Desktop) {
     let state = desktop.state();
     set_menu(app, tray, state);
     let _ = tray.set_icon(Some(icon::image(menu::badge(state))));
-    let _ = tray.set_tooltip(Some(format!("croffle\n{}", menu::status(state))));
+    let _ = tray.set_tooltip(Some(format!("Croffle\n{}", menu::status(state))));
 }
 
 /// Tells the engine's page in `main` the state of the node, in one word.
@@ -563,12 +563,12 @@ fn explain(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let notice = Question {
-            title: "croffle is still open",
+            title: "Croffle is still open",
             accept: None,
             details: Vec::new(),
             paragraphs: vec![
                 PLACE.into(),
-                "To end it, choose “Quit croffle” there.".into(),
+                "To end it, choose “Quit Croffle” there.".into(),
             ],
         };
         app.state::<Desktop>().notice(&app, notice).await;

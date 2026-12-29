@@ -50,15 +50,15 @@ struct Page {
 const CONNECTED: Page = Page {
     path: "/connected",
     html: "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width\"><title>croffle</title></head>\
-<body><p>The MCP server is connected. You can close this page and return to croffle.</p>\
+<meta name=\"viewport\" content=\"width=device-width\"><title>Croffle</title></head>\
+<body><p>The MCP server is connected. You can close this page and return to Croffle.</p>\
 </body></html>",
 };
 const FAILED: Page = Page {
     path: "/failed",
     html: "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width\"><title>croffle</title></head>\
-<body><p>Sign-in did not finish. Close this page and try again in croffle.</p>\
+<meta name=\"viewport\" content=\"width=device-width\"><title>Croffle</title></head>\
+<body><p>Sign-in did not finish. Close this page and try again in Croffle.</p>\
 </body></html>",
 };
 

@@ -284,7 +284,7 @@ mod system {
         // Text nodes, not markup or command-line arguments.
         lines
             .Item(0)?
-            .SetInnerText(&HSTRING::from(alert.title.as_deref().unwrap_or("croffle")))?;
+            .SetInnerText(&HSTRING::from(alert.title.as_deref().unwrap_or("Croffle")))?;
         lines.Item(1)?.SetInnerText(&HSTRING::from(
             alert.body.as_deref().unwrap_or("New activity"),
         ))?;

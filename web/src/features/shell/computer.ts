@@ -327,8 +327,8 @@ export function useComputer(
       setProblem(
         // It stopped, but the app could not store that it is to stay off.
         codeOf(error) === "store"
-          ? "Node stopped, but it may start again when you reopen croffle."
-          : "The node did not stop. Quit croffle to stop it.",
+          ? "Node stopped, but it may start again when you reopen Croffle."
+          : "The node did not stop. Quit Croffle to stop it.",
       );
     }
     setStopping(false);

@@ -163,11 +163,11 @@ async fn open(app: &AppHandle, page: &str) -> Result<(), &'static str> {
 
 fn recording_question(origin: &str) -> Question {
     Question {
-        title: "Let croffle show this screen?",
+        title: "Let Croffle show this screen?",
         accept: Some("Continue"),
         details: vec![Detail::server(origin)],
         paragraphs: vec![
-            "System Settings opens. Turn on croffle under Screen & System Audio Recording.".into(),
+            "System Settings opens. Turn on Croffle under Screen & System Audio Recording.".into(),
             "While the node runs, whoever may use Screen can then watch this screen live, and \
              commands that bots run through Shell can capture it."
                 .into(),
@@ -179,11 +179,11 @@ fn recording_question(origin: &str) -> Question {
 
 fn accessibility_question(origin: &str) -> Question {
     Question {
-        title: "Let croffle control this computer?",
+        title: "Let Croffle control this computer?",
         accept: Some("Continue"),
         details: vec![Detail::server(origin)],
         paragraphs: vec![
-            "System Settings opens. Turn on croffle under Accessibility.".into(),
+            "System Settings opens. Turn on Croffle under Accessibility.".into(),
             "While the node runs, whoever may use Screen can then take over the pointer and \
              keyboard, and commands that bots run through Shell can control other apps."
                 .into(),
@@ -202,7 +202,7 @@ fn driver_question(origin: &str) -> Question {
         paragraphs: vec![
             "Cua Driver, a separate app by Cua AI, opens and asks for Accessibility and Screen \
              Recording. Turn on CuaDriver for both in System Settings. It then takes one test \
-             screenshot, which croffle does not get, and stays open in the background."
+             screenshot, which Croffle does not get, and stays open in the background."
                 .into(),
             "Bots that may use Screen can then see and control this computer through it.".into(),
         ],

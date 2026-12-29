@@ -6,8 +6,8 @@ import { basename } from "node:path";
 const [version, installer] = process.argv.slice(2);
 if (process.argv.length !== 4 || !/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){2}$/.test(version) ||
     version.split(".").some((n) => Number(n) > 65535) ||
-    basename(installer) !== `croffle_${version}_x64-setup.exe`) {
-  throw new Error("Expected X.Y.Z and a matching croffle_X.Y.Z_x64-setup.exe");
+    basename(installer) !== `Croffle_${version}_x64-setup.exe`) {
+  throw new Error("Expected X.Y.Z and a matching Croffle_X.Y.Z_x64-setup.exe");
 }
 const size = statSync(installer).size;
 if (!size || size > 512 * 1024 * 1024) throw new Error("Invalid setup size (maximum 512 MiB)");

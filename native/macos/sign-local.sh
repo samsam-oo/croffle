@@ -1,11 +1,11 @@
 #!/bin/bash
-# Sign a croffle.app built for your own Macs, so that macOS keeps its privacy
+# Sign a Croffle.app built for your own Macs, so that macOS keeps its privacy
 # permissions when a newer build replaces it. An ad hoc signature names one
 # exact build: macOS then drops them, while System Settings still shows them on.
 # Not for distribution or for the APNs app, which embed-push.sh signs.
 set -euo pipefail
 if [[ $# -lt 1 || $# -gt 2 || $1 != *.app || ! -d $1 || ${2-} == - ]]; then
-  echo 'Usage: bash macos/sign-local.sh <croffle.app> [signing-identity]' >&2
+  echo 'Usage: bash macos/sign-local.sh <Croffle.app> [signing-identity]' >&2
   exit 1
 fi
 here=$(cd "$(dirname "$0")" && pwd)
