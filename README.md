@@ -2774,10 +2774,11 @@ on both platforms:
   ```
 
 - **Android:** Set `version` in `native/tauri.android.conf.json`. The
-  Android build ignores the version in `native/Cargo.toml`. Give every Play
-  upload a higher `bundle.android.versionCode` in that file; it defaults to
-  major × 1000000 + minor × 1000 + patch, so 1000000 for 1.0.0. Build a
-  [signed bundle](#sign-an-android-release) for the upload.
+  Android build ignores the version in `native/Cargo.toml`. After every Play
+  upload raise `bundle.android.versionCode` in that file by one, whether or
+  not `version` changes: Play accepts each number once, and never a lower one
+  for an update. Build a [signed bundle](#sign-an-android-release) for the
+  upload.
 
 The check compares the installed Tauri package version as a semantic
 version, not the store build number or the engine version.
