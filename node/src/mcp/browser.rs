@@ -46,6 +46,7 @@
 //! screenshot. A direct fill can also submit its form. Meanwhile the
 //! browser's own form handling may only POST to the same site.
 
+mod cdp;
 mod forms;
 mod guard;
 mod identity;

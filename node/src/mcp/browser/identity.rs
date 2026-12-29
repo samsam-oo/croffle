@@ -30,22 +30,17 @@
 //! so `linux`, which contradicts nothing, is the default everywhere.
 
 use std::collections::BTreeSet;
-use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
-use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout_at};
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{WebSocketStream, client_async};
 use url::Url;
 
 use super::Browser;
+use super::cdp::{Connection, endpoint};
 
 const PLATFORM_ENV: &str = "CROFFLE_BROWSER_PLATFORM";
 /// Longest an action waits for the identity once its Chrome runs.
@@ -237,28 +232,6 @@ impl Sidecar {
     }
 }
 
-/// The browser's debugger address in the answer to `get cdp-url`, only on
-/// this machine.
-fn endpoint(answer: &Value) -> Option<Url> {
-    Url::parse(answer["cdpUrl"].as_str()?).ok().filter(|url| {
-        url.scheme() == "ws"
-            && url.host_str() == Some("127.0.0.1")
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.path().starts_with("/devtools/browser/")
-    })
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Request<'a> {
-    id: u64,
-    method: &'static str,
-    params: &'a Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    session_id: Option<&'a str>,
-}
-
 /// A tab whose `navigator.platform` this connection keeps.
 struct Tab {
     target: String,
@@ -280,65 +253,7 @@ impl Tab {
     }
 }
 
-struct Connection {
-    socket: WebSocketStream<TcpStream>,
-    sent: u64,
-}
-
 impl Connection {
-    async fn open(endpoint: &Url) -> Option<Self> {
-        let address = (Ipv4Addr::LOCALHOST, endpoint.port()?);
-        let stream = TcpStream::connect(address).await.ok()?;
-        let (socket, _) = client_async(endpoint.as_str(), stream).await.ok()?;
-        Some(Self { socket, sent: 0 })
-    }
-
-    /// Returns the request's ID, or `None` when the connection is gone.
-    async fn send(
-        &mut self,
-        session_id: Option<&str>,
-        method: &'static str,
-        params: &Value,
-    ) -> Option<u64> {
-        self.sent += 1;
-        let request = Request {
-            id: self.sent,
-            method,
-            params,
-            session_id,
-        };
-        let text = serde_json::to_string(&request).ok()?;
-        self.socket.send(Message::Text(text.into())).await.ok()?;
-        Some(self.sent)
-    }
-
-    /// The next answer or event, or `None` when the connection is gone.
-    async fn next(&mut self) -> Option<Value> {
-        loop {
-            if let Message::Text(text) = self.socket.next().await?.ok()?
-                && let Ok(message) = serde_json::from_str(&text)
-            {
-                return Some(message);
-            }
-        }
-    }
-
-    /// The result of one request; `None` also when Chrome refuses it.
-    async fn call(
-        &mut self,
-        session: Option<&str>,
-        method: &'static str,
-        params: Value,
-    ) -> Option<Value> {
-        let id = self.send(session, method, &params).await?;
-        loop {
-            let mut message = self.next().await?;
-            if message["id"] == id {
-                return message.get_mut("result").map(Value::take);
-            }
-        }
-    }
-
     /// Reads the running Chromium's version and, on a hidden page of its own,
     /// its brands: no document of the bot takes part. Chrome also closes that
     /// page when the connection ends.
@@ -507,9 +422,11 @@ impl Connection {
 
 #[cfg(test)]
 mod tests {
-    use tokio::net::TcpListener;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::{TcpListener, TcpStream};
     use tokio::time::timeout;
-    use tokio_tungstenite::accept_async;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::{WebSocketStream, accept_async};
 
     use super::*;
 
@@ -581,20 +498,6 @@ mod tests {
         }
         assert_eq!(Preset::Linux.identity("Chrome", &brands()), None);
         assert_eq!(Preset::Linux.identity("Chrome/200.0.0.0", &json!([])), None);
-    }
-
-    #[test]
-    fn only_a_local_browser_endpoint_is_used() {
-        let accepts = |url: &str| endpoint(&json!({"cdpUrl": url})).is_some();
-        assert!(accepts("ws://127.0.0.1:9222/devtools/browser/a"));
-        for url in [
-            "ws://example.com:9222/devtools/browser/a",
-            "wss://127.0.0.1:9222/devtools/browser/a",
-            "ws://user@127.0.0.1:9222/devtools/browser/a",
-            "ws://127.0.0.1:9222/devtools/page/a",
-        ] {
-            assert!(!accepts(url), "{url}");
-        }
     }
 
     /// The other end of one connection, playing Chrome.
