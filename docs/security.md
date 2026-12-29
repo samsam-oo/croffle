@@ -1530,8 +1530,10 @@ are in the [implementation table](#implementation-boundaries).
   wording pass. Neither check recognizes every secret, or personal
   data at all. Real sign-ins use the sign-in dialog, and tokens the fields of a
   `/manage` card. Website forms use [a separate request](#vault-and-secure-forms).
-- **Silence is never consent.** Time running out, Stop, and a restart return no
-  answer, and a recommendation or default counts only when a person sends it.
+- **Silence is never consent.** Time running out, Stop, a restart, and a chat
+  message sent instead ([ADR 0271](adr/0271-a-message-closes-a-waiting-question.md),
+  proposed) return no answer, and a recommendation or default counts only
+  when a person sends it.
   How the model then acts is guidance, not a check.
 - **Any paired device can answer,** and the first valid answer wins. Revoke a
   lost device. Simple questions can also be answered from a

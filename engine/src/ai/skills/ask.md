@@ -59,7 +59,8 @@ What an answer means:
 - A `status` of `cancelled`, `expired`, or `interrupted`, or an error, means no
   answer: never take your recommendation or a default as one, and do not ask
   the same again. Go on where that is safe without it, else say what is
-  missing.
+  missing. A card is also `cancelled` when the user writes a message instead:
+  follow that message once you get it.
 
 Remembering a preference:
 

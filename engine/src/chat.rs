@@ -95,9 +95,13 @@
 //! message and stored at once as `user`, after the earlier message's own
 //! up-front events; its turn later starts with `ai_started` whose text is
 //! the decimal cursor of that `user` event, and no second `user`. A node
-//! action stores nothing until its turn. The device is checked again when
-//! the turn starts; a revoked device's queued message is dropped and its
-//! `user` stays unanswered. Cancelling stops only the running turn. The
+//! action stores nothing until its turn. Either closes the chat's open
+//! question cards ([`asking::dismiss`]), so that it does not wait for an
+//! answer; a connected app's message does not. A message that can steer the
+//! running turn closes them only once that turn took or refused it: a turn
+//! that ends on the closed card would lose it. The device is checked
+//! again when the turn starts; a revoked device's queued message is dropped
+//! and its `user` stays unanswered. Cancelling stops only the running turn. The
 //! line lives in this process only: queued messages are lost, never
 //! repeated, when the engine stops.
 //!
@@ -229,7 +233,7 @@
 
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -296,6 +300,9 @@ const LEASE: Duration = Duration::from_secs(65 * 60);
 const _: () = assert!(LEASE.as_secs() > MAX_TURN.as_secs() + 60);
 /// Interval of the cancel and revocation check of a running turn.
 pub const CANCEL_POLL: Duration = Duration::from_millis(250);
+/// How long an open question card waits for the running turn to take the
+/// message that closes it. A CLI may take none while its call waits.
+const STEER_FIRST: Duration = Duration::from_secs(5);
 /// Longest released reply text waits before it is stored as `ai_delta`.
 pub const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 /// Most reply text one turn may produce, in UTF-8 bytes.
@@ -701,7 +708,12 @@ impl Chat {
         }
         ticket.after_recorded().await;
         let behind = ticket.behind();
-        let asked = if behind && request.is_none() {
+        let want = match (bots.as_slice(), connection) {
+            (&[bot], None) if request.is_none() => Some(Want { device, bot, model }),
+            _ => None,
+        };
+        let steers = behind && want.is_some_and(|want| ticket.steers(want));
+        let asked = if behind {
             self.permitted(device, connection).await?;
             let mut tx = self.pool.begin().await?;
             // This early write has no lease yet. Keep the session active
@@ -711,21 +723,37 @@ impl Chat {
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or(Fault::Invalid)?;
-            let user = ask(&mut tx, device, bots[0], session, text, uploads).await?;
+            if connection.is_none() && !steers {
+                asking::dismiss(&mut tx, device, session).await?;
+            }
+            let user = match request {
+                None => Some(ask(&mut tx, device, bots[0], session, text, uploads).await?),
+                Some(_) => None,
+            };
             self.commit(tx).await?;
-            if unnamed {
+            if let (Some(user), true) = (user, unnamed) {
                 self.name_later(device, session, user, command);
             }
-            Some(user)
+            user
         } else {
             None
         };
         if behind {
             ticket.recorded();
         }
-        if let (Some(user), &[bot], None) = (asked, bots.as_slice(), connection) {
-            let want = Want { device, bot, model };
-            if self.steer(&mut ticket, want, user, text, uploads).await? {
+        if let (Some(user), Some(want)) = (asked, want) {
+            let mut steer = pin!(self.steer(&mut ticket, want, user, text, uploads));
+            let steered = if steers {
+                let answer = time::timeout(STEER_FIRST, &mut steer).await;
+                self.dismiss(device, session).await?;
+                match answer {
+                    Ok(steered) => steered,
+                    Err(_) => steer.await,
+                }
+            } else {
+                steer.await
+            };
+            if steered? {
                 return Ok((user, Answered::Steered));
             }
         }
@@ -753,6 +781,18 @@ impl Chat {
         let result = self.turn(turn).await;
         lease.release().await;
         result
+    }
+
+    /// Closes the open question cards of `session` for a message `device`
+    /// sent there.
+    async fn dismiss(&self, device: i64, session: i64) -> Result<(), Fault> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT id FROM croffle.sessions WHERE id = $1 FOR KEY SHARE")
+            .bind(session)
+            .execute(&mut *tx)
+            .await?;
+        asking::dismiss(&mut tx, device, session).await?;
+        self.commit(tx).await
     }
 
     /// Offers the waiting plain chat message `text`, stored as the `user`

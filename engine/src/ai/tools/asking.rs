@@ -17,6 +17,8 @@
 //!
 //! - `answered` or `cancelled` by the first valid response of any active
 //!   device;
+//! - `cancelled` when a device sends a message to the chat instead
+//!   ([`dismiss`]);
 //! - `expired` at its deadline, [`DEFAULT_SECONDS`] unless the prompt sets
 //!   `timeout_seconds`;
 //! - `cancelled` when the user stops the turn, and `interrupted` when the
@@ -76,7 +78,7 @@ const MAX_SECONDS: i64 = 30 * 60;
 const ID_BYTES: usize = 16;
 
 const ANSWERED: &str = "answered";
-/// The user dismissed the card or stopped the turn.
+/// The user dismissed the card, wrote a message instead or stopped the turn.
 pub(crate) const CANCELLED: &str = "cancelled";
 const EXPIRED: &str = "expired";
 /// The turn ended before anyone answered.
@@ -313,6 +315,32 @@ async fn expire(context: &Context<'_>, request: &str) -> Result<(), Fault> {
     events::append_in(&mut tx, context.device, event).await?;
     tx.commit().await?;
     context.events.notify();
+    Ok(())
+}
+
+/// Closes every open card of `session` as [`CANCELLED`], since `device`
+/// sends a message there instead of an answer. Any card of the chat, also
+/// that of another member: the message would wait behind its turn. Call in a
+/// transaction that holds the session row, and notify after commit.
+pub(crate) async fn dismiss(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    session: i64,
+) -> Result<(), Fault> {
+    // One past its deadline is left to expire.
+    let closed: Vec<(String, i64, String)> = sqlx::query_as(
+        "UPDATE croffle.asking SET status = $2, closed_at = now() \
+         WHERE session_id = $1 AND status = 'pending' AND expires_at > now() \
+         RETURNING request_id, bot_id, title",
+    )
+    .bind(session)
+    .bind(CANCELLED)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (request, bot, title) in closed {
+        let text = resolution(&request, CANCELLED, &title, "");
+        events::append_in(tx, device, resolved(session, bot, text)).await?;
+    }
     Ok(())
 }
 

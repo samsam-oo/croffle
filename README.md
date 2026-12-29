@@ -1556,8 +1556,11 @@ for a card: "Ask me before you choose the colors."
 - **Other ways to answer,** where the card offers them: "Something else" takes
   your own words, "Let … decide" lets the bot choose, and "Skip" only means
   that you do not say. "Don't answer" closes the whole card without an answer.
-- **Keep writing.** The message field stays free. A message there is not the
-  answer to the card; the bot gets it as usual, during its reply or after it.
+- **Or just write.** Sending a message in that chat closes its waiting cards
+  without an answer, as "Don't answer" does, also from another device (proposed
+  [ADR 0271](docs/adr/0271-a-message-closes-a-waiting-question.md)). What you
+  had filled in on the card is not sent. The bot gets your message as usual,
+  during its reply or after it.
 - **Any device.** The card is on all your paired devices, and the chat list
   marks the chat. The first answer counts, and the card closes everywhere. In a
   group chat the answer goes only to the bot that asked.

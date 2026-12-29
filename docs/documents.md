@@ -2392,8 +2392,12 @@ is consent, a delegation, or a sign to take the recommendation or a default.
   side. A turn has one open card; a second `/ask` gets `conflict`. Chat
   messages are never taken as the answer.
 - **When it ends.** With the first valid answer or a cancellation from any
-  paired device, when time runs out, with Stop (`cancelled`), and with any
-  other end of the turn or a restart of the engine (`interrupted`).
+  paired device, with a message or typed command that any of them sends to
+  that chat instead (`cancelled`;
+  [ADR 0271](adr/0271-a-message-closes-a-waiting-question.md), proposed),
+  when time runs out, with Stop (`cancelled`), and with any other end of the
+  turn or a restart of the engine (`interrupted`). A refused message closes
+  nothing.
 - **Log.** `ask_requested` with the request's ID, then `ask_resolved` with
   the outcome, the title, and a short summary without file contents. `/ask`
   writes no `ai_tool` or `result`.

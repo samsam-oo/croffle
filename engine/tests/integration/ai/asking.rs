@@ -1,21 +1,18 @@
 //! `/ask` over both fake CLIs: the running CLI turn, new or resumed, gets
 //! the user's answer as the result of its call and goes on, with no message
-//! or turn of its own; meanwhile other calls finish, a message steers the
-//! turn, and one of another device waits in line; Stop and an engine that
-//! stopped close the card; and remembered answers and the asking mode reach
-//! only the chats they are for. What each request may hold is tested at the
-//! tool call in `ask_tools.rs`.
+//! or turn of its own; meanwhile other calls finish; a message sent instead,
+//! Stop and an engine that stopped close the card; and remembered answers
+//! and the asking mode reach only the chats they are for. What each request
+//! may hold is tested at the tool call in `ask_tools.rs`.
 
 use croffle_engine::Fault;
+use croffle_engine::channels::Channels;
 use croffle_engine::chat;
 use croffle_proto::v1;
-use futures_util::SinkExt;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use super::{
-    Env, POLL, Turn, WAIT, connect, encode, pair_device, read_until, send_chat, wait_until,
-};
+use super::{Env, POLL, Turn, WAIT, pair_device, wait_until};
 use crate::fakes::{TOKEN_A, escaped};
 use crate::support::{RawResponse, request};
 
@@ -166,69 +163,132 @@ async fn claude_gets_the_answer_in_its_running_and_resumed_turn() {
     returns_to_the_running_turn("claude").await;
 }
 
-/// While a card waits, a call the CLI sent with it finishes, a message of
-/// the same device steers the turn, and another device's message waits in
-/// line; none of them answers or closes the card.
-async fn the_chat_goes_on(provider: &str) {
-    let env = env_on(provider).await;
-    let (_, other_key) = pair_device(&env).await;
-    let session = env.session;
-    env.fakes.plan(provider, TOKEN_A, "parallel");
-    env.fakes
-        .actions(&[ask(), r#"/task {"op":"list"}"#.to_owned()]);
-    let start = env.events.latest().await.expect("latest cursor");
-    let mut ws = connect(env.addr(), &env.key, start).await;
-    let mut other = connect(env.addr(), &other_key, start).await;
-    ws.send(encode(send_chat(session, "first", None)))
-        .await
-        .expect("send first");
-    let card = card(&env, session, start).await;
-    wait_until(|| results(&env, provider).len() == 1).await;
-    let task = results(&env, provider).remove(0);
-    assert!(!task.contains("request_id"), "{task}");
-    env.fakes.plan(provider, TOKEN_A, "reply");
-
-    ws.send(encode(send_chat(session, "weekly please", None)))
-        .await
-        .expect("send steering");
-    read_until(&mut ws, session, |event| event.kind == "ai_steered").await;
-    other
-        .send(encode(send_chat(session, "later", None)))
-        .await
-        .expect("send another device's message");
-    read_until(&mut other, session, |event| {
-        event.kind == "user" && event.text == "later"
+/// Sends `text` from `device` to `session` as a socket does: in line.
+fn queue(env: &Env, device: i64, session: i64, text: &str) -> JoinHandle<Result<(), Fault>> {
+    let ticket = env.chat.queue(session).expect("a place in line");
+    let (chat, text) = (env.chat.clone(), text.to_owned());
+    tokio::spawn(async move {
+        chat.send_queued(ticket, device, &text, None, &Channels::default())
+            .await
+            .map(drop)
     })
-    .await;
-    assert_eq!(cards(&env).await, std::slice::from_ref(&card), "still open");
+}
 
-    let answer = answered(&card);
-    take(&env, &answer).await;
-    // The first turn's ending, then that of the message in line.
-    for _ in 0..2 {
-        read_until(&mut ws, session, |event| event.kind == "assistant").await;
+/// While a card waits, a call the CLI sent with it finishes, and a refused
+/// message changes nothing. A message of any device, a node action too,
+/// closes the card, and nobody has to answer for it to go on: its own turn
+/// follows, or it steers the turn. That turn ends as soon as the card closes
+/// here, so it must have the message by then.
+async fn a_message_closes_the_card(provider: &str) {
+    let env = env_on(provider).await;
+    let (other, _) = pair_device(&env).await;
+    let session = env.session;
+    let credential = format!("sk-{}-{}", "proj", "Ab1".repeat(14));
+    for (device, text, turns) in [
+        (env.device, "weekly please", 1),
+        (other, "something else", 2),
+        (env.device, "/run ls", 1),
+    ] {
+        let steers = device == env.device && !text.starts_with('/');
+        env.fakes
+            .actions(&[ask(), r#"/task {"op":"list"}"#.to_owned()]);
+        env.fakes.plan(provider, TOKEN_A, "parallel");
+        let before = env.events.latest().await.expect("latest cursor");
+        let earlier = results(&env, provider).len();
+        let first = queue(&env, env.device, session, "first");
+        let card = card(&env, session, before).await;
+        wait_until(|| results(&env, provider).len() == earlier + 1).await;
+        let task = results(&env, provider).remove(earlier);
+        assert!(!task.contains("request_id"), "{task}");
+        env.fakes.plan(provider, TOKEN_A, "reply");
+
+        let refused = queue(&env, env.device, session, &credential);
+        assert_eq!(done(refused).await, Err(Fault::Invalid));
+        assert_eq!(cards(&env).await, std::slice::from_ref(&card), "still open");
+
+        let sent = queue(&env, device, session, text);
+        assert_eq!(done(sent).await, Ok(()), "{text}");
+        assert_eq!(done(first).await, Ok(()), "{text}");
+        let told = results(&env, provider);
+        assert_eq!(told.len(), earlier + 2, "{told:?}");
+        let told: Value = serde_json::from_str(&told[earlier + 1]).expect("JSON result");
+        assert_eq!(
+            told,
+            json!({ "request_id": card["request_id"], "status": "cancelled" })
+        );
+        let log = Turn::after(&env.events, before, session).await;
+        assert_eq!(log.texts("user"), ["first", text]);
+        assert_eq!(log.texts("ai_started").len(), turns, "{:?}", log.kinds());
+        assert_eq!(log.texts("ai_steered").len(), usize::from(steers));
+        assert_eq!(closed(&log.events), [json!("cancelled")]);
+        let at = |kind: &str| log.events.iter().rposition(|event| event.kind == kind);
+        let resolved = at("ask_resolved").expect("closed");
+        if steers {
+            assert!(at("ai_steered") < Some(resolved), "{:?}", log.kinds());
+        } else {
+            assert!(Some(resolved) < at("user"), "{:?}", log.kinds());
+        }
+        assert_eq!(log.events[resolved].actor_id, device, "{text}");
+        assert!(cards(&env).await.is_empty());
+        let late = respond(&env, &answered(&card)).await;
+        assert_eq!(late.status, 409, "{late:?}");
     }
-    let told = results(&env, provider);
-    assert_eq!(told.len(), 2, "{told:?}");
-    let told: Value = serde_json::from_str(&told[1]).expect("JSON result");
-    assert_eq!(told, answer);
-    let log = Turn::after(&env.events, start, session).await;
-    assert_eq!(log.texts("user"), ["first", "weekly please", "later"]);
-    assert_eq!(log.texts("ai_started").len(), 2, "{:?}", log.kinds());
-    assert_eq!(closed(&log.events), [json!("answered")]);
-    let steered = env.fakes.lines(&format!("steer-{provider}-alpha"));
-    assert_eq!(steered.len(), 1, "{steered:?}");
     env.finish(&[]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn codex_works_steers_and_queues_while_a_card_waits() {
-    the_chat_goes_on("codex").await;
+async fn a_message_closes_a_waiting_card_of_codex() {
+    a_message_closes_the_card("codex").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn claude_works_steers_and_queues_while_a_card_waits() {
-    the_chat_goes_on("claude").await;
+async fn a_message_closes_a_waiting_card_of_claude() {
+    a_message_closes_the_card("claude").await;
+}
+
+/// In a group, a message for another member would wait behind the card's
+/// turn just the same. A message in another chat closes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_to_another_member_closes_the_card_but_one_elsewhere_does_not() {
+    let env = env_on("claude").await;
+    let alpha: i64 = sqlx::query_scalar("SELECT id FROM croffle.ai_accounts")
+        .fetch_one(&env.pool)
+        .await
+        .expect("read the account");
+    let (bea, direct) = env.bot("Bea").await;
+    env.choose(bea, &[("claude", alpha, "")]).await;
+    let room: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, members, is_primary, title) \
+         VALUES ($1, ARRAY[$1, $2], false, 'Room') RETURNING id",
+    )
+    .bind(env.bot)
+    .bind(bea)
+    .fetch_one(&env.pool)
+    .await
+    .expect("add group");
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    env.fakes.actions(&[ask()]);
+    let before = env.events.latest().await.expect("latest cursor");
+    let first = queue(&env, env.device, room, "Set up the report");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while cards(&env).await.is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "a card in time");
+        tokio::time::sleep(POLL).await;
+    }
+    env.fakes.plan("claude", TOKEN_A, "reply");
+
+    let elsewhere = queue(&env, env.device, direct, "Hello");
+    assert_eq!(done(elsewhere).await, Ok(()));
+    assert_eq!(cards(&env).await.len(), 1, "still open");
+
+    let sent = queue(&env, env.device, room, "@Bea and you?");
+    assert_eq!(done(sent).await, Ok(()));
+    assert_eq!(done(first).await, Ok(()));
+    let log = Turn::after(&env.events, before, room).await;
+    assert_eq!(closed(&log.events), [json!("cancelled")]);
+    let last = log.events.last().expect("events");
+    assert_eq!((last.kind.as_str(), last.bot_id), ("assistant", bea));
+    env.finish(&[]).await;
 }
 
 /// Stop cancels the card with the turn, the CLI never hears an answer, and

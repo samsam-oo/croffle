@@ -1016,7 +1016,10 @@ understand a screen stays unverified until people are tested with it.
   ([ADR 0116](adr/0116-the-ai-asks-the-user-with-ask.md), proposed) it means
   an answer that never approves or runs anything, the first of two answers
   winning and a late one refused, Stop, time running out, and a restart never
-  yielding an answer, no card in automatic turns, credential-shaped text
+  yielding an answer, a chat message or typed command of any device closing
+  the chat's cards as `cancelled` while a refused one closes none
+  ([ADR 0271](adr/0271-a-message-closes-a-waiting-question.md), proposed),
+  no card in automatic turns, credential-shaped text
   refused and no file content in events. Check that answering alone saves no
   preference, only the asking bot in the same active private direct app turn
   can save selected eligible answers by ID, and saving neither opens a card

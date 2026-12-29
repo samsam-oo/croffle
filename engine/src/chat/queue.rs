@@ -218,6 +218,11 @@ impl Ticket {
         self.wait(|before| before.waiting == 0).await;
     }
 
+    /// Whether [`Ticket::steerable`] would name a turn right now.
+    pub(super) fn steers(&self, want: Want<'_>) -> bool {
+        matches!(self.slot.0.place(self.head, want), Place::Steer(_))
+    }
+
     /// Waits until this message is first in line, `None`, or right behind
     /// the message that was first in line when it arrived and whose running
     /// turn, returned by its cursor, takes `want`. Cancel-safe.
