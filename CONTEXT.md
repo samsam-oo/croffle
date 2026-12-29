@@ -70,6 +70,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   browser action ([0242](docs/adr/0242-browser-action-approvals.md), proposed).
   Lock stops new secure requests and access to protected
   profiles, not sessions at the site.
+  Bots can also type a saved field into an app on a node with Computer Use
+  (proposed [0266](docs/adr/0266-typing-vault-values-on-a-nodes-desktop.md)).
+  Each item needs **Allow desktop typing**, off by default, automatic
+  approval and Computer use on Auto. The bot isn't given the value, but
+  nothing checks which app receives it and the screen isn't hidden: a bot
+  can read what it typed into a visible field. Items linked to 1Password
+  follow the connection's current bots. Not tried with a real Cua
+  Driver, Mac or Windows computer.
   In non-isolated Compose, every local workspace can independently
   [connect installed 1Password and Dashlane](README.md#external-providers)
   with its own credentials and bot grants. Only the original workspace
@@ -3532,6 +3540,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Direct secure fill | proposed | [0258](docs/adr/0258-direct-secure-fill.md): allow visible editable fields on the top HTTPS page alongside private POST. Page scripts can read direct fills. Passwords to non-password fields require user review. Amends 0237 and 0248. |
 | One-time login for another site | proposed | [0259](docs/adr/0259-one-time-login-for-another-site.md): only a paired user can choose a nonmatching login and confirm one use on the actual HTTPS site. Amends 0237, 0244, 0245, 0248 and 0258. |
 | Trusted sites for secure input | proposed | Owner direction, 2026-12-28: allow consent in advance and manage trust separately. [0260](docs/adr/0260-trusted-sites-for-secure-input.md) drafts the scope per bot, exact site and login revision. Amends 0248 and 0259. |
+| Typing Vault values on a node's desktop | proposed | Owner direction: plain automatic input with Computer Use, without hiding the screen afterwards. [0266](docs/adr/0266-typing-vault-values-on-a-nodes-desktop.md) drafts the setting per item, the two `/secrets` operations and their limits. Amends 0237 items 2 and 5 for desktop typing only. |
 | Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
 | Large Hermes history | proposed | [0249](docs/adr/0249-large-hermes-history.md) amends 0206, 0215 and 0233: prepare a compact preview on the source computer without raising transfer or creation limits. |
 | Hermes write-ahead log | proposed | [0250](docs/adr/0250-hermes-write-ahead-log.md) amends 0249: include stable committed changes in compact previews even for small databases. |
@@ -4039,6 +4048,9 @@ These items are not decided. Do not treat any of them as a requirement.
 - **secure form**: A `/secrets` request to fill fields in a page or send a
   separate POST without returning the values to the bot. Independent of
   saving in Vault.
+- **desktop typing**: The engine typing one saved Vault field on a node's
+  screen when a bot asks for it by name. Allowed per item. Not a secure
+  form: no website is checked and the screen isn't hidden.
 - **trusted site**: A paired user's standing consent for one bot to use
   one login revision on one exact HTTPS origin that differs from the
   login's website. Not a bot grant or a change to the login.

@@ -45,7 +45,7 @@ function botCount(count: number) {
 }
 
 function permissions(item: Item, provider: Provider | undefined) {
-  if (!item.origin) return botCount(0);
+  if (!item.origin && !item.desktop) return botCount(0);
   const inherited = provider?.kind === "op";
   const count = inherited
     ? provider.bots.length
@@ -58,11 +58,12 @@ function permissions(item: Item, provider: Provider | undefined) {
     : item.approval === "ask"
       ? "Ask\u00a0each\u00a0time"
       : "Automatic";
+  const desktop = item.desktop ? "\u00a0· Desktop\u00a0typing" : "";
   const expiry =
     item.expires_at === null
       ? ""
       : `\u00a0· Until ${new Date(item.expires_at * 1000).toLocaleString()}`;
-  return `${botCount(count)}\u00a0· ${policy}${expiry}`;
+  return `${botCount(count)}\u00a0· ${policy}${desktop}${expiry}`;
 }
 
 const providerStatus = {
@@ -405,12 +406,6 @@ export function VaultPage({
     setReview(null);
     setSubject(next);
   };
-  const deleteOnly = (next: Subject) =>
-    data.locked ||
-    (next.type === "item" &&
-      data.providers.some(
-        (other) => other.kind === "op" && other.id === next.entry?.provider,
-      ));
   const edit = (next: Subject) => {
     if (
       data.locked &&
@@ -418,7 +413,7 @@ export function VaultPage({
       data.items.some((item) => item.provider === next.entry?.id)
     )
       return <span className="text-sm text-muted-foreground">In use</span>;
-    const action = deleteOnly(next) ? "Delete" : "Edit";
+    const action = data.locked ? "Delete" : "Edit";
     return (
       <Button
         variant="outline"
@@ -789,7 +784,9 @@ export function VaultPage({
                 key={index}
                 label={
                   <span className="wrap-anywhere">
-                    {entry.origin || "Vault"}
+                    {entry.origin === "desktop"
+                      ? "Desktop"
+                      : entry.origin || "Vault"}
                   </span>
                 }
                 description={
@@ -824,7 +821,7 @@ export function VaultPage({
         )}
       </SettingsSection>
       <DialogExit>
-        {subject && deleteOnly(subject) && subject.entry ? (
+        {subject && data.locked && subject.entry ? (
           <ConnectionDialog
             title={`Delete ${subject.type}?`}
             description="Deletion is permanent."
@@ -868,7 +865,7 @@ export function VaultPage({
           </ConnectionDialog>
         ) : null}
       </DialogExit>
-      {subject && !deleteOnly(subject) && (
+      {subject && !data.locked && (
         <VaultEditor
           subject={subject}
           data={data}

@@ -38,6 +38,7 @@ const data: VaultOverview = {
       ],
       bots: [1],
       approval: "ask",
+      desktop: false,
       provider: null,
       expires_at: null,
     },
@@ -882,16 +883,96 @@ describe("Vault", () => {
     },
   );
 
-  it("keeps legacy links revocable with inherited access, not editable", async () => {
+  it("keeps legacy links revocable without letting their references, site or access be edited", async () => {
     const { user, changes } = openVault({ ...connected, items: linkedItems });
     expect(
       await screen.findByText("1 bot · Automatic via 1Password"),
     ).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Edit Account" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Delete Account" }));
-    expect(screen.queryByLabelText("Password reference")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Edit Account" }));
+    for (const label of [
+      "Password reference",
+      "Password",
+      "Website origin",
+      "Source",
+      "Approval",
+    ])
+      expect(screen.queryByLabelText(label)).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Second" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Delete" }));
     await user.click(screen.getByRole("button", { name: "Delete item" }));
     expect(changes).toEqual([{ op: "delete_item", id: "login" }]);
+  });
+
+  it.each([
+    // The engine reports no grant for a link without a site until it is on.
+    { origin: "", bots: [], approval: "ask" as const },
+    { origin: "https://example.com", bots: [2], approval: "auto" as const },
+  ])(
+    "allows desktop typing for a 1Password link under the connection's grant (origin '$origin')",
+    async (grant) => {
+      const items = linkedItems.map((item) => ({ ...item, ...grant }));
+      const { user, changes } = openVault({ ...connected, items });
+      await user.click(
+        await screen.findByRole("button", { name: "Edit Account" }),
+      );
+      const desktop = screen.getByRole("checkbox", {
+        name: "Allow desktop typing",
+      });
+      expect(desktop).not.toBeChecked();
+      const save = screen.getByRole("button", { name: "Save changes" });
+      await user.click(save);
+      expect(changes[0]).toEqual({
+        op: "save_item",
+        epoch: 7,
+        item: items[0],
+        values: {},
+      });
+      await user.click(screen.getByRole("button", { name: "Edit Account" }));
+      await user.click(
+        screen.getByRole("checkbox", { name: "Allow desktop typing" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Save changes" }));
+      expect(changes[1]).toEqual({
+        op: "save_item",
+        epoch: 7,
+        item: { ...items[0], bots: [2], approval: "auto", desktop: true },
+        values: {},
+      });
+    },
+  );
+
+  it("offers no desktop typing for a 1Password link when no bot has the connection", async () => {
+    const { user, changes } = openVault({
+      ...connected,
+      providers: connected.providers.map((entry) => ({ ...entry, bots: [] })),
+      items: linkedItems.map((item) => ({
+        ...item,
+        bots: [],
+        approval: "ask" as const,
+        desktop: true,
+      })),
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Edit Account" }),
+    );
+    expect(
+      screen.queryByRole("checkbox", { name: "Allow desktop typing" }),
+    ).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(changes[0]).toMatchObject({
+      item: { bots: [], approval: "ask", desktop: false },
+    });
+  });
+
+  it("warns that a new bot on a 1Password connection can also type linked items", async () => {
+    const { user } = openVault({
+      ...connected,
+      items: linkedItems.map((item) => ({ ...item, desktop: true })),
+    });
+    await user.click(await screen.findByRole("button", { name: "Edit Work" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      /type linked items that allow desktop typing into any app/,
+    );
   });
 
   it("keeps healthy results on partial failure, redacts diagnostics and refreshes the live inventory", async () => {
@@ -1242,6 +1323,141 @@ describe("Vault", () => {
         },
       ]);
     });
+  });
+
+  it("turns desktop typing on only by choice and drops it with automatic use", async () => {
+    const { user, changes } = openVault();
+    await user.click(
+      await screen.findByRole("button", { name: "Edit Account" }),
+    );
+    const typing = () =>
+      screen.queryByRole("checkbox", { name: "Allow desktop typing" });
+    const allow = async () => {
+      await pickOption(
+        user,
+        screen.getByRole("combobox", { name: "Approval" }),
+        "Allow automatic use",
+      );
+      const box = screen.getByRole("checkbox", {
+        name: "Allow desktop typing",
+      });
+      expect(box).not.toBeChecked();
+      await user.click(box);
+      expect(box).toBeChecked();
+    };
+    expect(typing()).toBeNull();
+    await allow();
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      /type these values into any app on computers they can use, without asking.*see a value typed into a visible field/,
+    );
+    await pickOption(
+      user,
+      screen.getByRole("combobox", { name: "Approval" }),
+      "Ask each time",
+    );
+    expect(typing()).toBeNull();
+    // Automatic use coming back must not bring the old choice with it.
+    await allow();
+    await user.click(screen.getByRole("checkbox", { name: "First" }));
+    expect(typing()).toBeNull();
+    await user.click(screen.getByRole("checkbox", { name: "First" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(changes[0]).toMatchObject({
+      item: { bots: [1], approval: "ask", desktop: false },
+    });
+    await user.click(
+      await screen.findByRole("button", { name: "Edit Account" }),
+    );
+    await allow();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(changes[1]).toEqual({
+      op: "save_item",
+      epoch: 7,
+      item: { ...data.items[0], approval: "auto", desktop: true },
+      values: {},
+    });
+  });
+
+  it("gives bots an item without a website only for desktop typing and says why saving is blocked", async () => {
+    const { user, changes } = openVault();
+    await user.click(await screen.findByRole("button", { name: "Add item" }));
+    const editor = within(screen.getByRole("dialog", { name: "Add item" }));
+    await user.type(editor.getByLabelText("Name"), "Desk app");
+    await user.type(editor.getByLabelText("Username"), "example");
+    await user.type(editor.getByLabelText("Password"), "sample");
+    await user.click(editor.getByRole("checkbox", { name: "Second" }));
+    const add = editor.getByRole("button", { name: "Add item" });
+    await user.click(add);
+    expect(editor.getByRole("alert")).toHaveTextContent(
+      /Without a website.*Allow desktop typing, or remove bot access/,
+    );
+    await pickOption(
+      user,
+      editor.getByRole("combobox", { name: "Approval" }),
+      "Allow automatic use",
+    );
+    await user.click(add);
+    expect(editor.getByRole("alert")).toBeVisible();
+    expect(changes).toEqual([]);
+    await user.click(
+      editor.getByRole("checkbox", { name: "Allow desktop typing" }),
+    );
+    await user.click(add);
+    expect(changes).toEqual([
+      {
+        op: "save_item",
+        epoch: 7,
+        item: {
+          id: "",
+          name: "Desk app",
+          fields: [
+            { id: "username", label: "Username", kind: "text" },
+            { id: "password", label: "Password", kind: "password" },
+          ],
+          origin: "",
+          provider: null,
+          bots: [2],
+          approval: "auto",
+          desktop: true,
+          expires_at: null,
+        },
+        values: { username: "example", password: "sample" },
+      },
+    ]);
+  });
+
+  it("saves an item without a website or bots as before", async () => {
+    const { user, changes } = openVault({
+      ...data,
+      items: data.items.map((item) => ({ ...item, origin: "", bots: [] })),
+    });
+    expect(await screen.findByText("No bot access")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Edit Account" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(changes[0]).toMatchObject({
+      item: { origin: "", bots: [], approval: "ask", desktop: false },
+    });
+  });
+
+  it("lists desktop typing in an item's permissions and its use in activity", async () => {
+    openVault({
+      ...data,
+      items: data.items.map((item) => ({
+        ...item,
+        origin: "",
+        approval: "auto",
+        desktop: true,
+      })),
+      activity: [{ at: 1, bot: 1, origin: "desktop", outcome: "submitted" }],
+    });
+    expect(
+      await screen.findByText("1 bot · Automatic · Desktop typing"),
+    ).toBeVisible();
+    const activity = within(
+      screen.getByRole("region", { name: "Vault activity" }),
+    );
+    expect(activity.getByText("Desktop")).toBeVisible();
+    expect(activity.getByText("Submitted")).toBeVisible();
   });
 
   it("saves only explicitly selected bots when expanding or revoking provider access", async () => {

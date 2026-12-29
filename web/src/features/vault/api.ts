@@ -26,6 +26,8 @@ export interface Item extends VaultEntry {
   origin: string;
   bots: number[];
   approval: "ask" | "auto";
+  /** Bots may type the values into desktop apps, whatever the origin. */
+  desktop: boolean;
   expires_at: number | null;
   provider: string | null;
 }

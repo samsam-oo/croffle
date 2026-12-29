@@ -1790,7 +1790,8 @@ You can't read back or export saved values. Keep a separate recovery copy.
 
 1. Set the exact website origin, e.g. `https://login.example.com` without
    a path or trailing slash. For storage only, leave it empty and grant
-   no bots access.
+   no bots access. Without a website, bots can use an item only for
+   [desktop typing](#typing-into-desktop-apps).
 2. Choose bots and approval on the item. Expiry is optional.
    **One hour** or **Until midnight**
    (local time) limits access for **all** authorized bots. Expiry doesn't
@@ -1830,6 +1831,55 @@ registration from croffle. There's no second factor for Vault actions.
 Any paired device in your workspace can unlock Vault, rotate the key,
 change grants and approve submissions. Review paired devices and revoke
 any you don't trust before upgrading. The lock state doesn't change.
+
+##### Typing into desktop apps
+
+A bot can type a saved Vault value into an app on a
+[node's screen](#allow-the-screen-on-a-mac) with Computer Use, for example a
+password into a native sign-in window (proposed
+[ADR 0266](docs/adr/0266-typing-vault-values-on-a-nodes-desktop.md); not
+tried with a real Cua Driver, Mac or Windows computer). The bot names the
+item and field but isn't given the value.
+
+**Treat an item with desktop typing on as readable by its bots.** croffle
+doesn't check which app receives the value and doesn't hide the screen
+afterwards. A bot, or a page misleading it, can type a password into a
+visible field and read it from a screenshot. Your AI provider then has it
+too. Use an account with limited access, not your main password.
+
+1. In **Settings → Vault**, add or open an item. For a native app you can
+   leave the website empty.
+2. Select only the bots that need it and set **Approval** to **Allow
+   automatic use**. If you want an expiry, set it before you choose
+   automatic use.
+3. Turn on **Allow desktop typing** below Approval. It's off by default,
+   also for items you already have. Changing the website, source, bots or
+   expiry, or going back to **Ask each time**, turns it off again.
+4. Check that the bot has Settings → Bots → the bot → Access →
+   **Computer use** on **Auto**, and that it may use a node with screen
+   access.
+5. Ask the bot in your private direct chat to use the item. In a scheduled
+   prompt, say which item to use.
+
+**Items already linked to 1Password** have no Approval choice. Choose
+**Edit** on the item: the checkbox is there if at least one bot has access
+to the connection. You can also rename or delete the link, but not change
+its fields, website, bots or expiry. Bot access and automatic use come from
+the connection. **A bot you add to the connection later can type the item
+too**, without another question.
+
+There's no question before each use; on Manual, desktop typing is refused.
+The bot clicks the field first, and typing doesn't press Enter or Tab.
+Each call types one field of up to 2048 bytes on a single line, so a key
+with several lines doesn't work. Files can't be typed. Live 1Password and
+Dashlane logins can't be typed either, only saved items.
+
+A result of `typed` doesn't prove that the right field got the value or
+that you're signed in. Check the app before trying again. **Vault
+activity** shows these uses as Desktop. **Lock now** stops new typing but
+can't take back typed values or sign you out of an app. It also doesn't
+stop other Computer Use on the node. See the
+[security limits](docs/security.md#typing-on-a-nodes-desktop).
 
 ##### External providers
 
@@ -1948,8 +1998,10 @@ not a background check or a guarantee that a credential is still valid.
 
 **To rotate provider credentials**, add a provider with the new credentials
 and grant access to the intended bots. Before deleting the old connection,
-move its saved items or delete them. You can't recreate old 1Password
-links in the web app. Revoke the old credentials at the source.
+move its saved items or delete them. In the web app you can't move or
+recreate old 1Password links, only rename them, [allow desktop
+typing](#typing-into-desktop-apps) or delete them.
+Revoke the old credentials at the source.
 For Dashlane, register a new device and remove the old one in Dashlane.
 If the keys leaked, also change the master password and rotate exposed
 secrets. Removing a connection doesn't revoke a device or end sessions.

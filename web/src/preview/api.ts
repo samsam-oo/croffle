@@ -1017,7 +1017,7 @@ function browseCatalog(
 }
 
 function applyWorkAccess(item: Item, bots: number[]) {
-  item.bots = item.origin ? bots : [];
+  item.bots = item.origin || item.desktop ? bots : [];
   item.approval = item.bots.length ? "auto" : "ask";
 }
 
@@ -1132,6 +1132,7 @@ export function installFixtureApi(): void {
         fields: [...login],
         bots: [2],
         approval: "auto",
+        desktop: false,
         expires_at: null,
         provider: "work-provider",
       },
@@ -1142,6 +1143,7 @@ export function installFixtureApi(): void {
         fields: [...login],
         bots: [2],
         approval: "ask",
+        desktop: false,
         expires_at: null,
         provider: null,
       },
@@ -1150,8 +1152,9 @@ export function installFixtureApi(): void {
         name: "Deployment key",
         origin: "",
         fields: [{ id: "key", label: "Private key", kind: "ssh_key" }],
-        bots: [],
-        approval: "ask",
+        bots: [2],
+        approval: "auto",
+        desktop: true,
         expires_at: null,
         provider: null,
       },
@@ -1207,6 +1210,12 @@ export function installFixtureApi(): void {
         origin: "https://example.com",
         outcome: "submitted",
       },
+      {
+        at: Math.floor(Date.now() / 1000) - 60,
+        bot: 2,
+        origin: "desktop",
+        outcome: "submitted",
+      },
     ],
   };
   if (catalog === "empty") {
@@ -1229,6 +1238,7 @@ export function installFixtureApi(): void {
       fields: [{ ...login[0], label: "Username" }, login[1]],
       bots: [2],
       approval: "ask",
+      desktop: false,
       expires_at: null,
       provider: kind === "dcli" ? "team-provider" : "work-provider",
     };

@@ -144,14 +144,29 @@ export function VaultEditor({
   const sources = data.providers.filter(
     (other) => !liveKinds.includes(other.kind),
   );
-  const provider = sources.find((other) => other.id === source);
-  const [auto, setAuto] = useState(item?.approval === "auto");
+  // A saved 1Password link takes its bots and automatic use from the
+  // connection. Its references and site can't change here.
+  const linked = data.providers.find(
+    (other) => other.kind === "op" && other.id === item?.provider,
+  );
+  const provider = linked ?? sources.find((other) => other.id === source);
+  const [auto, setAutomatic] = useState(
+    linked !== undefined || item?.approval === "auto",
+  );
+  const [desktop, setDesktop] = useState(item?.desktop ?? false);
+  const setAuto = (next: boolean) => {
+    setAutomatic(next);
+    // Desktop typing never outlives the automatic use it was allowed under.
+    if (!next) setDesktop(false);
+  };
   const [selected, setSelected] = useState(
-    connection?.bots ?? item?.bots ?? [],
+    connection?.bots ?? linked?.bots ?? item?.bots ?? [],
   );
   const access = selected.filter(
     (id) => bots.has(id) && (!provider || provider.bots.includes(id)),
   );
+  const automatic = auto && access.length > 0;
+  const typing = automatic && desktop;
   const [itemType, setItemType] = useState(0);
   const [adapter, setAdapter] = useState(
     subject.type === "provider" ? (subject.adapter ?? 0) : 0,
@@ -287,6 +302,13 @@ export function VaultEditor({
       setProblem("Choose a valid local time.");
       return;
     }
+    if (!origin && access.length > 0 && !typing && !linked) {
+      setProblem(
+        "Without a website, choose Allow automatic use and Allow desktop typing, or remove bot access.",
+      );
+      return;
+    }
+    const granted = origin !== "" || typing;
     void change({
       op: "save_item",
       epoch: data.epoch,
@@ -294,8 +316,9 @@ export function VaultEditor({
         ...base,
         origin,
         provider: provider?.id ?? null,
-        bots: origin ? access : [],
-        approval: origin && access.length && auto ? "auto" : "ask",
+        bots: granted ? access : [],
+        approval: granted && automatic ? "auto" : "ask",
+        desktop: typing,
         expires_at: expires,
       },
       values,
@@ -348,7 +371,7 @@ export function VaultEditor({
               setName(event.target.value);
             }}
           />
-          {type === "item" && (
+          {type === "item" && !linked && (
             <>
               {!item && (
                 <Choice
@@ -391,8 +414,8 @@ export function VaultEditor({
                 label="Website origin"
                 help={
                   item
-                    ? "Leave blank to block bot access. Re-enter all fields if you change the site or source."
-                    : "Leave blank to block bot access."
+                    ? "Without a website, bots can only use desktop typing. Re-enter all fields if you change the site or source."
+                    : "Without a website, bots can only use desktop typing."
                 }
                 problem={null}
                 placeholder="https://example.com"
@@ -489,6 +512,13 @@ export function VaultEditor({
                   />
                 ))}
             </>
+          ) : linked ? (
+            <p className="text-sm wrap-anywhere text-muted-foreground">
+              Linked to <bdi className="text-foreground">{linked.name}</bdi>.{" "}
+              {access.length > 0
+                ? "Bot access and automatic use come from this connection."
+                : "No bots have access to this connection."}
+            </p>
           ) : (
             <FieldEditor
               key={`${String(attempt)}-${String(itemType)}-${source}`}
@@ -497,7 +527,7 @@ export function VaultEditor({
               source={{ original: item, origin, provider }}
             />
           )}
-          {(type === "provider" || origin !== "") && (
+          {!linked && (
             <BotAccess
               bots={bots}
               selected={access}
@@ -521,7 +551,11 @@ export function VaultEditor({
               exact HTTPS site. If several accounts match, you choose.
               {schema.kind === "op" &&
                 inUse &&
-                " Auto also lets them use linked items on saved sites without approval."}{" "}
+                " Auto also lets them use linked items on saved sites without approval."}
+              {data.items.some(
+                (other) => other.provider === connection?.id && other.desktop,
+              ) &&
+                " They can type linked items that allow desktop typing into any app on computers they can use."}{" "}
               Site scripts can read values filled on the page.
             </p>
           ) : (
@@ -534,9 +568,9 @@ export function VaultEditor({
               </p>
             )
           )}
-          {type === "item" && origin !== "" && (
+          {type === "item" && (origin !== "" || access.length > 0) && (
             <>
-              {access.length > 0 && (
+              {access.length > 0 && !linked && (
                 <div className="flex min-w-0 flex-col gap-1">
                   <Choice
                     label="Approval"
@@ -546,7 +580,7 @@ export function VaultEditor({
                       setAuto(value === "auto");
                     }}
                   />
-                  {auto && (
+                  {auto && origin !== "" && (
                     <p className="text-sm text-warning">
                       With Computer use on Auto, selected bots can fill or
                       submit this item at{" "}
@@ -559,52 +593,70 @@ export function VaultEditor({
                   )}
                 </div>
               )}
-              <div className="flex min-w-0 flex-col gap-2">
-                <TextField
-                  label="Access expires"
-                  type="datetime-local"
-                  step="1"
-                  min="1970-01-02T00:00"
-                  max="9999-12-30T23:59:59"
-                  help={
-                    expiry === null
-                      ? "Local time. Blank means no expiry."
-                      : "Local time for all selected bots. Expiry doesn’t sign them out."
-                  }
-                  problem={null}
-                  value={
-                    typeof expiry === "string" ? expiry : localTime(expiry)
-                  }
-                  onChange={(event) => {
-                    setAuto(false);
-                    setExpiry(event.target.value || null);
-                  }}
-                />
-                {access.length > 0 && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        setAuto(false);
-                        setExpiry(Math.floor(Date.now() / 1000) + 3600);
-                      }}
-                    >
-                      One hour
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        setAuto(false);
-                        setExpiry(new Date().setHours(24, 0, 0, 0) / 1000);
-                      }}
-                    >
-                      Until midnight
-                    </Button>
-                  </div>
-                )}
-              </div>
+              {automatic && (
+                <div className="flex min-w-0 flex-col gap-1">
+                  <Checkbox
+                    label="Allow desktop typing"
+                    checked={desktop}
+                    onCheckedChange={setDesktop}
+                  />
+                  {desktop && (
+                    <p className="text-sm text-warning">
+                      Bots with access can type these values into any app on
+                      computers they can use, without asking. A bot can see a
+                      value typed into a visible field.
+                    </p>
+                  )}
+                </div>
+              )}
+              {!linked && (
+                <div className="flex min-w-0 flex-col gap-2">
+                  <TextField
+                    label="Access expires"
+                    type="datetime-local"
+                    step="1"
+                    min="1970-01-02T00:00"
+                    max="9999-12-30T23:59:59"
+                    help={
+                      expiry === null
+                        ? "Local time. Blank means no expiry."
+                        : "Local time for all selected bots. Expiry doesn’t sign them out."
+                    }
+                    problem={null}
+                    value={
+                      typeof expiry === "string" ? expiry : localTime(expiry)
+                    }
+                    onChange={(event) => {
+                      setAuto(false);
+                      setExpiry(event.target.value || null);
+                    }}
+                  />
+                  {access.length > 0 && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setAuto(false);
+                          setExpiry(Math.floor(Date.now() / 1000) + 3600);
+                        }}
+                      >
+                        One hour
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setAuto(false);
+                          setExpiry(new Date().setHours(24, 0, 0, 0) / 1000);
+                        }}
+                      >
+                        Until midnight
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
         </fieldset>
