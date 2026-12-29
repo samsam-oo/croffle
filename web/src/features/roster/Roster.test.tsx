@@ -1065,9 +1065,22 @@ describe("Roster organize", () => {
       wait(2000);
       await press(row("Archive Standup"));
       expect(noMatch()).toBeNull();
-      wait(60_000);
+      wait(5999);
       expect(screen.getByText("Archived Standup")).toBeInTheDocument();
       expect(row("Undo")).toBeEnabled();
+      wait(1);
+      expect(screen.queryByText("Archived Standup")).toBeNull();
+    });
+
+    it("dismisses the notice of an undone archive after three seconds", async () => {
+      show(vi.fn<ChangeTree>(() => Promise.resolve(30)));
+
+      await press(row("Archive Standup"));
+      await press(row("Undo"));
+      wait(2999);
+      expect(screen.getByText("Restored Standup")).toBeInTheDocument();
+      wait(1);
+      expect(screen.queryByText("Restored Standup")).toBeNull();
     });
   });
 });

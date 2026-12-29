@@ -90,6 +90,8 @@ import type { SearchPlace } from "./WorkspaceSearch";
 
 /** How long a notice stays that leaves nothing to do. */
 const BRIEF_MS = 3000;
+/** How long one with "Undo" stays; matches its strip in tokens.css. */
+const UNDO_MS = 6000;
 
 const NO_CHATS: ReadonlySet<number> = new Set();
 
@@ -147,10 +149,6 @@ function useRosterRooms(
 /** What the last change did, and how to take it back. */
 interface Outcome {
   readonly text: string;
-  /** Whether the notice goes by itself, after `BRIEF_MS`. */
-  readonly brief?: true;
-  /** Unique animation instance for the successful Organize notice. */
-  readonly progress?: number;
   readonly undo?: {
     readonly change: TreeChange;
     /** What to say once it is undone. */
@@ -473,8 +471,9 @@ const RosterList = memo(function RosterList({
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const organizedNotice = useRef(0);
-  const progressClock = useRef<{
+  /** Counts the notices: a new one starts its strip from the beginning. */
+  const [noticeId, setNoticeId] = useState(0);
+  const noticeClock = useRef<{
     readonly outcome: Outcome;
     remaining: number;
     startedAt: number;
@@ -484,26 +483,22 @@ const RosterList = memo(function RosterList({
   const [organizing, setOrganizing] = useState(false);
   const [undoing, setUndoing] = useState(false);
   const noticePaused =
-    outcome?.progress !== undefined &&
+    outcome !== null &&
     (hoveredNotice === outcome || focusedNotice === outcome || undoing);
   const [closed, setClosed] = useState<ReadonlySet<number>>(() => new Set());
 
-  useEffect(() => {
-    if (outcome?.brief !== true) return;
-    const timer = setTimeout(() => {
-      setOutcome((now) => (now === outcome ? null : now));
-    }, BRIEF_MS);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [outcome]);
+  const notify = (next: Outcome) => {
+    setOutcome(next);
+    setNoticeId((id) => id + 1);
+  };
 
   useEffect(() => {
-    if (outcome?.progress === undefined) return;
-    let clock = progressClock.current;
+    if (outcome === null) return;
+    let clock = noticeClock.current;
     if (clock?.outcome !== outcome) {
-      clock = { outcome, remaining: 6000, startedAt: 0 };
-      progressClock.current = clock;
+      const remaining = outcome.undo === undefined ? BRIEF_MS : UNDO_MS;
+      clock = { outcome, remaining, startedAt: 0 };
+      noticeClock.current = clock;
     }
     if (noticePaused) return;
     clock.startedAt = Date.now();
@@ -657,7 +652,7 @@ const RosterList = memo(function RosterList({
     setProblem(null);
     void changeTree(first, ...rest).then(
       () => {
-        if (then !== undefined) setOutcome(then);
+        if (then !== undefined) notify(then);
       },
       (error: unknown) => {
         leaving.current = null;
@@ -674,12 +669,11 @@ const RosterList = memo(function RosterList({
     void changeTree({ op: "organize" }).then(
       (id) => {
         setOrganizing(false);
-        setOutcome(
+        notify(
           id === 0
-            ? { text: "No related chats found", brief: true }
+            ? { text: "No related chats found" }
             : {
                 text: "Organized chats",
-                progress: ++organizedNotice.current,
                 undo: {
                   change: { op: "undo_organize", id },
                   done: "Organizing undone",
@@ -706,7 +700,7 @@ const RosterList = memo(function RosterList({
     void changeTree(change).then(
       () => {
         setUndoing(false);
-        setOutcome({ text: done });
+        notify({ text: done });
       },
       (error: unknown) => {
         setUndoing(false);
@@ -1600,14 +1594,13 @@ const RosterList = memo(function RosterList({
             <span title={outcome.text}>{outcome.text}</span>
           )}
         </p>
-        {outcome?.progress === undefined ? null : (
+        {outcome?.undo === undefined ? null : (
           <span
-            key={outcome.progress}
+            key={noticeId}
             aria-hidden="true"
             data-paused={noticePaused || undefined}
             className="
-              absolute inset-x-0 bottom-0 h-0.5 organized-notice-progress
-              bg-primary
+              absolute inset-x-0 bottom-0 h-0.5 undo-notice-progress bg-primary
             "
           />
         )}

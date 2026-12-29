@@ -1921,11 +1921,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   not connected, fails, or answers unusably; its error shows only when
   nothing changed (drafted, not owner-approved). The notice "No related
   chats found" goes away after three seconds (asked
-  for by the user, 2026-12-22); the successful Organize "Undo" notice has a
+  for by the user, 2026-12-22); every notice with "Undo" has a
   bottom progress strip that shrinks and disappears after six seconds,
-  pausing while hovered or focused so Undo is usable. Archive notices are
-  unchanged (proposed
-  [0126](docs/adr/0126-chat-list-and-live-viewer-controls.md)). Both jobs use one **helper model** per workspace,
+  pausing while hovered or focused so Undo is usable (proposed
+  [0126](docs/adr/0126-chat-list-and-live-viewer-controls.md); archive
+  notices too since the owner's direction of 2026-12-29). Both jobs use one **helper model** per workspace,
   Settings → General → Helper model (`GET`/`POST /api/ai/helper`, setting
   `ai.helper`): Automatic prefers a signed-in Codex account that offers
   Luna, then any signed-in account's default model; a chosen account is

@@ -1255,8 +1255,8 @@ like tabs, in an order you set and your devices share (proposed
 - **Archive** removes a private bot chat from the list and search
   without deleting it. Use the archive icon on its row or, on a phone
   or touch screen, "Archive" in "Actions for <title>". "Undo" in the
-  notice or Settings → Other → Archived chats brings it
-  back; until then it cannot be opened.
+  notice, shown for six seconds, or Settings → Other → Archived chats brings
+  it back; until then it cannot be opened.
   Archiving a folder hides its whole branch, including shared rooms,
   until you restore the folder. It doesn't close those rooms or hide
   them from anyone else.

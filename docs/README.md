@@ -84,9 +84,9 @@ below pins. Shared rooms can be moved into and out of any folder by
 hand. Organize keeps them in place relative to sibling chats after
 filing and never sends them to the helper. Undo also covers changes to
 order alone.
-The successful "Undo" notice has a bottom progress strip that shrinks and
-disappears after six seconds, paused on hover or focus; archive and no-match
-notice timing is unchanged.
+Every notice with "Undo", for Organize or an archived item, has a bottom
+progress strip that shrinks and disappears after six seconds; the other
+notices go after three. Hover or focus pauses both.
 The chat-list actions are Organize, New folder, and Chat list options,
 and group chats in which the lead answers, and can bring in other
 members without a mention, or every

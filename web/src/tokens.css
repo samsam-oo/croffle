@@ -2722,8 +2722,8 @@
     }
   }
 }
-@utility organized-notice-progress {
-  animation: organized-notice-countdown 6s linear forwards;
+@utility undo-notice-progress {
+  animation: undo-notice-countdown 6s linear forwards;
   transform-origin: left;
 }
 
@@ -2732,11 +2732,11 @@
   animation: none;
 }
 
-.organized-notice-progress[data-paused="true"] {
+.undo-notice-progress[data-paused="true"] {
   animation-play-state: paused;
 }
 
-@keyframes organized-notice-countdown {
+@keyframes undo-notice-countdown {
   to {
     transform: scaleX(0);
   }
