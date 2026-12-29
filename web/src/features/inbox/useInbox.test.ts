@@ -152,7 +152,7 @@ describe("Inbox", () => {
     ]);
   });
 
-  it("announces a new secure form without a chat or quick action, never a replay", async () => {
+  it("accepts a sent private value only without a destination of its own", async () => {
     const dispatch: Item = {
       ...reply,
       kind: "vault",
@@ -166,29 +166,39 @@ describe("Inbox", () => {
       chat: null,
       unread: 1,
     };
-    const earlier = { ...dispatch, id: "vault:1" };
-    const fetch = server()
+    const fetch = server().mockResolvedValueOnce(response([dispatch]));
+    expect((await load(key, null))?.items).toEqual([dispatch]);
+    for (const change of [
+      { session: "12" },
+      { target },
+      { room },
+      { pending: true },
+      { id: reply.id },
+    ]) {
+      fetch.mockResolvedValueOnce(response([{ ...dispatch, ...change }]));
+      await expect(load(key, null)).rejects.toMatchObject({ code: "invalid" });
+    }
+  });
+
+  it("announces a new friend request without a chat, never a replay", async () => {
+    const request: Item = {
+      ...mention,
+      kind: "friend",
+      id: "friend:2",
+      room: null,
+      pending: true,
+    };
+    const earlier = { ...request, id: "friend:1" };
+    server()
       .mockResolvedValueOnce(response([earlier]))
-      .mockResolvedValueOnce(response([dispatch, earlier]));
+      .mockResolvedValueOnce(response([request, earlier]));
     const alert = vi.fn();
     const unsubscribe = subscribeInboxNotifications(alert);
     try {
       const { result } = renderHook(() => useInbox(engine, "chat:12"));
       await tick(15_000);
-      expect(result.current.items).toEqual([dispatch, earlier]);
-      expect(alert).toHaveBeenCalledExactlyOnceWith(key, dispatch.id, null);
-      for (const change of [
-        { session: "12" },
-        { target },
-        { room },
-        { pending: true },
-        { id: reply.id },
-      ]) {
-        fetch.mockResolvedValueOnce(response([{ ...dispatch, ...change }]));
-        await expect(load(key, null)).rejects.toMatchObject({
-          code: "invalid",
-        });
-      }
+      expect(result.current.items).toEqual([request, earlier]);
+      expect(alert).toHaveBeenCalledExactlyOnceWith(key, request.id, null);
     } finally {
       unsubscribe();
     }

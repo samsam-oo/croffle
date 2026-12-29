@@ -171,20 +171,20 @@ async fn vault_dispatches_are_private_to_the_workspace_and_age_out_without_chat_
     );
     member.read(INBOX).await.assert_json(200, r#"{"items":[]}"#);
     let preview = json!({"item":dispatch["id"]});
-    let path = "/api/notifications/preview";
-    assert_eq!(owner.post(path, &preview).await["session_id"], "inbox");
-    let denied = support::request_with_body(
-        member.addr,
-        "POST",
-        path,
-        &[
-            "Content-Type: application/json",
-            &format!("Authorization: Bearer {}", member.key),
-        ],
-        &preview.to_string(),
-    )
-    .await;
-    assert_eq!(denied.status, 400);
+    for device in [&owner, &member] {
+        let denied = support::request_with_body(
+            device.addr,
+            "POST",
+            "/api/notifications/preview",
+            &[
+                "Content-Type: application/json",
+                &format!("Authorization: Bearer {}", device.key),
+            ],
+            &preview.to_string(),
+        )
+        .await;
+        assert_eq!(denied.status, 400);
+    }
     owner.post(INBOX, &json!({"read":[dispatch["id"]]})).await;
     let read = owner.read(INBOX).await;
     assert_eq!(only(&read)["read"], true);

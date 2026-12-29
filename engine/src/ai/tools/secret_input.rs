@@ -1542,7 +1542,7 @@ async fn submit(
         | Permission::Approved { .. }
         | Permission::Interactive { remember: None, .. } => {}
     }
-    // Roll back the use alert if the turn ended, the grant expired or
+    // Roll back the use notice if the turn ended, the grant expired or
     // the browser couldn't accept the request.
     let position = vault::dispatch(&mut tx, bot, &form.origin, automatic).await?;
     if form.caller.lock_turn(&mut tx).await? != source {
@@ -1568,7 +1568,7 @@ async fn submit(
     )?;
     // The socket task can outlive the turn. Its authorization must, too:
     // hold the locks until the entire call is written, and only then
-    // commit its alert. Never wait for the browser response with a DB lock.
+    // commit its notice. Never wait for the browser response with a DB lock.
     tokio::spawn(async move {
         sent.await.map_err(|_| Fault::Unavailable)?;
         tx.commit().await.map_err(Fault::from)

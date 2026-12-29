@@ -635,7 +635,7 @@ pub(crate) async fn audit(
 }
 
 /// The authorization transaction records dispatch before waiting on the
-/// browser. Cancellation or an ambiguous result must not erase the alert.
+/// browser. Cancellation or an ambiguous result must not erase the notice.
 pub(crate) async fn dispatch(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
@@ -646,7 +646,7 @@ pub(crate) async fn dispatch(
 }
 
 /// Records values without secrets that a bot gets to read itself. Nothing is
-/// dispatched, so it raises no alert.
+/// dispatched, so it is not in the Inbox.
 pub(crate) async fn record_read(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
