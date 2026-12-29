@@ -92,7 +92,7 @@ describe("TreeDialogs", () => {
     await user.type(name, " Q3 ");
     await user.click(create);
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Too many changes at once",
+      "Too many changes",
     );
     expect(name).toHaveValue(" Q3 ");
     expect(onClose).not.toHaveBeenCalled();

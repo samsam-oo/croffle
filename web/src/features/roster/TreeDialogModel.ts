@@ -26,16 +26,16 @@ export function changeProblem(error: unknown): string {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 400:
-        return "The engine refused this change. Check the name (it must not contain secrets such as keys or passwords) and try again.";
+        return "The engine refused this. Remove any keys or passwords from the name.";
       case 401:
       case 403:
         return "This device may not change chats. Pair it again and retry.";
       case 404:
-        return "This item no longer exists. It may have been changed on another device.";
+        return "This item no longer exists.";
       case 409:
-        return "This no longer fits where it was going. The list may have changed on another device; check it and try again.";
+        return "The list may have changed. Check it and try again.";
       case 429:
-        return "Too many changes at once. Wait a moment and try again.";
+        return "Too many changes. Wait a moment and try again.";
     }
   }
   return "Could not save the change. Check the connection and try again.";
@@ -50,9 +50,9 @@ export function organizeProblem(error: unknown): string {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 409:
-        return "No clearly related chats were found without AI, and the helper model has no connected account. Check Helper model in Settings > General and try again.";
+        return "No account connected. Check Helper model in Settings > General.";
       case 503:
-        return "The chats could not be organized. Nothing was changed; try again later. If this keeps happening, check Helper model in Settings > General.";
+        return "Could not organize chats. Check Helper model in Settings > General.";
     }
   }
   return changeProblem(error);
@@ -61,6 +61,6 @@ export function organizeProblem(error: unknown): string {
 /** A short reason why an Organize was not undone. */
 export function undoProblem(error: unknown): string {
   return error instanceof RequestError && error.status === 409
-    ? "This can no longer be undone. The chats changed since, or it was too long ago."
+    ? "This can no longer be undone."
     : changeProblem(error);
 }

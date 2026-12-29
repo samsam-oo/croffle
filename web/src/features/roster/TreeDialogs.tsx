@@ -1,18 +1,6 @@
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type ReactNode,
-  type SubmitEvent,
-} from "react";
+import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 
-import {
-  MAX_TITLE_CHARS,
-  type ChatTree,
-  type Engine,
-  type TreeChange,
-} from "../connection";
+import type { ChatTree, Engine, TreeChange } from "../connection";
 import { useWide } from "../shell/useWide";
 import {
   Button,
@@ -82,21 +70,18 @@ function useChange(engine: Pick<Engine, "changeTree">) {
 function TitleField({
   label,
   value,
-  hint,
   creation,
   problem,
   onChange,
 }: {
   readonly label: string;
   readonly value: string;
-  readonly hint?: string | undefined;
   readonly creation?: boolean;
   readonly problem: string | null;
   readonly onChange: (value: string) => void;
 }) {
   const fieldId = useId();
-  const hintId = useId();
-  const note = problem ?? hint;
+  const problemId = useId();
   return (
     <div className="flex flex-col gap-2">
       <label
@@ -114,20 +99,14 @@ function TitleField({
         value={value}
         autoComplete="off"
         aria-invalid={problem === null ? undefined : true}
-        aria-describedby={note === undefined ? undefined : hintId}
+        aria-describedby={problem === null ? undefined : problemId}
         onChange={(event) => {
           onChange(event.target.value);
         }}
       />
-      {note === undefined ? null : (
-        <p
-          id={hintId}
-          className={cn(
-            "text-xs",
-            problem === null ? "text-muted-foreground" : "text-destructive",
-          )}
-        >
-          {note}
+      {problem === null ? null : (
+        <p id={problemId} className="text-xs text-destructive">
+          {problem}
         </p>
       )}
     </div>
@@ -182,21 +161,6 @@ function Footer({
   );
 }
 
-function Header({
-  title,
-  children,
-}: {
-  readonly title: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <DialogHeader>
-      <DialogTitle>{title}</DialogTitle>
-      <DialogDescription>{children}</DialogDescription>
-    </DialogHeader>
-  );
-}
-
 /** Shown when the item a dialog is about no longer exists. */
 function Gone({
   title,
@@ -206,14 +170,17 @@ function Gone({
   readonly text: string;
 }) {
   return (
-    <>
-      <Header title={title}>{text}</Header>
+    <DialogContent>
+      <DialogHeader>
+        <DialogTitle>{title}</DialogTitle>
+        <DialogDescription>{text}</DialogDescription>
+      </DialogHeader>
       <DialogFooter>
         <DialogClose asChild>
           <Button variant="secondary">Close</Button>
         </DialogClose>
       </DialogFooter>
-    </>
+    </DialogContent>
   );
 }
 
@@ -242,13 +209,11 @@ function FolderForm({
     <CreationDialogContent
       wide={wide}
       onDismiss={onClose}
+      aria-describedby={undefined}
       aria-busy={pending || undefined}
     >
       <DialogHeader>
         <DialogTitle className="max-lg:text-xl">New folder</DialogTitle>
-        <DialogDescription className="max-lg:text-base">
-          Drag bot chats into it.
-        </DialogDescription>
       </DialogHeader>
       <form
         noValidate
@@ -311,15 +276,14 @@ function RenameForm({
   };
 
   return (
-    <>
-      <Header title={`Rename ${kind}`}>
-        The new name shows on every device.
-      </Header>
+    <DialogContent aria-describedby={undefined}>
+      <DialogHeader>
+        <DialogTitle>Rename {kind}</DialogTitle>
+      </DialogHeader>
       <form noValidate onSubmit={submit} className="flex flex-col gap-5">
         <TitleField
           label={kind === "chat" ? "Chat name" : "Folder name"}
           value={title}
-          hint={`Up to ${String(MAX_TITLE_CHARS)} characters.`}
           problem={problem}
           onChange={(next) => {
             setTitle(next);
@@ -328,11 +292,11 @@ function RenameForm({
         />
         <Footer failure={failure} pending={pending} submit="Rename" />
       </form>
-    </>
+    </DialogContent>
   );
 }
 
-function RenameBody({
+function RenameDialog({
   dialog,
   engine,
   tree,
@@ -386,9 +350,7 @@ export function TreeDialogs(props: {
       {props.dialog.op === "folder" ? (
         <FolderForm engine={props.engine} onClose={props.onClose} />
       ) : (
-        <DialogContent>
-          <RenameBody {...props} dialog={props.dialog} />
-        </DialogContent>
+        <RenameDialog {...props} dialog={props.dialog} />
       )}
     </Dialog>
   );

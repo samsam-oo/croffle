@@ -942,8 +942,8 @@ describe("Roster organize", () => {
   });
 
   it.each([
-    [409, "conflict", "the helper model has no connected account"],
-    [503, "unavailable", "Nothing was changed; try again later."],
+    [409, "conflict", "No account connected"],
+    [503, "unavailable", "Could not organize"],
   ])(
     "says why nothing was organized on %i, and asks again before a retry",
     async (status, code, reason) => {
