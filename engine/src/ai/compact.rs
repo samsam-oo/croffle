@@ -200,6 +200,12 @@ impl Resume {
         !self.app && self.pending.is_some()
     }
 
+    /// Whether a compacted session waits for the user's next message, so that
+    /// no other turn has been part of it since.
+    pub(super) fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn remote(&self, recovering: bool) -> Option<&str> {
         if recovering || self.detached() || self.pending.as_deref() == Some("fold") {
             None

@@ -75,7 +75,7 @@
 //! negated version of the chat's notes once it has any, and by [`SKILLS`]
 //! when the session received a non-empty index.
 //!
-//! A group turn gets the memory skill followed by the group guidance
+//! A group turn, a guest's included, gets the memory skill followed by the group guidance
 //! (`group::GUIDE`).
 
 use std::borrow::Cow;

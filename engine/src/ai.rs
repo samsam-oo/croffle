@@ -478,10 +478,11 @@ struct Settings {
 enum Source {
     /// A direct chat: the bot's own SOUL, MEMORY, skill index, and service
     /// names, the shared USER, and the chat's own notes, with a stored
-    /// provider session per account.
+    /// provider session per account. Only for the chat's own bot.
     Direct(context::Context),
-    /// A group chat ([`group`]): the room's context and the bot's skill
-    /// index and service names, in a new provider session every time.
+    /// A group chat, or any chat for a guest ([`group`]): the room's context
+    /// and the bot's skill index and service names, in a new provider session
+    /// every time.
     Group(group::Room),
     /// A channel prompt with caller-supplied context and a fresh provider session.
     Channel,
@@ -644,17 +645,18 @@ impl Ai {
         if prompt.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
         }
-        let members = group::members(pool, session).await?;
-        // A group turn answers as one of its participants, in a provider
-        // session of its own. Read once, so every attempt of the turn gets
-        // the same revision.
-        let source = if members.is_empty() {
-            self.compaction.cancel(session);
-            Source::Direct(context::Context::load(pool, bot, session).await?)
-        } else if !members.contains(&bot) {
-            return Err(Fault::Invalid);
-        } else {
-            Source::Group(group::Room::load(pool, bot, session, &members, prompt).await?)
+        // A group turn answers as one of its participants and a guest's as
+        // none, in a provider session of its own. Read once, so every attempt
+        // of the turn gets the same revision.
+        let source = match group::Chat::load(pool, session).await? {
+            Some(chat) if chat.group || !chat.bots.contains(&bot) => {
+                Source::Group(group::Room::load(pool, bot, session, &chat, prompt).await?)
+            }
+            // The checks of an unknown session stay with the caller.
+            _ => {
+                self.compaction.cancel(session);
+                Source::Direct(context::Context::load(pool, bot, session).await?)
+            }
         };
         // Only the user's own turns in the app can ask. Only private
         // direct chats get this bot's saved answers.

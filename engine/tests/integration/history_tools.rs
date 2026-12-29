@@ -922,7 +922,7 @@ async fn concurrent_group_replies_are_paired_by_bot() {
     setup.turn = setup.say(lead, "ai_started", &current.to_string()).await;
     let third_turn = setup.say(third, "ai_started", &current.to_string()).await;
     setup.say(third, "ai_delta", "bravo third stream").await;
-    // A turn whose `ai_started` names a bot outside the group.
+    // A turn of a guest, a bot outside the group the message named.
     let stray = setup.say(fourth, "ai_started", &current.to_string()).await;
     let late_part = setup.say(second, "assistant_part", "BRAVO 늦은 ").await;
     let late = setup.say(second, "assistant", "bravo late").await;
@@ -1001,9 +1001,14 @@ async fn concurrent_group_replies_are_paired_by_bot() {
             "{bot} {turn}"
         );
     }
-    // A bot outside the group never acts, even in a live turn naming it.
+    // A guest reads the group like a member, but only in its own turn.
+    let found = setup
+        .call_as(fourth, stray, search.clone())
+        .await
+        .expect("a guest's turn");
+    assert_eq!(hits(&found), [assistant(charlie)]);
     assert_eq!(
-        setup.call_as(fourth, stray, search.clone()).await,
+        setup.call_as(fourth, third_turn, search.clone()).await,
         Err(Fault::Conflict)
     );
     // One cancellation stops the whole batch.
