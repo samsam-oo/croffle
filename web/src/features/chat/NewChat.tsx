@@ -38,6 +38,9 @@ import {
 } from "./useNewChat";
 import { UserMessage } from "./UserMessage";
 
+/** With `replace` it takes the page's place instead of a step for Back. */
+type Choose = (to: Recipients, mode?: "replace") => void;
+
 interface BotDraft {
   readonly engine: Engine;
   readonly draft: NewChatDraft;
@@ -67,6 +70,7 @@ function Draft({
   wide,
   busy,
   onPick,
+  onChoose,
 }: BotDraft & {
   readonly lead: Bot;
   readonly labels: ReadonlyMap<number, string>;
@@ -76,6 +80,7 @@ function Draft({
   readonly busy: boolean;
   /** Chooses whom it is to, from `initial` on. */
   readonly onPick: (opener: HTMLButtonElement, initial: Recipients) => void;
+  readonly onChoose: Choose;
 }) {
   const headingId = useId();
   const profiles = useContext(ProfileContext);
@@ -99,6 +104,21 @@ function Draft({
     ai,
     models: to.length > 1 || other !== undefined ? undefined : models,
   });
+
+  // The bot Tab changed it to last, for the status below.
+  const [stepped, setStepped] = useState<number | null>(null);
+  // Through my own bots in the order the picker lists them.
+  const step =
+    to.length === 1 && bots.length > 1 && !busy
+      ? (by: 1 | -1) => {
+          const at = bots.findIndex(({ id }) => id === lead.id);
+          const next = bots[(at + by + bots.length) % bots.length];
+          if (next !== undefined) {
+            setStepped(next.id);
+            onChoose([next.id], "replace");
+          }
+        }
+      : undefined;
 
   const names = namesOf(to, labels);
   const shownNames = <PlainText text={names} strict />;
@@ -186,6 +206,9 @@ function Draft({
               lead="To"
               avatar={avatar}
               title={shownNames}
+              tooltip={
+                step === undefined ? undefined : "Tab while writing: next bot"
+              }
               popup
               disabled={sending || busy}
               onClick={chooseBots}
@@ -287,6 +310,7 @@ function Draft({
             modelRow={!wide}
             override={chatAi.override}
             onRecipient={setAddressed}
+            onStep={step}
             autoFocus={autoFocus}
             large={!wide && !sending}
             onSend={(text, override) => {
@@ -295,7 +319,11 @@ function Draft({
             sending={sending}
           />
           <p role="status" className="sr-only">
-            {sending ? "Starting the chat…" : null}
+            {sending
+              ? "Starting the chat…"
+              : stepped === lead.id
+                ? `To ${names}`
+                : null}
           </p>
         </div>
       </div>
@@ -387,7 +415,7 @@ export function NewChat({
   readonly people: PeopleApi | null;
   readonly navigation: ReactNode;
   readonly wide: boolean;
-  readonly onChoose: (to: Recipients) => void;
+  readonly onChoose: Choose;
 }) {
   const { engine, to } = local;
   const { bots } = engine;
@@ -456,6 +484,7 @@ export function NewChat({
         navigation={navigation}
         wide={wide}
         busy={busy}
+        onChoose={onChoose}
         onPick={(button, initial) => {
           opener.current = button;
           setPicker({ original: to, initial });

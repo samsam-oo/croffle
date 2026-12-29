@@ -1454,10 +1454,10 @@ export function Workspace({
     }
   });
 
-  /** Makes the new chat to `next`, on a page of its own. */
-  const chooseNew = (next: Recipients) => {
+  /** Makes the new chat to `next`, on a page of its own unless it replaces. */
+  const chooseNew = (next: Recipients, mode?: "replace") => {
     newChat.choose(next);
-    navigate("chat", newChatPage(next));
+    navigate("chat", newChatPage(next), mode);
   };
   /**
    * Who a new chat is to unless something chose already: everyone in the chat
@@ -2209,9 +2209,9 @@ export function Workspace({
                     navigation={back}
                     wide={wide}
                     autoFocus={asked > 0}
-                    onChoose={(next) => {
+                    onChoose={(next, mode) => {
                       newBot.forget();
-                      chooseNew(next);
+                      chooseNew(next, mode);
                     }}
                   />
                 </PaneContent>

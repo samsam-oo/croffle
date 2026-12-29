@@ -6430,6 +6430,75 @@ describe("the page in the address", () => {
       );
     });
 
+    it("steps through the bots on Tab with the text and caret kept and no entry added", async () => {
+      const user = userEvent.setup();
+      const { changeTree } = pendingChange();
+      fake.set(trioEngine({ changeTree }));
+      openAt("/chats/21");
+      const composer = messageField();
+      composer.focus();
+      await user.tab();
+      expect(composer).not.toHaveFocus();
+      expect(address()).toBe("/chats/21");
+
+      await startNew(user);
+      const start = address();
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Message",
+      });
+      await user.type(field, "for later");
+      field.setSelectionRange(3, 3);
+      const pushed = vi.spyOn(window.history, "pushState");
+
+      await user.keyboard("{Tab}");
+      const next = address();
+      expect(next).not.toBe(start);
+      expect(messageField()).toBe(field);
+      expect(field).toHaveFocus();
+      expect(field).toHaveValue("for later");
+      expect(field.selectionStart).toBe(3);
+      expect(field.selectionEnd).toBe(3);
+      const announced = within(newChat() ?? document.body).getByRole("status");
+      expect(recipients(announced.textContent.slice(3))).toBeEnabled();
+
+      await user.keyboard("{Tab}{Tab}");
+      expect(address()).toBe(start);
+      await user.keyboard("{Shift>}{Tab}{Tab}{/Shift}");
+      expect(address()).toBe(next);
+      expect(pushed).not.toHaveBeenCalled();
+
+      await user.keyboard("{Enter}");
+      expect(changeTree).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          op: "chat",
+          bot_id: Number(next.split("=")[1]),
+          members: [],
+        }),
+      );
+      await travel(-1);
+      expect(address()).toBe("/chats/21");
+    });
+
+    it("keeps the attached image when Tab changes the bot", async () => {
+      const user = userEvent.setup();
+      fake.set(trioEngine({ uploadImage: vi.fn() }));
+      openAt("/chats/new?bots=1");
+      const bytes = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1];
+      const picture = new File([Uint8Array.from(bytes)], "a.png", {
+        type: "image/png",
+      });
+      const chooser =
+        document.querySelector<HTMLInputElement>("input[type=file]");
+      await user.upload(chooser ?? document.body, picture);
+      const remove = { name: "Remove image 1" };
+      await screen.findByRole("button", remove);
+      expect(messageField()).toHaveFocus();
+
+      await user.keyboard("{Tab}");
+      expect(address()).toBe("/chats/new?bots=2");
+      expect(screen.getByRole("button", remove)).toBeEnabled();
+    });
+
     it("names the bots of the group it is started from, or of the draft that waits", async () => {
       const user = userEvent.setup();
       const pushed = vi.spyOn(window.history, "pushState");

@@ -97,6 +97,7 @@ export function HeadingPill({
   status,
   hint,
   opens,
+  tooltip,
   popup,
   disabled = false,
   onClick,
@@ -112,6 +113,7 @@ export function HeadingPill({
    * technology only. */
   readonly hint?: string;
   readonly opens?: string;
+  readonly tooltip?: string | undefined;
   /** It opens a dialog, not a page. */
   readonly popup?: boolean;
   readonly disabled?: boolean;
@@ -154,6 +156,7 @@ export function HeadingPill({
       ref={ref}
       variant="ghost"
       size="sm"
+      title={tooltip}
       aria-haspopup={popup ? "dialog" : undefined}
       disabled={disabled}
       onClick={(event) => {

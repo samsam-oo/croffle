@@ -173,6 +173,10 @@ export interface ComposerHandle {
  * A leading slash offers commands in the same list. Enter, Tab or a press
  * fills in the command without sending. A complete local command instead
  * opens its controls on Enter.
+ * With `onStep`, Tab and Shift+Tab step through the bots instead of moving
+ * focus, unless suggestions or the formatting tools are open. Escape, when
+ * nothing else takes it, gives Tab back until the field is typed in or
+ * focused again, so the keyboard is never held in the field.
  * Stop ends every reply of the open batch, and says so while several are
  * open. Unsent drafts
  * outlive the chat in `drafts`, one per session, for as long as the page.
@@ -202,6 +206,7 @@ export function Composer({
   contextAccounts,
   override,
   onRecipient,
+  onStep,
   autoFocus = false,
   unsent = false,
   large = false,
@@ -254,6 +259,11 @@ export function Composer({
    * leading mention names, else `bot`; null while it is to several.
    */
   readonly onRecipient?: ((id: number | null) => void) | undefined;
+  /**
+   * Changes the bot a new chat is to, to the next (1) or previous (-1) one.
+   * Without it Tab moves focus, as in any field.
+   */
+  readonly onStep?: ((by: 1 | -1) => void) | undefined;
   /** Focuses the field as it appears, for a chat just created to write in. */
   readonly autoFocus?: boolean;
   /** The draft it opens with was refused by the engine: the field says so. */
@@ -462,6 +472,7 @@ export function Composer({
     onEnter: () => {
       send();
     },
+    onStep,
   });
   const { options } = field;
   const commands =
@@ -686,6 +697,12 @@ export function Composer({
       inline={large}
     >
       {hint}
+      {onStep === undefined || alerting ? null : (
+        <span className="sr-only">
+          {" "}
+          Tab for the next bot, Escape then Tab to leave.
+        </span>
+      )}
     </FieldHint>
   );
 

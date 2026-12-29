@@ -9,7 +9,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { composes, type Anchor } from "../../ui";
+import { composes, modalOpen, type Anchor } from "../../ui";
 import { format, type Format } from "./format";
 import { shortcutFormat } from "./FormatTools";
 
@@ -111,6 +111,7 @@ export function useMessageField<T>({
   complete,
   nameOf,
   onEnter,
+  onStep,
 }: {
   /** Whose draft it is; what is open for another one's is let go. */
   readonly chat: bigint | string;
@@ -135,6 +136,8 @@ export function useMessageField<T>({
   /** Tells an option from the others. */
   readonly nameOf: (target: T) => string;
   readonly onEnter: () => void;
+  /** What Tab does (1), and Shift+Tab (-1), instead of moving focus. */
+  readonly onStep?: ((by: 1 | -1) => void) | undefined;
 }): MessageFieldView<T> {
   const fieldId = useId();
   const toolsId = useId();
@@ -142,17 +145,21 @@ export function useMessageField<T>({
   const input = useRef<HTMLTextAreaElement>(null);
   /** The kind of pointer that last pressed the field. */
   const pointer = useRef("");
+  /** Escape gave Tab back to moving focus. */
+  const leaving = useRef(false);
   /**
    * Safari may report compositionend before the Enter keydown that confirmed
    * it. Chromium can report the confirming Enter as composing, followed by a
    * normal Enter keydown or only its keyup. A normal keydown may follow an
-   * Escape the input method took, at `escapedAt`, just as closely.
+   * Escape the input method took, at `escapedAt`, just as closely. A Tab that
+   * finishes a syllable steps by `pendingStep` once, by either way as well.
    */
   const composition = useRef({
     active: false,
     keyed: false,
     endedAt: Number.NEGATIVE_INFINITY,
     pendingChat: null as bigint | string | null,
+    pendingStep: null as 1 | -1 | null,
     escapedAt: Number.NEGATIVE_INFINITY,
   });
   // The open formatting tools; they belong to one chat's draft.
@@ -273,6 +280,9 @@ export function useMessageField<T>({
       !event.repeat
         ? chat
         : null;
+    if (!event.repeat) {
+      ime.pendingStep = null;
+    }
     if (composingKey) {
       ime.keyed = true;
     }
@@ -305,8 +315,27 @@ export function useMessageField<T>({
       }
       return;
     }
-    // Never take a key from an input method's composition.
+    const steps =
+      // An input method can hide the key's name.
+      (event.key === "Tab" || event.code === "Tab") &&
+      onStep !== undefined &&
+      options === null &&
+      !leaving.current &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !toolsOpen &&
+      !busy &&
+      !modalOpen();
+    // Never take a key from an input method's composition. Only keep Tab from
+    // moving focus: once it has finished the text, it steps.
     if (imeKey || ime.active) {
+      if (steps) {
+        event.preventDefault();
+        if (!event.repeat) {
+          ime.pendingStep = event.shiftKey ? -1 : 1;
+        }
+      }
       return;
     }
     if (options !== null) {
@@ -341,6 +370,14 @@ export function useMessageField<T>({
         onActive((active + step) % count);
         return;
       }
+    } else if (event.key === "Escape") {
+      leaving.current ||= !confirming;
+    } else if (steps) {
+      event.preventDefault();
+      if (!confirming && !event.repeat) {
+        onStep(event.shiftKey ? -1 : 1);
+      }
+      return;
     }
     // Enter that confirms the input method's text only confirms it, without
     // a new line; the next Enter sends.
@@ -384,7 +421,7 @@ export function useMessageField<T>({
     },
     onKeyUp: (event) => {
       const ime = composition.current;
-      const { pendingChat } = ime;
+      const { pendingChat, pendingStep } = ime;
       ime.keyed = false;
       ime.endedAt = Number.NEGATIVE_INFINITY;
       ime.pendingChat = null;
@@ -397,15 +434,26 @@ export function useMessageField<T>({
       ) {
         activateEnter();
       }
+      if (event.key === "Tab") {
+        ime.pendingStep = null;
+        // Still composing, the input method used it for itself.
+        if (!ime.active && pendingStep !== null) {
+          onStep?.(pendingStep);
+        }
+      }
     },
     onChange: (event) => {
+      leaving.current = false;
       onText(event.currentTarget.value);
       setTools(null);
       setDismissed(false);
       follow(event.currentTarget);
     },
     onSelect: onCaret,
-    onFocus: onCaret,
+    onFocus: (event) => {
+      leaving.current = false;
+      onCaret(event);
+    },
     onKeyDown,
     onPointerDown: (event) => {
       pointer.current = event.pointerType;

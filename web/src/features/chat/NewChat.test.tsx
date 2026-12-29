@@ -1061,6 +1061,137 @@ describe("New chat with friends", () => {
   });
 });
 
+describe("Tab in the message of a new chat", () => {
+  const owl: Bot = { id: 3, name: "Owl", sessionId: 13n };
+  const trio = [mine, atlas, owl];
+
+  function writing(...args: Parameters<typeof setup>) {
+    const page = setup(...args);
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Message",
+    });
+    field.focus();
+    return { ...page, field };
+  }
+
+  it.each([
+    { from: 1, keys: "{Tab}", to: 2 },
+    { from: 3, keys: "{Tab}", to: 1 },
+    { from: 2, keys: "{Shift>}{Tab}{/Shift}", to: 1 },
+    { from: 1, keys: "{Shift>}{Tab}{/Shift}", to: 3 },
+  ])("goes from bot $from to bot $to on $keys", async ({ from, keys, to }) => {
+    const { user, field, choose } = writing(trio, true, [from]);
+    await user.keyboard(keys);
+    expect(choose).toHaveBeenCalledExactlyOnceWith([to], "replace");
+    expect(field).toHaveFocus();
+  });
+
+  it.each([
+    { what: "the only bot", bots: [mine], to: [1] },
+    { what: "several recipients", bots: trio, to: [1, 2] },
+  ])("moves focus with $what", async ({ bots, to }) => {
+    const { user, field, choose } = writing(bots, true, to);
+    await user.keyboard("hi{Tab}");
+    expect(field).not.toHaveFocus();
+    expect(choose).not.toHaveBeenCalled();
+  });
+
+  it("fills in the suggested command first", async () => {
+    const { user, field, choose } = writing(trio, true, [1]);
+    await user.keyboard("/w{Tab}");
+    expect(field).toHaveValue("/write ");
+    expect(choose).not.toHaveBeenCalled();
+  });
+
+  it("moves focus as before while the bots to mention are listed", async () => {
+    const { user, field, choose } = writing(trio, true, [1]);
+    await user.keyboard("@at");
+    expect(screen.getByRole("listbox", { name: "Bots" })).toBeVisible();
+    await user.keyboard("{Tab}");
+    expect(field).not.toHaveFocus();
+    expect(choose).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { what: "only its release follows", again: false },
+    { what: "a plain Tab follows", again: true },
+  ])("steps once after Tab finished a syllable, when $what", ({ again }) => {
+    const { field, choose } = writing(trio, true, [1]);
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "안녕" } });
+    // Not prevented, it would move focus to Send.
+    expect(
+      fireEvent.keyDown(field, {
+        key: "Process",
+        code: "Tab",
+        keyCode: 229,
+        isComposing: true,
+      }),
+    ).toBe(false);
+    expect(choose).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(field, { data: "녕" });
+    if (again) {
+      fireEvent.keyDown(field, { key: "Tab" });
+    }
+    fireEvent.keyUp(field, { key: "Tab" });
+    expect(choose).toHaveBeenCalledOnce();
+    expect(field).toHaveValue("안녕");
+  });
+
+  it("leaves Tab to an input method that goes on composing, and with another modifier to the browser", () => {
+    const { field, choose } = writing(trio, true, [1]);
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "かな" } });
+    fireEvent.keyDown(field, { key: "Tab", isComposing: true });
+    fireEvent.keyUp(field, { key: "Tab", isComposing: true });
+    fireEvent.compositionEnd(field, { data: "かな" });
+    fireEvent.keyUp(field, { key: "Enter" });
+    expect(choose).not.toHaveBeenCalled();
+    for (const press of [
+      { ctrlKey: true },
+      { altKey: true },
+      { metaKey: true },
+    ]) {
+      expect(fireEvent.keyDown(field, { key: "Tab", ...press })).toBe(true);
+    }
+    expect(choose).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { key: "Tab" });
+    expect(choose).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    "moves focus after Escape, backwards: %s, until the field is focused again",
+    async (shift) => {
+      const { user, field, choose } = writing(trio, true, [1]);
+      await user.keyboard("{Escape}");
+      await user.tab({ shift });
+      expect(field).not.toHaveFocus();
+      expect(choose).not.toHaveBeenCalled();
+      await user.click(field);
+      await user.keyboard("{Tab}");
+      expect(choose).toHaveBeenCalledOnce();
+      expect(field).toHaveFocus();
+    },
+  );
+
+  it("changes the bot again once something is typed after Escape", async () => {
+    const { user, field, choose } = writing(trio, true, [1]);
+    await user.keyboard("{Escape}a{Tab}");
+    expect(choose).toHaveBeenCalledOnce();
+    expect(field).toHaveFocus();
+  });
+
+  it("needs a second Escape where the first closes the suggestions", async () => {
+    const { user, field, choose } = writing(trio, true, [1]);
+    await user.keyboard("/w{Escape}{Tab}");
+    expect(choose).toHaveBeenCalledOnce();
+    expect(field).toHaveFocus();
+    await user.keyboard("{Escape}{Tab}");
+    expect(choose).toHaveBeenCalledOnce();
+    expect(field).not.toHaveFocus();
+  });
+});
+
 describe("New chat with a guest in its first message", () => {
   it("starts the chat with its own bot and the mention, without a model", async () => {
     const { user, send } = setup([mine, atlas], true, [mine.id]);
