@@ -192,6 +192,7 @@ export function usePeople(
     rooms.data,
     social.data,
     exposed && !archived ? opened : null,
+    engine,
   );
   const [pendingWrite, setPendingWrite] = useState<{
     sendingTo: string | null;

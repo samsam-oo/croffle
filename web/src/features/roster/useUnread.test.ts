@@ -3,15 +3,21 @@ import { act, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
-import type { ChatEvent, Engine } from "../connection";
-import { useUnread } from "./useUnread";
+import type { ChatEvent, ChatRoom, Engine } from "../connection";
+import { setUnreadCount } from "../../nativeNotifications";
+import { useUnread, useUnreadBadge } from "./useUnread";
+
+vi.mock(import("../../nativeNotifications"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  setUnreadCount: vi.fn(),
+}));
 
 const DEVICE = 3n;
 const OTHER_DEVICE = 4n;
 const OPEN = 10;
 const OTHER = 20;
 
-type Feed = Pick<Engine, "events" | "deviceId" | "log" | "tail">;
+type Feed = Pick<Engine, "events" | "deviceId" | "log" | "tail" | "markRead">;
 
 function event(
   cursor: number,
@@ -34,12 +40,29 @@ function event(
   });
 }
 
+/** What the log says once another device read what `mark` names. */
+function read(cursor: number, mark: string): ChatEvent {
+  return event(cursor, "chat_read", {
+    room: 0,
+    botId: 0n,
+    actorId: OTHER_DEVICE,
+    text: mark,
+  });
+}
+
 /** The unread counts of an engine that is online with `history`. */
 function follow(
   history: readonly ChatEvent[] = [],
   reading: number | null = null,
 ) {
-  let feed: Feed = { events: history, deviceId: DEVICE, log: 1, tail: 0n };
+  const markRead = vi.fn<NonNullable<Engine["markRead"]>>();
+  let feed: Feed = {
+    events: history,
+    deviceId: DEVICE,
+    log: 1,
+    tail: 0n,
+    markRead,
+  };
   let readingId = reading;
   const { result, rerender } = renderHook(
     (props: { readonly feed: Feed; readonly readingId: number | null }) =>
@@ -50,6 +73,11 @@ function follow(
     rerender({ feed, readingId });
   };
   return {
+    /** The chats told as read so far, each with the cursor. */
+    reports: () =>
+      markRead.mock.calls.map(([mark]) =>
+        "chat" in mark ? [mark.chat, Number(mark.cursor)] : mark,
+      ),
     counts: () => Object.fromEntries(result.current),
     current: () => result.current,
     /** Events that arrive together, as after a reconnect. */
@@ -202,6 +230,120 @@ describe("useUnread", () => {
     unread.arrive(event(1, "assistant"), event(2, "assistant"));
     unread.engine({ events: [event(2, "assistant"), event(3, "assistant")] });
     expect(unread.counts()).toEqual({ [OTHER]: 3 });
+  });
+
+  it("clears what another device read and keeps what came after it", () => {
+    const unread = follow();
+    unread.arrive(
+      event(1, "assistant"),
+      event(2, "assistant", { room: 30 }),
+      event(3, "assistant"),
+    );
+    unread.arrive(read(4, `chat:${String(OTHER)}:2`));
+    expect(unread.counts()).toEqual({ [OTHER]: 1, 30: 1 });
+    unread.arrive(event(5, "assistant"), read(6, `chat:${String(OTHER)}:3`));
+    expect(unread.counts()).toEqual({ [OTHER]: 1, 30: 1 });
+    unread.arrive(read(7, `chat:${String(OTHER)}:6`));
+    expect(unread.counts()).toEqual({ 30: 1 });
+  });
+
+  it("ends at zero after a reconnect that brings messages and their mark", () => {
+    const unread = follow([event(1, "assistant")]);
+    unread.arrive(
+      event(2, "assistant"),
+      event(3, "assistant"),
+      read(4, `chat:${String(OTHER)}:3`),
+    );
+    expect(unread.counts()).toEqual({});
+  });
+
+  it.each([
+    "",
+    "chat:20",
+    "chat:20:",
+    "chat:20:0",
+    "chat:20:-9",
+    "chat:20:9.5",
+    "chat:x:9",
+    "chat:20:9 ",
+    "chat:20:9999999999999999",
+    "room:20:9",
+  ])("ignores the mark %j", (mark) => {
+    const unread = follow();
+    unread.arrive(event(1, "assistant"));
+    unread.arrive(read(2, mark));
+    expect(unread.counts()).toEqual({ [OTHER]: 1 });
+  });
+
+  it("takes what another device read off the app badge", () => {
+    const chats = new Map([[OTHER, {} as ChatRoom]]);
+    const initialProps: Feed = {
+      events: [],
+      deviceId: DEVICE,
+      log: 1,
+      tail: 0n,
+    };
+    const { rerender } = renderHook(
+      (feed: Feed) => {
+        useUnreadBadge(true, chats, useUnread(feed, null), undefined);
+      },
+      { initialProps },
+    );
+    const replies = [event(1, "assistant"), event(2, "assistant")];
+    rerender({ ...initialProps, events: replies });
+    expect(setUnreadCount).toHaveBeenLastCalledWith(2);
+    rerender({
+      ...initialProps,
+      events: [...replies, read(3, `chat:${String(OTHER)}:2`)],
+    });
+    expect(setUnreadCount).toHaveBeenLastCalledWith(0);
+  });
+
+  it("tells once that a chat opened, with the newest cursor of any chat", () => {
+    const unread = follow([event(1, "assistant"), event(2, "user")]);
+    unread.arrive(event(3, "assistant", { room: 30 }));
+    expect(unread.reports()).toEqual([]);
+    unread.read(OTHER);
+    unread.arrive(event(4, "assistant", { room: 30 }), event(5, "ai_started"));
+    expect(unread.reports()).toEqual([[OTHER, 3]]);
+
+    unread.read(null);
+    unread.read(OTHER);
+    expect(unread.reports()).toEqual([
+      [OTHER, 3],
+      [OTHER, 5],
+    ]);
+  });
+
+  it("tells again of each message that arrives while the chat is read", () => {
+    const unread = follow([event(1, "assistant")], OTHER);
+    unread.arrive(event(2, "user"));
+    unread.arrive(event(3, "ai_started"), event(4, "ai_delta"));
+    unread.arrive(event(5, "assistant_images", { text: "" }));
+    unread.arrive(event(6, "assistant"), event(7, "ai_started", { room: 30 }));
+    expect(unread.reports()).toEqual([
+      [OTHER, 1],
+      [OTHER, 2],
+      [OTHER, 5],
+      [OTHER, 7],
+    ]);
+  });
+
+  it("tells nothing while the page is hidden, until it shows", () => {
+    setVisibility("hidden");
+    const unread = follow([event(1, "assistant")], OTHER);
+    unread.arrive(event(2, "assistant"));
+    expect(unread.reports()).toEqual([]);
+    setVisibility("visible");
+    expect(unread.reports()).toEqual([[OTHER, 2]]);
+  });
+
+  it("tells nothing before the first replay is complete", () => {
+    const unread = follow([], OTHER);
+    unread.engine({ log: 2, tail: null });
+    expect(unread.reports()).toEqual([]);
+    unread.engine({ events: [event(1, "assistant")], tail: 0n });
+    expect(unread.reports()).toEqual([[OTHER, 1]]);
   });
 
   it("starts over with the log, whose replay is history again", () => {

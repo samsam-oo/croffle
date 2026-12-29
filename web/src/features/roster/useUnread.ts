@@ -1,6 +1,7 @@
 /**
  * How many new messages wait unread in each chat. Counted on this page only,
- * from what arrives after the first replay. Only the total goes to the app.
+ * from what arrives after the first replay, until read here or, as the log
+ * tells, on another of the account's devices. Only the total goes to the app.
  */
 import {
   useEffect,
@@ -12,7 +13,7 @@ import {
 } from "react";
 
 import { setUnreadCount } from "../../nativeNotifications";
-import type { ChatEvent, Engine } from "../connection";
+import { type ChatEvent, type Engine, readMark } from "../connection";
 import type { SharedThread } from "../people/threads";
 import type { Explorer } from "./explorer";
 
@@ -48,16 +49,30 @@ function isIncoming(
 }
 
 /**
+ * Whether `event` is one that other devices, or the engine for them, count
+ * as something to read: any device's message or what a bot answered.
+ */
+function isMessage({ kind }: ChatEvent): boolean {
+  return kind === "user" || kind === "assistant" || kind === "assistant_images";
+}
+
+/**
  * Counts from the shared log, as an external store for useSyncExternalStore:
  * only a changed count renders, not every piece of a streaming reply.
  */
 class UnreadCounts {
+  /** What `#unread` counts to, replaced when it changes. */
   #counts = NONE;
+  /** Cursors of the unread messages per chat, oldest first, never empty. */
+  readonly #unread = new Map<number, bigint[]>();
   /** The generation of the log counted, or null before the first. */
   #log: number | null = null;
   /** Newest event looked at, or null until the first replay is complete. */
   #cursor: bigint | null = null;
   #readingId: number | null = null;
+  /** The chat read here as last told through `#markRead`, or null. */
+  #shownId: number | null = null;
+  #markRead: Engine["markRead"];
   readonly #listeners = new Set<() => void>();
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -85,58 +100,101 @@ class UnreadCounts {
     log: number,
     tail: bigint | null,
     readingId: number | null,
+    markRead: Engine["markRead"],
   ): void {
     this.#readingId = readingId;
-    let counts = this.#counts;
+    this.#markRead = markRead;
+    let changed = false;
     if (log !== this.#log) {
       this.#log = log;
       this.#cursor = null;
-      counts = NONE;
+      this.#shownId = null;
+      changed = this.#unread.size > 0;
+      this.#unread.clear();
     }
     const seen = this.#cursor;
     if (tail !== null) {
       this.#cursor = events.at(-1)?.cursor ?? seen ?? 0n;
     }
+    const reading = this.#reading();
+    let arrived = false;
     if (seen !== null) {
-      let next: Map<number, number> | null = null;
-      for (let index = events.length - 1; index >= 0; index -= 1) {
+      let index = events.length;
+      while (index > 0 && (events[index - 1]?.cursor ?? 0n) > seen) {
+        index -= 1;
+      }
+      for (; index < events.length; index += 1) {
         const event = events[index];
-        if (event === undefined || event.cursor <= seen) {
-          break;
+        if (event === undefined) break;
+        const mark = readMark(event);
+        if (mark !== null) {
+          if ("chat" in mark && this.#clear(mark.chat, mark.cursor)) {
+            changed = true;
+          }
+          continue;
         }
-        if (isIncoming(event, events[index - 1], deviceId)) {
-          next ??= new Map(counts);
-          const id = Number(event.sessionId);
-          next.set(id, (next.get(id) ?? 0) + 1);
+        const id = Number(event.sessionId);
+        // A message read as it arrives changes nothing to show.
+        if (id === reading) {
+          arrived ||= isMessage(event);
+        } else if (isIncoming(event, events[index - 1], deviceId)) {
+          const cursors = this.#unread.get(id);
+          if (cursors === undefined) this.#unread.set(id, [event.cursor]);
+          else cursors.push(event.cursor);
+          changed = true;
         }
       }
-      counts = next ?? counts;
     }
-    this.#publish(counts);
+    this.#show(reading, changed, arrived);
   }
 
   readonly #look = (): void => {
-    this.#publish(this.#counts);
+    this.#show(this.#reading(), false, false);
   };
 
-  /** Shows `counts`, without the chat being read unless the page is hidden. */
-  #publish(counts: Counts): void {
-    const id = this.#readingId;
-    let next = counts;
-    if (
-      id !== null &&
-      counts.has(id) &&
-      document.visibilityState !== "hidden"
-    ) {
-      const rest = new Map(counts);
-      rest.delete(id);
-      next = rest;
+  /** The chat whose messages the user sees now, if any. */
+  #reading(): number | null {
+    return document.visibilityState === "hidden" ? null : this.#readingId;
+  }
+
+  /** Clears chat `id` up to `cursor`; false when that held nothing unread. */
+  #clear(id: number, cursor: bigint): boolean {
+    const cursors = this.#unread.get(id);
+    if (cursors === undefined) return false;
+    const later = cursors.filter((unread) => unread > cursor);
+    if (later.length === cursors.length) return false;
+    if (later.length === 0) this.#unread.delete(id);
+    else this.#unread.set(id, later);
+    return true;
+  }
+
+  /**
+   * Shows the counts if they `changed`, without chat `reading`, and tells the
+   * other devices when that one just showed or a message `arrived` in it.
+   */
+  #show(reading: number | null, changed: boolean, arrived: boolean): void {
+    const cleared = reading !== null && this.#unread.delete(reading);
+    const cursor = this.#cursor;
+    // Before the first replay is complete, what the chat shows is unknown.
+    if (cursor !== null) {
+      if (
+        reading !== null &&
+        cursor > 0n &&
+        (arrived || reading !== this.#shownId)
+      ) {
+        this.#markRead?.({ chat: reading, cursor });
+      }
+      this.#shownId = reading;
     }
-    // A message read as it arrives changes nothing to show.
-    if (next === this.#counts || (next.size === 0 && this.#counts.size === 0)) {
+    if (
+      !(changed || cleared) ||
+      (this.#unread.size === 0 && this.#counts.size === 0)
+    ) {
       return;
     }
-    this.#counts = next;
+    const counts = new Map<number, number>();
+    for (const [id, { length }] of this.#unread) counts.set(id, length);
+    this.#counts = counts;
     for (const listener of this.#listeners) {
       listener();
     }
@@ -148,7 +206,7 @@ class UnreadCounts {
  * after pairing or loading the page is history and counts as read; what a
  * reconnect brings is new. Counts start over with the log. Chat `readingId`,
  * the one whose conversation is on the screen, or null, is read while the
- * page is visible.
+ * page is visible, which `markRead` tells the account's other devices.
  */
 export function useUnread(
   {
@@ -156,14 +214,15 @@ export function useUnread(
     deviceId,
     log = 0,
     tail = 0n,
-  }: Pick<Engine, "events" | "deviceId" | "log" | "tail">,
+    markRead,
+  }: Pick<Engine, "events" | "deviceId" | "log" | "tail" | "markRead">,
   readingId: number | null,
 ): ReadonlyMap<number, number> {
   const [unread] = useState(() => new UnreadCounts());
   // Before the browser paints, so an opened chat never shows its old count.
   useLayoutEffect(() => {
-    unread.follow(events, deviceId, log, tail, readingId);
-  }, [unread, events, deviceId, log, tail, readingId]);
+    unread.follow(events, deviceId, log, tail, readingId, markRead);
+  }, [unread, events, deviceId, log, tail, readingId, markRead]);
   return useSyncExternalStore(unread.subscribe, unread.getSnapshot);
 }
 

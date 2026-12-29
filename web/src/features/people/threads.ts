@@ -1,5 +1,6 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
+import type { Engine } from "../connection";
 import { displayLabels } from "../labels";
 import { oneLine } from "../roster/summary";
 import { searchKey } from "../roster/TreeDialogModel";
@@ -119,20 +120,42 @@ function subscribe(onChange: () => void) {
 }
 
 const NONE: SharedThread[] = [];
+const NO_READS: NonNullable<Engine["roomReads"]> = new Map();
 
 /** Timelines are append-only. Like bot chats, count from this page's first
- * snapshot, and clear only when the chat is actually in view. */
+ * snapshot, and clear only when the chat is actually in view, here or on
+ * another device, whose marks `roomReads` holds. */
 export function useThreads(
   people: People | null,
   contacts: Contact[] | null,
   selected: string | null,
+  {
+    roomReads: reads = NO_READS,
+    markRead,
+  }: Pick<Engine, "roomReads" | "markRead"> = {},
 ): SharedThread[] {
   const visible = useSyncExternalStore(subscribe, () => !document.hidden);
   const reading = visible ? selected : null;
+  const shown =
+    reading === null
+      ? undefined
+      : people?.rooms.find(({ room }) => room.id === reading);
+  // The others count no messages, so there is nothing to clear elsewhere.
+  const seen =
+    shown === undefined ||
+    shown.room.status === "closed" ||
+    isDirectReview(shown)
+      ? 0
+      : shown.room.messages.length;
+  useEffect(() => {
+    if (reading !== null && seen > 0)
+      markRead?.({ room: reading, count: seen });
+  }, [markRead, reading, seen]);
   const [last, setLast] = useState({
     people: null as People | null,
     contacts,
     reading,
+    reads,
     counts: new Map<string, number>(),
     threads: NONE,
   });
@@ -140,7 +163,8 @@ export function useThreads(
   if (
     people === last.people &&
     contacts === last.contacts &&
-    reading === last.reading
+    reading === last.reading &&
+    reads === last.reads
   )
     return last.threads;
 
@@ -155,14 +179,17 @@ export function useThreads(
     if (isDirectReview(local)) continue;
     const { id, messages, status } = local.room;
     const closed = status === "closed";
-    const before =
+    // A mark can be ahead of the messages polled here so far.
+    const before = Math.max(
+      reads.get(id) ?? 0,
       closed || last.people === null || reading === id
         ? messages.length
         : (last.counts.get(id) ??
-          // A first delivery can contain both history and new posts.
-          local.room.members.find((member) => member.id === local.me)
-            ?.joined_after ??
-          0);
+            // A first delivery can contain both history and new posts.
+            local.room.members.find((member) => member.id === local.me)
+              ?.joined_after ??
+            0),
+    );
     counts.set(id, before);
     // A poll can include a post I sent before leaving the chat. As in the
     // conversation, my bot's posts are distinct from my own.
@@ -188,6 +215,6 @@ export function useThreads(
   const labels = displayLabels(threads, ({ title }) => title);
   for (const entry of threads)
     entry.title = labels.get(entry.id) ?? entry.title;
-  setLast({ people, contacts, reading, counts, threads });
+  setLast({ people, contacts, reading, reads, counts, threads });
   return threads;
 }
