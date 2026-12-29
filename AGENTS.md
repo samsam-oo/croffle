@@ -40,6 +40,9 @@ croffle is pre-alpha. See
   without having executed the check in this unit of work.
 - Report only checks you actually ran, with the command and its result. List
   anything that was skipped, not verified, or not implemented.
+- While you work on Rust code, check it with `cargo check`. Collect your
+  changes before you run `cargo test`, and run only one `cargo test` at a
+  time, also across parallel agents. Run the full test suite once, at the end.
 - All code follows the shared [quality contract](docs/quality.md). No
   per-app relaxations; exceptions need a documented reason and owner approval.
 - Do not hide failures with suppressions, skipped tests, or lowered
