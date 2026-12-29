@@ -482,8 +482,9 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   result in memory for an hour, only for that bot in that chat, and the bot
   reads the rest with `/mcp query` without calling the server again. A
   restart of the engine drops what is kept. `CROFFLE_MCP_RESULT_BUDGET`
-  changes the 8,000, from 3,000 to 32,768; `0` leaves only the 32 KiB limit
-  of every answer, and anything else means 8,000
+  changes the 8,000, from 3,000 to 32,768, and other numbers are moved into
+  that range; `0` leaves only the 32 KiB limit of every answer, and a value
+  that is no number means 8,000
   ([reference](documents.md#results-that-are-cut),
   [ADR 0315](adr/0315-bounded-mcp-results-with-queries.md), proposed).
 - **Too many tool calls.** A reply starts with room for 8 `croffle` calls
