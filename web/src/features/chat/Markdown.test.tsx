@@ -13,42 +13,40 @@ const BLOCKS: readonly (readonly [string, string])[] = [
 ];
 const TEXT = BLOCKS.map(([, source]) => source).join("\n\n");
 
-/**
- * Each block with the revealed lengths that end in it: from just past the
- * previous block (from nothing, for the first) through its own end, so the
- * cases together cover every length up to the whole text.
- */
-let end = -1;
-const REVEALS = BLOCKS.map(([name, source]) => {
-  const from = end + 1;
-  // Past the blank line that separates it from the previous block.
-  const start = end < 0 ? 0 : end + 2;
-  end = start + source.length;
-  return [name, from, end] as const;
-});
-
 describe("Markdown while revealed", () => {
-  it.each(REVEALS)(
-    "renders each start that ends in the %s as that start alone",
-    (_name, from, to) => {
-      const { container, rerender } = render(<div />);
-      for (let length = from; length <= to; length += 1) {
-        // One instance throughout, so the whole text is parsed only once.
-        rerender(
-          <>
-            <div>
-              <Markdown text={TEXT} length={length} />
-            </div>
-            <div>
-              <Markdown text={TEXT.slice(0, length)} />
-            </div>
-          </>,
-        );
-        const [revealed, alone] = container.children;
-        expect(revealed?.innerHTML).toBe(alone?.innerHTML);
-      }
-    },
-  );
+  it.each<readonly [string, string]>([
+    ...BLOCKS,
+    ["nested list", "1. one **two**\n   - `three` four\n2. five"],
+    ["quote", "> one *two*\n> three\n\nfour"],
+    ["escapes", "one \\*two\\* &amp; three"],
+    ["address", "write to ada@example.com today"],
+    ["emoji", "one 👩‍👩‍👧 **two 👍**"],
+    ["heading", "## One ~~two~~\n\n---\n\nthree"],
+  ])("only ever adds to what shows of a %s", (_name, source) => {
+    const text = `Before.\n\n${source}`;
+    const { container, rerender } = render(<Markdown text={text} length={0} />);
+    let before = "";
+    for (let length = 1; length <= text.length; length += 1) {
+      rerender(<Markdown text={text} length={length} />);
+      const now = container.textContent;
+      expect(now.startsWith(before)).toBe(true);
+      before = now;
+    }
+    const revealed = container.innerHTML;
+    rerender(<Markdown key="whole" text={text} />);
+    expect(container.innerHTML).toBe(revealed);
+  });
+
+  it("shows formatted text as formatted from its first character on", () => {
+    const text = "See **this part** and `that`.";
+    const { container, rerender } = render(
+      <Markdown text={text} length={text.indexOf("is part")} />,
+    );
+    expect(container.querySelector("strong")).toHaveTextContent(/^th$/u);
+    expect(container).toHaveTextContent(/^See th$/u);
+    rerender(<Markdown text={text} length={text.indexOf("at`")} />);
+    expect(container.querySelector("code")).toHaveTextContent(/^th$/u);
+  });
 
   it.each([
     ["a line that goes on with the paragraph after all", "one\n#tag\n#2 two"],
@@ -106,7 +104,7 @@ describe("Markdown while revealed", () => {
   });
 
   it("keeps the revealed part inactive and unfinished marks as typed", () => {
-    const text = "Intro.\n\n[click](javascript:alert(1)) and **more** text";
+    const text = "Intro.\n\n[click](javascript:alert(1)) and **more text";
     const { container } = render(
       <Markdown text={text} length={text.indexOf("ore")} />,
     );
@@ -184,14 +182,13 @@ describe("Markdown with a leading mention", () => {
     expect(container.querySelector("code")?.textContent).toBe("@Bo hi");
   });
 
-  it("highlights it only once all of it is revealed", () => {
+  it("shows it whole as soon as it starts", () => {
     const text = "@Bo*x* hi\n\nmore";
     const mentions = [{ start: 0, end: 6, label: "@Bo*x*" }];
     const { container, rerender } = render(
       <Markdown text={text} length={4} mentions={mentions} />,
     );
-    expect(container.querySelector(".mention-highlight")).toBeNull();
-    expect(container.textContent).toBe("@Bo*");
+    expect(container.textContent).toBe("@Bo*x*");
 
     rerender(<Markdown text={text} length={8} mentions={mentions} />);
     expect(container.querySelector(".mention-highlight")?.textContent).toBe(

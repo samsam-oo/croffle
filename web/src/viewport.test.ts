@@ -22,10 +22,10 @@ class FakeViewport extends EventTarget {
 
 /** The lengths the document declares now, "" where unset. */
 function declared() {
-  const style = getComputedStyle(document.documentElement);
+  const { style } = document.body;
   return {
-    height: style.getPropertyValue("--visual-viewport-height"),
-    top: style.getPropertyValue("--visual-viewport-top"),
+    height: style.getPropertyValue("--viewport-height"),
+    top: style.getPropertyValue("--viewport-top"),
   };
 }
 
@@ -37,18 +37,34 @@ afterEach(() => {
 });
 
 describe("visible viewport lengths", () => {
+  beforeEach(() => {
+    vi.stubGlobal("innerHeight", 800);
+  });
+
   it("follows the keyboard and Safari's pan, and its closing", () => {
     const viewport = new FakeViewport();
     vi.stubGlobal("visualViewport", viewport);
     stop = showVisibleArea();
-    expect(declared()).toEqual({ height: "800px", top: "0px" });
+    expect(declared()).toEqual({ height: "", top: "" });
 
     viewport.move({ height: 420.333333 });
     viewport.move({ offsetTop: 180.5 });
     expect(declared()).toEqual({ height: "420.33px", top: "180.5px" });
 
-    viewport.move({ height: 800, offsetTop: 0 });
-    expect(declared()).toEqual({ height: "800px", top: "0px" });
+    viewport.move({ height: 799.6, offsetTop: 0 });
+    expect(declared()).toEqual({ height: "", top: "" });
+  });
+
+  it("declares nothing while the page itself resizes", () => {
+    const viewport = new FakeViewport();
+    vi.stubGlobal("visualViewport", viewport);
+    const write = vi.spyOn(document.body.style, "setProperty");
+    stop = showVisibleArea();
+    for (const height of [680, 480, 800]) {
+      vi.stubGlobal("innerHeight", height);
+      viewport.move({ height });
+    }
+    expect(write).not.toHaveBeenCalled();
   });
 
   it("keeps the last unzoomed lengths while pinch-zoomed", () => {
@@ -56,8 +72,9 @@ describe("visible viewport lengths", () => {
     vi.stubGlobal("visualViewport", viewport);
     stop = showVisibleArea();
 
+    viewport.move({ height: 500 });
     viewport.move({ scale: 2, height: 400, offsetTop: 300 });
-    expect(declared()).toEqual({ height: "800px", top: "0px" });
+    expect(declared()).toEqual({ height: "500px", top: "0px" });
 
     viewport.move({ scale: 1.004, height: 640, offsetTop: 12 });
     expect(declared()).toEqual({ height: "640px", top: "12px" });
@@ -87,20 +104,25 @@ describe("visible viewport lengths", () => {
     viewport.move({ offsetTop: 0.001 });
     viewport.move({ scale: 2, height: 400 });
     viewport.move({ scale: 1, height: 800 });
-    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).not.toHaveBeenCalled();
 
     viewport.move({ height: 500 });
-    expect(write).toHaveBeenCalledTimes(2);
+    viewport.move({ height: 500 });
+    expect(write).toHaveBeenCalledExactlyOnceWith({ height: 500, top: 0 });
+
+    viewport.move({ height: 800 });
+    expect(write).toHaveBeenLastCalledWith(null);
   });
 
   it("stops following and drops its lengths when stopped", () => {
     const viewport = new FakeViewport();
     vi.stubGlobal("visualViewport", viewport);
-    const sheets = document.adoptedStyleSheets.length;
-    showVisibleArea()?.();
-    expect(document.adoptedStyleSheets).toHaveLength(sheets);
-
+    const end = showVisibleArea();
     viewport.move({ height: 500 });
+    end?.();
+    expect(declared()).toEqual({ height: "", top: "" });
+
+    viewport.move({ height: 460 });
     expect(declared()).toEqual({ height: "", top: "" });
   });
 

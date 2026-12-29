@@ -1,5 +1,6 @@
 import { ChevronLeft, MessageCircle, Plus, X } from "lucide-react";
 import {
+  startTransition,
   useEffect,
   useEffectEvent,
   useId,
@@ -78,6 +79,7 @@ import {
   useEdgeBack,
   useHeld,
   usePaneSlide,
+  useParked,
   usePhoneLayout,
   useWorkspaceShortcut,
   type PaneSlide,
@@ -101,7 +103,6 @@ import {
   useInboxNavigation,
   useMessageCursor,
   useNewChatRecipients,
-  usePageRevealed,
   usePageShown,
   useProfileNavigation,
   useRouteParam,
@@ -133,37 +134,90 @@ interface Arrival {
   readonly page: string | null;
   readonly surface: Surface;
   readonly wide: boolean;
-  /** On a wide screen. */
-  readonly fades: boolean;
   /** On a narrow one, into or out of a detail. Tabs are peers. */
   readonly slide: PaneSlide | null;
 }
 
 /**
- * A page in the chat pane, keyed by which it is. Whether it fades
- * in is settled as it opens: a class added later would play over it in use.
+ * A page in the chat pane, keyed by which it is. On a wide screen it takes the
+ * place of another in one frame: fading in would show the empty pane first.
+ * Once `gone` it stays as it was, under the page after it and parked.
  */
 function PaneContent({
-  fades,
+  gone = false,
   children,
 }: {
-  readonly fades: boolean;
+  readonly gone?: boolean;
   readonly children: ReactNode;
 }) {
-  const [fading] = useState(fades);
+  const page = useRef<HTMLDivElement>(null);
+  useParked(page, gone);
   return (
     <div
+      ref={page}
+      aria-hidden={gone || undefined}
       className={cn(
         `
-          flex min-h-0 flex-1 flex-col
+          col-start-1 row-start-1 flex min-h-0 min-w-0 flex-1 flex-col
+          max-lg:bg-inherit
           lg:chat-frame-inset lg:overflow-clip lg:rounded-xl lg:border
           lg:border-border/60 lg:bg-background
         `,
-        fading && fades && "motion-safe:animate-fade-in",
+        gone ? "z-base" : "max-lg:z-sticky",
       )}
     >
-      {children}
+      <Hold still={gone}>{children}</Hold>
     </div>
+  );
+}
+
+/** After a slide, how long the page before stays, in milliseconds. */
+const PAGE_KEPT = 200;
+
+/**
+ * The page of the chat pane, with `id` as its key. While the pane slides it
+ * keeps the one before underneath: taking a long chat apart takes as long as
+ * a few frames, and the slide would have to wait for it.
+ */
+function PanePages({
+  id,
+  slides,
+  children,
+}: {
+  readonly id: string;
+  readonly slides: boolean;
+  readonly children: ReactNode;
+}) {
+  const [last, setPages] = useState<{
+    readonly id: string;
+    readonly before: string | null;
+  }>({ id, before: null });
+  let pages = last;
+  if (pages.id !== id) {
+    pages = { id, before: slides ? pages.id : null };
+    setPages(pages);
+  }
+  const { before } = pages;
+  useEffect(() => {
+    if (slides || before === null) return;
+    const timer = window.setTimeout(() => {
+      startTransition(() => {
+        setPages((now) => ({ ...now, before: null }));
+      });
+    }, PAGE_KEPT);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [slides, before]);
+  return (
+    <>
+      {children}
+      {before === null ? null : (
+        <PaneContent key={before} gone>
+          {null}
+        </PaneContent>
+      )}
+    </>
   );
 }
 
@@ -188,16 +242,17 @@ function AfterFirstFrame({
   const [ready, setReady] = useState(
     () => !wait || !document.documentElement.hasAttribute("data-touch-focus"),
   );
-  const header = useRef<HTMLDivElement>(null);
   const focused = useRef(false);
+  const pressed = useRef(false);
   useEffect(() => {
     if (ready) return;
     let timer = 0;
     const frame = requestAnimationFrame(() => {
       timer = window.setTimeout(() => {
-        focused.current =
-          header.current?.contains(document.activeElement) === true;
-        setReady(true);
+        // In pieces, so that the slide it comes in with keeps its frames.
+        startTransition(() => {
+          setReady(true);
+        });
       });
     });
     return () => {
@@ -216,10 +271,47 @@ function AfterFirstFrame({
       backButton.current?.focus({ preventScroll: true });
     }
   }, [ready, backButton]);
+  // A press on it that began before goes on. The browser drops its click, as
+  // the button it began on is gone.
+  useLayoutEffect(() => {
+    if (!ready || !pressed.current) return;
+    pressed.current = false;
+    const lift = ({ type, clientX, clientY }: PointerEvent) => {
+      stop();
+      const button = backButton.current;
+      const over = document.elementFromPoint(clientX, clientY);
+      if (type === "pointerup" && button?.contains(over)) button.click();
+    };
+    const stop = () => {
+      window.removeEventListener("pointerup", lift, true);
+      window.removeEventListener("pointercancel", lift, true);
+    };
+    window.addEventListener("pointerup", lift, true);
+    window.addEventListener("pointercancel", lift, true);
+    return stop;
+  }, [ready, backButton]);
   return ready ? (
     children
   ) : (
-    <div ref={header} className="flex shrink-0 items-center pane-header">
+    <div
+      onFocus={() => {
+        focused.current = true;
+      }}
+      onBlur={() => {
+        focused.current = false;
+      }}
+      onPointerDown={(event) => {
+        pressed.current =
+          backButton.current?.contains(event.target as Node) === true;
+      }}
+      onPointerUp={() => {
+        pressed.current = false;
+      }}
+      onPointerCancel={() => {
+        pressed.current = false;
+      }}
+      className="flex shrink-0 items-center pane-header"
+    >
       {navigation}
     </div>
   );
@@ -271,7 +363,7 @@ function EmptyConversation({
     return null;
   }
   return (
-    <PaneContent fades={false}>
+    <PaneContent>
       <section
         aria-labelledby="empty-heading"
         className="
@@ -314,7 +406,7 @@ function Unavailable({
 }) {
   const headingId = useId();
   return (
-    <PaneContent fades={false}>
+    <PaneContent>
       <section
         aria-labelledby={headingId}
         className="
@@ -640,12 +732,13 @@ function useWorkspaceProblem(
  * reconnecting. A group chat's bot is its lead. On wide screens the rail can
  * be resized (see `PaneColumns`).
  * A narrow screen shows one at a time like a messenger, the rail being the
- * list. Both stay mounted in the same grid cell, hidden, so the conversation
+ * list. Both stay rendered in the same grid cell, the one not in use parked
+ * (`useParked`), so that a slide has nothing to prepare and the conversation
  * keeps its scroll position; each chat's unsent draft is kept on this page
  * for the paired engine. The chat header's Browser and Screen are mounted
  * only while that chat shows, so no live view runs out of sight or outlives
  * its chat. On phones only the pane coming in from a detail or list moves;
- * on desktop a chat taking another's place fades in. In the iOS app a swipe
+ * on desktop a chat takes another's place at once. In the iOS app a swipe
  * from the left edge moves the chat off the list, like its back button. The
  * shortcut to search the chats shows the list there first.
  * New chat takes the chat's place, and stands there by itself while there is
@@ -943,7 +1036,6 @@ export function Workspace({
     (settingsTab
       ? !phone || settings === "list"
       : shown === "list" || chatPaneRoot);
-  const revealed = usePageRevealed();
   const pageShown = usePageShown();
   // A contact detail shares the Friends URL and search, but is a push,
   // not another tab. The heading in Contacts takes its own focus.
@@ -952,7 +1044,6 @@ export function Workspace({
     page,
     surface,
     wide,
-    fades: wide,
     slide: null,
   });
   // Decided before anything below that holds on to the page before it.
@@ -977,12 +1068,12 @@ export function Workspace({
         slide = paneSlide(from === "chat");
       }
     }
-    const fades = wide && arrival.wide && !revealed;
-    arrival = { page, surface, wide, fades, slide };
+    arrival = { page, surface, wide, slide };
     setArrival(arrival);
   }
   const entering = arrival.slide?.leaves === false;
   const leaving = arrival.slide?.leaves === true;
+  const sliding = arrival.slide !== null;
   const activePane = rootActive ? rootPane : chatPane;
   useLayoutEffect(() => {
     if (!inInbox || wide) return;
@@ -1008,11 +1099,18 @@ export function Workspace({
   }, [wide, friends, contactDetail]);
   // Behind the list of a narrow screen the chat stays mounted, only hidden.
   const chatVisible = wide || (!settingsTab && shown === "chat");
+  const chatOpen = chatVisible && !rootActive;
   // The chat in the pane, unless something else stands in its place.
   const selectedId =
     composing || missing || nobody || peoplePane || inInbox || creatingBot
       ? null
       : roomId;
+  // Under Friends and the Inbox the chat stays as it was behind the list, so
+  // that neither they nor the list wait for it to go or to come back.
+  const [keptId, setKeptId] = useState<number | null>(null);
+  const paneId = rootActive ? keptId : selectedId;
+  if (keptId !== paneId) setKeptId(paneId);
+  const chatKept = paneId !== null && paneId === roomId;
   // The chat behind a list or overlay stays mounted but doesn't name the tab.
   const overlayTitle = useMemo(() => {
     if (profileBot !== null) return `Profile · ${profileBot.name}`;
@@ -1246,9 +1344,13 @@ export function Workspace({
           : null,
     entering,
   );
-  /** Whether the list lies right under the pane shown. */
-  const railBeneath =
-    rootTab === null ? revealChats || entering : rootActive && !leaving;
+  const railCovered = !wide && focusView !== "list";
+  /** The chat pane is off to the side, under no other. */
+  const chatAside = !wide && (shown !== "chat" || rootActive);
+  const chatCovered = chatAside || settingsTab;
+  useParked(rail, railCovered);
+  useParked(rootPane, rootTab !== null && (!rootActive || settingsTab));
+  useParked(chatPane, chatCovered);
   // A detail covers the bar, one of the tabs does not.
   const beneath = () =>
     (rootActive && !leaving
@@ -1277,7 +1379,6 @@ export function Workspace({
           page: next.chat,
           surface: nextSurface,
           wide,
-          fades: false,
           slide: null,
         });
       });
@@ -1651,7 +1752,7 @@ export function Workspace({
   // Starting, cancelling and completing a swipe don't rebuild its rows.
   const inboxContent =
     inInbox || rootTab === "inbox" ? (
-      <PaneContent key="inbox" fades={arrival.fades}>
+      <PaneContent key="inbox">
         <Inbox
           state={inbox}
           engine={engine}
@@ -1666,6 +1767,70 @@ export function Workspace({
         />
       </PaneContent>
     ) : null;
+  /** What the chat pane holds, as the key of its page. */
+  const pageId = (() => {
+    if (rootActive) return chatKept ? String(paneId) : "none";
+    if (inInbox) return "inbox";
+    if (peoplePane && !people.archived) {
+      return `people:${people.room ?? page ?? ""}`;
+    }
+    if (creatingBot) return "new-bot";
+    if (composing) return "new";
+    return selectedId === null || chatBot === null
+      ? "none"
+      : String(selectedId);
+  })();
+  const conversation =
+    active === null || chatBot === null ? null : (
+      <PaneContent key={String(active.room.id)}>
+        {people.notice}
+        {active.room.members.length === 0 ? (
+          <PrivateRequests people={people} bot={active.bot} bots={bots} />
+        ) : null}
+        <AfterFirstFrame
+          wait={entering || !chatOpen}
+          navigation={back}
+          backButton={chatBack}
+        >
+          <Conversation
+            key={revisit}
+            engine={engine}
+            room={active.room}
+            bot={chatBot}
+            drafts={drafts.texts}
+            histories={drafts.histories}
+            asking={asking}
+            destination={destination}
+            ai={ai}
+            models={models}
+            compose={created === active.room.id}
+            prefills={prefills}
+            unsent={
+              unsent === active.room.id && drafts.texts.has(chatBot.sessionId)
+            }
+            visible={chatOpen}
+            navigation={back}
+            // A screen floats outside the chat, even if its header is inert.
+            actions={
+              chatOpen && !detailsOpen ? (
+                <>
+                  <ChatNotifications
+                    engineKey={engine.key}
+                    chat={`chat:${String(chatBot.sessionId)}`}
+                  />
+                  <ScreenPanel
+                    engine={engine}
+                    sessionId={chatBot.sessionId}
+                    bot={active.bot}
+                    members={active.room.members}
+                  />
+                </>
+              ) : null
+            }
+          />
+        </AfterFirstFrame>
+      </PaneContent>
+    );
   const content = (
     <div
       ref={workspace}
@@ -1734,7 +1899,7 @@ export function Workspace({
           <div
             ref={rail}
             id={rosterId}
-            aria-hidden={settingsTab || entering || undefined}
+            aria-hidden={railCovered || undefined}
             // Takes the focus when it shows again without an open chat's row.
             tabIndex={-1}
             className={cn(
@@ -1743,11 +1908,13 @@ export function Workspace({
                 focus-visible:outline-none
                 max-lg:isolate max-lg:overflow-x-hidden max-lg:overflow-y-auto
                 max-lg:edge-top max-lg:edge-right max-lg:edge-left
-                max-lg:bg-sidebar
+                max-lg:bg-sidebar max-lg:pane-layer
               `,
-              !wide && focusView !== "list" && "pane-asleep",
-              railBeneath && "edge-back-under",
-              settingsTab && shown === "list" && "settings-under",
+              railCovered &&
+                rootTab === null &&
+                !revealChats &&
+                !entering &&
+                "invisible",
             )}
           >
             {/* The brand and narrow search stay put; the rest scrolls as one
@@ -1844,12 +2011,10 @@ export function Workspace({
             className={cn(
               `
                 col-start-1 row-start-2 edge-bottom
-                max-lg:isolate
+                max-lg:isolate max-lg:pane-layer
                 lg:contents
               `,
               settingsTab && fullHeight && "z-sticky",
-              // Its row stays, so it can't sleep.
-              coveredBar && !settingsTab && "edge-back-under invisible",
             )}
           >
             <div
@@ -1896,15 +2061,19 @@ export function Workspace({
                   }
                 >
                   <ClosedChats value={closedThreads}>
-                    {controls(
-                      peoplePane || inInbox || creatingBot
-                        ? undefined
-                        : composing
-                          ? lead?.id
-                          : bot?.id,
-                      people.api,
-                      people.membersNotice,
-                    )}
+                    {/* Settings is closed during a slide, and would be the
+                        largest part of what the tap has to render. */}
+                    <Hold still={sliding}>
+                      {controls(
+                        peoplePane || inInbox || creatingBot
+                          ? undefined
+                          : composing
+                            ? lead?.id
+                            : bot?.id,
+                        people.api,
+                        people.membersNotice,
+                      )}
+                    </Hold>
                   </ClosedChats>
                 </SettingsPane>
               </MobileNavigation>
@@ -1917,23 +2086,18 @@ export function Workspace({
             role={rootActive ? "main" : undefined}
             aria-hidden={!rootActive || settingsTab || undefined}
             tabIndex={-1}
-            className={cn(
-              `
-                isolate col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
-                edge-top edge-right edge-left bg-sidebar
-                focus:outline-none
-                data-edge-back:shadow-md
-              `,
-              rootActive
-                ? settingsTab && "settings-under pane-asleep"
-                : "edge-back-under pane-asleep",
-            )}
+            className="
+              isolate col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
+              edge-top edge-right edge-left bg-sidebar pane-layer
+              focus:outline-none
+              data-edge-back:shadow-md
+            "
           >
             <Hold still={entering}>
               {rootTab === "inbox" ? (
                 inboxContent
               ) : (
-                <PaneContent key="friends" fades={false}>
+                <PaneContent key="friends">
                   <PeoplePane
                     people={{ ...people, contactPage: "home" }}
                     engine={engine}
@@ -1946,198 +2110,148 @@ export function Workspace({
         ) : null}
         <main
           ref={chatPane}
-          hidden={rootActive && !leaving}
-          aria-hidden={
-            settingsTab || (!wide && (shown !== "chat" || leaving)) || undefined
-          }
+          aria-hidden={chatCovered || leaving || undefined}
           tabIndex={-1}
           className={cn(
             `
-              edge-back-over col-start-1 row-start-1 flex min-h-0 min-w-0
-              flex-col edge-right edge-bottom bg-background
+              edge-back-over col-start-1 row-start-1 grid min-h-0 min-w-0
+              grid-cols-1 grid-rows-1 edge-right edge-bottom bg-background
               focus:outline-none
               data-edge-back:shadow-md
               max-lg:row-span-2 max-lg:row-start-1 max-lg:edge-top
-              max-lg:edge-left
+              max-lg:edge-left max-lg:pane-layer
               lg:col-start-2 lg:row-start-2 lg:bg-sidebar
             `,
             sidebarTone && "max-lg:bg-sidebar",
             settingsTab && "isolate",
-            shown !== "chat"
-              ? !wide && !leaving && "pane-asleep pane-away"
-              : settingsTab && "settings-under pane-asleep",
+            chatAside && !leaving && "pane-away",
           )}
         >
           <Hold still={leaving}>
-            {rootActive ? null : inInbox ? (
-              inboxContent
-            ) : peoplePane && !people.archived ? (
-              <PaneContent key={people.room ?? page} fades={arrival.fades}>
-                <PeoplePane
-                  people={people}
-                  engine={engine}
-                  navigation={friends && !wide ? null : back}
-                />
-              </PaneContent>
-            ) : creatingBot ? (
-              <PaneContent key="new-bot" fades={arrival.fades}>
-                <CreateBotPage
-                  engineKey={engine.key}
-                  ai={ai}
-                  disabled={status !== "online"}
-                  onCreate={newBot.create}
-                  onCancel={() => {
-                    leaveNewBot("back");
-                  }}
-                  onDone={() => {
-                    botTrigger.current = null;
-                    leaveNewBot("replace");
-                    botLanding.current = currentRoute().chat;
-                  }}
-                />
-              </PaneContent>
-            ) : composing ? (
-              <PaneContent key="new" fades={arrival.fades}>
-                {people.notice}
-                <NewChat
-                  key={asked}
-                  engine={engine}
-                  people={people.api}
-                  draft={newChat}
-                  to={to ?? []}
-                  lead={lead}
-                  drafts={drafts.texts}
-                  ai={ai}
-                  models={models}
-                  navigation={back}
-                  wide={wide}
-                  autoFocus={asked > 0}
-                  onChoose={(next) => {
-                    newBot.forget();
-                    chooseNew(next);
-                  }}
-                />
-              </PaneContent>
-            ) : missing || nobody || active === null || chatBot === null ? (
-              <>
-                {/* A link opened on a phone, still loading or to what is
-                  gone. */}
-                {wide || shown === "list" ? null : (
-                  <div className="flex shrink-0 items-center pane-header">
-                    {back}
-                  </div>
-                )}
-                {missing ? (
-                  <Unavailable
-                    title={
-                      people.archived
-                        ? "Chat unavailable"
-                        : decision
-                          ? "Request unavailable"
-                          : viewer !== null
-                            ? "Screen unavailable"
-                            : "Message unavailable"
-                    }
-                  >
-                    <p className="text-center text-sm text-muted-foreground">
-                      {explanation ??
-                        "We can’t find this chat. Choose another chat from the list."}
-                    </p>
-                    {explanation !== null && (
-                      <Button
-                        onClick={() => {
-                          navigate("settings", ARCHIVE_ID);
-                        }}
-                      >
-                        Open archived chats
-                      </Button>
-                    )}
-                  </Unavailable>
-                ) : leftChat && !empty ? (
-                  <Unavailable title="Chat unavailable">
-                    <p className="text-center text-sm text-muted-foreground">
-                      A bot in this chat was deleted. Choose another chat or
-                      start a new one.
-                    </p>
-                  </Unavailable>
-                ) : nobody ? (
-                  <Unavailable title="Bot unavailable">
-                    <p className="text-center text-sm text-muted-foreground">
-                      A bot in this draft is no longer available.
-                    </p>
-                    <Button disabled={newChat.sending} onClick={startNew}>
-                      Choose another bot
-                    </Button>
-                  </Unavailable>
-                ) : (
-                  <EmptyConversation
+            <PanePages id={pageId} slides={sliding}>
+              {rootActive ? (
+                chatKept ? (
+                  conversation
+                ) : null
+              ) : inInbox ? (
+                inboxContent
+              ) : peoplePane && !people.archived ? (
+                <PaneContent key={pageId}>
+                  <PeoplePane
+                    people={people}
                     engine={engine}
-                    loaded={tree !== null}
-                    onCreateBot={() => {
-                      openBot(true);
+                    navigation={friends && !wide ? null : back}
+                  />
+                </PaneContent>
+              ) : creatingBot ? (
+                <PaneContent key={pageId}>
+                  <CreateBotPage
+                    engineKey={engine.key}
+                    ai={ai}
+                    disabled={status !== "online"}
+                    onCreate={newBot.create}
+                    onCancel={() => {
+                      leaveNewBot("back");
+                    }}
+                    onDone={() => {
+                      botTrigger.current = null;
+                      leaveNewBot("replace");
+                      botLanding.current = currentRoute().chat;
                     }}
                   />
-                )}
-              </>
-            ) : (
-              <PaneContent
-                key={active.room.id}
-                // The message that created this chat already shows.
-                fades={arrival.fades && created !== active.room.id}
-              >
-                {people.notice}
-                {active.room.members.length === 0 ? (
-                  <PrivateRequests
-                    people={people}
-                    bot={active.bot}
-                    bots={bots}
-                  />
-                ) : null}
-                <AfterFirstFrame
-                  wait={entering}
-                  navigation={back}
-                  backButton={chatBack}
-                >
-                  <Conversation
-                    key={revisit}
+                </PaneContent>
+              ) : composing ? (
+                <PaneContent key={pageId}>
+                  {people.notice}
+                  <NewChat
+                    key={asked}
                     engine={engine}
-                    room={active.room}
-                    bot={chatBot}
+                    people={people.api}
+                    draft={newChat}
+                    to={to ?? []}
+                    lead={lead}
                     drafts={drafts.texts}
-                    histories={drafts.histories}
-                    asking={asking}
-                    destination={destination}
                     ai={ai}
                     models={models}
-                    compose={created === active.room.id}
-                    prefills={prefills}
-                    unsent={
-                      unsent === active.room.id &&
-                      drafts.texts.has(chatBot.sessionId)
-                    }
-                    visible={chatVisible}
                     navigation={back}
-                    // A screen floats outside the chat, even if its header is inert.
-                    actions={
-                      chatVisible && !detailsOpen ? (
-                        <>
-                          <ChatNotifications
-                            engineKey={engine.key}
-                            chat={`chat:${String(chatBot.sessionId)}`}
-                          />
-                          <ScreenPanel
-                            engine={engine}
-                            sessionId={chatBot.sessionId}
-                            bot={active.bot}
-                            members={active.room.members}
-                          />
-                        </>
-                      ) : null
-                    }
+                    wide={wide}
+                    autoFocus={asked > 0}
+                    onChoose={(next) => {
+                      newBot.forget();
+                      chooseNew(next);
+                    }}
                   />
-                </AfterFirstFrame>
-              </PaneContent>
-            )}
+                </PaneContent>
+              ) : missing || nobody || conversation === null ? (
+                <div
+                  key={pageId}
+                  className="
+                    col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
+                  "
+                >
+                  {/* A link opened on a phone, still loading or to what is
+                  gone. */}
+                  {wide || shown === "list" ? null : (
+                    <div className="flex shrink-0 items-center pane-header">
+                      {back}
+                    </div>
+                  )}
+                  {missing ? (
+                    <Unavailable
+                      title={
+                        people.archived
+                          ? "Chat unavailable"
+                          : decision
+                            ? "Request unavailable"
+                            : viewer !== null
+                              ? "Screen unavailable"
+                              : "Message unavailable"
+                      }
+                    >
+                      <p className="text-center text-sm text-muted-foreground">
+                        {explanation ??
+                          "We can’t find this chat. Choose another chat from the list."}
+                      </p>
+                      {explanation !== null && (
+                        <Button
+                          onClick={() => {
+                            navigate("settings", ARCHIVE_ID);
+                          }}
+                        >
+                          Open archived chats
+                        </Button>
+                      )}
+                    </Unavailable>
+                  ) : leftChat && !empty ? (
+                    <Unavailable title="Chat unavailable">
+                      <p className="text-center text-sm text-muted-foreground">
+                        A bot in this chat was deleted. Choose another chat or
+                        start a new one.
+                      </p>
+                    </Unavailable>
+                  ) : nobody ? (
+                    <Unavailable title="Bot unavailable">
+                      <p className="text-center text-sm text-muted-foreground">
+                        A bot in this draft is no longer available.
+                      </p>
+                      <Button disabled={newChat.sending} onClick={startNew}>
+                        Choose another bot
+                      </Button>
+                    </Unavailable>
+                  ) : (
+                    <EmptyConversation
+                      engine={engine}
+                      loaded={tree !== null}
+                      onCreateBot={() => {
+                        openBot(true);
+                      }}
+                    />
+                  )}
+                </div>
+              ) : (
+                conversation
+              )}
+            </PanePages>
           </Hold>
         </main>
         {/* Keep the previous pane in place under a swipe out of Settings. */}

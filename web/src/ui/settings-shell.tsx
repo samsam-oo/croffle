@@ -30,7 +30,13 @@ import {
   SettingsDialogContent,
 } from "./dialog";
 import { Input } from "./input";
-import { browserMoved, clearSlide, paneSlide, startSlide } from "./paneSlide";
+import {
+  browserMoved,
+  clearSlide,
+  paneSlide,
+  startSlide,
+  useParked,
+} from "./paneSlide";
 import { SettingsJumpContext, type SettingsTarget } from "./settings-target";
 import { matchesShortcut, shortcutAria, shortcutLabel } from "./shortcuts";
 import { useEdgeBack } from "./useEdgeBack";
@@ -863,6 +869,8 @@ function SettingsBody({
   const detailOpen = view.place !== null;
   const covered = !wide && detailOpen;
   const closed = !wide && !detailOpen;
+  useParked(listRef, covered);
+  useParked(detailRef, closed);
   const { entryKey, target } = view;
   const shown =
     sections.find(({ id }) => id === view.page.section) ?? sections[0];
@@ -881,6 +889,9 @@ function SettingsBody({
   const pageMissing =
     shown?.subpages !== undefined && shownSubpage === undefined;
   const pageShown = wide || detailOpen;
+  // Nothing of a page is needed for the list alone, which opens faster so.
+  const [opened, setOpened] = useState(pageShown);
+  if (pageShown && !opened) setOpened(true);
   const trimmed = query.trim();
   const results = trimmed === "" ? null : search(sections, trimmed);
   const firstResult = results?.[0];
@@ -1408,16 +1419,16 @@ function SettingsBody({
           `,
       )}
     >
-      {/* Below md the list and the page share one place, the hidden one kept
-          laid out: the list keeps its scroll and shows under a swipe back. */}
+      {/* Below md the list and the page share one place, the one not in use
+          only parked: the list keeps its scroll and shows under a swipe. */}
       <div
         ref={listRef}
         data-slot="settings-rail"
         aria-hidden={covered || undefined}
         className={cn(
           `
-            edge-back-under flex min-h-0 w-full flex-1 flex-col bg-sidebar
-            max-md:absolute max-md:inset-0
+            isolate flex min-h-0 w-full flex-1 flex-col bg-sidebar
+            max-md:absolute max-md:inset-0 max-md:pane-layer
             md:settings-rail-compact md:flex-none
             lg:settings-rail
           `,
@@ -1431,7 +1442,6 @@ function SettingsBody({
               max-md:edge-top max-md:edge-right max-md:edge-bottom
               max-md:edge-left
             `,
-          covered && "pane-asleep",
         )}
       >
         {inline ? (
@@ -1644,9 +1654,10 @@ function SettingsBody({
             data-edge-back:shadow-md
             max-md:absolute max-md:inset-0 max-md:edge-top max-md:edge-right
             max-md:edge-bottom max-md:edge-left max-md:bg-background
+            max-md:pane-layer
           `,
           inline && "md:edge-top md:edge-right",
-          closed && "pane-asleep pane-away",
+          closed && "pane-away",
         )}
       >
         <div
@@ -1694,7 +1705,7 @@ function SettingsBody({
             {shownSubpage?.title ?? shown?.title}
           </span>
         </div>
-        {shown === undefined ? null : (
+        {shown === undefined || !opened ? null : (
           <div
             ref={scrollRef}
             data-slot="settings-scroll"

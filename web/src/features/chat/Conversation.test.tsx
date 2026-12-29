@@ -4815,7 +4815,7 @@ describe("Conversation with messages on their way", () => {
     next({ pending: [sent] });
     const before = bubble("hello");
     const box = moving("hello");
-    expect(box).toHaveClass("lg:animate-rise-in");
+    expect(box).toHaveClass("motion-safe:animate-send-in");
     expect(entries()).toHaveLength(2);
     const { className } = before;
     const motion = box?.className ?? "";
@@ -4885,7 +4885,7 @@ describe("Conversation with messages on their way", () => {
     next({}, { ...bot, sessionId: 77n });
     expect(within(log()).queryByText("hello")).toBeNull();
     next({}, bot);
-    expect(moving("hello")).not.toHaveClass("lg:animate-rise-in");
+    expect(moving("hello")).not.toHaveClass("motion-safe:animate-send-in");
   });
 
   it("shows its own images and loads none of them once it is confirmed", () => {

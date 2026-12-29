@@ -53,36 +53,87 @@ export function paneSlide(leaves: boolean): PaneSlide | null {
     : null;
 }
 
+/** How many hold a pane parked: a slide may, on top of where it rests. */
+const parked = new WeakMap<HTMLElement, number>();
+
 /**
- * Keeps the focus out of panes that are on screen but no longer, or not yet,
- * in use. `inert` would restyle everything in them, at the worst moment.
+ * Takes a pane out of use while another covers it or it lies off the screen.
+ * It stays rendered as it is: hiding it, by any style or by `inert`, makes
+ * WebKit style everything in it again at both ends of a slide. The caller
+ * hides it from assistive technology with `aria-hidden`, which costs nothing.
+ * Only a keyboard could still find it, so it is `inert` from the first key
+ * that may. What spins or waves in it without end stands still (`data-parked`,
+ * see tokens.css): WebKit gives it a layer, and then all that lies over it,
+ * the open chat, and puts them together anew for each frame. Returns what puts
+ * the pane back in use.
  */
+export function parkPane(pane: HTMLElement): () => void {
+  let locked = false;
+  parked.set(pane, (parked.get(pane) ?? 0) + 1);
+  pane.dataset["parked"] = "";
+  const turnBack = ({ target, relatedTarget }: FocusEvent) => {
+    if (relatedTarget instanceof HTMLElement && !pane.contains(relatedTarget)) {
+      relatedTarget.focus({ preventScroll: true });
+    } else if (target instanceof HTMLElement) target.blur();
+  };
+  const press = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  // Tab, and with a modifier find in page and Select all.
+  const lock = ({ key, ctrlKey, metaKey }: KeyboardEvent) => {
+    if (!locked && !pane.inert && (key === "Tab" || ctrlKey || metaKey)) {
+      locked = true;
+      pane.inert = true;
+    }
+  };
+  // The page moves the focus itself first, right after it renders.
+  const frame = requestAnimationFrame(() => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && pane.contains(focused)) {
+      focused.blur();
+    }
+  });
+  pane.addEventListener("focusin", turnBack);
+  pane.addEventListener("click", press, true);
+  window.addEventListener("keydown", lock, true);
+  return () => {
+    cancelAnimationFrame(frame);
+    pane.removeEventListener("focusin", turnBack);
+    pane.removeEventListener("click", press, true);
+    window.removeEventListener("keydown", lock, true);
+    if (locked) pane.inert = false;
+    const left = (parked.get(pane) ?? 1) - 1;
+    parked.set(pane, left);
+    if (left === 0) delete pane.dataset["parked"];
+  };
+}
+
+/** Parks `pane` for as long as `parked`. */
+export function useParked(
+  pane: RefObject<HTMLElement | null>,
+  parked: boolean,
+): void {
+  useLayoutEffect(() => {
+    if (parked && pane.current !== null) return parkPane(pane.current);
+    return undefined;
+  }, [pane, parked]);
+}
+
+/** Parks the panes not in use during a slide, and keeps presses harmless. */
 function guardFocus(
   surface: HTMLElement,
   unused: readonly HTMLElement[],
 ): () => void {
-  const holds = (node: EventTarget | null) =>
-    node instanceof Node && unused.some((pane) => pane.contains(node));
-  const turnBack = ({ target, relatedTarget }: FocusEvent) => {
-    if (relatedTarget instanceof HTMLElement && !holds(relatedTarget)) {
-      relatedTarget.focus({ preventScroll: true });
-    } else if (target instanceof HTMLElement) target.blur();
-  };
+  const release = unused.map(parkPane);
   // The layer that takes the touches is part of the pane itself, which may
   // have the focus. A press there must not give it.
   const press = (event: MouseEvent) => {
     if (event.target === surface) event.preventDefault();
   };
-  // The page moves the focus itself first, right after it renders.
-  const frame = requestAnimationFrame(() => {
-    const focused = document.activeElement;
-    if (focused instanceof HTMLElement && holds(focused)) focused.blur();
-  });
-  for (const pane of unused) pane.addEventListener("focusin", turnBack);
   surface.addEventListener("mousedown", press);
   return () => {
-    cancelAnimationFrame(frame);
-    for (const pane of unused) pane.removeEventListener("focusin", turnBack);
+    for (const undo of release) undo();
     surface.removeEventListener("mousedown", press);
   };
 }

@@ -37,6 +37,8 @@ interface Context {
   readonly definitions: ReadonlyMap<string, Definition>;
   /** The leading mentions, in order, each parsed as `PLACEHOLDER`s. */
   readonly mentions: readonly Mention[];
+  /** Up to where `source` shows; past its end when all of it does. */
+  readonly cut: number;
 }
 
 /**
@@ -47,6 +49,39 @@ interface Context {
 const PLACEHOLDER = "a";
 
 const NO_MENTIONS: readonly Mention[] = [];
+
+/** Whether `node` starts where nothing of the message shows yet. */
+function unseen(node: Nodes, { cut }: Context): boolean {
+  return (node.position?.start.offset ?? 0) >= cut;
+}
+
+/** The part of `value`, the text of `node`, that shows. */
+function seen(value: string, node: Nodes, { source, cut }: Context): string {
+  let start = node.position?.start.offset ?? 0;
+  const end = node.position?.end.offset ?? 0;
+  if (end <= cut) {
+    return value;
+  }
+  if (node.type === "code" && /^ *(?:```|~~~)/u.test(source.slice(start))) {
+    // Below the line of the opening fence.
+    const line = source.indexOf("\n", start) + 1;
+    return line === 0 ? "" : value.slice(0, Math.max(0, cut - line));
+  }
+  if (node.type === "inlineCode") {
+    start += Math.floor((end - start - value.length) / 2);
+    return value.slice(0, Math.max(0, cut - start));
+  }
+  // Escapes and the marks of a quote's or a list's lines are not in it.
+  const length =
+    value.length === end - start
+      ? cut - start
+      : Math.floor((value.length * (cut - start)) / (end - start));
+  // Never half a character of two code units.
+  return value.slice(
+    0,
+    /[\uDC00-\uDFFF]/.test(value.charAt(length)) ? length - 1 : length,
+  );
+}
 
 /**
  * A leaf's text with the leading mentions it holds by their labels: each
@@ -68,6 +103,7 @@ function leaf(
       : context.mentions.filter(
           (mention) => mention.start >= start && mention.end <= end,
         );
+  value = seen(value, node, context);
   if (held.length === 0) {
     return <PlainText text={value} />;
   }
@@ -119,13 +155,13 @@ function safeHref(url: string): string | null {
   return parsed.href;
 }
 
-/** The text `node` was parsed from, exactly as written. */
+/** The text `node` was parsed from, exactly as written, as far as it shows. */
 function sourceOf(node: Nodes, context: Context): string | null {
   const start = node.position?.start.offset;
   const end = node.position?.end.offset;
   return start === undefined || end === undefined
     ? null
-    : context.source.slice(start, end);
+    : context.source.slice(start, Math.min(end, context.cut));
 }
 
 /** `node` shown as the Markdown it was written as, as plain text. */
@@ -194,12 +230,14 @@ function table(node: Table, context: Context): ReactNode {
         )}
         {body.length === 0 ? null : (
           <tbody>
-            {body.map((row, index) => (
-              // Alternate rows take a tint instead of rules between them.
-              <tr key={index} className="even:bg-current/5">
-                {cells(row, false)}
-              </tr>
-            ))}
+            {body.map((row, index) =>
+              unseen(row, context) ? null : (
+                // Alternate rows take a tint instead of rules between them.
+                <tr key={index} className="even:bg-current/5">
+                  {cells(row, false)}
+                </tr>
+              ),
+            )}
           </tbody>
         )}
       </table>
@@ -251,7 +289,7 @@ function render(
     case "inlineCode":
       return (
         <code className="rounded-sm bg-current/10 px-1 font-mono">
-          <PlainText text={node.value} />
+          <PlainText text={seen(node.value, node, context)} />
         </code>
       );
     case "break":
@@ -343,10 +381,12 @@ function children(
   context: Context,
   inline: boolean,
 ): ReactNode {
-  return parent.children.map((child, index) => (
-    // Parsed once per text; a node's position is its identity.
-    <Fragment key={index}>{render(child, context, inline)}</Fragment>
-  ));
+  return parent.children.map((child, index) =>
+    unseen(child, context) ? null : (
+      // Parsed once per text; a node's position is its identity.
+      <Fragment key={index}>{render(child, context, inline)}</Fragment>
+    ),
+  );
 }
 
 /**
@@ -373,6 +413,16 @@ interface Block {
   readonly start: number;
   readonly end: number;
   readonly element: ReactElement;
+  /** The start of it, up to where `cut` is in the message. */
+  readonly upTo: (cut: number) => ReactElement;
+}
+
+/** Whether it is known where in the message all of `node` was written. */
+function placed(node: Nodes): boolean {
+  return (
+    node.position !== undefined &&
+    (!("children" in node) || node.children.every(placed))
+  );
 }
 
 /**
@@ -419,14 +469,29 @@ function parse(
     }
   };
   collect(tree);
-  const context = { source: text, definitions, mentions: own };
-  const blocks = tree.children.map((node, index) => ({
-    start: from + (node.position?.start.offset ?? 0),
-    end: from + (node.position?.end.offset ?? text.length),
-    element: (
+  const context = { source: text, definitions, mentions: own, cut: Infinity };
+  const blocks = tree.children.map((node, index): Block => {
+    const start = from + (node.position?.start.offset ?? 0);
+    const whole = (
       <Fragment key={first + index}>{render(node, context, false)}</Fragment>
-    ),
-  }));
+    );
+    return {
+      start,
+      end: from + (node.position?.end.offset ?? text.length),
+      element: whole,
+      upTo: (cut) => (
+        <Fragment key={first + index}>
+          {placed(node)
+            ? render(node, { ...context, cut: cut - from }, false)
+            : // An address found in the text, which lost its place: it reads
+              // as if the message ended there.
+              parse(source.slice(0, cut), mentions, start).blocks.map(
+                ({ element }) => element,
+              )}
+        </Fragment>
+      ),
+    };
+  });
   return { blocks, defines };
 }
 
@@ -486,12 +551,13 @@ class Reading {
  * the block that grows (see `Reading`).
  *
  * `length` shows only the start of the text, as far as a reply has been
- * revealed, as if it ended there; what is still to show is not parsed.
+ * revealed, as it reads in all of the text: a mark whose end is known by then
+ * never shows, so revealing more only adds to what shows. The text is parsed
+ * once, not for each step.
  *
  * `mentions`, a group message's leading mentions in order, each show their
- * label, never as Markdown, on a highlight once all of it is revealed;
- * inside code they show it without one. One whose label is not what was
- * written shows whole as soon as it starts, so its source never does.
+ * label, never as Markdown, on a highlight; inside code they show it without
+ * one. Each shows whole as soon as it starts, so its source never does.
  */
 export const Markdown = memo(function Markdown({
   text,
@@ -506,20 +572,19 @@ export const Markdown = memo(function Markdown({
 }) {
   const [reading] = useState(() => new Reading());
   const length =
-    mentions.find(
-      ({ start, end, label }) =>
-        start < revealed && revealed < end && label !== text.slice(start, end),
-    )?.end ?? revealed;
+    mentions.find(({ start, end }) => start < revealed && revealed < end)
+      ?.end ?? revealed;
+  const blocks = useMemo(
+    () => reading.of(text, mentions),
+    [reading, text, mentions],
+  );
   // One flat list keyed by position, so a block that closes keeps its
   // elements in the page instead of being built again.
   return useMemo(
     () =>
-      reading
-        .of(
-          text.slice(0, length),
-          mentions.filter(({ end }) => end <= length),
-        )
-        .map(({ element }) => element),
-    [reading, text, length, mentions],
+      blocks.map(({ start, end, element, upTo }) =>
+        start >= length ? null : end <= length ? element : upTo(length),
+      ),
+    [blocks, length],
   );
 });

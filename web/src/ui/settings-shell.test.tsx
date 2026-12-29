@@ -475,7 +475,7 @@ describe("SettingsShell", () => {
       swipeFromEdge(page, ACROSS);
       expect(entry).not.toHaveAttribute("aria-current");
       expect(entry).toHaveFocus();
-      expect(page).toHaveClass("pane-asleep", "pane-away");
+      expect(page).toHaveClass("pane-away");
       expect(list?.style.transform).toBe("");
 
       swipeFromEdge(dialog, RETURNED);

@@ -83,7 +83,7 @@ import {
 import { TreeDialogs, type TreeDialog } from "./TreeDialogs";
 import { LiftedRow, TreeRow, type QuickEvent } from "./TreeRow";
 import { useCompactChats } from "./useCompactChats";
-import { useTreeDrag } from "./useTreeDrag";
+import { useTreeDrag, type Mark, type TreeDragProps } from "./useTreeDrag";
 import { useUnread, useUnreadBadge } from "./useUnread";
 import { WorkspaceHistory } from "./WorkspaceHistory";
 import type { SearchPlace } from "./WorkspaceSearch";
@@ -430,6 +430,125 @@ export function Roster({
     </SlotsContext>
   );
 }
+
+/** What a chat's row asks of the list, one object that acts as of now. */
+interface RowActs {
+  readonly activate: (
+    chat: ChatRoom,
+    section: Section | null,
+    mouseClick: boolean,
+  ) => void;
+  readonly quick: (
+    event: QuickEvent,
+    actions: () => readonly QuickAction[],
+  ) => void;
+  readonly actions: (chat: ChatRoom, key: RowKey) => readonly QuickAction[];
+  readonly rename: (chat: ChatRoom) => void;
+  readonly archive: (chat: ChatRoom, key: RowKey) => void;
+  readonly bind: (item: ChatRoot) => TreeDragProps;
+}
+
+/**
+ * A chat's row, in its `section` or, without one, as a search result. With
+ * many chats their rows are most of what opening one would render, so each
+ * renders only when something it shows changes.
+ */
+const ChatRow = memo(function ChatRow({
+  chat,
+  section,
+  folder,
+  names,
+  compact,
+  canChange,
+  summary,
+  state,
+  unread,
+  current,
+  mark,
+  source,
+  lifted,
+  selectedRef,
+  acts,
+}: {
+  readonly chat: ChatRoom;
+  readonly section: Section | null;
+  /** The title of its folder, for a search result. */
+  readonly folder: string | undefined;
+  readonly names: ReadonlyMap<number, string>;
+  readonly compact: boolean;
+  readonly canChange: boolean;
+  readonly summary: ChatSummary | undefined;
+  readonly state: ChatState | undefined;
+  readonly unread: number | undefined;
+  readonly current: boolean;
+  readonly mark: Mark | undefined;
+  readonly source: boolean;
+  readonly lifted: boolean;
+  readonly selectedRef: Ref<HTMLButtonElement>;
+  readonly acts: RowActs;
+}) {
+  const item: ChatRoot = { kind: "chat", id: chat.id };
+  const key: RowKey = section === null ? `r:${String(chat.id)}` : itemKey(item);
+  const talksTo = recipients(chat, names);
+  const owner = talksTo.names.join(", ");
+  return (
+    <TreeRow
+      rowKey={key}
+      parentKey={typeof section === "number" ? folderKey(section) : undefined}
+      title={chat.title}
+      owner={owner}
+      state={state}
+      details={compact ? undefined : summary}
+      unread={unread}
+      icon={<ChatAvatar {...talksTo} large={!compact} />}
+      current={current}
+      selectedRef={selectedRef}
+      description={[
+        summary?.preview ?? "No messages yet",
+        ...(chat.members.length === 0 ? [] : [`With ${owner}`]),
+        ...(folder === undefined ? [] : [`In ${folder}`]),
+      ].join(". ")}
+      mark={mark}
+      source={source}
+      lifted={lifted}
+      drag={
+        section === null
+          ? undefined
+          : {
+              onPointerDown: (event) => {
+                acts.bind(item).onPointerDown?.(event);
+              },
+              onTouchStart: (event) => {
+                acts.bind(item).onTouchStart?.(event);
+              },
+              onKeyDown: (event) => {
+                acts.bind(item).onKeyDown(event);
+              },
+              "data-drop-key": key,
+            }
+      }
+      actions={() => acts.actions(chat, key)}
+      onActivate={(mouseClick) => {
+        acts.activate(chat, section, mouseClick);
+      }}
+      onQuick={acts.quick}
+      onRename={
+        canChange
+          ? () => {
+              acts.rename(chat);
+            }
+          : undefined
+      }
+      onClose={
+        canChange
+          ? () => {
+              acts.archive(chat, key);
+            }
+          : undefined
+      }
+    />
+  );
+});
 
 /** The list itself, apart from what each piece of a reply renders. */
 const RosterList = memo(function RosterList({
@@ -824,58 +943,75 @@ const RosterList = memo(function RosterList({
     quick.open(event, actions);
   };
 
-  /** A chat's row, in its section or, without one, as a search result. */
+  const now: RowActs = {
+    activate: (chat, section, mouseClick) => {
+      if (
+        section === null &&
+        chat.id === selectedId &&
+        !chat.pinned &&
+        chat.folderId !== null &&
+        explorer.folders.has(chat.folderId)
+      )
+        toggle(chat.folderId, true);
+      if (mouseClick) onSelect(chat.id, true);
+      else onSelect(chat.id);
+    },
+    quick: openQuick,
+    actions: (chat, key) => chatActions(chat, key)(),
+    rename: ({ id }) => {
+      rename("chat", id);
+    },
+    archive: (chat, key) => {
+      archive("chat", chat, key);
+    },
+    bind: drag.bind,
+  };
+  const latest = useRef(now);
+  useLayoutEffect(() => {
+    latest.current = now;
+  });
+  const [acts] = useState<RowActs>(() => ({
+    activate: (...to) => {
+      latest.current.activate(...to);
+    },
+    quick: (...to) => {
+      latest.current.quick(...to);
+    },
+    actions: (...to) => latest.current.actions(...to),
+    rename: (...to) => {
+      latest.current.rename(...to);
+    },
+    archive: (...to) => {
+      latest.current.archive(...to);
+    },
+    bind: (item) => latest.current.bind(item),
+  }));
+
   const chatRow = (chat: ChatRoom, section: Section | null) => {
-    const item: ChatRoot = { kind: "chat", id: chat.id };
-    const key = section === null ? `r:${String(chat.id)}` : itemKey(item);
-    const summary = summaries.get(chat.id);
-    const talksTo = recipients(chat, names);
-    const owner = talksTo.names.join(", ");
-    const folder =
-      section === null && chat.folderId !== null
-        ? explorer.folders.get(chat.folderId)
-        : undefined;
+    const key = itemKey({ kind: "chat", id: chat.id });
+    const listed = section !== null;
     return (
-      <TreeRow
+      <ChatRow
         key={key}
-        rowKey={key}
-        parentKey={typeof section === "number" ? folderKey(section) : undefined}
-        title={chat.title}
-        owner={owner}
+        chat={chat}
+        section={section}
+        folder={
+          listed || chat.folderId === null
+            ? undefined
+            : explorer.folders.get(chat.folderId)?.title
+        }
+        names={names}
+        compact={compact}
+        canChange={canChange}
+        summary={summaries.get(chat.id)}
         state={states.get(chat.id)}
-        details={compact ? undefined : summary}
         unread={unread.get(chat.id)}
-        icon={<ChatAvatar {...talksTo} large={!compact} />}
         current={chat.id === selectedId}
+        mark={listed && drag.over?.key === key ? drag.over.mark : undefined}
+        source={listed && drag.source === key}
+        lifted={listed && drag.lifted !== null && itemKey(drag.lifted) === key}
         selectedRef={selectedRef}
-        description={[
-          summary?.preview ?? "No messages yet",
-          ...(chat.members.length === 0 ? [] : [`With ${owner}`]),
-          ...(folder === undefined ? [] : [`In ${folder.title}`]),
-        ].join(". ")}
-        {...(section === null ? {} : dragOf(item))}
-        actions={chatActions(chat, key)}
-        onActivate={(mouseClick) => {
-          if (chat.id === selectedId && folder !== undefined && !chat.pinned)
-            toggle(folder.id, true);
-          if (mouseClick) onSelect(chat.id, true);
-          else onSelect(chat.id);
-        }}
-        onQuick={openQuick}
-        onRename={
-          canChange
-            ? () => {
-                rename("chat", chat.id);
-              }
-            : undefined
-        }
-        onClose={
-          canChange
-            ? () => {
-                archive("chat", chat, key);
-              }
-            : undefined
-        }
+        acts={acts}
       />
     );
   };

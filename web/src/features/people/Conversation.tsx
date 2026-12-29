@@ -1,6 +1,7 @@
 import {
   Activity,
   memo,
+  useCallback,
   useId,
   useLayoutEffect,
   useRef,
@@ -12,10 +13,9 @@ import { flushSync } from "react-dom";
 
 import { Badge, Button, cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
-import { EndFollower } from "../chat/followEnd";
+import { EndFollower, endOf, nearEnd, pendingScroll } from "../chat/followEnd";
 import { PlainText } from "../chat/PlainText";
 import { reveal } from "../chat/text";
-import { glideThread } from "../chat/threadGlide";
 import { useRouteParam } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { MessageField, type MentionHandle } from "./MessageField";
@@ -342,6 +342,7 @@ function withSent(
 function Thread({ children }: { readonly children: ReactNode }) {
   return (
     <div
+      data-slot="room-thread"
       className="
         mx-auto flex min-h-full w-full thread-width flex-none flex-col
         overflow-y-clip
@@ -381,13 +382,13 @@ function Timeline({
   const log = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const [follower] = useState(() => new EndFollower());
+  // The position, and where the end was, as last looked at.
   const lastTop = useRef(0);
+  const lastEnd = useRef(0);
   const opened = useRef(false);
   const post = useRef<HTMLElement>(null);
   const reached = useRef<string | null>(null);
-  const pushed = useRef(0);
   const finishSend = useRef<(() => void) | null>(null);
-  const glide = useRef<Animation | undefined>(undefined);
   const wide = useWide();
   const listOpen = useRouteParam("chat") === "list";
   const settings = useRouteParam("settings");
@@ -404,7 +405,6 @@ function Timeline({
     const clear = () => {
       outgoingRef.current = null;
       finishSend.current?.();
-      glide.current?.cancel();
     };
     document.addEventListener("visibilitychange", clear);
     return () => {
@@ -416,6 +416,40 @@ function Timeline({
   useLayoutEffect(
     () => () => {
       follower.reset();
+    },
+    [follower],
+  );
+
+  // Where the reader went in what there was to see. What came in since has
+  // yet to be followed.
+  const heed = useCallback(
+    (list: HTMLElement) => {
+      const moved = pendingScroll(list, lastTop.current);
+      const { turned } = follower;
+      follower.forget();
+      if (moved !== 0 || turned) {
+        follower.giveWay(moved);
+        following.current =
+          !follower.turned &&
+          nearEnd(list, lastEnd.current - lastTop.current - moved);
+      }
+      lastTop.current = list.scrollTop;
+    },
+    [follower],
+  );
+  // Goes to the end if the reader is there.
+  const follow = useCallback(
+    (list: HTMLElement, smooth: boolean, pushed = false) => {
+      if (following.current) {
+        follower.follow(
+          list,
+          list.querySelector("article")?.parentElement ?? null,
+          smooth,
+          { pushed },
+        );
+        lastTop.current = list.scrollTop;
+      }
+      lastEnd.current = endOf(list);
     },
     [follower],
   );
@@ -432,19 +466,31 @@ function Timeline({
       post.current.focus({ preventScroll: true });
       if (typeof post.current.scrollIntoView === "function")
         post.current.scrollIntoView({ block: "center" });
-    } else if (following.current) {
-      const sending = outgoingRef.current !== null;
-      const before = sending ? list.scrollTop : 0;
-      // A post that comes in moves the thread up to it. The first ones are
-      // just there, and what was sent has a motion of its own.
-      follower.follow(list, opened.current && !sending, () => {
-        lastTop.current = list.scrollTop;
-      });
-      lastTop.current = list.scrollTop;
-      if (sending) pushed.current = list.scrollTop - before;
+    } else {
+      heed(list);
     }
+    // A post that comes in moves the thread up to it. The first ones are
+    // just there.
+    follow(list, opened.current, outgoingRef.current !== null);
     opened.current = true;
-  }, [messages.length, target, outgoingRef, follower]);
+  }, [messages.length, target, outgoingRef, follower, heed, follow]);
+
+  // The end also moves as the message field or a keyboard takes room, or a
+  // post changes its height.
+  useLayoutEffect(() => {
+    const list = log.current;
+    const thread = list?.firstElementChild;
+    if (!list || !thread || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      heed(list);
+      follow(list, follower.running);
+    });
+    observer.observe(list);
+    observer.observe(thread);
+    return () => {
+      observer.disconnect();
+    };
+  }, [follower, heed, follow]);
 
   // Only as it first shows: neither its confirmation nor a later poll moves
   // it again.
@@ -465,8 +511,7 @@ function Timeline({
     const bubble = log.current?.querySelector<HTMLParagraphElement>(
       `[data-post="${String(index)}"]`,
     );
-    const article = bubble?.closest("article");
-    if (!bubble || !article?.parentElement) return;
+    if (!bubble) return;
     // A resize or a change in motion preference can cancel the animation
     // without an animationend. Neither should leave it armed for replay.
     const finish = (event?: Event) => {
@@ -480,12 +525,6 @@ function Timeline({
     bubble.addEventListener("animationend", finish);
     bubble.addEventListener("animationcancel", finish);
     bubble.classList.add(SEND_IN);
-    if (pushed.current > 0)
-      glide.current = glideThread(
-        article.parentElement,
-        article,
-        pushed.current,
-      );
   });
 
   const { questions, answered } = threads(messages);
@@ -502,15 +541,7 @@ function Timeline({
         sm:px-6
       "
       onScroll={({ currentTarget }) => {
-        // On its way to a new post, the thread is still at its end.
-        if (follower.holds(currentTarget)) return;
-        const { scrollTop } = currentTarget;
-        follower.giveWay(scrollTop - lastTop.current);
-        lastTop.current = scrollTop;
-        following.current =
-          !follower.turned &&
-          currentTarget.scrollHeight - scrollTop - currentTarget.clientHeight <
-            24;
+        heed(currentTarget);
       }}
     >
       <Thread>

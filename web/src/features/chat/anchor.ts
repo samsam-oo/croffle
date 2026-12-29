@@ -7,13 +7,13 @@ export interface Anchor {
 /** Entries remembered from the top of the view, in case the first is replaced. */
 const COUNT = 4;
 
-/** How far down a motion draws the entries from where they are laid out. */
-function drawnBy(entries: HTMLCollection): number {
-  const list = entries.item(0)?.parentElement ?? null;
-  const transform = list === null ? "none" : getComputedStyle(list).transform;
-  return transform.startsWith("matrix")
+/** Where `entry` is laid out in the window, wherever a glide draws it. */
+function placeOf(entry: Element): number {
+  const { transform } = getComputedStyle(entry);
+  const drawnBy = transform.startsWith("matrix")
     ? new DOMMatrixReadOnly(transform).m42
     : 0;
+  return entry.getBoundingClientRect().top - drawnBy;
 }
 
 /**
@@ -39,13 +39,13 @@ export function captureAnchors(
       high = middle;
     }
   }
-  const origin = top + drawnBy(entries) - scroller.scrollTop;
+  const origin = top - scroller.scrollTop;
   const anchors: Anchor[] = [];
   for (let index = low; index < Math.min(count, low + COUNT); index += 1) {
     const entry = entries.item(index);
     const key = keys[index];
     if (entry !== null && key !== undefined) {
-      anchors.push({ key, offset: entry.getBoundingClientRect().top - origin });
+      anchors.push({ key, offset: placeOf(entry) - origin });
     }
   }
   return anchors;
@@ -62,11 +62,8 @@ export function anchorShift(
     const index = keys.indexOf(anchor.key);
     const entry = index === -1 ? null : entries.item(index);
     if (entry !== null) {
-      const origin =
-        scroller.getBoundingClientRect().top +
-        drawnBy(entries) -
-        scroller.scrollTop;
-      const shift = entry.getBoundingClientRect().top - origin - anchor.offset;
+      const origin = scroller.getBoundingClientRect().top - scroller.scrollTop;
+      const shift = placeOf(entry) - origin - anchor.offset;
       return Math.abs(shift) >= 0.5 ? shift : 0;
     }
   }

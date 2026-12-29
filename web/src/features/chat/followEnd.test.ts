@@ -1,32 +1,76 @@
+import { render } from "@testing-library/react";
+import { createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Textarea } from "../../ui";
 import { EndFollower } from "./followEnd";
 
 const VIEW = 300;
 const LINE = 21;
 
-let frames = new Map<number, FrameRequestCallback>();
 let now = 0;
 
-/** Runs one animation frame. */
-function frame() {
-  const due = frames;
-  frames = new Map();
-  now += 1000 / 60;
-  for (const callback of due.values()) {
-    callback(now);
+/** The glides drawn on a row, each until it is cancelled. */
+class Glide {
+  startTime: number | null = null;
+  cancelled = false;
+  onfinish: (() => void) | null = null;
+  readonly #ys: readonly number[];
+  readonly #duration: number;
+
+  constructor(
+    { transform }: { transform: string[] },
+    { duration }: { duration: number },
+  ) {
+    this.#ys = transform.map((value) => Number.parseFloat(value.slice(11)));
+    this.#duration = duration;
+  }
+
+  cancel() {
+    this.cancelled = true;
+  }
+
+  /** How far down it draws the row now, as a browser would. */
+  get y(): number {
+    const passed = this.startTime === null ? 0 : now - this.startTime;
+    const at =
+      Math.min(1, Math.max(0, passed / this.#duration)) * (this.#ys.length - 1);
+    const from = this.#ys[Math.floor(at)] ?? 0;
+    return from + ((this.#ys[Math.ceil(at)] ?? 0) - from) * (at % 1);
   }
 }
 
-/** A scroller that keeps whole pixels only, as a browser may. */
-function scrollerOf(content: number) {
+function motion(reduced: boolean) {
+  vi.stubGlobal("matchMedia", () => ({ matches: reduced }));
+}
+
+beforeEach(() => {
+  now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  Object.defineProperty(document, "timeline", {
+    configurable: true,
+    value: {
+      get currentTime() {
+        return now;
+      },
+    },
+  });
+  motion(false);
+});
+
+/** At the end of a log `content` tall whose scroller keeps whole pixels. */
+function log(content = 1000) {
   let height = content;
   let top = 0;
-  const element = document.createElement("div");
+  const scroller = document.createElement("div");
+  const list = document.createElement("ol");
+  const row = document.createElement("li");
+  list.append(row);
+  scroller.append(list);
   const clamp = () => Math.max(0, Math.min(top, height - VIEW));
-  Object.defineProperties(element, {
+  Object.defineProperties(scroller, {
     clientHeight: { get: () => VIEW },
-    scrollHeight: { get: () => height },
+    scrollHeight: { get: () => Math.max(VIEW, height) },
     scrollTop: {
       get: clamp,
       set: (value: number) => {
@@ -35,77 +79,117 @@ function scrollerOf(content: number) {
       },
     },
   });
+  const glides: Glide[] = [];
+  const animate = (
+    frames: { transform: string[] },
+    options: { duration: number },
+  ) => {
+    const glide = new Glide(frames, options);
+    glides.push(glide);
+    return glide;
+  };
+  Object.assign(list, { animate });
+  Object.assign(row, { animate });
+  // The last row always shows.
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 100, VIEW),
+  );
+  const follower = new EndFollower();
+  follower.follow(scroller, list, false);
+  const drawn = () => {
+    const last = glides.at(-1);
+    return last === undefined || last.cancelled ? 0 : last.y;
+  };
   return {
-    element,
-    grow: (by: number) => {
+    scroller,
+    follower,
+    glides,
+    drawn,
+    /** How far up what shows has moved. */
+    seen: () => scroller.scrollTop - drawn(),
+    grow: (by: number, options?: { shift?: number; pushed?: boolean }) => {
       height += by;
+      // As a browser does for good, also once it is taller again.
       top = clamp();
+      follower.follow(scroller, list, true, options);
+    },
+    /** The first frame that shows it starts a glide. */
+    frame: () => {
+      const last = glides.at(-1);
+      if (last !== undefined) last.startTime ??= now;
+      now += 1000 / 60;
     },
   };
 }
 
-function motion(reduced: boolean) {
-  vi.stubGlobal("matchMedia", () => ({ matches: reduced }));
-}
-
-beforeEach(() => {
-  frames = new Map();
-  let ids = 0;
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    ids += 1;
-    frames.set(ids, callback);
-    return ids;
-  });
-  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
-  motion(false);
-});
-
-/** At the end of a long log, with one more line just come in. */
-function behind() {
-  const scroller = scrollerOf(1000);
-  const follower = new EndFollower();
-  follower.follow(scroller.element, false);
-  scroller.grow(LINE);
-  follower.follow(scroller.element, true);
-  return { ...scroller, follower };
-}
-
 describe("Following the end", () => {
-  it("closes a new line over several frames, and one more on the way", () => {
-    const { element, follower, grow } = behind();
+  it("goes to a new end in one motion that more content only lengthens", () => {
+    const { scroller, seen, grow, frame } = log();
+    const start = seen();
+    grow(4 * LINE);
+    // The scroller is there; what shows has yet to move.
+    expect(scroller.scrollTop).toBe(1000 + 4 * LINE - VIEW);
+    expect(seen()).toBeCloseTo(start);
+
     const steps: number[] = [];
-    const step = () => {
-      const before = element.scrollTop;
+    let last = seen();
+    for (let count = 0; count < 60; count += 1) {
+      if (count === 6) {
+        grow(3 * LINE);
+        expect(seen()).toBeCloseTo(last, 0);
+      }
       frame();
-      steps.push(element.scrollTop - before);
-    };
-    step();
-    step();
-    grow(LINE);
-    follower.follow(element, true);
-    for (let count = 0; follower.running && count < 20; count += 1) {
-      step();
+      steps.push(seen() - last);
+      last = seen();
     }
-    expect(element.scrollTop).toBe(1000 + 2 * LINE - VIEW);
+    expect(last).toBeCloseTo(start + 7 * LINE, 1);
+    // Never back, never far in one frame, and no change of pace that shows.
+    expect(Math.min(...steps)).toBeGreaterThanOrEqual(-0.01);
     expect(Math.max(...steps)).toBeLessThan(LINE);
-    expect(Math.min(...steps)).toBeGreaterThanOrEqual(0);
-    expect(steps.length).toBeLessThan(16);
-    expect(frames.size).toBe(0);
+    const jolts = steps.map((step, at) =>
+      Math.abs(step - (steps[at - 1] ?? 0)),
+    );
+    expect(Math.max(...jolts)).toBeLessThan(LINE / 5);
   });
 
-  it("stops where the reader takes over, and knows they turned back", () => {
-    const { element, follower } = behind();
+  it("stays put for a line that goes and comes again", () => {
+    const { scroller, seen, grow, frame } = log();
+    const start = seen();
+    grow(-LINE);
+    expect(scroller.scrollTop).toBe(1000 - LINE - VIEW);
+    expect(seen()).toBeCloseTo(start);
     frame();
-    element.scrollTop -= 5;
-    const left = element.scrollTop;
-    expect(follower.holds(element)).toBe(false);
     frame();
+    const before = seen();
+    grow(LINE);
+    expect(seen()).toBeCloseTo(before, 0);
+    expect(start - before).toBeLessThan(LINE / 4);
+  });
+
+  it("draws a thread shorter than the view where it was, too", () => {
+    const { scroller, drawn, grow } = log(200);
+    grow(LINE, { shift: -LINE });
+    expect(scroller.scrollTop).toBe(0);
+    expect(drawn()).toBe(LINE);
+  });
+
+  it("sets off faster after a send", () => {
+    const [sent, received] = [true, false].map((pushed) => {
+      const { seen, grow, frame } = log();
+      grow(4 * LINE, { pushed });
+      const before = seen();
+      frame();
+      return seen() - before;
+    });
+    expect(sent).toBeGreaterThan(2 * (received ?? 0));
+  });
+
+  it("leaves a glide alone when nothing came in", () => {
+    const { glides, grow, frame } = log();
+    grow(LINE);
     frame();
-    expect(element.scrollTop).toBe(left);
-    expect(follower.running).toBe(false);
-    expect(follower.turned).toBe(true);
-    follower.giveWay(3);
-    expect(follower.turned).toBe(false);
+    grow(0);
+    expect(glides).toHaveLength(1);
   });
 
   it.each([
@@ -113,41 +197,73 @@ describe("Following the end", () => {
     ["wheel toward the end", new WheelEvent("wheel", { deltaY: 100 }), true],
     ["key", new KeyboardEvent("keydown", { key: "PageUp" }), false],
     ["typing", new KeyboardEvent("keydown", { key: "a" }), true],
-  ])("hears of a %s before it moves anything", (_name, event, runs) => {
-    const { element, follower } = behind();
-    element.dispatchEvent(event);
-    expect(follower.running).toBe(runs);
-    expect(follower.turned).toBe(!runs);
+  ])("hears of a %s before it moves anything", (_name, event, goesOn) => {
+    const { scroller, follower, seen, grow, frame } = log();
+    grow(4 * LINE);
+    frame();
+    frame();
+    const before = seen();
+    scroller.dispatchEvent(event);
+    expect(follower.running).toBe(goesOn);
+    expect(follower.turned).toBe(!goesOn);
+    // It stays where it was, but for whole pixels.
+    expect(Math.abs(seen() - before)).toBeLessThan(1);
   });
 
-  it("takes shorter content for no one's move", () => {
-    const { element, follower, grow } = behind();
-    frame();
-    grow(-2 * LINE);
-    expect(follower.holds(element)).toBe(true);
-    frame();
-    expect(element.scrollTop).toBe(1000 - LINE - VIEW);
-    expect(follower.running).toBe(false);
+  it("takes only input that scrolls the log itself for turning back", () => {
+    const { scroller, follower } = log();
+    follower.setWriting(true);
+    const row = scroller.querySelector("li");
+    const box = document.createElement("div");
+    row?.append(box);
+    const { container } = render(createElement(Textarea), { container: box });
+    box.scrollTop = 40;
+    const wheel = (deltaY: number, more: WheelEventInit = {}) =>
+      new WheelEvent("wheel", { deltaY, bubbles: true, ...more });
+    box.dispatchEvent(wheel(-100));
+    box.scrollTop = 0;
+    container.firstElementChild?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+    );
+    scroller.dispatchEvent(wheel(-100, { ctrlKey: true }));
+    scroller.dispatchEvent(wheel(-0.5));
+    expect(follower.turned).toBe(false);
+
+    // Up and, before anything moved, down again: no scroll event says so.
+    row?.dispatchEvent(wheel(-100));
+    expect(follower.turned).toBe(true);
+    row?.dispatchEvent(wheel(100));
+    expect(follower.turned).toBe(false);
+  });
+
+  it("knows a reader who turned back from one who only nudged the log", () => {
+    const { follower } = log();
+    follower.giveWay(-5);
+    expect(follower.turned).toBe(false);
+    follower.setWriting(true);
+    follower.giveWay(-5);
+    expect(follower.turned).toBe(true);
+    follower.giveWay(3);
     expect(follower.turned).toBe(false);
   });
 
   it("is there at once from afar, with reduced motion, and on a hidden page", () => {
-    const { element, follower, grow } = behind();
+    const { scroller, follower, drawn, grow } = log();
+    const there = () => {
+      expect(scroller.scrollTop).toBe(scroller.scrollHeight - VIEW);
+      expect(drawn()).toBe(0);
+      expect(follower.running).toBe(false);
+    };
     grow(VIEW);
-    follower.follow(element, true);
-    expect(element.scrollTop).toBe(element.scrollHeight - VIEW);
-    expect(follower.running).toBe(false);
+    there();
 
     motion(true);
     grow(LINE);
-    follower.follow(element, true);
-    expect(element.scrollTop).toBe(element.scrollHeight - VIEW);
+    there();
 
     motion(false);
     vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     grow(LINE);
-    follower.follow(element, true);
-    expect(element.scrollTop).toBe(element.scrollHeight - VIEW);
-    expect(frames.size).toBe(0);
+    there();
   });
 });

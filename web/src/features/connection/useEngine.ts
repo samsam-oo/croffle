@@ -5,7 +5,7 @@ import type { Engine } from "./types";
 import { EngineClient, MESSAGES, type Snapshot } from "./client";
 import { RequestError } from "./http";
 
-type Actions = Omit<Required<Engine>, keyof Snapshot>;
+type Actions = Omit<Required<Engine>, keyof Snapshot | "live">;
 
 /**
  * An async handler (upload, approval, notification reply, etc.) can outlive
@@ -57,11 +57,12 @@ function forPairing(client: EngineClient, key: string): Actions {
 /**
  * The engine connection of this app: one client per mounted component,
  * started on mount and closed on unmount. Remounting (StrictMode) reuses the
- * same client, so a pairing in flight is never redeemed twice.
+ * same client, so a pairing in flight is never redeemed twice. A piece of a
+ * reply renders nothing here: see `useLive`.
  */
 export function useEngine(): Engine {
   const [client] = useState(() => new EngineClient());
-  const snapshot = useSyncExternalStore(client.subscribe, client.getSnapshot);
+  const snapshot = useSyncExternalStore(client.subscribe, client.getSettled);
 
   useEffect(() => {
     client.start();
@@ -71,7 +72,11 @@ export function useEngine(): Engine {
   const { key } = snapshot;
   const actions = useMemo(() => {
     const { uploadImage, ...base } = forPairing(client, key);
-    return { base, uploadImage };
+    const live = {
+      subscribe: client.subscribe,
+      events: () => client.getSnapshot().events,
+    };
+    return { base: { ...base, live }, uploadImage };
   }, [client, key]);
 
   return useMemo(() => {
@@ -83,4 +88,19 @@ export function useEngine(): Engine {
       ...(chatImages ? { uploadImage: actions.uploadImage } : {}),
     };
   }, [snapshot, actions]);
+}
+
+const never = () => () => undefined;
+
+/** `engine` with its events up to date, also with the pieces of a reply. */
+export function useLive(engine: Engine): Engine {
+  const { live } = engine;
+  const events = useSyncExternalStore(
+    live?.subscribe ?? never,
+    live?.events ?? (() => engine.events),
+  );
+  return useMemo(
+    () => (events === engine.events ? engine : { ...engine, events }),
+    [engine, events],
+  );
 }

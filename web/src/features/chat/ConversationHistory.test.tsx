@@ -192,7 +192,7 @@ function joinRows() {
 
 /** How much the last entry is taller than ROW, as when a reply wraps. */
 let grown = 0;
-/** How far below its place a motion draws the list. */
+/** How far below their places a glide draws the rows in view. */
 let drawn = 0;
 let resized: (() => void)[] = [];
 
@@ -406,7 +406,7 @@ describe("Conversation history", () => {
     expect(log().scrollTop).toBe(log().scrollHeight - VIEW);
     expect(screen.getByText("message 145")).toBeInTheDocument();
 
-    scrollTo(1050);
+    scrollTo(550);
     const read = firstShown();
     const text = read?.textContent;
     expect(read?.getBoundingClientRect().top).toBe(-50);
@@ -442,7 +442,7 @@ describe("Conversation history", () => {
     vi.useFakeTimers();
     const { engine, requests } = replay(messages(1, 145));
     render(<Conversation engine={engine} bot={bot} />);
-    for (const cursor of [126, 106, 86]) {
+    for (const cursor of [136, 116, 96]) {
       // No first message ends the way up while there are more.
       expect(log().querySelector(RUNWAY)).not.toBeNull();
       scrollTo(0);
@@ -840,6 +840,26 @@ describe("Conversation history", () => {
     expect(log().scrollTop).toBe(11 * ROW - VIEW);
   });
 
+  it.each([
+    ["just above the end", 20, 0],
+    ["just back at the end", 0, 400],
+  ])(
+    "follows messages that come in before the event of a scroll to %s",
+    (_where, above, before) => {
+      const loaded = history({ events: messages(101, 110) });
+      const { rerender } = render(
+        <Conversation engine={engineWith(loaded.events)} bot={bot} />,
+      );
+      const end = 10 * ROW - VIEW;
+      if (before > 0) scrollTo(end - before);
+      log().scrollTop = end - above;
+      const events = messages(101, 113);
+      history({ events });
+      rerender(<Conversation engine={engineWith(events)} bot={bot} />);
+      expect(log().scrollTop).toBe(13 * ROW - VIEW);
+    },
+  );
+
   it("stops announcing a blank log as busy on failure and shows the first page after retry", async () => {
     const engine: Engine = {
       ...engineWith([{ ...event(2n, "user"), sessionId: 11n }]),
@@ -1076,18 +1096,35 @@ describe("Conversation history", () => {
 
 describe("Following a reply being written", () => {
   const LINE = 21;
-  let frames = new Map<number, FrameRequestCallback>();
   let reduced = false;
+  /** The glide on its way, the same for each row it moves. */
+  let glide: {
+    readonly ys: readonly number[];
+    readonly duration: number;
+    readonly rows: {
+      startTime: number | null;
+      onfinish: (() => void) | null;
+    }[];
+  } | null = null;
 
-  /** Runs one animation frame, whose scrolling the next one reports. */
+  /** Shows a frame, the first of a glide without motion yet. */
   function frame() {
+    for (const row of glide?.rows ?? []) row.startTime ??= performance.now();
     act(() => {
-      const due = frames;
-      frames = new Map();
-      for (const callback of due.values()) {
-        callback(performance.now());
-      }
+      vi.advanceTimersByTime(16);
     });
+    if (glide !== null) {
+      const { ys, duration, rows: moving } = glide;
+      const began = moving[0]?.startTime ?? performance.now();
+      const at = ((performance.now() - began) / duration) * (ys.length - 1);
+      const from = ys[Math.floor(at)] ?? 0;
+      drawn = from + ((ys[Math.ceil(at)] ?? 0) - from) * (at % 1);
+      if (at >= ys.length - 1) {
+        drawn = 0;
+        glide = null;
+        for (const { onfinish } of moving) onfinish?.();
+      }
+    }
     fireEvent.scroll(log());
   }
 
@@ -1098,6 +1135,8 @@ describe("Following a reply being written", () => {
 
   const end = () => log().scrollHeight - VIEW;
   const jump = () => screen.queryByRole("button", { name: "Jump to latest" });
+  /** How far up what shows has moved in the view. */
+  const seen = () => log().scrollTop - drawn;
 
   /** Opens a chat whose reply is on its way, at its end. */
   function open() {
@@ -1111,49 +1150,107 @@ describe("Following a reply being written", () => {
     const view = render(<Conversation engine={engineWith(events)} bot={bot} />);
     resizeSeen();
     expect(log().scrollTop).toBe(end());
+    expect(drawn).toBe(0);
     return view;
   }
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["performance"] });
+    vi.advanceTimersByTime(1000);
     watchSizes();
     reduced = false;
-    frames = new Map();
-    let ids = 0;
+    glide = null;
     vi.stubGlobal("matchMedia", (media: string) => ({
       media,
       matches: media.includes("prefers-reduced-motion: reduce") && reduced,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     }));
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-      ids += 1;
-      frames.set(ids, callback);
-      vi.advanceTimersByTime(16);
-      return ids;
+    Object.defineProperty(document, "timeline", {
+      configurable: true,
+      value: {
+        get currentTime() {
+          return performance.now();
+        },
+      },
     });
-    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    Object.defineProperty(Element.prototype, "animate", {
+      configurable: true,
+      value: (
+        { transform }: { transform: string[] },
+        { duration }: { duration: number },
+      ) => {
+        const row = {
+          startTime: null,
+          onfinish: null,
+          cancel: () => {
+            if (glide?.rows.includes(row) === true) {
+              glide = null;
+              drawn = 0;
+            }
+          },
+        };
+        glide ??= {
+          ys: transform.map((value) => Number.parseFloat(value.slice(11))),
+          duration,
+          rows: [],
+        };
+        glide.rows.push(row);
+        drawn = glide.ys[0] ?? 0;
+        return row;
+      },
+    });
+    const style = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element) =>
+      element.parentElement?.tagName === "OL" && drawn !== 0
+        ? ({
+            transform: `matrix(1, 0, 0, 1, 0, ${String(drawn)})`,
+          } as CSSStyleDeclaration)
+        : style(element),
+    );
+    vi.stubGlobal(
+      "DOMMatrixReadOnly",
+      class {
+        readonly m42: number;
+        constructor(text: string) {
+          this.m42 = Number(/([-\d.e]+)\)$/u.exec(text)?.[1]);
+        }
+      },
+    );
   });
 
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    Reflect.deleteProperty(Element.prototype, "animate");
+    Reflect.deleteProperty(document, "timeline");
   });
 
   it("moves to a new line over several frames, and stays with the next", () => {
     open();
-    const tops = [log().scrollTop];
+    const tops = [seen()];
     wrap();
-    for (let count = 0; count < 20; count += 1) {
+    // The view is there; what shows is still drawn where it was.
+    expect(log().scrollTop).toBe(end());
+    expect(seen()).toBeCloseTo(tops[0] ?? 0, 5);
+    for (let count = 0; count < 45; count += 1) {
       if (count === 2) wrap();
       frame();
-      tops.push(log().scrollTop);
+      tops.push(seen());
       expect(jump()).toBeNull();
     }
-    expect(log().scrollTop).toBe(end());
+    expect(seen()).toBe(end());
     const steps = tops.slice(1).map((top, index) => top - (tops[index] ?? 0));
-    expect(Math.max(...steps)).toBeLessThan(LINE);
-    expect(Math.min(...steps)).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...steps)).toBeLessThan(LINE / 2);
+    expect(Math.min(...steps)).toBeGreaterThanOrEqual(-0.05);
+  });
+
+  it("moves only the rows that show on the way", () => {
+    open();
+    wrap();
+    const shown = VIEW / ROW;
+    expect(glide?.rows.length).toBeGreaterThanOrEqual(shown);
+    expect(glide?.rows.length).toBeLessThan(rows());
   });
 
   it("leaves the view to a reader who scrolls up on the way, however little", () => {
@@ -1173,9 +1270,57 @@ describe("Following a reply being written", () => {
     log().scrollTop = end();
     fireEvent.scroll(log());
     wrap();
-    for (let count = 0; count < 20; count += 1) {
-      frame();
-    }
+    expect(log().scrollTop).toBe(end());
+  });
+
+  it.each([
+    ["the layout", null, true],
+    ["a wheel", new WheelEvent("wheel", { deltaY: -60 }), false],
+    ["a finger", new Event("touchmove"), false],
+  ])(
+    "knows what took the log up while it changed its size: %s",
+    (_what, input, follows) => {
+      open();
+      // Shorter for a moment, it takes its position back with it.
+      if (input !== null) log().dispatchEvent(input);
+      log().scrollTop -= 60;
+      const left = log().scrollTop;
+      grown += 5 * LINE;
+      fireEvent.scroll(log());
+      resizeSeen();
+      expect(log().scrollTop).toBe(follows ? end() : left);
+    },
+  );
+
+  it("takes no fraction of a pixel at the end for a reader who scrolls up", () => {
+    open();
+    log().scrollTop = end() - 0.4;
+    fireEvent.scroll(log());
+    wrap();
+    expect(log().scrollTop).toBe(end());
+  });
+
+  it("follows what comes after a reply for a reader who only nudged the log", () => {
+    const { rerender } = open();
+    log().scrollTop -= 10;
+    fireEvent.scroll(log());
+    const left = log().scrollTop;
+    const events = [
+      ...(fake.current?.events ?? []),
+      event(113n, "assistant", { text: "It is noon." }),
+    ];
+    const show = () => {
+      history({ events: [...events] });
+      rerender(<Conversation engine={engineWith([...events])} bot={bot} />);
+    };
+    show();
+    expect(log().scrollTop).toBe(left);
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    events.push(event(114n, "user", { text: "Thanks" }));
+    show();
     expect(log().scrollTop).toBe(end());
   });
 
@@ -1183,7 +1328,7 @@ describe("Following a reply being written", () => {
     const { rerender } = open();
     wrap();
     frame();
-    expect(log().scrollTop).toBeLessThan(end());
+    expect(drawn).toBeGreaterThan(0);
 
     grown = 0;
     const events = messages(201, 220).map((message) => ({
@@ -1197,9 +1342,51 @@ describe("Following a reply being written", () => {
         bot={{ ...bot, sessionId: 11n }}
       />,
     );
-    expect(log().scrollTop).toBe(20 * ROW - VIEW);
-    frame();
-    expect(log().scrollTop).toBe(20 * ROW - VIEW);
+    expect(log().scrollTop).toBe(end());
+    expect(drawn).toBe(0);
+  });
+
+  it("moves for a message sent as for what follows it, in one motion", () => {
+    const { events } = history({ events: messages(101, 110) });
+    const engine = engineWith(events);
+    const view = (change: Partial<Engine>) => (
+      <Conversation engine={{ ...engine, ...change }} bot={bot} />
+    );
+    const { rerender } = render(view({}));
+    resizeSeen();
+    const start = seen();
+    const pending = [
+      {
+        id: 2n ** 62n + 1n,
+        sessionId: bot.sessionId,
+        text: "hello",
+        images: [],
+        imageCount: 0,
+        sentAtMs: 1,
+        state: "sending" as const,
+        problem: null,
+      },
+    ];
+    rerender(view({ pending }));
+    expect(seen()).toBeCloseTo(start, 5);
+    const steps: number[] = [];
+    let last = start;
+    for (let count = 0; count < 50; count += 1) {
+      // The message field shrinks to a line, and the reply begins.
+      if (count === 3) resizeSeen();
+      if (count === 6) {
+        const next = [...events, event(111n, "ai_started")];
+        history({ events: next });
+        rerender(view({ pending, events: next }));
+      }
+      frame();
+      steps.push(seen() - last);
+      last = seen();
+    }
+    expect(last).toBe(start + 2 * ROW);
+    expect(Math.min(...steps)).toBeGreaterThanOrEqual(-0.05);
+    // Nowhere near the jump of a whole row.
+    expect(Math.max(...steps)).toBeLessThan(ROW / 4);
   });
 
   describe("in a thread shorter than the view", () => {
@@ -1217,88 +1404,29 @@ describe("Following a reply being written", () => {
         ],
       });
       render(<Conversation engine={engineWith(events)} bot={bot} />);
-      const list = log().querySelector("ol");
-      if (list === null) throw new Error("No list");
-      list.animate = () =>
-        ({
-          pause: vi.fn(),
-          cancel: () => {
-            drawn = 0;
-          },
-          set currentTime(time: number) {
-            drawn = time;
-          },
-        }) as unknown as Animation;
       resizeSeen();
       expect(place()).toBe(VIEW - 2 * ROW);
     }
 
-    beforeEach(() => {
-      const style = window.getComputedStyle.bind(window);
-      vi.spyOn(window, "getComputedStyle").mockImplementation((element) =>
-        element.tagName === "OL" && drawn !== 0
-          ? ({
-              transform: `matrix(1, 0, 0, 1, 0, ${String(drawn)})`,
-            } as CSSStyleDeclaration)
-          : style(element),
-      );
-      vi.stubGlobal(
-        "DOMMatrixReadOnly",
-        class {
-          readonly m42: number;
-          constructor(text: string) {
-            this.m42 = Number(/([-\d.e]+)\)$/u.exec(text)?.[1]);
-          }
-        },
-      );
-    });
-
-    it("moves the thread up to a new line over several frames", () => {
+    it("goes on without a jump as it outgrows the view", () => {
       begin();
       const places = [place()];
       wrap();
       // Laid out a line up, still drawn where it was.
       expect(place()).toBeCloseTo(100, 5);
-      for (let count = 0; count < 20; count += 1) {
-        if (count === 2) wrap();
-        frame();
-        places.push(place());
-        expect(log().scrollTop).toBe(0);
-      }
-      const steps = places.slice(1).map((y, at) => (places[at] ?? 0) - y);
-      expect(Math.max(...steps)).toBeLessThan(LINE);
-      expect(Math.min(...steps)).toBeGreaterThanOrEqual(-0.001);
-      expect(place()).toBe(100 - 2 * LINE);
-      expect(drawn).toBe(0);
-    });
-
-    it("goes on without a jump as it outgrows the view, then gives way to the reader", () => {
-      begin();
-      const places = [place()];
-      for (let count = 0; count < 40; count += 1) {
+      for (let count = 0; count < 70; count += 1) {
         // The fifth line is the first with less than itself left above.
-        if (count < 18 && count % 3 === 0) wrap();
+        if (count > 0 && count < 18 && count % 3 === 0) wrap();
         frame();
         places.push(place());
         expect(jump()).toBeNull();
       }
       const steps = places.slice(1).map((y, at) => (places[at] ?? 0) - y);
       expect(Math.max(...steps)).toBeLessThan(LINE);
-      expect(Math.min(...steps)).toBeGreaterThanOrEqual(-0.001);
+      expect(Math.min(...steps)).toBeGreaterThanOrEqual(-0.05);
       expect(place()).toBe(100 - 6 * LINE);
       expect(log().scrollTop).toBe(6 * LINE - 100);
       expect(drawn).toBe(0);
-
-      wrap();
-      frame();
-      log().scrollTop -= 10;
-      fireEvent.scroll(log());
-      const left = place();
-      for (let count = 0; count < 4; count += 1) {
-        wrap();
-        frame();
-      }
-      expect(place()).toBe(left);
     });
 
     it("is there at once with reduced motion", () => {
@@ -1315,6 +1443,7 @@ describe("Following a reply being written", () => {
     open();
     wrap();
     expect(log().scrollTop).toBe(end());
+    expect(drawn).toBe(0);
   });
 });
 
@@ -1472,12 +1601,14 @@ describe("Conversation opened by a link to a message", () => {
 
       // Browsers also say so of a run that no reader opened or closed.
       fireEvent(line.parentElement ?? line, new Event("toggle"));
-      // Near enough to the end to follow it.
+      // Back near enough to the end to follow it.
+      scrollTo(end - 100);
       scrollTo(end - 30);
       resize(VIEW);
       expect(log().scrollTop).toBe(end);
 
       for (const open of [true, false]) {
+        scrollTo(end - 100);
         scrollTo(end - 30);
         fireEvent.click(line);
         expect(line.parentElement?.hasAttribute("open")).toBe(open);

@@ -10,8 +10,12 @@ import {
 import { MOVING } from "../../ui";
 import type { Row } from "./rows";
 
-/** Rows a chat opens with, its latest: more than most views hold. */
-const FIRST = 20;
+/**
+ * Rows a chat opens with, its latest: what a phone shows. They come in while
+ * the chat still slides, so each one more could cost a frame of that. A view
+ * with room left gets the next ones at once.
+ */
+const FIRST = 10;
 /** Earlier rows that join them at a time, few enough to keep frames coming. */
 const MORE = 20;
 /** The longest a pane takes to come in, in milliseconds. */
@@ -63,9 +67,9 @@ export function useLatestRows(
       opened = { ...opened, first: null };
     }
   } else if (opened.first === undefined && rows.length > 0) {
-    // Half a join's worth more is not worth a second step.
+    // A few more are not worth a second step.
     const first =
-      rows.length > FIRST + MORE / 2
+      rows.length > FIRST + MORE / 4
         ? rows[rows.length - FIRST]?.id
         : undefined;
     opened = { ...opened, first: first ?? null };

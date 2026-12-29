@@ -2,7 +2,6 @@ import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Bot } from "../connection";
-import { CATCHUP_MS } from "./paced";
 import { Reply } from "./Reply";
 import type { Reply as ReplyData } from "./timeline";
 
@@ -89,6 +88,9 @@ function waiting(): HTMLElement | null {
 function bubble(): HTMLElement | null {
   return document.querySelector<HTMLElement>("[aria-keyshortcuts]");
 }
+
+/** A frame so late that all that came is due, in ms. */
+const CATCHUP_MS = 1000;
 
 describe("Reply text as it arrives", () => {
   it("shows a reply that was already there at once", () => {

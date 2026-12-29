@@ -464,6 +464,70 @@ describe("Direct bot conversation", () => {
 });
 
 describe("Shared conversation", () => {
+  it("stays at the end as the view or a post changes size, and as posts come in", () => {
+    let height = 1000;
+    let view = 300;
+    let top = 0;
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(notify: () => void) {
+          resized.push(notify);
+        }
+        observe = vi.fn();
+        disconnect = vi.fn();
+      },
+    );
+    const log = (element: Element) => element.getAttribute("role") === "log";
+    const mock = (name: "scrollHeight" | "clientHeight", get: () => number) =>
+      vi.spyOn(Element.prototype, name, "get").mockImplementation(function (
+        this: Element,
+      ) {
+        return log(this) ? get() : 0;
+      });
+    mock("scrollHeight", () => height);
+    mock("clientHeight", () => view);
+    const clamp = () => (top = Math.max(0, Math.min(top, height - view)));
+    vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(clamp);
+    vi.spyOn(Element.prototype, "scrollTop", "set").mockImplementation(
+      function (this: Element, value: number) {
+        if (log(this)) top = value;
+        clamp();
+      },
+    );
+    const { props } = setup();
+    const chat = (messages: Message[]) => (
+      <Conversation
+        {...props}
+        local={{ ...local, room: { ...local.room, messages } }}
+      />
+    );
+    const { rerender } = render(chat([question]));
+    const resize = () => {
+      for (const notify of resized) notify();
+    };
+    expect(top).toBe(700);
+    // A keyboard opens, then a post gets taller.
+    view = 200;
+    resize();
+    expect(top).toBe(800);
+    height = 1300;
+    resize();
+    expect(top).toBe(1100);
+
+    // Up to read, and back at the end as the next post comes in.
+    top = 500;
+    fireEvent.scroll(screen.getByRole("log"));
+    height = 1400;
+    resize();
+    expect(top).toBe(500);
+    top = 1200;
+    height = 1800;
+    rerender(chat([question, offer]));
+    expect(top).toBe(1600);
+  });
+
   async function askThrough(user: UserEvent, sender: string) {
     await user.click(screen.getByRole("button", { name: "@Scout" }));
     await user.click(

@@ -45,6 +45,7 @@ export {
   useHeld,
   usePaneSlide,
   usePaneStep,
+  useParked,
   type PaneSlide,
 } from "./paneSlide";
 export { place, type Anchor } from "./place";

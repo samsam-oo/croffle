@@ -15,6 +15,7 @@ import {
   useHeld,
   usePaneSlide,
   usePaneStep,
+  useParked,
   usePhoneLayout,
   type PaneSlide,
 } from "../../ui";
@@ -440,18 +441,15 @@ function ProfileHome({
   );
   const recent = useProfileRead(engine.key, bot.id, recentMemories, profile);
   const skills = useSkills(browse);
+  useParked(scroll, covered);
   return (
     <div
       ref={scroll}
-      inert={covered}
       aria-hidden={covered || undefined}
-      className={cn(
-        `
-          edge-back-under min-h-0 flex-1 scroll-pt-16 scroll-bottom
-          overflow-y-auto overscroll-contain bg-background
-        `,
-        covered && "invisible",
-      )}
+      className="
+        isolate min-h-0 flex-1 scroll-pt-16 scroll-bottom overflow-y-auto
+        overscroll-contain bg-background
+      "
     >
       {tab === "about" ? (
         <ProfileHero

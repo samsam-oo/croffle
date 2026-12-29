@@ -8,11 +8,16 @@
  * the top of the layout viewport. tokens.css sizes and places the shell and
  * dialog scrims with them, and derives the keyboard's cover from them.
  *
+ * Each change of these lengths styles every element that inherits them, so
+ * they are declared only while the visible area is not the whole layout
+ * viewport. Otherwise, as where the page resizes for the keyboard, 100dvh in
+ * tokens.css says the same, and only what uses it is styled again.
+ *
  * While pinch-zoomed the visual viewport is a magnified window onto the
  * page, not a smaller screen, so the last unzoomed lengths stay and the user
  * pans over the page as usual. Nothing is declared until a first unzoomed
- * reading, nor without the API or adoptable style sheets; tokens.css then
- * falls back to the dynamic viewport.
+ * reading, nor without the API; tokens.css then falls back to the dynamic
+ * viewport.
  */
 
 import { inIosApp } from "./ios";
@@ -52,34 +57,31 @@ export function visibleArea(viewport: VisibleViewport): VisibleArea | null {
   return { height, top: Math.max(0, px(viewport.offsetTop)) };
 }
 
-/** The style rule declaring `area` on the root element. */
-export function visibleAreaRule(area: VisibleArea) {
-  return `:root{--visual-viewport-height:${String(area.height)}px;--visual-viewport-top:${String(area.top)}px}`;
-}
-
 /**
- * Hands `write` the rule for the visible area now and whenever the viewport
- * resizes (keyboard, browser bars, rotation) or pans, only when the rule
- * changes and never while pinch-zoomed. Viewport events already arrive once
- * per rendered frame, so the rule is written in the same frame. `resize`
- * also sees width-only resizes, which don't change the rule. Returns the
- * function that stops listening.
+ * Hands `write` the visible area, or `null` for the whole layout viewport,
+ * whenever the viewport resizes (keyboard, browser bars, rotation) or pans,
+ * and now unless it is whole. Only when that changes, and never while
+ * pinch-zoomed. Viewport events already arrive once per rendered frame, so
+ * the area is written in the same frame. `resize` also sees resizes that
+ * don't change it. Returns the function that stops listening.
  */
 export function trackVisibleArea(
   viewport: VisibleViewport,
-  write: (rule: string) => void,
+  write: (area: VisibleArea | null) => void,
   resize?: (height: number) => void,
 ) {
   let written: VisibleArea | null = null;
   const update = (event?: Event) => {
     const area = visibleArea(viewport);
     if (area === null) return;
-    if (event?.type === "resize" || area.height !== written?.height) {
-      resize?.(area.height);
-    }
-    if (area.height === written?.height && area.top === written.top) return;
-    written = area;
-    write(visibleAreaRule(area));
+    if (event?.type !== "scroll") resize?.(area.height);
+    // `innerHeight`, the layout viewport's, is in whole px.
+    const whole =
+      area.top === 0 && Math.abs(window.innerHeight - area.height) < 1;
+    const next = whole ? null : area;
+    if (next?.height === written?.height && next?.top === written?.top) return;
+    written = next;
+    write(next);
   };
   update();
   viewport.addEventListener("resize", update);
@@ -91,18 +93,27 @@ export function trackVisibleArea(
 }
 
 /**
- * Declares the visible area for this document, in a constructed style sheet
- * it adopts: a sheet holding only those two lengths, so no inline style is
- * written and nothing is injected for the Content Security Policy to refuse.
- * Returns the function that stops tracking and drops the sheet, or `null`
- * where the API or adoptable style sheets are missing.
+ * Declares the visible area for this document, on the body: Chromium styles
+ * everything again when the root's lengths change, also what overrides them.
+ * Set through the CSSOM, which the Content Security Policy allows, and not in
+ * a style sheet: WebKit rebuilds all style rules when one changes. Returns
+ * the function that stops tracking and takes the lengths back, or `null`
+ * where the API is missing.
  */
 export function showVisibleArea(): (() => void) | null {
   // Undefined, despite its type, in browsers without the API.
   const viewport = window.visualViewport;
-  if (!viewport || !("adoptedStyleSheets" in document)) return null;
-  const sheet = new CSSStyleSheet();
-  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  if (!viewport) return null;
+  const { style } = document.body;
+  const declare = (area: VisibleArea | null) => {
+    if (area === null) {
+      style.removeProperty("--viewport-height");
+      style.removeProperty("--viewport-top");
+    } else {
+      style.setProperty("--viewport-height", `${String(area.height)}px`);
+      style.setProperty("--viewport-top", `${String(area.top)}px`);
+    }
+  };
 
   // No browser bars in the iOS app: ignore only rounding there, so the
   // tabs don't ride the keyboard through the first or last few frames.
@@ -131,18 +142,10 @@ export function showVisibleArea(): (() => void) | null {
     if (!open) fullHeight = height;
     document.documentElement.toggleAttribute("data-keyboard-open", open);
   };
-  const stop = trackVisibleArea(
-    viewport,
-    (rule) => {
-      sheet.replaceSync(rule);
-    },
-    updateKeyboard,
-  );
+  const stop = trackVisibleArea(viewport, declare, updateKeyboard);
   return () => {
     stop();
     document.documentElement.removeAttribute("data-keyboard-open");
-    document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
-      (adopted) => adopted !== sheet,
-    );
+    declare(null);
   };
 }

@@ -309,21 +309,6 @@
 @custom-variant pane-leaves (&:has([data-edge-back="out"]));
 
 /*
- * A pane at rest under or beside the one shown: its content keeps its state,
- * scroll and layout but takes no part in anything, focus and assistive
- * technology included. `visibility`, `pointer-events` and `inert` would do so
- * too, but every element inherits them: each change restyles a whole chat.
- * Browsers without it get `visibility` all the same.
- */
-@utility pane-asleep {
-  content-visibility: hidden;
-
-  @supports not (content-visibility: hidden) {
-    visibility: hidden;
-  }
-}
-
-/*
  * The rows of a log, stacked with a gap. Each line of a reply being written
  * makes the log taller, and only that row is to be laid out for it: the others
  * are contained, and a flex column would measure all of them again. The first
@@ -337,7 +322,18 @@
   }
 }
 
-/* An upper pane at rest is where its slide left it: its own box still shows. */
+/*
+ * A pane that slides has a layer of its own from the start. Getting one as a
+ * slide begins has the browser prepare and paint all of the pane again first.
+ */
+@utility pane-layer {
+  will-change: transform;
+}
+
+/*
+ * An upper pane at rest is where its slide left it. It stays rendered there,
+ * like the pane under one that is open: both are only parked (`useParked`).
+ */
 @utility pane-away {
   transform: translateX(100%);
 }
@@ -349,11 +345,6 @@
  * out after a Back button.
  */
 @utility edge-back-over {
-  &[data-edge-back] {
-    content-visibility: visible;
-    visibility: visible;
-  }
-
   &[data-edge-back]::before {
     content: "";
     position: absolute;
@@ -363,33 +354,6 @@
 
   &[data-edge-back="out"]::before {
     inset: 0;
-  }
-}
-
-/*
- * The pane under it: asleep else, it shows while the other moves over or off
- * it, and stays below it whatever it stacks inside. It comes earlier among
- * the same children, in the same place, or in the workspace's list.
- */
-@utility edge-back-under {
-  &:has(~ [data-edge-back]),
-  [data-slot="workspace-list"]:has(~ [data-edge-back]) > & {
-    content-visibility: visible;
-    visibility: visible;
-    isolation: isolate;
-  }
-}
-
-/* The pane under Settings, while a finger moves its whole tab. */
-@utility settings-under {
-  &:has(~ * [data-slot="settings-body"][data-edge-back]),
-  [data-slot="workspace-list"]:has(
-      ~ * [data-slot="settings-body"][data-edge-back]
-    )
-    > & {
-    content-visibility: visible;
-    visibility: visible;
-    pointer-events: none;
   }
 }
 
@@ -446,23 +410,19 @@
 }
 
 /*
- * Start inside the thread's padding so the moving bubble never extends
- * the scroll range. A landscape phone has just one spacing unit below it.
+ * A message sent from here grows into its bubble in place. The thread that
+ * glides to its end carries it up (followEnd.ts): a rise of its own would be
+ * a second motion on top.
  */
 @utility animate-send-in {
-  --send-lift: 0.75rem;
   transform-origin: bottom right;
-  animation: send-in 320ms cubic-bezier(0.18, 0.78, 0.22, 1);
-
-  @media (pointer: coarse) and (width >= 40rem) {
-    --send-lift: 0.25rem;
-  }
+  animation: send-in 240ms cubic-bezier(0.18, 0.78, 0.22, 1);
 }
 
 @keyframes send-in {
   from {
     opacity: 0;
-    transform: translate(0.375rem, var(--send-lift)) scale(0.94);
+    transform: scale(0.94);
   }
 }
 
@@ -931,11 +891,12 @@
 
 /*
  * On a phone, both kinds of chat follow the visible viewport even where a
- * keyboard lies over the page.
+ * keyboard lies over the page. paneSize.ts names the little room that leaves
+ * in `data-pane-room`, for the variants below.
  */
 @utility chat-pane {
   @media (width < 64rem) {
-    container: chat / size;
+    contain: size style;
   }
 
   /* The conversation already compensates for changes above the reader. */
@@ -946,22 +907,28 @@
 
 /* Make room for the thread by putting the model beside the field. */
 @custom-variant chat-flat {
-  @container chat (width >= 40rem) and (height < 16rem) {
-    @slot;
+  @media (width < 64rem) {
+    :where([data-pane-room~="flat"]) & {
+      @slot;
+    }
   }
 }
 
 /* Too short for the heading over the fields: it moves into the header. */
 @custom-variant new-chat-short {
-  @container chat (height < 26rem) {
-    @slot;
+  @media (width < 64rem) {
+    :where([data-pane-room~="short"]) & {
+      @slot;
+    }
   }
 }
 
 /* Shorter still, on a phone on its side: one row for the field and buttons. */
 @custom-variant new-chat-row {
-  @container chat (width >= 30rem) and (height < 20rem) {
-    @slot;
+  @media (width < 64rem) {
+    :where([data-pane-room~="row"]) & {
+      @slot;
+    }
   }
 }
 
@@ -1114,8 +1081,10 @@
 
 /* At enlarged text sizes even the decorative icons can crowd out a name. */
 @custom-variant composer-tight {
-  @container chat (width < 19rem) {
-    @slot;
+  @media (width < 64rem) {
+    :where([data-pane-room~="tight"]) & {
+      @slot;
+    }
   }
 }
 
@@ -1131,14 +1100,16 @@
   white-space: normal;
   text-align: left;
 
-  @container chat (height < 26rem) {
-    max-height: 2lh;
+  @media (width < 64rem) {
+    :where([data-pane-room~="short"]) & {
+      max-height: 2lh;
+    }
   }
 }
 
 /*
- * Float both lists 4px above their buttons. On mobile the chat container
- * already excludes the safe areas and keyboard. Leave room for the taller
+ * Float both lists 4px above their buttons. On mobile the chat pane is what
+ * the top edge leaves of the visible viewport. Leave room for the taller
  * label, the bottom padding and, in a draft, its fixed header. On short
  * screens only two lines fit the toolbar, even beside the field.
  */
@@ -1156,10 +1127,10 @@
   );
 
   @media (width < 64rem) {
-    --composer-room: calc(100cqh - 5.5rem);
+    --composer-room: calc(var(--viewport-height) - var(--edge-top) - 5.5rem);
 
-    @container chat (height < 26rem) {
-      --composer-room: calc(100cqh - 3.5rem);
+    :where([data-pane-room~="short"]) & {
+      --composer-room: calc(var(--viewport-height) - var(--edge-top) - 3.5rem);
     }
   }
 }
@@ -2096,6 +2067,10 @@
 @utility sign-in-spinner {
   @media (prefers-reduced-motion: no-preference) {
     animation: sign-in-spin 900ms linear infinite;
+
+    [data-parked] & {
+      animation-play-state: paused;
+    }
   }
 }
 
@@ -2121,6 +2096,10 @@
 
     &:nth-child(3) {
       animation-delay: 320ms;
+    }
+
+    [data-parked] & {
+      animation-play-state: paused;
     }
   }
 }
@@ -2390,21 +2369,36 @@
   /*
    * The visible viewport. On iOS the keyboard covers the page without
    * shrinking 100dvh, and Safari pans the visible area down to a focused
-   * field; viewport.ts measures that area while unzoomed into
-   * `--visual-viewport-height`/`-top` (CSS px). Unmeasured, the dynamic
+   * field; viewport.ts then measures that area while unzoomed and sets
+   * `--viewport-height`/`-top` (CSS px) on the body. Otherwise the dynamic
    * viewport stands in, at the top. `--keyboard-inset` is how much of the
    * layout viewport's bottom the visible area leaves out: the keyboard's
    * cover, 0 where the page resizes for the keyboard or none is shown.
+   *
+   * Every element inherits these, so a keyboard would restyle a whole chat
+   * as it opens and closes. The long lists keep the lengths without one,
+   * which ends that at the list. An open question (`data-asks`) follows them,
+   * as its fields have to fit above the keyboard, so the other rows end it
+   * there instead. Each length that changes on the body must be declared here.
    */
-  :root {
-    --viewport-height: var(--visual-viewport-height, 100vh);
-    --viewport-top: var(--visual-viewport-top, 0px);
+  body,
+  .roster-scroll > *,
+  .log-rows:not([data-asks]),
+  .log-rows[data-asks] > :not([data-slot="ask"]),
+  [data-slot="room-thread"] {
+    --viewport-height: 100vh;
+    --viewport-top: 0px;
     --keyboard-inset: 0px;
+    --home-inset: env(safe-area-inset-bottom);
+    --bottom-gap: max(var(--home-inset), 1rem);
+
+    @supports (height: 100dvh) {
+      --viewport-height: 100dvh;
+    }
   }
 
   @supports (height: 100dvh) {
-    :root {
-      --viewport-height: var(--visual-viewport-height, 100dvh);
+    body {
       --keyboard-inset: max(
         0px,
         100dvh - var(--viewport-height) - var(--viewport-top)
@@ -2415,7 +2409,7 @@
   /* Safari can pan by the keyboard's full height, and Android can resize
    * the page. In both cases the keyboard covers the home indicator even
    * though its overlap with the layout viewport is zero. */
-  :root {
+  body {
     --home-inset: max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset));
     --bottom-gap: max(
       var(--home-inset),
@@ -2423,7 +2417,7 @@
     );
   }
 
-  :root[data-keyboard-open] {
+  :root[data-keyboard-open] body {
     --home-inset: 0px;
     --bottom-gap: 0.5rem;
   }

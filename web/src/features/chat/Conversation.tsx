@@ -27,6 +27,7 @@ import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { ChatModels } from "../ai/ChatAiModel";
 import {
   isPendingId,
+  useLive,
   type Bot,
   type ChatEvent,
   type ChatRoom,
@@ -48,7 +49,7 @@ import {
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { SecretRequest } from "../vault/SecretRequest";
-import { Button, cn, useQuickActions } from "../../ui";
+import { Button, cn, useParked, useQuickActions } from "../../ui";
 import { actorName } from "./actors";
 import {
   anchorShift,
@@ -57,6 +58,7 @@ import {
   type Anchor,
 } from "./anchor";
 import { settleArchive } from "./archive";
+import { trackPaneSize } from "./paneSize";
 import { ApprovalCard } from "./ApprovalCard";
 import type { ApprovalEngine } from "./ApprovalFrame";
 import { Arrival } from "./Arrival";
@@ -92,12 +94,17 @@ import { ReceiptTime } from "./ReceiptTime";
 import { Receipts } from "./receipts";
 import { Reply } from "./Reply";
 import type { ChatHistories } from "./histories";
-import { EndFollower } from "./followEnd";
+import {
+  bottomGap,
+  EndFollower,
+  endOf,
+  nearEnd,
+  pendingScroll,
+} from "./followEnd";
 import { ImageGallery } from "./ImageGallery";
 import { GroupLeads, RowGroups, rowsOf, type RowView } from "./rows";
 import { NotSent, Sending } from "./SendState";
 import { sentEvents } from "./sentEvents";
-import { glideThread } from "./threadGlide";
 import {
   activityOf,
   openReplies,
@@ -129,9 +136,6 @@ const activityStates: Readonly<
   waiting: { label: "Needs approval", dot: "bg-waiting" },
 };
 
-/** Distance from the bottom, in pixels, that still counts as following the conversation. */
-const FOLLOW_SLACK = 48;
-
 /** Distance from an end of the log for filling, paging down and short logs. */
 const EDGE = 160;
 
@@ -160,16 +164,6 @@ interface Visit {
   readonly opened: boolean;
   /** `done` once the message is no longer marked, or was given up on. */
   readonly stage: "seeking" | "found" | "done";
-}
-
-/** Pixels between the bottom of the view and the end of the log. */
-function bottomGap(element: HTMLElement): number {
-  return element.scrollHeight - element.scrollTop - element.clientHeight;
-}
-
-/** On a short log, the slack must not pull a reader at the top back down. */
-function nearEnd(element: HTMLElement, gap = bottomGap(element)): boolean {
-  return gap <= FOLLOW_SLACK && (gap < 1 || gap <= element.scrollTop);
 }
 
 /**
@@ -209,12 +203,6 @@ function nearStart(
       ? Math.max(EDGE, 1.5 * element.clientHeight)
       : EDGE;
   return element.scrollTop - runwayHeight(runway) < edge;
-}
-
-/** Movement still to be reported by a scroll event, excluding a layout clamp. */
-function pendingScroll(element: HTMLElement, lastTop: number): number {
-  const end = element.scrollHeight - element.clientHeight;
-  return element.scrollTop - Math.min(lastTop, end);
 }
 
 /** Scrolls `entry` to the middle, or to its start when taller than the view. */
@@ -900,9 +888,15 @@ const Entries = memo(function Entries({
           approving={item.type === "approval" ? approving : null}
           resending={pending?.state === "failed" ? resending : null}
           arrivals={
-            pending === undefined || shared.arrivals === null
-              ? shared.arrivals
-              : lastSent
+            // None for what was there before: a chat that only comes into
+            // sight, or leaves it, then renders no row again.
+            shared.arrivals === null ||
+            (pending === undefined &&
+              BigInt((row.tools.at(-1) ?? item).key) <= shared.arrivals)
+              ? null
+              : pending === undefined
+                ? shared.arrivals
+                : lastSent
           }
           shots={
             item.type === "tool" || item.type === "approval" ? shots : NO_SHOTS
@@ -927,7 +921,7 @@ const Entries = memo(function Entries({
  * which answer it here by name with their saved models.
  */
 export function Conversation({
-  engine,
+  engine: settledEngine,
   bot,
   room,
   drafts,
@@ -976,8 +970,19 @@ export function Conversation({
   /** Whether the chat is in sight, not behind the list of a narrow screen. */
   readonly visible?: boolean;
 }) {
+  const engine = useLive(settledEngine);
   const headingId = useId();
   const details = useChatDetails();
+  const pane = useRef<HTMLElement>(null);
+  const paneRef = useCallback((element: HTMLElement) => {
+    pane.current = element;
+    const untrack = trackPaneSize(element);
+    return () => {
+      pane.current = null;
+      untrack?.();
+    };
+  }, []);
+  useParked(pane, details.open);
   const trigger = useRef<HTMLButtonElement>(null);
   const wide = useWide();
   const profiles = useContext(ProfileContext);
@@ -989,17 +994,21 @@ export function Conversation({
   const onSendMount = useCallback((entry: HTMLLIElement | null) => {
     if (entry !== null) latestSend.current = entry;
   }, []);
-  const glide = useRef<Animation | undefined>(undefined);
   const following = useRef(true);
   const [follower] = useState(() => new EndFollower());
-  // Until when the end moves away line by line, as a reply is written; and
+  // Until when the end moves away bit by bit, as a reply is written; until
+  // when what moves it is a send, which also changes the message field; and
   // whether this chat's end was reached before, so nothing moves on opening.
   const flowing = useRef(0);
+  const sending = useRef(0);
   const settled = useRef(false);
   // The entries at the top of the view, kept in place when others come or go.
   const anchors = useRef<readonly Anchor[]>([]);
   const shownKeys = useRef<readonly string[]>([]);
   const lastTop = useRef(0);
+  // Where its end was then. A reader near that is to see what came in since,
+  // however tall it is.
+  const lastEnd = useRef(0);
   // The view's size as last followed or corrected; null before the first time.
   const fitted = useRef<{
     readonly width: number;
@@ -1578,44 +1587,55 @@ export function Conversation({
     pinned.current = pinBottom;
   }, [pinBottom]);
 
-  /** Our own scrolling is not the reader's; where it ends, others go by. */
-  const onFollow = useCallback(() => {
-    const element = scroller.current;
-    if (element === null) {
-      return;
-    }
-    lastTop.current = element.scrollTop;
-    if (!follower.running && list.current !== null) {
-      anchors.current = captureAnchors(
-        element,
-        list.current.children,
-        shownKeys.current,
-      );
-    }
-  }, [follower]);
-
-  // Behind a reply being written, the view moves to its end over a few
-  // frames instead of jumping a line in one. What was read stays put first,
-  // so rows that came or went above never add to the way there, and rows that
-  // a thread shorter than the view pushed up do. Returns how far it was.
+  // Behind a message sent and a reply being written, the thread glides to its
+  // end. What was read stays put first, so rows that came or went above never
+  // add to the way there, and rows that a thread shorter than the view pushed
+  // up do.
   const followEnd = useCallback(
-    (element: HTMLElement, shown: readonly string[], smooth = true) => {
+    (
+      element: HTMLElement,
+      shown: readonly string[],
+      { smooth = true, pushed = false } = {},
+    ) => {
+      const now = performance.now();
       const view = fitted.current;
       const soft =
         smooth &&
         settled.current &&
-        (follower.running || performance.now() < flowing.current) &&
+        (follower.running || now < flowing.current || now < sending.current) &&
         view?.width === element.clientWidth &&
-        view.height === element.clientHeight;
+        (view.height === element.clientHeight || now < sending.current);
       const rows = list.current;
       const shift =
         rows !== null && (soft || follower.running)
           ? anchorShift(element, rows.children, shown, anchors.current)
           : 0;
       settled.current = true;
-      return follower.follow(element, soft, onFollow, rows, shift);
+      follower.follow(element, rows, soft, { shift, pushed });
     },
-    [follower, onFollow],
+    [follower],
+  );
+
+  // Tells whether the reader is at the end, from how far the log `moved` since
+  // it was last looked at, and returns how much of that was their doing. If it
+  // `changed` its size meanwhile, a moment of being shorter may have taken it
+  // up, which WebKit lets show between two frames and even within a commit:
+  // that was no reader, unless there was an input to go up.
+  const heed = useCallback(
+    (element: HTMLElement, moved: number, changed: boolean): number => {
+      if (moved < 0 && changed && following.current && !follower.leaving) {
+        return 0;
+      }
+      follower.giveWay(moved);
+      const gap = lastEnd.current - lastTop.current - moved;
+      following.current =
+        !follower.turned &&
+        !history.newer &&
+        centered.current === null &&
+        (nearEnd(element, gap) || (moved === 0 && following.current));
+      return moved;
+    },
+    [follower, history.newer],
   );
 
   const step = (direction: "older" | "newer") => {
@@ -1645,8 +1665,9 @@ export function Conversation({
     } else if (element !== null) {
       following.current = true;
       settled.current = true;
-      follower.follow(element, true, onFollow);
-      onFollow();
+      follower.follow(element, list.current, true);
+      lastTop.current = element.scrollTop;
+      lastEnd.current = endOf(element);
     }
   };
 
@@ -1676,12 +1697,6 @@ export function Conversation({
   // for another one, the list of a narrow screen, the settings, or another
   // tab or app. Losing only the focus is not leaving.
   const settings = useRouteParam("settings") !== null;
-  const canGlide =
-    !wide &&
-    !settings &&
-    arrivals !== null &&
-    goal === null &&
-    asks.length === 0;
   useLayoutEffect(() => {
     foldToolCalls(list.current);
   }, [bot.sessionId, visible, settings]);
@@ -1705,27 +1720,40 @@ export function Conversation({
     following.current = true;
     anchors.current = [];
     lastTop.current = scroller.current?.scrollTop ?? 0;
+    lastEnd.current = scroller.current === null ? 0 : endOf(scroller.current);
     heading.current = "fill";
     asked.current = null;
     jumping.current = false;
     armed.current = { older: true, newer: true };
     flowing.current = 0;
+    sending.current = 0;
     settled.current = false;
     return () => {
       follower.reset();
     };
   }, [bot.sessionId, follower]);
 
+  // Who turned back a little from a reply that is over by now, and is still
+  // near the end, follows what comes next.
+  const forgetTurn = useCallback(() => {
+    if (performance.now() >= flowing.current) {
+      follower.forget();
+    }
+  }, [follower]);
+
   const writing = watching && reply !== null;
   useLayoutEffect(() => {
     if (!writing) {
       return;
     }
+    forgetTurn();
     flowing.current = Infinity;
+    follower.setWriting(true);
     return () => {
       flowing.current = performance.now() + TRAIL;
+      follower.setWriting(false);
     };
-  }, [bot.sessionId, writing]);
+  }, [bot.sessionId, writing, follower, forgetTurn]);
 
   // Another message named in the address is gone to once it shows; the chat
   // named without one, as when picked in the list or on Back, opens at its
@@ -1751,9 +1779,9 @@ export function Conversation({
     const entries = list.current?.children;
     const sent = latestSend.current;
     latestSend.current = null;
-    const followSend =
-      sent !== null && canGlide && following.current && !jumping.current;
-    if (!canGlide || jumping.current) glide.current?.cancel();
+    if (sent !== null) {
+      sending.current = performance.now() + TRAIL;
+    }
     if (linkedKey === null) {
       centered.current = null;
     }
@@ -1781,6 +1809,7 @@ export function Conversation({
             : "fill";
         setAwayFrom(latestGap(element) > EDGE ? bot.sessionId : null);
         lastTop.current = element.scrollTop;
+        lastEnd.current = endOf(element);
         shownKeys.current = keys;
         anchors.current = captureAnchors(element, entries, keys);
         // The keyboard goes on from the message, unless it is in use
@@ -1800,23 +1829,14 @@ export function Conversation({
         return;
       }
     }
-    let pending = follower.holds(element)
-      ? 0
-      : pendingScroll(element, lastTop.current);
-    follower.giveWay(pending);
-    if (history.newer || centered.current !== null) {
-      following.current = false;
-    } else if (jumping.current) {
+    forgetTurn();
+    let pending = heed(element, pendingScroll(element, lastTop.current), true);
+    if (jumping.current && !history.newer && centered.current === null) {
       jumping.current = false;
       heading.current = "fill";
       following.current = true;
       settled.current = false;
-    } else if (pending < 0 && (follower.turned || !nearEnd(element))) {
-      following.current = false;
     }
-    // How far a send moves what shows, if it finds it on its way to the end.
-    const chasing = follower.running;
-    let distance: number | undefined;
     if (following.current && pinBottom) {
       pending = 0;
       // A question taller than the view just came: it reads from its start.
@@ -1824,10 +1844,10 @@ export function Conversation({
         (key) => key.startsWith("ask:") && !shownKeys.current.includes(key),
       );
       const card = at === -1 ? null : (entries?.item(at) ?? null);
-      const left = followEnd(element, keys, card === null && !followSend);
-      if (chasing) {
-        distance = left;
-      }
+      followEnd(element, keys, {
+        smooth: card === null,
+        pushed: sent !== null,
+      });
       if (card !== null) {
         const above =
           card.getBoundingClientRect().top -
@@ -1838,8 +1858,6 @@ export function Conversation({
         }
       }
     } else if (entries !== undefined) {
-      follower.stop();
-      glide.current?.cancel();
       restoreAnchors(element, entries, keys, anchors.current);
       // Paged back to the latest message while at the end: follow again.
       if (!history.newer && !follower.turned && nearEnd(element)) {
@@ -1851,37 +1869,16 @@ export function Conversation({
     }
     // The next event should see the reader's movement but not our correction.
     lastTop.current = element.scrollTop - pending;
-    const previous = shownKeys.current.at(-1);
+    lastEnd.current = endOf(element);
     shownKeys.current = keys;
     anchors.current =
       entries === undefined ? [] : captureAnchors(element, entries, keys);
-    if (
-      followSend &&
-      following.current &&
-      pinBottom &&
-      previous !== undefined &&
-      list.current !== null
-    ) {
-      // Include the whole append (a date divider or several sends), never
-      // a replaced page or a send already in the old part of the list.
-      const after = keys.lastIndexOf(previous) + 1;
-      const first = list.current.children.item(after);
-      if (
-        after > 0 &&
-        first instanceof HTMLElement &&
-        sent.parentElement === list.current &&
-        (first === sent ||
-          first.compareDocumentPosition(sent) ===
-            Node.DOCUMENT_POSITION_FOLLOWING)
-      ) {
-        glide.current = glideThread(list.current, first, distance);
-      }
-    }
   }, [
     follower,
     followEnd,
+    forgetTurn,
+    heed,
     keys,
-    canGlide,
     pinBottom,
     history.newer,
     history.older,
@@ -1997,7 +1994,6 @@ export function Conversation({
       ) {
         toggled = true;
         centered.current = null;
-        follower.stop();
         cancelAnimationFrame(frame);
         frame = requestAnimationFrame(() => {
           frame = requestAnimationFrame(() => {
@@ -2008,16 +2004,11 @@ export function Conversation({
     };
     const observer = new ResizeObserver(() => {
       const entries = list.current?.children;
-      let pending = follower.holds(element)
-        ? 0
-        : pendingScroll(element, lastTop.current);
+      let pending = pendingScroll(element, lastTop.current);
       if (pending !== 0) {
         centered.current = null;
-        follower.giveWay(pending);
-        if (pending < 0 && (follower.turned || !nearEnd(element))) {
-          following.current = false;
-        }
       }
+      pending = heed(element, pending, true);
       const kept = centered.current;
       const entry =
         kept === null
@@ -2035,8 +2026,6 @@ export function Conversation({
         pending = 0;
         followEnd(element, shownKeys.current);
       } else if (entries !== undefined) {
-        follower.stop();
-        glide.current?.cancel();
         restoreAnchors(element, entries, shownKeys.current, anchors.current);
       }
       // The end may have moved without a scroll.
@@ -2049,6 +2038,7 @@ export function Conversation({
         !following.current && latestGap(element) > EDGE ? bot.sessionId : null,
       );
       lastTop.current = element.scrollTop - pending;
+      lastEnd.current = endOf(element);
       fitted.current = {
         width: element.clientWidth,
         height: element.clientHeight,
@@ -2069,7 +2059,7 @@ export function Conversation({
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [bot.sessionId, blank, history.newer, follower, followEnd]);
+  }, [bot.sessionId, blank, history.newer, follower, followEnd, heed]);
 
   const earlier =
     history.older &&
@@ -2091,7 +2081,7 @@ export function Conversation({
 
   const chat = (
     <section
-      inert={details.open}
+      ref={paneRef}
       aria-hidden={details.open || undefined}
       aria-labelledby={headingId}
       className="flex min-h-0 flex-1 flex-col bg-background chat-pane"
@@ -2281,15 +2271,13 @@ export function Conversation({
                 return;
               }
               const gap = bottomGap(element);
-              const moved = follower.holds(element)
-                ? 0
-                : element.scrollTop - lastTop.current;
-              lastTop.current = element.scrollTop;
+              const moved = pendingScroll(element, lastTop.current);
+              // So was a log of another length, while it was followed.
+              const changed = endOf(element) !== lastEnd.current;
               // Without a move the event is of a position set here, not the
               // reader's: the log may have grown since, which the observer
               // has yet to follow or correct.
               if (moved !== 0) {
-                glide.current?.cancel();
                 // With other heights the layout moved it: the observer
                 // centers the message a link opened again.
                 const kept = centered.current;
@@ -2299,14 +2287,15 @@ export function Conversation({
                 ) {
                   centered.current = null;
                 }
-                follower.giveWay(moved);
-                following.current =
-                  !follower.turned && nearEnd(element, gap) && !history.newer;
+                if (heed(element, moved, changed) === 0) {
+                  return;
+                }
                 const entries = list.current?.children;
                 if (entries !== undefined) {
                   anchors.current = captureAnchors(element, entries, keys);
                 }
               }
+              lastTop.current = element.scrollTop;
               const latest =
                 asksShown && asks.length > 0 ? latestGap(element) : gap;
               const showJump = !following.current && latest > EDGE;
@@ -2473,6 +2462,7 @@ export function Conversation({
               ) : (
                 <ol
                   ref={list}
+                  data-asks={asks.length > 0 || undefined}
                   className={cn("mt-auto log-rows", veiled && "invisible")}
                 >
                   {groups.map(({ id, rows: own }) => (

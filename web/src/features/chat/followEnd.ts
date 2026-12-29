@@ -1,12 +1,18 @@
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
-/** How fast the rest of the way closes, per second: a line in about 100 ms. */
-const RATE = 40;
+/** Stiffness of the spring, per second: a line is there in about 300 ms. */
+const RATE = 16;
+/** Share of full speed the thread sets off with after a send, not from rest. */
+const PUSH = 0.5;
 /** Farther than this share of the view, moving there says less than being there. */
 const FAR = 0.75;
-/** Assumed length of a frame when no earlier frame gives one, in ms. */
+/** The spring's time in units of 1 / RATE after which nothing is left to see. */
+const SETTLED = 9;
+/** Keyframes that draw the spring; WebKit only hands plain ones to the GPU. */
+const STEPS = 36;
+/** Assumed length of a frame, in ms. */
 const FRAME_MS = 1000 / 60;
-/** Far below any offset drawn, in pixels: a chase is short of a view. */
-const SPAN = 10_000;
+/** How long after an input the scroller may still move by it, in ms. */
+const INPUT_MS = 1000;
 /** Keys that scroll up; Space does so with Shift. */
 const UP: Readonly<Record<string, true>> = {
   ArrowUp: true,
@@ -14,238 +20,337 @@ const UP: Readonly<Record<string, true>> = {
   Home: true,
 };
 
-/** Where the scroller ends, as `scrollTop`. */
-function endOf(scroller: HTMLElement): number {
-  return scroller.scrollHeight - scroller.clientHeight;
+/** Distance from the bottom, in pixels, that still counts as following the conversation. */
+const FOLLOW_SLACK = 48;
+
+/** How far a log scrolls. */
+export function endOf(element: HTMLElement): number {
+  return element.scrollHeight - element.clientHeight;
 }
 
-/** The least that shows as a move. */
-function devicePixel(): number {
-  return 1 / Math.max(1, window.devicePixelRatio);
+/** Pixels between the bottom of the view and the end of the log. */
+export function bottomGap(element: HTMLElement): number {
+  return endOf(element) - element.scrollTop;
+}
+
+/** On a short log, the slack must not pull a reader at the top back down. */
+export function nearEnd(
+  element: HTMLElement,
+  gap = bottomGap(element),
+): boolean {
+  return gap <= FOLLOW_SLACK && (gap < 1 || gap <= element.scrollTop);
 }
 
 /**
- * Keeps a scroller at its end as content comes in below, moving there over a
- * few frames instead of jumping a whole line in one. Each frame aims at the
- * end as it is by then, so lines that come in on the way only lengthen it.
- *
- * Content shorter than the view scrolls nowhere: standing at the bottom, it
- * grows upward. The way there is then drawn, as an offset of the `list` alone,
- * and one position covers both: below 0 it is that offset, above it `scrollTop`,
- * so content that outgrows the view on the way goes on without a seam.
- *
- * It never fights over the scroller: whatever else moves it, or is about to,
- * ends the chase where it is. Until then the gap still to close is not the
- * reader's doing, which `holds` tells apart.
+ * Movement still to be reported by a scroll event, excluding a layout clamp
+ * and a bounce past the end.
+ */
+export function pendingScroll(element: HTMLElement, lastTop: number): number {
+  const end = endOf(element);
+  const top = Math.min(element.scrollTop, end);
+  const moved = top - Math.min(lastTop, end);
+  // The end is in whole pixels, the position need not be: nobody who is at
+  // the end went up.
+  return moved < 0 && end - top < 1 ? 0 : moved;
+}
+
+/** How far from its place something is, in pixels, and how fast, per second. */
+interface Motion {
+  readonly by: number;
+  readonly speed: number;
+}
+
+const REST: Motion = { by: 0, speed: 0 };
+
+/** A critically damped spring that set off with `from`, `seconds` later. */
+function spring(from: Motion, seconds: number): Motion {
+  const left = Math.exp(-RATE * seconds);
+  const pull = from.speed + RATE * from.by;
+  return {
+    by: (from.by + pull * seconds) * left,
+    speed: (from.speed - RATE * pull * seconds) * left,
+  };
+}
+
+/** Whether a box or field inside `scroller` keeps an input that goes up. */
+function keptInside(event: Event, scroller: HTMLElement): boolean {
+  for (
+    let at = event.target;
+    at instanceof Element && at !== scroller;
+    at = at.parentElement
+  ) {
+    if (
+      at.scrollTop > 0 ||
+      (event instanceof KeyboardEvent &&
+        at.matches("input, select, textarea")) ||
+      (at.scrollHeight > at.clientHeight &&
+        /contain|none/u.test(getComputedStyle(at).overscrollBehaviorY))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The time animations go by: of the frame shown, unless that is long ago. */
+function clock(): number {
+  const frame = Number(document.timeline.currentTime ?? 0);
+  return Math.max(frame, performance.now() - FRAME_MS);
+}
+
+/**
+ * Keeps a scroller at its end as content comes in below, without a jump. The
+ * scroller is at its new end at once, and the rows of `list` in view are drawn
+ * where they were and glide to their places, clipped by a box around them.
+ * Nothing scrolls along the way: a scroll position has whole pixels in WebKit,
+ * each step waits for the page, and it would fight over the scroller with the
+ * reader. The glide is a Web Animation of `transform` alone, which the browser
+ * goes on with while the page renders. More content on the way only lengthens
+ * it, at the speed it has. The rows out of view stay out of it, since the
+ * browser would prepare all that moves anew for each word that shows.
  */
 export class EndFollower {
-  /** What is being moved; null without a chase. */
+  #glide: {
+    readonly list: HTMLElement;
+    /** One for each row in view, all alike. */
+    readonly rows: readonly Animation[];
+    readonly from: Motion;
+  } | null = null;
   #scroller: HTMLElement | null = null;
-  #moved: (() => void) | undefined;
-  #frame = 0;
-  #last: number | undefined;
-  /** What is drawn lower while the position is below 0. */
-  #list: HTMLElement | null = null;
-  #offset = 0;
-  /** Held still, at the millisecond that stands for the offset in pixels. */
-  #drawing: Animation | null = null;
-  /** The exact position: browsers snap `scrollTop`, which would add up. */
+  /** Where this put the scroller, until the reader moves it. */
   #top = 0;
-  /** The position as the browser took it. */
-  #taken = 0;
+  /** Whether a reader who scrolls up is leaving, however near the end is. */
+  #writing = false;
   #turned = false;
-
-  /** Whether it is on its way to the end. */
-  get running(): boolean {
-    return this.#scroller !== null;
-  }
+  /** When the reader last made to scroll up. */
+  #asked = -Infinity;
 
   /**
-   * Whether the reader turned back from a chase, and has neither scrolled
-   * down nor been taken to the end since: they are leaving it, however near
-   * it still is.
+   * Whether the reader turned back while content came in, and has neither
+   * scrolled down nor been taken to the end since.
    */
   get turned(): boolean {
     return this.#turned;
   }
 
-  /**
-   * Whether `scroller` is on its way and where this put it, or where content
-   * that got shorter left it: its position is no one else's.
-   */
-  holds(scroller: HTMLElement): boolean {
-    return (
-      this.#scroller === scroller &&
-      Math.abs(scroller.scrollTop - Math.min(this.#taken, endOf(scroller))) < 1
-    );
+  /** Whether it may be the reader who just took the scroller up. */
+  get leaving(): boolean {
+    return this.#turned || performance.now() - this.#asked < INPUT_MS;
+  }
+
+  /** Whether what shows is still on its way to where it is laid out. */
+  get running(): boolean {
+    return this.#glide !== null;
+  }
+
+  /** Tells whether content keeps coming in, as while a reply is written. */
+  setWriting(writing: boolean): void {
+    this.#writing = writing;
   }
 
   /**
-   * Goes to the end: at once, or when `smooth` over the next frames, calling
-   * `moved` after each. It is there at once also when that is far away, when
-   * the page is hidden, and with reduced motion. `shift` is how far down what
-   * shows has moved in the content, `list` what of it may be drawn elsewhere.
-   * Returns how far it was to the end.
+   * Goes to the end: at once, or when `smooth` by gliding. It is there at once
+   * also when that is far away, when the page is hidden, and with reduced
+   * motion. `shift` is how far down what shows has moved in the content.
+   * `pushed`, the reader's own doing, sets off faster than from rest.
    */
   follow(
     scroller: HTMLElement,
+    list: HTMLElement | null,
     smooth: boolean,
-    moved?: () => void,
-    list: HTMLElement | null = null,
-    shift = 0,
-  ): number {
-    if (list !== null && list !== this.#list) {
-      this.#draw(0);
-      this.#list = list;
-    }
-    const from =
-      (this.holds(scroller) ? this.#top : scroller.scrollTop - this.#offset) +
-      shift;
-    const left = endOf(scroller) - from;
+    { shift = 0, pushed = false } = {},
+  ): void {
+    this.#listen(scroller);
     this.#turned = false;
+    const now = this.#motion();
+    const end = endOf(scroller);
+    const top = scroller.scrollTop;
+    // Content that got shorter, as a mark turning into bold does, took the
+    // scroller back with it, but not what shows. It may have grown since.
+    const from = Math.max(top, this.#top);
+    const by = end - from + now.by - shift;
+    if (Math.abs(end - top) >= 0.5) {
+      scroller.scrollTop = end;
+    }
+    this.#top = scroller.scrollTop;
     if (
+      list === null ||
       !smooth ||
-      left < devicePixel() ||
-      left > FAR * scroller.clientHeight ||
+      Math.abs(by) * Math.max(1, window.devicePixelRatio) < 1 ||
+      Math.abs(by) > FAR * scroller.clientHeight ||
       document.hidden ||
+      typeof list.animate !== "function" ||
       !("matchMedia" in window) ||
-      window.matchMedia(REDUCED_MOTION).matches ||
-      (from < 0 && typeof this.#list?.animate !== "function")
+      window.matchMedia(REDUCED_MOTION).matches
     ) {
-      this.stop();
-      this.#land(scroller);
-      return left;
+      this.#land();
+      return;
     }
-    this.#place(scroller, from);
-    this.#moved = moved;
-    if (this.#scroller === scroller) {
-      return left;
+    // Nothing came in: it goes on as it is.
+    if (this.#glide?.list === list && Math.abs(by - now.by) < 0.5) {
+      return;
     }
-    this.stop();
-    cancelAnimationFrame(this.#frame);
-    this.#scroller = scroller;
-    this.#last = undefined;
-    // A move of our own cancels the browser's soft scrolling before its
-    // first step shows, so hear of the input, not only of what it moved.
-    scroller.addEventListener("wheel", this.#input, { passive: true });
-    scroller.addEventListener("keydown", this.#input);
-    scroller.addEventListener("pointerdown", this.#input);
-    this.#frame = requestAnimationFrame(this.#step);
-    return left;
+    // Never so fast that it would go past its place.
+    const full = -RATE * by;
+    const speed = pushed ? Math.min(now.speed, PUSH * full) : now.speed;
+    this.#draw(scroller, list, {
+      by,
+      speed: by > 0 ? Math.max(full, speed) : Math.min(full, speed),
+    });
   }
 
-  /** Scrolls no further. An offset still drawn runs out: it is no place to be. */
-  stop(): void {
+  /** The reader scrolled by `by` pixels; 0 is no move. */
+  giveWay(by: number): void {
+    if (by !== 0) {
+      this.#top = 0;
+      this.#turned = by < 0 && (this.#turned || this.#writing || this.running);
+    }
+  }
+
+  /**
+   * What the reader may have turned back from is over: from now on only where
+   * they are counts, unless they are still on their way.
+   */
+  forget(): void {
+    if (!this.running && performance.now() - this.#asked >= INPUT_MS) {
+      this.#turned = false;
+    }
+  }
+
+  /** Lets go of the scroller and of all before, as for another chat. */
+  reset(): void {
+    this.#land();
+    this.#listen(null);
+    this.#top = 0;
+    this.#turned = false;
+    this.#asked = -Infinity;
+  }
+
+  #motion(): Motion {
+    if (this.#glide === null) {
+      return REST;
+    }
+    const { from, rows } = this.#glide;
+    // Until the first frame shows it, it stands still.
+    const started = rows[0]?.startTime ?? null;
+    return started === null
+      ? from
+      : spring(from, Math.max(0, clock() - Number(started)) / 1000);
+  }
+
+  #draw(scroller: HTMLElement, list: HTMLElement, from: Motion): void {
+    // All that shows on the way, from the last row up. One still drawn lower
+    // than it is laid out only makes for a row more.
+    const top = scroller.getBoundingClientRect().top - Math.max(0, from.by);
+    const shown: Element[] = [];
+    for (
+      let row = list.lastElementChild;
+      row !== null && row.getBoundingClientRect().bottom > top;
+      row = row.previousElementSibling
+    ) {
+      shown.push(row);
+    }
+    const moving = this.#glide !== null;
+    this.#land();
+    const seconds = SETTLED / RATE;
+    const transform = Array.from({ length: STEPS + 1 }, (_, step) => {
+      const { by } = spring(from, (seconds * step) / STEPS);
+      return `translateY(${step === STEPS ? "0" : by.toFixed(2)}px)`;
+    });
+    const rows = shown.map((row) =>
+      row.animate(
+        { transform },
+        { duration: seconds * 1000, fill: "backwards" },
+      ),
+    );
+    const [last] = rows;
+    if (last === undefined) {
+      return;
+    }
+    // From rest, the first frame that shows it starts it, however late that
+    // comes. One that goes on must not wait for that.
+    if (moving) {
+      const now = clock();
+      for (const row of rows) {
+        row.startTime = now;
+      }
+    }
+    const glide = { list, rows, from };
+    this.#glide = glide;
+    last.onfinish = () => {
+      if (this.#glide === glide) {
+        this.#glide = null;
+      }
+    };
+  }
+
+  /** What shows is where it is laid out. */
+  #land(): void {
+    for (const row of this.#glide?.rows ?? []) {
+      row.cancel();
+    }
+    this.#glide = null;
+  }
+
+  #listen(scroller: HTMLElement | null): void {
+    if (this.#scroller === scroller) {
+      return;
+    }
+    for (const type of ["wheel", "keydown", "pointerdown", "touchmove"]) {
+      this.#scroller?.removeEventListener(type, this.#input);
+      scroller?.addEventListener(type, this.#input, { passive: true });
+    }
+    this.#scroller = scroller;
+  }
+
+  /**
+   * Hears of the reader's input before it moves anything: more content could
+   * come in between and take the scroller to its end. What still glides stays
+   * where it is, as a scroll position from then on. A finger moves what it
+   * touches by itself, so there the rest of the glide just runs out.
+   */
+  readonly #input = (event: Event) => {
     const scroller = this.#scroller;
     if (scroller === null) {
       return;
     }
-    this.#scroller = null;
-    if (this.#offset === 0) {
-      cancelAnimationFrame(this.#frame);
-    }
-    scroller.removeEventListener("wheel", this.#input);
-    scroller.removeEventListener("keydown", this.#input);
-    scroller.removeEventListener("pointerdown", this.#input);
-  }
-
-  /** Stays where it is, with nothing left of before, as in a new chat. */
-  reset(): void {
-    this.stop();
-    this.#draw(0);
-    cancelAnimationFrame(this.#frame);
-    this.#turned = false;
-  }
-
-  /** The reader scrolled by `by` pixels, which ends a chase; 0 is no move. */
-  giveWay(by: number): void {
-    if (by === 0) {
+    if (event.type === "touchmove") {
+      this.#asked = performance.now();
       return;
     }
-    this.#turned = by < 0 && (this.#turned || this.running);
-    this.stop();
-  }
-
-  #land(scroller: HTMLElement): void {
-    this.#draw(0);
-    cancelAnimationFrame(this.#frame);
-    scroller.scrollTop = scroller.scrollHeight;
-  }
-
-  #place(scroller: HTMLElement, top: number): void {
-    this.#top = top;
-    this.#draw(Math.max(0, -top));
-    scroller.scrollTop = Math.max(0, top);
-    this.#taken = scroller.scrollTop;
-  }
-
-  #draw(offset: number): void {
-    this.#offset = offset;
-    if (offset === 0) {
-      this.#drawing?.cancel();
-      this.#drawing = null;
+    // Down at the end moves nothing, but the reader is back.
+    if (event instanceof WheelEvent && event.deltaY > 0) {
+      if (bottomGap(scroller) < 1) {
+        this.#turned = false;
+      }
       return;
     }
-    if (this.#drawing === null && this.#list !== null) {
-      // Added to whatever else moves the list, such as a send's own glide.
-      this.#drawing = this.#list.animate(
-        { transform: ["translateY(0)", `translateY(${String(SPAN)}px)`] },
-        { duration: SPAN, composite: "add" },
-      );
-      this.#drawing.pause();
-    }
-    if (this.#drawing !== null) {
-      this.#drawing.currentTime = offset;
-    }
-  }
-
-  readonly #input = (event: Event) => {
-    // At the top there is nowhere up to go.
-    if (this.#scroller === null || this.#scroller.scrollTop <= 0) {
-      return;
-    }
+    // At the top there is nowhere up to go, and less than a pixel, a zoom, or
+    // what a box inside takes for itself, moves nothing here.
     if (
-      event instanceof WheelEvent
-        ? event.deltaY < 0
+      scroller.scrollTop <= 0 ||
+      !(event instanceof WheelEvent
+        ? event.deltaY <= -1 && !event.ctrlKey
         : event instanceof KeyboardEvent
           ? UP[event.key] === true || (event.key === " " && event.shiftKey)
-          : // The scrollbar is the scroller's own; content has its elements.
-            event.target === event.currentTarget
+          : // A press on the scrollbar, beside the content.
+            event instanceof MouseEvent &&
+            event.target === scroller &&
+            event.offsetX >= scroller.clientWidth) ||
+      keptInside(event, scroller)
     ) {
-      this.stop();
-      this.#turned = true;
-    }
-  };
-
-  readonly #step = (time: number) => {
-    const elapsed = this.#last === undefined ? FRAME_MS : time - this.#last;
-    this.#last = time;
-    const scroller = this.#scroller;
-    if (scroller !== null && !this.holds(scroller)) {
-      this.giveWay(scroller.scrollTop - this.#taken);
-    }
-    const running = this.#scroller !== null && scroller !== null;
-    const left = running ? endOf(scroller) - this.#top : this.#offset;
-    if (left <= 0 && !running) {
       return;
     }
-    const by = Math.max(
-      devicePixel(),
-      left * (1 - Math.exp((-RATE * elapsed) / 1000)),
-    );
-    if (!running) {
-      this.#draw(Math.max(0, left - by));
-    } else if (by >= left) {
-      this.stop();
-      this.#land(scroller);
-    } else {
-      this.#place(scroller, this.#top + by);
+    this.#asked = performance.now();
+    if (!(this.#writing || this.running)) {
+      return;
     }
-    if (this.running || this.#offset > 0) {
-      this.#frame = requestAnimationFrame(this.#step);
-    }
-    if (running) {
-      this.#moved?.();
+    this.#turned = true;
+    const { by } = this.#motion();
+    if (by > 0 && by <= scroller.scrollTop) {
+      this.#land();
+      this.#top = 0;
+      scroller.scrollTop -= by;
     }
   };
 }

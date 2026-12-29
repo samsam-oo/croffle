@@ -16,6 +16,91 @@ import type { Reply as ReplyData } from "./timeline";
 const VISIBLE = /[^\s#>*+`~=_|-]/u;
 
 /**
+ * The words of a reply as they flow in, or the dots before the first of them.
+ * Apart from the rest of the reply, which no frame of that renders again.
+ */
+function Words({
+  reply,
+  start,
+  end,
+  participants,
+  live,
+  linked,
+  onQuickActions,
+}: {
+  readonly reply: ReplyData;
+  readonly start: boolean;
+  readonly end: boolean;
+  readonly participants: readonly Participant[] | undefined;
+  readonly live: boolean;
+  readonly linked: boolean;
+  readonly onQuickActions: (event: MessageMenuEvent, text: string) => void;
+}) {
+  const streaming = reply.state === "streaming";
+  const shown = usePacedLength(
+    reply.text,
+    (streaming || reply.state === "done") && !reply.beforeStep,
+    live && streaming,
+    !streaming,
+  );
+  // Until a character that is neither white space nor a block mark (a
+  // heading's `#`, a list's `-`, a fence) shows, the bubble would be empty.
+  // Marks alone wait while more may come, so the dots never return after a
+  // bubble, and show once the reply is complete.
+  const first = reply.text.search(VISIBLE);
+  const written = reply.text.trim() !== "";
+  const blank =
+    first === -1
+      ? streaming || !written || shown < reply.text.length
+      : shown <= first;
+  if (!blank) {
+    return (
+      <MessageText
+        text={reply.text}
+        length={shown}
+        participants={participants}
+        linked={linked}
+        onQuickActions={onQuickActions}
+        className={cn(
+          `
+            max-w-full rounded-2xl bg-bubble-other px-3 py-2 text-lg
+            leading-normal wrap-break-word whitespace-pre-wrap text-foreground
+            sm:text-base
+            lg:px-4
+          `,
+          // Bubbles of one group meet with tighter corners.
+          start ? "max-lg:rounded-tl-md" : "rounded-tl-md",
+          end ? null : "rounded-bl-md",
+        )}
+      />
+    );
+  }
+  // Still waiting for words, or for the first of them to show; an ended
+  // reply without any waits for nothing.
+  return streaming || written ? (
+    <span
+      data-slot="reply-waiting"
+      aria-hidden="true"
+      className={cn(
+        `
+          flex h-10 items-center gap-1 rounded-2xl bg-bubble-other px-3
+          lg:px-4
+        `,
+        start ? "max-lg:rounded-tl-md" : "rounded-tl-md",
+        end ? null : "rounded-bl-md",
+      )}
+    >
+      {[0, 1, 2].map((dot) => (
+        <span
+          key={dot}
+          className="h-2 w-2 typing-dot rounded-full bg-muted-foreground"
+        />
+      ))}
+    </span>
+  ) : null;
+}
+
+/**
  * One AI reply: the pieces streaming in while the turn is open, the complete
  * text once stored, or what arrived before it was stopped or failed. Each
  * switch to another account of the bot's order is shown before the text.
@@ -89,21 +174,8 @@ export function Reply({
   readonly onQuickActions: (event: MessageMenuEvent, text: string) => void;
 }) {
   const streaming = reply.state === "streaming";
-  const shown = usePacedLength(
-    reply.text,
-    (streaming || reply.state === "done") && !reply.beforeStep,
-    live && streaming,
-  );
-  // Until a character that is neither white space nor a block mark (a
-  // heading's `#`, a list's `-`, a fence) shows, the bubble would be empty.
-  // Marks alone wait while more may come, so the dots never return after a
-  // bubble, and show once the reply is complete.
-  const first = reply.text.search(VISIBLE);
-  const written = reply.text.trim() !== "";
-  const blank =
-    first === -1
-      ? streaming || !written || shown < reply.text.length
-      : shown <= first;
+  // Of a reply that failed, all that arrived shows.
+  const wordless = reply.text.trim() === "";
   return (
     <li
       className={cn(
@@ -119,8 +191,10 @@ export function Reply({
       <Arrival arriving={arriving} effect="fade" className="w-8 shrink-0 pt-1">
         {start ? <BotAvatar name={bot.name} botId={bot.id} /> : null}
       </Arrival>
+      {/* The thread that glides up to it is its only motion. */}
       <Arrival
         arriving={arriving}
+        effect="fade"
         className="flex min-w-0 flex-col items-start gap-1"
       >
         {start ? (
@@ -147,53 +221,15 @@ export function Reply({
               `another ${providerNames[fallback.provider]} account`}
           </p>
         ))}
-        {blank ? (
-          // Still waiting for words, or for the first of them to show; an
-          // ended reply without any waits for nothing.
-          streaming || written ? (
-            <span
-              data-slot="reply-waiting"
-              aria-hidden="true"
-              className={cn(
-                `
-                  flex h-10 items-center gap-1 rounded-2xl bg-bubble-other px-3
-                  lg:px-4
-                `,
-                start ? "max-lg:rounded-tl-md" : "rounded-tl-md",
-                end ? null : "rounded-bl-md",
-              )}
-            >
-              {[0, 1, 2].map((dot) => (
-                <span
-                  key={dot}
-                  className="
-                    h-2 w-2 typing-dot rounded-full bg-muted-foreground
-                  "
-                />
-              ))}
-            </span>
-          ) : null
-        ) : (
-          <MessageText
-            text={reply.text}
-            length={shown}
-            participants={participants}
-            linked={linked}
-            onQuickActions={onQuickActions}
-            className={cn(
-              `
-                max-w-full rounded-2xl bg-bubble-other px-3 py-2 text-lg
-                leading-normal wrap-break-word whitespace-pre-wrap
-                text-foreground
-                sm:text-base
-                lg:px-4
-              `,
-              // Bubbles of one group meet with tighter corners.
-              start ? "max-lg:rounded-tl-md" : "rounded-tl-md",
-              end ? null : "rounded-bl-md",
-            )}
-          />
-        )}
+        <Words
+          reply={reply}
+          start={start}
+          end={end}
+          participants={participants}
+          live={live}
+          linked={linked}
+          onQuickActions={onQuickActions}
+        />
         {reply.state === "stopped" ? (
           <p
             className="
@@ -206,11 +242,11 @@ export function Reply({
         ) : null}
         {reply.state === "failed" ? (
           <p
-            aria-current={(linked && blank) || undefined}
-            tabIndex={linked && blank ? -1 : undefined}
+            aria-current={(linked && wordless) || undefined}
+            tabIndex={linked && wordless ? -1 : undefined}
             className={cn(
               "flex items-start gap-2 px-1 text-sm text-destructive",
-              linked && blank && "outline-2 outline-ring",
+              linked && wordless && "outline-2 outline-ring",
             )}
           >
             <CircleAlert aria-hidden="true" className="size-4 shrink-0" />

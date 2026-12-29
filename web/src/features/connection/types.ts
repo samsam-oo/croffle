@@ -342,7 +342,20 @@ export interface Engine {
    */
   defaultBrowser: boolean;
   devices: readonly Device[];
+  /**
+   * The newest `ai_delta` pieces may be missing, and are there with whatever
+   * else comes next: `live` has them.
+   */
   events: readonly Event[];
+  /**
+   * `events` with every piece of a reply, as a store of its own, so that only
+   * who shows the words renders for them (`useLive`). Absent (fixtures): as
+   * `events`.
+   */
+  live?: {
+    readonly subscribe: (listener: () => void) => () => void;
+    readonly events: () => readonly Event[];
+  };
   /**
    * First cursor of the contiguous live tail: `events` hold every logged
    * event from this cursor on, except channel messages, which the app never

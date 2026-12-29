@@ -216,9 +216,9 @@ function trioEngine(patch: Partial<Engine> = {}): Engine {
   });
 }
 
-/** The chat explorer in the rail. */
+/** The chat explorer in the rail, also under a chat open on a phone. */
 function explorer() {
-  return screen.getByRole("navigation", { name: "Chats" });
+  return screen.getByRole("navigation", { name: "Chats", hidden: true });
 }
 
 function phoneNavigation() {
@@ -258,6 +258,7 @@ function chatResults() {
 function chatRow(owner: string, title: string) {
   return within(explorer()).getByRole("button", {
     name: new RegExp(`^${title},\\s*${owner}`),
+    hidden: true,
   });
 }
 
@@ -374,7 +375,10 @@ function pendingChange() {
 
 /** The explorer's rows marked as the open chat. */
 function openRows() {
-  return within(explorer()).queryAllByRole("button", { current: true });
+  return within(explorer()).queryAllByRole("button", {
+    current: true,
+    hidden: true,
+  });
 }
 
 /** Opens Settings on its Devices page, the one place that lists devices. */
@@ -3392,7 +3396,7 @@ describe("chat explorer", () => {
 
     // Connecting is said once, by the strip; the chat pane stays empty.
     expect(screen.getAllByText(/connecting/i)).toHaveLength(1);
-    expect(screen.getByRole("main")).toBeEmptyDOMElement();
+    expect(screen.getByRole("main")).toHaveTextContent(/^$/u);
 
     update({ status: "online" });
     expect(
@@ -4640,7 +4644,7 @@ describe("archived chats", () => {
     fake.set(loading);
     render(<App />);
 
-    expect(screen.getByRole("main")).toBeEmptyDOMElement();
+    expect(screen.getByRole("main")).toHaveTextContent(/^$/u);
     expect(
       within(explorer()).queryByRole("button", { name: /^General/ }),
     ).not.toBeInTheDocument();
@@ -5006,11 +5010,11 @@ describe("a swipe back in the iOS app", () => {
     });
     expect(window.location.pathname).toBe("/chats");
     expect(chat).not.toHaveAttribute("data-edge-back");
-    expect(chat).toHaveClass("pane-asleep", "pane-away");
+    expect(chat).toHaveClass("pane-away");
     const listPane = explorer().closest<HTMLElement>(
       '[data-slot="workspace-list"] > [tabindex="-1"]',
     );
-    expect(listPane).not.toHaveClass("pane-asleep");
+    expect(listPane).not.toHaveAttribute("aria-hidden");
     expect(listPane?.style.transform).toBe("");
     expect(research).toHaveFocus();
 
@@ -5077,10 +5081,7 @@ describe("a swipe back in the iOS app", () => {
     const back = screen.getByRole("button", { name: "Back to Inbox" });
     swipeFromEdge(chat, RETURNED, () => {
       expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
-      expect(inbox.closest(".pane-asleep")).toHaveAttribute(
-        "aria-hidden",
-        "true",
-      );
+      expect(inbox.closest("[aria-hidden=true]")).toBeVisible();
       expect(inbox.scrollTop).toBe(120);
     });
     expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();
@@ -5182,13 +5183,22 @@ describe("the slide between panes on a phone", () => {
     return pane;
   }
 
-  /** Neither pane is off its place, hidden wrongly, or left marked. */
+  /**
+   * Neither pane is off its place or left marked, and only the one not shown
+   * is out of use, in no way that every element in it inherits.
+   */
   function expectAtRest(shown: "list" | "chat") {
     expect(slides.playing()).toEqual([]);
     expect(document.querySelector("[data-edge-back]")).toBeNull();
     const chat = document.querySelector("main");
-    expect(chat?.classList.contains("pane-asleep")).toBe(shown === "list");
-    expect(listPane().classList.contains("pane-asleep")).toBe(shown === "chat");
+    expect(chat?.classList.contains("pane-away")).toBe(shown === "list");
+    for (const [pane, covered] of [
+      [chat, shown === "list"],
+      [listPane(), shown === "chat"],
+    ] as const) {
+      expect(pane?.getAttribute("aria-hidden")).toBe(covered ? "true" : null);
+      expect(pane).not.toHaveAttribute("inert");
+    }
   }
 
   /** A step of the browser's history, which says whether it was animated. */
@@ -5234,7 +5244,7 @@ describe("the slide between panes on a phone", () => {
       to: "translate3d(100%, 0px, 0px)",
     });
     // Still to be seen as it was, but gone for everything else.
-    expect(chat).not.toHaveClass("pane-asleep");
+    expect(chat).not.toHaveClass("pane-away");
     expect(chat).toContainElement(back);
     expect(chat).toHaveAttribute("aria-hidden", "true");
     expect(research).toHaveFocus();
@@ -5243,6 +5253,29 @@ describe("the slide between panes on a phone", () => {
     expectCurrentTab("Chats");
     slides.finish();
     expectAtRest("list");
+  });
+
+  it("keeps the keyboard and stray clicks out of the list under a chat", async () => {
+    const { user, research } = setUp();
+    await openChat(user, research);
+    slides.finish();
+    const back = screen.getByRole("button", { name: "Back to chats" });
+    const other = chatRow("Research", "Plans");
+    act(() => {
+      other.focus();
+    });
+    expect(back).toHaveFocus();
+    fireEvent.click(other);
+    expect(window.location.pathname).toBe("/chats/11");
+
+    fireEvent.keyDown(back, { key: "Tab" });
+    expect(listPane().inert).toBe(true);
+    await user.click(back);
+    slides.finish();
+    expect(listPane().inert).toBe(false);
+    expect(research).toHaveFocus();
+    fireEvent.click(other);
+    expect(window.location.pathname).toBe("/chats/21");
   });
 
   it("turns around where it is when the user changes their mind", async () => {
@@ -5328,13 +5361,15 @@ describe("the slide between panes on a phone", () => {
 
     const chat = screen.getByRole("main");
     await user.click(screen.getByRole("button", { name: "Back to Inbox" }));
-    // The chat slides off, and only then unmounts.
+    // The chat slides off as it is.
     expect(chat).toBeVisible();
     expect(chat.querySelector('[role="log"]')).not.toBeNull();
     expect(screen.getByRole("main")).toHaveFocus();
     expect(screen.getByRole("region", { name: "Inbox" })).toBeVisible();
     slides.finish();
-    expect(chat).toBeEmptyDOMElement();
+    // It stays, parked, for the way back to it or to the list.
+    expect(chat).toHaveClass("pane-away");
+    expect(chat).toHaveAttribute("aria-hidden", "true");
     expect(slides.playing()).toEqual([]);
   });
 
@@ -5411,6 +5446,32 @@ describe("the slide between panes on a phone", () => {
     slides.finish();
     expectAtRest("chat");
     expect(research).not.toHaveAttribute("aria-current");
+  });
+
+  it("takes a press on Back that the chat came in under", async () => {
+    document.documentElement.toggleAttribute("data-touch-focus", true);
+    onTestFinished(() => {
+      document.documentElement.removeAttribute("data-touch-focus");
+    });
+    setUp();
+    fireEvent.click(chatRow("Research", "Plans"));
+    const first = screen.getByRole("button", { name: "Back to chats" });
+    fireEvent.pointerDown(first);
+    await screen.findByRole("log", { name: "Conversation with Research" });
+    const back = screen.getByRole("button", { name: "Back to chats" });
+    expect(back).not.toBe(first);
+    const over = vi.fn(() => back);
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: over,
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(document, "elementFromPoint");
+    });
+    fireEvent.pointerUp(window);
+    expect(window.location.pathname).toBe("/chats");
+    fireEvent.pointerUp(window);
+    expect(over).toHaveBeenCalledTimes(1);
   });
 
   it("slides the details off a chat that is back in use at once", async () => {
@@ -5985,7 +6046,7 @@ describe("the page in the address", () => {
 
     // Neither the bots nor the wait for the tree gives the chat up.
     update({ status: "online", bots });
-    expect(screen.getByRole("main")).toBeEmptyDOMElement();
+    expect(screen.getByRole("main")).toHaveTextContent(/^$/u);
     expect(address()).toBe("/chats/16");
     update({ tree: { ...TREE, chats: [...TREE.chats, room(16, 2, "Trip")] } });
     expect(openRows()).toEqual([chatRow("Inbox", "Trip")]);

@@ -299,6 +299,7 @@ function botImportMessage(
 
 export class EngineClient {
   #snapshot: Snapshot;
+  #settled: Snapshot;
   readonly #listeners = new Set<() => void>();
 
   #running = false;
@@ -373,6 +374,8 @@ export class EngineClient {
   #refusal: { readonly of: Refusal; readonly errorId: number } | null = null;
   /** Whether live events were appended since `#published` was copied. */
   #unpublished = false;
+  /** Whether any of those is more than a piece of a reply. */
+  #unsettled = false;
   /** Alerts of those events, told once they are published. */
   #alerts: bigint[] = [];
   /** When `#published` was last copied and shown, by `performance.now()`. */
@@ -426,6 +429,7 @@ export class EngineClient {
 
   constructor() {
     this.#snapshot = this.#build();
+    this.#settled = this.#snapshot;
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -436,6 +440,12 @@ export class EngineClient {
   };
 
   readonly getSnapshot = (): Snapshot => this.#snapshot;
+
+  /**
+   * The snapshot before the reply pieces that came since: the same object for
+   * as long as nothing but such pieces came, several of them a second.
+   */
+  readonly getSettled = (): Snapshot => this.#settled;
 
   /** Loads the stored key once and connects; safe to call again after stop. */
   readonly start = (): void => {
@@ -1087,8 +1097,11 @@ export class EngineClient {
     return this.#failures === 0 ? "connecting" : "offline";
   }
 
-  /** Publishes the state as it now is, with any live events still pending. */
-  #emit(): void {
+  /**
+   * Publishes the state as it now is, with any live events still pending;
+   * `pieces` when nothing changed but for some that are pieces of a reply.
+   */
+  #emit(pieces = false): void {
     window.clearTimeout(this.#trailing);
     this.#trailing = undefined;
     if (this.#refusal?.of.told === true) {
@@ -1102,6 +1115,7 @@ export class EngineClient {
     let alerts: readonly bigint[] = [];
     if (publishing) {
       this.#unpublished = false;
+      this.#unsettled = false;
       this.#published = this.#events.slice();
       this.#outbox.publish();
       alerts = this.#alerts;
@@ -1109,6 +1123,9 @@ export class EngineClient {
       this.#publishedAt = performance.now();
     }
     this.#snapshot = this.#build();
+    if (!pieces) {
+      this.#settled = this.#snapshot;
+    }
     for (const listener of this.#listeners) {
       listener();
     }
@@ -1145,10 +1162,10 @@ export class EngineClient {
     const interval = tools ? TOOL_PUBLISH_MS : PUBLISH_MS;
     const left = this.#publishedAt + interval - performance.now();
     if (left <= 0) {
-      this.#emit();
+      this.#emit(!this.#unsettled);
     } else {
       this.#trailing ??= window.setTimeout(() => {
-        this.#emit();
+        this.#emit(!this.#unsettled);
       }, left);
     }
   }
@@ -1534,6 +1551,7 @@ export class EngineClient {
     this.#requests.tree += 1;
     this.#release(this.#requests.tree, false);
     this.#unpublished = false;
+    this.#unsettled = false;
     this.#alerts = [];
     this.#cursor = 0n;
     this.#start = null;
@@ -1806,6 +1824,7 @@ export class EngineClient {
         this.#alerts.push(event.cursor);
       }
       this.#unpublished = true;
+      this.#unsettled ||= event.kind !== "ai_delta";
       this.#emitEvents(event);
     }
   }

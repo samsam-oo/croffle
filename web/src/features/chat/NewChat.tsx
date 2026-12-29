@@ -24,6 +24,7 @@ import {
   unmentioned,
   type Participant,
 } from "./mention";
+import { trackPaneSize } from "./paneSize";
 import { PlainText } from "./PlainText";
 import { RecipientPicker } from "./RecipientPicker";
 import { namesOf, sameRecipients, type Recipients } from "./recipients";
@@ -262,6 +263,7 @@ export function NewChat({
   const names = namesOf(to, labels);
   return (
     <section
+      ref={trackPaneSize}
       aria-labelledby={headingId}
       className="relative flex min-h-0 flex-1 flex-col bg-background chat-pane"
     >

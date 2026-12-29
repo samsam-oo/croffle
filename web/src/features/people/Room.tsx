@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 
-import { Button, cn, Input } from "../../ui";
+import { Button, cn, Input, useParked } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import {
   ChatDetails,
@@ -323,6 +323,8 @@ export function Room({
   const { local, pending, busy } = props;
   const { room } = local;
   const details = useChatDetails();
+  const pane = useRef<HTMLDivElement>(null);
+  useParked(pane, details.open);
   const title = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const reviewId = useId();
@@ -366,8 +368,8 @@ export function Room({
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div
+        ref={pane}
         className="contents"
-        inert={details.open}
         aria-hidden={details.open || undefined}
       >
         <header

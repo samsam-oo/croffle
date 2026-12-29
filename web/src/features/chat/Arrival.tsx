@@ -4,7 +4,7 @@ import { cn } from "../../ui";
 
 const EFFECTS = {
   rise: "animate-rise-in",
-  send: "max-lg:motion-safe:animate-send-in lg:animate-rise-in",
+  send: "motion-safe:animate-send-in",
   fade: "animate-fade-in",
 } as const;
 

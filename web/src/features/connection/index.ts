@@ -39,4 +39,4 @@ export {
   primaryTree,
 } from "./tree";
 export { isPendingId } from "./outbox";
-export { useEngine } from "./useEngine";
+export { useEngine, useLive } from "./useEngine";
