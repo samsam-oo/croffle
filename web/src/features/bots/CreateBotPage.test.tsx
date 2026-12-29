@@ -439,7 +439,7 @@ describe("CreateBotPage", () => {
     });
   });
 
-  it("explains how to restore chats and add a missing profile without losing history", async () => {
+  it("adds a missing profile without losing history", async () => {
     const user = userEvent.setup();
     const { load } = onDesktop(hermes);
     load.mockResolvedValue([
@@ -458,17 +458,6 @@ describe("CreateBotPage", () => {
     const chat = await screen.findByRole("checkbox", {
       name: "Include chat: Hello",
     });
-    const chatNotice = screen.getByText(/starts archived/u);
-    expect(chatNotice).toHaveTextContent("Settings → Archived chats → Restore");
-    expect(chatNotice).toHaveTextContent(
-      /Even while a chat is archived, this bot may automatically use relevant messages from it in other private chats/u,
-    );
-    expect(
-      screen.getByText(/Chat history doesn’t fill in SOUL or MEMORY/u),
-    ).toBeVisible();
-    expect(screen.getByText(/No profile files loaded/u)).toHaveTextContent(
-      /SOUL\.md or MEMORY\.md.*Local → Choose files.*Can’t find your bot/u,
-    );
     await user.click(chat);
     await addMore(user);
     expect(includeHistory()).toBeChecked();
@@ -482,9 +471,6 @@ describe("CreateBotPage", () => {
     expect(
       await screen.findByRole("checkbox", { name: "Include personality" }),
     ).toBeChecked();
-    expect(
-      screen.queryByText(/No profile files loaded/u),
-    ).not.toBeInTheDocument();
     expect(
       screen.getByRole("checkbox", { name: "Include chat: Hello" }),
     ).toBeChecked();
@@ -1299,7 +1285,7 @@ describe("CreateBotPage", () => {
     update([{ ...WORK, lastCheck: 2 }]);
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Fake Alpha is not available from this account right now.",
+      "Fake Alpha is not available from this account.",
     );
     await create(user);
     expect(onCreate).not.toHaveBeenCalled();

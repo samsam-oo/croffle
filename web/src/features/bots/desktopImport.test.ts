@@ -111,7 +111,7 @@ describe("desktop bot discovery", () => {
     const problem = await discoverDesktopBots().catch((reason: unknown) =>
       desktopImportProblem(reason, "discovery"),
     );
-    expect(problem).toMatch(/update and relaunch/iu);
+    expect(problem).toMatch(/could not search this computer/iu);
     expect(problem).not.toMatch(/command missing/u);
     vi.mocked(invoke).mockResolvedValueOnce([]);
     await expect(discoverDesktopBots()).resolves.toEqual([]);
@@ -315,13 +315,9 @@ describe("desktop bot preview", () => {
 
   it("keeps cancellation silent and never echoes native error details", () => {
     expect(desktopImportProblem("cancelled")).toBeNull();
-    expect(desktopImportProblem("journal")).toMatch(
-      /journal.*update the desktop app.*SQLite backup.*turn off chat history/u,
-    );
-    expect(desktopImportProblem("large")).toMatch(/128 MiB.*8 GiB/u);
-    expect(desktopImportProblem("database")).toMatch(
-      /Hermes database.*intact state.db/u,
-    );
+    expect(desktopImportProblem("journal")).toMatch(/journal/u);
+    expect(desktopImportProblem("large")).toMatch(/too large/u);
+    expect(desktopImportProblem("database")).toMatch(/Hermes database/u);
     expect(desktopImportProblem("/private/file")).toEqual(
       desktopImportProblem("unavailable"),
     );

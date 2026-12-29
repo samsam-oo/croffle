@@ -397,9 +397,6 @@ Choose a tool.
     const { warnings } = await readBotImport(selects);
     for (const read of reads) expect(read).not.toHaveBeenCalled();
     expect(warnings.join(" ")).toMatch(/64 MiB.*10 MiB/u);
-    expect(warnings.join(" ")).toMatch(
-      /node by name.*detected bot.*Local.*desktop.*Include chat history/u,
-    );
   });
 
   it("allows editing long items but never reads an oversized file", async () => {

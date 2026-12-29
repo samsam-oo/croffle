@@ -5,7 +5,10 @@ import { inDesktopApp } from "../../desktop";
 import { inIosApp } from "../../ios";
 import { displayLabels } from "../labels";
 import { isBotImportPath } from "./botImport";
-import { hermesJournalProblem, INVALID_HERMES_DATABASE } from "./hermesHistory";
+import {
+  HERMES_JOURNAL_PROBLEM,
+  INVALID_HERMES_DATABASE,
+} from "./hermesHistory";
 import { validPath } from "./nodeImport";
 import { isMausBot, isMausPath, MAUS_ROOT, mausLabel } from "./openMausBot";
 
@@ -147,16 +150,16 @@ export function desktopImportProblem(
   stage: "discovery" | "load" = "load",
 ): string | null {
   if (stage === "discovery")
-    return "Could not search this computer. Update and relaunch the desktop app or choose files manually.";
+    return "Could not search this computer. Update the desktop app or choose files manually.";
   if (reason === "cancelled") return null;
   if (reason === "database") return INVALID_HERMES_DATABASE;
-  if (reason === "journal") return hermesJournalProblem("desktop app");
+  if (reason === "journal") return HERMES_JOURNAL_PROBLEM;
   if (reason instanceof Error && reason.message === "empty")
     return "No supported files found for this bot.";
   if (
     reason === "large" ||
     (reason instanceof Error && reason.message === "large")
   )
-    return "Choose a smaller export or turn off chat history. Load up to 4,096 files and 128 MiB total, 10 MiB per file except state.db. For state.db over 64 MiB and up to 8 GiB, update and relaunch the desktop app.";
-  return "Could not read the local bot. Try again, update and relaunch the desktop app, or choose files manually.";
+    return "This bot is too large. Turn off chat history or choose a smaller export.";
+  return "Could not read the local bot. Update the desktop app or choose files manually.";
 }

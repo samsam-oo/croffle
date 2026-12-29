@@ -196,7 +196,7 @@ export async function readHermesSnapshot(file: File): Promise<HermesHistory> {
       // the worker; the original file and its journal are never modified.
       bytes[18] = bytes[19] = 1;
       warnings.add(
-        "Only checkpointed data is shown. If recent messages are missing, use a consistent SQLite backup or preview the bot on an updated node or desktop app.",
+        "Only checkpointed data is shown. If recent messages are missing, use a consistent SQLite backup.",
       );
     }
     const SQL = await initSqlJs({ useOldExtensionFunctions: false });
@@ -209,7 +209,7 @@ export async function readHermesSnapshot(file: File): Promise<HermesHistory> {
   } catch {
     // SQLite errors can quote data or schema text from an untrusted file.
     warnings.add(
-      "Could not read this Hermes database. Choose an intact state.db from a consistent SQLite backup.",
+      "Could not read this Hermes database. Use a consistent SQLite backup.",
     );
     return { chats: [], warnings: [...warnings] };
   }

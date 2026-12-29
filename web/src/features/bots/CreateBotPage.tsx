@@ -24,7 +24,6 @@ const MAX_NAME_CHARS = 64;
 
 /** Control characters are rejected by the engine; reject them here first. */
 const CONTROL = /\p{Cc}/u;
-const SOURCES = "OpenClaw, Hermes or OpenManus";
 
 function nameProblem(name: string): string | null {
   if (name.length === 0) return "Enter a name.";
@@ -199,21 +198,16 @@ function SetupPage({
           importing ? "thread-width" : "recipient-width",
         )}
       >
-        <header className="flex flex-col gap-2">
-          <h1
-            ref={heading}
-            tabIndex={-1}
-            className="
-              text-2xl font-semibold tracking-tight text-foreground
-              focus:outline-none
-            "
-          >
-            {importing ? "Import a bot" : "New bot"}
-          </h1>
-          <p className="text-base text-muted-foreground">
-            {importing ? SOURCES : "Visible on all your paired devices."}
-          </p>
-        </header>
+        <h1
+          ref={heading}
+          tabIndex={-1}
+          className="
+            text-2xl font-semibold tracking-tight text-foreground
+            focus:outline-none
+          "
+        >
+          {importing ? "Import a bot" : "New bot"}
+        </h1>
         {importing ? null : (
           <form noValidate onSubmit={submit}>
             <fieldset disabled={saving} className="flex min-w-0 flex-col gap-6">
@@ -252,7 +246,7 @@ function SetupPage({
                 <Button
                   variant="ghost"
                   aria-label={fromScratch ? "Import a bot" : "Edit import"}
-                  aria-describedby={importDetailId}
+                  aria-describedby={fromScratch ? undefined : importDetailId}
                   className="
                     -mx-2 min-w-0 flex-1 justify-start gap-3 px-2 py-3 text-left
                     text-base whitespace-normal text-foreground
@@ -265,16 +259,16 @@ function SetupPage({
                   <Import aria-hidden="true" className="size-5 shrink-0" />
                   <span className="flex min-w-0 flex-1 flex-col gap-1">
                     {fromScratch ? "Import a bot" : "Edit import"}
-                    <span
-                      id={importDetailId}
-                      className="text-sm font-normal text-muted-foreground"
-                    >
-                      {imported === null
-                        ? "Finish or remove this import to create your bot."
-                        : imported === undefined
-                          ? SOURCES
+                    {imported === undefined ? null : (
+                      <span
+                        id={importDetailId}
+                        className="text-sm font-normal text-muted-foreground"
+                      >
+                        {imported === null
+                          ? "Finish or remove this import to create your bot."
                           : summary(imported)}
-                    </span>
+                      </span>
+                    )}
                   </span>
                   <ChevronRight
                     aria-hidden="true"

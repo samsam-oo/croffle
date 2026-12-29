@@ -207,14 +207,14 @@ export function NodeImportSource({
               : "Search limit reached before any bots were found."
             : found.length
               ? null
-              : "No bots found. Check the home folder of the user running this node. Update and restart older nodes.",
+              : "No bots found in the node’s home folder. Update and restart older nodes.",
         );
       },
       () => {
         if (controller.signal.aborted) return;
         setBusy(null);
         setHint(
-          "Could not search for bots. Check the connection. Update and restart older nodes.",
+          "Could not search for bots. Check the connection or update the node.",
         );
       },
     );
@@ -247,7 +247,7 @@ export function NodeImportSource({
           setProblem(
             history || maus
               ? "No supported files found for this bot."
-              : "No supported files found. For a history-only bot, turn on Include chat history and try again.",
+              : "No supported files found. Try turning on Include chat history.",
           );
         } else {
           onFiles(files);

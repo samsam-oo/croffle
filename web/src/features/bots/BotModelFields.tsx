@@ -90,7 +90,7 @@ export function useBotModelChoice(
       if (models === null) {
         awaitingModel = true;
       } else if (!models.some((option) => option.id === choice.model)) {
-        modelProblem = `${choice.modelName} is not available from this account right now. Refresh models or choose another model.`;
+        modelProblem = `${choice.modelName} is not available from this account. Choose another model.`;
       }
     }
   }
@@ -303,7 +303,7 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
               : models === null
                 ? "Loading models…"
                 : models.length === 0
-                  ? "Model list unavailable. Use Auto or a custom ID."
+                  ? "Model list unavailable."
                   : null
           }
           problem={choice.modelName === null ? null : modelProblem}

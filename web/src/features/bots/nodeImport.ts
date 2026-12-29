@@ -11,7 +11,10 @@ import {
   type Json,
 } from "../connection/http";
 import { isBotImportPath } from "./botImport";
-import { hermesJournalProblem, INVALID_HERMES_DATABASE } from "./hermesHistory";
+import {
+  HERMES_JOURNAL_PROBLEM,
+  INVALID_HERMES_DATABASE,
+} from "./hermesHistory";
 import { isMausBot, isMausPath, MAUS_ROOT, mausLabel } from "./openMausBot";
 
 const MIB = 1024 * 1024;
@@ -21,17 +24,17 @@ export function nodeImportProblem(error: unknown): string {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 409:
-        return hermesJournalProblem("node");
+        return HERMES_JOURNAL_PROBLEM;
       case 410:
         return "The Hermes preview expired. Choose Load from node again.";
       case 413:
-        return "Choose a smaller export or turn off chat history. Limits: 4,096 files, 128 MiB total, 10 MiB per file except state.db. For state.db over 64 MiB and up to 8 GiB, update and restart the node.";
+        return "This bot is too large. Turn off chat history or choose a smaller export.";
       case 422:
         return INVALID_HERMES_DATABASE;
       case 403:
-        return "Check Files access or copy the export to a visible folder in the node user’s home folder.";
+        return "Check the node’s Files access or copy the export to a visible folder.";
       case 503:
-        return "The node could not load this bot. Check that it’s connected, update and restart the node, or try again without chat history.";
+        return "The node could not load this bot. Check its connection or update it.";
     }
   }
   return "Could not read the node files. Check the connection and try again.";

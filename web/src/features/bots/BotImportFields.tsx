@@ -102,7 +102,6 @@ function selection(entries: readonly Entry[]) {
   }
   return {
     problem,
-    hasProfile: profile.length > 0,
     selected: profileSelected + chats.length + notes.length + skills.length,
     groups: [
       {
@@ -130,7 +129,6 @@ function selection(entries: readonly Entry[]) {
         selected: skills.length,
       },
     ],
-    messages,
     data: {
       ...(soul === undefined ? {} : { soul }),
       ...(memory === undefined ? {} : { memory }),
@@ -281,10 +279,7 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
         if (id !== latest.current) return;
         if (picked.length) load(picked);
         else if (choice.history) finish("No supported files found.");
-        else
-          finish(
-            "No profile files found. Turn on Include chat history and load the bot again.",
-          );
+        else finish("No profile files found. Turn on Include chat history.");
       },
       (reason: unknown) => {
         finish(desktopImportProblem(reason));
@@ -526,13 +521,6 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
               </div>
             </div>
             <Problem>{dropProblem}</Problem>
-            <p className="text-xs text-muted-foreground">
-              {desktop?.bots.length
-                ? null
-                : "Files stay on this device until you create the bot. "}
-              For state.db, choose a standalone SQLite backup. Manual imports
-              can’t read separate journals.
-            </p>
             {local.length ? (
               <>
                 <h3 className="text-sm font-medium">Choose a bot folder</h3>
@@ -640,39 +628,6 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
                     {action}
                   </Button>
                 </div>
-                {kind === "profile" ? (
-                  <p className="text-xs text-muted-foreground">
-                    Personality and memory can affect the first reply.
-                  </p>
-                ) : null}
-                {kind === "chat" ? (
-                  <>
-                    <p className="text-xs text-muted-foreground">
-                      Each selected chat is private and starts archived. To
-                      continue one, go to Settings → Archived chats → Restore.
-                      Even while a chat is archived, this bot may automatically
-                      use relevant messages from it in other private chats. Chat
-                      history doesn’t fill in SOUL or MEMORY.
-                    </p>
-                    {!picked.hasProfile ? (
-                      <p className="text-xs text-muted-foreground">
-                        No profile files loaded. To add SOUL.md or MEMORY.md,
-                        use Add more → Local → Choose files.
-                        {local === null && hasDesktopImport()
-                          ? " If needed, select “Can’t find your bot?” first."
-                          : null}
-                      </p>
-                    ) : null}
-                    <p className="text-xs text-muted-foreground">
-                      Messages selected: {picked.messages}
-                    </p>
-                  </>
-                ) : null}
-                {kind === "skill" ? (
-                  <p className="text-xs text-muted-foreground">
-                    Select up to 64. Skills start disabled.
-                  </p>
-                ) : null}
                 <div
                   className="
                     mt-1 divide-y divide-foreground/10 border-t
@@ -690,10 +645,6 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
             "
           >
             <Problem id={problemId}>{picked.problem}</Problem>
-            <p className="text-sm text-muted-foreground">
-              Remove secrets and unsafe instructions. Selected content can reach
-              the AI provider.
-            </p>
             <Checkbox
               label="I reviewed and trust the selected content"
               checked={value !== null}
@@ -703,9 +654,6 @@ export function BotImportFields({ engineKey, value, onChange }: ImportProps) {
                 onChange(checked ? picked.data : null);
               }}
             />
-            <p className="text-xs text-muted-foreground">
-              Only selected content is saved when you create the bot.
-            </p>
           </div>
         </>
       ) : null}

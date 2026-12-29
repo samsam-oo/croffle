@@ -227,11 +227,11 @@ function previewFiles(files: ImportFiles, warnings: string[]) {
     warnings.push(`Skipped documents over 128 KiB: ${String(largeDocuments)}.`);
   if (!inputs.length && !warnings.length) {
     warnings.push(
-      "No matching files. Choose an agent folder, SOUL.md, IDENTITY.md, MEMORY.md, a daily note, SKILL.md, manus.py, state.db or a JSON or JSONL conversation.",
+      "No matching files. Choose an agent folder, SOUL.md, MEMORY.md, SKILL.md, state.db or a JSON chat.",
     );
   } else if (skipped > 0) {
     warnings.push(
-      `Skipped ${String(skipped)} other ${skipped === 1 ? "file" : "files"} outside the supported names and folders.`,
+      `Skipped ${String(skipped)} other ${skipped === 1 ? "file" : "files"}.`,
     );
   }
   return { inputs, journals };
@@ -327,7 +327,7 @@ export async function readBotImport(
       if (chats >= 1024 || messages + chat.messages.length > 100_000) {
         if (!warnedAboutOverflow) {
           warnings.push(
-            "Skipped whole conversations beyond the preview limit of 1,024 chats or 100,000 messages. Choose fewer files.",
+            "Skipped chats beyond the limit of 1,024 chats or 100,000 messages. Choose fewer files.",
           );
           warnedAboutOverflow = true;
         }
@@ -352,13 +352,13 @@ export async function readBotImport(
       const journal = journals.get(source);
       if (journal) {
         warnings.push(
-          `${source}: skipped. Manual imports can't safely read ${journal}. Use a consistent SQLite backup, an updated node or a detected bot in the updated desktop app.`,
+          `${source}: skipped because of ${journal}. Use a consistent SQLite backup.`,
         );
         continue;
       }
       if (!file.webkitRelativePath) {
         warnings.push(
-          `${source}: a file picked alone may be missing changes from its journal. Use a consistent SQLite backup.`,
+          `${source}: may be missing recent messages. Use a consistent SQLite backup.`,
         );
       }
       const history = await readHermesHistory(file);
@@ -457,9 +457,7 @@ export async function readBotImport(
     seen.add(key);
   }
   if (otherAgent) {
-    warnings.push(
-      "Check the OpenClaw agent in each chat's source path. Select only conversations for this bot.",
-    );
+    warnings.push("Check the OpenClaw agent in each chat's source path.");
   }
   return { items, warnings };
 }
