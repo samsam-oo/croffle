@@ -64,7 +64,7 @@ const saved = { ...item, origin: "https://example.com" };
 const otherSites = "Choose from other sites";
 const trustSite = "Trust this site for this login";
 const useNow = `Use this login now at ${request.origin}`;
-const covers = /also covers the next steps of this sign-in/;
+const covers = /next sign-in steps/;
 
 function serve(
   pending: unknown,
