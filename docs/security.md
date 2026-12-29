@@ -623,6 +623,13 @@ rules are in the [implementation table](#implementation-boundaries).
 - **The app contacts no other site.** Saved chat images come from the
   engine after validation. Draft and import previews can show pictures
   before the engine checks them. A Markdown image stays text.
+- **Diagrams in messages are pictures only.** The source of a `mermaid` block
+  can come from anyone. A worker draws it with links and images off, is
+  stopped after 10 seconds, and refuses large ones. The result shows as an
+  `<img>` with a `data:` address, in which browsers run no scripts, load
+  nothing and follow no links. The page's content security policy is
+  unchanged. Labels can still say anything, like any other text of a message
+  ([ADR 0294](adr/0294-diagrams-in-messages.md), proposed).
 
 ## Vault and secure forms
 

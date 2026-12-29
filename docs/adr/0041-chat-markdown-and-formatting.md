@@ -18,6 +18,8 @@
 - Amended in part by: [0293](0293-links-that-open-from-the-app.md)
   (proposed), only which links item 3 allows: `mailto:`, `tel:` and app
   schemes that are not refused become links too.
+- Amended in part by: [0294](0294-diagrams-in-messages.md) (proposed), only
+  item 4 for fenced `mermaid` blocks, which show as diagrams.
 
 ## Context
 
