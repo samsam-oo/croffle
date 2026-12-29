@@ -254,10 +254,18 @@ function chatResults() {
   return within(screen.getByRole("region", { name: "Chat search" }));
 }
 
-/** The row of the chat `title` with `owner`, its bots' names, lead first. */
+/**
+ * The row of the chat `title` with `owner`, its bots' names, lead first. A
+ * chat with one bot goes by the bot, alone while its title is the default.
+ */
 function chatRow(owner: string, title: string) {
+  let name = `^${owner},\\s*${title}`;
+  if (owner.includes(", ")) name = `^${title},\\s*${owner}`;
+  else if (title === "General")
+    // Not a chat with a title, but maybe one that is up to something.
+    name = `^${owner}(?!,(?! (?:Replying|Running|Needs|Failed|Done)))`;
   return within(explorer()).getByRole("button", {
-    name: new RegExp(`^${title},\\s*${owner}`),
+    name: new RegExp(name),
     hidden: true,
   });
 }
@@ -4233,7 +4241,7 @@ describe("workspace shortcuts", () => {
     await user.type(messageField(), "for later");
     await user.keyboard("{Control>},{/Control}");
     expect(window.location.pathname).toBe("/chats/11");
-    expect(document.title).toBe("General — Croffle");
+    expect(document.title).toBe("Research — Croffle");
     await user.keyboard("{Meta>},{/Meta}");
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     expect(document.title).toBe("General — Settings — Croffle");
@@ -4245,7 +4253,7 @@ describe("workspace shortcuts", () => {
     expect(document.title).toBe("Devices — Settings — Croffle");
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(window.location.pathname).toBe("/chats/11");
-    expect(document.title).toBe("General — Croffle");
+    expect(document.title).toBe("Research — Croffle");
     expect(messageField()).toHaveValue("for later");
   });
 
@@ -4260,24 +4268,18 @@ describe("workspace shortcuts", () => {
     await user.keyboard("{Control>}k{/Control}");
     expect(chatSearch()).toHaveFocus();
     expect(
-      chatResults().getByRole("option", { name: /^General.*Inbox.*Draft/u }),
+      chatResults().getByRole("option", { name: /^Inbox Draft/u }),
     ).toBeVisible();
-    expect(
-      chatResults().getByRole("option", { name: /^Plans/u }),
-    ).toBeVisible();
+    expect(chatResults().getByRole("option", { name: /Plans/u })).toBeVisible();
 
     await user.keyboard("plans");
     expect(chatSearch()).toHaveValue("plans");
-    expect(
-      chatResults().getByRole("option", { name: /^Plans/u }),
-    ).toBeVisible();
-    expect(
-      chatResults().queryByRole("option", { name: /^General/u }),
-    ).toBeNull();
+    expect(chatResults().getByRole("option", { name: /Plans/u })).toBeVisible();
+    expect(chatResults().queryByRole("option", { name: /^Inbox/u })).toBeNull();
     expect(openRows()).toEqual([chatRow("Inbox", "General")]);
     await user.keyboard("{Control>}k{/Control}inbox");
     expect(chatSearch()).toHaveValue("inbox");
-    expect(chatResults().queryByRole("option", { name: /^Plans/u })).toBeNull();
+    expect(chatResults().queryByRole("option", { name: /Plans/u })).toBeNull();
     expect(chatRow("Research", "Plans")).toBeVisible();
 
     await user.keyboard("{Escape}");
@@ -4285,9 +4287,7 @@ describe("workspace shortcuts", () => {
     expect(messageField()).toHaveValue("for later");
     await user.click(chatSearch());
     await user.click(screen.getByRole("button", { name: "Recent places" }));
-    expect(
-      chatResults().getByRole("option", { name: /^Plans/u }),
-    ).toBeVisible();
+    expect(chatResults().getByRole("option", { name: /Plans/u })).toBeVisible();
     expect(chatResults().queryByRole("option", { name: /Draft/u })).toBeNull();
     await user.click(messageField());
     expect(screen.queryByRole("region", { name: "Chat search" })).toBeNull();
@@ -4318,7 +4318,7 @@ describe("workspace shortcuts", () => {
     expect(window.location.pathname).toBe("/chats/11");
     expect(
       chatResults().getByRole("option", {
-        name: /^회의 일정/u,
+        name: /^Research 회의 일정/u,
         selected: true,
       }),
     ).toBeVisible();
@@ -4350,7 +4350,9 @@ describe("workspace shortcuts", () => {
     });
     await user.click(chatSearch());
     const unread = () =>
-      chatResults().getAllByRole("option", { name: /^Review \d+.*1 unread/u });
+      chatResults().getAllByRole("option", {
+        name: /^Research Review \d+ 1 unread/u,
+      });
     const hidden = chats.length - unread().length;
     await user.click(
       chatResults().getByRole("option", {
@@ -4468,6 +4470,7 @@ describe("workspace shortcuts", () => {
   it("leaves the workspace alone behind another dialog", async () => {
     const user = userEvent.setup();
     render(<App />);
+    await user.click(screen.getByRole("button", { name: "Chat list options" }));
     await user.click(screen.getByRole("button", { name: "New folder" }));
     const name = screen.getByRole("textbox", { name: "Folder name" });
     await user.type(name, "Scout");
@@ -4627,7 +4630,7 @@ describe("archived chats", () => {
 
     expect(screen.getByRole("main")).toHaveTextContent(/^$/u);
     expect(
-      within(explorer()).queryByRole("button", { name: /^General/ }),
+      within(explorer()).queryByRole("button", { name: /^Research/ }),
     ).not.toBeInTheDocument();
 
     update({
@@ -5692,7 +5695,7 @@ describe("the page in the address", () => {
     expect(engine.createBot).toHaveBeenCalledOnce();
   });
 
-  it("goes back and forward between a chat and Inbox from the toolbar", async () => {
+  it("goes back and forward between a chat and Inbox", async () => {
     const user = userEvent.setup();
     openAt("/chats/21");
     const back = screen.getByRole("button", { name: "Go back" });
@@ -5722,17 +5725,13 @@ describe("the page in the address", () => {
       "Conversation with Inbox",
     );
 
-    const recent = screen.getByRole("button", { name: "Recent pages" });
-    const pages = () =>
-      within(screen.getByRole("group", { name: "Recent pages" }));
-    await user.click(recent);
-    expect(pages().getByRole("button", { name: "Inbox" })).toBeVisible();
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("group", { name: "Recent pages" })).toBeNull();
-    expect(recent).toHaveFocus();
-
-    await user.click(recent);
-    await user.click(pages().getByRole("button", { name: /Plans/u }));
+    const showRecent = async () => {
+      await user.click(chatSearch());
+      await user.click(screen.getByRole("button", { name: "Recent places" }));
+    };
+    await showRecent();
+    expect(chatResults().getByRole("option", { name: "Inbox" })).toBeVisible();
+    await user.click(chatResults().getByRole("option", { name: /Plans/u }));
     await screen.findByRole("log", { name: "Conversation with Research" });
     expect(openRows()).toEqual([chatRow("Research", "Plans")]);
     expect(address()).toBe("/chats/21");
@@ -5743,9 +5742,9 @@ describe("the page in the address", () => {
     await user.click(chatRow("Research", "General"));
     expect(address()).toBe("/chats/11");
     expect(forward).toBeDisabled();
-    await user.click(recent);
-    expect(pages().queryByRole("button", { name: "Inbox" })).toBeNull();
-    expect(pages().getByRole("button", { name: /Plans/u })).toBeVisible();
+    await showRecent();
+    expect(chatResults().queryByRole("option", { name: "Inbox" })).toBeNull();
+    expect(chatResults().getByRole("option", { name: /Plans/u })).toBeVisible();
 
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Go back" }));
@@ -7116,7 +7115,7 @@ describe("what a bot was allowed to do on this page", () => {
       within(explorer()).queryByRole("button", { name: /^Retro,/u }),
     ).toBeNull();
     expect(
-      chatResults().queryByRole("option", { name: /^General/u }),
+      chatResults().queryByRole("option", { name: /^Research/u }),
     ).toBeNull();
     expect(openRows()).toEqual([chatRow("Research", "General")]);
   });
@@ -7315,26 +7314,32 @@ describe("devices", () => {
 });
 
 describe("theme", () => {
-  it("starts light and toggles to dark and back to light", async () => {
+  it("starts with the system and goes through light, dark and system", async () => {
     const user = userEvent.setup();
     render(<App />);
     const root = document.documentElement;
 
     expect(root).not.toHaveClass("dark");
     await user.click(
-      screen.getByRole("button", { name: "Switch to dark theme" }),
+      screen.getByRole("button", { name: "Theme: System. Switch to Light" }),
+    );
+    expect(root).not.toHaveClass("dark");
+    await user.click(
+      screen.getByRole("button", { name: "Theme: Light. Switch to Dark" }),
     );
     expect(root).toHaveClass("dark");
 
     await user.click(
-      screen.getByRole("button", { name: "Switch to light theme" }),
+      screen.getByRole("button", { name: "Theme: Dark. Switch to System" }),
     );
     expect(root).not.toHaveClass("dark");
+    expect(localStorage.getItem("croffle.theme")).toBe("system");
   });
 
   it("keeps the choice once paired and through reloads", async () => {
     const user = userEvent.setup();
     fake.set(makeEngine({ status: "unpaired" }));
+    localStorage.setItem("croffle.theme", "light");
     let view = render(<App />);
     const root = document.documentElement;
     /** A fresh page: nothing mounted and no theme class left on <html>. */
@@ -7349,31 +7354,31 @@ describe("theme", () => {
     };
 
     await user.click(
-      screen.getByRole("button", { name: "Switch to dark theme" }),
+      screen.getByRole("button", { name: "Theme: Light. Switch to Dark" }),
     );
     expect(root).toHaveClass("dark");
 
     update({ status: "online" });
     expect(root).toHaveClass("dark");
     expect(
-      screen.getByRole("button", { name: "Switch to light theme" }),
+      screen.getByRole("button", { name: "Theme: Dark. Switch to System" }),
     ).toBeInTheDocument();
 
     reload();
     expect(root).toHaveClass("dark");
     await user.click(
-      screen.getByRole("button", { name: "Switch to light theme" }),
+      screen.getByRole("button", { name: "Theme: Dark. Switch to System" }),
     );
 
     fake.set(makeEngine({ status: "unpaired" }));
     reload();
     expect(root).not.toHaveClass("dark");
     expect(
-      screen.getByRole("button", { name: "Switch to dark theme" }),
+      screen.getByRole("button", { name: "Theme: System. Switch to Light" }),
     ).toBeInTheDocument();
   });
 
-  it("starts light when the saved theme is not readable", async () => {
+  it("follows the system when the saved theme is not readable", async () => {
     const user = userEvent.setup();
     localStorage.setItem("croffle.theme", "Dark");
     const view = render(<App />);
@@ -7391,7 +7396,10 @@ describe("theme", () => {
     render(<App />);
     expect(root).not.toHaveClass("dark");
     await user.click(
-      screen.getByRole("button", { name: "Switch to dark theme" }),
+      screen.getByRole("button", { name: "Theme: System. Switch to Light" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Theme: Light. Switch to Dark" }),
     );
     expect(root).toHaveClass("dark");
   });

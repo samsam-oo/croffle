@@ -3,6 +3,7 @@ import type { ReactNode, Ref } from "react";
 import { cn } from "../../ui";
 import type { Engine, SentImage } from "../connection";
 import { Arrival } from "./Arrival";
+import { bubble } from "./bubble";
 import { ImageGallery } from "./ImageGallery";
 import type { Participant } from "./mention";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
@@ -65,7 +66,7 @@ export function UserMessage({
           sm:pl-24
         `,
         start && "mt-4",
-        start && "sm:mt-6",
+        start && "sm:max-lg:mt-6",
       )}
     >
       <Arrival
@@ -116,19 +117,7 @@ export function UserMessage({
             participants={participants}
             linked={linked}
             onQuickActions={onQuickActions}
-            className={cn(
-              `
-                max-w-full rounded-2xl bg-bubble-self px-3 py-2 text-lg
-                leading-normal wrap-break-word whitespace-pre-wrap
-                text-bubble-self-foreground
-                sm:text-base
-                lg:px-4
-              `,
-              // Bubbles of one group meet with tighter corners.
-              start ? "max-lg:rounded-tr-md" : "rounded-tr-md",
-              end ? null : "rounded-br-md",
-              command ? "font-mono" : null,
-            )}
+            className={cn(bubble(true, end), command ? "font-mono" : null)}
           />
         )}
         {children}

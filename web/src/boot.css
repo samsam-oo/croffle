@@ -2,11 +2,19 @@
  * The first React render replaces the activity signal inside #root. If the
  * root is empty instead, the problem screen after it takes over. index.html
  * links this file directly, so neither waits for scripts. Until tokens.css
- * arrives, match the chat colors, including the app's light default.
+ * arrives, match the chat colors. first.ts has set `.dark` by then.
  */
 
+html {
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
 html.dark .boot {
-  --boot-background: oklch(0.209 0 0);
+  --boot-background: oklch(0.194 0 0);
   --boot-foreground: oklch(0.945 0 0);
   --boot-muted: oklch(0.74 0 0);
   --boot-spark: oklch(0.86 0.125 86);

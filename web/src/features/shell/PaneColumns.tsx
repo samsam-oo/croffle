@@ -44,11 +44,11 @@ function within(box: PaneBox, width: number): number {
  * The workspace grid (the bot list and the conversation, in that order). On
  * wide screens a divider between them is dragged or moved with the arrow
  * keys (Home and End for the bot list's smallest and largest width) and
- * reset to the responsive default with a double click. A chosen width is
+ * reset to the default with a double click. A chosen width is
  * saved on this device; while the window has no room for it, the bot list is
  * narrower without forgetting it.
  *
- * Until a width is chosen, the responsive default in tokens.css applies
+ * Until a width is chosen, the default in tokens.css applies
  * untouched. The panes come in as children, so a drag re-renders the grid
  * and its divider, never the chat.
  */
@@ -235,7 +235,7 @@ export function PaneColumns({
           // Widen toward the chat, not over the roster scrollbar. During
           // capture keep the resize cursor even past the width limits.
           className="
-            group relative z-sticky col-start-2 row-start-2 my-2 -ml-1 w-3
+            group relative z-sticky col-start-2 row-start-1 my-2 -ml-1 w-3
             cursor-col-resize touch-none justify-self-start select-none
             data-dragging:before:fixed data-dragging:before:inset-0
           "

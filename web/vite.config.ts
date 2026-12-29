@@ -1,11 +1,18 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { BlockList, isIP, type Server } from "node:net";
 import { basename } from "node:path";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import type { Plugin } from "vite";
+import type { CSSOptions, Plugin } from "vite";
 import { defineConfig } from "vitest/config";
+
+type PostcssOptions = Exclude<CSSOptions["postcss"], string | undefined>;
+/** Named through Vite, since PostCSS is a dependency of Vite's only. */
+type PostcssPlugin = Extract<
+  NonNullable<PostcssOptions["plugins"]>[number],
+  { postcssPlugin: string }
+>;
 
 /** The host of every dev server that does not ask for another one. */
 const LOOPBACK = "127.0.0.1";
@@ -106,13 +113,129 @@ function preloadApp(): Plugin {
   };
 }
 
+/** The script that picks the theme before the first paint. */
+const FIRST_THEME = "src/features/theme/first.ts";
+
+/**
+ * Loads it as a classic script in <head>, which the first paint waits for.
+ * The build gives it a file of its own, with a hashed name like the others,
+ * as the engine has `/assets/` cached for good.
+ */
+function firstTheme(): Plugin {
+  let building = false;
+  return {
+    name: "croffle:first-theme",
+    configResolved({ command }) {
+      building = command === "build";
+    },
+    buildStart() {
+      if (building) this.emitFile({ type: "chunk", id: FIRST_THEME });
+    },
+    transformIndexHtml(_html, { bundle }) {
+      const built = Object.values(bundle ?? {}).find(
+        (file) =>
+          file.type === "chunk" && file.facadeModuleId?.endsWith(FIRST_THEME),
+      );
+      return [
+        {
+          tag: "script",
+          attrs: { src: `/${built?.fileName ?? FIRST_THEME}` },
+          injectTo: "head",
+        },
+      ];
+    },
+  };
+}
+
+/** The licenses of the bundled fonts, by name, in node_modules. */
+const FONT_LICENSES = {
+  geist: "@fontsource-variable/geist/LICENSE",
+  "geist-mono": "@fontsource-variable/geist-mono/LICENSE",
+  pretendard: "pretendard/dist/LICENSE.txt",
+};
+
+/**
+ * Puts them beside the fonts in the build, as OFL-1.1 asks. The engine serves
+ * only `assets/`, so these stay files of the installation.
+ */
+function fontLicenses(): Plugin {
+  return {
+    name: "croffle:font-licenses",
+    apply: "build",
+    generateBundle() {
+      for (const [font, path] of Object.entries(FONT_LICENSES)) {
+        this.emitFile({
+          type: "asset",
+          fileName: `licenses/${font}.txt`,
+          source: readFileSync(
+            new URL(`node_modules/${path}`, import.meta.url),
+          ),
+        });
+      }
+    },
+  };
+}
+
+/** The Hangul blocks of Unicode, first and last code point. */
+const HANGUL = [
+  [0x1100, 0x11ff],
+  [0x3130, 0x318f],
+  [0x3200, 0x321e],
+  [0x3260, 0x327f],
+  [0xa960, 0xa97f],
+  [0xac00, 0xd7ff],
+] as const;
+
+/** The Hangul part of a `unicode-range`, or "" if it has none. */
+function hangulRange(value: string): string {
+  const ranges: string[] = [];
+  for (const [, from = "", to = from] of value.matchAll(
+    /U\+([\da-f]+)(?:-([\da-f]+))?/gi,
+  )) {
+    const [start, end] = [parseInt(from, 16), parseInt(to, 16)];
+    for (const [first, last] of HANGUL) {
+      const [low, high] = [Math.max(start, first), Math.min(end, last)];
+      if (low > high) continue;
+      const hex = low.toString(16);
+      ranges.push(low === high ? `U+${hex}` : `U+${hex}-${high.toString(16)}`);
+    }
+  }
+  return ranges.join(", ");
+}
+
+/**
+ * Keeps Pretendard to Hangul. Its files also list Latin, symbols, kana and
+ * hanja, some without a glyph for them, so any other text with an arrow or a
+ * kanji would fetch one, and Japanese would mix two typefaces.
+ */
+const hangulOnly = {
+  postcssPlugin: "croffle:hangul-only",
+  // Before Vite rewrites the URLs, so that a file no longer named is not built.
+  Once(root) {
+    root.walkAtRules("font-face", (face) => {
+      let family = "";
+      face.walkDecls("font-family", (decl) => {
+        family = decl.value;
+      });
+      if (!family.includes("Pretendard")) return;
+      face.walkDecls("unicode-range", (decl) => {
+        decl.value = hangulRange(decl.value);
+        if (decl.value === "") face.remove();
+      });
+    });
+  },
+} satisfies PostcssPlugin;
+
 export default defineConfig({
+  css: { postcss: { plugins: [hangulOnly] } },
   plugins: [
     react(),
     tailwindcss(),
     localNetworkOnly(),
     linkedDependencyMaps(),
     preloadApp(),
+    firstTheme(),
+    fontLicenses(),
   ],
   server: {
     host: LOOPBACK,

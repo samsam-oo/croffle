@@ -4,11 +4,12 @@ import { useState, type ReactNode, type RefObject } from "react";
 import { cn } from "../../ui";
 
 /**
- * The quiet one-line disclosure shared by tool calls, groups of them, and
- * automated events: an icon, a line that gives way to a narrow screen, and a
+ * The one-line disclosure shared by tool calls, groups of them, automated
+ * events, and cards and forms: an icon, a line that gives way to a narrow screen, and a
  * chevron, opening to details below, which fade in when the user opens them
- * but not when they show open from the start. `className` only places it
- * among its siblings.
+ * but not when they show open from the start. It has a fill of its own but
+ * as a `quiet` line of the log, which starts where the words of the bubbles
+ * around it do. `className` only places it among its siblings.
  */
 export function Disclosure({
   icon,
@@ -17,6 +18,7 @@ export function Disclosure({
   open,
   nested = false,
   compact = false,
+  quiet = nested || compact,
   wrap = false,
   lineRef,
   className,
@@ -32,6 +34,8 @@ export function Disclosure({
   readonly nested?: boolean;
   /** One of a list of steps: a lower line, though as tall to a finger. */
   readonly compact?: boolean;
+  /** Plain text among the messages, as tool calls always are. */
+  readonly quiet?: boolean;
   /** On a phone, parts of the line that do not fit go on below it. */
   readonly wrap?: boolean;
   /** Takes the element around the line of one that wraps, to move its end. */
@@ -60,8 +64,8 @@ export function Disclosure({
         // `group-open` answers to any open ancestor `group`, so a disclosure
         // around others goes by a name of its own.
         nested ? "group/nest" : "group",
-        "max-w-full min-w-0 bg-surface text-xs text-muted-foreground",
-        compact ? "rounded-md" : "rounded-xl",
+        "max-w-full min-w-0 text-xs text-muted-foreground",
+        !quiet && "rounded-xl bg-surface",
         className,
       )}
     >
@@ -70,12 +74,13 @@ export function Disclosure({
           `
             disclosure flex max-w-full min-w-0 cursor-pointer items-center gap-2
             py-1 transition-colors duration-150 ease-standard
-            hover:bg-muted
             focus-visible:outline-2 focus-visible:outline-offset-2
             focus-visible:outline-ring
             pointer-coarse:min-h-11
           `,
           compact ? "min-h-6 rounded-md px-2" : "min-h-8 rounded-xl px-3",
+          quiet ? "hover:text-foreground" : "hover:bg-muted",
+          quiet && !compact && "lg:min-h-6 lg:rounded-md lg:px-4",
         )}
         title={title}
         onClick={(event) => {
@@ -106,7 +111,10 @@ export function Disclosure({
         <ChevronRight
           aria-hidden="true"
           className={cn(
-            "size-4 shrink-0 transition-transform duration-150 ease-standard",
+            `
+              -ml-1 size-4 shrink-0 transition-transform duration-150
+              ease-standard
+            `,
             nested ? "group-open/nest:rotate-90" : "group-open:rotate-90",
           )}
         />
@@ -115,11 +123,17 @@ export function Disclosure({
         <div
           className={cn(
             "flex min-w-0 flex-col gap-2",
+            // With the padding of the compact lines in it, they start where
+            // the line above them does.
             nested
-              ? "px-3 pb-1"
+              ? `
+                px-1 pb-1
+                lg:px-2
+              `
               : compact
                 ? "px-2 pt-1 pb-2"
                 : "px-3 pt-1 pb-3",
+            quiet && !nested && !compact && "lg:px-4",
             phase === "opening" && "animate-fade-in",
           )}
           onAnimationEnd={(event) => {
@@ -152,8 +166,8 @@ export function StatusLine({
     <p
       data-slot="tool-status"
       className="
-        flex min-h-6 max-w-full min-w-0 items-center gap-2 rounded-md bg-surface
-        px-2 py-1 text-xs text-muted-foreground
+        flex min-h-6 max-w-full min-w-0 items-center gap-2 px-2 py-1 text-xs
+        text-muted-foreground
       "
     >
       {icon}

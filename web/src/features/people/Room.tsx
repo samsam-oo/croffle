@@ -16,7 +16,9 @@ import {
   useChatDetails,
 } from "../chat/ChatDetails";
 import { PlainText } from "../chat/PlainText";
+import { ChatHeader, HeadingPill } from "../chat/ChatHeader";
 import type { Bot } from "../connection";
+import { useWide } from "../shell/useWide";
 import { handle } from "./address";
 import { Conversation } from "./Conversation";
 import { ExpandPicker } from "./ExpandPicker";
@@ -292,6 +294,7 @@ export function Room({
 }) {
   const { local, pending, busy } = props;
   const { room } = local;
+  const wide = useWide();
   const details = useChatDetails();
   const pane = useRef<HTMLDivElement>(null);
   useParked(pane, details.open);
@@ -336,22 +339,35 @@ export function Room({
   );
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col chat-container">
       <div
         ref={pane}
         className="contents"
         aria-hidden={details.open || undefined}
       >
-        <header
-          className="
-            flex shrink-0 items-center
-            max-lg:pane-header
-            lg:gap-3 lg:titlebar-pt-3 lg:pr-6 lg:pb-3 lg:pl-5
-          "
-        >
-          {navigation}
-          <h2 aria-labelledby={titleId} className="min-w-0 flex-1">
-            {room.status === "open" ? (
+        <ChatHeader navigation={navigation} actions={notifications}>
+          <h2
+            aria-labelledby={titleId}
+            className="
+              min-w-0
+              max-lg:flex-1
+              lg:pointer-events-auto lg:flex
+            "
+          >
+            {wide ? (
+              <HeadingPill
+                ref={title}
+                avatar={<ThreadAvatar thread={thread} />}
+                title={
+                  <span id={titleId}>
+                    <PlainText text={thread.title} strict />
+                  </span>
+                }
+                detail={room.status !== "open" && counts ? summary : null}
+                opens="Chat details"
+                onClick={room.status === "open" ? undefined : details.show}
+              />
+            ) : room.status === "open" ? (
               <span className="flex min-h-10 items-center gap-2">
                 <ThreadAvatar thread={thread} large />
                 {name}
@@ -362,7 +378,7 @@ export function Room({
                 variant="ghost"
                 className="
                   -mx-1 max-w-full gap-2 rounded-xl px-1 text-left
-                  text-foreground
+                  text-foreground cut-background
                   sm:gap-3
                 "
                 onClick={details.show}
@@ -390,9 +406,49 @@ export function Room({
               </Button>
             )}
           </h2>
-          {notifications}
-        </header>
-        {!details.open ? notice : null}
+        </ChatHeader>
+        {/* The header floats over the log, so what stands between them, if
+            anything does, has to clear it by itself. */}
+        <div
+          className="
+            shrink-0
+            lg:not-empty:pt-12
+          "
+        >
+          {!details.open ? notice : null}
+          {room.status !== "open" && requests > 0 ? (
+            <div
+              className="
+                mx-auto flex w-full thread-width px-3
+                sm:px-6
+              "
+            >
+              <Button
+                variant="ghost"
+                size="sm"
+                className="gap-2 text-sm text-foreground"
+                aria-expanded={reviewing}
+                aria-controls={reviewing ? reviewId : undefined}
+                onClick={() => {
+                  onReview(!reviewing);
+                }}
+              >
+                <LockKeyhole
+                  aria-hidden="true"
+                  className="size-4 text-waiting"
+                />
+                Private requests ({requests})
+                <ChevronDown
+                  aria-hidden="true"
+                  className={cn(
+                    "size-4 text-muted-foreground",
+                    reviewing && "rotate-180",
+                  )}
+                />
+              </Button>
+            </div>
+          ) : null}
+        </div>
         {room.status === "open" ? (
           <div
             className="
@@ -403,6 +459,7 @@ export function Room({
               className="
                 mx-auto flex w-full thread-width flex-col gap-6 px-4 pt-4
                 safe-bottom
+                lg:pt-16
               "
             >
               <Lobby {...controls} {...profiles} />
@@ -410,52 +467,18 @@ export function Room({
             </div>
           </div>
         ) : (
-          <>
-            {requests > 0 ? (
-              <div
-                className="
-                  mx-auto flex w-full thread-width shrink-0 px-3
-                  sm:px-6
-                "
-              >
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="gap-2 text-sm text-foreground"
-                  aria-expanded={reviewing}
-                  aria-controls={reviewing ? reviewId : undefined}
-                  onClick={() => {
-                    onReview(!reviewing);
-                  }}
-                >
-                  <LockKeyhole
-                    aria-hidden="true"
-                    className="size-4 text-waiting"
-                  />
-                  Private requests ({requests})
-                  <ChevronDown
-                    aria-hidden="true"
-                    className={cn(
-                      "size-4 text-muted-foreground",
-                      reviewing && "rotate-180",
-                    )}
-                  />
-                </Button>
+          <Conversation
+            {...props}
+            peers={thread.authors ?? thread.peers}
+            message={message ?? null}
+            panelLabel={reviewing ? "Private requests" : undefined}
+          >
+            {reviewing ? (
+              <div id={reviewId} className="py-2">
+                <Inbox {...props} request={request ?? null} />
               </div>
             ) : null}
-            <Conversation
-              {...props}
-              peers={thread.authors ?? thread.peers}
-              message={message ?? null}
-              panelLabel={reviewing ? "Private requests" : undefined}
-            >
-              {reviewing ? (
-                <div id={reviewId} className="py-2">
-                  <Inbox {...props} request={request ?? null} />
-                </div>
-              ) : null}
-            </Conversation>
-          </>
+          </Conversation>
         )}
       </div>
       <ChatDetails

@@ -11,7 +11,15 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef, type ComponentProps } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { haptic } from "../../ios";
@@ -154,7 +162,10 @@ function show(
   known: readonly Bot[] = bots,
   logged: readonly ChatEvent[] = [],
   asking: ReadonlySet<number> = new Set(),
-  extra: Pick<ComponentProps<typeof Roster>, "shared" | "navigationBar"> = {},
+  extra: Pick<
+    ComponentProps<typeof Roster>,
+    "shared" | "navigationBar" | "optionsBar"
+  > = {},
 ) {
   const onSelect = vi.fn();
   const onNewChat = vi.fn();
@@ -220,10 +231,21 @@ function show(
   };
 }
 
+/** Where the workspace of a wide screen has room for controls of the list. */
+function bar() {
+  const element = document.createElement("div");
+  document.body.append(element);
+  onTestFinished(() => {
+    element.remove();
+  });
+  return element;
+}
+
 const row = (name: RegExp | string) => screen.getByRole("button", { name });
-const standup = () => row(/^Standup,/u);
-const notes = () => row(/^Notes,/u);
-const trip = () => row(/^Trip,/u);
+/** Of both bots in `tree`, of Scout alone in `nested`. */
+const standup = () => row(/^(?:Standup,|Scout,\s*Standup)/u);
+const notes = () => row(/^Scout,\s*Notes/u);
+const trip = () => row(/^(?:Ada|Scout),\s*Trip/u);
 const work = () => row("Work");
 
 /** The row keys of a list, those of its folders' chats included. */
@@ -258,17 +280,40 @@ describe("Roster", () => {
 
     expect(keysOf("Pinned chats")).toEqual(["c:31", "c:20"]);
     expect(keysOf("Open chats")).toEqual(["c:30", "f:5", "c:40", "c:41"]);
-    // Who a chat talks to follows its title.
+    // A group goes by its title, a direct chat by its bot.
     expect(standup()).toHaveAccessibleName(/^Standup,\s*Scout, Ada$/u);
-    expect(trip()).toHaveAccessibleName(/^Trip,\s*Ada$/u);
+    expect(trip()).toHaveAccessibleName(/^Ada,\s*Trip$/u);
     expect(trip()).toHaveAttribute("aria-current", "true");
     expect(work()).not.toHaveTextContent(/\d/u);
     expect(work()).not.toHaveAccessibleDescription();
     // Bots are no rows of their own, nor is a primary chat nobody used.
     expect(screen.queryByRole("button", { name: "Scout" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: /^General,\s*Scout/u }),
-    ).toBeNull();
+  });
+
+  it("calls a chat still titled General by its bot, also as it is moved and archived", async () => {
+    const user = userEvent.setup();
+    show();
+    const ada = row("Ada");
+    expect(ada).toHaveAttribute("data-tree-row", "c:20");
+    expect(screen.queryByText("General")).toBeNull();
+
+    ada.focus();
+    await user.keyboard("{Control>}x{/Control}");
+    expect(screen.getByText(/^Cut Ada\./u)).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    fireEvent.pointerDown(ada, {
+      pointerType: "mouse",
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      pointerId: 1,
+    });
+    fireEvent.pointerMove(document, { pointerId: 1, buttons: 1, clientY: 20 });
+    expect(document.querySelector("[data-lifted]")).toHaveTextContent(/^Ada/u);
+    fireEvent.pointerUp(document, { pointerId: 1, clientY: 20 });
+
+    await user.click(row("Archive Ada"));
+    expect(await screen.findByText("Archived Ada")).toBeInTheDocument();
   });
 
   it("opens a chat from its row and asks for a draft from New chat, creating nothing", async () => {
@@ -411,7 +456,7 @@ describe("Roster", () => {
 
     await user.click(work());
     expect(work()).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: /^Notes,/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Scout,/u })).toBeNull();
     await user.keyboard("{ArrowRight}{ArrowDown}");
     expect(notes()).toHaveFocus();
     await user.keyboard("{ArrowLeft}");
@@ -532,14 +577,15 @@ describe("Roster Compact Mode", () => {
     ["phone", false],
     ["desktop", true],
   ] as const)(
-    "shows previews by default only on a phone and remembers a %s choice",
+    "shows previews by default on a %s and remembers a choice on any screen",
     async (_, wide) => {
       const user = userEvent.setup();
       const log = [reply(1, "Dinner at seven")];
       const described = "Scout: Dinner at seven. With Scout, Ada";
       const open = (desktop: boolean) =>
         show(undefined, tree, bots, log, undefined, {
-          navigationBar: desktop ? null : undefined,
+          navigationBar: desktop ? bar() : undefined,
+          optionsBar: desktop ? bar() : undefined,
         });
       const expectCompact = (compact: boolean) => {
         const preview = within(standup()).queryByText(/Dinner at seven/u);
@@ -549,26 +595,18 @@ describe("Roster Compact Mode", () => {
       };
 
       open(wide);
-      expectCompact(wide);
+      expectCompact(false);
       await user.click(options());
-      expect(compactMode()).toHaveAttribute("aria-checked", String(wide));
+      expect(compactMode()).not.toBeChecked();
       expect(localStorage.length).toBe(0);
       await user.click(compactMode());
-      expectCompact(!wide);
-      expect(compactMode()).toHaveAttribute("aria-checked", String(!wide));
-      expect(Object.entries(localStorage)).toEqual([[ENTRY, String(!wide)]]);
+      expectCompact(true);
+      expect(compactMode()).toBeChecked();
+      expect(Object.entries(localStorage)).toEqual([[ENTRY, "true"]]);
       cleanup();
 
-      open(wide);
-      expectCompact(!wide);
-      await user.click(options());
-      await user.click(compactMode());
-      expectCompact(wide);
-      cleanup();
-
-      // Choosing the local default is still explicit on the other layout.
       open(!wide);
-      expectCompact(wide);
+      expectCompact(true);
     },
   );
 
@@ -768,6 +806,40 @@ describe("Roster organize", () => {
     expect(row("New folder")).toBeEnabled();
   });
 
+  it("asks among the list options on a wide screen, and shows there that it runs", async () => {
+    const user = userEvent.setup();
+    let finish!: (id: number) => void;
+    const changeTree = vi.fn<ChangeTree>(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    show(changeTree, tree, bots, [], undefined, {
+      navigationBar: bar(),
+      optionsBar: bar(),
+    });
+    const options = row("Chat list options");
+
+    await user.click(options);
+    await user.click(row("Organize"));
+    expect(changeTree).not.toHaveBeenCalled();
+    await user.click(confirm());
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith({ op: "organize" });
+    expect(options).toHaveAttribute("aria-expanded", "false");
+    expect(options).toHaveFocus();
+    expect(options).toHaveAttribute("aria-busy", "true");
+
+    await user.click(options);
+    expect(screen.queryByRole("button", { name: "Organize" })).toBeNull();
+    await act(async () => {
+      finish(7);
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Organized chats")).toBeInTheDocument();
+    expect(options).not.toHaveAttribute("aria-busy");
+  });
+
   it("does not take a double-click or a held Enter for the second press", async () => {
     const user = userEvent.setup();
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(7));
@@ -811,7 +883,6 @@ describe("Roster organize", () => {
     readonly how: string;
     readonly leave: (user: UserEvent) => unknown;
     readonly returns?: true;
-    readonly wide?: true;
   }>([
     {
       how: "Escape",
@@ -828,30 +899,20 @@ describe("Roster organize", () => {
       leave: () => fireEvent.pointerDown(standup(), { pointerType: "touch" }),
     },
     {
-      how: "Tab to New bot on a phone",
+      how: "Tab to New bot",
       leave: async (user) => {
         await user.tab();
         expect(row("New bot")).toHaveFocus();
       },
     },
     {
-      how: "Tab to New folder on desktop",
-      wide: true,
-      leave: async (user) => {
-        await user.tab();
-        expect(row("New folder")).toHaveFocus();
-      },
-    },
-    {
       how: "the window losing the focus",
       leave: () => fireEvent.blur(confirm()),
     },
-  ])("takes the question back on $how", async ({ leave, returns, wide }) => {
+  ])("takes the question back on $how", async ({ leave, returns }) => {
     const user = userEvent.setup();
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(7));
-    show(changeTree, tree, bots, [], undefined, {
-      navigationBar: wide ? null : undefined,
-    });
+    show(changeTree);
 
     await user.click(row("Organize"));
     await leave(user);
@@ -1189,7 +1250,7 @@ describe("Roster long press", () => {
     wait(1);
     // Felt and seen at once, before the finger moves.
     expect(haptic).toHaveBeenCalledExactlyOnceWith("lift");
-    expect(lifted()).toHaveTextContent("Trip");
+    expect(lifted()).toHaveTextContent(/^Ada/u);
     expect(liftedAt()).toBe("10px");
     // Its place in the list stays.
     expect(trip()).toHaveAttribute("data-source", "true");
@@ -1503,7 +1564,7 @@ describe("Roster moves", () => {
     layOut();
     mouseAt("pointerDown", trip(), 70);
     mouseAt("pointerMove", work(), 22);
-    expect(lifted()).toHaveTextContent("Trip");
+    expect(lifted()).toHaveTextContent(/^Ada/u);
     expect(trip()).toHaveAttribute("data-source", "true");
     expect(edges()).toEqual(["before"]);
     expect(work()).not.toHaveAttribute("data-drop");
@@ -1805,7 +1866,7 @@ describe("Roster moves", () => {
         shared: sharedRooms(),
       });
       const drag = lift(row("Club"));
-      drag.over(row(/^Pinned,/u));
+      drag.over(row(/^Scout,\s*Pinned/u));
       expect(edges()).toEqual([]);
       drag.drop();
       expect(changeTree).not.toHaveBeenCalled();
@@ -1943,6 +2004,28 @@ describe("Roster moves", () => {
       expect(edges()).toEqual([]);
       drag.drop();
       expect(changeTree).not.toHaveBeenCalled();
+    });
+
+    it("takes the gap above a card for the edge of the closer row", () => {
+      const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+      show(changeTree, nested);
+      const drag = lift(trip());
+      const head = work().closest<HTMLElement>("[data-drop-line]");
+      if (head === null) throw new Error("No line");
+      drag.over(work());
+      const { x, y, width, height } = head.getBoundingClientRect();
+      vi.spyOn(head, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(x, y + 6, width, height - 6),
+      );
+      drag.drop();
+      expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+        op: "reorder",
+        kind: "chat",
+        id: 41,
+        target_kind: "folder",
+        target_id: 5,
+        after: false,
+      });
     });
 
     it("drops after the expanded folder, not inside its last child", () => {

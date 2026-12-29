@@ -11,6 +11,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  useContext,
   useId,
   useRef,
   type KeyboardEvent,
@@ -24,6 +25,7 @@ import { createPortal } from "react-dom";
 import { Badge, Button, cn, type QuickAction } from "../../ui";
 import { chatTime, useToday } from "./chatTime";
 import type { Busy, ChatState, RowKey } from "./explorer";
+import { Depth, nestedRows } from "./nesting";
 import type { ChatSummary } from "./summary";
 import type { Mark, TreeDragProps } from "./useTreeDrag";
 
@@ -127,7 +129,7 @@ export function LiftedRow({
       <div
         className="
           flex drag-card-face items-center gap-2 rounded-lg bg-popover p-2
-          text-foreground
+          text-foreground cut-popover
         "
       >
         {icon}
@@ -163,27 +165,32 @@ export type QuickEvent =
   | TouchEvent<HTMLElement>;
 
 /**
- * One row of the list as a button: its icon, title, and what it is doing.
- * Its accessible name starts with the title; the owner follows, shown
- * dimmed. With `details` a chat's row has two lines instead: the title and
- * the time of its latest message, then that message and what the chat is
- * doing; the owner is left to the name and the title's tooltip. The unread
- * count, the time, and the message are read as the row's description.
+ * One row of the list as a button: its icon, what it is called, and what it
+ * is doing. Its accessible name starts with the `heading`, a bot's name in a
+ * direct chat; `aside` follows, shown dimmed. With `details` a chat's row has
+ * a second line with its latest message, and on a narrow screen the time of
+ * it. The unread count, the time, and the message are read as the row's
+ * description.
+ *
+ * Chats and folders outside any folder stand in one tight list. An open
+ * folder is a card a step off the rail, and one in it a second step
+ * (`nest-card-*`), so what follows it never reads as its content.
  *
  * A right click, the context-menu key, Shift+F10, or its "Actions for"
  * button opens its actions, that button also on a long press, while one on
  * the row drags it; F2 renames it, and a chat's archive button
- * archives it. The two buttons cover the row's end on hover and focus, of
- * two lines only the first. On touch, and where the list fills a narrow
- * screen, every row always shows its actions button in room of its own, and
- * no archive button: the actions archive too. A folder's chats follow in a
- * labelled group, only while expanded.
+ * archives it. The two buttons cover the row's end on hover and focus, but
+ * for the icon of what a chat is doing. On touch, and where the list fills a
+ * narrow screen, every row always shows its actions button in room of its
+ * own, and no archive button: the actions archive too. A folder's chats
+ * follow in a labelled group, only while expanded.
  */
 export function TreeRow({
   rowKey,
   parentKey,
   title,
-  owner,
+  heading = title,
+  aside,
   state,
   icon,
   expanded,
@@ -208,9 +215,12 @@ export function TreeRow({
   readonly rowKey: RowKey;
   /** The folder the row lies in, if any. */
   readonly parentKey?: RowKey | undefined;
+  /** What names it alone, for its actions. */
   readonly title: string;
-  /** Who the chat talks to. */
-  readonly owner?: string | undefined;
+  /** Its first words, by default the title. */
+  readonly heading?: string | undefined;
+  /** What stands dimmed after them. */
+  readonly aside?: string | undefined;
   readonly state?: ChatState | undefined;
   readonly icon: ReactNode;
   /** Absent for a row without children. */
@@ -218,7 +228,7 @@ export function TreeRow({
   readonly current?: boolean | undefined;
   readonly selectedRef?: Ref<HTMLButtonElement> | undefined;
   readonly description?: string | undefined;
-  /** What the second line and the time show; absent for a one-line row. */
+  /** What the second line shows, and the time; absent for a one-line row. */
   readonly details?: ChatSummary | undefined;
   /** How many messages came unseen. */
   readonly unread?: number | undefined;
@@ -250,6 +260,12 @@ export function TreeRow({
   const time =
     details === undefined ? null : chatTime(details.createdAtMs, today);
   const folder = expanded !== undefined;
+  const depth = useContext(Depth);
+  /** A folder at the top is a quiet label, not a row with an icon. */
+  const section = folder && depth === 0;
+  /** An open folder, down to one in another; a third box would add nothing. */
+  const card = expanded === true && depth < 2;
+  const childRows = nestedRows(depth + 1);
   const described = [
     unread > 0 ? `${String(unread)} unread` : null,
     time,
@@ -257,6 +273,9 @@ export function TreeRow({
   ]
     .filter((part) => part !== null && part !== undefined)
     .join(". ");
+  const tooltip = [heading, aside, time]
+    .filter((part) => part !== null && part !== undefined)
+    .join(", ");
   const shown = state === undefined || state === "idle" ? null : state;
   const dropping = mark === "into";
   const status = (
@@ -271,16 +290,15 @@ export function TreeRow({
   );
   return (
     <li
+      data-folder={
+        !folder ? undefined : !expanded ? "shut" : card ? "card" : "open"
+      }
       className={cn(
-        "relative flex flex-col",
-        folder &&
-          `
-            mb-2
-            last:mb-0
-          `,
-        // The last child shares its bottom edge with its parent. Only the
-        // outermost folder at that edge owns the gap, even at the list end.
-        folder && parentKey !== undefined && "last:*:data-drop-after:hidden",
+        "relative roster-item flex flex-col",
+        card && (depth === 0 ? "nest-card-1" : "nest-card-2"),
+        // Outside a card's inset, the last child shares its bottom edge with
+        // its parent. Only the outermost folder at that edge owns the gap.
+        folder && depth > 2 && "last:*:data-drop-after:hidden",
       )}
     >
       {/* The row's fill sits on this line, so the tools laid over its end
@@ -289,25 +307,19 @@ export function TreeRow({
         data-drop-line={drag?.["data-drop-key"] ?? ""}
         className={cn(
           `
-            group relative flex min-w-0 items-center rounded-md
+            group relative flex min-w-0 items-center roster-line
             transition-colors duration-100 ease-standard
-            focus-within:bg-muted
-            hover:bg-muted
-            max-lg:rounded-xl
           `,
-          !current &&
-            !dropping &&
-            folder &&
-            `
-              focus-within:bg-muted/60
-              hover:bg-muted/60
-            `,
-          (current || dropping) &&
-            `
-              bg-selected
-              focus-within:bg-selected
-              hover:bg-selected
-            `,
+          current || dropping
+            ? "bg-selected cut-selected"
+            : section
+              ? null
+              : folder
+                ? "hover:bg-muted/70"
+                : `
+                  focus-within:bg-muted focus-within:cut-muted
+                  hover:bg-muted hover:cut-muted
+                `,
           dropping && "ring-2 ring-border ring-inset",
           lifted && "opacity-40",
         )}
@@ -361,63 +373,87 @@ export function TreeRow({
           // The line above it fades the fill; the text swaps at once.
           className={cn(
             `
-              min-w-0 flex-1 justify-start gap-2 px-2 text-left text-sm
+              min-w-0 flex-1 justify-start roster-row text-left text-sm
               font-normal text-foreground transition-none native-drag-none
               **:native-drag-none
               hover:bg-transparent
               active:bg-transparent
               max-lg:text-lg
             `,
-            folder
-              ? `
-                font-semibold
-                max-lg:self-stretch max-lg:py-3 max-lg:pr-1
-                lg:pr-10
-                lg:pointer-coarse:pr-2
+            folder &&
               `
-              : (current || unread > 0 || details !== undefined) &&
-                  "font-medium",
-            // Actions shown beside it for good bring their own room.
+                roster-folder font-medium text-muted-foreground
+                hover:text-foreground
+                max-lg:self-stretch max-lg:py-3
+              `,
+            section && "text-xs",
+            !folder && "font-medium",
             details !== undefined &&
               `
                 py-2
-                max-lg:gap-3 max-lg:rounded-xl max-lg:py-3 max-lg:pr-0
-                max-lg:font-semibold
-                pointer-coarse:pr-0
+                max-lg:py-3
               `,
             // Dimmed by a muted color, not opacity, to keep its contrast.
             source && "text-muted-foreground",
           )}
         >
           {folder ? (
-            <ChevronRight
-              aria-hidden="true"
-              className={cn(
-                `
-                  size-4 shrink-0 transition-transform duration-150
-                  motion-reduce:transition-none
-                `,
-                expanded && "rotate-90",
+            <>
+              {section ? null : icon}
+              <span title={title} className="min-w-0 truncate">
+                {title}
+              </span>
+              {/* An open card already says so. */}
+              {expanded && !section ? null : (
+                <ChevronRight
+                  aria-hidden="true"
+                  className={cn(
+                    `
+                      size-4 shrink-0 roster-chevron duration-150
+                      motion-reduce:transition-none
+                    `,
+                    !section && "-ml-1",
+                    expanded &&
+                      `
+                        rotate-90
+                        lg:pointer-fine:opacity-0
+                        lg:pointer-fine:group-hover:opacity-100
+                        lg:pointer-fine:group-has-focus-visible:opacity-100
+                      `,
+                  )}
+                />
               )}
-            />
-          ) : null}
-          {details === undefined ? (
+              {/* Seen through, not gone, or the name would change with it. */}
+              {unread === 0 && busy === undefined ? null : (
+                <span
+                  className="
+                    ml-auto flex shrink-0 items-center gap-2 pl-2
+                    lg:pointer-fine:group-hover:opacity-0
+                    lg:pointer-fine:group-has-focus-visible:opacity-0
+                  "
+                >
+                  {status}
+                </span>
+              )}
+            </>
+          ) : details === undefined ? (
             <>
               {icon}
               <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                {/* The title wins the room: the owner gives way first. */}
-                <span title={title} className="max-w-full shrink-0 truncate">
-                  {title}
+                {/* The heading wins the room: the aside gives way first. */}
+                <span title={tooltip} className="max-w-full shrink-0 truncate">
+                  {heading}
                 </span>
-                {owner === undefined ? null : (
+                {aside === undefined ? null : (
                   <span
                     className="
-                      min-w-0 flex-1 truncate text-xs text-muted-foreground
+                      min-w-0 flex-1 truncate text-xs font-normal
+                      text-muted-foreground
                       max-lg:text-base
                     "
                   >
                     <span className="sr-only">, </span>
-                    {owner}
+                    {aside}
                   </span>
                 )}
               </span>
@@ -428,42 +464,62 @@ export function TreeRow({
               <span
                 className="
                   shrink-0
-                  max-lg:mx-1 max-lg:scale-125
+                  max-lg:mx-2 max-lg:scale-150
                 "
               >
                 {icon}
               </span>
-              <span className="flex min-w-0 flex-1 flex-col gap-1">
-                {/* One line tall: where the title would get less than 4rem,
-                  the time wraps out of sight and leaves it the line. */}
+              <span
+                className="
+                  flex min-w-0 flex-1 flex-col
+                  max-lg:gap-1
+                "
+              >
                 <span
                   className="
-                    flex h-5 flex-wrap items-baseline gap-x-2 overflow-hidden
-                    max-lg:h-6
+                    flex items-baseline
+                    max-lg:h-6 max-lg:gap-2
+                    lg:roster-name
                   "
                 >
                   <span
-                    title={owner === undefined ? title : `${title}, ${owner}`}
-                    className="min-w-16 flex-1 truncate"
+                    title={tooltip}
+                    className="min-w-0 truncate font-semibold"
                   >
-                    {title}
+                    {heading}
                   </span>
+                  {aside === undefined ? null : (
+                    <span
+                      className="
+                        min-w-0 flex-1 truncate text-xs font-normal
+                        text-muted-foreground
+                        max-lg:text-base
+                      "
+                    >
+                      <span className="sr-only">, </span>
+                      {aside}
+                    </span>
+                  )}
                   {time === null ? null : (
                     <time
                       aria-hidden="true"
                       dateTime={new Date(details.createdAtMs).toISOString()}
                       className="
-                        shrink-0 text-xs font-normal text-muted-foreground
+                        ml-auto shrink-0 text-xs font-normal
+                        text-muted-foreground
+                        lg:hidden
                       "
                     >
                       {time}
                     </time>
                   )}
                 </span>
-                {owner === undefined ? null : (
-                  <span className="sr-only">, {owner}</span>
-                )}
-                <span className="flex h-5 items-center gap-2">
+                <span
+                  className="
+                    flex h-4 items-center gap-2
+                    max-lg:h-5
+                  "
+                >
                   <span
                     aria-hidden="true"
                     className="
@@ -480,14 +536,12 @@ export function TreeRow({
             </>
           )}
         </Button>
-        {/* On one line with a state shown, the tools stop short of its icon,
-            which keeps its place and its hover title. On two lines they
-            cover the first alone, as tall as it and the padding above. */}
+        {/* With a state shown, a chat's tools stop short of its icon, which
+            keeps its place and its hover title. */}
         <div
           className={cn(
             `
-              absolute hidden items-center bg-inherit
-              group-focus-within:flex
+              absolute inset-y-0 right-1 hidden items-center
               group-hover:flex
               motion-safe:animate-fade-in
               max-lg:static max-lg:flex max-lg:animate-none
@@ -495,11 +549,14 @@ export function TreeRow({
               pointer-coarse:static pointer-coarse:flex
               pointer-coarse:animate-none pointer-coarse:bg-transparent
             `,
-            details !== undefined
-              ? "top-0 right-0 rounded-tr-md"
-              : shown === null && busy === undefined
-                ? "inset-y-0 right-0 rounded-r-md"
-                : "inset-y-0 right-6",
+            folder
+              ? "group-has-focus-visible:flex"
+              : `
+                bg-inherit
+                group-focus-within:flex
+                lg:pointer-fine:row-fade
+              `,
+            !folder && (shown !== null || busy !== undefined) && "right-8",
           )}
         >
           <Button
@@ -513,10 +570,10 @@ export function TreeRow({
             onClick={(event) => {
               onQuick(event, actions);
             }}
-            className="
-              rounded-md
-              hover:bg-secondary
-            "
+            className={cn(
+              "hover:bg-secondary",
+              folder && "lg:pointer-fine:short-control",
+            )}
           >
             <Ellipsis aria-hidden="true" className="size-4" />
           </Button>
@@ -528,7 +585,6 @@ export function TreeRow({
               title="Archive"
               onClick={onClose}
               className="
-                rounded-md
                 hover:bg-secondary
                 max-lg:hidden
                 pointer-coarse:hidden
@@ -546,19 +602,21 @@ export function TreeRow({
       )}
       {expanded === true ? (
         // The group wraps a real list, so its rows stay list items.
-        <div role="group" aria-label={groupLabel} className="flex gap-1">
-          <span
-            aria-hidden="true"
-            className="pointer-events-none roster-guide border-r border-border"
-          />
-          <ul className="flex min-w-0 flex-1 flex-col">{children}</ul>
+        <div
+          role="group"
+          aria-label={groupLabel}
+          className={cn("flex", childRows, card && "px-1 pb-1")}
+        >
+          <Depth value={depth + 1}>
+            <ul className="flex min-w-0 flex-1 flex-col">{children}</ul>
+          </Depth>
         </div>
       ) : null}
       {folder && drag !== undefined ? (
         <span
           aria-hidden="true"
           data-drop-after={rowKey}
-          className="pointer-events-none absolute inset-x-0 -bottom-2 h-2"
+          className="pointer-events-none absolute inset-x-0 roster-gap"
         />
       ) : null}
       {/* Where a dragged item lands: above the row, or below it and
@@ -568,7 +626,10 @@ export function TreeRow({
           aria-hidden="true"
           data-edge={mark}
           className={cn(
-            `pointer-events-none absolute inset-x-0 h-0.5 rounded-full bg-ring`,
+            `
+              pointer-events-none absolute right-0 roster-insertion h-0.5
+              rounded-full bg-ring
+            `,
             mark === "before" ? "top-0" : "bottom-0",
           )}
         />

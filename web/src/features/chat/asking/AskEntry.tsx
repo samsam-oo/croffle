@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 
 import { cn } from "../../../ui";
 import { Arrival } from "../Arrival";
+import { Lane } from "../Lane";
 import { AskCard } from "./AskCard";
 import type { AskRequest, Submission } from "./types";
 
@@ -18,6 +19,7 @@ export function AskEntry({
   screenshot,
   onOpenBrowser,
   shown,
+  group,
   arriving,
 }: {
   readonly request: AskRequest;
@@ -28,6 +30,8 @@ export function AskEntry({
   readonly screenshot: string | undefined;
   readonly onOpenBrowser: () => void;
   readonly shown: boolean;
+  /** In a group chat, whose bots' lane is past an avatar column. */
+  readonly group: boolean;
   readonly arriving: boolean;
 }) {
   const entry = useRef<HTMLLIElement>(null);
@@ -49,19 +53,15 @@ export function AskEntry({
       className={cn(
         `
           mt-4 flex gap-3
-          sm:mt-6 sm:pr-12
+          sm:pr-12
+          sm:max-lg:mt-6
+          lg:gap-2 lg:pr-10
         `,
         !shown && "hidden",
       )}
     >
       {/* The inputs need a phone's full width. */}
-      <span
-        aria-hidden="true"
-        className="
-          hidden w-8 shrink-0
-          sm:block
-        "
-      />
+      <Lane named={group} className="max-sm:hidden" />
       <Arrival
         arriving={arriving && shown}
         className="flex min-w-0 flex-1 flex-col"

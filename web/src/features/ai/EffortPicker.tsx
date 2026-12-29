@@ -29,10 +29,10 @@ const DEFAULT_LABEL = "Default";
  * the caller's `flex flex-wrap` line, and the list floats 4px over it while
  * all of it fits there, else under it where more of it shows
  * (`step-popover`), capped to what the Settings pane shows, with the current
- * level scrolled into view. With `chat`, the button shows only the gauge and
- * the level, and the list floats just above it (`composer-popover`), kept
- * within the model row or message form. Either way
- * nothing in the flow moves.
+ * level scrolled into view. With `chat`, the button shows only the level in
+ * the pill of the chat header, from which the list hangs, and on mobile also
+ * the gauge, under the message field, where the list floats above it
+ * (`composer-menu`). Either way nothing in the flow moves.
  */
 export function EffortPicker({
   label,
@@ -129,7 +129,7 @@ export function EffortPicker({
         // Bound the effort's share, including the gauge, not the model.
         chat
           ? `
-            composer-popover-anchor flex shrink-0
+            flex shrink-0 composer-popover-anchor
             max-lg:max-w-2/5 max-lg:self-stretch
           `
           : "relative flex max-w-full min-w-0",
@@ -155,17 +155,25 @@ export function EffortPicker({
         className={cn(
           "max-w-full min-w-0 shrink rounded-full px-2 text-sm",
           chat
-            ? "max-lg:rounded-xl max-lg:px-1 max-lg:text-base"
+            ? `
+              max-lg:rounded-xl max-lg:px-1 max-lg:text-base
+              lg:px-3 lg:text-xs
+              lg:hover:bg-secondary
+            `
             : "max-lg:text-lg max-lg:whitespace-normal",
           changed && "bg-surface text-foreground",
+          changed && chat && "lg:bg-secondary",
         )}
       >
         <GaugeIcon
           aria-hidden="true"
-          className="
-            size-4 shrink-0
-            composer-tight:hidden
-          "
+          className={cn(
+            `
+              size-4 shrink-0
+              composer-tight:hidden
+            `,
+            chat && "lg:hidden",
+          )}
         />
         <span
           className={cn(
@@ -206,7 +214,10 @@ export function EffortPicker({
           tabIndex={-1}
           className={cn(
             chat
-              ? "composer-menu composer-popover origin-bottom"
+              ? `
+                composer-menu composer-popover origin-bottom
+                lg:origin-top-right
+              `
               : "step-popover step-effort-width",
             `
               z-overlay flex animate-pop-in flex-col overflow-y-auto

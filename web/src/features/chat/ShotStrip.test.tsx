@@ -121,8 +121,10 @@ const flip = async (user: UserEvent, summary: HTMLElement) => {
 
 /** The pictures in `place`, seen or not, by their address. */
 const pictures = (place: Element) =>
-  Array.from(place.querySelectorAll("img"), (image) =>
-    image.getAttribute("src"),
+  // A bot's drawn avatar is an SVG image, no screenshot.
+  Array.from(
+    place.querySelectorAll("img:not([src^='data:image/svg+xml'])"),
+    (image) => image.getAttribute("src"),
   );
 
 /** The pictures of each call in the run, in order. */

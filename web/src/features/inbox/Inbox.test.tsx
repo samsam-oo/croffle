@@ -154,7 +154,9 @@ describe.each(["wide", "mobile"])("%s Inbox bell", (layout) => {
 
       const button = bell();
       expect(button).toHaveAccessibleDescription(description);
-      const indicator = within(button).queryByText(/^\d+\+?$/);
+      // A number in the button would have to be part of its name.
+      expect(button).toHaveTextContent(/^$/u);
+      const indicator = screen.queryByText(/^\d+\+?$/);
       if (badge === null) {
         expect(indicator).not.toBeInTheDocument();
       } else {
@@ -237,7 +239,7 @@ describe("personal Inbox", () => {
     const items = [replies, approval, failure];
     const { click, state, update } = show(items);
     expect(bell()).toHaveAccessibleDescription("2 pending, 2 unread");
-    expect(within(bell()).getByText("2")).toBeVisible();
+    expect(screen.getByText("2", { selector: "[aria-hidden]" })).toBeVisible();
     expect(screen.getAllByRole("list")[0]).toHaveAccessibleName(
       "Needs attention",
     );

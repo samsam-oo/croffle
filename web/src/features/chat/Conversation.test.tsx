@@ -200,21 +200,31 @@ function waitingBubbles(view: HTMLElement = log()): HTMLElement[] {
   );
 }
 
-/** Whose avatar each entry of the log shows, of the bots `names`; null for none. */
+/** An image that is not a bot's drawn avatar. */
+const PICTURE = "img:not([src^='data:image/svg+xml'])";
+
+/**
+ * Whose avatar each entry of the log shows, of the bots `names`; null for
+ * none. Of two that look alike, the one the entry names.
+ */
 function avatars(
   names: readonly string[],
   view: HTMLElement = log(),
 ): (string | null)[] {
   const drawn = names.map((name) => {
-    const { container, unmount } = render(<BotAvatar name={name} />);
+    const { container, unmount } = render(
+      <BotAvatar name={name} size="thread" />,
+    );
     const picture = container.innerHTML;
     unmount();
     return { name, picture };
   });
   return entries(view).map(
     (entry) =>
-      drawn.find(({ picture }) => entry.innerHTML.includes(picture))?.name ??
-      null,
+      drawn.find(
+        ({ name, picture }) =>
+          entry.innerHTML.includes(picture) && entry.textContent.includes(name),
+      )?.name ?? null,
   );
 }
 
@@ -471,7 +481,7 @@ describe("Conversation", () => {
     expect(message).toHaveTextContent(
       "<b>raw</b> <img src=x onerror=alert(1)>",
     );
-    expect(log().querySelector("b, i, img, script")).toBeNull();
+    expect(log().querySelector(`b, i, script, ${PICTURE}`)).toBeNull();
     // An ordinary line break stays a break, not a space.
     expect(message.textContent).toContain("line one\nline two");
     expect(message).not.toHaveTextContent(
@@ -669,7 +679,7 @@ describe("Conversation", () => {
       expect(message).toHaveTextContent(text);
     }
     expect(message).toHaveTextContent('<a href="javascript:alert(1)">html</a>');
-    expect(log().querySelector("img")).toBeNull();
+    expect(log().querySelector(PICTURE)).toBeNull();
   });
 
   it("keeps commands, actions, and outputs literal", async () => {
@@ -1930,7 +1940,7 @@ describe("Conversation with images in several messages", () => {
     });
     render(<Conversation engine={engine} bot={bot} />);
     await waitFor(() => {
-      expect(log().querySelectorAll("img[alt='']")).toHaveLength(2);
+      expect(log().querySelectorAll(PICTURE)).toHaveLength(2);
     });
     expect(fetch.mock.calls.map(([path]) => path)).toEqual([
       `/api/chat/images/${String(sent.cursor)}/0`,
@@ -3616,16 +3626,11 @@ describe("Conversation in a group", () => {
     expect(
       screen.getByRole("heading", { name: "Launch crew" }),
     ).toBeInTheDocument();
-    const people = within(
-      screen.getByRole("list", { name: "Participants" }),
-    ).getAllByRole("listitem");
-    expect(people.map((person) => person.textContent)).toEqual([
-      "Scout (lead)",
-      "Ada",
-      "Ann",
-      "Ann Lee",
-    ]);
-    expect(screen.getByText("Ada is replying")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "Launch crew Scout, Ada, Ann, Ann Lee Ada is replying Chat details",
+      }),
+    ).toBeVisible();
 
     const items = within(groupLog()).getAllByRole("listitem");
     expect(items).toHaveLength(4);
@@ -3644,7 +3649,7 @@ describe("Conversation in a group", () => {
     const field = screen.getByRole("textbox", { name: "Message" });
     await user.type(field, "@Ada check");
     const trigger = screen.getByRole("button", {
-      name: "Launch crew Chat details",
+      name: "Launch crew Scout, Ada, Ann, Ann Lee Chat details",
     });
     await user.click(trigger);
     const page = within(screen.getByRole("region", { name: "Chat details" }));
@@ -3894,15 +3899,9 @@ describe("Conversation in a group", () => {
     });
     render(<Conversation engine={engine} bot={lead} room={room} />);
 
-    const people = within(
-      screen.getByRole("list", { name: "Participants" }),
-    ).getAllByRole("listitem");
-    expect(people.map((person) => person.textContent)).toEqual([
-      "Scout (lead)",
-      "Ada (1)",
-      "Ada (2)",
-      "Unknown bot",
-    ]);
+    expect(
+      screen.getByText("Scout, Ada (1), Ada (2), Unknown bot"),
+    ).toBeVisible();
     const items = within(groupLog()).getAllByRole("listitem");
     expect(items[0]).toHaveTextContent("YouTo Ada (2)@Ada (2) check");
     expect(items[1]).toHaveTextContent("Ada (2)Fine.");

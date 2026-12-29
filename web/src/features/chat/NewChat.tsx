@@ -1,4 +1,4 @@
-import { ChevronDown, UserPlus } from "lucide-react";
+import { ChevronDown, UserPlus, UserRound } from "lucide-react";
 import {
   useContext,
   useId,
@@ -17,6 +17,7 @@ import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
 import { ProfileContext } from "../shell/navigation";
 import { Button, cn, Dialog } from "../../ui";
+import { ChatHeader, HeadingPill } from "./ChatHeader";
 import { Composer } from "./Composer";
 import {
   addresseesOf,
@@ -48,8 +49,11 @@ interface BotDraft {
   readonly autoFocus: boolean;
 }
 
-/** A leading mention in a group chooses who answers, as in an open chat. */
-function BotComposer({
+/**
+ * The draft with its header. Leading mentions choose who answers, as in an
+ * open chat.
+ */
+function Draft({
   engine,
   draft,
   to,
@@ -59,16 +63,30 @@ function BotComposer({
   ai,
   models,
   autoFocus,
+  navigation,
+  wide,
+  busy,
+  onPick,
 }: BotDraft & {
   readonly lead: Bot;
   readonly labels: ReadonlyMap<number, string>;
+  readonly navigation: ReactNode;
+  readonly wide: boolean;
+  /** The people directory is at work. */
+  readonly busy: boolean;
+  /** Chooses whom it is to, from `initial` on. */
+  readonly onPick: (opener: HTMLButtonElement, initial: Recipients) => void;
 }) {
+  const headingId = useId();
+  const profiles = useContext(ProfileContext);
   const { bots } = engine;
+  const { sending } = draft;
   const participants = useMemo(
     () => participantsOf(lead.id, to, bots),
     [to, lead.id, bots],
   );
-  const [addressed, setAddressed] = useState<number | null>(null);
+  // The bot its leading mention names, else the lead; null for several.
+  const [addressed, setAddressed] = useState<number | null>(lead.id);
   const bot = { ...lead, sessionId: NEW_SESSION };
   const other =
     addressed === lead.id
@@ -82,43 +100,205 @@ function BotComposer({
     models: to.length > 1 || other !== undefined ? undefined : models,
   });
 
-  return (
-    <>
-      {chatAi.dialogs}
-      {draft.problem === null ? null : (
-        <p role="alert" className="px-1 text-sm text-destructive">
-          {draft.problem}
-        </p>
-      )}
-      {draft.message === null ? null : (
-        <FirstThread
-          message={draft.message}
-          engine={engine}
-          participants={participants}
-        />
-      )}
-      <Composer
-        engine={engine}
-        bot={bot}
-        name={namesOf(to, labels)}
-        participants={participants}
-        drafts={drafts}
-        turn={0n}
-        model={chatAi.model}
-        modelRow
-        override={chatAi.override}
-        onRecipient={setAddressed}
-        autoFocus={autoFocus}
-        large={!draft.sending}
-        onSend={(text, override) => {
-          draft.send(to, text, override);
+  const names = namesOf(to, labels);
+  const shownNames = <PlainText text={names} strict />;
+  const avatar = <BotAvatar name={lead.name} botId={lead.id} size="header" />;
+  const chooseBots = (opener: HTMLButtonElement) => {
+    onPick(opener, to);
+  };
+  const profileButton =
+    to.length === 1 && profiles !== null ? (
+      <Button
+        variant="ghost"
+        size={wide ? "icon" : "sm"}
+        className="
+          lg:bg-input
+          lg:hover:bg-secondary
+        "
+        aria-label={`Open profile for ${lead.name}`}
+        title="Profile"
+        aria-haspopup="dialog"
+        disabled={!profiles.online || sending}
+        onClick={(event) => {
+          event.currentTarget.focus({ preventScroll: true });
+          profiles.show(lead.id);
         }}
-        sending={draft.sending}
-      />
-      <p role="status" className="sr-only">
-        {draft.sending ? "Starting the chat…" : null}
-      </p>
-    </>
+      >
+        {wide ? <UserRound aria-hidden="true" className="size-4" /> : "Profile"}
+      </Button>
+    ) : null;
+  const peopleButton = (
+    <Button
+      variant="ghost"
+      size={wide ? "icon" : "sm"}
+      className="
+        max-lg:ml-auto max-lg:gap-2 max-lg:px-2 max-lg:text-sm
+        lg:bg-input
+        lg:hover:bg-secondary
+        max-lg:pointer-coarse:min-w-12
+      "
+      aria-label="Add people"
+      title="Add people"
+      aria-haspopup="dialog"
+      disabled={sending || busy}
+      onClick={(event) => {
+        onPick(event.currentTarget, []);
+      }}
+    >
+      <UserPlus aria-hidden="true" className="size-4" />
+      {wide ? null : (
+        <span
+          className="
+            hidden
+            sm:inline
+          "
+        >
+          Add people
+        </span>
+      )}
+    </Button>
+  );
+
+  return (
+    <section
+      ref={trackPaneSize}
+      aria-labelledby={headingId}
+      className="
+        relative flex min-h-0 flex-1 flex-col bg-background chat-pane
+        chat-container
+      "
+    >
+      <ChatHeader
+        navigation={navigation}
+        model={wide && addressed !== null ? chatAi.model : null}
+        actions={
+          wide ? (
+            <>
+              {profileButton}
+              {peopleButton}
+            </>
+          ) : null
+        }
+      >
+        {wide ? (
+          <div className="pointer-events-auto flex min-w-0">
+            <HeadingPill
+              lead="To"
+              avatar={avatar}
+              title={shownNames}
+              popup
+              disabled={sending || busy}
+              onClick={chooseBots}
+            />
+          </div>
+        ) : null}
+      </ChatHeader>
+      {chatAi.dialogs}
+      <div
+        // While its message is sent it is laid out as the chat to come, so
+        // nothing jumps as that takes its place.
+        className={cn(
+          `
+            flex min-h-0 flex-1 flex-col px-3
+            sm:px-6
+          `,
+          !sending &&
+            `
+              overflow-y-auto overscroll-contain new-chat-offset
+              max-lg:flex-col-reverse
+            `,
+        )}
+      >
+        <div
+          className={cn(
+            `
+              mx-auto flex w-full flex-1 flex-col safe-bottom
+              max-lg:pt-3
+            `,
+            sending
+              ? "min-h-0 thread-width"
+              : `
+                recipient-width justify-end gap-3
+                lg:gap-5
+                new-chat-short:gap-2
+              `,
+            "new-chat-short:pt-1",
+          )}
+        >
+          <h2
+            id={headingId}
+            className={cn(
+              `
+                flex items-center text-xl font-semibold
+                lg:justify-center
+                new-chat-short:absolute new-chat-short:top-1
+                new-chat-short:right-3 new-chat-short:left-12
+                new-chat-short:ml-3 new-chat-short:h-12 new-chat-short:text-lg
+              `,
+              sending && "lg:sr-only",
+            )}
+          >
+            New chat
+          </h2>
+          {wide ? null : (
+            <div className="flex min-w-0 items-center gap-2">
+              <Button
+                variant="ghost"
+                className="-ml-1 min-w-0 shrink px-1 text-base text-foreground"
+                title={`To ${names}`}
+                aria-haspopup="dialog"
+                disabled={sending || busy}
+                onClick={(event) => {
+                  chooseBots(event.currentTarget);
+                }}
+              >
+                <span className="font-normal text-muted-foreground">To</span>{" "}
+                <BotAvatar name={lead.name} botId={lead.id} />
+                <bdi className="truncate">{shownNames}</bdi>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="size-4 shrink-0 text-muted-foreground"
+                />
+              </Button>
+              {profileButton}
+              {peopleButton}
+            </div>
+          )}
+          {draft.problem === null ? null : (
+            <p role="alert" className="px-1 text-sm text-destructive">
+              {draft.problem}
+            </p>
+          )}
+          {draft.message === null ? null : (
+            <FirstThread
+              message={draft.message}
+              engine={engine}
+              participants={participants}
+            />
+          )}
+          <Composer
+            engine={engine}
+            bot={bot}
+            name={names}
+            participants={participants}
+            drafts={drafts}
+            turn={0n}
+            model={wide ? null : chatAi.model}
+            modelRow={!wide}
+            override={chatAi.override}
+            onRecipient={setAddressed}
+            autoFocus={autoFocus}
+            large={!wide && !sending}
+            onSend={(text, override) => {
+              draft.send(to, text, override);
+            }}
+            sending={sending}
+          />
+          <p role="status" className="sr-only">
+          </p>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -152,19 +332,19 @@ function FirstThread({
       aria-label="New conversation"
       tabIndex={0}
       className="
-        relative mb-2 flex min-h-0 flex-1 flex-col overflow-y-auto
-        overscroll-contain
+        relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain
         focus-visible:inset-ring-2 focus-visible:inset-ring-ring
         focus-visible:outline-none
+        max-lg:mb-2
       "
     >
       <ol
         className="
           mt-auto flex flex-col py-3
           max-lg:overflow-y-clip
-          lg:py-6
+          lg:pt-20 lg:pb-8
           sm:max-lg:pointer-coarse:pb-1
-          sm:pointer-fine:py-6
+          sm:max-lg:pointer-fine:py-6
         "
       >
         <UserMessage
@@ -208,9 +388,7 @@ export function NewChat({
   readonly wide: boolean;
   readonly onChoose: (to: Recipients) => void;
 }) {
-  const headingId = useId();
-  const profiles = useContext(ProfileContext);
-  const { engine, draft, to } = local;
+  const { engine, to } = local;
   const { bots } = engine;
   const labels = useMemo(() => botLabels(bots), [bots]);
   const [picker, setPicker] = useState<Picker | null>(null);
@@ -255,131 +433,33 @@ export function NewChat({
           relative flex min-h-0 flex-1 flex-col bg-background chat-pane
         "
       >
+        {/* Clear of Back and Forward, and drags the macOS app's window. */}
+        <div
+          data-tauri-drag-region="deep"
+          className="
+            h-10 shrink-0
+            max-lg:hidden
+          "
+        />
         {recipients}
       </section>
     );
   }
 
-  const names = namesOf(to, labels);
   return (
-    <section
-      ref={trackPaneSize}
-      aria-labelledby={headingId}
-      className="relative flex min-h-0 flex-1 flex-col bg-background chat-pane"
-    >
-      <div
-        className="
-          flex shrink-0 items-center pane-header
-          lg:hidden
-        "
-      >
-        {navigation}
-      </div>
-      <div
-        // While its message is sent it is laid out as the chat to come, so
-        // nothing jumps as that takes its place.
-        className={cn(
-          `
-            flex min-h-0 flex-1 flex-col px-3
-            sm:px-6
-          `,
-          !draft.sending &&
-            `
-              overflow-y-auto overscroll-contain new-chat-offset
-              max-lg:flex-col-reverse
-            `,
-        )}
-      >
-        <div
-          className={cn(
-            "mx-auto flex w-full flex-1 flex-col pt-3 safe-bottom",
-            draft.sending
-              ? "min-h-0 thread-width"
-              : `
-                recipient-width justify-end gap-3
-                new-chat-short:gap-2
-              `,
-            "new-chat-short:pt-1",
-          )}
-        >
-          <h2
-            id={headingId}
-            className="
-              flex items-center text-xl font-semibold
-              new-chat-short:absolute new-chat-short:top-1
-              new-chat-short:right-3 new-chat-short:left-12 new-chat-short:ml-3
-              new-chat-short:h-12 new-chat-short:text-lg
-            "
-          >
-            New chat
-          </h2>
-          <div className="flex min-w-0 items-center gap-2">
-            <Button
-              variant="ghost"
-              className="-ml-1 min-w-0 shrink px-1 text-base text-foreground"
-              title={`To ${names}`}
-              aria-haspopup="dialog"
-              disabled={draft.sending || busy}
-              onClick={(event) => {
-                opener.current = event.currentTarget;
-                setPicker({ original: to, initial: to });
-              }}
-            >
-              <span className="font-normal text-muted-foreground">To</span>{" "}
-              <BotAvatar name={lead.name} botId={lead.id} />
-              <bdi className="truncate">
-                <PlainText text={names} strict />
-              </bdi>
-              <ChevronDown
-                aria-hidden="true"
-                className="size-4 shrink-0 text-muted-foreground"
-              />
-            </Button>
-            {to.length === 1 && profiles !== null ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label={`Open profile for ${lead.name}`}
-                aria-haspopup="dialog"
-                disabled={!profiles.online || draft.sending}
-                onClick={(event) => {
-                  event.currentTarget.focus({ preventScroll: true });
-                  profiles.show(lead.id);
-                }}
-              >
-                Profile
-              </Button>
-            ) : null}
-            <Button
-              variant="ghost"
-              size="sm"
-              className="
-                ml-auto gap-2 px-2 text-sm
-                pointer-coarse:min-w-12
-              "
-              aria-label="Add people"
-              title="Add people"
-              aria-haspopup="dialog"
-              disabled={draft.sending || busy}
-              onClick={(event) => {
-                opener.current = event.currentTarget;
-                setPicker({ original: to, initial: [] });
-              }}
-            >
-              <UserPlus aria-hidden="true" className="size-4" />
-              <span
-                className="
-                  hidden
-                  sm:inline
-                "
-              >
-                Add people
-              </span>
-            </Button>
-          </div>
-          <BotComposer {...local} lead={lead} labels={labels} />
-        </div>
-      </div>
+    <>
+      <Draft
+        {...local}
+        lead={lead}
+        labels={labels}
+        navigation={navigation}
+        wide={wide}
+        busy={busy}
+        onPick={(button, initial) => {
+          opener.current = button;
+          setPicker({ original: to, initial });
+        }}
+      />
       <Dialog
         open={picker !== null}
         onOpenChange={(open) => {
@@ -388,6 +468,6 @@ export function NewChat({
       >
         {recipients}
       </Dialog>
-    </section>
+    </>
   );
 }

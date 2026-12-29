@@ -61,7 +61,8 @@ export function SelectModelButton({ onOpen }: { readonly onOpen: () => void }) {
         className="
           max-w-full min-w-0 shrink rounded-full px-2 text-base
           whitespace-normal
-          lg:text-sm
+          lg:pr-2 lg:pl-3 lg:text-xs lg:whitespace-nowrap lg:text-foreground
+          lg:hover:bg-secondary
         "
         onClick={(event) => {
           // Safari does not focus a pressed button, and closing the dialog

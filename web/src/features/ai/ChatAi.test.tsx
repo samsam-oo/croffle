@@ -542,17 +542,17 @@ function log() {
   return screen.getByRole("log", { name: "Conversation with Helper" });
 }
 
-/** Opens `bot`'s General chat from the explorer. */
+/** Opens `bot`'s own chat from the explorer, which goes by its name. */
 async function openGeneral(user: UserEvent, bot: string) {
   const explorer = screen.getByRole("navigation", { name: "Chats" });
   await user.click(
     within(explorer).getByRole("button", {
-      name: new RegExp(`^General,\\s*${bot}`),
+      name: new RegExp(`^${bot}(?:,|$)`),
     }),
   );
 }
 
-/** The one control under the message field that picks account and model. */
+/** The one control of the chat that picks account and model. */
 const TRIGGER = /^Account and model for this chat: /;
 
 function trigger() {
@@ -1063,7 +1063,7 @@ describe("without a model that answers", () => {
   });
 });
 
-describe("accounts under the message field", () => {
+describe("accounts of the chat", () => {
   it("answers with a signed-in fallback instead of asking for a model", async () => {
     const user = userEvent.setup();
     const send = vi.fn<Engine["send"]>(() => true);
@@ -2369,6 +2369,26 @@ describe("model for one chat", () => {
         effort: "zesty",
       },
     ]);
+  });
+
+  it("keeps the choice in the wide header, but not for a draft to several bots", async () => {
+    const user = userEvent.setup();
+    server.accounts = [account(4, "Home", "claude")];
+    server.bots = [
+      { bot_id: 1, steps: [step("claude", 4, "fake-claude-dawn")] },
+      { bot_id: 2, steps: [step("claude", 4, "fake-claude-dawn")] },
+    ];
+    render(<Harness bots={[HELPER, SECOND]} />);
+
+    await chosen("Home · Fake Dawn");
+    const field = screen.getByRole("textbox", { name: "Message" });
+    const form = screen.getByRole("form", { name: "Message Helper" });
+    expect(within(form).queryByRole("button", { name: TRIGGER })).toBeNull();
+    // Each answers with its own saved choice, so the chat's would mislead.
+    await user.type(field, "@Second @Helper compare");
+    expect(screen.queryByRole("button", { name: TRIGGER })).toBeNull();
+    await user.clear(field);
+    expect(screen.getByRole("button", { name: TRIGGER })).toBeEnabled();
   });
 
   it("closes the effort choices around the draft, keeping it and the pick", async () => {

@@ -430,7 +430,10 @@ describe("Friends snapshots", () => {
     const theirs = screen.getByRole("checkbox", {
       name: `Scout · ${friend.username}`,
     });
-    expect(within(theirs).queryByAltText("")).toBeNull();
+    expect(within(theirs).getByAltText("")).toHaveAttribute(
+      "src",
+      expect.stringMatching(/^data:image\/svg/u),
+    );
     const avatar = "data:image/png;base64,AQID";
     rerender(picker(avatar));
     expect(within(owner).getByAltText("")).toHaveAttribute("src", avatar);

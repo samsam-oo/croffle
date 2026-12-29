@@ -95,8 +95,19 @@ function marked(field: HTMLTextAreaElement): string {
     : `${value.slice(0, start)}|${value.slice(start, end)}|${value.slice(end)}`;
 }
 
+/** A phone, whose model choice sits under the field instead of the header. */
+function narrow() {
+  vi.stubGlobal("matchMedia", (media: string) => ({
+    matches: false,
+    media,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("Composer formatting", () => {
@@ -575,7 +586,8 @@ describe("Composer to several participants", () => {
     return screen.getByRole("textbox", { name: "Message" });
   }
 
-  it("shows the way to set a model up only to the one bot asked", async () => {
+  it("shows the way to set a model up only to the one bot asked on a phone", async () => {
+    narrow();
     const user = userEvent.setup();
     const send = vi.fn(() => true);
     const field = several(engineWith({ send }));

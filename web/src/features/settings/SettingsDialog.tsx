@@ -25,7 +25,6 @@ import {
 
 import { inDesktopApp, subscribeShowNode, useNodeState } from "../../desktop";
 import { canChangeServer } from "../../server";
-import { inWindowsApp } from "../../windows";
 import {
   Badge,
   Button,
@@ -142,10 +141,8 @@ const PAGES: readonly {
       {
         id: "theme",
         title: "Theme",
-        get keywords() {
-          const colors = "light dark mode color colour night appearance look";
-          return inWindowsApp() ? `${colors} system windows` : colors;
-        },
+        keywords:
+          "light dark system automatic mode color colour night appearance look",
       },
       {
         id: "reports",

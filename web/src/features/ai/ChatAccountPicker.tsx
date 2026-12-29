@@ -380,10 +380,11 @@ function ModelsStep({
 }
 
 /**
- * The account and model one chat answers with: a quiet button under the
- * message field naming both ("Work · Opus", filled while the chat has its
- * own). On mobile the model has the button to itself; opening it shows the
- * full account and model together. The list floats 4px above the button.
+ * The model one chat answers with: a quiet button in the pill of the chat
+ * header, or under the message field on mobile, filled while the chat has
+ * its own. Its name and tooltip say the account too, and opening it shows
+ * both together. The list hangs from the pill, or floats above the button
+ * on mobile (`composer-menu`).
  *
  * The list starts with the accounts: Default (the bot's saved account and
  * model from Settings, clearing the chat's whole pick), every signed-in
@@ -594,7 +595,7 @@ export function ChatAccountPicker({
     <span
       ref={root}
       className="
-        composer-account-anchor flex max-w-full min-w-0
+        flex max-w-full min-w-0 composer-account-anchor
         max-lg:self-stretch
       "
       onKeyDown={onKeyDown}
@@ -620,38 +621,24 @@ export function ChatAccountPicker({
         className={cn(
           `
             max-w-full min-w-0 shrink rounded-xl px-1 text-base
-            lg:rounded-full lg:px-2 lg:text-sm
+            lg:rounded-full lg:pr-2 lg:pl-3 lg:text-xs lg:text-foreground
+            lg:hover:bg-secondary
           `,
-          active && "bg-surface text-foreground",
+          active &&
+            `
+              bg-surface text-foreground
+              lg:bg-secondary
+            `,
         )}
       >
         <span
           className={cn(
             `
-              hidden max-w-full min-w-0 truncate
-              lg:block
-            `,
-            signedOut && "text-destructive line-through",
-          )}
-        >
-          {account.label}
-        </span>
-        <span
-          className="
-            hidden shrink-0
-            lg:block
-          "
-        >
-          ·
-        </span>
-        <span
-          className={cn(
-            `
               min-w-0
               max-lg:composer-label
-              lg:truncate
+              lg:header-label lg:truncate
             `,
-            signedOut && "max-lg:text-destructive max-lg:line-through",
+            signedOut && "text-destructive line-through",
           )}
         >
           {modelText}
@@ -685,6 +672,7 @@ export function ChatAccountPicker({
             animate-pop-in flex-col overflow-y-auto overscroll-contain
             rounded-xl bg-surface-raised p-1 text-foreground shadow-md
             focus-visible:outline-none
+            lg:origin-top-right
           "
         >
           {looking === undefined ? (

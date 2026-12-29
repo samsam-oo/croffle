@@ -59,7 +59,7 @@ import {
 import type { SharedThread } from "../people/threads";
 import { isDirectReview, type PeopleApi } from "../people/types";
 import { BotProfile } from "../profile/BotProfile";
-import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
+import { archiveIndex, chatTitle, isUnusedPrimary } from "../roster/explorer";
 import { Roster } from "../roster/Roster";
 import { chatPageLabel } from "../roster/WorkspaceHistory";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
@@ -141,13 +141,18 @@ interface Arrival {
 /**
  * A page in the chat pane, keyed by which it is. On a wide screen it takes the
  * place of another in one frame: fading in would show the empty pane first.
+ * There Back and Forward float at its top left. A chat's header (`floating`)
+ * stands around them; any other page starts below a row of their own, which
+ * also moves the window of the macOS app.
  * Once `gone` it stays as it was, under the page after it and parked.
  */
 function PaneContent({
   gone = false,
+  floating = false,
   children,
 }: {
   readonly gone?: boolean;
+  readonly floating?: boolean;
   readonly children: ReactNode;
 }) {
   const page = useRef<HTMLDivElement>(null);
@@ -160,12 +165,22 @@ function PaneContent({
         `
           col-start-1 row-start-1 flex min-h-0 min-w-0 flex-1 flex-col
           max-lg:bg-inherit
-          lg:chat-frame-inset lg:overflow-clip lg:rounded-xl lg:border
-          lg:border-border/60 lg:bg-background
+          lg:isolate lg:chat-frame-inset lg:overflow-clip lg:rounded-xl
+          lg:bg-background
         `,
         gone ? "z-base" : "max-lg:z-sticky",
       )}
     >
+      {floating ? null : (
+        <div
+          data-tauri-drag-region=""
+          className="
+            h-10 shrink-0
+            max-lg:hidden
+            pointer-coarse:h-16
+          "
+        />
+      )}
       <Hold still={gone}>{children}</Hold>
     </div>
   );
@@ -726,7 +741,7 @@ function useWorkspaceProblem(
 }
 
 /**
- * The paired app: a rail (brand, pending decisions, the chat explorer, and
+ * The paired app: a rail (search, pending decisions, the chat explorer, and
  * the app controls at its foot) and the open chat side by side on wide
  * screens, told apart by tone, under a strip shown only while connecting or
  * reconnecting. A group chat's bot is its lead. On wide screens the rail can
@@ -815,6 +830,7 @@ export function Workspace({
   const [navigationBar, setNavigationBar] = useState<HTMLDivElement | null>(
     null,
   );
+  const [optionsBar, setOptionsBar] = useState<HTMLDivElement | null>(null);
   // The list was asked for to search it, so its field takes the focus.
   const searching = useRef(false);
   const workspace = useRef<HTMLDivElement>(null);
@@ -1124,7 +1140,10 @@ export function Workspace({
       : directReview
         ? "Private requests"
         : selectedId !== null && active !== null
-          ? active.room.title
+          ? chatTitle(
+              active.room,
+              new Map([[active.room.botId, active.bot.name]]),
+            )
           : chatPageLabel(page, people.threads));
   useLayoutEffect(() => {
     document.title = `${pageTitle} — Croffle`;
@@ -1188,7 +1207,6 @@ export function Workspace({
       return;
     if (
       target === search.current ||
-      navigationBar?.contains(target) ||
       target.getBoundingClientRect().top < strip.getBoundingClientRect().bottom
     ) {
       problem.dismiss();
@@ -1701,34 +1719,27 @@ export function Workspace({
     </Button>
   );
 
-  const titlebar = wide && inMacApp();
-  const dragRegion = titlebar ? "" : undefined;
+  // The macOS app's window buttons lie over the page's top left. Its wide
+  // workspace keeps them clear by a strip above the rail alone, and the window
+  // is dragged by that, by the top row of the pane and by the gaps around it.
+  const macWindow = wide && inMacApp();
   const navigation = wide ? (
     <div
+      ref={setNavigationBar}
       role="group"
       aria-label="Workspace navigation"
-      data-slot={titlebar ? "workspace-titlebar" : undefined}
-      data-tauri-drag-region={dragRegion}
+      data-slot={macWindow ? "window-strip" : undefined}
+      data-tauri-drag-region={macWindow ? "" : undefined}
       className={cn(
-        "flex min-w-0 justify-center edge-right bg-sidebar px-4",
-        titlebar
-          ? "h-8 shrink-0 edge-left pt-2"
+        "flex items-center quiet-icons",
+        macWindow
+          ? "rail-strip shrink-0"
           : `
-            col-start-2 row-start-1 edge-top pt-3
-            pointer-coarse:pl-6
+            z-sticky col-start-1 row-start-1 mt-4 ml-2 self-start
+            justify-self-start
           `,
       )}
-    >
-      <div
-        ref={setNavigationBar}
-        data-tauri-drag-region={dragRegion}
-        className={cn(
-          "relative container flex items-center gap-2",
-          // Match the brand row, including the taller touch targets.
-          titlebar ? "w-4/5" : "min-h-10 w-full",
-        )}
-      />
-    </div>
+    />
   ) : null;
   // Reserve the bar's real row even under a full-height detail. A swipe
   // reveals the list and bar without resizing them on release.
@@ -1782,7 +1793,7 @@ export function Workspace({
   })();
   const conversation =
     active === null || chatBot === null ? null : (
-      <PaneContent key={String(active.room.id)}>
+      <PaneContent key={String(active.room.id)} floating>
         {people.notice}
         {active.room.members.length === 0 ? (
           <PrivateRequests people={people} bot={active.bot} bots={bots} />
@@ -1799,6 +1810,7 @@ export function Workspace({
             bot={chatBot}
             drafts={drafts.texts}
             histories={drafts.histories}
+            guests={drafts.guests}
             asking={asking}
             destination={destination}
             ai={ai}
@@ -1812,20 +1824,23 @@ export function Workspace({
             navigation={back}
             // A screen floats outside the chat, even if its header is inert.
             actions={
-              chatOpen && !detailsOpen ? (
-                <>
-                  <ChatNotifications
-                    engineKey={engine.key}
-                    chat={`chat:${String(chatBot.sessionId)}`}
-                  />
-                  <ScreenPanel
-                    engine={engine}
-                    sessionId={chatBot.sessionId}
-                    bot={active.bot}
-                    members={active.room.members}
-                  />
-                </>
-              ) : null
+              chatOpen && !detailsOpen
+                ? (guests) => (
+                    <>
+                      <ChatNotifications
+                        engineKey={engine.key}
+                        chat={`chat:${String(chatBot.sessionId)}`}
+                      />
+                      <ScreenPanel
+                        engine={engine}
+                        sessionId={chatBot.sessionId}
+                        bot={active.bot}
+                        members={active.room.members}
+                        guests={guests}
+                      />
+                    </>
+                  )
+                : undefined
             }
           />
         </AfterFirstFrame>
@@ -1834,6 +1849,7 @@ export function Workspace({
   const content = (
     <div
       ref={workspace}
+      data-slot={macWindow ? "window-workspace" : undefined}
       className="relative flex min-h-0 flex-1 flex-col"
       onFocusCapture={uncover}
       onKeyDownCapture={uncover}
@@ -1842,7 +1858,7 @@ export function Workspace({
         <div
           ref={banner}
           data-slot="workspace-problem"
-          data-tauri-drag-region={dragRegion}
+          data-tauri-drag-region={macWindow ? "" : undefined}
           className={cn(
             `
               workspace-banner absolute inset-x-0 top-0 z-overlay grid
@@ -1882,9 +1898,7 @@ export function Workspace({
         </div>
       ) : null}
       <ConnectionStatus status={status} />
-      {titlebar ? navigation : null}
       <PaneColumns wide={wide} rosterId={rosterId}>
-        {titlebar ? null : navigation}
         {/* On phones the rail and footer are separate grid rows. The footer
             stays put when either pane scrolls or slides over the other. */}
         <div
@@ -1896,6 +1910,7 @@ export function Workspace({
             max-lg:contents
           "
         >
+          {macWindow ? navigation : null}
           <div
             ref={rail}
             id={rosterId}
@@ -1917,7 +1932,7 @@ export function Workspace({
                 "invisible",
             )}
           >
-            {/* The brand and narrow search stay put; the rest scrolls as one
+            {/* The search stays put; the rest scrolls as one
               column, so nothing is cut off on a short screen. The list keeps
               its full height and the open questions follow it, at the bottom
               when the list is short. Where a phone's keyboard leaves no room
@@ -1948,6 +1963,7 @@ export function Workspace({
               selectedRef={selectedRow}
               searchRef={search}
               navigationBar={wide ? navigationBar : undefined}
+              optionsBar={wide ? optionsBar : undefined}
               drafts={{
                 has: (id) => drafts.texts.has(BigInt(id)),
                 newChat: () =>
@@ -2023,8 +2039,8 @@ export function Workspace({
               className={cn(
                 wide
                   ? `
-                    flex rail-controls shrink-0 items-center justify-around px-2
-                    pt-2 safe-bottom
+                    group/footer flex rail-foot rail-controls shrink-0
+                    items-center quiet-icons
                   `
                   : `
                     workspace-tabs grid-cols-4 border-t edge-right edge-left
@@ -2075,6 +2091,7 @@ export function Workspace({
                   </ClosedChats>
                 </SettingsPane>
               </MobileNavigation>
+              {wide ? <div ref={setOptionsBar} className="ml-auto" /> : null}
             </div>
           </div>
         </div>
@@ -2113,18 +2130,21 @@ export function Workspace({
           className={cn(
             `
               edge-back-over col-start-1 row-start-1 grid min-h-0 min-w-0
-              grid-cols-1 grid-rows-1 edge-right edge-bottom bg-background
+              grid-cols-1 grid-rows-1 edge-top edge-right edge-bottom
+              bg-background
               focus:outline-none
               data-edge-back:shadow-md
-              max-lg:row-span-2 max-lg:row-start-1 max-lg:edge-top
-              max-lg:edge-left max-lg:pane-layer
-              lg:col-start-2 lg:row-start-2 lg:bg-sidebar
+              max-lg:row-span-2 max-lg:row-start-1 max-lg:edge-left
+              max-lg:pane-layer
+              lg:col-start-2 lg:bg-sidebar
             `,
             sidebarTone && "max-lg:bg-sidebar",
             settingsTab && "isolate",
             chatAside && !leaving && "pane-away",
           )}
+          data-tauri-drag-region={macWindow ? "" : undefined}
         >
+          {macWindow ? null : navigation}
           <Hold still={leaving}>
             <PanePages id={pageId} slides={sliding}>
               {rootActive ? (
@@ -2159,7 +2179,7 @@ export function Workspace({
                   />
                 </PaneContent>
               ) : composing ? (
-                <PaneContent key={pageId}>
+                <PaneContent key={pageId} floating>
                   {people.notice}
                   <NewChat
                     key={asked}

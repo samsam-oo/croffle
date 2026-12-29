@@ -10,7 +10,6 @@ import {
   Pencil,
   Pin,
   PinOff,
-  Plus,
   Search,
   X,
 } from "lucide-react";
@@ -24,10 +23,10 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
-  type ReactElement,
   type ReactNode,
   type Ref,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { Kept } from "../chat/kept";
 import { useLocalAction } from "../chat/manageLocal";
@@ -43,7 +42,6 @@ import {
 } from "../connection";
 import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
-import { CroffleMark } from "../shell/CroffleMark";
 import { newChatPage } from "../shell/navigation";
 import {
   Button,
@@ -58,10 +56,12 @@ import {
   type QuickAction,
 } from "../../ui";
 import { ChatAvatar } from "./ChatAvatar";
-import { ChatListOptions } from "./ChatListOptions";
-import { OrganizeButton } from "./OrganizeButton";
+import { ChatListOptions, ListOption } from "./ChatListOptions";
+import { OrganizeButton, OrganizeOption } from "./OrganizeButton";
 import { RowGlide } from "./RowGlide";
 import {
+  chatLabel,
+  chatTitle,
   explore,
   folderChain,
   folderKey,
@@ -73,7 +73,12 @@ import {
   type RowKey,
   type Section,
 } from "./explorer";
-import { summarize, Summaries, type ChatSummary } from "./summary";
+import {
+  plainPreview,
+  summarize,
+  Summaries,
+  type ChatSummary,
+} from "./summary";
 import {
   changeProblem,
   organizeProblem,
@@ -238,8 +243,13 @@ interface RosterProps {
   readonly selectedRef: Ref<HTMLButtonElement>;
   /** Receives the search field, for the shortcut that focuses it. */
   readonly searchRef: Ref<HTMLInputElement>;
-  /** Absent on narrow screens; null until the desktop bar has mounted. */
+  /**
+   * Where a wide screen has room for Back and Forward; null until it has
+   * mounted, and absent on narrow screens.
+   */
   readonly navigationBar?: HTMLDivElement | null | undefined;
+  /** Where a wide screen has room for the list options, at its foot. */
+  readonly optionsBar?: HTMLDivElement | null | undefined;
   /** Read at search time, without exposing unsent messages to the list. */
   readonly drafts?: {
     readonly has: (id: number) => boolean;
@@ -302,18 +312,20 @@ function Slot({ name }: { readonly name: keyof Slots }) {
  * Rows open chats; their actions rename, pin, and archive.
  * Dragging reorders rows and moves chats, shared rooms and folders.
  * Only private chats can be pinned or unpinned. See `useTreeDrag`.
- * A line ends the pinned chats: a chat
+ * A line, shown during a chat's drag, ends the pinned chats: a chat
  * dropped just above it or on their heading is pinned, one dropped just
  * below it or on the free space under the list unpinned, and neither moves
  * otherwise. With nothing pinned, the heading and line show only during a
  * chat's drag, over the search field so that no row shifts under the
  * pointer. Which folders are collapsed lives in this page only.
  *
- * Compact Mode, in the menu beside the top actions, keeps every chat on one
- * line.
- * Off, a chat's row also shows its latest message and when it came. Both
+ * A direct chat goes by its bot's name, and by its title only after it.
+ * Compact Mode, among the list options, keeps every chat on one line.
+ * Off, a chat's row also shows its latest message. Both
  * count the messages that arrived unread since the page loaded.
  *
+ * On wide screens the search and the two ways to start something share the
+ * first row, and the other actions are among the list options at the foot.
  * The header stays put while `above` and `below` scroll with the list.
  * On narrow screens New chat floats over the list above any Undo notice.
  * The list keeps room for a row or two, and the pane around it scrolls
@@ -489,23 +501,22 @@ const ChatRow = memo(function ChatRow({
 }) {
   const item: ChatRoot = { kind: "chat", id: chat.id };
   const key: RowKey = section === null ? `r:${String(chat.id)}` : itemKey(item);
-  const talksTo = recipients(chat, names);
-  const owner = talksTo.names.join(", ");
+  const label = chatLabel(chat, names);
   return (
     <TreeRow
       rowKey={key}
       parentKey={typeof section === "number" ? folderKey(section) : undefined}
-      title={chat.title}
-      owner={owner}
+      title={chatTitle(chat, names)}
+      {...label}
       state={state}
       details={compact ? undefined : summary}
       unread={unread}
-      icon={<ChatAvatar {...talksTo} large={!compact} />}
+      icon={<ChatAvatar {...recipients(chat, names)} large={!compact} />}
       current={current}
       selectedRef={selectedRef}
       description={[
         summary?.preview ?? "No messages yet",
-        ...(chat.members.length === 0 ? [] : [`With ${owner}`]),
+        ...(chat.members.length === 0 ? [] : [`With ${label.aside ?? ""}`]),
         ...(folder === undefined ? [] : [`In ${folder}`]),
       ].join(". ")}
       mark={mark}
@@ -563,6 +574,7 @@ const RosterList = memo(function RosterList({
   selectedRef,
   searchRef,
   navigationBar,
+  optionsBar,
   drafts,
   onSelect,
   onNewChat,
@@ -579,7 +591,7 @@ const RosterList = memo(function RosterList({
   const loaded = engine.hasTree || changeTree === undefined;
   const quick = useQuickActions();
   const wide = navigationBar !== undefined;
-  const { compact, setCompact } = useCompactChats(wide);
+  const { compact, setCompact } = useCompactChats();
   const [query, setQuery] = useState("");
   const [request, setRequest] = useState<{ readonly query: string }>();
   // The two search surfaces do not inherit one another's query on resize.
@@ -831,7 +843,8 @@ const RosterList = memo(function RosterList({
   /** Archives an item shown at row `key`, `title`, offering to undo it. */
   const archive = (
     kind: "chat" | "folder",
-    { id, title }: ChatRoom | ChatFolder,
+    id: number,
+    title: string,
     key: RowKey,
   ) => {
     const rows = scroller.current === null ? [] : rowsIn(scroller.current);
@@ -887,7 +900,7 @@ const RosterList = memo(function RosterList({
           label: "Archive",
           icon: Archive,
           onSelect: () => {
-            archive("chat", chat, key);
+            archive("chat", chat.id, chatTitle(chat, names), key);
           },
         },
       ];
@@ -907,7 +920,7 @@ const RosterList = memo(function RosterList({
             label: "Archive",
             icon: Archive,
             onSelect: () => {
-              archive("folder", folder, folderKey(folder.id));
+              archive("folder", folder.id, folder.title, folderKey(folder.id));
             },
           },
         ]
@@ -962,7 +975,7 @@ const RosterList = memo(function RosterList({
       rename("chat", id);
     },
     archive: (chat, key) => {
-      archive("chat", chat, key);
+      archive("chat", chat.id, chatTitle(chat, names), key);
     },
     bind: drag.bind,
   };
@@ -1019,7 +1032,8 @@ const RosterList = memo(function RosterList({
   /** Only a room in the ordered list has a tree item, never a search hit. */
   const roomRow = (thread: SharedThread, item?: ChatRoot) => {
     if (shared === undefined) return null;
-    const { id, title, summary, unread, pending } = thread;
+    const { id, title, unread, pending } = thread;
+    const summary = plainPreview(thread.summary);
     const folder = roomFolder(id);
     return (
       <TreeRow
@@ -1031,7 +1045,7 @@ const RosterList = memo(function RosterList({
             : undefined
         }
         title={title}
-        owner={compact ? summary : undefined}
+        aside={compact ? summary : undefined}
         current={shared.selected === id}
         selectedRef={selectedRef}
         unread={unread}
@@ -1065,10 +1079,16 @@ const RosterList = memo(function RosterList({
     );
   };
 
-  const folderIcon = (folder: ChatFolder) => {
+  /** In its row the icon starts where avatars do, right by the name. */
+  const folderIcon = (folder: ChatFolder, inRow = false) => {
     const FolderIcon = closed.has(folder.id) ? Folder : FolderOpen;
     return (
-      <span className="flex h-6 w-6 shrink-0 items-center justify-center">
+      <span
+        className={cn(
+          "flex h-6 shrink-0 items-center justify-center",
+          inRow ? "w-4" : "w-6",
+        )}
+      >
         <FolderIcon
           aria-hidden="true"
           className="size-4 shrink-0 text-muted-foreground"
@@ -1102,17 +1122,15 @@ const RosterList = memo(function RosterList({
     }
     const chat = explorer.chats.get(item.id);
     if (chat === undefined) return null;
-    const talksTo = recipients(chat, names);
+    const { heading, aside } = chatLabel(chat, names);
     const details = compact ? undefined : summaries.get(chat.id);
     return (
       <LiftedRow
         ref={drag.cardRef}
-        icon={<ChatAvatar {...talksTo} large={!compact} />}
-        title={chat.title}
+        icon={<ChatAvatar {...recipients(chat, names)} large={!compact} />}
+        title={heading}
         detail={
-          details === undefined
-            ? talksTo.names.join(", ")
-            : (details.preview ?? "No messages yet")
+          details === undefined ? aside : (details.preview ?? "No messages yet")
         }
       />
     );
@@ -1130,7 +1148,7 @@ const RosterList = memo(function RosterList({
           folder.parentId === undefined ? undefined : folderKey(folder.parentId)
         }
         title={folder.title}
-        icon={folderIcon(folder)}
+        icon={folderIcon(folder, true)}
         expanded={open}
         unread={folderUnread.get(folder.id)}
         busy={open ? undefined : explorer.busy.get(folder.id)}
@@ -1154,7 +1172,7 @@ const RosterList = memo(function RosterList({
             <li
               data-drop-into={key}
               className="
-                p-2 text-xs text-muted-foreground
+                roster-note text-xs text-muted-foreground
                 max-lg:text-base
               "
             >
@@ -1173,23 +1191,40 @@ const RosterList = memo(function RosterList({
     );
   };
 
+  const itemRow = (item: ChatRoot, section: Section) => {
+    if (item.kind === "folder") {
+      const folder = explorer.folders.get(item.id);
+      return folder === undefined ? null : folderRow(folder);
+    }
+    if (item.kind === "room") {
+      const thread = explorer.rooms.get(item.id);
+      return thread === undefined ? null : roomRow(thread, item);
+    }
+    const chat = explorer.chats.get(item.id);
+    return chat === undefined ? null : chatRow(chat, section);
+  };
+
   /** The rows of a section, in their order. */
-  const rowsOf = (
-    section: Section,
-    items: readonly ChatRoot[] = explorer.items(section),
-  ): (ReactElement | null)[] =>
-    items.map((item) => {
-      if (item.kind === "folder") {
-        const folder = explorer.folders.get(item.id);
-        return folder === undefined ? null : folderRow(folder);
-      }
-      if (item.kind === "room") {
-        const thread = explorer.rooms.get(item.id);
-        return thread === undefined ? null : roomRow(thread, item);
-      }
-      const chat = explorer.chats.get(item.id);
-      return chat === undefined ? null : chatRow(chat, section);
-    });
+  const rowsOf = (section: Section, items = explorer.items(section)) =>
+    items.map((item) => itemRow(item, section));
+
+  /**
+   * The rows outside any folder, chats and folders in the order the user gave
+   * them. Until the tree catches up, the `unmapped` rooms show before the
+   * first chat.
+   */
+  const looseRows = (roots: readonly ChatRoot[]) => {
+    const rows = rowsOf("loose", roots);
+    if (unmapped !== undefined) {
+      const firstChat = roots.findIndex((item) => item.kind !== "folder");
+      rows.splice(
+        firstChat < 0 ? rows.length : firstChat,
+        0,
+        ...Array.from(unmapped.values(), (thread) => roomRow(thread)),
+      );
+    }
+    return rows;
+  };
 
   // The desktop panel owns its query. Opening it reads the latest drafts,
   // including edits that did not need to render the workspace or this list.
@@ -1235,16 +1270,17 @@ const RosterList = memo(function RosterList({
       names,
       text.trim() === "" ? null : text,
     )) {
-      const owner = recipients(chat, names).names.join(", ");
+      const { heading, aside } = chatLabel(chat, names);
       const folder =
         chat.folderId === null
           ? undefined
           : explorer.folders.get(chat.folderId);
+      const detail = [aside, folder?.title].filter(Boolean).join(" · ");
       places.push({
         key: `chat:${String(chat.id)}`,
         kind: chat.members.length === 0 ? "chat" : "group",
-        title: chat.title,
-        detail: folder === undefined ? owner : `${owner} · ${folder.title}`,
+        title: heading,
+        ...(detail === "" ? {} : { detail }),
         unread: unread.get(chat.id) ?? 0,
         draft: drafts?.has(chat.id) ?? false,
         open: (mouseClick) => {
@@ -1260,19 +1296,13 @@ const RosterList = memo(function RosterList({
   const sharedResults = results === null ? NO_THREADS : matchingThreads(query);
   const pinned = results === null ? rowsOf("pinned") : [];
   const roots = explorer.items("loose");
-  const loose = results === null ? rowsOf("loose", roots) : [];
-  if (results === null && unmapped !== undefined) {
-    // Until the tree catches up, show new rooms after leading folders.
-    const firstChat = roots.findIndex((item) => item.kind !== "folder");
-    loose.splice(
-      firstChat < 0 ? loose.length : firstChat,
-      0,
-      ...Array.from(unmapped.values(), (thread) => roomRow(thread)),
-    );
-  }
+  const loose = results === null ? looseRows(roots) : [];
   const pinning = drag.pinTarget === true;
   const unpinning = drag.pinTarget === false;
-  /** Ends the pinned chats. Drags pass through to the area it lies in. */
+  /**
+   * Ends the pinned chats, which a gap does at rest: it shows only while a
+   * chat is dragged. Drags pass through to the area it lies in.
+   */
   const pinDivider = (
     <div
       role="separator"
@@ -1282,12 +1312,16 @@ const RosterList = memo(function RosterList({
           pointer-events-none absolute inset-x-2 bottom-0 border-t
           transition-colors duration-100 ease-standard
         `,
-        drag.pinTarget === null ? "border-border" : "border-ring",
+        drag.pinTarget !== null
+          ? "border-ring"
+          : drag.draggingChat
+            ? "border-border"
+            : "border-transparent",
       )}
     />
   );
 
-  // In the rail, cover the last row of controls while dragging a first pin.
+  // Cover the search while dragging a first pin.
   const pinDrop =
     drag.draggingChat && results === null && pinned.length === 0 ? (
       <div
@@ -1325,7 +1359,7 @@ const RosterList = memo(function RosterList({
       stacked
       className={cn(
         wide
-          ? "min-w-0 flex-1"
+          ? "shrink-0"
           : "z-sticky order-1 -mt-16 mr-4 mb-4 h-12 shrink-0 self-end",
         !wide && drag.dragging && "pointer-events-none",
       )}
@@ -1333,116 +1367,30 @@ const RosterList = memo(function RosterList({
       {(trigger) => (
         <Button
           {...trigger}
-          variant={wide ? "secondary" : "default"}
-          size={wide ? "sm" : "md"}
+          variant={wide ? "ghost" : "default"}
+          size={wide ? "icon" : "md"}
           aria-keyshortcuts={shortcutAria("newChat")}
           disabled={!canStart}
           onClick={onNewChat}
           className={cn(
-            wide ? "w-full min-w-0 px-2" : "rounded-full text-base shadow-md",
+            wide
+              ? `
+                bg-sidebar-raised
+                hover:bg-secondary
+              `
+              : "rounded-full text-base shadow-md",
           )}
         >
           <MessageSquarePlus aria-hidden="true" className="size-4" />
-          New chat
+          {wide ? null : "New chat"}
         </Button>
       )}
     </Tooltip>
   );
 
-  const header = (
-    <>
-      <div
-        className="
-          flex min-h-12 items-center pl-1
-          lg:min-h-10 lg:pl-2
-          sm:max-lg:pointer-coarse:phone-stage:w-3/5
-        "
-      >
-        {wide ? (
-          <>
-            <CroffleMark size="sm" />
-            {/* Wrap the brand out of sight when Organize needs the room. */}
-            <span
-              className="
-                flex h-6 min-w-0 flex-1 flex-wrap content-start gap-x-2
-                overflow-hidden text-lg font-semibold tracking-tight
-                before:h-6 before:w-0
-              "
-            >
-              Croffle
-            </span>
-            <h2 className="sr-only">Chats</h2>
-          </>
-        ) : (
-          // As with the brand, let Organize borrow the title's space.
-          <h2
-            className="
-              flex h-8 min-w-0 flex-1 flex-wrap content-start overflow-hidden
-              text-2xl font-semibold tracking-tight
-              before:h-8 before:w-0
-            "
-          >
-            <span className="pr-2">Chats</span>
-          </h2>
-        )}
-        <div className="relative flex shrink-0 items-center">
-          <OrganizeButton
-            busy={organizing}
-            disabled={!canChange}
-            onOrganize={organize}
-          />
-          {!wide && (
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="New bot"
-              title="New bot"
-              data-new-bot=""
-              disabled={!online}
-              onClick={onCreateBot}
-              className="rounded-md"
-            >
-              <BotPlus aria-hidden="true" className="size-4" />
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="New folder"
-            title="New folder"
-            disabled={!canChange}
-            onClick={() => {
-              setDialog({ op: "folder" });
-            }}
-            className="rounded-md"
-          >
-            <FolderPlus aria-hidden="true" className="size-4" />
-          </Button>
-          <ChatListOptions compact={compact} onCompactChange={setCompact} />
-        </div>
-      </div>
-      {wide ? (
-        <div
-          className="
-            relative z-sticky flex min-w-0 items-center justify-between gap-2
-          "
-        >
-          {newChat}
-          <Button
-            variant="outline"
-            size="sm"
-            data-new-bot=""
-            disabled={!online}
-            onClick={onCreateBot}
-          >
-            <Plus aria-hidden="true" className="size-4" />
-            New bot
-          </Button>
-          {pinDrop}
-        </div>
-      ) : null}
-    </>
-  );
+  const newFolder = () => {
+    setDialog({ op: "folder" });
+  };
 
   return (
     <nav
@@ -1456,28 +1404,85 @@ const RosterList = memo(function RosterList({
       <div
         className="
           flex shrink-0 flex-col gap-1 px-3 titlebar-pt-2 pb-2
-          lg:gap-2 lg:pt-3
+          lg:gap-2 lg:rail-gap
           sm:max-lg:pointer-coarse:phone-stage:flex-row
           sm:max-lg:pointer-coarse:phone-stage:flex-wrap
           sm:max-lg:pointer-coarse:phone-stage:items-center
         "
       >
-        {header}
-        <WorkspaceHistory
-          admin={shared?.admin === true}
-          bar={navigationBar}
-          chats={explorer.chats}
-          threads={threads}
-          names={names}
-          searchRef={searchRef}
-          find={find}
-          request={request}
+        {wide ? null : (
+          <div
+            className="
+              flex min-h-12 items-center pl-1
+              sm:max-lg:pointer-coarse:phone-stage:w-3/5
+            "
+          >
+            {/* Let Organize borrow the title's space. */}
+            <h2
+              className="
+                flex h-8 min-w-0 flex-1 flex-wrap content-start overflow-hidden
+                text-2xl font-semibold tracking-tight
+                before:h-8 before:w-0
+              "
+            >
+              <span className="pr-2">Chats</span>
+            </h2>
+            <div className="relative flex shrink-0 items-center">
+              <OrganizeButton
+                busy={organizing}
+                disabled={!canChange}
+                onOrganize={organize}
+              />
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="New bot"
+                title="New bot"
+                data-new-bot=""
+                disabled={!online}
+                onClick={onCreateBot}
+                className="rounded-md"
+              >
+                <BotPlus aria-hidden="true" className="size-4" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="New folder"
+                title="New folder"
+                disabled={!canChange}
+                onClick={newFolder}
+                className="rounded-md"
+              >
+                <FolderPlus aria-hidden="true" className="size-4" />
+              </Button>
+              <ChatListOptions compact={compact} onCompactChange={setCompact} />
+            </div>
+          </div>
+        )}
+        {/* The search keeps its place in here on any screen, and with it the
+            pages Back and Forward know of. */}
+        <div
+          className={cn(
+            wide
+              ? "relative z-overlay flex min-w-0 items-center rail-row"
+              : "contents",
+          )}
         >
-          {!wide ? (
+          {wide ? <h2 className="sr-only">Chats</h2> : null}
+          <WorkspaceHistory
+            admin={shared?.admin === true}
+            bar={navigationBar}
+            chats={explorer.chats}
+            threads={threads}
+            names={names}
+            searchRef={searchRef}
+            find={find}
+            request={request}
+          >
             <div
               className="
                 relative flex min-w-0 items-center
-                lg:flex-1
                 sm:max-lg:pointer-coarse:phone-stage:flex-1
               "
             >
@@ -1499,7 +1504,7 @@ const RosterList = memo(function RosterList({
                   searchFor(event.target.value);
                 }}
                 className={cn(
-                  "rounded-xl pl-10",
+                  "rounded-xl bg-sidebar-raised pl-10",
                   query === "" &&
                     `
                       pr-12
@@ -1513,7 +1518,6 @@ const RosterList = memo(function RosterList({
                   className="
                     pointer-events-none absolute right-2 font-sans text-xs
                     text-muted-foreground
-                    lg:right-4
                     pointer-coarse:hidden
                   "
                 >
@@ -1522,8 +1526,32 @@ const RosterList = memo(function RosterList({
               ) : null}
               {pinDrop}
             </div>
+          </WorkspaceHistory>
+          {wide ? (
+            <>
+              {newChat}
+              <Tooltip label="New bot" align="end" placement="below">
+                {(trigger) => (
+                  <Button
+                    {...trigger}
+                    variant="ghost"
+                    size="icon"
+                    data-new-bot=""
+                    disabled={!online}
+                    onClick={onCreateBot}
+                    className="
+                      bg-sidebar-raised
+                      hover:bg-secondary
+                    "
+                  >
+                    <BotPlus aria-hidden="true" className="size-4" />
+                  </Button>
+                )}
+              </Tooltip>
+              {pinDrop}
+            </>
           ) : null}
-        </WorkspaceHistory>
+        </div>
         {problem === null ? null : (
           <div
             className="
@@ -1607,7 +1635,7 @@ const RosterList = memo(function RosterList({
                 <div
                   className={cn(
                     `
-                      -mt-1 shrink-0 rounded-t-md transition-colors duration-100
+                      shrink-0 rounded-t-md transition-colors duration-100
                       ease-standard
                     `,
                     pinning && "bg-muted",
@@ -1618,7 +1646,7 @@ const RosterList = memo(function RosterList({
                       {...drag.bindPin(true)}
                       className={cn(
                         `
-                          px-2 pt-2 pb-1 text-xs font-medium
+                          roster-label text-xs font-medium
                           max-lg:text-base
                         `,
                         pinning ? "text-foreground" : "text-muted-foreground",
@@ -1630,7 +1658,12 @@ const RosterList = memo(function RosterList({
                       {pinned}
                     </ul>
                   </section>
-                  <div {...drag.bindPin(true)} className="relative h-3">
+                  {/* This half and the next make the gap a section ends in. */}
+                  <div
+                    {...drag.bindPin(true)}
+                    data-pin-strip=""
+                    className="relative pin-strip"
+                  >
                     {pinDivider}
                   </div>
                 </div>
@@ -1645,7 +1678,11 @@ const RosterList = memo(function RosterList({
                 )}
               >
                 {pinned.length === 0 ? null : (
-                  <div {...drag.bindPin(false)} className="h-3 shrink-0" />
+                  <div
+                    {...drag.bindPin(false)}
+                    data-pin-strip=""
+                    className="pin-strip shrink-0"
+                  />
                 )}
                 {loose.length > 0 ? (
                   <ul aria-label="Open chats" className="flex flex-col">
@@ -1708,8 +1745,7 @@ const RosterList = memo(function RosterList({
             ? "sr-only"
             : `
               z-sticky flex items-center gap-1 overflow-hidden rounded-full
-              bg-sidebar-raised py-0.5 pr-0.5 pl-3 text-xs text-foreground
-              shadow-md
+              bg-popover py-0.5 pr-0.5 pl-3 text-xs text-foreground shadow-md
               motion-safe:animate-rise-in
               max-lg:relative max-lg:order-2 max-lg:mx-3 max-lg:mb-2
               max-lg:shrink-0 max-lg:text-base
@@ -1781,6 +1817,44 @@ const RosterList = memo(function RosterList({
         lifted={drag.lifted === null ? null : itemKey(drag.lifted)}
       />
       {drag.lifted === null ? null : liftedRow(drag.lifted)}
+      {optionsBar === undefined || optionsBar === null
+        ? null
+        : createPortal(
+            <>
+              <ChatListOptions
+                compact={compact}
+                onCompactChange={setCompact}
+                busy={organizing}
+                actions={(close) =>
+                  canChange ? (
+                    <>
+                      {organizing ? null : (
+                        <OrganizeOption
+                          onOrganize={() => {
+                            close();
+                            organize();
+                          }}
+                        />
+                      )}
+                      <ListOption
+                        icon={FolderPlus}
+                        onClick={() => {
+                          close();
+                          newFolder();
+                        }}
+                      >
+                        New folder
+                      </ListOption>
+                    </>
+                  ) : null
+                }
+              />
+              <p role="status" className="sr-only">
+                {organizing ? "Organizing…" : null}
+              </p>
+            </>,
+            optionsBar,
+          )}
       {quick.menu}
       <DialogExit>
         {dialog === null ? null : (

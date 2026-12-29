@@ -14,7 +14,12 @@ function localDate(time: number): string {
  */
 export function DayDivider({ time }: { readonly time: number }) {
   return (
-    <li className="mt-6 flex justify-center">
+    <li
+      className="
+        mt-6 flex justify-center
+        lg:mt-4
+      "
+    >
       <time
         dateTime={localDate(time)}
         className="

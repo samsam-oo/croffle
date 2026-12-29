@@ -288,7 +288,12 @@ function render(
       return <del>{children(node, context, true)}</del>;
     case "inlineCode":
       return (
-        <code className="rounded-sm bg-current/10 px-1 font-mono">
+        <code
+          className="
+            rounded-sm bg-current/10 px-1 font-mono
+            lg:text-xs
+          "
+        >
           <PlainText text={seen(node.value, node, context)} />
         </code>
       );
@@ -321,6 +326,7 @@ function render(
           className="
             max-w-full overflow-x-auto rounded-lg bg-current/10 px-3 py-2
             font-mono text-base whitespace-pre
+            lg:text-xs lg:leading-normal
           "
         >
           <code>
@@ -341,12 +347,21 @@ function render(
       return node.ordered === true ? (
         <ol
           start={node.start ?? undefined}
-          className="list-decimal space-y-1 pl-6"
+          className="
+            list-decimal space-y-1 pl-6
+            lg:pl-5
+          "
         >
           {children(node, context, false)}
         </ol>
       ) : (
-        <ul className="list-disc space-y-1 pl-6">
+        <ul
+          className="
+            list-disc space-y-1 pl-6
+            marker:text-muted-foreground
+            lg:pl-5
+          "
+        >
           {children(node, context, false)}
         </ul>
       );

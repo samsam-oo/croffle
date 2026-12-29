@@ -14,7 +14,7 @@ export function ProfileAvatar({
   avatar,
   size = "md",
 }: Pick<Person, "name" | "avatar"> & {
-  readonly size?: "sm" | "md" | "lg" | "profile" | "xl";
+  readonly size?: "sm" | "md" | "lg" | "profile" | "xl" | "thread";
 }) {
   return (
     <span
@@ -26,6 +26,12 @@ export function ProfileAvatar({
         `,
         size === "sm" && "h-5 w-5 text-xs",
         size === "md" && "h-8 w-8 text-base",
+        // Beside messages, as BotAvatar's.
+        size === "thread" &&
+          `
+            h-8 w-8 text-base
+            lg:h-6 lg:w-6 lg:text-xs
+          `,
         size === "lg" && "h-10 w-10 text-lg",
         size === "profile" && "h-12 w-12 text-xl",
         size === "xl" && "h-20 w-20 text-3xl",

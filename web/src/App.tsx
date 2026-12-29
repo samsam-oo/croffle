@@ -302,7 +302,7 @@ function Session({
           onPair={engine.pair}
           corner={
             <ThemeToggle
-              theme={appearance.theme}
+              choice={appearance.choice}
               onToggle={appearance.toggleTheme}
             />
           }

@@ -107,13 +107,28 @@ export function Controls({
           online={engine.status === "online"}
         />
       </span>
-      {mobile ? null : (
-        <ThemeToggle
-          theme={appearance.theme}
-          onToggle={appearance.toggleTheme}
-        />
-      )}
-      {disconnect.dialog}
+      {/* In the rail these two show once the row is in use, and always for a
+          finger. The dialog keeps its place on any screen. */}
+      <span
+        className={cn(
+          mobile
+            ? "contents"
+            : `
+              flex items-center gap-0.5 opacity-0 transition-opacity
+              group-focus-within/footer:opacity-100
+              group-hover/footer:opacity-100
+              pointer-coarse:opacity-100
+            `,
+        )}
+      >
+        {mobile ? null : (
+          <ThemeToggle
+            choice={appearance.choice}
+            onToggle={appearance.toggleTheme}
+          />
+        )}
+        {disconnect.dialog}
+      </span>
     </>
   );
 }

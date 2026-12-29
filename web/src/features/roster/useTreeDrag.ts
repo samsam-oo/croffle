@@ -30,6 +30,10 @@ const SLOP_PX = 8;
 const HOVER_OPEN_MS = 600;
 /** A drag this close to the list's top or bottom edge scrolls it. */
 const EDGE_PX = 48;
+/** How far the areas by the line under the pins reach over the rows there. */
+const STRIP_REACH_PX = 7;
+/** The widest gap around a card (`roster-item`), which counts as its edges. */
+const GAP_PX = 8;
 /** Pixels scrolled each frame while a drag rests at an edge. */
 const EDGE_STEP_PX = 8;
 
@@ -103,17 +107,12 @@ export interface TreeDrag {
   readonly announcement: string;
 }
 
-/** The title of an item the explorer shows, else null. */
-function titleOf(explorer: Explorer, item: ChatRoot): string | null {
-  if (item.kind === "room") return explorer.rooms.get(item.id)?.title ?? null;
-  const shown = item.kind === "folder" ? explorer.folders : explorer.chats;
-  return shown.get(item.id)?.title ?? null;
-}
-
 /** The rows in display order and the held item's neighbors in its section. */
 interface Targets {
   readonly list: HTMLElement;
   readonly lines: NodeListOf<HTMLElement>;
+  /** The areas right above and below the line that ends the pinned chats. */
+  readonly strips: NodeListOf<HTMLElement>;
   readonly above: ChatRoot | undefined;
   readonly below: ChatRoot | undefined;
 }
@@ -132,6 +131,7 @@ function targetsIn(
     lines: list.querySelectorAll<HTMLElement>(
       '[data-drop-line]:not([data-drop-line=""]), [data-drop-into], [data-drop-after], [data-pin-target]',
     ),
+    strips: list.querySelectorAll<HTMLElement>("[data-pin-strip]"),
     above: items[at - 1],
     below: items[at + 1],
   };
@@ -199,6 +199,20 @@ function contains(rect: DOMRect, x: number, y: number): boolean {
   return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
 }
 
+/** The first line shown from the index `at` on, going up or down. */
+function lineBeside(
+  lines: NodeListOf<HTMLElement>,
+  at: number,
+  step: 1 | -1,
+): { readonly line: HTMLElement; readonly rect: DOMRect } | null {
+  for (let i = at; i >= 0 && i < lines.length; i += step) {
+    const line = lines.item(i);
+    const rect = line.getBoundingClientRect();
+    if (rect.height > 0) return { line, rect };
+  }
+  return null;
+}
+
 /**
  * Each line spans the scroller, even beside a deeply indented row. Read
  * live bounds as we search so a scroll or resize needs no new index.
@@ -219,7 +233,20 @@ function spotAt(
     under = firstPin;
   } else {
     if (!contains(targets.list.getBoundingClientRect(), x, y)) return null;
-    const { lines } = targets;
+    const { lines, strips } = targets;
+    // The strips are thin, so for a chat they would change they win over the
+    // edges of the rows beside them.
+    for (const strip of strips) {
+      const pinned = strip.dataset["pinTarget"] === "true";
+      const rect = strip.getBoundingClientRect();
+      if (
+        y >= rect.top - (pinned ? STRIP_REACH_PX : 0) &&
+        y < rect.bottom + (pinned ? 0 : STRIP_REACH_PX) &&
+        pinChanges(explorer, held, pinned).length > 0
+      ) {
+        return pinned;
+      }
+    }
     let low = 0;
     let high = lines.length;
     // Find the first covering line: the last folder's gap can overlap the
@@ -242,7 +269,17 @@ function spotAt(
       }
       high = mid;
     }
-    if (under === undefined) return null;
+    if (under === undefined) {
+      // Between two lines, take the edge of the closer one.
+      const above = lineBeside(lines, low - 1, -1);
+      const below = lineBeside(lines, low, 1);
+      const up = above === null ? Infinity : y - above.rect.bottom;
+      const down = below === null ? Infinity : below.rect.top - y;
+      const near = down < up ? below : above;
+      if (near === null || Math.min(up, down) > GAP_PX) return null;
+      under = near.line;
+      at = near === above ? 1 : 0;
+    }
   }
   const side = under.dataset["pinTarget"];
   if (side !== undefined) {
@@ -462,7 +499,7 @@ export function useTreeDrag({
   /** Lands `held` on the row of `item` if it still may; says so. */
   const land = (held: ChatRoot, item: ChatRoot, mark: Mark): boolean => {
     const now = latest.current;
-    const title = titleOf(now.explorer, held) ?? "This item";
+    const title = now.explorer.titleOf(held) ?? "This item";
     const changes = now.canChange
       ? changesOn(now.explorer, held, item, mark)
       : [];
@@ -472,7 +509,7 @@ export function useTreeDrag({
     }
     now.apply(changes);
     if (mark === "into") now.expand(item.id);
-    const place = titleOf(now.explorer, item) ?? "";
+    const place = now.explorer.titleOf(item) ?? "";
     setAnnouncement(
       mark === "into"
         ? `Moved ${title} into ${place}.`
@@ -484,7 +521,7 @@ export function useTreeDrag({
   /** Pins or unpins `held` if that still changes anything; says so. */
   const landPin = (held: ChatRoot, pinned: boolean) => {
     const now = latest.current;
-    const title = titleOf(now.explorer, held) ?? "This item";
+    const title = now.explorer.titleOf(held) ?? "This item";
     const changes = now.canChange ? pinChanges(now.explorer, held, pinned) : [];
     if (changes.length === 0) {
       setAnnouncement(`Can't move ${title} here.`);
@@ -741,7 +778,7 @@ export function useTreeDrag({
     const next = items[at + (down ? 1 : -1)];
     if (next === undefined) {
       setAnnouncement(
-        `${titleOf(explorer, item) ?? "This item"} is already ${down ? "last" : "first"}.`,
+        `${explorer.titleOf(item) ?? "This item"} is already ${down ? "last" : "first"}.`,
       );
     } else if (land(item, next, down ? "after" : "before")) {
       refocus.current = { item, section, at };
@@ -772,7 +809,7 @@ export function useTreeDrag({
           event.preventDefault();
           setMoving({ held: item, by: "keys" });
           setSpot(null);
-          const title = titleOf(explorer, item) ?? "this item";
+          const title = explorer.titleOf(item) ?? "this item";
           setAnnouncement(
             `Cut ${title}. Press ${PASTE} on a folder to move it there, on the folder it is in to take it out, or on another row to move it below, or Escape to cancel.`,
           );

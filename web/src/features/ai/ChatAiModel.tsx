@@ -417,8 +417,9 @@ export function useChatModels(
 }
 
 /**
- * The compact choices under the message field: one button for the account
- * and model ("Default" follows the saved choice; picking a model, Auto
+ * The compact choices of the chat header's pill, which are under the message
+ * field on mobile: one button for the account and model ("Default" follows
+ * the saved choice; picking a model, Auto
  * too, pins its account for this chat), the effort, and Fast mode while
  * the account lists Fast for the model. Choosing another account starts
  * from its own model's defaults: no effort or Fast mode carries over. A
@@ -426,8 +427,8 @@ export function useChatModels(
  * saved, and a status announces it without adding a line that would move
  * the message field.
  *
- * The row reserves room for Fast and, on mobile, a second line of text
- * even before either is needed. Lists float just above their buttons.
+ * On mobile the row reserves room for Fast and a second line of text even
+ * before either is needed.
  */
 export function ChatModelPicker({
   engineKey,
@@ -484,8 +485,7 @@ export function ChatModelPicker({
       className="
         flex max-w-full min-w-0 items-center gap-1
         max-lg:min-h-12 max-lg:flex-1
-        lg:h-8
-        lg:pointer-coarse:h-12
+        lg:gap-0
       "
     >
       <ChatAccountPicker

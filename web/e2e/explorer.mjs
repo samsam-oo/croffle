@@ -31,14 +31,17 @@
  * lists both by title with Restore and no way to open them; Restore puts
  * them back in place with their messages and pins. Search then finds chats
  * by title and bot and says when nothing matches. The hint of a hovered New
- * chat stands clear of Organize, which takes the next click. Organize first
- * only asks, growing to the left to show its name:
- * a double-click starts nothing, and Escape takes the question back.
+ * chat stands clear of New bot beside it. Organize and New folder are among
+ * Chat list options at the foot of the list, over their button. Organize
+ * first only asks, in its place there: a double-click starts nothing, and
+ * Escape closes the options, taking the question back.
  * Pressed again as "Confirm organize", it files the
  * related loose chats into a folder "Invoices" by their topic, leaving
  * unrelated chats and one moved by hand where they are; Undo takes it
- * back, and a second run on the rest says it found no related chats, a
- * notice that goes away by itself.
+ * back, and a second run, which puts the folders first again, on the rest
+ * says it found no related chats, a notice that goes away by itself.
+ * A chat with one bot goes by the bot's
+ * name, its own title following; one with several by its title, then them.
  *
  * A chat with croffle and Scout is made from the draft too, by picking
  * both in Add people, with no name to give: it goes by its own title, with
@@ -204,9 +207,20 @@ function rowsIn(scope) {
   return scope.locator("[data-tree-row]");
 }
 
-/** A row (folder or chat) whose name starts with `title`. */
+/** The bots of the journey, for a pattern. */
+const ANY_BOT = `(?:${LEAD}|${OTHER})`;
+
+/**
+ * What the row of a folder or chat is named: starting with `title`, after
+ * the bot's name in a chat with one bot.
+ */
+function rowName(title) {
+  return new RegExp(`^(?:${ANY_BOT}\\s*,\\s*)?${escaped(title)}`);
+}
+
+/** The row of the folder or chat titled `title`. */
 function row(scope, title) {
-  return scope.getByRole("button", { name: startsWith(title) });
+  return scope.getByRole("button", { name: rowName(title) });
 }
 
 function selectedRow(page) {
@@ -419,10 +433,11 @@ async function touchscreen(page) {
  */
 const STATE = String.raw`(\s*,\s*[A-Z][a-z]+( [a-z]+)?)?$`;
 
-/** A chat's row: its title, then who it is with. */
+/** A chat's row: its one bot, then its title, or its title, then its bots. */
 function owned(scope, title, owner) {
+  const [first, then] = owner === BOTH ? [title, owner] : [owner, title];
   return scope.getByRole("button", {
-    name: new RegExp(`^${escaped(title)}\\s*,\\s*${escaped(owner)}${STATE}`),
+    name: new RegExp(`^${escaped(first)}\\s*,\\s*${escaped(then)}${STATE}`),
   });
 }
 
@@ -445,7 +460,7 @@ async function send(page, text) {
   await page.getByRole("button", { name: "Send message" }).click();
 }
 
-/** The chat's account and model button, under the message field. */
+/** The chat's account and model button, in its header on a wide window. */
 function chatPicker(page) {
   return page.getByRole("button", {
     name: /^Account and model for this chat: /,
@@ -623,7 +638,7 @@ async function opened(page, bot, title, stage, current = true) {
   if (current) {
     await visible(
       selectedRow(page).and(
-        explorer(page).getByRole("button", { name: startsWith(title) }),
+        explorer(page).getByRole("button", { name: rowName(title) }),
       ),
     ).catch((error) => {
       throw new Error(`${stage}: ${title} is not the current row`, {
@@ -666,13 +681,39 @@ async function inGroup(page, title, stage) {
   return visible(page.getByRole("region", { name: title, exact: true }));
 }
 
-/** The header `header` of a chat with both bots lists them, croffle leading. */
-async function listsBoth(header) {
-  const members = header
-    .getByRole("list", { name: "Participants" })
+/** The header of the chat `region` with both bots names them, croffle first. */
+async function listsBoth(region) {
+  return visible(
+    region.getByRole("button", {
+      name: new RegExp(`${escaped(BOTH)}.* Chat details$`, "u"),
+    }),
+  );
+}
+
+/**
+ * Opens Chat details with the heading `opener` of the chat `title` with both
+ * bots, which lists them, the lead first and marked, and goes back to the
+ * chat, with the focus on `opener`.
+ */
+async function checkDetails(page, opener, title, stage, { fits, axe }) {
+  await opener.click();
+  const details = await visible(
+    page.getByRole("region", { name: "Chat details", exact: true }),
+  );
+  await visible(details.getByText(title, { exact: true }));
+  const bots = details
+    .getByRole("list", { name: "Participants", exact: true })
     .getByRole("listitem");
-  await visible(members.filter({ hasText: `${LEAD} (lead)` }));
-  await visible(members.filter({ hasText: startsWith(OTHER) }));
+  await visible(bots.first().getByText(LEAD, { exact: true }));
+  await visible(bots.first().getByText("Lead", { exact: true }));
+  await visible(bots.last().getByText(OTHER, { exact: true }));
+  await fits(page, stage);
+  await axe(page, stage);
+  await details
+    .getByRole("button", { name: "Back to chat", exact: true })
+    .click();
+  await gone(details);
+  await until("focus back on the group title", () => focused(opener));
 }
 
 /** The draft of a new chat, shown in place of a chat. */
@@ -770,11 +811,30 @@ async function startChat(page, bot, text, stage) {
   return title;
 }
 
-/** Makes the folder `title` and returns its row. */
+/** Chat list options at the foot of the wide list: the button and its panel. */
+function listOptions(page) {
+  const named = { name: "Chat list options", exact: true };
+  const foot = page.getByRole("group", { name: "App controls", exact: true });
+  return {
+    opener: foot.getByRole("button", named),
+    panel: foot.getByRole("group", named),
+  };
+}
+
+/** Opens Chat list options on a wide screen and returns the panel. */
+async function openListOptions(page) {
+  const { opener, panel } = listOptions(page);
+  await opener.click();
+  return visible(panel);
+}
+
+/** Makes the folder `title` on a wide screen and returns its row. */
 async function newFolder(page, title) {
-  await explorer(page)
+  const options = await openListOptions(page);
+  await options
     .getByRole("button", { name: "New folder", exact: true })
     .click();
+  await gone(options);
   const form = await visible(dialog(page, "New folder"));
   await form.getByRole("textbox", { name: "Folder name" }).fill(title);
   await form
@@ -844,12 +904,13 @@ export async function checkChatExplorer(page, kit) {
   const fits = kit.assertNoHorizontalOverflow;
   await page.setViewportSize(DESKTOP);
   const nav = await visible(explorer(page));
-  // Wide screens put search above both panes; phones keep it in Chats.
-  const search = page.getByRole("searchbox", { name: "Search chats" });
-  const results = page.getByRole("region", { name: "Chat search" });
-  const result = (title, owner = "") =>
+  // The search is the first in Chats. A wide screen's grows into a panel
+  // over the chat, whose results name the bot first, as the rows do.
+  const search = nav.getByRole("searchbox", { name: "Search chats" });
+  const results = nav.getByRole("region", { name: "Chat search" });
+  const result = (title, owner = ANY_BOT) =>
     results.getByRole("option", {
-      name: new RegExp(`^${escaped(title)}.*${escaped(owner)}`),
+      name: new RegExp(`^${owner} ${escaped(title)}`),
     });
   const chatRow = (title) => row(nav, title).first();
 
@@ -923,7 +984,12 @@ export async function checkChatExplorer(page, kit) {
     (await rowsIn(nav).count()) === before + 1,
     "a new bot lists a chat nobody used",
   );
-  await none("an unused General in the list", row(nav, "General"));
+  // One would go by its bot's name alone.
+  await none(
+    "an unused General in the list",
+    nav.getByRole("button", { name: new RegExp(`^${ANY_BOT}$`) }),
+  );
+  await none("a chat called General", nav.getByText("General"));
 
   // The draft goes to the bot used last until another is picked, keeping
   // its text through both that and a look at another chat.
@@ -1212,12 +1278,7 @@ export async function checkChatExplorer(page, kit) {
   await expand(travel);
   await dropBeside(page, chatRow(may), chatRow(leadTitle), "after");
   await announced(page, `Moved ${may} below ${leadTitle}.`);
-  const organize = nav.getByRole("button", { name: "Organize", exact: true });
-  const confirm = nav.getByRole("button", {
-    name: "Confirm organize",
-    exact: true,
-  });
-  // The New chat hint opens over the chat rows, clear of Organize.
+  // The New chat hint opens over the chat rows, clear of New bot beside it.
   await nav.getByRole("button", { name: "New chat", exact: true }).hover();
   const hint = nav.getByRole("tooltip");
   const hintBox = await boxOf(await visible(hint), "the hint of New chat");
@@ -1232,33 +1293,69 @@ export async function checkChatExplorer(page, kit) {
     }, shortcut),
     "the chat list covers the New chat shortcut",
   );
-  const organizeBox = await boxOf(organize, "Organize");
-  check(
-    hintBox.x + hintBox.width <= organizeBox.x ||
-      organizeBox.x + organizeBox.width <= hintBox.x ||
-      hintBox.y + hintBox.height <= organizeBox.y ||
-      organizeBox.y + organizeBox.height <= hintBox.y,
-    "the hint of New chat covers Organize",
+  const newBotBox = await boxOf(
+    nav.getByRole("button", { name: "New bot", exact: true }),
+    "New bot",
   );
+  check(
+    hintBox.x + hintBox.width <= newBotBox.x ||
+      newBotBox.x + newBotBox.width <= hintBox.x ||
+      hintBox.y + hintBox.height <= newBotBox.y ||
+      newBotBox.y + newBotBox.height <= hintBox.y,
+    "the hint of New chat covers New bot",
+  );
+  await none(
+    "Organize or New folder outside the list options",
+    page.getByRole("button", { name: /^(Organize|New folder)$/ }),
+  );
+  const { opener: optionsButton } = listOptions(page);
+  const options = await openListOptions(page);
+  await none("the hint of New chat over the list options", hint);
+  const organize = options.getByRole("button", {
+    name: "Organize",
+    exact: true,
+  });
+  const confirm = options.getByRole("button", {
+    name: "Confirm organize",
+    exact: true,
+  });
+  const optionsBox = await boxOf(options, "Chat list options");
+  const openerBox = await boxOf(optionsButton, "the list options' button");
+  check(
+    optionsBox.y + optionsBox.height <= openerBox.y,
+    "the list options cover their button",
+  );
+  const organizeBox = await boxOf(organize, "Organize");
   await organize.dblclick({ timeout: 5_000 });
   await visible(confirm);
-  await visible(nav.getByRole("button", { name: "New folder", exact: true }));
   await visible(
-    nav.getByRole("button", { name: "Chat list options", exact: true }),
+    options.getByRole("button", { name: "New folder", exact: true }),
   );
-  await grownLeft(confirm, organizeBox);
-  await none("the hint of New chat over Organize", hint);
+  const compactMode = options.getByRole("switch", { name: "Compact Mode" });
+  check(
+    !(await compactMode.isChecked()),
+    "Compact Mode is on without being chosen",
+  );
+  const confirmBox = await boxOf(confirm, "Confirm organize");
+  check(
+    ["x", "y", "width", "height"].every(
+      (side) => Math.abs(confirmBox[side] - organizeBox[side]) <= 0.5,
+    ),
+    "Organize moved or resized to ask",
+  );
+  await kit.inView(page, "the question before Organize", { Options: options });
   await fits(page, "the question before Organize");
   await axe(page, "the question before Organize");
   await screenshot(page, shots, "explorer-organize-confirm");
   await page.keyboard.press("Escape");
-  await gone(confirm);
-  await until("focus back on Organize", () => focused(organize));
+  await gone(options);
+  await until("focus back on the list options", () => focused(optionsButton));
   await none("a folder nobody confirmed", row(nav, INVOICES.folder));
   const confirmed = async () => {
+    await openListOptions(page);
     await organize.click();
-    await visible(confirm);
-    await confirm.getByText("Organize", { exact: true }).click();
+    await confirm.click();
+    await gone(options);
   };
   const filed = contents(page, INVOICES.folder);
   const organized = async (stage) => {
@@ -1324,7 +1421,13 @@ export async function checkChatExplorer(page, kit) {
   const groupTitle = fakeTitle(hello);
   const header = await inGroup(page, groupTitle, "a new chat with two bots");
   const room = conversation(page);
-  await listsBoth(header);
+  await checkDetails(
+    page,
+    await listsBoth(header),
+    groupTitle,
+    "the group participants",
+    { fits, axe },
+  );
   await noChoices(page, directField, "a group chat");
   await none(
     "a way to set up the AI in a group of connected bots",
@@ -1777,24 +1880,13 @@ export async function checkChatExplorer(page, kit) {
       name: `${groupTitle} 2 bots Chat details`,
       exact: true,
     });
-  await participants.click();
-  const details = await visible(
-    page.getByRole("region", { name: "Chat details", exact: true }),
+  await checkDetails(
+    page,
+    participants,
+    groupTitle,
+    "the group participants (narrow)",
+    { fits, axe },
   );
-  await visible(details.getByText(groupTitle, { exact: true }));
-  const bots = details
-    .getByRole("list", { name: "Participants", exact: true })
-    .getByRole("listitem");
-  await visible(bots.first().getByText(LEAD, { exact: true }));
-  await visible(bots.first().getByText("Lead", { exact: true }));
-  await visible(bots.last().getByText(OTHER, { exact: true }));
-  await fits(page, "the group participants (narrow)");
-  await axe(page, "the group participants (narrow)");
-  await details
-    .getByRole("button", { name: "Back to chat", exact: true })
-    .click();
-  await gone(details);
-  await until("focus back on the group title", () => focused(participants));
   const chatInset = await composerInset(page);
   // A phone shows every suggestion for a leading @ within the screen.
   await message(page).pressSequentially("@");
@@ -2034,24 +2126,33 @@ export async function checkChatExplorer(page, kit) {
     await visible(tripRow);
     await none("drag marks after a swipe", nav.locator('[data-source="true"]'));
 
-    // A tap on Organize only asks, and one elsewhere takes that back.
-    const closed = await boxOf(organize, "Organize (narrow)");
-    await finger.down(organize);
+    // Organize has its own button here. A tap on it only asks, and one
+    // elsewhere takes that back.
+    const organizeButton = nav.getByRole("button", {
+      name: "Organize",
+      exact: true,
+    });
+    const confirmButton = nav.getByRole("button", {
+      name: "Confirm organize",
+      exact: true,
+    });
+    const closed = await boxOf(organizeButton, "Organize (narrow)");
+    await finger.down(organizeButton);
     await finger.up();
-    await visible(confirm);
+    await visible(confirmButton);
     await visible(nav.getByRole("button", { name: "New bot", exact: true }));
     await visible(nav.getByRole("button", { name: "New folder", exact: true }));
     await visible(
       nav.getByRole("button", { name: "Chat list options", exact: true }),
     );
-    await grownLeft(confirm, closed);
+    await grownLeft(confirmButton, closed);
     await fits(page, "the question before Organize (narrow)");
     await axe(page, "the question before Organize (narrow)");
     await screenshot(page, shots, "explorer-organize-confirm-narrow");
     await finger.down(search);
     await finger.up();
-    await gone(confirm);
-    await visible(organize);
+    await gone(confirmButton);
+    await visible(organizeButton);
 
     // A long press lifts the chat, small tremors included; a drag carries
     // it onto Travel.
@@ -2211,7 +2312,8 @@ export async function checkChatExplorer(page, kit) {
   await visible(row(filed, april));
   await inOrder(
     page,
-    [gear, "Travel", leadTitle, may, otherTitle, "Ideas"],
+    // Organize put the folders first; new chats go above them.
+    [gear, INVOICES.folder, "Travel", "Ideas", leadTitle, may, otherTitle],
     "after a reload",
   );
   await chatRow(leadTitle).click();

@@ -71,14 +71,16 @@ export function InboxButton({
   );
   const mobile = useContext(MobileNavigation);
   const count = pending > 0 ? pending : unread;
+  // Laid over the button, not in it: a number shown in it would have to be
+  // part of its name.
   const badge =
     count > 0 ? (
       <Badge
         aria-hidden="true"
         className={cn(
           `
-            absolute min-w-4 justify-center rounded-full px-1 py-0 tabular-nums
-            ring-2 ring-sidebar
+            pointer-events-none absolute min-w-4 justify-center rounded-full
+            px-1 py-0 tabular-nums ring-2 ring-sidebar
           `,
           mobile
             ? "-top-3 left-4"
@@ -107,22 +109,24 @@ export function InboxButton({
   return (
     <Tooltip label="Open Inbox" align="start">
       {(trigger) => (
-        <Button
-          {...trigger}
-          size="icon"
-          variant="ghost"
-          aria-label="Open Inbox"
-          aria-describedby={status}
-          aria-current={active ? "page" : undefined}
-          className={cn("relative", active && "bg-selected text-foreground")}
-          onClick={onOpen}
-        >
-          <Bell aria-hidden="true" className="size-4" />
+        <>
+          <Button
+            {...trigger}
+            size="icon"
+            variant="ghost"
+            aria-label="Open Inbox"
+            aria-describedby={status}
+            aria-current={active ? "page" : undefined}
+            className={cn(active && "bg-selected text-foreground")}
+            onClick={onOpen}
+          >
+            <Bell aria-hidden="true" className="size-4" />
+          </Button>
           <span id={status} className="sr-only">
             {counts}
           </span>
           {badge}
-        </Button>
+        </>
       )}
     </Tooltip>
   );

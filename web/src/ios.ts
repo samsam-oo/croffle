@@ -6,6 +6,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { keepsPreferences } from "./preferences";
+
 /** Whether this page runs in the iOS app. */
 export function inIosApp(): boolean {
   return document.documentElement.dataset["croffleIos"] === "true";
@@ -28,13 +30,36 @@ export function haptic(
 /** The theme last handed to the app, unless it refused it. */
 let sentDark: boolean | null = null;
 
+/** The system's theme before the app was first given one. */
+let system: "light" | "dark" | null = null;
+
 /**
- * Gives the app's own surfaces, the area behind the page and the keyboard,
- * the page's theme. Sent only when it changes; one the app did not take is
- * sent again with the next call.
+ * The system's theme as last seen in an iOS app that keeps no preferences.
+ * Once given a theme, it shows the page that one as the system's and cannot
+ * go back until it is closed. Null while the page itself can tell.
  */
-export function syncTheme(dark: boolean): void {
-  if (!inIosApp() || dark === sentDark) return;
+export function systemBeforeApp(): "light" | "dark" | null {
+  return system;
+}
+
+/**
+ * Gives the surfaces of an iOS app that keeps no preferences, the area behind
+ * the page and the keyboard, the page's theme; the others follow the choice
+ * they keep. Until the first Light or Dark the app follows the system by
+ * itself. Sent only when it changes; one the app did not take is sent again
+ * with the next call.
+ */
+export function syncTheme(
+  choice: "light" | "dark" | "system",
+  theme: "light" | "dark",
+): void {
+  if (!inIosApp() || keepsPreferences()) return;
+  if (choice === "system" && system === null) return;
+  const dark = theme === "dark";
+  if (dark === sentDark) return;
+  system ??= window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
   sentDark = dark;
   invoke("ios_theme", { dark }).catch(() => {
     if (sentDark === dark) sentDark = null;

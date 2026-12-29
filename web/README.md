@@ -64,9 +64,9 @@ position without losing the Inbox return path or message target
 At 64rem and up, Settings stays a dialog
 ([ADR 0202](../docs/adr/0202-mobile-tabs-and-new-chat.md), proposed).
 
-Without a saved Compact Mode choice, the browser shows message previews
-below 64rem and compact rows at 64rem and up
-([ADR 0200](../docs/adr/0200-mobile-messenger-navigation.md), proposed).
+Without a saved Compact Mode choice, the chat list shows message previews at
+every width ([ADR 0300](../docs/adr/0300-calm-floating-chat-layout.md),
+proposed).
 On wide screens the friends icon beside Settings opens **Friends**
 (`/chats/people`) in the main pane. **Add friend** opens a dialog with
 **Username or friend link** and **Send request**. Use `mina` or `@mina`

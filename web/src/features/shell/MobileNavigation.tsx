@@ -87,32 +87,38 @@ export function NavigationButton({
 }) {
   const status = useId();
   return (
-    <Button
-      variant="ghost"
-      aria-label={label}
-      aria-current={current ? "page" : undefined}
-      aria-describedby={description ? status : undefined}
-      className={cn(
-        `
-          group/tab min-w-0 px-0 py-4
-          hover:bg-transparent
-          focus-visible:inset-ring-2 focus-visible:inset-ring-ring
-          focus-visible:outline-hidden
-          active:bg-transparent
-        `,
-        current && "text-foreground",
-      )}
-      {...props}
-      onClick={(event) => {
-        selectionFeedback();
-        onClick?.(event);
-      }}
-    >
-      <span className="relative flex">
+    <span className="relative grid min-w-0">
+      <Button
+        variant="ghost"
+        aria-label={label}
+        aria-current={current ? "page" : undefined}
+        aria-describedby={description ? status : undefined}
+        className={cn(
+          `
+            group/tab min-w-0 px-0 py-4
+            hover:bg-transparent
+            focus-visible:inset-ring-2 focus-visible:inset-ring-ring
+            focus-visible:outline-hidden
+            active:bg-transparent
+          `,
+          current && "text-foreground",
+        )}
+        {...props}
+        onClick={(event) => {
+          selectionFeedback();
+          onClick?.(event);
+        }}
+      >
         <NavigationIcon icon={Icon} current={current} />
+      </Button>
+      {/* Over the icon, not in the button: a number shown in it would have to
+          be part of its name. */}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 m-auto h-6 w-6"
+      >
         {indicator === "waiting" ? (
           <span
-            aria-hidden="true"
             className="
               absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-waiting
               ring-2 ring-sidebar
@@ -123,7 +129,6 @@ export function NavigationButton({
           indicator
         ) : indicator > 0 ? (
           <Badge
-            aria-hidden="true"
             className="
               absolute -top-2 left-4 min-w-4 justify-center rounded-full
               bg-warning px-1 py-0 text-warning-foreground tabular-nums ring-2
@@ -139,6 +144,6 @@ export function NavigationButton({
           {description}
         </span>
       ) : null}
-    </Button>
+    </span>
   );
 }

@@ -154,8 +154,8 @@ interface Setup {
 }
 
 /**
- * What the message field offers while no account is signed in at all: the
- * place in Settings to do it, as tall as the choices that take its place.
+ * What the chat offers while no account is signed in at all: the place in
+ * Settings to do it, as tall as the choices that take its place.
  */
 function SignInLink() {
   return (
@@ -171,7 +171,8 @@ function SignInLink() {
         className="
           max-w-full min-w-0 shrink rounded-full px-2 text-base
           whitespace-normal
-          lg:text-sm
+          lg:gap-2 lg:px-3 lg:text-xs lg:whitespace-nowrap lg:text-foreground
+          lg:hover:bg-secondary
         "
         onClick={() => {
           navigate("settings", "ai-accounts");
@@ -200,9 +201,10 @@ export interface ChatAiParts {
    */
   readonly dialogs: ReactNode;
   /**
-   * Account, model, effort, and Fast under the message field once a
-   * signed-in account answers the bot, else the way to set that up: "Select
-   * model", or without any signed-in account the sign-in in Settings. Null
+   * Account, model, effort, and Fast, for the pill in the chat header or, on
+   * mobile, the row under the message field, once a signed-in account
+   * answers the bot, else the way to set that up: "Select model", or
+   * without any signed-in account the sign-in in Settings. Null
    * while the bot's AI is not loaded, and in a group whose bot has an
    * account to answer with.
    */
@@ -212,8 +214,8 @@ export interface ChatAiParts {
 }
 
 /**
- * The AI of one bot's chat: the per-chat account, model, effort, and Fast
- * under the message field, with sign-in through the shared login dialog.
+ * The AI of one bot's chat: the per-chat account, model, effort, and Fast,
+ * with sign-in through the shared login dialog.
  * What is picked or signed in there is never saved as the bot's choice: it
  * applies to this chat only. Only while no signed-in account answers the bot
  * does the same place set its default, for all its chats, and only when the
@@ -278,7 +280,10 @@ export function useChatAi({
         active instanceof HTMLElement && active !== document.body
           ? {
               element: active,
-              field: active.closest("form")?.querySelector("textarea") ?? null,
+              field:
+                active
+                  .closest("section")
+                  ?.querySelector<HTMLElement>("[data-chat-composer]") ?? null,
             }
           : null;
       return;

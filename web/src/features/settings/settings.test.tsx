@@ -1105,8 +1105,10 @@ describe("settings pages", () => {
     ).toHaveAttribute("aria-current", "page");
     let light = within(page).getByRole("button", { name: "Light" });
     let dark = within(page).getByRole("button", { name: "Dark" });
-    expect(within(page).queryByRole("button", { name: "System" })).toBeNull();
-    expect(light).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(page).getByRole("button", { name: "System" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(light).toHaveAttribute("aria-pressed", "false");
     expect(dark).toHaveAttribute("aria-pressed", "false");
 
     await user.click(dark);

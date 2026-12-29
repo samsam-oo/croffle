@@ -41,6 +41,37 @@ export function recipients(chat: ChatRoom, names: ReadonlyMap<number, string>) {
   return { botIds, names: botIds.map((id) => names.get(id) ?? "Unknown bot") };
 }
 
+/** How a list shows a chat: `heading` first, then `aside`, dimmed. */
+export interface ChatLabel {
+  readonly heading: string;
+  readonly aside?: string;
+}
+
+/**
+ * A chat with one bot goes by the bot, and its own title follows only where
+ * it says more than the default. A group goes by its title, then its bots.
+ */
+export function chatLabel(
+  chat: ChatRoom,
+  names: ReadonlyMap<number, string>,
+): ChatLabel {
+  const bots = recipients(chat, names).names.join(", ");
+  if (chat.members.length > 0) return { heading: chat.title, aside: bots };
+  return chat.title === PRIMARY_TITLE
+    ? { heading: bots }
+    : { heading: bots, aside: chat.title };
+}
+
+/** The chat's own title, or its bot where that is still the default. */
+export function chatTitle(
+  chat: ChatRoom,
+  names: ReadonlyMap<number, string>,
+): string {
+  return chat.members.length === 0 && chat.title === PRIMARY_TITLE
+    ? (names.get(chat.botId) ?? "Unknown bot")
+    : chat.title;
+}
+
 /**
  * Whether `chat` is a bot's automatic primary chat that nobody used or
  * changed: still titled "General", loose, unpinned, and without any
@@ -140,6 +171,8 @@ export interface Explorer {
   readonly chats: ReadonlyMap<number, ChatRoom>;
   /** Visible shared threads by their private IDs in the tree. */
   readonly rooms: ReadonlyMap<number, SharedThread>;
+  /** What an item shown here is called, else null. */
+  readonly titleOf: (item: ChatRoot) => string | null;
   /** The items of a section in the shared order. */
   readonly items: (section: Section) => readonly ChatRoot[];
   /** Where an item shows; null when it does not. */
@@ -242,10 +275,17 @@ export function explore(
       busy.set(id, state);
     }
   }
+  const names = new Map(bots.map((bot) => [bot.id, bot.name]));
   return {
     folders,
     chats,
     rooms,
+    titleOf: ({ kind, id }) => {
+      if (kind !== "chat")
+        return (kind === "room" ? rooms : folders).get(id)?.title ?? null;
+      const chat = chats.get(id);
+      return chat === undefined ? null : chatTitle(chat, names);
+    },
     items: (section) => sections.get(section) ?? NONE,
     sectionOf,
     canMoveFolder: (id, parentId) => canMoveFolder(tree.folders, id, parentId),

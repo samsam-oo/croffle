@@ -226,7 +226,7 @@ function emptyMessage(mode: Mode, term: string, hasHistory: boolean) {
   return "No chats yet";
 }
 
-/** The toolbar keeps its closed height. Only the field's surface grows over the panes. */
+/** The rail's first row keeps its closed height. Only the field's surface grows over the panes. */
 export function WorkspaceSearch({
   searchRef,
   find,
@@ -295,7 +295,7 @@ export function WorkspaceSearch({
     endedAt: Number.NEGATIVE_INFINITY,
   });
 
-  // Only scroll the results, never the toolbar or the workspace underneath.
+  // Only scroll the results, never the rail or the workspace underneath.
   useLayoutEffect(() => {
     const box = list.current;
     if (!box) return;
@@ -371,9 +371,8 @@ export function WorkspaceSearch({
   return (
     <div
       className="
-        relative h-8 min-w-0 flex-1 workspace-search-anchor
+        group/search relative h-8 min-w-0 flex-1 workspace-search-anchor
         pointer-coarse:h-11
-        in-titlebar:frame-control
       "
     >
       <div
@@ -458,9 +457,9 @@ export function WorkspaceSearch({
                     focus-visible:bg-transparent focus-visible:outline-none
                   `
                   : `
-                    bg-sidebar-raised pr-16 pl-8 shadow-sm
-                    pointer-coarse:pr-3
-                    in-titlebar:frame-control
+                    rounded-full bg-sidebar-raised pr-3 pl-8
+                    group-hover/search:pr-16
+                    pointer-coarse:pr-0
                   `,
               )}
             />
@@ -504,8 +503,9 @@ export function WorkspaceSearch({
               <kbd
                 aria-hidden="true"
                 className="
-                  pointer-events-none absolute right-4 font-sans text-xs
+                  pointer-events-none absolute right-3 hidden font-sans text-xs
                   text-muted-foreground
+                  group-hover/search:block
                   pointer-coarse:hidden
                 "
               >

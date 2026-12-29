@@ -302,12 +302,7 @@ export function MessageField({
 
   return (
     <>
-      <div
-        className="
-          flex min-w-0 flex-1 items-end gap-1
-          lg:gap-2
-        "
-      >
+      <div className="flex min-w-0 flex-1 items-end gap-1">
         <div className="relative flex min-w-0 flex-1">
           {mentions && question !== undefined ? (
             <MentionBackdrop
@@ -437,8 +432,10 @@ export function MessageField({
           className={cn(
             confirmation === undefined &&
               `
-                mb-1
-                pointer-coarse:mb-0
+                disabled:bg-foreground/10 disabled:text-muted-foreground
+                disabled:opacity-100
+                max-lg:mb-1
+                max-lg:pointer-coarse:mb-0
               `,
           )}
           onMouseDown={(event) => {

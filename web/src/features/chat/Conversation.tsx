@@ -27,6 +27,7 @@ import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { ChatModels } from "../ai/ChatAiModel";
 import {
   isPendingId,
+  PRIMARY_TITLE,
   useLive,
   type Bot,
   type ChatEvent,
@@ -67,16 +68,20 @@ import { AskSummary } from "./asking/AskSummary";
 import type { AskRequest, Submission } from "./asking/types";
 import type { AskingView } from "./asking/useAsking";
 import { AutomationNote } from "./AutomationNote";
+import { bubble } from "./bubble";
 import {
   ChatDetails,
   DetailList,
   DetailMember,
   useChatDetails,
 } from "./ChatDetails";
+import { ChatHeader, HeadingPill, LogEdges } from "./ChatHeader";
 import { Composer, type ComposerHandle } from "./Composer";
 import { DayDivider } from "./DayDivider";
+import { answering, ChatGuests } from "./guests";
 import { dayBreaks, dayKey } from "./days";
 import { Kept, KeptList } from "./kept";
+import { Lane } from "./Lane";
 import { messageAt } from "./linked";
 import {
   addresseesOf,
@@ -205,13 +210,23 @@ function nearStart(
   return element.scrollTop - runwayHeight(runway) < edge;
 }
 
-/** Scrolls `entry` to the middle, or to its start when taller than the view. */
+/** How much of the view's top lies under the chat's header, in pixels. */
+function covered(scroller: HTMLElement): number {
+  return Number.parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+}
+
+/**
+ * Scrolls `entry` to the middle of the view below the header, or to its start
+ * when taller than that.
+ */
 function center(scroller: HTMLElement, entry: Element) {
   const { top, height } = entry.getBoundingClientRect();
+  const start = covered(scroller);
   scroller.scrollTop +=
     top -
     scroller.getBoundingClientRect().top -
-    Math.max(0, (scroller.clientHeight - height) / 2);
+    start -
+    Math.max(0, (scroller.clientHeight - start - height) / 2);
 }
 
 /**
@@ -324,7 +339,14 @@ function StatusLine({ status }: { readonly status: ActivityState }) {
         aria-hidden="true"
         className={cn("h-2 w-2 shrink-0 rounded-full", status.dot)}
       />
-      <span className="truncate">{status.label}</span>
+      <span
+        className="
+          header-label truncate
+          chat-narrow:sr-only
+        "
+      >
+        {status.label}
+      </span>
     </span>
   );
 }
@@ -645,18 +667,24 @@ const Entry = memo(function Entry({
             `
               flex gap-2 pr-8
               sm:gap-3 sm:pr-24
+              lg:gap-2 lg:pr-10
             `,
             start && (prompted ? "mt-1" : "mt-4"),
-            start && !prompted && "sm:mt-6",
+            start && !prompted && "sm:max-lg:mt-6",
           )}
         >
-          <Arrival
+          <Lane
+            named={named}
             arriving={arriving}
-            effect="fade"
-            className="w-8 shrink-0 pt-1"
+            className="
+              pt-1
+              lg:pt-0
+            "
           >
-            {start ? <BotAvatar name={by.name} botId={by.id} /> : null}
-          </Arrival>
+            {start ? (
+              <BotAvatar name={by.name} botId={by.id} size="thread" />
+            ) : null}
+          </Lane>
           <Arrival
             arriving={arriving}
             className="flex min-w-0 flex-1 flex-col items-start gap-1"
@@ -685,18 +713,7 @@ const Entry = memo(function Entry({
                 participants={participants}
                 linked={linked}
                 onQuickActions={openActions}
-                className={cn(
-                  `
-                    max-w-full rounded-2xl bg-bubble-other px-3 py-2 text-lg
-                    leading-normal wrap-break-word whitespace-pre-wrap
-                    text-foreground
-                    sm:text-base
-                    lg:px-4
-                  `,
-                  // Bubbles of one group meet with tighter corners.
-                  start ? "max-lg:rounded-tl-md" : "rounded-tl-md",
-                  end ? null : "rounded-bl-md",
-                )}
+                className={cn(bubble(false, end))}
               />
             ) : null}
             {(original || end) && time !== undefined ? (
@@ -706,7 +723,7 @@ const Entry = memo(function Entry({
         </li>
       );
     }
-    // Everything else sits in the bot's lane, past the avatar column. A tool
+    // Everything else sits in the bot's lane, past the avatars' (Lane). A tool
     // call that opens the bot's messages shows who speaks, as a reply does.
     case "tool": {
       const by = speaker(item.botId);
@@ -719,28 +736,33 @@ const Entry = memo(function Entry({
             `
               flex gap-2
               sm:gap-3 sm:pr-24
+              lg:gap-2 lg:pr-10
             `,
             start && (prompted ? "mt-1" : "mt-4"),
-            start && !prompted && "sm:mt-6",
+            start && !prompted && "sm:max-lg:mt-6",
           )}
         >
           {/* Beside the name where one shows, else centered on the calls'
               line. */}
-          <Arrival
+          <Lane
+            named={named}
             arriving={arriving}
-            effect="fade"
             className={cn(
-              "w-8 shrink-0",
               named
-                ? "pt-1"
+                ? `
+                  pt-1
+                  lg:pt-0
+                `
                 : `
                   flex h-8 items-center
                   pointer-coarse:h-11
                 `,
             )}
           >
-            {start ? <BotAvatar name={by.name} botId={by.id} /> : null}
-          </Arrival>
+            {start ? (
+              <BotAvatar name={by.name} botId={by.id} size="thread" />
+            ) : null}
+          </Lane>
           {/* A group of calls never moves as it first shows. */}
           <Arrival
             arriving={arriving}
@@ -771,10 +793,12 @@ const Entry = memo(function Entry({
         <li
           className="
             mt-4 flex gap-2
-            sm:mt-6 sm:gap-3 sm:pr-12
+            sm:gap-3 sm:pr-12
+            sm:max-lg:mt-6
+            lg:gap-2 lg:pr-10
           "
         >
-          <span aria-hidden="true" className="w-8 shrink-0" />
+          <Lane named={group} />
           <Arrival arriving={arriving} className="flex min-w-0 flex-1 flex-col">
             <ApprovalCard
               approval={item}
@@ -790,10 +814,12 @@ const Entry = memo(function Entry({
         <li
           className="
             mt-4 flex gap-2 pr-8
-            sm:mt-6 sm:gap-3 sm:pr-24
+            sm:gap-3 sm:pr-24
+            sm:max-lg:mt-6
+            lg:gap-2 lg:pr-10
           "
         >
-          <span aria-hidden="true" className="w-8 shrink-0" />
+          <Lane named={group} />
           <Arrival
             arriving={arriving}
             className="flex min-w-0 flex-1 flex-col items-start"
@@ -812,9 +838,10 @@ const Entry = memo(function Entry({
           className="
             mt-2 flex gap-2 pr-8
             sm:gap-3 sm:pr-24
+            lg:gap-2 lg:pr-10
           "
         >
-          <span aria-hidden="true" className="w-8 shrink-0" />
+          <Lane named={group} />
           <Arrival
             arriving={arriving}
             className="flex min-w-0 flex-1 flex-col items-start"
@@ -830,6 +857,7 @@ const Entry = memo(function Entry({
           text={handoffText(item.kind, item.text, labels)}
           time={time}
           failed={item.replyFailed}
+          group={group}
           linked={linked}
           arriving={arriving}
         />
@@ -839,7 +867,7 @@ const Entry = memo(function Entry({
         <li
           className="
             mt-4 px-4 text-center text-xs wrap-break-word text-muted-foreground
-            sm:mt-6
+            sm:max-lg:mt-6
           "
         >
           <span className="font-mono">{item.kind}</span>
@@ -923,6 +951,7 @@ export function Conversation({
   room,
   drafts,
   histories,
+  guests,
   navigation,
   actions,
   ai,
@@ -945,8 +974,13 @@ export function Conversation({
   readonly histories?: ChatHistories | undefined;
   /** Shown first in the header, such as a way back to the bot list. */
   readonly navigation?: ReactNode;
-  /** Shown last in the header, such as the screen of this chat. */
-  readonly actions?: ReactNode;
+  /** The guests seen in each chat, kept above the chat likewise. */
+  readonly guests?: ChatGuests | undefined;
+  /**
+   * Shown last in the header, such as the screen of this chat, for the IDs of
+   * the guests that answer or have answered here.
+   */
+  readonly actions?: ((guests: readonly number[]) => ReactNode) | undefined;
   /** The engine's AI state; without it the chat shows no AI controls. */
   readonly ai?: AiView;
   /** This page's per-chat model picks, kept above the chat so they outlive it. */
@@ -1305,6 +1339,26 @@ export function Conversation({
       ),
     [openAsks, bot.sessionId],
   );
+  // The other bots that answer here, or ask from a turn no longer loaded.
+  // The same list until there is another one, so no event draws `actions`
+  // again by itself.
+  const [ownGuests] = useState(() => new ChatGuests());
+  const visitors = guests ?? ownGuests;
+  const answered = useMemo(
+    () =>
+      visitors.add(
+        bot.sessionId,
+        [
+          ...answering(loaded),
+          ...answering(live),
+          ...asks.map(({ bot_id: id }) => Number(id)),
+        ].filter(
+          (id) => id !== 0 && id !== bot.id && members?.includes(id) !== true,
+        ),
+      ),
+    [visitors, bot.sessionId, bot.id, members, loaded, live, asks],
+  );
+  const headerActions = useMemo(() => actions?.(answered), [actions, answered]);
   const asksShown = !history.newer;
   /** The newest screenshot of the bot that asks about its screen. */
   const screenOf = ({ bot_id: id, prompt }: AskRequest): string | undefined =>
@@ -1360,22 +1414,22 @@ export function Conversation({
     engine.tail !== null &&
     seeking !== "loading" &&
     expecting === null;
-  // The bot the draft is to, as the composer reads it: in a group, the
-  // participant it mentions, else the lead. Its AI is the one to set up.
+  // The bot the draft is to, as the composer reads it: the one it mentions
+  // first, else the chat's own or lead. Its AI is the one to set up; null
+  // while several are to answer, each with its own.
   const [addressed, setAddressed] = useState<{
     readonly sessionId: bigint;
-    readonly id: number;
+    readonly id: number | null;
   } | null>(null);
   const address = useCallback(
-    (id: number) => {
+    (id: number | null) => {
       setAddressed({ sessionId: bot.sessionId, id });
     },
     [bot.sessionId],
   );
-  const target =
-    group && addressed?.sessionId === bot.sessionId
-      ? speaker(BigInt(addressed.id))
-      : bot;
+  const recipient =
+    addressed?.sessionId === bot.sessionId ? addressed.id : bot.id;
+  const target = recipient === null ? bot : speaker(BigInt(recipient));
   const chatAi = useChatAi({
     engineKey: engine.key,
     bot: target,
@@ -1848,7 +1902,8 @@ export function Conversation({
       if (card !== null) {
         const above =
           card.getBoundingClientRect().top -
-          element.getBoundingClientRect().top;
+          element.getBoundingClientRect().top -
+          covered(element);
         if (above < 0) {
           element.scrollTop += above;
           following.current = nearEnd(element);
@@ -2066,7 +2121,15 @@ export function Conversation({
       <Button
         variant="ghost"
         size="sm"
-        className="shrink-0 self-center rounded-full"
+        className={cn(
+          "shrink-0 self-center rounded-full",
+          // Over a short log, not in it, so below the header by itself.
+          short &&
+            `
+              lg:mt-12
+              chat-narrow:mt-20
+            `,
+        )}
         disabled={history.loading !== null}
         onClick={() => {
           step("older");
@@ -2076,161 +2139,151 @@ export function Conversation({
       </Button>
     ) : null;
 
+  const showProfile = (opener: HTMLButtonElement) => {
+    opener.focus({ preventScroll: true });
+    profiles?.show(bot.id);
+  };
+  const pillStatus = status ? (
+    <span className="flex shrink-0 text-xs font-normal text-muted-foreground">
+      <StatusLine status={status} />
+    </span>
+  ) : null;
+  const profileHint = "Open profile for";
+  // The bot's name already stands for the chat it came with.
+  const ownTitle = room === undefined || title === PRIMARY_TITLE ? null : title;
   const chat = (
     <section
       ref={paneRef}
       aria-hidden={details.open || undefined}
       aria-labelledby={headingId}
-      className="flex min-h-0 flex-1 flex-col bg-background chat-pane"
+      className="relative flex min-h-0 flex-1 flex-col bg-background chat-pane"
     >
-      {/* Framed chats get py-3 around a 40px row. On macOS the space
-          reserved for dragging the window replaces the top padding. */}
-      <div
-        className="
-          shrink-0
-          lg:titlebar-pt-3 lg:pr-6 lg:pb-3 lg:pl-5
-        "
+      <ChatHeader
+        navigation={navigation}
+        model={wide && recipient !== null ? chatAi.model : null}
+        actions={headerActions}
       >
-        <header
+        <h2
+          id={headingId}
+          aria-label={group ? title : bot.name}
           className="
-            flex items-center
-            max-lg:pane-header
-            lg:min-h-10 lg:gap-3
+            min-w-0
+            max-lg:flex-1
+            lg:pointer-events-auto lg:flex
           "
         >
-          {navigation}
-          {participants === undefined ? (
-            <h2 id={headingId} aria-label={bot.name} className="min-w-0 flex-1">
-              <Button
-                variant="ghost"
-                aria-haspopup="dialog"
+          {wide ? (
+            participants === undefined ? (
+              <HeadingPill
+                hint={profileHint}
+                popup
                 disabled={!profiles?.online}
-                onClick={(event) => {
-                  event.currentTarget.focus({ preventScroll: true });
-                  profiles?.show(bot.id);
-                }}
-                className="
-                  -mx-1 max-w-full gap-2 rounded-xl px-1 text-left
-                  text-foreground
-                  disabled:opacity-100
-                  sm:gap-3
-                "
-              >
-                <span className="sr-only">Open profile for</span>{" "}
-                <HeadingLines
-                  avatar={
-                    <BotAvatar name={bot.name} botId={bot.id} size="header" />
-                  }
-                  title={
-                    <span className="flex items-center gap-1">
-                      <span className="truncate text-lg font-semibold">
-                        {bot.name}
-                      </span>
-                      <ChevronDown
-                        aria-hidden="true"
-                        className="size-4 shrink-0 text-muted-foreground"
-                      />
-                    </span>
-                  }
-                  subtitle={
-                    room === undefined ? null : (
-                      <span className="truncate">{title}</span>
-                    )
-                  }
-                  status={status}
-                />
-              </Button>
-            </h2>
-          ) : !wide ? (
-            <h2 id={headingId} aria-label={title} className="min-w-0 flex-1">
-              <Button
-                variant="ghost"
+                onClick={showProfile}
+                avatar={
+                  <BotAvatar name={bot.name} botId={bot.id} size="header" />
+                }
+                title={bot.name}
+                detail={ownTitle}
+                status={pillStatus}
+              />
+            ) : (
+              <HeadingPill
                 ref={trigger}
+                opens="Chat details"
                 onClick={details.show}
-                className="
-                  -mx-1 max-w-full gap-2 rounded-xl px-1 text-left
-                  text-foreground
-                  sm:gap-3
-                "
-              >
-                <HeadingLines
-                  avatar={
-                    <span
-                      className="
-                        flex items-center justify-center
-                        max-sm:h-8 max-sm:w-8
-                        max-sm:*:scale-80
-                      "
-                    >
-                      {groupAvatar}
+                avatar={
+                  <ChatAvatar
+                    names={participants.map(
+                      ({ name }) => name || "Unknown bot",
+                    )}
+                    botIds={participants.map(({ id }) => id)}
+                  />
+                }
+                title={title}
+                detail={participants.map(({ label }) => label).join(", ")}
+                status={pillStatus}
+              />
+            )
+          ) : participants === undefined ? (
+            <Button
+              variant="ghost"
+              aria-haspopup="dialog"
+              disabled={!profiles?.online}
+              onClick={(event) => {
+                showProfile(event.currentTarget);
+              }}
+              className="
+                -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
+                disabled:opacity-100
+                sm:gap-3
+              "
+            >
+              <span className="sr-only">{profileHint}</span>{" "}
+              <HeadingLines
+                avatar={
+                  <BotAvatar name={bot.name} botId={bot.id} size="header" />
+                }
+                title={
+                  <span className="flex items-center gap-1">
+                    <span className="truncate text-lg font-semibold">
+                      {bot.name}
                     </span>
-                  }
-                  title={
-                    <bdi className="truncate text-lg font-semibold">
-                      {title}
-                    </bdi>
-                  }
-                  subtitle={
-                    <>
-                      {participants.length} bots
-                      <ChevronRight
-                        aria-hidden="true"
-                        className="size-4 shrink-0"
-                      />
-                    </>
-                  }
-                  status={status}
-                />{" "}
-                <span className="sr-only">Chat details</span>
-              </Button>
-            </h2>
-          ) : (
-            <>
-              {groupAvatar}
-              <div className="flex min-w-0 flex-1 flex-col">
-                <h2 id={headingId} aria-label={title}>
-                  <Button
-                    variant="ghost"
-                    ref={trigger}
-                    onClick={details.show}
-                    size="sm"
-                    className="-mx-1 max-w-full px-1 text-foreground"
-                  >
-                    <bdi className="truncate text-lg font-semibold">
-                      {title}
-                    </bdi>
-                    <ChevronRight
+                    <ChevronDown
                       aria-hidden="true"
                       className="size-4 shrink-0 text-muted-foreground"
-                    />{" "}
-                    <span className="sr-only">Chat details</span>
-                  </Button>
-                </h2>
-                <div
-                  className="
-                    flex min-w-0 items-center gap-x-2 text-xs
-                    text-muted-foreground
-                  "
-                >
-                  <ul
-                    aria-label="Participants"
-                    className="flex min-w-0 gap-2 overflow-hidden"
+                    />
+                  </span>
+                }
+                subtitle={
+                  ownTitle === null ? null : (
+                    <span className="truncate">{ownTitle}</span>
+                  )
+                }
+                status={status}
+              />
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              ref={trigger}
+              onClick={details.show}
+              className="
+                -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
+                cut-background
+                sm:gap-3
+              "
+            >
+              <HeadingLines
+                avatar={
+                  <span
+                    className="
+                      flex items-center justify-center
+                      max-sm:h-8 max-sm:w-8
+                      max-sm:*:scale-80
+                    "
                   >
-                    {participants.map((participant) => (
-                      <li key={participant.id} className="min-w-0 truncate">
-                        {participant.label}
-                        {participant.id === bot.id ? " (lead)" : null}
-                      </li>
-                    ))}
-                  </ul>
-                  {status && <StatusLine status={status} />}
-                </div>
-              </div>
-            </>
+                    {groupAvatar}
+                  </span>
+                }
+                title={
+                  <bdi className="truncate text-lg font-semibold">{title}</bdi>
+                }
+                subtitle={
+                  <>
+                    {participants.length} bots
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="size-4 shrink-0"
+                    />
+                  </>
+                }
+                status={status}
+              />{" "}
+              <span className="sr-only">Chat details</span>
+            </Button>
           )}
-          {actions}
-        </header>
-      </div>
+        </h2>
+      </ChatHeader>
       {/* The AI's sign-in portals out; it stays out of the header. */}
       {chatAi.dialogs}
       {/* The room between the header and the composer, which keeps its full
@@ -2344,10 +2397,11 @@ export function Conversation({
               pageAtEdge(element);
             }}
             className="
-              relative flex min-h-0 flex-1 flex-col overflow-y-auto
-              overscroll-contain px-3
-              focus-visible:inset-ring-2 focus-visible:inset-ring-ring
+              peer relative flex min-h-0 flex-1 log-clear flex-col
+              overflow-y-auto overscroll-contain px-3
               focus-visible:outline-none
+              max-lg:focus-visible:inset-ring-2
+              max-lg:focus-visible:inset-ring-ring
               sm:px-6
             "
           >
@@ -2379,9 +2433,9 @@ export function Conversation({
               className="
                 mx-auto flex w-full thread-width flex-1 flex-col overflow-y-clip
                 py-3
-                lg:py-6
+                lg:log-clear-start lg:pb-8
                 sm:max-lg:pointer-coarse:pb-1
-                sm:pointer-fine:py-6
+                sm:max-lg:pointer-fine:py-6
               "
             >
               {blank ? (
@@ -2411,7 +2465,8 @@ export function Conversation({
                             <span
                               className="
                                 absolute -top-3 -right-5 flex gap-1 rounded-full
-                                rounded-bl-sm bg-muted px-2 py-2 shadow-sm
+                                rounded-bl-sm bg-bubble-other px-2 py-2
+                                shadow-sm
                               "
                             >
                               {[0, 1, 2].map((dot) => (
@@ -2426,14 +2481,11 @@ export function Conversation({
                             </span>
                           </>
                         ) : (
-                          <span className="flex -space-x-2">
+                          <span className="flex gap-2">
                             {participants.slice(0, 3).map((participant) => (
                               <span
                                 key={participant.id}
-                                className="
-                                  flex chat-greeting rounded-full ring-2
-                                  ring-background
-                                "
+                                className="flex chat-greeting"
                               >
                                 <BotAvatar
                                   name={participant.name || "Unknown bot"}
@@ -2500,6 +2552,7 @@ export function Conversation({
                         );
                       }}
                       shown={asksShown}
+                      group={group}
                       arriving={arrivals !== null}
                     />
                   ))}
@@ -2507,7 +2560,8 @@ export function Conversation({
               )}
             </div>
           </div>
-          {loadingMessages ? <MessageSkeleton /> : null}
+          {loadingMessages ? <MessageSkeleton named={group} /> : null}
+          <LogEdges />
           <p role="status" className="sr-only">
             {opening
               ? "Opening the linked message"
@@ -2544,6 +2598,8 @@ export function Conversation({
               className="
                 pointer-events-none absolute inset-x-0 top-2 z-sticky flex
                 flex-wrap justify-center gap-2 px-4
+                lg:top-16
+                chat-narrow:top-24
               "
             >
               {seeking === "failed" || seeking === "missing" ? (
@@ -2706,6 +2762,7 @@ export function Conversation({
         className="
           flex shrink-0 flex-col px-3 pt-2 safe-bottom
           sm:px-6
+          lg:pt-0
         "
       >
         {visible && online && engine.key !== ""
@@ -2732,8 +2789,8 @@ export function Conversation({
           drafts={drafts}
           turn={reply?.turn ?? 0n}
           replies={replies.length}
-          model={chatAi.model}
-          modelRow={models !== undefined && ai !== undefined}
+          model={wide ? null : chatAi.model}
+          modelRow={!wide && models !== undefined && ai !== undefined}
           contextAccounts={
             !group &&
             room !== undefined &&
@@ -2760,7 +2817,7 @@ export function Conversation({
   );
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col chat-container">
       {chat}
       {participants !== undefined ? (
         <ChatDetails

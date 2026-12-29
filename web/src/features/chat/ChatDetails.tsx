@@ -266,23 +266,26 @@ function DetailsPage({
         className="
           sticky top-0 z-sticky flex items-center bg-sidebar
           max-lg:pane-header
-          lg:gap-3 lg:titlebar-pt-3 lg:pr-6 lg:pb-3 lg:pl-5
+          lg:window-drag lg:gap-2 lg:py-2 lg:pr-6 lg:pane-lead
         "
+        data-tauri-drag-region="deep"
       >
         <Button
           ref={back}
           variant="ghost"
           size="icon"
           aria-label="Back to chat"
-          className="
-            max-lg:pane-back
-            lg:-ml-2
-          "
+          className="max-lg:pane-back"
           onClick={onBack}
         >
           <ChevronLeft aria-hidden="true" className="size-5" />
         </Button>
-        <h2 className="flex min-h-10 items-center text-lg font-semibold">
+        <h2
+          className="
+            flex items-center text-lg font-semibold
+            max-lg:min-h-10
+          "
+        >
           Chat details
         </h2>
       </header>

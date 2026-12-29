@@ -13,7 +13,10 @@ import { flushSync } from "react-dom";
 
 import { Badge, Button, cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { bubble } from "../chat/bubble";
+import { LogEdges } from "../chat/ChatHeader";
 import { EndFollower, endOf, nearEnd, pendingScroll } from "../chat/followEnd";
+import { Lane } from "../chat/Lane";
 import { PlainText } from "../chat/PlainText";
 import { reveal } from "../chat/text";
 import { useRouteParam } from "../shell/navigation";
@@ -351,7 +354,8 @@ function Thread({ children }: { readonly children: ReactNode }) {
       <div
         className="
           flex flex-1 flex-col gap-1 py-3
-          sm:py-6
+          sm:max-lg:py-6
+          lg:log-clear-start lg:pb-8
         "
       >
         {children}
@@ -529,237 +533,245 @@ function Timeline({
 
   const { questions, answered } = threads(messages);
   return (
-    <div
-      ref={log}
-      role="log"
-      aria-label={direct ? "Direct messages" : "Room messages"}
-      tabIndex={0}
-      className="
-        flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3
-        focus-visible:inset-ring-2 focus-visible:inset-ring-ring
-        focus-visible:outline-none
-        sm:px-6
-      "
-      onScroll={({ currentTarget }) => {
-        heed(currentTarget);
-      }}
-    >
-      <Thread>
-        {messages.length === 0 && status === "active" ? (
-          <p className="m-auto text-center text-sm text-muted-foreground">
-            No messages yet
-          </p>
-        ) : null}
-        {messages.map((message, index) => {
-          // A batch is appended atomically. Group only its consecutive original
-          // questions; their IDs still anchor separate replies and Inbox links.
-          if (
-            message.batch !== undefined &&
-            messages[index - 1]?.batch === message.batch
-          )
-            return null;
-          const group = [message];
-          if (message.batch !== undefined) {
-            for (let i = index + 1; i < messages.length; i++) {
-              const next = messages[i];
-              if (next?.batch !== message.batch) break;
-              group.push(next);
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={log}
+        role="log"
+        aria-label={direct ? "Direct messages" : "Room messages"}
+        tabIndex={0}
+        className="
+          peer flex min-h-0 flex-1 log-clear flex-col overflow-y-auto
+          overscroll-contain px-3
+          focus-visible:outline-none
+          max-lg:focus-visible:inset-ring-2 max-lg:focus-visible:inset-ring-ring
+          sm:px-6
+        "
+        onScroll={({ currentTarget }) => {
+          heed(currentTarget);
+        }}
+      >
+        <Thread>
+          {messages.length === 0 && status === "active" ? (
+            <p className="m-auto text-center text-sm text-muted-foreground">
+              No messages yet
+            </p>
+          ) : null}
+          {messages.map((message, index) => {
+            // A batch is appended atomically. Group only its consecutive original
+            // questions; their IDs still anchor separate replies and Inbox links.
+            if (
+              message.batch !== undefined &&
+              messages[index - 1]?.batch === message.batch
+            )
+              return null;
+            const group = [message];
+            if (message.batch !== undefined) {
+              for (let i = index + 1; i < messages.length; i++) {
+                const next = messages[i];
+                if (next?.batch !== message.batch) break;
+                group.push(next);
+              }
             }
-          }
-          const linked =
-            target !== null && group.some((item) => item.id === target);
-          const mine = message.author === local.me && !message.via_bot;
-          const start = !sameRun(message, messages[index - 1]);
-          const end = !sameRun(message, messages[index + 1]);
-          const question = questions.get(message.id);
-          const directReply =
-            direct && message.via_bot && message.kind === "reply";
-          const showSender = oneToOne
-            ? !mine && !directReply
-            : !mine || message.target !== null;
-          const owner = mine
-            ? undefined
-            : members.find(({ id }) => id === message.author);
-          const name = owner === undefined ? "" : memberLabel(owner, members);
-          const bot = message.via_bot
-            ? participants.find(
-                (item) =>
-                  item.owner === message.author &&
-                  item.bot.id === message.author_bot,
-              )
-            : undefined;
-          const botName = message.via_bot
-            ? (bot?.label ??
-              roomBotLabel(members, message.author, message.author_bot))
-            : "";
-          const botId =
-            message.via_bot && owner?.left_after !== undefined
-              ? roomBotPhotoId(local, owner.id, message.author_bot)
-              : bot?.botId;
-          const sender = mine
-            ? "You"
-            : message.via_bot
-              ? `Bot ${label(botName)} · ${label(name)}`
-              : label(name);
-          return (
-            <article
-              key={keys.get(message.id) ?? message.id}
-              ref={linked ? post : undefined}
-              tabIndex={linked ? -1 : undefined}
-              aria-label={sender}
-              className={cn(
-                `
-                  flex gap-2 wrap-anywhere
-                  focus:rounded-lg focus:outline-2 focus:outline-ring
-                  sm:gap-3
-                `,
-                start && index > 0 && "mt-3",
-                mine
-                  ? `
-                    pl-8
-                    sm:pl-24
-                  `
-                  : `
-                    pr-8
-                    sm:pr-24
-                  `,
-              )}
-            >
-              {mine ? null : (
-                <div className="w-8 shrink-0 pt-1">
-                  {!start ? null : !message.via_bot ? (
-                    <ProfileAvatar
-                      name={name}
-                      avatar={
-                        peers?.find(({ id }) => id === message.author)
-                          ?.avatar ?? ""
-                      }
-                    />
-                  ) : mentionRef &&
-                    bot &&
-                    message.kind !== "message" &&
-                    (local.local || bot.owner !== local.me) ? (
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="pointer-coarse:-m-2"
-                      aria-label={`Mention ${label(botName)}`}
-                      disabled={busy}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                      }}
-                      onClick={() => {
-                        mentionRef.current?.mention(bot);
-                      }}
-                    >
-                      <BotAvatar name={botName} botId={botId} />
-                    </Button>
-                  ) : (
-                    <BotAvatar name={botName} botId={botId} />
-                  )}
-                </div>
-              )}
-              <div
+            const linked =
+              target !== null && group.some((item) => item.id === target);
+            const mine = message.author === local.me && !message.via_bot;
+            const start = !sameRun(message, messages[index - 1]);
+            const end = !sameRun(message, messages[index + 1]);
+            const question = questions.get(message.id);
+            const directReply =
+              direct && message.via_bot && message.kind === "reply";
+            const showSender = oneToOne
+              ? !mine && !directReply
+              : !mine || message.target !== null;
+            const owner = mine
+              ? undefined
+              : members.find(({ id }) => id === message.author);
+            const name = owner === undefined ? "" : memberLabel(owner, members);
+            const bot = message.via_bot
+              ? participants.find(
+                  (item) =>
+                    item.owner === message.author &&
+                    item.bot.id === message.author_bot,
+                )
+              : undefined;
+            const botName = message.via_bot
+              ? (bot?.label ??
+                roomBotLabel(members, message.author, message.author_bot))
+              : "";
+            const botId =
+              message.via_bot && owner?.left_after !== undefined
+                ? roomBotPhotoId(local, owner.id, message.author_bot)
+                : bot?.botId;
+            const sender = mine
+              ? "You"
+              : message.via_bot
+                ? `Bot ${label(botName)} · ${label(name)}`
+                : label(name);
+            return (
+              <article
+                key={keys.get(message.id) ?? message.id}
+                ref={linked ? post : undefined}
+                tabIndex={linked ? -1 : undefined}
+                aria-label={sender}
                 className={cn(
-                  "flex min-w-0 flex-1 flex-col gap-1",
-                  mine ? "items-end" : "items-start",
+                  `
+                    flex gap-2 wrap-anywhere
+                    focus:rounded-lg focus:outline-2 focus:outline-ring
+                    sm:gap-3
+                    lg:gap-2
+                  `,
+                  start && index > 0 && "mt-3",
+                  mine
+                    ? `
+                      pl-8
+                      sm:pl-24
+                    `
+                    : `
+                      pr-8
+                      sm:pr-24
+                      lg:pr-10
+                    `,
                 )}
               >
-                {start && showSender ? (
-                  <p className="px-1 text-xs font-medium text-muted-foreground">
-                    {mine ? null : message.via_bot ? (
-                      <Speaker
-                        local={local}
-                        author={message.author}
-                        bot
-                        botId={message.author_bot}
-                        badge
-                      />
-                    ) : (
-                      <bdi>
-                        <PostText text={name} strict />
-                      </bdi>
-                    )}
-                    {oneToOne || message.target === null ? null : (
-                      <>
-                        {mine ? "To " : " → "}
-                        {group.map((item, position) =>
-                          item.target === null ? null : (
-                            <span key={item.id}>
-                              {position === 0 ? null : ", "}
-                              <Speaker
-                                local={local}
-                                author={item.target}
-                                bot
-                                botId={item.target_bot}
-                              />
-                            </span>
-                          ),
-                        )}
-                      </>
-                    )}
-                  </p>
-                ) : null}
-                {question !== undefined &&
-                message.reply_to !== null &&
-                !(directReply && question === messages[index - 1]) ? (
-                  <blockquote
+                {mine ? null : (
+                  <Lane
+                    named={!oneToOne}
                     className="
-                      max-w-full rounded-lg bg-surface-raised px-2 py-1 text-sm
-                      whitespace-pre-wrap text-muted-foreground
+                      pt-1
+                      lg:pt-0
                     "
                   >
-                    <Speaker
-                      local={local}
-                      author={question.author}
-                      bot={question.via_bot}
-                      botId={question.author_bot}
-                    />{" "}
-                    asked: <PostText text={question.text} />
-                  </blockquote>
-                ) : null}
-                <p
-                  data-post={mine ? index : undefined}
+                    {!start ? null : !message.via_bot ? (
+                      <ProfileAvatar
+                        size="thread"
+                        name={name}
+                        avatar={
+                          peers?.find(({ id }) => id === message.author)
+                            ?.avatar ?? ""
+                        }
+                      />
+                    ) : mentionRef &&
+                      bot &&
+                      message.kind !== "message" &&
+                      (local.local || bot.owner !== local.me) ? (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="
+                          pointer-coarse:-m-2
+                          lg:pointer-coarse:-m-3
+                          lg:pointer-fine:-m-1
+                        "
+                        aria-label={`Mention ${label(botName)}`}
+                        disabled={busy}
+                        onMouseDown={(event) => {
+                          event.preventDefault();
+                        }}
+                        onClick={() => {
+                          mentionRef.current?.mention(bot);
+                        }}
+                      >
+                        <BotAvatar name={botName} botId={botId} size="thread" />
+                      </Button>
+                    ) : (
+                      <BotAvatar name={botName} botId={botId} size="thread" />
+                    )}
+                  </Lane>
+                )}
+                <div
                   className={cn(
-                    `
-                      max-w-full rounded-2xl px-3 py-2 text-lg leading-normal
-                      whitespace-pre-wrap
-                      sm:text-base
-                      lg:px-4
-                    `,
-                    mine
-                      ? "bg-bubble-self text-bubble-self-foreground"
-                      : "bg-bubble-other",
-                    start &&
-                      (mine ? "max-lg:rounded-tr-md" : "max-lg:rounded-tl-md"),
-                    !start && (mine ? "rounded-tr-md" : "rounded-tl-md"),
-                    !end && (mine ? "rounded-br-md" : "rounded-bl-md"),
+                    "flex min-w-0 flex-1 flex-col gap-1",
+                    mine ? "items-end" : "items-start",
                   )}
                 >
-                  <PostText text={message.text} />
-                </p>
-                {outbox.some(({ key }) => key === message.id) ? (
-                  <span className="sr-only">Sending</span>
-                ) : null}
-                {status === "active" && question !== undefined
-                  ? group.map((item) =>
-                      answered.has(item.id) ? null : (
-                        <Waiting
-                          key={item.id}
+                  {start && showSender ? (
+                    <p
+                      className="
+                        max-w-full px-1 text-xs font-medium
+                        text-muted-foreground
+                      "
+                    >
+                      {mine ? null : message.via_bot ? (
+                        <Speaker
                           local={local}
-                          run={run}
-                          busy={busy}
-                          message={item}
-                          question={item.reply_to === null ? item : question}
+                          author={message.author}
+                          bot
+                          botId={message.author_bot}
+                          badge
                         />
-                      ),
-                    )
-                  : null}
-              </div>
-            </article>
-          );
-        })}
-      </Thread>
+                      ) : (
+                        <bdi>
+                          <PostText text={name} strict />
+                        </bdi>
+                      )}
+                      {oneToOne || message.target === null ? null : (
+                        <>
+                          {mine ? "To " : " → "}
+                          {group.map((item, position) =>
+                            item.target === null ? null : (
+                              <span key={item.id}>
+                                {position === 0 ? null : ", "}
+                                <Speaker
+                                  local={local}
+                                  author={item.target}
+                                  bot
+                                  botId={item.target_bot}
+                                />
+                              </span>
+                            ),
+                          )}
+                        </>
+                      )}
+                    </p>
+                  ) : null}
+                  {question !== undefined &&
+                  message.reply_to !== null &&
+                  !(directReply && question === messages[index - 1]) ? (
+                    <blockquote
+                      className="
+                        max-w-full rounded-lg bg-surface-raised px-2 py-1
+                        text-sm whitespace-pre-wrap text-muted-foreground
+                      "
+                    >
+                      <Speaker
+                        local={local}
+                        author={question.author}
+                        bot={question.via_bot}
+                        botId={question.author_bot}
+                      />{" "}
+                      asked: <PostText text={question.text} />
+                    </blockquote>
+                  ) : null}
+                  <p
+                    data-post={mine ? index : undefined}
+                    className={cn(bubble(mine, end))}
+                  >
+                    <PostText text={message.text} />
+                  </p>
+                  {outbox.some(({ key }) => key === message.id) ? (
+                    <span className="sr-only">Sending</span>
+                  ) : null}
+                  {status === "active" && question !== undefined
+                    ? group.map((item) =>
+                        answered.has(item.id) ? null : (
+                          <Waiting
+                            key={item.id}
+                            local={local}
+                            run={run}
+                            busy={busy}
+                            message={item}
+                            question={item.reply_to === null ? item : question}
+                          />
+                        ),
+                      )
+                    : null}
+                </div>
+              </article>
+            );
+          })}
+        </Thread>
+      </div>
+      <LogEdges />
     </div>
   );
 }
@@ -782,15 +794,16 @@ function Composer({ children }: { readonly children: ReactNode }) {
         className="
           scroll-bottom overflow-y-auto overscroll-contain px-3 pt-2
           sm:px-6
+          lg:pt-0
         "
       >
         <div
           className="
             mx-auto flex w-full thread-width flex-wrap items-center gap-x-2
-            rounded-2xl bg-input py-2 pr-2 pl-3 composer-focus
+            rounded-2xl bg-input composer-box composer-focus
             has-aria-invalid:inset-ring-2
             has-aria-invalid:inset-ring-destructive
-            pointer-coarse:py-1 pointer-coarse:pr-1
+            lg:pl-3
           "
         >
           {children}

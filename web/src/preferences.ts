@@ -1,33 +1,53 @@
 /**
- * The theme, Compact Mode, and the bot list's width in the apps that keep
- * them for the page, which mark it before any script runs (native/). Their
- * webview forgets its own storage when the app ends. Everywhere else,
- * browsers and older apps included, web storage keeps these choices and
- * nothing here has an effect.
+ * The theme, Compact Mode, and the bot list's width chosen on this device.
+ * The current apps keep them in a file of their own and mark the page before
+ * any script runs (native/): on Apple's systems, Windows and Linux their
+ * webview forgets its own storage when the app ends, and on Android it may
+ * write a choice down only a minute later. Browsers and older apps have this
+ * origin's localStorage. Never sent to the engine, not tied to the pairing,
+ * and kept through Disconnect.
  */
 
 import { invoke } from "@tauri-apps/api/core";
 
 import { inWindowsApp } from "./windows";
 
-/** All that the app keeps; its commands take and return exactly this. */
 export interface Preferences {
-  /** Only the Windows app offers and keeps "system". */
+  /** `system` until the user chooses. */
   readonly theme: "light" | "dark" | "system";
-  readonly compact: boolean;
+  /** Null until the user chooses, which shows previews. */
+  readonly compact: boolean | null;
   /** The bot list's width in CSS px, or null for its default. */
   readonly roster: number | null;
 }
 
+/** What the user can choose; there is no way back to an open `compact`. */
+export interface PreferenceChange {
+  readonly theme?: Preferences["theme"];
+  readonly compact?: boolean;
+  readonly roster?: number | null;
+}
+
+const UNCHOSEN: Preferences = { theme: "system", compact: null, roster: null };
+
+/** The entries in localStorage, each written only for a choice. */
+const THEME_ENTRY = "croffle.theme";
+const COMPACT_ENTRY = "croffle.compact-chats";
+/** A JSON object with a positive integer `roster`. */
+const WIDTHS_ENTRY = "croffle.pane-widths";
+
+/** The answer of the app that this page understands; see `read`. */
+const FORMAT = 2;
+
 /** How long the first render waits for the app's answer. */
 const LOAD_MS = 2000;
 
-/** What this page goes by. */
-let current: Preferences = { theme: "light", compact: true, roster: null };
+/** What this page goes by in an app that keeps the preferences. */
+let current = UNCHOSEN;
 /** What the app held when it was first asked, null until it answered. */
 let stored: Preferences | null = null;
 /** The choices made on this page. */
-let chosen: Partial<Preferences> = {};
+let chosen: PreferenceChange = {};
 /** How many choices were made, and how many of them the app has. */
 let made = 0;
 let saved = 0;
@@ -38,27 +58,92 @@ export function keepsPreferences(): boolean {
   return document.documentElement.dataset["crofflePreferences"] === "true";
 }
 
+/** An older Mac app keeps the preferences too, but refuses `system`. */
+function keepsSystem(): boolean {
+  return (
+    inWindowsApp() ||
+    document.documentElement.dataset["croffleSystemTheme"] === "true"
+  );
+}
+
 export function currentPreferences(): Preferences {
-  return current;
+  return keepsPreferences() ? current : webPreferences();
+}
+
+function isTheme(value: unknown): value is Preferences["theme"] {
+  return value === "light" || value === "dark" || value === "system";
 }
 
 /** Whether `value` can be a chosen width in CSS px. */
-export function isWidth(value: unknown): value is number {
+function isWidth(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-async function read(): Promise<Preferences> {
-  const answer = await invoke<unknown>("load_preferences");
+/** Unknown values, and all of them where storage is denied, count as none. */
+function webPreferences(): Preferences {
+  try {
+    const theme = localStorage.getItem(THEME_ENTRY);
+    const compact = localStorage.getItem(COMPACT_ENTRY);
+    return {
+      theme: isTheme(theme) ? theme : "system",
+      compact:
+        compact === "true" || compact === "false" ? compact === "true" : null,
+      roster: savedWidth(localStorage.getItem(WIDTHS_ENTRY)),
+    };
+  } catch {
+    return UNCHOSEN;
+  }
+}
+
+function savedWidth(text: string | null): number | null {
+  if (text === null) return null;
+  try {
+    const widths: unknown = JSON.parse(text);
+    if (typeof widths === "object" && widths !== null && "roster" in widths) {
+      return isWidth(widths.roster) ? widths.roster : null;
+    }
+  } catch {
+    // Not JSON: no width.
+  }
+  return null;
+}
+
+/** Without storage access a choice still applies, for this page load only. */
+function saveWebPreferences({
+  theme,
+  compact,
+  roster,
+}: PreferenceChange): void {
+  try {
+    if (theme !== undefined) localStorage.setItem(THEME_ENTRY, theme);
+    if (compact !== undefined) {
+      localStorage.setItem(COMPACT_ENTRY, String(compact));
+    }
+    if (roster === null) {
+      localStorage.removeItem(WIDTHS_ENTRY);
+    } else if (roster !== undefined) {
+      localStorage.setItem(WIDTHS_ENTRY, JSON.stringify({ roster }));
+    }
+  } catch {
+    // Storage denied or full: nothing is kept.
+  }
+}
+
+/**
+ * Asks the app. It answers a page that names no format as it did before
+ * `system` and an open `compact`; an app from then ignores the format, and
+ * does not tell whether anything was `saved`.
+ */
+async function read(): Promise<{ held: Preferences; saved: boolean }> {
+  const answer = await invoke<unknown>("load_preferences", { format: FORMAT });
   if (typeof answer === "object" && answer !== null) {
-    const { theme, compact, roster } = answer as Record<string, unknown>;
+    const { theme, compact, roster, saved } = answer as Record<string, unknown>;
     if (
-      (theme === "light" ||
-        theme === "dark" ||
-        (theme === "system" && inWindowsApp())) &&
-      typeof compact === "boolean" &&
+      isTheme(theme) &&
+      (compact === null || typeof compact === "boolean") &&
       (roster === null || isWidth(roster))
     ) {
-      return { theme, compact, roster };
+      return { held: { theme, compact, roster }, saved: saved !== false };
     }
   }
   throw new Error("The app returned unreadable preferences.");
@@ -70,25 +155,30 @@ async function read(): Promise<Preferences> {
  * theme and uses the defaults for the other choices.
  */
 export async function loadPreferences(): Promise<void> {
-  // A Windows window can be dark without a saved Dark choice. Keep only
-  // explicit hints; an answer in time supersedes the window's initial theme.
   const root = document.documentElement;
-  if (inWindowsApp()) {
+  if (keepsSystem()) {
+    // The app already shows a chosen theme as the system's. The Windows app
+    // also names it.
     const hint = root.dataset["croffleTheme"];
-    current = {
-      ...current,
-      theme: hint === "dark" || hint === "light" ? hint : "system",
-    };
-  } else if (root.classList.contains("dark")) {
-    current = { ...current, theme: "dark" };
+    if (hint === "dark" || hint === "light") {
+      current = { ...current, theme: hint };
+    }
+  } else {
+    const dark = root.classList.contains("dark");
+    current = { ...current, theme: dark ? "dark" : "light" };
   }
+  // A phone ends an app in the background without a `pagehide`.
   window.addEventListener("pagehide", saveBeforeLeaving);
+  window.addEventListener("visibilitychange", () => {
+    if (document.hidden) saveBeforeLeaving();
+  });
   let waiting = true;
   const answered = read().then(
     (answer) => {
-      stored ??= answer;
+      stored ??= answer.held;
       // A late answer no longer changes what the user already sees.
-      if (waiting) current = answer;
+      if (waiting) current = answer.held;
+      if (!answer.saved) moveWebPreferences(waiting);
     },
     () => undefined,
   );
@@ -100,14 +190,45 @@ export async function loadPreferences(): Promise<void> {
 }
 
 /**
- * Applies a choice to this page and hands it to the app. One that the app
- * does not take still applies until the page is gone.
+ * Hands the app what an earlier version of it left to localStorage, which
+ * lasts on Android. Choices made meanwhile come first.
  */
-export function changePreferences(change: Partial<Preferences>): void {
+function moveWebPreferences(show: boolean): void {
+  const { theme, compact, roster } = webPreferences();
+  if (theme === "system" && compact === null && roster === null) return;
+  const earlier = { theme, roster, ...(compact !== null && { compact }) };
+  if (show) current = { ...current, ...earlier };
+  chosen = { ...earlier, ...chosen };
+  made += 1;
+  void save();
+}
+
+/**
+ * Applies a choice to this page and has it kept. One that the app does not
+ * take still applies until the page is gone.
+ */
+export function changePreferences(change: PreferenceChange): void {
+  if (!keepsPreferences()) {
+    saveWebPreferences(change);
+    return;
+  }
   current = { ...current, ...change };
   chosen = { ...chosen, ...change };
   made += 1;
   void save();
+}
+
+/** Hands the app all choices, on top of what it held. */
+function send(held: Preferences): Promise<unknown> {
+  const preferences: Preferences = { ...held, ...chosen };
+  if (preferences.theme !== "system" || keepsSystem()) {
+    return invoke("save_preferences", { preferences });
+  }
+  // The colors of the moment come closest to System there.
+  const { matches } = window.matchMedia("(prefers-color-scheme: dark)");
+  return invoke("save_preferences", {
+    preferences: { ...preferences, theme: matches ? "dark" : "light" },
+  });
 }
 
 /**
@@ -122,10 +243,8 @@ async function save(): Promise<void> {
   do {
     tried = made;
     try {
-      stored ??= await read();
-      await invoke("save_preferences", {
-        preferences: { ...stored, ...chosen },
-      });
+      stored ??= (await read()).held;
+      await send(stored);
       saved = tried;
     } catch {
       // Not kept yet: goes along with the next choice.
@@ -137,7 +256,5 @@ async function save(): Promise<void> {
 /** The last chance for a choice that waits for an earlier save, or failed. */
 function saveBeforeLeaving(): void {
   if (saved === made || stored === null) return;
-  invoke("save_preferences", {
-    preferences: { ...stored, ...chosen },
-  }).catch(() => undefined);
+  send(stored).catch(() => undefined);
 }

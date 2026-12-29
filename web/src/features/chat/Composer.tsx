@@ -27,6 +27,7 @@ import { flushSync } from "react-dom";
 
 import type { Bot, Engine, ModelOverride, PendingSend } from "../connection";
 import { haptic } from "../../ios";
+import { useWide } from "../shell/useWide";
 import {
   Button,
   cn,
@@ -182,8 +183,9 @@ export interface ComposerHandle {
  * selection, and at its start on Shift+F10, the ContextMenu key, or a
  * Formatting button shown on touch screens only; Shift+right-click and a
  * touch long-press keep the browser's own menu. Any edit to the draft
- * closes them. The chat's model, effort, and Fast choices sit right under
- * the field. In a group chat, "Mention a participant" addresses the draft
+ * closes them. On a narrow screen the chat's model, effort, and Fast choices
+ * and its context sit right under the field; from `lg` up the choices are in
+ * the chat's header, and the context beside Send. In a group chat, "Mention a participant" addresses the draft
  * to one more of its bots, or everyone with `@all`, keeping the mentions
  * already there; without a mention it goes to the lead, which can bring in
  * others. A group's bots, and the account's other bots a draft names as
@@ -214,8 +216,9 @@ export interface ComposerHandle {
  * With `onSend`, the draft of a chat that does not exist yet goes there
  * instead of to the engine. While `sending` the field is empty and fixed; the
  * draft is back in it afterwards, unless it was sent.
- * `large` gives the field a row of its own and room to write, and problems a
- * line of their own above it, clear of what stands above the form.
+ * `large`, on a narrow screen, gives the field a row of its own and room to
+ * write, and problems a line of their own above it, clear of what stands
+ * above the form.
  */
 export function Composer({
   ref,
@@ -264,9 +267,9 @@ export function Composer({
   /** How many replies are open at once, all of which Stop ends. */
   readonly replies?: number;
   /**
-   * The model, effort, and Fast choices of a direct chat, shown under the
-   * field, or the way to set a model up, if any. Hidden from a draft to
-   * several bots.
+   * Below `lg`, the model, effort, and Fast choices of a direct chat, shown
+   * under the field, or the way to set a model up, if any. Hidden from a
+   * draft to several bots. A wide chat has them in its header.
    */
   readonly model?: ReactNode;
   /** The row of `model` keeps its place while there is nothing in it. */
@@ -279,10 +282,10 @@ export function Composer({
    */
   readonly override?: ModelOverride | undefined;
   /**
-   * Told the ID of the bot the draft is to whenever it changes: in a group,
-   * the first participant its leading mentions name, else the lead (`bot`).
+   * Told the ID of the bot the draft is to whenever it changes: the one its
+   * leading mention names, else `bot`; null while it is to several.
    */
-  readonly onRecipient?: ((id: number) => void) | undefined;
+  readonly onRecipient?: ((id: number | null) => void) | undefined;
   /** Focuses the field as it appears, for a chat just created to write in. */
   readonly autoFocus?: boolean;
   /** The draft it opens with was refused by the engine: the field says so. */
@@ -299,6 +302,7 @@ export function Composer({
   /** The chat's messages, from where Escape stops a reply too. */
   readonly log?: RefObject<HTMLElement | null>;
 }) {
+  const wide = useWide();
   const hintId = useId();
   const fieldId = useId();
   const toolsId = useId();
@@ -451,8 +455,8 @@ export function Composer({
   // bot's; an unfinished mention leaves the lead's.
   const recipientId = recipients?.[0]?.id ?? bot.id;
   useLayoutEffect(() => {
-    onRecipient?.(recipientId);
-  }, [onRecipient, recipientId]);
+    onRecipient?.(several ? null : recipientId);
+  }, [onRecipient, several, recipientId]);
   const unknownMention = recipients === null;
   const trimmed = message.trim();
   const local =
@@ -880,6 +884,64 @@ export function Composer({
     }
   };
 
+  const attachButton = takesImages ? (
+    <>
+      <Input
+        ref={chooser}
+        type="file"
+        accept={IMAGE_TYPES}
+        multiple
+        hidden
+        onChange={(event) => {
+          const input = event.currentTarget;
+          attach(Array.from(input.files ?? []));
+          // The same file can be chosen again once removed.
+          input.value = "";
+        }}
+      />
+      <Button
+        size="icon"
+        variant="ghost"
+        aria-label="Attach images"
+        title="Attach images"
+        disabled={busy}
+        onMouseDown={(event) => {
+          event.preventDefault();
+        }}
+        onClick={() => {
+          chooser.current?.click();
+        }}
+        className={cn(
+          `
+            max-lg:mb-1
+            max-lg:pointer-coarse:mb-0
+          `,
+          attachBelow &&
+            `
+              composer-beside:absolute composer-beside:right-0
+              composer-beside:bottom-0
+            `,
+        )}
+      >
+        <ImagePlus aria-hidden="true" className="size-4" />
+      </Button>
+    </>
+  ) : null;
+
+  const contextMeter = contextShown ? (
+    <ChatContext
+      key={`${String(bot.sessionId)}:${String(override?.accountId)}`}
+      ref={context}
+      engineKey={engine.key}
+      sessionId={bot.sessionId}
+      bot={bot.name}
+      pin={override?.accountId}
+      accounts={contextAccounts}
+      replying={turn !== 0n}
+      events={engine.events}
+    />
+  ) : null;
+
   const problem = (
     // An element of its own for an alert, or it would not be announced.
     <p
@@ -920,12 +982,12 @@ export function Composer({
       <div
         className={cn(
           `
-            rounded-2xl bg-input py-2 pr-2 pl-3
+            rounded-2xl bg-input composer-box
             has-aria-invalid:inset-ring-2
             has-aria-invalid:inset-ring-destructive
-            pointer-coarse:py-1 pointer-coarse:pr-1
             chat-flat:min-w-0 chat-flat:flex-1
           `,
+          !takesImages && "lg:pl-3",
           drop.over
             ? "outline-2 outline-offset-2 outline-field-ring"
             : "composer-focus",
@@ -939,10 +1001,7 @@ export function Composer({
             place beside it. */}
         <div
           className={cn(
-            `
-              flex flex-wrap items-end gap-x-1
-              lg:gap-x-2
-            `,
+            `flex flex-wrap items-end gap-x-1`,
             buttonRow &&
               "pointer-coarse:max-sm:gap-y-1 pointer-coarse:max-sm:pt-1",
           )}
@@ -973,6 +1032,7 @@ export function Composer({
               </p>
             </>
           ) : null}
+          {wide ? attachButton : null}
           {/* The highlight of a valid mention lies under the field's own
               text, which stays a native field for typing and input methods. */}
           <div
@@ -1159,6 +1219,7 @@ export function Composer({
             className={cn(
               `
                 flex items-end gap-2
+                lg:gap-1
                 pointer-coarse:gap-1
               `,
               large
@@ -1203,7 +1264,7 @@ export function Composer({
             >
               <Type aria-hidden="true" className="size-4" />
             </Button>
-            {participants === undefined ? null : (
+            {group ? (
               <Button
                 size="icon"
                 variant="ghost"
@@ -1216,56 +1277,15 @@ export function Composer({
                   );
                 }}
                 className="
-                  mb-1
-                  pointer-coarse:mb-0
+                  max-lg:mb-1
+                  max-lg:pointer-coarse:mb-0
                 "
               >
                 <AtSign aria-hidden="true" className="size-4" />
               </Button>
-            )}
-            {takesImages ? (
-              <>
-                <Input
-                  ref={chooser}
-                  type="file"
-                  accept={IMAGE_TYPES}
-                  multiple
-                  hidden
-                  onChange={(event) => {
-                    const input = event.currentTarget;
-                    attach(Array.from(input.files ?? []));
-                    // The same file can be chosen again once removed.
-                    input.value = "";
-                  }}
-                />
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label="Attach images"
-                  title="Attach images"
-                  disabled={busy}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                  }}
-                  onClick={() => {
-                    chooser.current?.click();
-                  }}
-                  className={cn(
-                    `
-                      mb-1
-                      pointer-coarse:mb-0
-                    `,
-                    attachBelow &&
-                      `
-                        composer-beside:absolute composer-beside:right-0
-                        composer-beside:bottom-0
-                      `,
-                  )}
-                >
-                  <ImagePlus aria-hidden="true" className="size-4" />
-                </Button>
-              </>
             ) : null}
+            {wide ? null : attachButton}
+            {wide && modelShown ? contextMeter : null}
             {/* Level with the last line. One element for Send and Stop, so
                 it keeps its place, and a keyboard's focus, as it changes. A
                 press keeps focus, and the on-screen keyboard, where it was. */}
@@ -1301,8 +1321,11 @@ export function Composer({
                   : undefined
               }
               className="
-                mb-1 ml-auto
-                pointer-coarse:mb-0
+                ml-auto
+                disabled:bg-foreground/10 disabled:text-muted-foreground
+                disabled:opacity-100
+                max-lg:mb-1
+                max-lg:pointer-coarse:mb-0
               "
             >
               {showsStop ? (
@@ -1325,33 +1348,18 @@ export function Composer({
           </div>
         </div>
       </div>
-      {modelShown ? (
+      {wide ? null : modelShown ? (
         <div
           className={cn(
             `
-              -mt-1 flex min-w-0 items-center
-              max-lg:relative max-lg:min-h-12
-              lg:h-8 lg:px-1
-              lg:pointer-coarse:h-12
+              relative -mt-1 flex min-h-12 min-w-0 items-center
               chat-flat:mb-1 chat-flat:basis-1/2
             `,
             attachBelow && "composer-beside:mr-12",
           )}
         >
           {model}
-          {contextAccounts !== undefined ? (
-            <ChatContext
-              key={`${String(bot.sessionId)}:${String(override?.accountId)}`}
-              ref={context}
-              engineKey={engine.key}
-              sessionId={bot.sessionId}
-              bot={bot.name}
-              pin={override?.accountId}
-              accounts={contextAccounts}
-              replying={turn !== 0n}
-              events={engine.events}
-            />
-          ) : null}
+          {contextMeter}
         </div>
       ) : modelRow ? (
         // As tall as the choices, so the field stays put when they show, and
@@ -1361,9 +1369,7 @@ export function Composer({
           aria-hidden="true"
           className={cn(
             `
-              -mt-1 h-8
-              max-lg:h-12
-              pointer-coarse:h-12
+              -mt-1 h-12
               chat-flat:hidden
             `,
             buttonRow && "pointer-coarse:max-sm:hidden",

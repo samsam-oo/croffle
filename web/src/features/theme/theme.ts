@@ -1,4 +1,4 @@
-import { syncTheme } from "../../ios";
+import { syncTheme, systemBeforeApp } from "../../ios";
 import {
   changePreferences,
   currentPreferences,
@@ -6,6 +6,7 @@ import {
   loadPreferences,
   type Preferences,
 } from "../../preferences";
+import { fade } from "./fade";
 
 export type ThemeChoice = Preferences["theme"];
 export type Theme = Exclude<ThemeChoice, "system">;
@@ -19,63 +20,57 @@ function darkScheme(): MediaQueryList {
 
 export function resolveTheme(choice: ThemeChoice): Theme {
   if (choice !== "system") return choice;
-  return darkScheme().matches ? "dark" : "light";
+  return systemBeforeApp() ?? (darkScheme().matches ? "dark" : "light");
 }
 
 export function subscribeSystemTheme(onChange: () => void): () => void {
   const query = darkScheme();
   query.addEventListener("change", onChange);
+  // A page the phone had suspended may not hear of a change meanwhile.
+  document.addEventListener("visibilitychange", onChange);
   return () => {
     query.removeEventListener("change", onChange);
+    document.removeEventListener("visibilitychange", onChange);
   };
 }
 
-/**
- * The theme chosen on this device, kept by the app where it keeps the
- * preferences (preferences.ts), otherwise in this origin's localStorage: not
- * sent to the engine, not tied to the pairing, and kept through Disconnect.
- * Only the literal values `light` and `dark` are written to localStorage.
- */
-const THEME_ENTRY = "croffle.theme";
-
-/**
- * The saved choice, or light (the main theme) when none is saved, the value
- * is not one of ours, or the browser denies storage access.
- */
 export function loadTheme(): ThemeChoice {
-  if (keepsPreferences()) return currentPreferences().theme;
-  try {
-    return localStorage.getItem(THEME_ENTRY) === "dark" ? "dark" : "light";
-  } catch {
-    return "light";
-  }
+  return currentPreferences().theme;
 }
 
-/** Without storage access the choice still applies, for this page load only. */
 export function saveTheme(theme: ThemeChoice): void {
-  if (keepsPreferences()) {
-    changePreferences({ theme });
-    return;
-  }
-  try {
-    localStorage.setItem(THEME_ENTRY, theme);
-  } catch {
-    // Storage denied or full: nothing is kept.
-  }
+  changePreferences({ theme });
 }
 
 /**
- * Dark is a token swap through the `.dark` class on <html>; the iOS app
- * follows with its own surfaces.
+ * Dark is a token swap through the `.dark` class on <html>. The browser's own
+ * surfaces follow through the meta tags of index.html.
  */
-export function applyTheme(theme: Theme): void {
-  const dark = theme === "dark";
-  document.documentElement.classList.toggle("dark", dark);
-  syncTheme(dark);
+function paint(theme: Theme): void {
+  document.documentElement.classList.toggle("dark", theme === "dark");
+  document
+    .querySelector('meta[name="color-scheme"]')
+    ?.setAttribute("content", theme);
+  const bar = document.querySelector<HTMLMetaElement>(
+    'meta[name="theme-color"]',
+  );
+  const color = bar?.dataset[theme];
+  if (color !== undefined) bar?.setAttribute("content", color);
 }
 
+/** Shows `choice`, fading from the theme shown before if that is another. */
+export function showTheme(choice: ThemeChoice): void {
+  const theme = resolveTheme(choice);
+  syncTheme(choice, theme);
+  fade(theme, paint);
+}
+
+/** Shows the saved theme at once, before anything is on the page. */
 export function restoreTheme(): void {
-  applyTheme(resolveTheme(loadTheme()));
+  const choice = loadTheme();
+  const theme = resolveTheme(choice);
+  syncTheme(choice, theme);
+  paint(theme);
 }
 
 async function initialize(): Promise<void> {

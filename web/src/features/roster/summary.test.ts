@@ -509,6 +509,34 @@ describe("summarize a chat whose messages are not in the log", () => {
   });
 });
 
+describe("summarize a reply in Markdown", () => {
+  const plain = (text: string) =>
+    summary([event(1, "assistant", text, 1n)], bots, { ...room, members: [] })
+      ?.preview;
+
+  it("leaves out its marks", () => {
+    expect(
+      plain("## Plan\n\n- **Ship** it _today_\n- [ ] See [the log](/a/b)"),
+    ).toBe("Plan Ship it today See the log");
+    expect(plain("> Quoted\n\n---\n1. ~~One~~ ![a map](x.png)")).toBe(
+      "Quoted 1. One a map",
+    );
+    expect(plain("| Name | Size |\n|:---|---:|\n| a | 2 |")).toBe(
+      "Name | Size a | 2",
+    );
+  });
+
+  it("keeps what only looks like marks, and code as it is", () => {
+    expect(plain("2 * 3 ** 4 in snake_case_names")).toBe(
+      "2 * 3 ** 4 in snake_case_names",
+    );
+    expect(plain("Run `npm run **all**` first")).toBe(
+      "Run npm run **all** first",
+    );
+    expect(plain("```sh\nls -a\n```")).toBe("ls -a");
+  });
+});
+
 describe("summarize a one-to-one chat with a guest", () => {
   const chat: ChatRoom = { ...room, members: [] };
 

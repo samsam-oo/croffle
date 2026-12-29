@@ -1092,9 +1092,20 @@ function ChatScreen({
             choose(used === null ? null : sourceOf(used));
           }
         }}
-        className="screen-trigger -mr-2"
+        className="
+          screen-trigger
+          max-lg:-mr-2
+          lg:bg-input
+          lg:hover:bg-secondary
+        "
       >
-        <Monitor aria-hidden="true" className="size-5" />
+        <Monitor
+          aria-hidden="true"
+          className="
+            size-5
+            lg:size-4
+          "
+        />
       </Button>
       {open === "none" ? null : (
         <div

@@ -72,20 +72,18 @@ describe("bot list width storage", () => {
 });
 
 describe("rosterBox", () => {
-  it("follows the responsive default of tokens.css", () => {
+  it("starts at 17.5rem in any window", () => {
     expect(rosterBox(undefined, 1440, REM)).toEqual({
-      width: 302,
+      width: 280,
       min: 224,
       max: 1072,
     });
-    // At the floor and the cap of clamp(16rem, 21vw, 19rem).
-    expect(rosterBox(undefined, 1024, REM).width).toBe(256);
-    expect(rosterBox(undefined, 1920, REM).width).toBe(304);
+    expect(rosterBox(undefined, 1024, REM).width).toBe(280);
   });
 
   it("scales the default and the minimums with the root font size", () => {
     expect(rosterBox(undefined, 1440, 20)).toEqual({
-      width: 320,
+      width: 350,
       min: 280,
       max: 980,
     });

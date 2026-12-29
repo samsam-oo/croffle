@@ -1,13 +1,42 @@
-import { Menu } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { Ellipsis, LoaderCircle, Menu, type LucideIcon } from "lucide-react";
+import { useId, useRef, useState, type ReactNode } from "react";
 
 import { haptic } from "../../ios";
-import { Button, Switch, useLongPress } from "../../ui";
+import { Button, cn, Switch, useLongPress, type ButtonProps } from "../../ui";
 import { useFloatingList } from "../ai/floatingList";
 
+/** An action among the list options, before the switch. */
+export function ListOption({
+  icon: Icon,
+  children,
+  ...props
+}: Omit<ButtonProps, "variant" | "size" | "className"> & {
+  readonly icon: LucideIcon;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="
+        w-full justify-start gap-2 rounded-lg px-2 text-sm font-normal
+        text-foreground
+      "
+      {...props}
+    >
+      <Icon
+        aria-hidden="true"
+        className="size-4 shrink-0 text-muted-foreground"
+      />
+      {children}
+    </Button>
+  );
+}
+
 /**
- * How the chat list looks, in a small panel under its button, which a tap
- * opens on release and a long press before it. A change
+ * How the chat list looks, in a small panel by its button, which a tap
+ * opens on release and a long press before it. At the foot of the wide rail
+ * it opens upward and holds the list's `actions` too, given how to close it;
+ * its button turns while the list is `busy` with one of them. A change
  * applies at once and leaves the panel open. Escape closes it and returns
  * the focus to the button; a press outside or the focus leaving closes it
  * without moving the focus (`useFloatingList`).
@@ -15,10 +44,15 @@ import { useFloatingList } from "../ai/floatingList";
 export function ChatListOptions({
   compact,
   onCompactChange,
+  actions,
+  busy = false,
 }: {
   readonly compact: boolean;
   readonly onCompactChange: (compact: boolean) => void;
+  readonly actions?: ((close: () => void) => ReactNode) | undefined;
+  readonly busy?: boolean;
 }) {
+  const Icon = busy ? LoaderCircle : actions === undefined ? Menu : Ellipsis;
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const { root, trigger, list, close, onKeyDown, onBlur } =
@@ -69,9 +103,13 @@ export function ChatListOptions({
             return true;
           });
         }}
-        className="rounded-md"
+        aria-busy={busy || undefined}
+        className={cn(actions === undefined && "rounded-md")}
       >
-        <Menu aria-hidden="true" className="size-4" />
+        <Icon
+          aria-hidden="true"
+          className={cn("size-4", busy && "sign-in-spinner")}
+        />
       </Button>
       {open ? (
         <div
@@ -81,20 +119,28 @@ export function ChatListOptions({
           aria-label="Chat list options"
           // Focusable, so a press on its padding keeps the focus inside.
           tabIndex={-1}
-          // Right under the button, which is taller on touch.
-          className="
-            absolute top-8 right-0 z-overlay mt-1 origin-top-right rounded-xl
-            bg-surface-raised p-1 text-foreground shadow-md
-            focus-visible:outline-none
-            motion-safe:animate-pop-in
-            pointer-coarse:top-12
-          "
+          className={cn(
+            `
+              absolute right-0 z-overlay rounded-xl bg-surface-raised p-1
+              text-foreground shadow-md
+              focus-visible:outline-none
+              motion-safe:animate-pop-in
+            `,
+            actions === undefined
+              ? // Right under the button, which is taller on touch.
+                `
+                  top-8 mt-1 origin-top-right
+                  pointer-coarse:top-12
+                `
+              : "roster-options mb-1 origin-bottom-right",
+          )}
         >
+          {actions?.(close)}
           {/* A press on the text works the switch too. */}
           <label
             className="
-              flex cursor-pointer items-center gap-4 rounded-lg px-2 text-sm
-              whitespace-nowrap select-none
+              flex cursor-pointer items-center justify-between gap-4 rounded-lg
+              px-2 text-sm whitespace-nowrap select-none
               hover:bg-muted
             "
           >

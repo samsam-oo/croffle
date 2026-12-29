@@ -1,22 +1,11 @@
 import { Check } from "lucide-react";
 
-import { keepsPreferences } from "../../preferences";
-import {
-  Button,
-  cn,
-  SettingsGroup,
-  SettingsSection,
-  ThemeScope,
-} from "../../ui";
-import { inWindowsApp } from "../../windows";
+import { Button, SettingsGroup, SettingsSection, ThemeScope } from "../../ui";
 import type { ThemeChoice } from "../theme/theme";
 
 const THEMES = [
   { theme: "light", name: "Light" },
   { theme: "dark", name: "Dark" },
-] as const;
-const WINDOWS_THEMES = [
-  ...THEMES,
   { theme: "system", name: "System" },
 ] as const;
 
@@ -28,15 +17,15 @@ function Preview({ theme }: { readonly theme: ThemeChoice }) {
   const rail = (
     <span className="flex w-1/3 flex-col gap-1 bg-sidebar p-1">
       <span className="flex items-center rounded-sm bg-selected p-1">
-        <span className="mr-1 h-2 w-2 rounded-full bg-avatar-pine" />
+        <span className="mr-1 h-2 w-2 rounded-full bg-avatar-caramel" />
         <span className="h-1 flex-1 rounded-full bg-foreground" />
       </span>
       <span className="flex items-center p-1">
-        <span className="mr-1 h-2 w-2 rounded-full bg-avatar-clay" />
+        <span className="mr-1 h-2 w-2 rounded-full bg-avatar-berry" />
         <span className="h-1 w-1/2 rounded-full bg-muted-foreground" />
       </span>
       <span className="flex items-center p-1">
-        <span className="mr-1 h-2 w-2 rounded-full bg-avatar-blue" />
+        <span className="mr-1 h-2 w-2 rounded-full bg-avatar-mint" />
         <span className="h-1 w-2/3 rounded-full bg-muted-foreground" />
       </span>
     </span>
@@ -71,8 +60,7 @@ function Preview({ theme }: { readonly theme: ThemeChoice }) {
 
 /**
  * Preview each choice side by side. The theme applies at once, to
- * this browser or app only, which remembers it. An app that does not keep
- * the preferences, as on iOS, forgets it when it is closed.
+ * this browser or app only, which remembers it.
  */
 export function AppearancePage({
   theme,
@@ -81,19 +69,15 @@ export function AppearancePage({
   readonly theme: ThemeChoice;
   readonly onChooseTheme: (theme: ThemeChoice) => void;
 }) {
-  const windows = inWindowsApp() && keepsPreferences();
   return (
     <SettingsSection title="Appearance">
       <SettingsGroup id="theme">
         <div
           role="group"
           aria-label="Theme"
-          className={cn(
-            "grid gap-2 p-2",
-            windows ? "grid-cols-3" : "grid-cols-2",
-          )}
+          className="grid grid-cols-3 gap-2 p-2"
         >
-          {(windows ? WINDOWS_THEMES : THEMES).map((option) => {
+          {THEMES.map((option) => {
             const chosen = option.theme === theme;
             return (
               <Button

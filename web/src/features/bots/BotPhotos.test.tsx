@@ -29,8 +29,13 @@ const changed = create(EventSchema, {
 const first = "/9j/AAAA";
 const second = "/9j/BBBB";
 
+const DRAWN = "data:image/svg+xml,";
+
+/** The photos shown, without the pictures drawn for a name. */
 function pictures(container: HTMLElement) {
-  return Array.from(container.querySelectorAll("img"), (img) => img.src);
+  return Array.from(container.querySelectorAll("img"), (img) => img.src).filter(
+    (src) => !src.startsWith(DRAWN),
+  );
 }
 
 afterEach(() => {
@@ -195,7 +200,7 @@ it("shows a saved replacement and reset immediately despite an older photo read"
   );
   expect(load).toHaveBeenCalledTimes(2);
   fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-  expect(container.querySelectorAll("svg")).toHaveLength(2);
+  expect(container.querySelectorAll(`img[src^="${DRAWN}"]`)).toHaveLength(2);
   await act(async () => {
     finish(first);
     await pending;

@@ -535,7 +535,12 @@ function ToolList({ tools, clipped, shots, arrives }: GroupProps) {
   const [through] = useState(() => tools.at(-1)?.key);
   const last = tools.findIndex((tool) => tool.key === through);
   return (
-    <ul className="-mr-3 flex min-w-0 flex-col items-start gap-0.5">
+    <ul
+      className="
+        -mr-1 flex min-w-0 flex-col items-start gap-0.5
+        lg:-mr-2
+      "
+    >
       {tools.map((tool, index) => (
         <ToolRow
           key={tool.key}
@@ -604,7 +609,7 @@ export function ToolCallGroup(props: GroupProps) {
       title={title}
       summary={
         <>
-          <span className="shrink-0 font-medium text-foreground">
+          <span className="shrink-0">
             <ToolCount key={lead} count={tools.length} /> {noun}
           </span>
           {notes.map((note) => (

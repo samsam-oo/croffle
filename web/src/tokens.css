@@ -10,6 +10,7 @@
 @import "tailwindcss";
 @import "@fontsource-variable/geist";
 @import "@fontsource-variable/geist-mono";
+@import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 
 /* Dark mode is a token swap driven by the `.dark` class on <html>. */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -55,29 +56,29 @@
   --aspect-video: 16 / 9;
 
   /*
-   * Fixed illustration colors, the same in both themes: bot avatars print
-   * one ink on paper, and the screen standby artwork is a dark monitor with
-   * an off-white mark. The paper alone follows the theme (avatar-paper,
-   * below): neutral gray in light, warm in dark. Every ink keeps at least
-   * 4.7:1 on either paper.
+   * Fixed illustration colors, the same in both themes: the screen standby
+   * artwork is a dark monitor with an off-white mark, and small drawings of
+   * the app show bots in the main colors of their pictures (glazes.json).
    */
-  --color-avatar-pine: oklch(0.46 0.07 170);
-  --color-avatar-clay: oklch(0.53 0.11 42);
-  --color-avatar-blue: oklch(0.48 0.085 252);
-  --color-avatar-plum: oklch(0.47 0.085 345);
-  --color-avatar-ochre: oklch(0.535 0.1 78);
+  --color-avatar-caramel: oklch(0.77 0.138 64.9);
+  --color-avatar-berry: oklch(0.647 0.21 0.4);
+  --color-avatar-mint: oklch(0.798 0.138 166.9);
   --color-monitor: oklch(0.17 0.012 255);
   --color-monitor-foreground: oklch(0.93 0.006 85);
 
   /* What dims the page behind an enlarged image, the same in both themes. */
   --color-image-overlay: oklch(0.12 0 0 / 0.72);
 
-  /* Typography. */
+  /*
+   * Typography. Pretendard draws Hangul only (vite.config.ts), also in code,
+   * and comes in small files, of which a page loads those it has text for.
+   */
   --font-sans:
-    "Geist Variable", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji",
-    "Segoe UI Emoji";
+    "Geist Variable", "Pretendard Variable", ui-sans-serif, system-ui,
+    sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   --font-mono:
-    "Geist Mono Variable", ui-monospace, "SFMono-Regular", Menlo, monospace;
+    "Geist Mono Variable", "Pretendard Variable", ui-monospace,
+    "SFMono-Regular", Menlo, monospace;
   --default-font-family: var(--font-sans);
   --default-mono-font-family: var(--font-mono);
 
@@ -291,7 +292,6 @@
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
-  --color-avatar-paper: var(--avatar-paper);
 
   /* Bot states. */
   --color-idle: var(--state-idle);
@@ -459,9 +459,9 @@
 @utility app-viewport {
   height: 100%;
 
-  /* The workspace supplies its own drag surface around the controls.
+  /* The wide workspace is dragged by its own top row, around the controls.
    * Only retire the app's strip, never a dialog's. */
-  & > :has(> [data-slot="workspace-titlebar"]) ~ [data-tauri-drag-region] {
+  & > [data-slot="window-workspace"] ~ [data-tauri-drag-region] {
     display: none;
   }
 }
@@ -518,35 +518,33 @@
   max-height: var(--viewport-height);
   background-color: color-mix(in srgb, currentColor 10%, var(--background));
 
-  /* Match the 40px navigation row plus its top padding. */
-  @media (width >= 64rem) and (pointer: fine) {
+  /* The rail's and the pane's first rows, down to their focus outline. */
+  @media (width >= 64rem) {
     min-height: calc(var(--edge-top) + 3.25rem);
   }
 
-  /* Wide Mac windows put the controls beside the traffic lights, not below. */
-  &[data-tauri-drag-region] {
-    --edge-top: 0px;
-    --side: 6rem;
-    min-height: 2rem;
+  @media (width >= 64rem) and (pointer: coarse) {
+    min-height: calc(var(--edge-top) + 4.25rem);
+  }
 
-    /* Tauri checks the hit element, not its ancestors. Let the whole title
-     * bar drag, including empty space around the server action. */
+  /* On a wide Mac window also the strip above the rail's row. */
+  [data-slot="window-workspace"] > & {
+    --side: 6rem;
+    min-height: 4.5rem;
+
+    /* Tauri checks the hit element, not its ancestors. Let the whole banner
+     * drag, including empty space around the server action. */
     & > div {
-      padding-block: 0;
       pointer-events: none;
     }
 
     & [data-slot="button"] {
       pointer-events: auto;
-
-      &:focus-visible {
-        outline-offset: -2px;
-      }
     }
   }
 
   /* Even an already expanded search belongs below the banner. */
-  & ~ :is([data-slot="workspace-titlebar"], .grid) {
+  & ~ .grid {
     isolation: isolate;
   }
 }
@@ -590,18 +588,26 @@
   margin-left: calc(-2 * var(--spacing));
 }
 
-/*
- * The drag strip reserved by `edge-top` replaces the gap above a wide
- * chat, never the space inside its frame. Keep notch insets separate.
- */
+/* The gap around a wide pane, but for the side it shares with the rail. */
 @utility chat-frame-inset {
-  --frame-gap: calc(var(--spacing) * 2);
-  margin-top: max(0px, var(--frame-gap) - var(--titlebar-height));
-  margin-right: var(--frame-gap);
-  margin-bottom: var(--frame-gap);
+  margin: calc(var(--spacing) * 2) calc(var(--spacing) * 2)
+    calc(var(--spacing) * 2) 0;
+}
 
-  & > * {
-    --titlebar-height: 0px;
+/* Room for Back and Forward, which float at the wide pane's top left. */
+@utility pane-lead {
+  padding-left: 5rem;
+
+  @media (pointer: coarse) {
+    padding-left: 7rem;
+  }
+}
+
+/* A header that floats over what scrolls lets presses through, except where
+ * the macOS app's window is dragged by it. */
+@utility window-drag {
+  html[data-croffle-mac="true"] & {
+    pointer-events: auto;
   }
 }
 
@@ -618,9 +624,8 @@
 @utility workspace-search-bounds {
   --search-gap: max(1rem, var(--home-inset));
   position: absolute;
-  /* At the widest rail, grow back over the arrows rather than squeeze
-   * the search input and its filters. Keep the field's right edge fixed. */
-  inset: 0 0 auto auto;
+  /* The field sits in the rail, so it grows right over the chat. */
+  inset: 0 auto auto 0;
   width: 100%;
   min-width: 22rem;
   height: calc(
@@ -632,18 +637,19 @@
   @supports (anchor-name: --workspace-search) {
     position: fixed;
     position-anchor: --workspace-search;
-    inset: anchor(top) anchor(right)
-      calc(var(--keyboard-inset) + var(--search-gap)) auto;
-    width: anchor-size(width);
+    inset: anchor(top) auto calc(var(--keyboard-inset) + var(--search-gap))
+      anchor(left);
+    width: 34rem;
     height: auto;
   }
 }
 
-@custom-variant in-titlebar ([data-slot="workspace-titlebar"] &);
+@custom-variant in-window-strip ([data-slot="window-strip"] &);
 
-/* Only the native window frame needs targets shorter than ordinary buttons.
- * Leave room on both sides of the row for the keyboard focus outline. */
-@utility frame-control {
+/* Beside the Mac window's own buttons and in a folder's row, targets are
+ * shorter than ordinary buttons. Leave room on both sides of the row for the
+ * keyboard focus outline. */
+@utility short-control {
   height: calc(var(--spacing) * 6);
   min-height: calc(var(--spacing) * 6);
 
@@ -730,12 +736,30 @@
   }
 }
 
-/* One focus cue around the composer, not its transparent textarea. A file
- * drag uses its own outline instead, regardless of input modality. */
+/* One focus cue around the composer, not its transparent textarea. It shows
+ * all the while one types, so it is thin, in the quietest gray that still
+ * stands out 3:1 from the pane and the field. A file drag uses its own
+ * outline instead, regardless of input modality. */
 @utility composer-focus {
   &:focus-within {
-    outline: 2px solid var(--field-ring);
-    outline-offset: 2px;
+    outline: 1px solid var(--composer-ring);
+    /* Inside, as the log's fade ends right above the box. */
+    outline-offset: -1px;
+  }
+}
+
+/* Around the message field and its buttons. From `lg` up, one line of text
+ * and the buttons beside it make a 42px pill. */
+@utility composer-box {
+  padding: 0.5rem 0.5rem 0.5rem 0.75rem;
+
+  @media (pointer: coarse) {
+    padding-block: 0.25rem;
+    padding-right: 0.25rem;
+  }
+
+  @media (width >= 64rem) {
+    padding: 0.3125rem;
   }
 }
 
@@ -775,8 +799,10 @@
  * tall that the thread above it gets less than 2.5rem. Around the field go
  * the chat header (3.5rem on such a screen), the composer's padding and
  * model row (4.5rem), and what `composer-stacked` and `composer-images` add.
- * Never under a touch target (2.75rem); the field scrolls beyond. Bound to
- * the element, so it outweighs the field's own `max-h-24` in any order.
+ * Never under a touch target (2.75rem); the field scrolls beyond. Beside a
+ * mouse one line is as tall as the buttons, in the size of the messages.
+ * Bound to the element, so it outweighs the field's own `max-h-24` in any
+ * order. The mention backdrop under the field takes the same text from it.
  */
 @utility composer-field {
   &:is(textarea) {
@@ -786,6 +812,15 @@
         var(--composer-images, 0rem),
       6rem
     );
+  }
+
+  @media (width >= 64rem) and (pointer: fine) {
+    &:is(textarea, [data-slot="mention-backdrop"]) {
+      min-height: 2rem;
+      padding-block: 0.375rem;
+      font-size: var(--text-sm);
+      line-height: var(--text-sm--line-height);
+    }
   }
 }
 
@@ -818,21 +853,20 @@
 }
 
 /*
- * An empty message field on a narrow screen stays one line: a long name in
- * its placeholder ends with an ellipsis instead of wrapping.
+ * An empty message field stays one line, also on a phone or in a narrow
+ * pane: a long name in its placeholder ends with an ellipsis instead of
+ * wrapping.
  */
 @utility composer-placeholder {
-  @media (width < 64rem) {
-    &:placeholder-shown {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+  &:placeholder-shown {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
-    &::placeholder {
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
+  &::placeholder {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 
@@ -939,7 +973,7 @@
  */
 @utility new-chat-offset {
   @media (width >= 64rem) {
-    --composer-taken: max(0rem, var(--viewport-height) / 2 - 10rem);
+    --composer-taken: max(0rem, var(--viewport-height) / 2 - 1.5rem);
     padding-bottom: var(--composer-taken);
   }
 
@@ -951,7 +985,7 @@
 
 /* The private draft. */
 @utility recipient-width {
-  max-width: 36rem;
+  max-width: 39rem;
 }
 
 /* Size to the roster, not the filtered results or current selection. Allow
@@ -1108,26 +1142,37 @@
 }
 
 /*
- * Float both lists 4px above their buttons. On mobile the chat pane is what
- * the top edge leaves of the visible viewport. Leave room for the taller
- * label, the bottom padding and, in a draft, its fixed header. On short
- * screens only two lines fit the toolbar, even beside the field.
+ * The lists of the chat's model choice. From `lg` up they hang from the
+ * right end of its pill in the chat header, as wide as they need, down to
+ * the end of the visible viewport. Below that they float 4px above their
+ * buttons under the message field, where the chat pane is what the top edge
+ * leaves of the viewport. Leave room there for the taller label, the bottom
+ * padding and, in a draft, its fixed header. On short screens only two lines
+ * fit the toolbar, even beside the field.
  */
 @utility composer-menu {
   position: absolute;
-  bottom: anchor(top);
-  margin-bottom: 0.25rem;
-  --composer-room: calc(var(--viewport-height) - 3.25rem);
-  max-height: min(
-    22rem,
-    max(
-      2.75rem,
-      var(--composer-room) - var(--composer-taken, 0rem) - var(--bottom-gap)
-    )
-  );
+
+  @media (width >= 64rem) {
+    top: calc(100% + 0.375rem);
+    right: 0;
+    width: max-content;
+    min-width: 11rem;
+    max-width: 18rem;
+    max-height: min(22rem, max(2.75rem, var(--viewport-height) - 5rem));
+  }
 
   @media (width < 64rem) {
     --composer-room: calc(var(--viewport-height) - var(--edge-top) - 5.5rem);
+    bottom: anchor(top);
+    margin-bottom: 0.25rem;
+    max-height: min(
+      22rem,
+      max(
+        2.75rem,
+        var(--composer-room) - var(--composer-taken, 0rem) - var(--bottom-gap)
+      )
+    );
 
     :where([data-pane-room~="short"]) & {
       --composer-room: calc(var(--viewport-height) - var(--edge-top) - 3.5rem);
@@ -1135,68 +1180,46 @@
   }
 }
 
-/* Center the effort list on its button, within the form or mobile row. */
+/* On a phone, center the effort list on its button, within the row. */
 @utility composer-popover-anchor {
   anchor-name: --composer-popover;
-
-  @supports not (anchor-name: --composer-popover) {
-    @media (width >= 64rem) {
-      position: relative;
-    }
-  }
 }
 
 @utility composer-popover {
-  --effort-width: 10rem;
-  position-anchor: --composer-popover;
-  left: clamp(
-    0px,
-    anchor(center) - var(--effort-width) / 2,
-    100% - var(--effort-width)
-  );
-  width: min(var(--effort-width), 100%);
-
   @media (width < 64rem) {
-    --effort-width: 14rem;
-  }
+    position-anchor: --composer-popover;
+    left: clamp(0px, anchor(center) - 7rem, 100% - 14rem);
+    width: min(14rem, 100%);
 
-  @supports not (anchor-name: --composer-popover) {
-    bottom: 100%;
-    left: calc(50% - 5rem);
-    width: 10rem;
-
-    @media (width < 64rem) {
+    @supports not (anchor-name: --composer-popover) {
+      bottom: 100%;
       left: 0;
       width: 100%;
     }
   }
 }
 
-/* The model list starts at its button, the first item in the mobile row. */
+/* The model list starts at its button, the first item in the row. */
 @utility composer-account-anchor {
   anchor-name: --composer-account;
+}
 
-  @supports not (anchor-name: --composer-account) {
-    @media (width >= 64rem) {
-      position: relative;
+@utility composer-account-popover {
+  @media (width < 64rem) {
+    position-anchor: --composer-account;
+    left: 0;
+    width: min(22rem, 100%);
+
+    @supports not (anchor-name: --composer-account) {
+      bottom: 100%;
     }
   }
 }
 
-@utility composer-account-popover {
-  position-anchor: --composer-account;
-  left: clamp(0px, anchor(left), 100% - min(18rem, 100%));
-  width: min(18rem, 100%);
-
-  @supports not (anchor-name: --composer-account) {
-    bottom: 100%;
-    left: 0;
-    width: min(18rem, calc(100vw - 2rem));
-  }
-
-  @media (width < 64rem) {
-    left: 0;
-    width: min(22rem, 100%);
+/* A model's name or a status in the chat header leaves room for the title. */
+@utility header-label {
+  @media (width >= 64rem) {
+    max-width: 10rem;
   }
 }
 
@@ -1307,7 +1330,277 @@
 
 /* Readable width of the chat thread and composer. */
 @utility thread-width {
-  max-width: 46rem;
+  max-width: 39rem;
+}
+
+/*
+ * The chat pane by its width: beside a wide bot list it can be as narrow as
+ * a phone. `chat-narrow` is where the header's controls no longer fit one
+ * line, so the model's pill takes a second one.
+ */
+@utility chat-container {
+  @media (width >= 64rem) {
+    container: chat / inline-size;
+  }
+}
+
+@custom-variant chat-narrow {
+  @media (width >= 64rem) {
+    @container chat (width < 40rem) {
+      @slot;
+    }
+  }
+}
+
+/*
+ * From `lg` up a chat's header floats over its log. The first message starts
+ * below it, and what the browser or a link scrolls to stays clear of it and
+ * of the fade over the composer. Conversation reads the same scroll padding.
+ */
+@utility log-clear {
+  @media (width >= 64rem) {
+    --log-top: 5rem;
+    scroll-padding-block: var(--log-top) 2rem;
+    scrollbar-gutter: stable both-edges;
+
+    @container chat (width < 40rem) {
+      --log-top: 6rem;
+
+      @media (pointer: coarse) {
+        --log-top: 7.5rem;
+      }
+    }
+  }
+}
+
+@utility log-clear-start {
+  @media (width >= 64rem) {
+    padding-top: var(--log-top);
+  }
+}
+
+/* What scrolls melts into the pane under the floating header
+ * controls and just above the composer, without a hard edge. */
+@utility floating-fade {
+  --from: var(--background);
+  background-image: linear-gradient(
+    to bottom,
+    var(--from) 38%,
+    color-mix(in srgb, var(--from) 86%, transparent) 54%,
+    color-mix(in srgb, var(--from) 52%, transparent) 72%,
+    color-mix(in srgb, var(--from) 18%, transparent) 88%,
+    transparent
+  );
+}
+
+/* The front avatar of a pair is set off by the color behind it,
+ * drawn along its own outline, so round, square or cut-out shapes all fit. */
+@utility avatar-cut {
+  filter: drop-shadow(1.5px 0 0 var(--cut, var(--sidebar)))
+    drop-shadow(-1.5px 0 0 var(--cut, var(--sidebar)))
+    drop-shadow(0 1.5px 0 var(--cut, var(--sidebar)))
+    drop-shadow(0 -1.5px 0 var(--cut, var(--sidebar)));
+}
+
+@utility cut-selected {
+  --cut: var(--selected);
+}
+
+@utility cut-muted {
+  --cut: var(--muted);
+}
+
+@utility cut-popover {
+  --cut: var(--popover);
+}
+
+/* An open folder is a card a step off the rail, one in it a second step.
+ * Fills inside take the same steps from the card. */
+@utility nest-card-1 {
+  --cut: var(--nest-1);
+  --muted: var(--nest-1-muted);
+  --selected: var(--nest-1-selected);
+  background-color: var(--nest-1);
+}
+
+@utility nest-card-2 {
+  --cut: var(--nest-2);
+  --muted: var(--nest-2-muted);
+  --selected: var(--nest-2-selected);
+  background-color: var(--nest-2);
+}
+
+/*
+ * What the rows that many folders deep keep before and after their content.
+ * Two levels of cards inset their rows by 4px each and the content by 4px
+ * more; deeper folders indent inside the second card. What stands at a
+ * folder row's end takes the inset back, so every badge shares one edge.
+ */
+@utility nest-rows-* {
+  --item-gap: 0.25rem;
+  --depth: --value(integer);
+  --cards: clamp(0, var(--depth), 2);
+  --row-start: calc(
+    0.625rem + 0.25rem * var(--cards) + 0.75rem *
+      clamp(0, var(--depth) - 2, 2) + 0.375rem * max(0, var(--depth) - 4)
+  );
+  --row-end: calc(0.625rem - 0.25rem * var(--cards));
+}
+
+/*
+ * An item of the chat list. `data-folder` is `shut`, `open`, or on an open
+ * folder drawn as a card `card`. Only a card keeps a gap to its neighbors,
+ * which the lower one owns, so none adds up; everything else stacks as one
+ * tight list.
+ */
+@utility roster-item {
+  [data-folder="card"] + &,
+  &[data-folder="card"]:not(:first-child) {
+    margin-top: var(--item-gap, 0.5rem);
+  }
+
+  &[data-folder="card"] {
+    border-radius: 0.875rem;
+  }
+}
+
+/* The gap below a card, where a drop lands after it. */
+@utility roster-gap {
+  bottom: calc(-1 * var(--item-gap, 0.5rem));
+  height: var(--item-gap, 0.5rem);
+}
+
+/* Half of the gap the pinned chats end in, on either side of their line. */
+@utility pin-strip {
+  height: 0.3125rem;
+}
+
+/* A quiet heading over a section, as tall as a folder that is one. */
+@utility roster-label {
+  display: flex;
+  min-height: 1.75rem;
+  align-items: center;
+  padding-inline: 0.625rem;
+}
+
+@utility roster-note {
+  padding: 0.5rem 0.5rem 0.5rem var(--row-start, 0.625rem);
+}
+
+/* The line a dragged item lands on starts where its content would. */
+@utility roster-insertion {
+  left: var(--row-start, 0px);
+}
+
+/* The fill of a row, and of the head of a card. */
+@utility roster-line {
+  border-radius: 0.625rem;
+
+  [data-folder="card"] > & {
+    border-radius: 0.875rem;
+  }
+
+  @media (width < 64rem) {
+    border-radius: var(--radius-xl);
+  }
+}
+
+/* A row's button, over the button's own measures. */
+@utility roster-row {
+  &[data-tree-row] {
+    gap: 0.625rem;
+    border-radius: inherit;
+    padding-inline: var(--row-start, 0.625rem) 0.625rem;
+  }
+
+  /* Tools that always show stand beside it, in room of their own. */
+  @media (width < 64rem), (pointer: coarse) {
+    &[data-tree-row] {
+      padding-right: 0.25rem;
+    }
+  }
+}
+
+/* The same of a folder. Its badge makes way for the tools. */
+@utility roster-folder {
+  &[data-tree-row][aria-expanded] {
+    gap: 0.5rem;
+    padding-right: var(--row-end, 0.625rem);
+  }
+
+  &[aria-expanded]:not([data-tree-parent]) {
+    gap: 0.25rem;
+  }
+
+  @media (width >= 64rem) and (pointer: fine) {
+    &[aria-expanded]:not([data-tree-parent]) {
+      min-height: 1.75rem;
+    }
+
+    :is(:hover, :has(:focus-visible)) > &[data-tree-row][aria-expanded] {
+      padding-right: 2.5rem;
+    }
+  }
+}
+
+/* The first line of a chat's row over its preview. */
+@utility roster-name {
+  height: 1.125rem;
+  column-gap: 0.375rem;
+  line-height: 1.125rem;
+}
+
+/* A folder's chevron turns, and fades where it only shows on hover. */
+@utility roster-chevron {
+  transition-property: rotate, opacity;
+}
+
+/* The list options over their button, within the narrowest rail. */
+@utility roster-options {
+  bottom: 100%;
+  width: 13rem;
+}
+
+@utility cut-input {
+  --cut: var(--input);
+}
+
+@utility cut-secondary {
+  --cut: var(--secondary);
+}
+
+@utility cut-background {
+  --cut: var(--background);
+}
+
+/* The heading pill stays centered while there is room, then gives way to
+ * what stands beside it. */
+@utility header-columns {
+  grid-template-columns:
+    minmax(min-content, 1fr) minmax(0, auto)
+    minmax(min-content, 1fr);
+}
+
+/* A row's text melts under the tools that show on hover. */
+@utility row-fade {
+  padding-left: 1rem;
+  mask-image: linear-gradient(to right, transparent, black 1rem);
+}
+
+/* Controls that rest a step quieter than the list. */
+@utility quiet-icons {
+  --muted-foreground: var(--quiet-foreground);
+}
+
+@utility floating-fade-up {
+  --from: var(--background);
+  background-image: linear-gradient(
+    to top,
+    var(--from) 18%,
+    color-mix(in srgb, var(--from) 60%, transparent) 45%,
+    color-mix(in srgb, var(--from) 18%, transparent) 70%,
+    transparent 86%
+  );
 }
 
 /*
@@ -1392,23 +1685,51 @@
  * Desktop workspace: roster rail and the conversation. Once the user resizes
  * the rail, PaneColumns sets its width as unitless CSS px in
  * `--workspace-roster` (the inline style allowlist). Unset, the `-px` length
- * is invalid and the responsive default applies.
+ * is invalid and the default applies.
  */
 @utility workspace-columns {
   --workspace-roster-px: calc(var(--workspace-roster) * 1px);
   grid-template-columns:
-    var(--workspace-roster-px, clamp(16rem, 21vw, 19rem))
+    var(--workspace-roster-px, 17.5rem)
     minmax(0, 1fr);
-  /* The rail spans both rows. With navigation in the native Mac title
-   * bar the first row is empty and collapses. */
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 
-  /* Fallback for browsers without anchors: the field is centered in the
-   * brand row, below its top padding. */
-  --search-top: 1rem;
-  @media (pointer: coarse) {
-    --search-top: 0.875rem;
+  /* Above the rail's first row: a gap, or on a wide Mac window a strip beside
+   * the window buttons and what remains of the gap. */
+  --rail-strip: 0px;
+  --rail-gap: 1rem;
+
+  [data-slot="window-workspace"] > & {
+    --rail-strip: 2rem;
+    --rail-gap: 0.25rem;
   }
+
+  /* Fallback for browsers without anchors: where the search field is. */
+  --search-top: calc(var(--rail-strip) + var(--rail-gap));
+  @media (pointer: coarse) {
+    --search-top: calc(var(--rail-strip) + var(--rail-gap) + 0.125rem);
+  }
+}
+
+@utility rail-strip {
+  height: var(--rail-strip);
+  padding-left: 5rem;
+}
+
+@utility rail-gap {
+  padding-top: var(--rail-gap);
+}
+
+/* The controls at the rail's foot, clear of a home indicator. */
+@utility rail-foot {
+  --inset: max(0px, var(--bottom-gap) - 1rem);
+  min-height: calc(3rem + var(--inset));
+  column-gap: 0.125rem;
+  padding: 0 0.625rem var(--inset);
+}
+
+@utility rail-row {
+  column-gap: 0.375rem;
 }
 
 /* Let touch targets share a resized rail, including the tooltip wrappers
@@ -1446,9 +1767,9 @@
  * allowlist). It never comes closer than 0.5rem to the upper and lower edge,
  * nor than `--screen-edge` to the sides, whatever its size and the offsets,
  * so a chosen place returns once there is room. Until the user moves it, it
- * rests at the upper right, over the end of the chat header; on a phone,
- * where it would cover the whole header and the way back to the chats, below
- * the header.
+ * rests at the upper right, below the chat header where it would cover the
+ * model choice (from `lg` up) or the way back to the chats (on a phone), else
+ * over the end of the header.
  *
  * It starts 20rem wide, and on a phone as wide as the viewport less 0.75rem
  * on each side. Once the user resizes it, ViewerFrame sets the width in px in
@@ -1522,6 +1843,14 @@
 
     @media (width < 40rem) {
       --screen-rest: 4.5rem;
+    }
+
+    @media (width >= 64rem) {
+      --screen-rest: 3rem;
+
+      @media (pointer: coarse) {
+        --screen-rest: 4rem;
+      }
     }
   }
 
@@ -1851,13 +2180,6 @@
 /* Leave room for the first row's focus outline below search. */
 @utility roster-scroll {
   scroll-padding-top: 0.25rem;
-}
-
-/* Align the guide with the folder chevron, then narrow the gutter as
- * nested lists run out of room for titles. */
-@utility roster-guide {
-  width: clamp(0.25rem, 20% - 1.75rem, 1rem);
-  flex-shrink: 0;
 }
 
 /* Readable width of the pairing screen. */
@@ -2244,19 +2566,26 @@
 
     --background: oklch(1 0 0);
     --foreground: oklch(0.205 0 0);
-    --sidebar: oklch(0.976 0.0013 286);
+    --sidebar: oklch(0.965 0.0013 286);
     --sidebar-raised: var(--background);
     --surface: oklch(0.985 0 0);
     --surface-raised: oklch(0.973 0.0013 286);
     --popover: var(--background);
     --popover-active: var(--accent);
     --surface-sunken: oklch(0.945 0.002 286);
-    --selected: oklch(0.938 0.0027 286);
-    --bubble-self: oklch(0.951 0.002 286);
+    --selected: oklch(0.923 0.0027 286);
+    --nest-1: oklch(0.984 0.0008 286);
+    --nest-1-muted: oklch(0.958 0.0015 286);
+    --nest-1-selected: oklch(0.932 0.0027 286);
+    --nest-2: oklch(1 0 0);
+    --nest-2-muted: oklch(0.968 0.0013 286);
+    --nest-2-selected: oklch(0.938 0.0027 286);
+    --bubble-self: oklch(0.925 0.002 286);
     --bubble-self-foreground: var(--foreground);
     --bubble-other: var(--surface-raised);
-    --muted: oklch(0.958 0.0015 286);
-    --muted-foreground: oklch(0.488 0.011 286);
+    --muted: oklch(0.945 0.0015 286);
+    --muted-foreground: oklch(0.505 0.011 286);
+    --quiet-foreground: oklch(0.61 0.008 286);
     --secondary: oklch(0.931 0.003 286);
     --secondary-foreground: oklch(0.205 0 0);
     --accent: oklch(0.912 0.004 286);
@@ -2267,8 +2596,8 @@
     --input: oklch(0.964 0.0013 286);
     --ring: oklch(0.595 0.01 286);
     --field-ring: oklch(0.64 0.006 286);
+    --composer-ring: oklch(0.62 0.006 286);
     --overlay: oklch(0.21 0.006 286 / 0.28);
-    --avatar-paper: oklch(0.967 0.0013 286);
 
     /*
      * The tint behind a mention (`mention-highlight`), translucent so it
@@ -2306,21 +2635,28 @@
   [data-theme="dark"] {
     color-scheme: dark;
 
-    --background: oklch(0.209 0 0);
-    --foreground: oklch(0.945 0 0);
-    --sidebar: oklch(0.164 0 0);
-    --sidebar-raised: var(--surface-raised);
-    --surface: oklch(0.228 0 0);
+    --background: oklch(0.194 0 0);
+    --foreground: oklch(0.93 0 0);
+    --sidebar: oklch(0.148 0 0);
+    --sidebar-raised: oklch(0.212 0 0);
+    --surface: oklch(0.216 0 0);
     --surface-raised: oklch(0.26 0 0);
     --popover: oklch(0.3 0 0);
     --popover-active: oklch(0.355 0 0);
     --surface-sunken: oklch(0.14 0 0);
-    --selected: var(--surface-raised);
-    --bubble-self: oklch(0.37 0.046 91);
+    --selected: oklch(0.228 0 0);
+    --nest-1: oklch(0.191 0 0);
+    --nest-1-muted: oklch(0.224 0 0);
+    --nest-1-selected: oklch(0.254 0 0);
+    --nest-2: oklch(0.217 0 0);
+    --nest-2-muted: oklch(0.246 0 0);
+    --nest-2-selected: oklch(0.276 0 0);
+    --bubble-self: oklch(0.29 0 0);
     --bubble-self-foreground: var(--foreground);
     --bubble-other: var(--input);
-    --muted: oklch(0.248 0 0);
-    --muted-foreground: oklch(0.74 0 0);
+    --muted: oklch(0.205 0 0);
+    --muted-foreground: oklch(0.69 0 0);
+    --quiet-foreground: oklch(0.57 0 0);
     --secondary: oklch(0.298 0 0);
     --secondary-foreground: var(--foreground);
     --accent: oklch(0.33 0 0);
@@ -2328,11 +2664,11 @@
     --primary: oklch(0.925 0 0);
     --primary-foreground: oklch(0.19 0 0);
     --border: oklch(0.315 0 0);
-    --input: oklch(0.244 0 0);
+    --input: oklch(0.238 0 0);
     --ring: oklch(0.8 0 0);
     --field-ring: var(--ring);
+    --composer-ring: oklch(0.55 0 0);
     --overlay: oklch(0.08 0 0 / 0.6);
-    --avatar-paper: oklch(0.968 0.012 85);
     --mention: oklch(0.72 0.13 250 / 0.3);
 
     --destructive: oklch(0.72 0.155 24);
@@ -2440,14 +2776,11 @@
     --safe-top: var(--titlebar-height);
   }
 
-  /*
-   * Only the in-flow title bar has already cleared the top edge, for the
-   * panes and the approvals after it. Named, since with `~ *` Chromium
-   * restyles the whole parent whenever anything with a `data-slot` leaves
-   * from before a sibling: the page, each time a dialog has closed.
-   */
-  [data-slot="workspace-titlebar"] ~ :is(.grid, aside) {
+  /* The wide workspace of a Mac window clears the window buttons itself, in
+   * the strip above its rail. Its pane reaches the window's top edge. */
+  [data-slot="window-workspace"] {
     --titlebar-height: 0px;
+    --safe-top: 0px;
     --edge-top: 0px;
   }
 
@@ -2719,6 +3052,38 @@
 @utility undo-notice-progress {
   animation: undo-notice-countdown 6s linear forwards;
   transform-origin: left;
+}
+
+/*
+ * The page changes its theme (features/theme/fade.ts). A picture of the old
+ * page fades out over the new one, which has none (`picture`), stays live and
+ * takes clicks and touches.
+ */
+::view-transition {
+  pointer-events: none;
+}
+
+::view-transition-old(root) {
+  animation-duration: 250ms;
+}
+
+html[data-theme-fade="picture"] {
+  view-transition-name: none;
+}
+
+/*
+ * Where there are no view transitions, every element fades, only meanwhile.
+ * The movements listed go on as they were instead of being cut short.
+ */
+html[data-theme-fade="elements"],
+html[data-theme-fade="elements"] *,
+html[data-theme-fade="elements"] ::before,
+html[data-theme-fade="elements"] ::after {
+  transition-property:
+    color, background-color, border-color, box-shadow, fill, stroke,
+    scrollbar-color, opacity, transform, translate, scale, rotate !important;
+  transition-duration: 250ms !important;
+  transition-delay: 0s !important;
 }
 
 /* A side sheet the browser has already moved in, on its way forward. */

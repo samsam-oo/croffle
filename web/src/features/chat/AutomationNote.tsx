@@ -10,6 +10,7 @@ import {
 import { cn } from "../../ui";
 import { Arrival } from "./Arrival";
 import { Disclosure } from "./Disclosure";
+import { Lane } from "./Lane";
 import { PlainText } from "./PlainText";
 import { ReceiptTime } from "./ReceiptTime";
 import { reveal } from "./text";
@@ -63,6 +64,7 @@ export function AutomationNote({
   text,
   time,
   failed,
+  group,
   arriving,
   linked,
 }: {
@@ -73,6 +75,8 @@ export function AutomationNote({
   readonly time: number | undefined;
   /** Its automatic reply failed. */
   readonly failed: boolean;
+  /** In a group chat, whose bots' lane is past an avatar column. */
+  readonly group: boolean;
   /** Came in in sight, so it arrives softly, once. */
   readonly arriving: boolean;
 }) {
@@ -92,13 +96,19 @@ export function AutomationNote({
     ...(suffix === null ? [] : [suffix]),
   ].join(" ");
   return (
-    <li className="mt-6 flex gap-3">
-      <span aria-hidden="true" className="w-8 shrink-0" />
+    <li
+      className="
+        mt-6 flex gap-3
+        lg:mt-4 lg:gap-2
+      "
+    >
+      <Lane named={group} />
       <Arrival
         arriving={arriving}
         className="flex min-w-0 flex-1 items-center gap-3"
       >
         <Disclosure
+          quiet
           className="peer"
           open={failed || kind === "reminder"}
           icon={<Icon aria-hidden="true" className="size-4 shrink-0" />}

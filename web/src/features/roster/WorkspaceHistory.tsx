@@ -1,18 +1,12 @@
-import { ArrowLeft, ArrowRight, Clock } from "lucide-react";
-import {
-  useId,
-  useMemo,
-  useState,
-  type ComponentProps,
-  type ReactNode,
-} from "react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
+import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { Button } from "../../ui";
-import { useFloatingList } from "../ai/floatingList";
 import type { ChatRoom } from "../connection";
 import type { SharedThread } from "../people/threads";
 import { parseRouteId, useWorkspaceHistory } from "../shell/navigation";
+import { chatTitle } from "./explorer";
 import { WorkspaceSearch, type SearchPlace } from "./WorkspaceSearch";
 
 interface Labels {
@@ -61,14 +55,17 @@ function pageLabel(
     const title = SETTINGS[section];
     return typeof title === "string" ? `Settings · ${title}` : "Settings";
   }
-  return chatPageLabel(chat, threads, chats);
+  return chatPageLabel(chat, threads, chats, names);
 }
+
+const NO_NAMES: Labels["names"] = new Map();
 
 /** History can resolve earlier conversations; the tab uses the visible one. */
 export function chatPageLabel(
   chat: string | null,
   threads: Labels["threads"],
   chats?: Labels["chats"],
+  names: Labels["names"] = NO_NAMES,
 ): string {
   switch (chat) {
     case null:
@@ -89,14 +86,20 @@ export function chatPageLabel(
     return threads?.find((thread) => thread.id === detail)?.title ?? "Chat";
   const id = parseRouteId(parent);
   if (id === null || chats === undefined) return "Chats";
-  const title = chats.get(id)?.title ?? "Chat";
+  const room = chats.get(id);
+  const title = room === undefined ? "Chat" : chatTitle(room, names);
   if (detail === "messages") return `${title} · Message`;
   if (detail === "screen") return `${title} · Screen`;
   if (detail === "browser") return `${title} · Browser`;
   return title;
 }
 
-/** Stay mounted with the workspace, including while the rail is hidden. */
+/**
+ * The search of the wide rail, which also offers the pages visited lately,
+ * and the arrows back and forward, in the `bar` the workspace has for them.
+ * Without a bar it shows `children` instead. Stay mounted with the
+ * workspace, including while the rail is hidden.
+ */
 export function WorkspaceHistory({
   admin,
   bar,
@@ -126,7 +129,7 @@ export function WorkspaceHistory({
   );
   const places = useMemo(() => {
     const items: SearchPlace[] = [];
-    if (bar === undefined || bar === null) return items;
+    if (bar === undefined) return items;
     for (const page of recent) {
       const chat =
         page.settings === null && page.profileId === null ? page.chat : null;
@@ -146,115 +149,40 @@ export function WorkspaceHistory({
     }
     return items;
   }, [bar, recent, chats, threads, names]);
-  const listId = useId();
-  const [open, setOpen] = useState(false);
-  const shown = open && bar !== undefined && recent.length > 0;
-  if (open && !shown) setOpen(false);
-  const { root, trigger, list, attributes, close, onKeyDown, onBlur } =
-    useFloatingList<HTMLDivElement>(shown, setOpen, "below");
 
   if (bar === undefined) return children;
-  if (bar === null) return null;
-  return createPortal(
+  return (
     <>
-      <div className="flex shrink-0">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="
-            rounded-md
-            in-titlebar:frame-control
-          "
-          aria-label="Go back"
-          title="Go back"
-          disabled={back === null}
-          onClick={back ?? undefined}
-        >
-          <ArrowLeft aria-hidden="true" className="size-4" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="
-            rounded-md
-            in-titlebar:frame-control
-          "
-          aria-label="Go forward"
-          title="Go forward"
-          disabled={forward === null}
-          onClick={forward ?? undefined}
-        >
-          <ArrowRight aria-hidden="true" className="size-4" />
-        </Button>
-        <div ref={root} className="flex" onKeyDown={onKeyDown} onBlur={onBlur}>
-          <Button
-            ref={trigger}
-            variant="ghost"
-            size="icon"
-            className="
-              rounded-md
-              in-titlebar:frame-control
-            "
-            aria-label="Recent pages"
-            title="Recent pages"
-            disabled={recent.length === 0}
-            aria-expanded={shown}
-            aria-controls={shown ? listId : undefined}
-            onMouseDown={(event) => {
-              // WebKit otherwise blurs the open list before the toggle click.
-              if (shown) event.preventDefault();
-            }}
-            onClick={(event) => {
-              if (shown) close();
-              else {
-                event.currentTarget.focus();
-                setOpen(true);
-              }
-            }}
-          >
-            <Clock aria-hidden="true" className="size-4" />
-          </Button>
-          {shown ? (
-            <div
-              ref={list}
-              id={listId}
-              role="group"
-              aria-label="Recent pages"
-              {...attributes}
-              tabIndex={-1}
-              className="
-                step-popover z-overlay flex w-1/3 flex-col gap-0.5
-                overflow-y-auto overscroll-contain rounded-xl bg-surface-raised
-                p-1 text-foreground shadow-md
-                focus-visible:outline-none
-              "
-            >
-              {recent.map((page) => {
-                const title = pageLabel(page, { chats, threads, names });
-                return (
-                  <Button
-                    key={page.key}
-                    variant="ghost"
-                    size="sm"
-                    title={title}
-                    className="
-                      w-full min-w-0 justify-start px-2 text-sm font-normal
-                    "
-                    onClick={() => {
-                      close();
-                      page.go();
-                    }}
-                  >
-                    <span className="truncate">{title}</span>
-                  </Button>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
-      </div>
+      {bar === null
+        ? null
+        : createPortal(
+            <>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="in-window-strip:short-control"
+                aria-label="Go back"
+                title="Go back"
+                disabled={back === null}
+                onClick={back ?? undefined}
+              >
+                <ArrowLeft aria-hidden="true" className="size-4" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="in-window-strip:short-control"
+                aria-label="Go forward"
+                title="Go forward"
+                disabled={forward === null}
+                onClick={forward ?? undefined}
+              >
+                <ArrowRight aria-hidden="true" className="size-4" />
+              </Button>
+            </>,
+            bar,
+          )}
       <WorkspaceSearch {...search} recent={places} />
-    </>,
-    bar,
+    </>
   );
 }

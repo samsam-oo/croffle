@@ -169,8 +169,22 @@ export function ChatNotifications(props: ChatProps) {
   return (
     <Dialog key={props.chat}>
       <DialogTrigger asChild>
-        <Button variant="ghost" size="icon" aria-label="Chat notifications">
-          <Bell className="size-5" aria-hidden="true" />
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Chat notifications"
+          className="
+            lg:bg-input
+            lg:hover:bg-secondary
+          "
+        >
+          <Bell
+            className="
+              size-5
+              lg:size-4
+            "
+            aria-hidden="true"
+          />
         </Button>
       </DialogTrigger>
       <DialogContent aria-describedby={undefined}>

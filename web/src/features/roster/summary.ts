@@ -83,6 +83,34 @@ const COMMAND = /(?:^|\s)\/(run|read|write|computer)(?:@[0-9]+)?(?=\s|$)/u;
 const verbLabels: Readonly<Record<string, string>> = actionLabels;
 
 /**
+ * The start of a reply without the marks of its Markdown, which a row shows
+ * no other way. What stands in code is kept as it is.
+ */
+export function plainPreview(text: string): string {
+  return startOf(text.trimStart(), 4 * PREVIEW_UNITS)
+    .replace(/^[^\S\n]*(?:`{3}|~{3}).*$/gmu, "")
+    .replace(/^[ \t|:]*-{3,}[ \t|:-]*$/gmu, "")
+    .replace(
+      /^[^\S\n]*(?:(?:#{1,6}|[-*+](?: \[[ xX]\])?)[^\S\n]+|>[^\S\n]*|\|[^\S\n]*)+/gmu,
+      "",
+    )
+    .replace(/[^\S\n]*\|[^\S\n]*$/gmu, "")
+    .replace(
+      /(`+)([^`]+)\1|[^`]+|`+/gu,
+      (part: string, _ticks, code?: string) => code ?? withoutMarks(part),
+    );
+}
+
+/** `text`, outside code, without the marks of links and emphasis. */
+function withoutMarks(text: string): string {
+  if (text.startsWith("`")) return "";
+  return text
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/(?:\*\*|~~)(?=\S)|(?<=\S)(?:\*\*|~~)/gu, "")
+    .replace(/(?<![\w*])([*_]{1,2})(?=\S)([^*_\n]+)(?<=\S)\1(?![\w*])/gu, "$2");
+}
+
+/**
  * Labels a command instead of quoting it, so file contents or arguments
  * typed for a node never show in the explorer. A command is read after the
  * leading mentions of `readers`. Where the whole command cannot be read, its
@@ -195,7 +223,7 @@ function replyLine(
   botId: bigint,
   { participants }: Speakers,
 ): string | null {
-  const line = orImages(oneLine(text), images);
+  const line = orImages(oneLine(plainPreview(text)), images);
   if (line === "") {
     return null;
   }

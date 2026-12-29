@@ -5,6 +5,8 @@ import { BotAvatar } from "../bots/BotAvatar";
 import { cn } from "../../ui";
 import { actorName } from "./actors";
 import { Arrival } from "./Arrival";
+import { bubble } from "./bubble";
+import { Lane } from "./Lane";
 import type { Participant } from "./mention";
 import { MessageText, type MessageMenuEvent } from "./MessageText";
 import { usePacedLength } from "./paced";
@@ -21,7 +23,6 @@ const VISIBLE = /[^\s#>*+`~=_|-]/u;
  */
 function Words({
   reply,
-  start,
   end,
   participants,
   live,
@@ -29,7 +30,6 @@ function Words({
   onQuickActions,
 }: {
   readonly reply: ReplyData;
-  readonly start: boolean;
   readonly end: boolean;
   readonly participants: readonly Participant[] | undefined;
   readonly live: boolean;
@@ -61,17 +61,7 @@ function Words({
         participants={participants}
         linked={linked}
         onQuickActions={onQuickActions}
-        className={cn(
-          `
-            max-w-full rounded-2xl bg-bubble-other px-3 py-2 text-lg
-            leading-normal wrap-break-word whitespace-pre-wrap text-foreground
-            sm:text-base
-            lg:px-4
-          `,
-          // Bubbles of one group meet with tighter corners.
-          start ? "max-lg:rounded-tl-md" : "rounded-tl-md",
-          end ? null : "rounded-bl-md",
-        )}
+        className={cn(bubble(false, end))}
       />
     );
   }
@@ -82,18 +72,20 @@ function Words({
       data-slot="reply-waiting"
       aria-hidden="true"
       className={cn(
+        bubble(false, end),
         `
-          flex h-10 items-center gap-1 rounded-2xl bg-bubble-other px-3
-          lg:px-4
+          flex h-10 items-center gap-1
+          lg:h-8
         `,
-        start ? "max-lg:rounded-tl-md" : "rounded-tl-md",
-        end ? null : "rounded-bl-md",
       )}
     >
       {[0, 1, 2].map((dot) => (
         <span
           key={dot}
-          className="h-2 w-2 typing-dot rounded-full bg-muted-foreground"
+          className="
+            h-2 w-2 typing-dot rounded-full bg-muted-foreground
+            lg:h-1 lg:w-1
+          "
         />
       ))}
     </span>
@@ -104,7 +96,8 @@ function Words({
  * One AI reply: the pieces streaming in while the turn is open, the complete
  * text once stored, or what arrived before it was stopped or failed. Each
  * switch to another account of the bot's order is shown before the text.
- * A reply that continues the bot's messages leaves out its avatar; the name
+ * A reply that continues the bot's messages leaves out its avatar, as does
+ * every one of a chat with one bot from `lg` up (see Lane); the name
  * is for assistive technology only, as the header already shows it, unless
  * `named`, as in a group chat or for a guest, where it shows over each bot's
  * messages.
@@ -182,15 +175,25 @@ export function Reply({
         `
           flex gap-2 pr-8
           sm:gap-3 sm:pr-24
+          lg:gap-2 lg:pr-10
         `,
         start && (prompted ? "mt-1" : "mt-4"),
-        start && !prompted && "sm:mt-6",
+        start && !prompted && "sm:max-lg:mt-6",
       )}
     >
       {/* Centered on a one-line bubble. */}
-      <Arrival arriving={arriving} effect="fade" className="w-8 shrink-0 pt-1">
-        {start ? <BotAvatar name={bot.name} botId={bot.id} /> : null}
-      </Arrival>
+      <Lane
+        named={named}
+        arriving={arriving}
+        className="
+          pt-1
+          lg:pt-0
+        "
+      >
+        {start ? (
+          <BotAvatar name={bot.name} botId={bot.id} size="thread" />
+        ) : null}
+      </Lane>
       {/* The thread that glides up to it is its only motion. */}
       <Arrival
         arriving={arriving}
@@ -223,7 +226,6 @@ export function Reply({
         ))}
         <Words
           reply={reply}
-          start={start}
           end={end}
           participants={participants}
           live={live}

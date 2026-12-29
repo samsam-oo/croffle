@@ -1,11 +1,53 @@
 import { LoaderCircle, Sparkles } from "lucide-react";
-import { useState, type MouseEvent } from "react";
+import { useState, type KeyboardEvent, type MouseEvent } from "react";
 
 import { Button, cn } from "../../ui";
 import { useFloatingList } from "../ai/floatingList";
+import { ListOption } from "./ChatListOptions";
 
 const DISCLOSURE =
   "The helper model gets chat and folder titles, bot names, short excerpts of your messages, chat topics and keywords from titles of chats already in folders.";
+/** What the first press asks of a screen reader's user. */
+const ASK =
+  "Press Organize again to sort loose chats into folders, or Escape to cancel.";
+
+/**
+ * Whether a press is one of its own: 0 for a key or assistive technology, 1
+ * for a click, more for the rest of what the browser counts as a
+ * double-click.
+ */
+const separate = (event: MouseEvent) => event.detail <= 1;
+
+/** A held Enter would press again and again. */
+function ignoreHeldEnter(event: KeyboardEvent) {
+  if (event.key === "Enter" && event.repeat) event.preventDefault();
+}
+
+/** "Organize" among the list options, which asks the same way. */
+export function OrganizeOption({
+  onOrganize,
+}: {
+  readonly onOrganize: () => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <>
+      <ListOption
+        icon={Sparkles}
+        onClick={(event) => {
+          if (!asking) setAsking(true);
+          else if (separate(event)) onOrganize();
+        }}
+        onKeyDown={ignoreHeldEnter}
+      >
+        {asking ? "Confirm organize" : "Organize"}
+      </ListOption>
+      <p role="status" className="sr-only">
+        {asking ? ASK : null}
+      </p>
+    </>
+  );
+}
 
 /**
  * "Organize", which asks before it starts: the first press opens the icon
@@ -41,8 +83,7 @@ export function OrganizeButton({
       // WebKit does not focus a pressed button; Escape needs it focused.
       event.currentTarget.focus();
       setAsking(true);
-    } else if (event.detail <= 1) {
-      // 0 for a key or assistive technology, 1 for a click of its own.
+    } else if (separate(event)) {
       setAsking(false);
       onOrganize();
     }
@@ -79,10 +120,7 @@ export function OrganizeButton({
         aria-disabled={busy || undefined}
         aria-busy={busy || undefined}
         onClick={press}
-        onKeyDown={(event) => {
-          // A held Enter would press again and again.
-          if (event.key === "Enter" && event.repeat) event.preventDefault();
-        }}
+        onKeyDown={ignoreHeldEnter}
         // The padding centers the icon while closed and holds it there as
         // the button opens.
         className={cn(
@@ -125,9 +163,7 @@ export function OrganizeButton({
         )}
       </Button>
       <p role="status" className="sr-only">
-        {asking
-          ? `Press Organize again to sort loose chats into folders, or Escape to cancel. ${DISCLOSURE}`
-          : null}
+        {asking ? ASK : null}
       </p>
     </div>
   );

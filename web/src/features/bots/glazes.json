@@ -1,0 +1,90 @@
+[
+  {
+    "name": "caramel",
+    "top": "#ffcb85",
+    "upper": "#f0a04a",
+    "lower": "#d9792a",
+    "bottom": "#ab4e18",
+    "lit": "#ffe3b0",
+    "deep": "#7a2c0c",
+    "rim": "#ffc387",
+    "ink": "#341207"
+  },
+  {
+    "name": "berry",
+    "top": "#ff8dbd",
+    "upper": "#ec4488",
+    "lower": "#cc2070",
+    "bottom": "#9a1361",
+    "lit": "#ffc4de",
+    "deep": "#6e0a48",
+    "rim": "#ff93c8",
+    "ink": "#36031e"
+  },
+  {
+    "name": "sky",
+    "top": "#9adbff",
+    "upper": "#4aabfb",
+    "lower": "#2683ee",
+    "bottom": "#1c58cf",
+    "lit": "#d3f0ff",
+    "deep": "#143a9e",
+    "rim": "#93dcff",
+    "ink": "#061a4a"
+  },
+  {
+    "name": "mint",
+    "top": "#a5f5d0",
+    "upper": "#4ed9aa",
+    "lower": "#22b48e",
+    "bottom": "#0c8379",
+    "lit": "#dcffee",
+    "deep": "#06605c",
+    "rim": "#a4ffe4",
+    "ink": "#03302c"
+  },
+  {
+    "name": "lemon",
+    "top": "#ffe98a",
+    "upper": "#ffd64a",
+    "lower": "#f8b61f",
+    "bottom": "#dd8a0e",
+    "lit": "#fff7c4",
+    "deep": "#a85a04",
+    "rim": "#fff0a8",
+    "ink": "#472304"
+  },
+  {
+    "name": "violet",
+    "top": "#cdbbff",
+    "upper": "#9b76f7",
+    "lower": "#7a4fe6",
+    "bottom": "#5830bf",
+    "lit": "#e9e0ff",
+    "deep": "#371a8c",
+    "rim": "#ccb8ff",
+    "ink": "#180945"
+  },
+  {
+    "name": "coral",
+    "top": "#ffb59c",
+    "upper": "#ff7a5c",
+    "lower": "#f2523f",
+    "bottom": "#c72c37",
+    "lit": "#ffdccd",
+    "deep": "#93142c",
+    "rim": "#ffb5a0",
+    "ink": "#42060f"
+  },
+  {
+    "name": "graphite",
+    "top": "#e3e7ef",
+    "upper": "#a9b0be",
+    "lower": "#666d7c",
+    "bottom": "#454b59",
+    "lit": "#f3f6fc",
+    "deep": "#1f232d",
+    "rim": "#e4eaf7",
+    "ink": "#0b0d13"
+  }
+]

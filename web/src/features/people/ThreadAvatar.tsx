@@ -20,7 +20,7 @@ export function ThreadAvatar({
   const first = peers?.[0];
   const second = peers?.[1];
   const paired = bot !== undefined || second !== undefined;
-  const size = large ? (paired ? "md" : "lg") : "sm";
+  const size = large && !paired ? "md" : "sm";
   return (
     <AvatarStack
       large={large}

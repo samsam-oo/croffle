@@ -169,7 +169,7 @@ describe("the theme of the iOS app", () => {
   async function load() {
     vi.resetModules();
     const { restoreTheme } = await import("./features/theme/theme");
-    return (theme: "light" | "dark") => {
+    return (theme: "light" | "dark" | "system") => {
       localStorage.setItem("croffle.theme", theme);
       restoreTheme();
     };
@@ -187,6 +187,36 @@ describe("the theme of the iOS app", () => {
       ["ios_theme", { dark: true }],
       ["ios_theme", { dark: false }],
     ]);
+  });
+
+  it("is left to the system until the first Light or Dark", async () => {
+    vi.stubGlobal("matchMedia", (media: string) =>
+      Object.assign(new EventTarget(), { matches: media.includes("dark") }),
+    );
+    const show = await load();
+    show("system");
+    expect(document.documentElement).toHaveClass("dark");
+    expect(invoke).not.toHaveBeenCalled();
+    show("light");
+    // The app now shows the page Light as the system's theme.
+    vi.stubGlobal("matchMedia", () =>
+      Object.assign(new EventTarget(), { matches: false }),
+    );
+    show("system");
+    expect(document.documentElement).toHaveClass("dark");
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ["ios_theme", { dark: false }],
+      ["ios_theme", { dark: true }],
+    ]);
+  });
+
+  it("is up to an app that keeps the choice", async () => {
+    document.documentElement.dataset["crofflePreferences"] = "true";
+    const { showTheme } = await import("./features/theme/theme");
+    showTheme("dark");
+    document.documentElement.removeAttribute("data-croffle-preferences");
+    expect(document.documentElement).toHaveClass("dark");
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("is offered again after a refusal, which the page does not notice", async () => {
