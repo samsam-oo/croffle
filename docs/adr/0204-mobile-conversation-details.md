@@ -9,7 +9,9 @@
   [0268](0268-smooth-following-pane-slides-and-exits.md) (proposed): phone
   panes slide over their full width, and sheets have an exit. In the
   implementation note, a sent message moves into place as soon as it is
-  sent, per [0267](0267-show-sent-messages-at-once.md) (proposed).
+  sent, per [0267](0267-show-sent-messages-at-once.md) (proposed). The chat
+  under **Chat details** stays rendered and is no longer `inert`, per
+  [0291](0291-motion-that-holds-in-webkit.md) (proposed).
 - Date: 2026-12-27
 - Deciders: project owner (pending)
 - Extends [0200](0200-mobile-messenger-navigation.md) and

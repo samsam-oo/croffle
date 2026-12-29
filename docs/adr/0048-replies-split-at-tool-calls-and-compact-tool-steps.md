@@ -106,6 +106,10 @@
   [0268](0268-smooth-following-pane-slides-and-exits.md) (proposed), only
   item 6: while the reader is at the end, the view glides after the
   growing reply. The pace of the text and the steady composer stand.
+- Amended in part by
+  [0291](0291-motion-that-holds-in-webkit.md) (proposed), only item 6: the
+  pace of the text follows how far apart the pieces come, and unfinished
+  Markdown reads as it will when whole.
 
 ## Context
 

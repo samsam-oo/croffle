@@ -723,7 +723,8 @@ Enforcement details and what is still unverified are listed in
 
 ### Motion (proposed)
 
-Defined in [ADR 0268](adr/0268-smooth-following-pane-slides-and-exits.md).
+Defined in [ADR 0268](adr/0268-smooth-following-pane-slides-and-exits.md) and
+[ADR 0291](adr/0291-motion-that-holds-in-webkit.md).
 No lint rule checks these:
 
 - **Exits.** Wrap a dialog in `DialogExit` if its caller stops rendering it.
@@ -737,9 +738,14 @@ No lint rule checks these:
   jsdom removes every dialog at once and the test proves nothing.
 - **Chat entries.** Pass them only values that keep their identity between
   events. `ConversationRenders.test.tsx` counts what an event renders.
-- **Covered panes.** Hide a phone pane at rest with `pane-asleep`, not with
-  `inert`, `invisible` or `pointer-events-none`. Every element inherits
-  those, so each change restyles the whole chat.
+- **Covered panes.** Use `useParked` for a pane under another. Don't toggle
+  `content-visibility`, `inert`, `invisible` or `pointer-events-none` on it:
+  in WebKit each change restyles everything inside.
+- **Visible height.** A length that changes with the keyboard belongs in the
+  pinned list in `tokens.css` and where it is used, not on `:root`. Don't put
+  a size container around a long list.
+- **Both engines.** Measure work on motion in WebKit too, not in Chromium
+  alone. Compare counts and CPU time, not frame rates of a busy computer.
 - **Selectors.** Don't write `[data-slot="…"] ~ *` in `tokens.css`: Chromium
   then restyles the whole page each time a dialog closes. For the same reason
   don't space the rows of a chat with a sibling selector.
@@ -1447,15 +1453,16 @@ data. Report the device, Android version and which steps actually ran.
 
 ### Phone motion checks
 
-For proposed [ADR 0268](adr/0268-smooth-following-pane-slides-and-exits.md),
+For proposed [ADR 0268](adr/0268-smooth-following-pane-slides-and-exits.md)
+and [ADR 0291](adr/0291-motion-that-holds-in-webkit.md),
 use a real iPhone, in Safari and in the app, and a real Android phone, with
 a long synthetic chat. None of this has been done yet; only headless
-Chromium was checked. Report the device, system and browser versions.
+Chromium and WebKitGTK were checked. Report the device, system and browser
+versions.
 
 1. **Scroll position.** Scroll up in the chat, go back to the list and open
    the chat again. It must be where it was left. Repeat with the system's
-   back gesture and after opening Settings. WebKit may treat a pane with
-   `content-visibility: hidden` differently from Chromium.
+   back gesture and after opening Settings, Friends and Inbox.
 2. **Covered panes.** After Back and during the slide, the list must react at
    once. Taps, the keyboard and VoiceOver or TalkBack must not reach the
    covered chat.

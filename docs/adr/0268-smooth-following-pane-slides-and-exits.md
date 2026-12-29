@@ -19,6 +19,9 @@
   Everything else below is drafted and not approved individually.
   OpenMausBot is a methodology reference only, as in
   [0001](0001-product-scope-and-architecture.md).
+- Amended in part by [0291](0291-motion-that-holds-in-webkit.md) (proposed):
+  how the view follows, the rows a chat opens with, covered panes, the fade
+  of wide panes, and their constants.
 - Amends in part (all proposed):
   - [0013](0013-design-system.md): the motion scale. Two motions run from
     scripts with constants of their own;

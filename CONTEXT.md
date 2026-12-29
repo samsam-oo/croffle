@@ -898,7 +898,16 @@ tied to a single bot: one node holds separate sessions for several bots.
   the thread glides after a growing reply until the reader scrolls up, long
   chats open on their latest rows, phone panes slide over their full width,
   and dialogs and sheets have an exit. Menus, and dialogs that show or take a
-  secret, close at once. Checked in headless Chromium only.
+  secret, close at once.
+  After the owner reported on 2026-12-29 that it still stutters, above all in
+  the app (details drafted in the proposed
+  [0291](docs/adr/0291-motion-that-holds-in-webkit.md)), a tap moves the panes
+  before the chat has mounted, covered panes stay rendered, a sent message and
+  a growing reply move the thread in one motion, text flows evenly, and the
+  keyboard no longer restyles the whole page. On wide screens another chat
+  shows at once, without a fade. An iPhone app built from here on can slide
+  at 120 Hz. Checked in headless Chromium and WebKitGTK, not on a real device
+  or in the apps.
 - Page addresses in the web client (asked for by the user, 2026-12-22):
   the URL names the open page, so a copied address, a reload, or a new
   window opens it directly, and the browser's Back and Forward move
@@ -3695,7 +3704,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Chat details | proposed | Owner direction, 2026-12-27: open a separate page from the group title and remove the room instruction editor. [0220](docs/adr/0220-chat-details.md) supersedes 0188 and 0204 in part. |
 | Mobile conversation details and selection review | proposed | [0204](docs/adr/0204-mobile-conversation-details.md) drafts the group participant list, return to a filtered Inbox and Selected in New chat and Share bots. |
 | Sent chat messages before confirmation | proposed | Owner direction, 2026-12-28: show a sent chat message at once, as an exception for chat messages only. [0267](docs/adr/0267-show-sent-messages-at-once.md) drafts matching without a wire ID, "Sending…", "Not sent" with its three choices, no automatic resend, memory only and shared rooms. Amends 0018 item 3 and 0037 item 3 in part. Open: a message ID in the protocol, so that a retry can't run a turn twice. |
-| Smooth following, pane slides and exits | proposed | Owner direction, 2026-12-28: the app should feel as smooth as OpenMausBot (methodology reference only), with an approved list of changes. [0268](docs/adr/0268-smooth-following-pane-slides-and-exits.md) drafts the constants, the render rules, sleeping panes, and menus and dialogs with secrets closing at once. Amends 0013, 0026, 0027, 0037, 0048 and 0204 in part. Open: real phones, WebKit (above all a chat's scroll position after Back), the Tauri apps and a real engine. |
+| Smooth following, pane slides and exits | proposed | Owner direction, 2026-12-28: the app should feel as smooth as OpenMausBot (methodology reference only), with an approved list of changes. [0268](docs/adr/0268-smooth-following-pane-slides-and-exits.md) drafts the constants, the render rules, sleeping panes, and menus and dialogs with secrets closing at once. Amends 0013, 0026, 0027, 0037, 0048 and 0204 in part. Open: real phones, the Tauri apps and a real engine. Amended in part by 0291 (next row). |
+| Motion that holds in WebKit | proposed | Owner report, 2026-12-29: sending messages and moving between screens still stutter, above all in the app. [0291](docs/adr/0291-motion-that-holds-in-webkit.md) drafts the causes and changes. Amends 0048, 0204 and 0268 in part. Open: real iPhones and Macs, and whether wide panes should go without a fade. |
 | Mobile tabs and New chat | proposed | Owner direction, 2026-12-27: a Settings tab, light feedback on every tab tap, better placement for Unread only and a bottom-aligned new chat. [0202](docs/adr/0202-mobile-tabs-and-new-chat.md) drafts the layouts and feedback. |
 | Bring bots for this chat only | proposed | Owner direction, 2026-12-27: choose friends and your bots and start in one step. [0208](docs/adr/0208-bots-for-this-chat-only.md) limits new access to that room. Lasting sharing stays in Friends. |
 | Review sharing without instructions in New chat | proposed | [0205](docs/adr/0205-review-sharing-without-instructions.md): no per-bot instructions at creation. Sharing review superseded by 0208. |
