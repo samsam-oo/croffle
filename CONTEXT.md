@@ -1123,6 +1123,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [first-view review](docs/quality.md#first-view-review) of its rendered
   screens before it is reported done, a review rather than user
   testing. Its first example, the "Connect AI" card, is gone (next item).
+  Text that only explains, repeats, or always warns is removed, above all in dialogs
+  (owner direction, 2026-12-29; what stays is drafted in the proposed
+  [0282](docs/adr/0282-less-text-in-the-app.md)).
 - Default model in Settings, and a model for a new bot (asked for by the
   user, 2026-12-22; details drafted in the proposed
   [0092](docs/adr/0092-default-model-in-settings-and-for-a-new-bot.md)):
