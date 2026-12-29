@@ -97,7 +97,7 @@ export const ROLL_CALL = "e2eroll";
 /** A word that has the fake Claude Code wait before it answers a group. */
 export const HOLD = "e2ehold";
 /** The first line of the engine's prompt naming a new chat (ai/assist). */
-const TITLE_PROMPT = "Name a new croffle chat from its opening message.";
+const TITLE_PROMPT = "Name a new Croffle chat from its opening message.";
 /** The first line of the engine's prompt filing chats into folders. */
 const ORGANIZE_PROMPT = "Organize chats into folders.";
 

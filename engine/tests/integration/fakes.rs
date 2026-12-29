@@ -159,7 +159,7 @@ noted() {
 # background, at the same time as a reply, so its request is a line of
 # `title-<cli>-<account>` and it leaves every other record alone.
 naming() {
-  case "$1" in *'Name a new croffle chat from its opening message.'*) ;; *) return 1 ;; esac
+  case "$1" in *'Name a new Croffle chat from its opening message.'*) ;; *) return 1 ;; esac
   printf '%s\n' "$1" >> "$REC/title-$NAME-$tag"
 }
 # Waits while the test holds the runs of `$1` (`review`, `title` or `loop`).
