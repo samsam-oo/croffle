@@ -489,7 +489,9 @@ describe("idle popup", () => {
     expect(
       screen.queryByRole("button", { name: "Preview" }),
     ).not.toBeInTheDocument();
-    expect(popup()).toHaveTextContent("No screen to show");
+    expect(popup()).toHaveTextContent(
+      "No node allowed to use Screen is online",
+    );
   });
 
   it("tells nodes of the same name apart as Settings does, never by ID", async () => {
@@ -944,7 +946,7 @@ describe("choosing between the computer and the browser", () => {
     [
       "an offline node",
       [{ ...browserNode, effective: 0, online: false }],
-      "no node allowed to use Browser is online",
+      "No node allowed to use Browser is online",
     ],
   ])(
     "says why there is no browser with %s, and leads back",
@@ -1229,7 +1231,7 @@ describe("a node open to only some bots", () => {
     await user.click(button("Screen"));
     await user.click(button("Browser"));
     expect(screen.getByRole("status")).toHaveTextContent(
-      "no node allowed to use Browser is open to a bot of this chat",
+      "No browser for this chat’s bots",
     );
     expect(
       screen.queryByRole("button", { name: "Preview" }),
@@ -2343,7 +2345,7 @@ describe("resizing the small viewer", () => {
       };
 
       await user.click(button("Browser"));
-      expect(popup()).toHaveTextContent("No browser to show");
+      expect(screen.getByRole("status")).toHaveTextContent("browser service");
       unmoved();
       await user.click(button("Computer"));
       expect(popup()).toHaveTextContent("Studio, view only");
@@ -2524,7 +2526,9 @@ describe("Stop preview", () => {
     await startPreview(user);
     rerender(panel({ ...engine, nodes: [{ ...screenNode, online: false }] }));
     await user.click(button("Stop preview"));
-    expect(popup()).toHaveTextContent("No screen to show");
+    expect(popup()).toHaveTextContent(
+      "No node allowed to use Screen is online",
+    );
     expect(button("Move screen preview")).toHaveFocus();
 
     rerender(panel(engine));
@@ -2593,7 +2597,7 @@ describe("what a bot was allowed to do with the window", () => {
     );
     // Small, there is no control to offer, and it does not grow by itself.
     await expect(allow({ op: "offer_takeover" })).rejects.toThrow(
-      "only in the large view",
+      "Make the screen large first",
     );
     expect(button("Expand screen")).toBeInTheDocument();
 
@@ -4557,8 +4561,7 @@ describe("openScreen", () => {
       expect(phases).toEqual([
         {
           kind: "failed",
-          reason:
-            "The screen viewer could not load. Reload the page to try again.",
+          reason: "The screen viewer could not load. Reload the page.",
         },
       ]);
     });

@@ -127,24 +127,24 @@ function unavailable(
   const allowed = engine.nodes.filter((node) => (node.scopes & scope) !== 0);
   if (source === "computer") {
     if (allowed.length === 0) {
-      return "No screen to show. No paired node is allowed Screen. Allow it in Settings, under Nodes.";
+      return "No paired node is allowed Screen. Allow it in Settings, under Nodes.";
     }
     return allowed.some((node) => node.online)
-      ? "No screen to show. The node allowed to use Screen does not offer one."
-      : "No screen to show. No node allowed to use Screen is online.";
+      ? "The node allowed to use Screen does not offer one."
+      : "No node allowed to use Screen is online.";
   }
   if (allowed.length === 0) {
-    return "No browser to show. The browser service is not running.";
+    return "The browser service is not running.";
   }
   const open = allowed.filter((node) =>
     bots.some(({ id }) => openTo(node, id)),
   );
   if (open.length === 0) {
-    return "No browser to show. The browser service is not running, and no node allowed to use Browser is open to a bot of this chat. Choose its bots in Settings, under Nodes.";
+    return "No browser for this chat’s bots. Choose bots in Settings, under Nodes.";
   }
   return open.some((node) => node.online)
-    ? "No browser to show. The browser service is not running, and the node allowed to use Browser does not offer one."
-    : "No browser to show. The browser service is not running, and no node allowed to use Browser is online.";
+    ? "The node allowed to use Browser does not offer one."
+    : "No node allowed to use Browser is online.";
 }
 
 /** Switches between a node's own screen and a bot's browser. */
@@ -931,27 +931,19 @@ function ChatScreen({
           <Eye aria-hidden="true" className="size-4" />
           Preview
         </Button>
-        <p
-          className="
-            flex max-w-full flex-wrap justify-center text-xs
-            text-monitor-foreground
-          "
-        >
-          <span className="flex max-w-full min-w-0">
-            {shownBot === undefined ? null : (
-              <>
-                <span className="truncate">{botName(shownBot.id)}</span>
-                <span className="shrink-0 whitespace-pre">
-                  {target.nodeId === null ? "'s default browser" : " on "}
-                </span>
-              </>
-            )}
-            {target.nodeId === null ? null : (
-              <span className="truncate">{placeName(target.nodeId)}</span>
-            )}
-            <span className="shrink-0">,</span>
-          </span>
-          <span className="whitespace-pre"> view only</span>
+        <p className="flex max-w-full text-xs text-monitor-foreground">
+          {shownBot === undefined ? null : (
+            <>
+              <span className="truncate">{botName(shownBot.id)}</span>
+              <span className="shrink-0 whitespace-pre">
+                {target.nodeId === null ? "'s default browser" : " on "}
+              </span>
+            </>
+          )}
+          {target.nodeId === null ? null : (
+            <span className="truncate">{placeName(target.nodeId)}</span>
+          )}
+          <span className="sr-only">, view only</span>
         </p>
       </Standby>
     );
@@ -959,7 +951,7 @@ function ChatScreen({
     content = (
       <Notice source={source}>
         <span className="block text-sm font-medium">No nodes yet</span> Add one
-        in Settings, under Nodes. Its screen shows here.
+        in Settings, under Nodes.
       </Notice>
     );
   } else {

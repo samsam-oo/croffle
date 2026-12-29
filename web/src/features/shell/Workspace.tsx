@@ -424,7 +424,7 @@ function Unavailable({
 }
 
 const ARCHIVED_FOLDER =
-  "This chat is in an archived folder. Restore the folder in Settings to open the chat.";
+  "This chat is in an archived folder. Restore the folder first.";
 
 /** Settings lists an archived folder before any archived chat inside it. */
 function archiveExplanation(
@@ -440,10 +440,10 @@ function archiveExplanation(
   if (!archive.hiddenChat(chat)) return null;
   if (archive.hiddenFolder(chat.folderId)) {
     return chat.archived
-      ? "This chat and its folder are archived. Restore the folder first, then the chat in Settings."
+      ? "This chat and its folder are archived. Restore the folder first."
       : ARCHIVED_FOLDER;
   }
-  return "This chat is archived. Restore it in Settings to open it.";
+  return "This chat is archived. Restore it to open it.";
 }
 
 /** Focuses the search field, with its text selected to type over. */
@@ -1986,9 +1986,7 @@ export function Workspace({
                       }
                     >
                       {canChangeServer() ? "This app" : "This browser"} is
-                      already paired. Pairing again replaces its device key and
-                      clears unsent drafts. To switch back you’ll need a new
-                      link.
+                      already paired. Pairing again clears unsent drafts.
                     </Notice>
                   </div>
                 ) : null
@@ -2209,8 +2207,7 @@ export function Workspace({
                       }
                     >
                       <p className="text-center text-sm text-muted-foreground">
-                        {explanation ??
-                          "We can’t find this chat. Choose another chat from the list."}
+                        {explanation ?? "We can’t find this chat."}
                       </p>
                       {explanation !== null && (
                         <Button
@@ -2225,8 +2222,7 @@ export function Workspace({
                   ) : leftChat && !empty ? (
                     <Unavailable title="Chat unavailable">
                       <p className="text-center text-sm text-muted-foreground">
-                        A bot in this chat was deleted. Choose another chat or
-                        start a new one.
+                        A bot in this chat was deleted.
                       </p>
                     </Unavailable>
                   ) : nobody ? (
