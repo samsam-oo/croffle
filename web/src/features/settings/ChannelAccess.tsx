@@ -4,14 +4,10 @@ import { useRef, useState, type KeyboardEvent } from "react";
 import { SettingsGroup, SettingsRow, SettingsSection, Switch } from "../../ui";
 import { Disclosure } from "../chat/Disclosure";
 import { ID_TEXTS, IdList, type IdText } from "./ChannelIds";
-import { ChoiceRow, numberChoices, SwitchRow } from "./ChannelRows";
+import { RateRow, SwitchRow } from "./ChannelRows";
 import * as api from "./channels";
 import { Expander } from "./Expander";
 import { Confirm } from "./McpPage";
-
-const RATES: readonly number[] = [5, 10, 20, 40, 60, api.MAX_RATE];
-/** For one person; 0 is no limit of their own. */
-const USER_RATES: readonly number[] = [0, 2, 5, 10, 20];
 
 const ID_HELP: Readonly<Record<"discord" | "slack", string>> = {
   discord:
@@ -37,31 +33,6 @@ const BLOCKED_TEXTS: typeof ID_TEXTS = {
     roles: ID_TEXTS.slack.roles,
   },
 };
-
-/** How many messages a minute are handled, in all or of one person. */
-export function RateRow({
-  label,
-  value,
-  person = false,
-  onChange,
-}: {
-  readonly label: string;
-  readonly value: number;
-  readonly person?: boolean;
-  readonly onChange: (rate: number) => void;
-}) {
-  return (
-    <ChoiceRow
-      label={label}
-      value={value}
-      choices={numberChoices(person ? USER_RATES : RATES, value, (rate) =>
-        rate === 0 ? "No limit" : `${String(rate)} a minute`,
-      )}
-      disabled={false}
-      onChange={onChange}
-    />
-  );
-}
 
 interface AccessProps {
   readonly provider: "discord" | "slack";
@@ -260,17 +231,20 @@ export function AccessSections(access: AccessProps) {
         <SettingsGroup>
           <RateRow
             label="Per person"
-            value={config.user_rate}
-            person
-            onChange={(rate) => {
-              onEdit({ user_rate: rate });
+            rate={config.user_rate}
+            minutes={config.user_rate_minutes}
+            start={5}
+            onChange={(rate, minutes) => {
+              onEdit({ user_rate: rate, user_rate_minutes: minutes });
             }}
           />
           <RateRow
             label="In total"
-            value={config.rate}
-            onChange={(rate) => {
-              onEdit({ rate });
+            rate={config.rate}
+            minutes={config.rate_minutes}
+            start={20}
+            onChange={(rate, minutes) => {
+              onEdit({ rate, rate_minutes: minutes });
             }}
           />
         </SettingsGroup>

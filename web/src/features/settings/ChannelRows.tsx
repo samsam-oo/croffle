@@ -1,6 +1,13 @@
-import { useId, useState, type ReactNode, type Ref } from "react";
+import {
+  useId,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+  type Ref,
+} from "react";
 
 import { cn, Input, SettingsRow, SettingsSelect, Switch } from "../../ui";
+import { MAX_RATE, MAX_RATE_MINUTES } from "./channels";
 
 /** The values a select offers, each with its text. */
 export type Choices<T> = readonly (readonly [T, string])[];
@@ -107,6 +114,65 @@ export function ChoiceRow<T extends string | number>({
 }
 
 /**
+ * What a field saved on Enter or when focus leaves it needs: the props of its
+ * `Input`, and why its text was refused. Escape drops what was typed. Refused
+ * text stays until it is typed over, or another value is saved elsewhere.
+ */
+function useCommitField(
+  value: string,
+  disabled: boolean,
+  /** Takes the text, or tells why not. */
+  onCommit: (typed: string) => string | null,
+) {
+  /** The unsaved text; null while the field shows the saved one. */
+  const [draft, setDraft] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [seen, setSeen] = useState(value);
+  const edit = (text: string | null) => {
+    setDraft(text);
+    setProblem(null);
+  };
+  if (seen !== value) {
+    setSeen(value);
+    if (problem !== null) edit(null);
+  }
+  const save = () => {
+    if (draft === null || disabled) return;
+    const refused = draft.trim() === value ? null : onCommit(draft);
+    if (refused === null) edit(null);
+    else setProblem(refused);
+  };
+  const field = {
+    "aria-invalid": problem !== null,
+    "data-settings-escape": draft === null ? undefined : "",
+    value: draft ?? value,
+    autoComplete: "off",
+    autoCapitalize: "none",
+    autoCorrect: "off",
+    spellCheck: false,
+    enterKeyHint: "done",
+    disabled,
+    onChange: (event) => {
+      edit(event.target.value);
+    },
+    onKeyDown: (event) => {
+      if (event.nativeEvent.isComposing) return;
+      if (event.key === "Enter") {
+        event.preventDefault();
+        save();
+      } else if (event.key === "Escape" && draft !== null) {
+        event.preventDefault();
+        edit(null);
+      }
+    },
+    onBlur: save,
+  } satisfies ComponentProps<typeof Input> & {
+    readonly "data-settings-escape": string | undefined;
+  };
+  return { field, problem };
+}
+
+/**
  * A short text, saved on Enter or when focus leaves it; Escape drops what
  * was typed. Refused text stays in the field with the reason under the label.
  * A `numeric` one is a number of a few digits: narrow, so that the label keeps
@@ -135,19 +201,7 @@ export function TextRow({
   readonly onCommit: (typed: string) => string | null;
 }) {
   const noteId = useId();
-  /** The unsaved text; null while the field shows the saved one. */
-  const [draft, setDraft] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const edit = (text: string | null) => {
-    setDraft(text);
-    setProblem(null);
-  };
-  const save = () => {
-    if (draft === null || disabled) return;
-    const refused = draft.trim() === value ? null : onCommit(draft);
-    if (refused === null) edit(null);
-    else setProblem(refused);
-  };
+  const { field, problem } = useCommitField(value, disabled, onCommit);
   return (
     <SettingsRow
       label={label}
@@ -162,41 +216,139 @@ export function TextRow({
       }
       control={
         <Input
+          {...field}
           ref={ref}
           aria-label={label}
-          aria-invalid={problem !== null}
           aria-describedby={
             problem === null && help === undefined ? undefined : noteId
           }
-          data-settings-escape={draft === null ? undefined : ""}
-          value={draft ?? value}
           placeholder={placeholder}
           maxLength={maxLength}
           inputMode={numeric ? "numeric" : undefined}
           // On a phone a text field fills the line below its label.
           className={cn(numeric ? "w-20" : "max-sm:w-screen")}
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          enterKeyHint="done"
-          disabled={disabled}
-          onChange={(event) => {
-            edit(event.target.value);
-          }}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return;
-            if (event.key === "Enter") {
-              event.preventDefault();
-              save();
-            } else if (event.key === "Escape" && draft !== null) {
-              event.preventDefault();
-              edit(null);
-            }
-          }}
-          onBlur={save}
         />
       }
     />
+  );
+}
+
+/** Takes a whole number from 1 to `max`, or tells what to enter. */
+function countCommit(max: number, onChange: (count: number) => void) {
+  return (typed: string) => {
+    const count = /^\s*\d+\s*$/u.test(typed) ? Number(typed) : 0;
+    if (count < 1 || count > max) {
+      return `Enter a whole number from 1 to ${String(max)}.`;
+    }
+    onChange(count);
+    return null;
+  };
+}
+
+/** "[20] messages every [1] minute", under the choice of a limit. */
+function LimitFields({
+  label,
+  rate,
+  minutes,
+  onChange,
+}: {
+  readonly label: string;
+  readonly rate: number;
+  readonly minutes: number;
+  readonly onChange: (rate: number, minutes: number) => void;
+}) {
+  const noteId = useId();
+  const messages = useCommitField(
+    String(rate),
+    false,
+    countCommit(MAX_RATE, (count) => {
+      onChange(count, minutes);
+    }),
+  );
+  const span = useCommitField(
+    String(minutes),
+    false,
+    countCommit(MAX_RATE_MINUTES, (count) => {
+      onChange(rate, count);
+    }),
+  );
+  const problem = messages.problem ?? span.problem;
+  return (
+    <div className="flex flex-col items-end gap-1 px-3 pb-2">
+      <div
+        className="
+          flex max-w-full items-center gap-2 text-base text-muted-foreground
+        "
+      >
+        <Input
+          {...messages.field}
+          aria-label={`${label}: messages`}
+          aria-describedby={messages.problem === null ? undefined : noteId}
+          inputMode="numeric"
+          className="w-16 px-2"
+        />
+        <span>
+          {messages.field.value.trim() === "1" ? "message" : "messages"} every
+        </span>
+        <Input
+          {...span.field}
+          aria-label={`${label}: minutes`}
+          aria-describedby={span.problem === null ? undefined : noteId}
+          inputMode="numeric"
+          className="w-16 px-2"
+        />
+        <span>{span.field.value.trim() === "1" ? "minute" : "minutes"}</span>
+      </div>
+      {problem === null ? null : (
+        <p id={noteId} role="alert" className="text-sm text-destructive">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const LIMITS: Choices<"none" | "limited"> = [
+  ["none", "No limit"],
+  ["limited", "Limited"],
+];
+
+/**
+ * How many messages are handled in how many minutes, or no limit, which is a
+ * `rate` of 0. The minutes stay for the next limit, which starts at `start`.
+ */
+export function RateRow({
+  label,
+  rate,
+  minutes,
+  start,
+  onChange,
+}: {
+  readonly label: string;
+  readonly rate: number;
+  readonly minutes: number;
+  readonly start: number;
+  readonly onChange: (rate: number, minutes: number) => void;
+}) {
+  return (
+    <>
+      <ChoiceRow
+        label={label}
+        value={rate === 0 ? "none" : "limited"}
+        choices={LIMITS}
+        disabled={false}
+        onChange={(choice) => {
+          onChange(choice === "none" ? 0 : start, minutes);
+        }}
+      />
+      {rate === 0 ? null : (
+        <LimitFields
+          label={label}
+          rate={rate}
+          minutes={minutes}
+          onChange={onChange}
+        />
+      )}
+    </>
   );
 }

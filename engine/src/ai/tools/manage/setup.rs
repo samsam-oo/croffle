@@ -1,31 +1,30 @@
-//! What runs without an approval.
+//! What runs without an approval, in the app and in a channel answer alike.
 //!
-//! [`alone`] runs some requests at once for the turn's device, through the
-//! same code as the route, and logs them as `/manage <op>` and `ok`. The
-//! permission is enough for `bots`, the bot list, whatever the approvals say.
-//! With `mcp_setup` of the bot's [`Approvals`] set to [`ApprovalMode::Auto`],
-//! these run too:
+//! [`alone`] runs these requests at once for the turn's device, through the
+//! same code as the route, and logs them as `/manage <op>` and `ok` or a
+//! fault code. The permission is enough for a lookup, which changes nothing,
+//! whatever the approvals say: which ones is [`Plan::unasked`]'s. With
+//! `mcp_setup` of the bot's [`Approvals`](crate::settings::Approvals) set to
+//! [`ApprovalMode::Auto`], these run too:
 //!
 //! - `mcp` and `mcp_oauth`, the registered servers and their sign-ins;
 //! - `change_mcp` with `add` of a URL the engine calls, and with `assign` of
 //!   a server the engine calls;
 //! - `integrations` and `change_integrations` with `rename`: the Settings
-//!   overview and an account's label, never a grant.
-//!
-//! These hold in the app and in a channel answer alike. With every category
-//! on Auto, each other request that only reads ([`Unasked::Lookup`]) runs
-//! too, but only for the user's message in the app: what a channel answer
-//! reads, everyone there may see.
-//!
-//! The transaction that logs a request holds the turn, the device, the
-//! permission, and any mode it needs as they were checked. The first two
-//! kinds also run in it. A lookup may take its time at a node, a CLI, or a
-//! provider, so it is checked before it reads, and its answer goes on only
-//! under the same checks made again in the transaction that logs it.
+//!   overview and an account's label, never a grant;
+//! - `change_integrations` with `apps` and `existing`, which read what the
+//!   provider of a profile has.
 //!
 //! The mode grants nothing: without the permission the request is
-//! `Forbidden`. Any other request that changes something, starts a program,
-//! or signs in or out waits for an approval as ever. The approval of a
+//! `Forbidden`. The transaction that logs a request holds the turn, the
+//! device, the permission, and any mode it needs as they were checked. A
+//! registry is read and changed in it, too. A lookup may wait for a node or a
+//! provider, so it runs in no transaction and under no lock, between that
+//! check and an earlier one: what was taken away meanwhile withholds its
+//! answer.
+//!
+//! Any other change waits for an approval as ever: what concerns a node or a
+//! program, edits or removes a server, or signs in or out. The approval of a
 //! sign-in is the user's own tap that opens the provider's page, so it is
 //! needed in every mode.
 
@@ -35,8 +34,7 @@ use sqlx::{Postgres, Transaction};
 use super::super::{Context, refused, running};
 use super::{Origin, PREFIX, Plan, permitted, told};
 use crate::config::ApprovalMode;
-use crate::settings::{self, Approvals};
-use crate::{Fault, events, integrations};
+use crate::{Fault, accounts, events, integrations, settings};
 
 /// The registry whose snapshot or change must be stable throughout setup.
 pub(super) enum Registry {
@@ -48,26 +46,10 @@ pub(super) enum Registry {
 pub(super) enum Unasked {
     /// The permission to manage croffle alone.
     Permitted,
-    /// `mcp_setup` on Auto as well, under this registry's lock.
+    /// `mcp_setup` on Auto as well.
+    Automatic,
+    /// The same, under this registry's lock.
     Setup(Registry),
-    /// Every category on Auto as well, for a request that only reads, asked
-    /// for by the user's message in the app.
-    Lookup,
-}
-
-impl Unasked {
-    /// Whether the permission is not enough.
-    fn needs_auto(&self) -> bool {
-        !matches!(self, Self::Permitted)
-    }
-
-    fn covered(&self, approvals: &Approvals) -> bool {
-        match self {
-            Self::Permitted => true,
-            Self::Setup(_) => approvals.mcp_setup == ApprovalMode::Auto,
-            Self::Lookup => approvals.all_auto(),
-        }
-    }
 }
 
 /// Runs `plan` at once where the bot needs nobody's approval for it; `None`,
@@ -80,30 +62,28 @@ pub(super) async fn alone(
     let Some(unasked) = plan.unasked() else {
         return Ok(None);
     };
-    let looks_up = matches!(unasked, Unasked::Lookup);
-    if (looks_up && origin != Origin::App)
-        || (unasked.needs_auto() && !unasked.covered(&context.approvals().await?))
+    if !matches!(unasked, Unasked::Permitted)
+        && context.approvals().await?.mcp_setup != ApprovalMode::Auto
     {
         return Ok(None);
     }
-    let found = if looks_up {
-        let mut tx = context.pool.begin().await?;
-        if !allowed(&mut tx, context, origin, &unasked).await? {
-            return Ok(None);
-        }
-        // Holds nothing while it reads.
-        tx.rollback().await?;
-        Some(Box::pin(plan.look_up(context)).await)
-    } else {
-        None
-    };
-    let mut tx = context.pool.begin().await?;
-    if !allowed(&mut tx, context, origin, &unasked).await? {
+    let Some(mut tx) = allowed(context, origin, &unasked).await? else {
         return Ok(None);
-    }
-    let ran = match found {
-        Some(found) => found.map(Some),
-        None => plan.set_up(&mut tx, context).await,
+    };
+    let ran = if matches!(unasked, Unasked::Setup(_)) {
+        plan.set_up(&mut tx, context).await
+    } else {
+        tx.commit().await?;
+        let found = Box::pin(async {
+            let account = accounts::for_pool(context.pool).ok_or(Fault::Unavailable)?;
+            plan.look_up(&account.state()?, context.device).await
+        })
+        .await;
+        let Some(still) = allowed(context, origin, &unasked).await? else {
+            return Ok(None);
+        };
+        tx = still;
+        found.map(Some)
     };
     let action = format!("{PREFIX}{}", plan.op());
     let answer = match ran {
@@ -128,30 +108,34 @@ pub(super) async fn alone(
     Ok(Some(answer))
 }
 
-/// Whether the bot's approvals cover `unasked`, which holds until `tx` ends,
-/// as do the turn, its device, and the permission. A fault where the request
-/// may not even be asked for.
+/// A transaction in which the turn may run what `unasked` covers, true until
+/// it ends; `None` when `mcp_setup` has to be on Auto for it and is not.
 async fn allowed(
-    tx: &mut Transaction<'_, Postgres>,
     context: &Context<'_>,
     origin: Origin,
     unasked: &Unasked,
-) -> Result<bool, Fault> {
-    // Every lock comes before the rows; the rows as `settings` orders them.
-    if unasked.needs_auto() {
-        settings::lock_learning(tx, context.bot).await?;
+) -> Result<Option<Transaction<'static, Postgres>>, Fault> {
+    let automatic = !matches!(unasked, Unasked::Permitted);
+    let mut tx = context.pool.begin().await?;
+    // Both locks come before every row; the rows as `settings` orders them.
+    if automatic {
+        settings::lock_learning(&mut tx, context.bot).await?;
     }
     match unasked {
-        Unasked::Setup(Registry::Mcp) => settings::lock_mcp(tx).await?,
-        Unasked::Setup(Registry::Integrations) => integrations::registry::lock(tx).await?,
-        Unasked::Permitted | Unasked::Lookup => {}
+        Unasked::Setup(Registry::Mcp) => settings::lock_mcp(&mut tx).await?,
+        Unasked::Setup(Registry::Integrations) => {
+            integrations::registry::lock(&mut tx).await?;
+        }
+        Unasked::Permitted | Unasked::Automatic => {}
     }
-    running(&mut **tx, context).await?;
-    settings::lock_writer(tx, context.device).await?;
-    permitted(tx, context, origin).await?;
-    if !unasked.needs_auto() {
-        return Ok(true);
+    running(&mut *tx, context).await?;
+    settings::lock_writer(&mut tx, context.device).await?;
+    permitted(&mut tx, context, origin).await?;
+    if automatic {
+        let approvals = settings::approvals_in(&mut tx, context.bot, context.approval_mode).await?;
+        if approvals.mcp_setup != ApprovalMode::Auto {
+            return Ok(None);
+        }
     }
-    let approvals = settings::approvals_in(tx, context.bot, context.approval_mode).await?;
-    Ok(unasked.covered(&approvals))
+    Ok(Some(tx))
 }

@@ -420,8 +420,8 @@ pub enum Asking {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Permissions {
-    /// Whether it may use `/manage`. Only eligible MCP setup requests
-    /// on Auto can run without a device's approval.
+    /// Whether it may use `/manage`. Only lookups, and eligible MCP setup
+    /// requests on Auto, can run without a device's approval.
     pub manage: bool,
 }
 
@@ -674,12 +674,6 @@ impl Approvals {
             mcp: mode,
             mcp_setup: mode,
         }
-    }
-
-    /// Whether every category is [`ApprovalMode::Auto`], which the app shows
-    /// as "Approval mode" Auto.
-    pub fn all_auto(&self) -> bool {
-        *self == Self::fallback(ApprovalMode::Auto)
     }
 }
 

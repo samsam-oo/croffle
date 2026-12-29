@@ -892,6 +892,56 @@ async fn reused() {
 }
 
 #[tokio::test]
+async fn a_bot_looks_at_the_provider_without_a_card_only_with_setup_on_auto() {
+    isolated(
+        "a_bot_looks_at_the_provider_without_a_card_only_with_setup_on_auto",
+        looked_up(),
+    )
+    .await;
+}
+
+async fn looked_up() {
+    let engine = Engine::start().await;
+    engine.accept(HOME_KEY, "home");
+    let assistant = engine.bot("Assistant").await;
+    let held = engine
+        .composio
+        .hold("home", OWNERS[0], "gmail", "dana@home.example");
+    let home = engine.add_profile("Home", HOME_KEY).await;
+    let before = (engine.composio.held(), engine.overview().await);
+    let apps = json!({"op": "apps", "profile_id": home, "search": ""});
+    let existing = json!({"op": "existing", "profile_id": home});
+    for body in [apps, existing] {
+        let shown = engine.change(body.clone()).await;
+        let request = json!({"op": "change_integrations", "body": body});
+        let found = engine.manage(assistant, &request).ended().await;
+        assert_eq!(found.as_ref(), Ok(&shown), "{request}");
+        assert_eq!(engine.approvals().await, 0);
+    }
+    let steps = engine.steps(assistant).await;
+    assert_eq!(steps, ["/manage change_integrations"; 2]);
+
+    // On Manual nothing is asked of the provider before a device agrees.
+    let requests = engine.composio.requests();
+    let existing = json!({"op": "existing", "profile_id": home});
+    let request = json!({"op": "change_integrations", "body": existing});
+    let call = engine.manage(assistant.manual(), &request);
+    let (approval, action) = engine.approval(assistant, 0).await;
+    assert_eq!(action, "/manage change_integrations");
+    engine.decide(approval, false).await;
+    assert_eq!(call.ended().await, Err(Fault::Forbidden));
+    assert_eq!(engine.composio.requests(), requests);
+
+    // Neither changed anything, here or there.
+    assert_eq!((engine.composio.held(), engine.overview().await), before);
+    assert!(engine.composio.has(&held));
+    engine
+        .assert_secret_free(&self::home(), &KEYS, &OWNERS)
+        .await;
+    engine.finish().await;
+}
+
+#[tokio::test]
 async fn a_reused_connection_is_checked_again_and_never_revoked() {
     isolated(
         "a_reused_connection_is_checked_again_and_never_revoked",

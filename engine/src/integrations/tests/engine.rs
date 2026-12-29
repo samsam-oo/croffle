@@ -445,9 +445,17 @@ impl Engine {
 
     /// Starts the agent's `/mcp` request in `turn`.
     pub(super) fn spawn(&self, turn: Turn, request: &Value) -> Call {
+        self.act(turn, format!("/mcp {request}"))
+    }
+
+    /// Starts the agent's `/manage` request in `turn`.
+    pub(super) fn manage(&self, turn: Turn, request: &Value) -> Call {
+        self.act(turn, format!("/manage {request}"))
+    }
+
+    fn act(&self, turn: Turn, action: String) -> Call {
         let state = self.state.clone();
         let device = self.device.id;
-        let action = format!("/mcp {request}");
         Call(tokio::spawn(async move {
             let context = Context {
                 pool: &state.pool,

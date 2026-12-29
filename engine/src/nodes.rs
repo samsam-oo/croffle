@@ -521,27 +521,8 @@ struct SetName {
     name: Option<String>,
 }
 
-/// `GET /api/nodes`.
-pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let read = async {
-        api::device(&state, &headers).await?;
-        listed(&state, knows_mcp(&headers)).await
-    };
-    let (nodes, browser) = match read.await {
-        Ok(read) => read,
-        Err(fault) => return http::fault(fault),
-    };
-    let mut response = api::respond(StatusCode::OK, &nodes);
-    if browser {
-        response
-            .headers_mut()
-            .insert(BROWSER_HEADER, HeaderValue::from_static("1"));
-    }
-    response
-}
-
-/// The nodes as [`list`] answers them, and whether there is a default
-/// browser.
+/// What [`list`] answers, and whether there is a default browser, to who
+/// knows [`MCP`] or not.
 pub(crate) async fn listed(
     state: &AppState,
     knows_mcp: bool,
@@ -555,6 +536,24 @@ pub(crate) async fn listed(
         .map(|node| Shown::new(node, knows_mcp))
         .collect();
     Ok((nodes, browser))
+}
+
+/// `GET /api/nodes`.
+pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(fault) = api::device(&state, &headers).await {
+        return http::fault(fault);
+    }
+    let (nodes, browser) = match listed(&state, knows_mcp(&headers)).await {
+        Ok(listed) => listed,
+        Err(fault) => return http::fault(fault),
+    };
+    let mut response = api::respond(StatusCode::OK, &nodes);
+    if browser {
+        response
+            .headers_mut()
+            .insert(BROWSER_HEADER, HeaderValue::from_static("1"));
+    }
+    response
 }
 
 /// `POST /api/nodes/{id}/scopes`.

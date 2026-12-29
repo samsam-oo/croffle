@@ -367,17 +367,16 @@ pub(crate) async fn handle(State(state): State<AppState>, request: Request) -> R
     }
 }
 
-/// `list` or `cancel` of [`handle`] for `device`, as `body` asks.
+/// `list` or `cancel` of [`handle`] for `device`.
 pub(super) async fn manage(
     pool: &PgPool,
     device: i64,
     mut body: Map<String, Value>,
 ) -> Result<Value, Fault> {
     let session = body.remove("session_id").as_ref().and_then(Value::as_i64);
-    let op = body.remove("op");
-    let (Some(session), Some(op)) = (session, op.as_ref().and_then(Value::as_str)) else {
-        return Err(Fault::Invalid);
-    };
+    let session = session.ok_or(Fault::Invalid)?;
+    let op = body.remove("op").ok_or(Fault::Invalid)?;
+    let op = op.as_str().ok_or(Fault::Invalid)?;
     let body = Value::Object(body);
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.sessions WHERE id = $1)")

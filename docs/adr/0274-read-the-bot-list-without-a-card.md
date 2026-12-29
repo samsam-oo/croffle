@@ -1,10 +1,8 @@
 # 0274 — Read the bot list without a card
 
 - Status: proposed
-- 2026-12-29: open question answered by
-  [0323](0323-lookups-without-a-card-on-auto.md) (proposed): with every
-  category on Auto, the other lookups run at once too, in the app. Below that
-  mode they ask as described here. The text below is unchanged.
+- Extended by [0331](0331-lookups-without-a-card.md) (proposed): every pure
+  lookup, also in Discord and Slack.
 - Date: 2026-12-29
 - Deciders: project owner
 - Owner direction, 2026-12-29 (summarized from Korean): with "Manage croffle"
@@ -49,4 +47,5 @@ bot. The log keeps `/manage bots` and `ok` or a fault code.
 ## Open questions
 
 - Whether other lookups, such as `nodes`, `devices`, `chats`, `ai`, or
-  `channels`, should run at once too.
+  `channels`, should run at once too. Answered by
+  [0331](0331-lookups-without-a-card.md) (proposed): yes.

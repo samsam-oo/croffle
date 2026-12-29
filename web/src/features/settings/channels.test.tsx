@@ -1,5 +1,11 @@
 import { create } from "@bufbuild/protobuf";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,6 +13,7 @@ import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { openOverHttp, openSecurely, SECURE_ORIGINS } from "../../test/origin";
 import { openOptions, pickOption } from "../../test/select";
 import type { Bot } from "../connection";
+import { RateRow } from "./ChannelRows";
 import * as api from "./channels";
 import { ChannelsPage } from "./ChannelsPage";
 import { ChannelStore } from "./channelStore";
@@ -444,7 +451,7 @@ describe("Channels page", () => {
     }
     expect(
       form.getByRole("button", { name: "On its own" }),
-    ).toHaveAccessibleDescription("Read history");
+    ).toHaveAccessibleDescription("Send, React, Read history");
 
     await user.type(form.getByRole("textbox", { name: "Name" }), "Team");
     await paste(user, form.getByLabelText("Bot token"), "fake-token");
@@ -491,7 +498,7 @@ describe("Channels page", () => {
     const own = form.getByRole("group", {
       name: "What Second can do on its own",
     });
-    await user.click(within(own).getByRole("checkbox", { name: "Send" }));
+    await user.click(within(own).getByRole("checkbox", { name: "React" }));
     await user.click(form.getByRole("button", { name: "Add channel" }));
 
     // The new channel opens where the next step is.
@@ -553,16 +560,24 @@ describe("Channels page", () => {
   );
 
   it.each([
-    { off: ["Read platform history"], platform_history: false, history: true },
-    { off: ["Read history"], platform_history: true, history: false },
     {
-      off: ["Read platform history", "Read history"],
+      off: ["Read platform history"],
       platform_history: false,
-      history: false,
+      own: { send: true, react: true, history: true },
+    },
+    {
+      off: ["Read history"],
+      platform_history: true,
+      own: { send: true, react: true, history: false },
+    },
+    {
+      off: ["Read platform history", "Send", "React", "Read history"],
+      platform_history: false,
+      own: null,
     },
   ])(
     "adds a bot with $off turned off, also once another bot is chosen",
-    async ({ off, platform_history, history }) => {
+    async ({ off, platform_history, own }) => {
       const user = show();
       const form = await openAdd(user);
       await user.click(form.getByRole("button", { name: "On its own" }));
@@ -585,7 +600,7 @@ describe("Channels page", () => {
         ...base,
         rules: { ...base.rules, platform_history },
         // Only the bot chosen last is granted anything.
-        grants: history ? [{ ...api.noGrant(1), history: true }] : [],
+        grants: own === null ? [] : [{ bot: 1, ...own }],
       });
     },
   );
@@ -595,7 +610,12 @@ describe("Channels page", () => {
     const form = await openAdd(user);
     const own = () => form.getByRole("button", { name: "On its own" });
     await user.click(own());
-    for (const name of ["Read platform history", "Read history"]) {
+    for (const name of [
+      "Read platform history",
+      "Send",
+      "React",
+      "Read history",
+    ]) {
       await user.click(form.getByRole("checkbox", { name }));
     }
     expect(own()).toHaveAccessibleDescription("Nothing");
@@ -607,7 +627,7 @@ describe("Channels page", () => {
     ).toBeNull();
 
     await user.click(form.getByRole("button", { name: "Slack" }));
-    expect(own()).toHaveAccessibleDescription("Read history");
+    expect(own()).toHaveAccessibleDescription("Send, React, Read history");
     expect(
       form.getByRole("checkbox", { name: "Read platform history" }),
     ).toBeChecked();
@@ -877,15 +897,119 @@ describe("Channels page", () => {
     });
   });
 
+  const limit = (name: string) => screen.getByRole("textbox", { name });
+  /** Types `text` in place of what the field holds, and leaves it. */
+  const enter = async (user: UserEvent, field: HTMLElement, text: string) => {
+    await user.clear(field);
+    if (text !== "") await user.type(field, text);
+    await user.tab();
+  };
+
   it("limits each person apart from the whole channel", async () => {
-    engine.connections = [ready()];
+    engine.connections = [ready({ user_rate_minutes: 3 })];
     const user = show();
     await open(user, "Access");
     const person = screen.getByRole("combobox", { name: "Per person" });
+    const total = screen.getByRole("combobox", { name: "In total" });
     expect(person.textContent).toBe("No limit");
-    await pickOption(user, person, "5 a minute");
+    expect(total.textContent).toBe("No limit");
+    expect(screen.queryByRole("textbox", { name: /minutes/u })).toBeNull();
+
+    await pickOption(user, person, "Limited");
     await waitFor(() => {
-      expect(saved()).toMatchObject({ user_rate: 5, rate: 20 });
+      expect(saved()).toMatchObject({ user_rate: 5, user_rate_minutes: 3 });
+    });
+    await pickOption(user, total, "Limited");
+    expect(limit("In total: messages")).toHaveValue("20");
+    expect(limit("In total: minutes")).toHaveValue("1");
+    await enter(user, limit("In total: messages"), "30");
+    await user.clear(limit("In total: minutes"));
+    await user.type(limit("In total: minutes"), "10{Enter}");
+    await waitFor(() => {
+      expect(saved()).toMatchObject({
+        rate: 30,
+        rate_minutes: 10,
+        user_rate: 5,
+        user_rate_minutes: 3,
+      });
+    });
+
+    await pickOption(user, total, "No limit");
+    expect(
+      screen.queryByRole("textbox", { name: "In total: messages" }),
+    ).toBeNull();
+    await waitFor(() => {
+      expect(saved()).toMatchObject({ rate: 0, rate_minutes: 10 });
+    });
+  });
+
+  it("saves no limit out of range, and Escape brings the last one back", async () => {
+    engine.connections = [ready({ rate: 20, rate_minutes: 5 })];
+    const user = show();
+    await open(user, "Access");
+    const messages = limit("In total: messages");
+    const minutes = limit("In total: minutes");
+    for (const [field, value, bad, most] of [
+      [messages, "20", ["0", "1001", "", "1.5"], "1000"],
+      [minutes, "5", ["0", "1441", ""], "1440"],
+    ] as const) {
+      for (const text of bad) {
+        await enter(user, field, text);
+        expect(screen.getByRole("alert"), text).toHaveTextContent(
+          `Enter a whole number from 1 to ${most}.`,
+        );
+        expect(field).toBeInvalid();
+        expect(field).toHaveValue(text);
+      }
+      await user.type(field, "7{Escape}");
+      expect(field).toHaveValue(value);
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
+    expect(engine.changes).toEqual([]);
+  });
+
+  it("follows a limit changed on another device, but not over one being typed", () => {
+    const row = (rate: number, minutes: number) => (
+      <RateRow
+        label="Limit"
+        rate={rate}
+        minutes={minutes}
+        start={20}
+        onChange={() => undefined}
+      />
+    );
+    const { rerender } = render(row(20, 1));
+    const messages = limit("Limit: messages");
+    const minutes = limit("Limit: minutes");
+    fireEvent.change(messages, { target: { value: "3" } });
+    fireEvent.change(minutes, { target: { value: "0" } });
+    fireEvent.blur(minutes);
+    expect(screen.getByRole("alert")).toBeVisible();
+    rerender(row(40, 60));
+    expect(messages).toHaveValue("3");
+    // What was refused gives way to what holds now.
+    expect(minutes).toHaveValue("60");
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.keyDown(messages, { key: "Escape" });
+    expect(messages).toHaveValue("40");
+  });
+
+  it("limits an incoming webhook in its setup", async () => {
+    engine.connections = [connection(1, { provider: "incoming" })];
+    const user = show();
+    await open(user, "Setup", "Open Team, Incoming webhook");
+    await pickOption(
+      user,
+      screen.getByRole("combobox", { name: "Limit" }),
+      "Limited",
+    );
+    await enter(user, limit("Limit: minutes"), "60");
+    await waitFor(() => {
+      expect(saved()).toMatchObject({
+        rate: 20,
+        rate_minutes: 60,
+        user_rate: 0,
+      });
     });
   });
 

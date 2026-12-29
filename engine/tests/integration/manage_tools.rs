@@ -1,17 +1,17 @@
 //! `/manage` of AI turns, through the tool call, the approval, and
 //! `POST /api/manage` as a paired device sends it. Only a bot with the
 //! permission may ask, only in a turn that answers a person, here one that
-//! wrote in the app, and only until that permission is taken away. Then every
-//! change waits for one device's decision whatever the approval mode, and so
-//! does a read unless every category is on Auto; the device sees the exact
-//! request, the shared log only its name; an approved
+//! wrote in the app, and only until that permission is taken away. Then a
+//! lookup runs at once and answers what the app shows, and every other
+//! request waits for one device's decision whatever the approval
+//! mode; the device sees the exact request, the shared log only its name; an approved
 //! one runs once through the app's own API and answers the turn; and a
 //! denied, cancelled, replayed, or strange one changes nothing. What is
-//! private goes to the approving device alone. The bot list needs only the
-//! permission. The exceptions for MCP setup
+//! private goes to the approving device alone. The exceptions for MCP setup
 //! include reading integrations and changing account labels, not grants. Channel
 //! connections, which need a platform, and requests from a channel are in
-//! `src/ai/tools/manage/tests.rs`, and connected apps in `connect/ask.rs`.
+//! `src/ai/tools/manage/tests.rs`, lookups at an integration provider in
+//! `src/integrations/tests.rs`, and connected apps in `connect/ask.rs`.
 //! Nested in [`super`] for its [`Setup`].
 
 use croffle_engine::node_wire::ALL;
@@ -611,28 +611,12 @@ fn integration(body: Value) -> Value {
     json!({ "op": "change_integrations", "body": body })
 }
 
-#[tokio::test]
-async fn the_bot_list_needs_only_the_permission() {
-    let setup = permitted().await;
-    setup.chat_of("alpha").await;
-    setup.store_approvals(setup.bot, &CATEGORIES).await;
-    let before = setup.log().await.len();
-    let listed = alone(&setup, &json!({ "op": "bots" })).await;
-    let bots = read(&setup, "/api/bots").await;
-    assert_eq!(bots.as_array().map(Vec::len), Some(2));
-    assert_eq!(listed, Ok(json!({ "bots": bots })));
-    let device = setup.device.id;
-    assert_eq!(
-        setup.log().await[before..],
-        [
-            entry("ai_tool", 0, device, "/manage bots"),
-            entry("result", 0, device, "ok"),
-        ]
-    );
-    let past = json!({ "op": "bots", "body": { "page": { "offset": 1 } } });
-    let rest = alone(&setup, &past).await;
-    assert_eq!(rest, Ok(json!({ "bots": [bots[1]] })));
-    setup.harness.finish().await;
+/// `list` without the field `hidden` of its entries.
+fn without(mut list: Value, hidden: &str) -> Value {
+    for entry in list.as_array_mut().expect("a list") {
+        entry.as_object_mut().expect("an entry").remove(hidden);
+    }
+    list
 }
 
 /// Adds an AI account that is signed in; answers its ID.
@@ -646,82 +630,84 @@ async fn add_account(setup: &Setup) -> i64 {
     .expect("add an AI account")
 }
 
-/// Takes `field` out of every entry of `list`, where some have it.
-fn without(mut list: Value, field: &str) -> Value {
-    let entries = list.as_array_mut().expect("a list");
-    let removed = entries
-        .iter_mut()
-        .filter_map(|entry| entry.as_object_mut()?.remove(field))
-        .count();
-    assert!(removed > 0, "{field}");
-    list
-}
-
+/// With every approval on Manual, lookups still ask nobody, answer what the
+/// app shows, and are logged by name alone.
 #[tokio::test]
-async fn on_auto_what_only_reads_asks_nobody_and_answers_what_its_route_does() {
+async fn lookups_need_only_the_permission() {
     let setup = permitted().await;
+    setup.chat_of("alpha").await;
     let account = add_account(&setup).await;
+    setup.store_approvals(setup.bot, &CATEGORIES).await;
     let before = setup.log().await.len();
-    let mut ops = Vec::new();
-    for (op, path) in [
-        ("ai", "/api/ai"),
-        ("helper", "/api/ai/helper"),
-        ("approvals", "/api/ai/approvals"),
-        ("learning", "/api/ai/learning"),
-        ("telemetry", "/api/telemetry"),
-        ("channels", "/api/channels"),
-    ] {
-        let expected = read(&setup, path).await;
-        assert_eq!(alone(&setup, &json!({ "op": op })).await, Ok(expected));
-        ops.push((op.to_owned(), Ok(())));
-    }
-    let accounts = read(&setup, "/api/ai").await;
-    assert_eq!(accounts["accounts"][0]["id"], account);
-
-    // Without what only the app shows, as after an approval.
+    let bots = read(&setup, "/api/bots").await;
+    assert_eq!(bots.as_array().map(Vec::len), Some(2));
     let devices = without(read(&setup, "/api/devices").await, "last_ip");
-    let listed = alone(&setup, &json!({ "op": "devices" })).await;
-    assert_eq!(listed, Ok(json!({ "devices": devices })));
     let mut chats = read(&setup, "/api/chat/tree").await;
     chats["chats"] = without(chats["chats"].take(), "last_message");
-    assert_eq!(alone(&setup, &json!({ "op": "chats" })).await, Ok(chats));
-    let nodes = alone(&setup, &json!({ "op": "nodes" })).await;
-    let nodes = nodes.expect("the nodes");
-    assert_eq!(nodes["default_browser"], false);
-    assert_eq!(nodes["nodes"][0]["id"], setup.node.id);
-    assert_eq!(nodes["nodes"][0]["supported"], ALL);
-
-    let of_chat = |op: &str, mut body: Value| {
-        body["session_id"] = setup.session.into();
-        json!({ "op": op, "body": body })
+    let session = setup.session;
+    let key = Some(setup.device.key.as_str());
+    let posted = async |path: &str, body: &Value| -> Value {
+        let answer = post(&setup, path, key, body).await;
+        assert_eq!(answer.status, 200, "{answer:?}");
+        serde_json::from_str(&answer.body).expect("JSON body")
     };
-    let past = alone(&setup, &of_chat("history", json!({ "before": setup.turn }))).await;
-    let past = past.expect("events");
-    let last = past["events"].as_array().and_then(|events| events.last());
-    assert_eq!(last.expect("the message")["text"], "Set it up.");
-    let schedules = alone(&setup, &of_chat("schedules", json!({ "op": "list" }))).await;
-    assert_eq!(schedules, Ok(json!({ "schedules": [], "next": null })));
-    let apps = json!({ "op": "connected_apps", "body": { "op": "get", "bot_id": setup.bot } });
-    let apps = alone(&setup, &apps).await;
-    // Which address the other app has to use depends on a device's own.
-    assert_eq!(apps, Ok(json!({ "grants": [], "items": [] })));
-    for op in [
-        "devices",
-        "chats",
-        "nodes",
-        "history",
-        "schedules",
-        "connected_apps",
-    ] {
-        ops.push((op.to_owned(), Ok(())));
-    }
-
-    // A fault is that of the route.
-    for (request, fault) in [
+    let page = json!({ "session_id": session, "before": setup.turn + 1 });
+    let history = posted("/api/chat/history", &page).await;
+    assert!(!history["events"].as_array().expect("events").is_empty());
+    let list = json!({ "session_id": session, "op": "list" });
+    let schedules = posted("/api/schedules", &list).await;
+    let expected = [
+        (json!({ "op": "chats" }), chats),
+        (json!({ "op": "bots" }), json!({ "bots": bots })),
+        (json!({ "op": "devices" }), json!({ "devices": devices })),
+        (json!({ "op": "ai" }), read(&setup, "/api/ai").await),
         (
-            json!({ "op": "history", "body": { "session_id": setup.session + 99, "after": 0 } }),
-            Fault::Invalid,
+            json!({ "op": "helper" }),
+            read(&setup, "/api/ai/helper").await,
         ),
+        (
+            json!({ "op": "approvals" }),
+            read(&setup, "/api/ai/approvals").await,
+        ),
+        (
+            json!({ "op": "learning" }),
+            read(&setup, "/api/ai/learning").await,
+        ),
+        (
+            json!({ "op": "telemetry" }),
+            read(&setup, "/api/telemetry").await,
+        ),
+        (
+            json!({ "op": "channels" }),
+            read(&setup, "/api/channels").await,
+        ),
+        (json!({ "op": "history", "body": page }), history),
+        (json!({ "op": "schedules", "body": list }), schedules),
+        (
+            json!({ "op": "connected_apps", "body": { "op": "get", "bot_id": setup.bot } }),
+            json!({ "grants": [], "items": [] }),
+        ),
+    ];
+    let mut log = Vec::new();
+    let device = setup.device.id;
+    let mut logged = |request: &Value, kind: &str, outcome: &str| {
+        let op = request["op"].as_str().expect("op");
+        log.push(entry("ai_tool", 0, device, &format!("/manage {op}")));
+        log.push(entry(kind, 0, device, outcome));
+    };
+    for (request, answer) in expected {
+        assert_eq!(alone(&setup, &request).await, Ok(answer), "{request}");
+        logged(&request, "result", "ok");
+    }
+    // Every scope is known here, whatever the app that asks knows.
+    let nodes = json!({ "op": "nodes" });
+    let listed = alone(&setup, &nodes).await.expect("the nodes");
+    assert_eq!(listed["nodes"][0]["id"], setup.node.id);
+    assert_eq!(listed["nodes"][0]["supported"], ALL);
+    assert_eq!(listed["default_browser"], false);
+    logged(&nodes, "result", "ok");
+    // A lookup that fails says so at once.
+    for (request, fault) in [
         (
             json!({ "op": "models", "body": { "account_id": account + 1 } }),
             Fault::Invalid,
@@ -732,65 +718,36 @@ async fn on_auto_what_only_reads_asks_nobody_and_answers_what_its_route_does() {
             Fault::Conflict,
         ),
         (
-            integration(json!({ "op": "existing", "profile_id": "p" })),
-            Fault::Invalid,
-        ),
-        (
             json!({ "op": "change_channels", "body": {
                 "op": "test", "id": "a", "revision": 1, "message": {},
             } }),
             Fault::Invalid,
         ),
+        // It was not granted MCP.
         (
-            json!({ "op": "mcp_node", "id": setup.node.id + 99 }),
+            json!({ "op": "mcp_node", "id": setup.node.id }),
+            Fault::Forbidden,
+        ),
+        (
+            json!({ "op": "history", "body": { "session_id": session } }),
+            Fault::Invalid,
+        ),
+        (
+            json!({ "op": "schedules", "body": { "op": "list", "session_id": 1000 } }),
+            Fault::Invalid,
+        ),
+        (
+            json!({ "op": "connected_apps", "body": { "op": "get", "bot_id": 1000 } }),
             Fault::Invalid,
         ),
     ] {
         assert_eq!(alone(&setup, &request).await, Err(fault), "{request}");
-        ops.push((request["op"].as_str().expect("op").to_owned(), Err(fault)));
+        logged(&request, "error", fault.code());
     }
-
-    let device = setup.device.id;
-    let expected: Vec<_> = ops
-        .iter()
-        .flat_map(|(op, outcome)| {
-            let ended = match outcome {
-                Ok(()) => entry("result", 0, device, "ok"),
-                Err(fault) => entry("error", 0, device, fault.code()),
-            };
-            [entry("ai_tool", 0, device, &format!("/manage {op}")), ended]
-        })
-        .collect();
-    assert_eq!(setup.log().await[before..], expected);
-    setup.harness.finish().await;
-}
-
-#[tokio::test]
-async fn a_lookup_asks_unless_every_category_is_on_auto_and_a_change_always_does() {
-    let setup = permitted().await;
-    add_account(&setup).await;
-    let accounts = json!({ "op": "ai" });
-    let expected = read(&setup, "/api/ai").await;
-    for manual in [&CATEGORIES[..], &["skills"], &["mcp_setup"]] {
-        setup.store_approvals(setup.bot, manual).await;
-        assert_eq!(run(&setup, &accounts).await, expected, "{manual:?}");
-        let devices = Asked::new(&setup, &json!({ "op": "devices" })).await;
-        devices.approve(&setup).await;
-    }
-
-    // Saved as Auto it is the same as by default.
-    setup.store_approvals(setup.bot, &[]).await;
-    assert_eq!(alone(&setup, &accounts).await, Ok(expected));
-    let mut approvals = read(&setup, "/api/ai/approvals").await["bots"][0].take();
-    approvals["approvals"]["commands"] = "manual".into();
-    let request = json!({ "op": "set_approvals", "body": approvals });
-    let asked = Asked::new(&setup, &request).await;
-    assert_eq!(asked.review(&setup).await["request"], request);
-    let stored = read(&setup, "/api/ai/approvals").await;
-    assert_eq!(stored["bots"][0]["approvals"]["commands"], "auto");
-    asked.approve(&setup).await;
-    // It is no longer on Auto.
-    Asked::new(&setup, &accounts).await.approve(&setup).await;
+    assert_eq!(setup.log().await[before..], log);
+    let past = json!({ "op": "bots", "body": { "page": { "offset": 1 } } });
+    let rest = alone(&setup, &past).await;
+    assert_eq!(rest, Ok(json!({ "bots": [bots[1]] })));
     setup.harness.finish().await;
 }
 
@@ -888,7 +845,7 @@ async fn mcp_setup_covers_the_settings_overview_and_an_account_label_not_its_gra
 }
 
 #[tokio::test]
-async fn mcp_setup_still_asks_for_other_changes_and_sign_ins() {
+async fn mcp_setup_still_asks_for_other_changes_and_provider_requests() {
     let setup = permitted().await;
     let (alpha, ..) = setup.chat_of("alpha").await;
     let change = |body: Value| json!({ "op": "change_mcp", "body": body });
@@ -973,6 +930,9 @@ async fn mcp_setup_still_asks_for_other_changes_and_sign_ins() {
         integration(json!({ "op": "poll", "attempt": "a" })),
         json!({ "op": "login", "body": { "account_id": 1, "action": "poll" } }),
         json!({ "op": "login", "body": { "account_id": 1, "action": "check" } }),
+        json!({ "op": "schedules", "body": { "op": "cancel", "session_id": 1, "id": 1 } }),
+        json!({ "op": "connected_apps", "body": { "op": "dismiss", "bot_id": 1, "id": 1 } }),
+        json!({ "op": "change_channels", "body": { "op": "remove", "id": "a", "revision": 1 } }),
         create("Uninvited"),
     ] {
         let asked = Asked::new(&setup, &request).await;
@@ -995,7 +955,9 @@ async fn automatic_mcp_setup_needs_the_permission_and_the_users_message() {
         json!({ "op": "change_mcp", "body": add("Notes", URL, json!(null)) }),
         json!({ "op": "integrations" }),
         integration(json!({ "op": "rename", "id": "a", "label": "Home" })),
+        integration(json!({ "op": "existing", "profile_id": "a" })),
         json!({ "op": "bots" }),
+        json!({ "op": "channels" }),
     ];
     let refused = async |turn: Turn| {
         let before = setup.log().await.len();
@@ -1029,9 +991,8 @@ async fn automatic_mcp_setup_needs_the_permission_and_the_users_message() {
 }
 
 #[tokio::test]
-async fn bots_settings_and_reads_go_through_the_same_approval_unless_all_is_on_auto() {
+async fn bots_and_settings_change_once_approved_and_are_looked_up_at_once() {
     let setup = permitted().await;
-    setup.store_approvals(setup.bot, &["skills"]).await;
 
     let created = run(&setup, &create("Researcher")).await;
     let session = created["session_id"].as_i64().expect("session");
@@ -1048,15 +1009,15 @@ async fn bots_settings_and_reads_go_through_the_same_approval_unless_all_is_on_a
 
     let off = json!({ "op": "set_telemetry", "body": { "enabled": false, "first": false } });
     let answer = run(&setup, &off).await;
-    let telemetry = json!({ "op": "telemetry" });
-    // One approval is good for one request, also for the same read.
-    for _ in 0..2 {
-        assert_eq!(run(&setup, &telemetry).await, answer);
-    }
+    let telemetry = alone(&setup, &json!({ "op": "telemetry" })).await;
+    assert_eq!(telemetry.as_ref(), Ok(&answer));
     assert_eq!(read(&setup, "/api/telemetry").await, answer);
-    assert_eq!(approvals(&setup).await, 4);
+    // One approval is good for one request, also for the same change.
+    assert_eq!(run(&setup, &off).await, answer);
+    assert_eq!(approvals(&setup).await, 3);
 
-    let devices = run(&setup, &json!({ "op": "devices" })).await;
+    let devices = alone(&setup, &json!({ "op": "devices" })).await;
+    let devices = devices.expect("the devices");
     let ids = |list: &Value| -> Vec<Value> {
         let list = list.as_array().expect("devices");
         list.iter().map(|device| device["id"].clone()).collect()
@@ -1125,12 +1086,14 @@ async fn the_bots_of_a_node_change_only_when_the_approved_request_names_them() {
     let node = pair(setup.pool(), Kind::Node, 5).await;
     let set = |body: Value| json!({ "op": "node_scopes", "id": node.id, "body": body });
     let grant = |entry: &Value| (entry["scopes"].clone(), entry.get("bot_ids").cloned());
-    let listed = async || {
-        let answer = alone(&setup, &json!({ "op": "nodes" })).await;
-        let answer = answer.expect("the nodes");
+    let listed = |answer: &Value| {
         let nodes = answer["nodes"].as_array().expect("nodes");
         let entry = nodes.iter().find(|entry| entry["id"] == node.id);
         grant(entry.expect("the node"))
+    };
+    let get = async || {
+        let listed = alone(&setup, &json!({ "op": "nodes" })).await;
+        listed.expect("the nodes")
     };
 
     let limited = run(&setup, &set(json!({ "scopes": 16, "bot_ids": [alpha] }))).await;
@@ -1141,7 +1104,7 @@ async fn the_bots_of_a_node_change_only_when_the_approved_request_names_them() {
         grant(&run(&setup, &set(json!({ "scopes": 17 }))).await),
         kept
     );
-    assert_eq!(listed().await, kept);
+    assert_eq!(listed(&get().await), kept);
 
     // With an unknown bot, the scopes do not change either.
     let unknown = set(json!({ "scopes": 1, "bot_ids": [alpha + 1000] }));
@@ -1150,16 +1113,12 @@ async fn the_bots_of_a_node_change_only_when_the_approved_request_names_them() {
     let refused = send(&setup, device, &approval(asked.approval)).await;
     assert_eq!(refused.status, 400, "{refused:?}");
     assert_eq!(finished(asked.call).await, Err(Fault::Invalid));
-    assert_eq!(listed().await, kept);
+    assert_eq!(listed(&get().await), kept);
 
-    // Reading its programs is the user's request, not a use by the bot that
-    // asked: it fails only because the node is offline.
+    // Reading its programs is for whoever sets it up, not a use by the bot
+    // that asked: it fails only because the node is offline.
     let programs = json!({ "op": "mcp_node", "id": node.id });
     assert_eq!(alone(&setup, &programs).await, Err(Fault::Unavailable));
-    setup.store_approvals(setup.bot, &["mcp_setup"]).await;
-    let asked = Asked::new(&setup, &programs).await;
-    send(&setup, device, &approval(asked.approval)).await;
-    assert_eq!(finished(asked.call).await, Err(Fault::Unavailable));
 
     let every = run(&setup, &set(json!({ "scopes": 17, "bot_ids": null }))).await;
     assert_eq!(grant(&every), (json!(17), Some(Value::Null)));

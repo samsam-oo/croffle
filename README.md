@@ -54,8 +54,9 @@ them on [trusted sites](#trusted-sites).
 bots have access first. They can now use every assigned account without
 an account picker, even on a schedule. Set **MCP tools** to **Manual**
 to review each call. With **Manage Croffle** on and **MCP setup** on
-**Auto**, your bot can also read integration settings and
-rename accounts in response to your app messages without asking.
+**Auto**, your bot can also read integration settings, look up
+existing Composio connections and
+rename accounts in response to your messages without asking.
 
 Milestone M1 is a runnable skeleton: an engine with a `/healthz`
 endpoint backed by PostgreSQL, a minimal offline node binary, a small
@@ -510,15 +511,15 @@ research", or "switch to dark", and it does that itself. It can do so in
 reply to your own messages in the app and to
 [people it answers in Discord or Slack](docs/channels.md#what-people-can-have-the-bot-do),
 not for a connected app, another bot, or a schedule.
-Changes ask first. [Lookups](docs/documents.md#lookups-without-a-card), such as
-your AI accounts, nodes or chats, run at once in the app while **Approval
-mode** is **Auto** (the default); reading the bot list never asks.
-By default **MCP setup** is on
+Most changes ask first. Lookups never do: the bot can read the names of your
+devices, your chats, and your channel settings, and so can
+[anyone it answers](docs/channels.md#what-people-can-have-the-bot-do) in
+Discord or Slack through it. By default **MCP setup** is on
 **Auto**, which lets it check MCP servers and sign-in
 status, add a server by URL and choose bots for servers the engine calls.
 [Editing](#edit-an-mcp-server) or removing a server always asks.
-It can also read integration settings and rename an
-app account without a card. Changing account access, removing an account,
+It can also read integration settings, look up connections at Composio, and
+rename an app account without a card. Changing account access, removing an account,
 entering credentials and signing in still need you. In Discord or Slack
 the same skips the card, for everyone the bot answers, and the rest waits in
 the app under "Channel approvals". **Approval mode** never turns on **Manage Croffle**.
@@ -530,7 +531,8 @@ MCP server see
 [Sign in to an MCP server](#sign-in-to-an-mcp-server). Proposed
 ([ADR 0104](docs/adr/0104-the-ai-manages-croffle-itself.md),
 [ADR 0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md),
-[ADR 0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md)), and not
+[ADR 0140](docs/adr/0140-mcp-approvals-setup-from-channels-and-approval-alerts.md),
+[ADR 0331](docs/adr/0331-lookups-without-a-card.md)), and not
 run with a real AI CLI; what it can do is in
 [docs/documents.md](docs/documents.md#agent-tool-manage), and what to watch
 out for in [docs/security.md](docs/security.md#the-ai-managing-croffle).
@@ -4347,7 +4349,8 @@ Settings → Connections → Channels, or
 [ask a bot to do it](docs/channels.md#let-the-ai-set-it-up). **A new
 connection made in Settings is open:** everyone
 can talk to the bot in every channel it can use and in direct messages,
-by mentioning it or replying to it, at the cost of your AI account. You can
+by mentioning it or replying to it, at the cost of your AI account. **There is
+no limit on that cost until you set one** under **Access** → **Limits**. You can
 block channels and people, or allow only those you list. On Discord, first
 make the bot private, so that nobody adds it to a server of their own.
 
@@ -4355,8 +4358,8 @@ The bot also reads other messages in its channels, such as alerts from
 other bots, and takes in what arrives while it answers. On a new connection it
 can [look up older messages](docs/channels.md#read-older-messages) too, even
 from before you connected it, both for people who ask it there and for you in
-the app; you can turn off either. If you allow it, it can post on its own, for
-example every morning.
+the app; you can turn off either. It can also post and react on its own, for
+example every morning, unless you turn that off on the **Bots** tab.
 
 **Everyone it answers can have the bot do what it does for you in the app**
 (proposed [ADR 0279](docs/adr/0279-channel-messages-with-the-apps-permissions.md)):
@@ -4400,8 +4403,9 @@ proposed
 [ADR 0115](docs/adr/0115-read-older-discord-and-slack-messages.md),
 [ADR 0122](docs/adr/0122-older-messages-readable-in-new-connections.md),
 [ADR 0129](docs/adr/0129-open-memory-and-full-context-by-default.md),
-[ADR 0144](docs/adr/0144-discord-learning-without-account-linking.md), and
-[ADR 0279](docs/adr/0279-channel-messages-with-the-apps-permissions.md))
+[ADR 0144](docs/adr/0144-discord-learning-without-account-linking.md),
+[ADR 0279](docs/adr/0279-channel-messages-with-the-apps-permissions.md), and
+[ADR 0332](docs/adr/0332-channel-send-and-limit-defaults.md))
 and has not been run against real Discord or Slack or a real webhook sender.
 
 ### Connected apps: other AI apps talking to a bot

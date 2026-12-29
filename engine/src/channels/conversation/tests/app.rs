@@ -185,6 +185,37 @@ async fn automatic_setup_connects_an_mcp_server_for_the_answering_bot_alone() {
     live.db.drop().await;
 }
 
+/// A person's question about the channels needs nobody's OK: no card opens,
+/// and the Slack conversation gets the answer alone.
+#[tokio::test]
+async fn a_slack_message_looks_up_the_channel_settings_without_a_card() {
+    let live = Live::with(
+        "Done.",
+        "slack",
+        json!({
+            "receive_only": false,
+            "reply": "thread",
+            "typing": false,
+            "app_tools": true,
+        }),
+    )
+    .await;
+    live.look_up(&[r#"/manage {"op":"channels"}"#]);
+    let asked = asked_as("1700000000.000317");
+    live.process(&live.state, &asked).await.expect("answer");
+    let replies = live.replies();
+    let listed = replies[0].as_ref().expect("the settings");
+    let listed: Value = serde_json::from_str(listed).expect("JSON");
+    assert_eq!(listed["connections"][0]["id"], live.c.id);
+    assert!(approvals(&live).await.is_empty());
+    let posts = live.calls();
+    let [(_, answer)] = posts.as_slice() else {
+        panic!("the answer alone: {posts:?}");
+    };
+    assert_eq!(answer["text"], "Done.");
+    live.db.drop().await;
+}
+
 /// Without "Manage croffle" nothing of `/manage` runs, not even with setup on
 /// Auto, and no question card opens; nothing is left to approve either.
 #[tokio::test]
@@ -726,10 +757,11 @@ async fn app_tools_are_not_exposed_when_off_or_to_automated_senders() {
     live.db.drop().await;
 }
 
-/// `/history` recall looks through the bot's private chats and notes, so it is
-/// only for a sender the connection shares both MEMORY and USER with.
+/// `/history` recall looks through the bot's private chats and notes, and
+/// `/manage` lists and reads chats without a card, so these are only for a
+/// sender the connection shares both MEMORY and USER with.
 #[tokio::test]
-async fn recall_is_refused_where_memory_or_the_profile_is_withheld() {
+async fn private_chats_are_refused_where_memory_or_the_profile_is_withheld() {
     let mut live = Live::with(
         "Done.",
         "discord",
@@ -740,7 +772,11 @@ async fn recall_is_refused_where_memory_or_the_profile_is_withheld() {
         }),
     )
     .await;
-    live.look_up(&[r#"/history {"op":"recall","q":"apollo"}"#]);
+    live.look_up(&[
+        r#"/manage {"op":"history","body":{"session_id":1,"before":1}}"#,
+        r#"/manage {"op":"chats"}"#,
+        r#"/history {"op":"recall","q":"apollo"}"#,
+    ]);
     let all = live.c.config.rules.clone();
     let mut withheld = vec![all.clone(); 3];
     withheld[0].memory = false;
@@ -751,16 +787,22 @@ async fn recall_is_refused_where_memory_or_the_profile_is_withheld() {
         live.process(&live.state, &connect_request(&id.to_string()))
             .await
             .expect("a refused recall does not fail the answer");
+        let replies = live.replies();
         let refused = Err("forbidden".to_owned());
-        assert_eq!(live.replies().pop(), Some(refused), "{id}");
+        assert_eq!(replies[replies.len() - 3..], vec![refused; 3], "{id}");
     }
     live.c.config.rules = all;
     live.process(&live.state, &connect_request("610"))
         .await
         .expect("answer");
-    let found = live.replies().pop().expect("a reply").expect("a recall");
+    let mut replies = live.replies();
+    let found = replies.pop().expect("a reply").expect("a recall");
     let found: Value = serde_json::from_str(&found).expect("JSON");
     assert_eq!(found["results"], json!([]));
+    let chats = replies.pop().expect("a reply").expect("the chats");
+    let chats: Value = serde_json::from_str(&chats).expect("JSON");
+    assert!(chats["chats"].is_array(), "{chats}");
+    assert!(approvals(&live).await.is_empty());
     live.db.drop().await;
 }
 

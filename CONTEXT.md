@@ -2948,7 +2948,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   the program without a shell, only when a bot lists or calls its tools, and
   in Manual both ask, showing the exact command. The command
   must hold no secrets and is visible on every paired device, to bots only
-  through an approved or automatic `/manage` read.
+  through a `/manage` read.
   Not run against a real MCP server.
 - Optional integrations through Composio (owner approval, 2026-12-22, of
   [0070](docs/adr/0070-optional-integration-providers.md), with the
@@ -3092,8 +3092,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   a new connection answers mentions, replies, and direct messages of
   everyone in every channel its platform bot can use, except blocked
   channels, people, and Discord roles, or only listed ones when a switch
-  is off. An empty list still means nobody. One person can cause 5 answers
-  a minute at first. Up to 30 earlier messages count as context, those
+  is off. An empty list still means nobody. Answers have no limit at first;
+  one can be set per person and in total, as a number of messages in a number
+  of minutes, and the answering bot of a new connection may send and react on
+  its own (owner direction, 2026-12-30, in the proposed
+  [0332](docs/adr/0332-channel-send-and-limit-defaults.md); existing
+  connections keep theirs). Up to 30 earlier messages count as context, those
   that start nothing for an hour, and so do messages of other bots and
   platform webhooks and edits; none of these starts an answer, except a
   bot's direct mention where that is turned on. If something arrives while
@@ -3266,13 +3270,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   connected apps or in turns started by another bot
   or a schedule. `GET`/`POST /api/ai/permissions` read and store it as
   `bot.<id>.permissions`; turning it off ends the bot's waiting requests.
-  Every request still waits for one approval
-  on an active paired device, also in Auto, but for the bot list, which needs
-  only the permission (owner direction, 2026-12-29, proposed
-  [0274](docs/adr/0274-read-the-bot-list-without-a-card.md)), what only reads
-  while all nine categories are on Auto, in the app alone (owner direction,
-  2026-12-29: no cards on Auto; details drafted in the proposed
-  [0323](docs/adr/0323-lookups-without-a-card-on-auto.md)), and the MCP
+  Lookups need only the permission, in the app and from Discord or Slack
+  (owner directions, 2026-12-29 for the bot list and 2026-12-30 for cards like
+  "Read the channels"; that it covers every lookup is drafted in the proposed
+  [0331](docs/adr/0331-lookups-without-a-card.md)). Every change waits for one
+  approval on an active paired device, also in Auto, but for the MCP
   setup of the next item. Tokens, API keys, and codes are
   typed in the approval card, never in the chat, and sign-in links and codes
   appear only on the approving device. Signing in and consenting at a
@@ -3293,7 +3295,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   Auto also covers the `integrations`
   settings snapshot and `change_integrations` `rename`, with the device's
   settings access, not limited to accounts assigned for tool use
-  ([0235](docs/adr/0235-use-assigned-app-accounts-by-id.md), proposed).
+  ([0235](docs/adr/0235-use-assigned-app-accounts-by-id.md), proposed), and
+  looking up apps and existing connections at Composio (proposed 0331).
   Manual asks for each. Account assignment, removal, credentials and
   sign-in stay outside Auto. For MCP servers,
   editing, removing, anything on a node, and disconnecting still ask, and the
@@ -3925,6 +3928,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0115](docs/adr/0115-read-older-discord-and-slack-messages.md), and
   having them on in new connections in the proposed
   [0122](docs/adr/0122-older-messages-readable-in-new-connections.md);
+  sending and reacting on, and no limits, in new connections are in the proposed
+  [0332](docs/adr/0332-channel-send-and-limit-defaults.md);
   finding channels without an ID is in the proposed
   [0125](docs/adr/0125-find-discord-and-slack-channels.md);
   Discord and Slack messages with the permissions of the app are in the proposed
@@ -4072,8 +4077,9 @@ These items are not decided. Do not treat any of them as a requirement.
 | Subscription login terms | open (risk) | Using subscription logins carries a terms-of-service risk, accepted at the same level as OpenMausBot. |
 | Certificate provisioning | open | For public exposure: DNS-01 or provisioning by the OLLO platform, since HTTP-01 needs ports 80/443 ([0006](docs/adr/0006-reverse-proxy-and-tls.md)). |
 | Local network transport | proposed | Directed by the owner on 2026-12-19 ([0015](docs/adr/0015-local-network-transport-and-ingress.md)): Compose serves plain HTTP (`ws://` for clients) on `127.0.0.1:8080` or a LAN address from `CROFFLE_BIND_ADDR`, HTTPS only as the `https` profile; the engine admits only loopback, private, ULA, and link-local addresses unless `CROFFLE_ALLOW_PUBLIC=1`, and trusts `X-Forwarded-For` only with the Caddy proxy key. Not safe on a hostile LAN. Open: DNS-rebinding checks, iOS connection by IP or `.local` name. |
-| Bot list without a card | proposed | Owner direction, 2026-12-29: with "Manage croffle" on, reading the bot list just works. [0274](docs/adr/0274-read-the-bot-list-without-a-card.md): `/manage` `bots` needs the permission alone. Other lookups: 0323. Amends 0104 and 0118. |
-| Lookups without a card on Auto | proposed | Owner direction, 2026-12-29, after a card "Read the AI accounts" for a bot on Auto: fix it. [0323](docs/adr/0323-lookups-without-a-card-on-auto.md) drafts that `/manage` requests that only read run at once in the app while all nine categories are on Auto, which requests those are, and that changes keep their card. Open: acceptance, changes that are easy to undo, and lookups in Discord and Slack. Amends 0104, 0118 and 0279 in part. |
+| Bot list without a card | proposed | Owner direction, 2026-12-29: with "Manage croffle" on, reading the bot list just works. [0274](docs/adr/0274-read-the-bot-list-without-a-card.md): `/manage` `bots` needs the permission alone. Extended by 0331. Amends 0104 and 0118. |
+| Lookups without a card | proposed | Owner direction, 2026-12-30: Slack and Discord should stop asking for approval like the card "Read the channels". [0331](docs/adr/0331-lookups-without-a-card.md) drafts that every pure `/manage` lookup needs the permission alone, in the app too and on Manual, that those about MCP servers and app accounts follow "MCP setup", and that every change still asks. Everyone the bot answers can then have it read device names, chats, and channel settings, unless MEMORY or the profile is withheld from them (chats only). Open: acceptance, and a switch for lookups alone. Amends 0104 and 0118, extends 0274, supersedes 0323. |
+| Lookups without a card on Auto | superseded by 0331 (proposed) | Owner direction, 2026-12-29, after a card "Read the AI accounts" for a bot on Auto: fix it. [0323](docs/adr/0323-lookups-without-a-card-on-auto.md) let lookups run at once only in the app and only while all nine categories are on Auto. |
 | Dokploy ingress | proposed | [0230](docs/adr/0230-direct-traefik-ingress-on-dokploy.md): on Dokploy only, use Traefik as the sole TLS proxy on a trusted network instead of the keyed Caddy path. Other Compose defaults stay unchanged. |
 | Mac screen permission checks | proposed | [0231](docs/adr/0231-mac-screen-permission-checks.md): check each viewer, request each missing permission once per node run, recheck silently after setup and distinguish Cua Driver permissions from successful capture. Amends 0051 and 0153. |
 | AI sign-in from the app window | proposed | [0232](docs/adr/0232-ai-sign-in-from-the-app-window.md): open official ChatGPT and Claude links in the system browser on a click; copy the link in older shells. Amends 0018 item 6. |
@@ -4117,6 +4123,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Token use of every AI run | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0314](docs/adr/0314-token-use-of-every-ai-run.md) drafts one row per CLI run in `croffle.ai_usage` (migration `0139`) with its kind, outcome and token counts, no content, unknown counts empty, read with SQL only. Open: acceptance, how long to keep rows, a view in the app, and counts of real CLIs. |
 | Bounded MCP results that can be queried | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0315](docs/adr/0315-bounded-mcp-results-with-queries.md): one `/mcp call` answer has at most 8,000 characters, cut at whole records. Drafted: the engine holds the whole result in memory for an hour, for that bot and chat alone, and `/mcp query` reads the rest without calling the server again. Open: acceptance, and real MCP servers and AI CLIs. |
 | Compact Claude turns at a set size | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0316](docs/adr/0316-compact-claude-turns-at-a-set-size.md): Claude Code compacts during a turn at a window of 200,000 tokens, or 1,000,000 for Opus 5.6 and the `[1m]` picks. Drafted: the environment variable instead of the flag, `CROFFLE_CLAUDE_AUTOCOMPACT`, and idle delays counted from the smaller window. Codex is left to its CLI. Amends 0191 in part. Open: acceptance, a real CLI, and `[1m]` names, which cannot be chosen yet. |
+| Send and React on, and no limits, in new channel connections | proposed | Owner direction, 2026-12-30: Send, React and the like on by default, limits at "No limit" first and set as n messages in n minutes. [0332](docs/adr/0332-channel-send-and-limit-defaults.md) drafts the bounds (1000 messages, 1440 minutes), the grants for the answering bot alone, the same default for incoming webhooks, stored connections left as they are, and 5 answers a minute for other bots as before. With Everyone on, nothing bounds the cost until a limit is set. Open: acceptance. Amends 0076, 0097 and 0122 in part. |
 | Search message contents | proposed | Owner direction, 2026-12-29: "Search chats" also finds message contents; archived chats are left out, and shared rooms for now. [0317](docs/adr/0317-search-message-contents.md) drafts `POST /api/chat/search`, literal matching also inside words, pages of 20 from the newest message on with about 2 seconds each, the index `events_messages` (migration `0140`), and results below the chats found by title. Open: acceptance, shared rooms, archived chats, captions of a bot's images, and a real log and phone. Amends 0185 in part. |
 | Files in chat | proposed | Owner direction, 2026-12-29: drop or paste files anywhere in a chat, more image formats, and text, code, CSV, `.xlsx` and PDF files in messages; the owner chose these four kinds. [0318](docs/adr/0318-files-in-chat.md) drafts at most 6 images and files per message, the size limits, reading `.xlsx` and PDF on the device, storage with names only in one table, a marked block of untrusted data for the model, and `/files` for longer text. Shared rooms are left out. Open: acceptance, deleting files, files from bots, a real AI CLI and a real phone. Amends 0039, 0103 and 0113 in part. |
 | Suggest a reload after an update | proposed | Owner direction, 2026-12-29: after an engine update brings a new web client, a notice suggests a reload where "Organized chats" shows. [0319](docs/adr/0319-suggest-a-reload-after-an-update.md) drafts one look at `/` after each reconnect, comparing the names of the built files, a notice that stays until dismissed and leaves "Undo" usable, and "Reloading clears unsent messages." while there are any. It never reloads by itself. Open: acceptance, other unfinished input, a real update and the apps. |
@@ -4285,8 +4292,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Cua Driver inside the desktop app | proposed | Owner direction, 2026-12-29 ([0280](docs/adr/0280-cua-driver-inside-the-desktop-app.md)): ship Cua Driver in the desktop app as OpenMausBot does, using croffle's own macOS permissions, with the command line node unchanged and the unmodified program on Windows. Drafted, not approved individually: the pinned 0.78.0 files, their places, the order in which a driver is chosen, the signature check on a Mac, the states `included` and `damaged`, and what a bot is told. Open: a picture, a click, and the cursor with real permissions in the real app, any run on Windows, whether the archives' other files are missed, and moving to a newer driver. Amends 0153, 0080, 0069, and 0138 item 6 in part, for the desktop app only. |
 | Mac app without the Keychain, and saved view settings | proposed | Directed by the owner on 2026-12-24 ([0150](docs/adr/0150-mac-app-without-the-keychain-and-saved-view-settings.md)): no Keychain access at all in the Mac app, not even to move or delete old entries; private files (`0700`, `0600`) instead, with the risk from other programs of the same account explained; pairing and node set up again by hand; and UI settings that are no longer reset when the app is closed. Drafted, not agreed one by one: paths and checks, the App Group file for the preview key, which three settings are kept, per server, in the Mac and Windows apps, and the two commands. Open: the same settings on iPhone and Linux. Supersedes 0007, 0018 item 4, 0114 item 8, 0121 item 2, 0130 item 5, and 0138 item 5 in part, on macOS only; amends 0033, 0043, and 0103. |
 | Finding service tools before the browser | proposed | Reported by the user on 2026-12-22 and approved as a fix ([0111](docs/adr/0111-find-service-tools-by-query-before-the-browser.md)): a bot asked for GitHub pull requests should use its service's tools first and not read page after page of them. Drafted, not approved one by one: service names in every normal turn, the exceptions for browser and screen, `query` with at most 5 matches, reading limits, a cache for one turn, an approval per page for a server entered as a command, and Composio's tool catalog with a few general words. Open: whether the limits fit real servers, whether the data notice should name the search words, and a cache for servers a node calls. Amends 0062 item 8, 0070 items 8 and 9, and 0100 item 1. |
-| The AI using every feature | proposed | Directed by the owner on 2026-12-22 ([0104](docs/adr/0104-the-ai-manages-croffle-itself.md)): the AI has to be able to use every feature of croffle directly, such as registering MCP servers and setting up Slack and Discord. Drafted, not owner-approved: reading that as a rule for later features too (a new user feature is complete only when the AI can use it, or its record says which step stays with a person), the single `/manage` with fixed operations, an approval on a paired device for every request, reads and Auto included (exceptions in 0140, 0235, 0274 and 0323), credentials typed only in the approval card, what stays with a person, the event log holding only the operation's name, and `local` for the app on the approving device. Open: harmless reads or easily undone changes without asking, approving several steps together, more than one tap for serious ones, and showing an answer before the AI gets it. Supersedes 0074 items 6 and 7, 0099 item 6, and 0102 item 8 in part. |
-| Permission to manage croffle | proposed | Directed by the owner on 2026-12-22 ([0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md)): using `/manage` becomes a permission setting, since it should not be open to anyone. Drafted, not owner-approved: one switch per bot, "Manage croffle", originally off by default (changed by 0252); an approval for each request (exceptions in 0140, 0235, 0274 and 0323); only for the user's own messages in the app (and people in Discord or Slack, per 0279), never for connected apps, other bots, or schedules; any active paired device may change it and the AI never; waiting requests ended for good when it is turned off; `bot.<id>.permissions` and `GET`/`POST /api/ai/permissions`. Open: off by default for existing bots, permissions for single areas, and which devices may change it. Amends 0104 items 1, 3, 4, and 10, 0098 item 1, and 0053 item 7. |
+| The AI using every feature | proposed | Directed by the owner on 2026-12-22 ([0104](docs/adr/0104-the-ai-manages-croffle-itself.md)): the AI has to be able to use every feature of croffle directly, such as registering MCP servers and setting up Slack and Discord. Drafted, not owner-approved: reading that as a rule for later features too (a new user feature is complete only when the AI can use it, or its record says which step stays with a person), the single `/manage` with fixed operations, an approval on a paired device for every request, reads and Auto included (exceptions in 0140, 0235, 0274 and 0331), credentials typed only in the approval card, what stays with a person, the event log holding only the operation's name, and `local` for the app on the approving device. Open: harmless reads or easily undone changes without asking, approving several steps together, more than one tap for serious ones, and showing an answer before the AI gets it. Supersedes 0074 items 6 and 7, 0099 item 6, and 0102 item 8 in part. |
+| Permission to manage croffle | proposed | Directed by the owner on 2026-12-22 ([0118](docs/adr/0118-permission-to-manage-croffle-per-bot.md)): using `/manage` becomes a permission setting, since it should not be open to anyone. Drafted, not owner-approved: one switch per bot, "Manage croffle", originally off by default (changed by 0252); an approval for each request (exceptions in 0140, 0235, 0274 and 0331); only for the user's own messages in the app (and people in Discord or Slack, per 0279), never for connected apps, other bots, or schedules; any active paired device may change it and the AI never; waiting requests ended for good when it is turned off; `bot.<id>.permissions` and `GET`/`POST /api/ai/permissions`. Open: off by default for existing bots, permissions for single areas, and which devices may change it. Amends 0104 items 1, 3, 4, and 10, 0098 item 1, and 0053 item 7. |
 | One "All" checkbox for bot access | proposed | Directed by the user on 2026-12-24 ([0145](docs/adr/0145-one-all-checkbox-for-bot-access.md)): no confirmation when all bots get access, and checkboxes with one "All" instead of the buttons "Selected bots" and "All bots". Drafted, not agreed one by one: the same list for connected accounts and nodes, what clearing "All" or one bot does, every bot checked not being "All", and the way around the limit of 128 bots. Supersedes 0062 item 10, 0070 item 3, and 0117 item 6 in part. |
 | Details of integration providers | open | [0070](docs/adr/0070-optional-integration-providers.md) is accepted; its drafted details and open questions are not settled: an approval category of their own for integration calls, Manual by default for writes; an account chosen for a schedule; and what the check with real accounts shows. Importing accounts that already exist in a Composio project is drafted in [0091](docs/adr/0091-use-existing-composio-connections.md) (proposed). |
 | AI delta retention | open | Every coalesced `ai_delta` event stays in the append-only log; retention or compaction is not decided ([0003](docs/adr/0003-transport-and-wire-format.md), [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md)). |
@@ -4631,11 +4638,10 @@ These items are not decided. Do not treat any of them as a requirement.
   proposed).
 - **management request**: One `/manage` request with which the AI uses a
   feature of the app itself, such as adding an MCP server. The bot needs the
-  **manage permission** for it. Except for the bot list,
-  [lookups](docs/documents.md#lookups-without-a-card) with every category on
-  Auto, and [specific MCP server and
+  **manage permission** for it. A lookup runs at once (0331, proposed), and so
+  do [specific MCP server and
   app account requests](docs/documents.md#mcp-setup-without-a-card)
-  with "MCP setup" on Auto, it waits for an approval on an active paired
+  with "MCP setup" on Auto. Any other waits for an approval on an active paired
   device, runs once with that device's rights, and has secrets typed
   only in its approval card
   ([0104](docs/adr/0104-the-ai-manages-croffle-itself.md), proposed). People

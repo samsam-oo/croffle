@@ -1,9 +1,8 @@
 # 0279 — Discord and Slack messages with the permissions of the app
 
 - Status: proposed
-- 2026-12-29: item 4 amended by
-  [0323](0323-lookups-without-a-card-on-auto.md) (proposed): lookups that need
-  no approval in the app on Auto still ask here.
+- Item 4: lookups need no approval here either, per
+  [0331](0331-lookups-without-a-card.md) (proposed).
 - Date: 2026-12-29
 - Deciders: project owner (details pending review)
 - Owner direction, 2026-12-29 (summarized from Korean): talking to any of the

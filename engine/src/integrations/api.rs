@@ -412,17 +412,17 @@ pub(crate) async fn rename_in(
     device: i64,
     body: &Map<String, Value>,
 ) -> Result<Value, Fault> {
-    let Op::Rename { id, label } = requested(body)? else {
+    let Op::Rename { id, label } = asked(body)? else {
         return Err(Fault::Invalid);
     };
     registry::rename_in(tx, device, &id, &label).await?;
     Ok(json!({"ok": true}))
 }
 
-/// Only the `apps` and `existing` requests of [`post`], which read at the
-/// provider and change nothing, for `/manage` with the same checks.
-pub(crate) async fn look(state: &AppState, body: &Map<String, Value>) -> Result<Value, Fault> {
-    match requested(body)? {
+/// Only the `apps` and `existing` requests of [`post`], with the same size
+/// and input checks. They only read, here and at the provider.
+pub(crate) async fn look_up(state: &AppState, body: &Map<String, Value>) -> Result<Value, Fault> {
+    match asked(body)? {
         Op::Apps {
             profile_id,
             search,
@@ -435,8 +435,8 @@ pub(crate) async fn look(state: &AppState, body: &Map<String, Value>) -> Result<
     }
 }
 
-/// The request in the `body` of a `/manage`, as [`post`] would read it.
-fn requested(body: &Map<String, Value>) -> Result<Op, Fault> {
+/// `body` as [`post`] reads it.
+fn asked(body: &Map<String, Value>) -> Result<Op, Fault> {
     let bytes = serde_json::to_vec(body).map_err(|_| Fault::Invalid)?;
     if bytes.len() > MAX_INTEGRATIONS_BYTES {
         return Err(Fault::Invalid);

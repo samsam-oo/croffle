@@ -94,6 +94,8 @@ describe("a request in words", () => {
       config: {
         ...start,
         rate: 60,
+        rate_minutes: 5,
+        user_rate: 1,
         rules: {
           ...start.rules,
           memory_scope: "all",
@@ -102,20 +104,56 @@ describe("a request in words", () => {
         },
       },
     });
-    expect(rows["On its own"]).toBe("Juniper: read history");
+    expect(rows["On its own"]).toBe("Juniper: send, react, read history");
+    expect(rows["Limit in total"]).toBe("60 messages every 5 minutes");
+    expect(rows["Limit per person"]).toBe("1 message every minute");
     expect(rows["Memory"]).toBe(
       "Memory and your profile, for everyone it answers, also in channels",
     );
-    expect(rows["The rest"]).toBe(
-      "Not the defaults: answers other bots, messages a minute",
+    expect(rows["The rest"]).toBe("Not the defaults: answers other bots");
+  });
+
+  it("tells a changed limit, also when only a part of it is given", () => {
+    const patch = (config: object) =>
+      summarize("change_channels", {
+        op: "patch",
+        id: "abc",
+        revision: 2,
+        config,
+      }).rows;
+    expect(
+      patch({ rate: 0, rate_minutes: 5, user_rate: 20, user_rate_minutes: 5 }),
+    ).toEqual({
+      "Limit in total": "No limit",
+      "Limit per person": "20 messages every 5 minutes",
+      ID: "abc",
+    });
+    expect(patch({ rate: 30, user_rate_minutes: 10 })).toEqual({
+      "Limit in total": "30 messages in the same time as now",
+      "Limit per person": "Same number of messages, every 10 minutes",
+      ID: "abc",
+    });
+  });
+
+  it("grants the bot of a new connection what the engine gives it, unless told", () => {
+    const config = { provider: "slack", name: "Team", owner: 1 };
+    const own = (value: object) =>
+      summarize("change_channels", { op: "save", ...value }).rows["On its own"];
+    expect(own({ config })).toBe("Juniper: send, react, read history");
+    expect(own({ config: { ...config, grants: [] } })).toBe("Nothing");
+    expect(own({ config: { ...config, provider: "outgoing" } })).toBe(
+      "Nothing",
     );
   });
 
   it("takes what a save leaves out as off, like the engine", () => {
     const { rows } = summarize("change_channels", {
       op: "save",
+      id: "abc",
+      revision: 2,
       config: { provider: "discord", name: "Team", owner: 1 },
     });
+    expect(rows).not.toHaveProperty("Limit in total");
     expect(rows).toMatchObject({
       Status: "Off",
       Where: "None",

@@ -80,10 +80,11 @@ const MAX_CONFIG_BYTES: usize = 64 * 1024;
 /// Longest token, signing secret, or webhook URL, in bytes.
 const MAX_SECRET_BYTES: usize = 4096;
 const MAX_IDENTITY_BYTES: usize = 64;
-/// Most messages per minute a connection can be set to take, in all or from
-/// one user.
-const MAX_RATE: u32 = 120;
-const DEFAULT_RATE: u32 = 20;
+/// Highest limit of answers a connection can be set to, in all or to one
+/// user.
+const MAX_RATE: u32 = 1000;
+/// Longest time such a limit can count over, in minutes: a day.
+const MAX_RATE_MINUTES: u32 = 24 * 60;
 
 /// One stored connection. Serializes without internals.
 #[derive(Clone, Serialize)]
@@ -139,7 +140,8 @@ pub(crate) struct Config {
     /// `blocked_users` bars someone there.
     pub(crate) blocked_roles: Vec<String>,
     /// What bots may do on their own; without a grant, nothing, also for
-    /// the owner.
+    /// the owner. [`open_answer_defaults`] gives the owner of a new
+    /// connection its own.
     pub(crate) grants: Vec<Grant>,
     /// Fine-grained channel platform permissions, scoped to each bot.
     #[serde(
@@ -153,10 +155,13 @@ pub(crate) struct Config {
     pub(crate) overrides: BTreeMap<String, policy::Rules>,
     /// The user's instructions for events of an incoming webhook.
     pub(crate) instructions: String,
-    /// Most messages taken per minute.
+    /// Most messages taken in any `rate_minutes` minutes; 0 sets no limit.
     pub(crate) rate: u32,
-    /// Most of them from one user; 0 sets no limit of its own.
+    pub(crate) rate_minutes: u32,
+    /// Most messages taken from one user in any `user_rate_minutes` minutes;
+    /// 0 sets no limit.
     pub(crate) user_rate: u32,
+    pub(crate) user_rate_minutes: u32,
 }
 
 /// What one bot may do with a connection.
@@ -214,8 +219,10 @@ impl Default for Config {
             rules: policy::Rules::default(),
             overrides: BTreeMap::new(),
             instructions: String::new(),
-            rate: DEFAULT_RATE,
+            rate: 0,
+            rate_minutes: 1,
             user_rate: 0,
+            user_rate_minutes: 1,
         }
     }
 }
@@ -343,8 +350,10 @@ impl Config {
                 .all(|list| ids(list, role))
             || self.overrides.len() > MAX_IDS
             || !self.overrides.keys().all(|id| self.allows_room(id))
-            || !(1..=MAX_RATE).contains(&self.rate)
-            || self.user_rate > MAX_RATE
+            || self.rate.max(self.user_rate) > MAX_RATE
+            || ![self.rate_minutes, self.user_rate_minutes]
+                .iter()
+                .all(|minutes| (1..=MAX_RATE_MINUTES).contains(minutes))
             || !instructions_ok
         {
             return Err(Fault::Invalid);
@@ -388,10 +397,11 @@ impl Secrets {
     }
 }
 
-/// Fill only absent base rules of a new or explicitly opted-in Slack or
-/// Discord connection. Invalid config/rules shapes are left for normal
-/// deserialization to reject; room overrides and every explicit choice stay
-/// untouched.
+/// Fill only the absent base rules and grants of a new Slack or Discord
+/// connection; without `grants`, its owner may send, react, and read platform
+/// history. An invalid config, rules, or owner is left for normal validation
+/// to reject; room overrides and every explicit choice, also no grants at
+/// all, stay untouched.
 pub(crate) fn open_answer_defaults(config: &mut serde_json::Value) {
     let Some(object) = config.as_object_mut() else {
         return;
@@ -403,6 +413,17 @@ pub(crate) fn open_answer_defaults(config: &mut serde_json::Value) {
         return;
     }
 
+    if !object.contains_key("grants")
+        && let Some(owner) = object
+            .get("owner")
+            .and_then(serde_json::Value::as_i64)
+            .filter(|owner| *owner > 0)
+    {
+        let grants = serde_json::json!([
+            { "bot": owner, "send": true, "react": true, "history": true },
+        ]);
+        object.insert("grants".to_owned(), grants);
+    }
     if !object.contains_key("rules") {
         object.insert("rules".to_owned(), serde_json::json!({}));
     }
@@ -1115,6 +1136,34 @@ mod tests {
     }
 
     #[test]
+    fn a_new_chat_connection_grants_its_owner_unless_grants_are_named() {
+        let opened = |mut value: serde_json::Value| {
+            open_answer_defaults(&mut value);
+            value.get("grants").cloned()
+        };
+        for provider in ["discord", "slack"] {
+            assert_eq!(
+                opened(json!({ "provider": provider, "owner": 3 })),
+                Some(json!([{ "bot": 3, "send": true, "react": true, "history": true }])),
+                "{provider}"
+            );
+        }
+        for grants in [json!([]), json!([{ "bot": 4, "send": true }]), json!(null)] {
+            let named = json!({ "provider": "slack", "owner": 3, "grants": grants });
+            assert_eq!(opened(named), Some(grants));
+        }
+        for closed in [
+            json!({ "provider": "incoming", "owner": 3 }),
+            json!({ "provider": "outgoing", "owner": 3 }),
+            json!({ "provider": "discord" }),
+            json!({ "provider": "discord", "owner": 0 }),
+            json!({ "provider": "discord", "owner": "3" }),
+        ] {
+            assert_eq!(opened(closed.clone()), None, "{closed}");
+        }
+    }
+
+    #[test]
     fn permissions_are_specific_and_api_obeys_the_same_globs() {
         let config = config(json!({
             "name": "Home", "provider": "discord", "owner": 1,
@@ -1203,9 +1252,9 @@ mod tests {
     #[test]
     fn omitted_settings_allow_nothing_and_unknown_ones_are_refused() {
         let config = config(json!({ "name": " Home ", "provider": "discord" }));
-        assert!(!config.enabled && config.rate == DEFAULT_RATE);
+        assert!(!config.enabled && !config.all_rooms && !config.all_users);
         assert!(config.rooms.is_empty() && config.users.is_empty() && config.grants.is_empty());
-        assert!(!config.all_rooms && !config.all_users && config.user_rate == 0);
+        assert_eq!((config.rate, config.user_rate), (0, 0), "no limit");
         assert!(!config.allows_room(ROOM) && !config.allows_user("7", &[], false));
         assert_eq!(config.checked().expect("valid").name, "Home");
 
@@ -1221,6 +1270,16 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn limits_stored_without_their_minutes_count_over_one() {
+        let config = config(json!({
+            "name": "Home", "provider": "discord", "rate": 20, "user_rate": 5,
+        }));
+        let config = config.checked().expect("valid");
+        assert_eq!((config.rate, config.rate_minutes), (20, 1));
+        assert_eq!((config.user_rate, config.user_rate_minutes), (5, 1));
     }
 
     #[test]
@@ -1244,7 +1303,7 @@ mod tests {
         assert!(valid(
             "discord",
             json!({
-                "all_rooms": true, "all_users": true, "user_rate": MAX_RATE,
+                "all_rooms": true, "all_users": true,
                 "blocked_rooms": [ROOM], "blocked_users": ["7"], "blocked_roles": ["8"],
                 "rules": { "memory_scope": "selected", "memory_users": ["9"] },
             })
@@ -1254,6 +1313,26 @@ mod tests {
             json!({ "users": ["B0TESTAPP"], "blocked_users": ["B0TESTAPP"] })
         ));
         assert!(valid("incoming", json!({ "instructions": "Sum it up.\n" })));
+        for (count, minutes) in [("rate", "rate_minutes"), ("user_rate", "user_rate_minutes")] {
+            for (most, over, expected) in [
+                (0, 1, true),
+                (0, 1440, true),
+                (1000, 1440, true),
+                (1001, 1, false),
+                (1, 0, false),
+                (1, 1441, false),
+                // Kept while there is no limit, so checked as well.
+                (0, 0, false),
+                (0, 1441, false),
+            ] {
+                let limit = json!({ count: most, minutes: over });
+                assert_eq!(valid("discord", limit.clone()), expected, "{limit}");
+            }
+        }
+        assert!(valid(
+            "incoming",
+            json!({ "rate": 1000, "rate_minutes": 60 })
+        ));
         let history = json!({ "grants": [{ "bot": 1, "history": true }] });
         for (provider, expected) in [
             ("discord", true),
@@ -1275,9 +1354,6 @@ mod tests {
             ("slack", json!({ "roles": ["8"] })),
             ("incoming", json!({ "rooms": [ROOM] })),
             ("outgoing", json!({ "users": ["7"] })),
-            ("discord", json!({ "rate": 0 })),
-            ("discord", json!({ "rate": MAX_RATE + 1 })),
-            ("discord", json!({ "user_rate": MAX_RATE + 1 })),
             // Exceptions are checked also while they do not count.
             ("discord", json!({ "blocked_rooms": ["all"] })),
             ("discord", json!({ "blocked_users": ["*"] })),

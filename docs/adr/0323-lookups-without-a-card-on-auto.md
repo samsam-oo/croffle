@@ -1,6 +1,8 @@
 # 0323 — Lookups without a card on Auto
 
-- Status: proposed
+- Status: superseded by [0331](0331-lookups-without-a-card.md) (proposed)
+- Why: owner direction, 2026-12-30, that Slack and Discord stop asking for
+  lookups; 0331 needs the permission alone, in every mode and there too.
 - Date: 2026-12-29
 - Deciders: project owner
 - Owner direction, 2026-12-29 (summarized from Korean, with a screenshot of

@@ -18,7 +18,7 @@ import { BotAvatar } from "../bots/BotAvatar";
 import { Disclosure } from "../chat/Disclosure";
 import { byteLength } from "../chat/text";
 import type { Bot } from "../connection";
-import { AccessSections, RateRow } from "./ChannelAccess";
+import { AccessSections } from "./ChannelAccess";
 import {
   CopyText,
   GrantBoxes,
@@ -34,6 +34,7 @@ import {
   withGrant,
 } from "./ChannelPermissions";
 import { picks } from "./channelPresets";
+import { RateRow } from "./ChannelRows";
 import { ChannelRules } from "./ChannelRules";
 import { ChannelPanel, ChannelTabs, tabId, type Tab } from "./ChannelTabs";
 import * as api from "./channels";
@@ -679,9 +680,11 @@ function SetupTab({
           {provider === "incoming" ? (
             <RateRow
               label="Limit"
-              value={config.rate}
-              onChange={(rate) => {
-                onEdit({ rate });
+              rate={config.rate}
+              minutes={config.rate_minutes}
+              start={20}
+              onChange={(rate, minutes) => {
+                onEdit({ rate, rate_minutes: minutes });
               }}
             />
           ) : null}

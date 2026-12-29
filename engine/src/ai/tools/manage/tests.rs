@@ -369,18 +369,6 @@ impl Engine {
         Asked { call, approval }
     }
 
-    /// Saves the bot's approvals with `skills` in this mode and the rest on
-    /// Auto.
-    async fn set_skills(&self, mode: &str) {
-        let approvals = json!({ "bot_id": self.bot, "approvals": {
-            "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
-            "skills": mode, "schedules": "auto", "bots": "auto", "mcp": "auto",
-            "mcp_setup": "auto",
-        } });
-        let (status, saved) = self.post("/api/ai/approvals", &approvals).await;
-        assert_eq!(status, 200, "{saved}");
-    }
-
     /// Asks for the AI accounts in an app turn and, once the engine has
     /// checked the bot and reads them, does `meanwhile` before they are read.
     async fn accounts_during(
@@ -637,7 +625,7 @@ fn only_what_can_change_something_counts_as_a_change() {
 }
 
 #[tokio::test]
-async fn a_lookup_goes_on_only_if_it_still_needs_no_approval_once_read() {
+async fn a_lookup_goes_on_only_if_the_bot_still_has_the_permission_once_read() {
     let engine = Engine::start().await;
     // Its two events, in the transaction that hands the answer over.
     let logged = async || engine.stored_rows().await.0;
@@ -648,20 +636,6 @@ async fn a_lookup_goes_on_only_if_it_still_needs_no_approval_once_read() {
     assert_eq!(answer.map(|text| text.contains("accounts")), Ok(true));
     assert_eq!(logged().await, before + 2);
 
-    let call = engine.accounts_during(engine.set_skills("manual")).await;
-    let approval = engine.pending("/manage ai").await;
-    let steps: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM croffle.events WHERE kind = 'ai_tool' AND text = '/manage ai'",
-    )
-    .fetch_one(&engine.database.pool)
-    .await
-    .expect("count the steps");
-    assert_eq!(steps, 1, "only the first one ran without an approval");
-    assert!(!call.is_finished());
-    let (status, heard) = engine.approve(Asked { call, approval }, json!({})).await;
-    assert_eq!((status, heard.is_ok()), (200, true));
-
-    engine.set_skills("auto").await;
     let approvals = engine.stored_rows().await.1;
     let permissions = json!({ "bot_id": engine.bot, "permissions": { "manage": false } });
     let revoke = async {
@@ -681,10 +655,6 @@ async fn a_channel_answer_manages_croffle_by_the_rules_of_the_app() {
     engine.in_channel().await;
     let bots = engine.channel_unasked(&json!({ "op": "bots" })).await;
     assert_eq!(bots.expect("the bot list")["bots"][0]["id"], engine.bot);
-    // Other lookups ask even on Auto: everyone there may see the answer.
-    let accounts = engine.channel_asks(&json!({ "op": "ai" })).await;
-    let (status, heard) = engine.approve(accounts, json!({})).await;
-    assert_eq!((status, heard.is_ok()), (200, true));
 
     let add =
         |name: &str| json!({ "op": "add", "name": name, "url": "https://mcp.example.com/mcp" });
@@ -727,7 +697,7 @@ async fn a_channel_answer_manages_croffle_by_the_rules_of_the_app() {
     assert_eq!((status, heard), (200, Ok(json!({ "ok": true }))));
     assert_eq!(engine.servers().await.as_array().map(Vec::len), Some(1));
 
-    // With MCP setup on Manual even a read waits, except for the bot list.
+    // With MCP setup on Manual a look at the servers waits, too.
     let approvals = json!({ "bot_id": engine.bot, "approvals": {
         "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
         "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
@@ -749,6 +719,61 @@ async fn a_channel_answer_manages_croffle_by_the_rules_of_the_app() {
     let (request, _) = engine.review(&asked).await;
     assert_eq!(request["body"]["bot_ids"], json!([engine.bot]));
     asked.call.abort();
+    engine.finish().await;
+}
+
+/// Whatever the approvals say, a channel answer reads the channel settings
+/// at once, without their secrets. A change of them still waits for a card.
+#[tokio::test]
+async fn a_channel_answer_reads_the_channel_settings_without_a_card() {
+    let mut engine = Engine::start().await;
+    let stored = engine.add_discord().await;
+    engine.in_channel().await;
+    let approvals = json!({ "bot_id": engine.bot, "approvals": {
+        "commands": "manual", "computer": "manual", "channels": "manual", "soul": "manual",
+        "skills": "manual", "schedules": "manual", "bots": "manual", "mcp": "manual",
+        "mcp_setup": "manual",
+    } });
+    let (status, saved) = engine.post("/api/ai/approvals", &approvals).await;
+    assert_eq!(status, 200, "{saved}");
+
+    let listed = engine.channel_unasked(&json!({ "op": "channels" })).await;
+    let listed = listed.expect("the channel settings");
+    assert_eq!(listed["connections"][0]["id"], stored.id);
+    assert_eq!(listed["connections"][0]["config"], config(&stored));
+    for token in TOKENS {
+        assert!(!listed.to_string().contains(token), "{listed}");
+    }
+    let logged: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind, text FROM croffle.events WHERE session_id = $1 AND cursor > $2 \
+         ORDER BY cursor",
+    )
+    .bind(engine.session)
+    .bind(engine.turn)
+    .fetch_all(&engine.database.pool)
+    .await
+    .expect("read the log");
+    assert_eq!(
+        logged,
+        [call("ai_tool", "/manage channels"), call("result", "ok")]
+    );
+
+    let message = json!({ "room": "100", "sender": "7", "text": "Hi", "dm": true });
+    let test = json!({ "op": "change_channels", "body": {
+        "op": "test", "id": stored.id, "revision": stored.revision, "message": message,
+    } });
+    let decided = engine.channel_unasked(&test).await;
+    assert!(decided.is_ok_and(|decided| decided["action"].is_string()));
+
+    let patch = json!({ "op": "change_channels", "body": {
+        "op": "patch", "id": stored.id, "revision": stored.revision, "config": { "rate": 3 },
+    } });
+    let asked = engine.channel_asks(&patch).await;
+    assert_eq!(engine.review(&asked).await, (patch, Vec::new()));
+    assert_eq!(engine.stored().await.revision, stored.revision);
+    let (status, _) = engine.approve(asked, json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(engine.stored().await.config.rate, 3);
     engine.finish().await;
 }
 
@@ -796,6 +821,7 @@ async fn a_channel_turn_without_the_permission_or_a_person_leaves_nothing() {
         json!({ "op": "bots" }),
         json!({ "op": "mcp" }),
         json!({ "op": "devices" }),
+        json!({ "op": "channels" }),
         json!({ "op": "change_mcp", "body": {
             "op": "add", "name": "Notes", "url": "https://mcp.example.com/mcp",
         } }),
@@ -953,6 +979,11 @@ async fn slack_is_connected_with_tokens_only_the_person_enters() {
     );
     assert_eq!(stored.config.name, "Team");
     assert_eq!(stored.config.rooms, ["C0TESTROOM"]);
+    assert_eq!(
+        config(&stored)["grants"],
+        json!([{ "bot": engine.bot, "send": true, "react": true, "history": true }]),
+        "the answering bot's, as reviewed"
+    );
     let secrets = registry::secrets(&engine.database.pool, &stored).expect("the sealed secrets");
     assert_eq!(
         [&*secrets.token, &*secrets.app_token],

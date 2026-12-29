@@ -21,6 +21,7 @@
   (proposed): only the answering-bot `read` grant described here; managed
   `recent` access now follows the current answering bot without a grant.
   Platform-history `history` stays as described.
+- Amended in part by: [0332](0332-channel-send-and-limit-defaults.md) (proposed), only that the answering bot of a new connection gets no **send** or **react** (item 1), and that `grants` missing in the request that creates one mean none (item 3). The text below is unchanged.
 
 ## Context
 

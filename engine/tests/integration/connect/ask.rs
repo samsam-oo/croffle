@@ -788,8 +788,8 @@ async fn a_mention_in_an_apps_chat_names_nobody() {
 
 /// Managing croffle is for what the user asks in croffle: an app's message
 /// never reaches `/manage`, though the bot has the permission and for the same
-/// words typed by the user in that very chat a lookup runs at once, here on
-/// Auto, and a change asks for an approval.
+/// words typed by the user in that very chat a lookup runs at once, and a
+/// change asks for an approval.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_never_gets_its_bot_to_manage_croffle() {
     let env = Env::start().await;

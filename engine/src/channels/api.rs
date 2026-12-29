@@ -28,7 +28,6 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sqlx::PgPool;
 
 use super::policy::{self, Decision, Incoming};
@@ -149,6 +148,19 @@ fn save_config(mut config: serde_json::Value, create: bool) -> Result<Config, Fa
     serde_json::from_value(config).map_err(|_| Fault::Invalid)
 }
 
+/// Only the `test` request of [`post`], which changes nothing.
+pub(crate) async fn test(pool: &PgPool, body: serde_json::Value) -> Result<impl Serialize, Fault> {
+    let Ok(Op::Test {
+        id,
+        revision,
+        message,
+    }) = serde_json::from_value(body)
+    else {
+        return Err(Fault::Invalid);
+    };
+    preview(pool, &id, revision, &message).await
+}
+
 /// What connection `id` at `revision` does with `message`, without sending
 /// or storing anything.
 async fn preview(
@@ -165,20 +177,7 @@ async fn preview(
     policy::decide(pool, &connection, message, true).await
 }
 
-/// Only the `test` request of [`post`], which changes nothing, for `/manage`.
-pub(crate) async fn test(pool: &PgPool, body: Value) -> Result<impl Serialize, Fault> {
-    let Ok(Op::Test {
-        id,
-        revision,
-        message,
-    }) = serde_json::from_value(body)
-    else {
-        return Err(Fault::Invalid);
-    };
-    preview(pool, &id, revision, &message).await
-}
-
-/// The connections as [`get`] answers them.
+/// What [`get`] answers.
 pub(crate) async fn overview(state: &AppState) -> Result<impl Serialize, Fault> {
     let connections = registry::list(&state.pool)
         .await?
@@ -214,6 +213,17 @@ mod tests {
                 && created.rules.platform_history
                 && created.rules.app_tools
         );
+
+        let owned = serde_json::json!({"provider": "slack", "owner": 3});
+        let created = save_config(owned.clone(), true).expect("valid new config");
+        let [grant] = created.grants.as_slice() else {
+            panic!("only the answering bot gets a grant");
+        };
+        assert_eq!(grant.bot, 3);
+        assert!(grant.send && grant.react && grant.history);
+        assert_eq!((created.rate, created.user_rate), (0, 0));
+        let changed = save_config(owned, false).expect("valid saved config");
+        assert!(changed.grants.is_empty(), "a stored one is not opened");
 
         let updated = save_config(sparse, false).expect("valid saved config");
         assert!(!updated.rules.memory && !updated.rules.user_profile);

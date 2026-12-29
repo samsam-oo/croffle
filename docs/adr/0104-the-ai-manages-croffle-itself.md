@@ -1,11 +1,10 @@
 # 0104 — The AI can use every feature of croffle itself
 
 - Status: proposed
-- 2026-12-29: item 3 amended by [0323](0323-lookups-without-a-card-on-auto.md)
-  (proposed): requests that only read need no approval in the app while every
-  category is on Auto. Changes still ask.
 - Item 3 amended by [0274](0274-read-the-bot-list-without-a-card.md)
   (proposed): `bots` needs no approval.
+- Item 3 amended by [0331](0331-lookups-without-a-card.md) (proposed): no
+  pure lookup needs an approval; changes still do.
 - Item 3 amended by [0235](0235-use-assigned-app-accounts-by-id.md)
   (proposed): MCP setup Auto also covers the integration settings
   snapshot and account label changes in the user's own app chats.

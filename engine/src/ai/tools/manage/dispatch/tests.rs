@@ -76,10 +76,14 @@ fn only_complete_requests_of_known_operations_pass() {
     assert_eq!(names.len(), OPS.len());
 }
 
-/// A new operation or verb asks, unless it is added here on purpose.
+/// A new operation or verb asks, unless it is added here on purpose. Only
+/// what changes nothing, and shows nothing meant for the user alone, needs no
+/// card on Manual; the looks at a sign-in need one in every mode.
 #[test]
 fn only_what_changes_nothing_is_a_lookup() {
-    let mut lookups = Vec::new();
+    let mut always = Vec::new();
+    let mut automatic = Vec::new();
+    let mut setup = Vec::new();
     for &(name, op) in OPS {
         let (field, verbs) = op.verbs().unwrap_or(("op", &[""]));
         for &verb in verbs {
@@ -91,14 +95,19 @@ fn only_what_changes_nothing_is_a_lookup() {
                 fields: &[],
                 page: None,
             };
-            if matches!(plan.unasked(), Some(Unasked::Lookup)) {
-                lookups.push(format!("{name} {verb}").trim_end().to_owned());
-            }
+            let unasked = match plan.unasked() {
+                None => continue,
+                Some(Unasked::Permitted) => &mut always,
+                Some(Unasked::Automatic) => &mut automatic,
+                Some(Unasked::Setup(_)) => &mut setup,
+            };
+            unasked.push(format!("{name} {verb}").trim_end().to_owned());
         }
     }
     assert_eq!(
-        lookups,
+        always,
         [
+            "bots",
             "nodes",
             "devices",
             "chats",
@@ -112,11 +121,27 @@ fn only_what_changes_nothing_is_a_lookup() {
             "history",
             "schedules list",
             "models",
-            "change_integrations apps",
-            "change_integrations existing",
             "change_channels test",
             "connected_apps get",
         ]
+    );
+    assert_eq!(
+        automatic,
+        ["change_integrations apps", "change_integrations existing"]
+    );
+    assert_eq!(
+        setup,
+        [
+            "mcp",
+            "mcp_oauth",
+            "integrations",
+            "change_mcp add",
+            "change_mcp update",
+            "change_mcp assign",
+            "change_mcp remove",
+            "change_integrations rename",
+        ],
+        "`set_up` still refuses some of `change_mcp`"
     );
 }
 

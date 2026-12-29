@@ -73,6 +73,7 @@ describe("a stored channel config", () => {
       "memory_users",
       "memory_in_rooms",
     );
+    // Its limit counted by the minute.
     const old = {
       ...without(
         stored,
@@ -82,7 +83,10 @@ describe("a stored channel config", () => {
         "blocked_users",
         "blocked_roles",
         "user_rate",
+        "rate_minutes",
+        "user_rate_minutes",
       ),
+      rate: 20,
       grants: stored.grants.map((grant) => ({
         ...without(grant, "history"),
         read: true,
@@ -95,7 +99,10 @@ describe("a stored channel config", () => {
     expect(read?.config).toMatchObject({
       all_rooms: false,
       all_users: false,
+      rate: 20,
+      rate_minutes: 1,
       user_rate: 0,
+      user_rate_minutes: 1,
     });
     expect(read?.config.grants).toEqual(stored.grants);
     // Memory keeps to the listed people, never to a wider scope.
@@ -118,6 +125,9 @@ describe("a stored channel config", () => {
     { all_rooms: true, blocked_rooms: ROOM },
     { user_rate: null },
     { user_rate: api.MAX_RATE + 1 },
+    { rate_minutes: 0 },
+    { rate_minutes: null },
+    { user_rate_minutes: api.MAX_RATE_MINUTES + 1 },
     { rules: { ...api.defaultRules(), memory_scope: "everyone" } },
     { rules: { ...api.defaultRules(), memory_users: [1] } },
     { rules: { ...api.defaultRules(), platform_history: "yes" } },
@@ -154,7 +164,11 @@ describe("a new channel", () => {
       expect(config).toMatchObject({
         all_rooms: true,
         all_users: true,
-        grants: [{ ...api.noGrant(1), history: true }],
+        grants: [{ bot: 1, send: true, react: true, history: true }],
+        rate: 0,
+        rate_minutes: 1,
+        user_rate: 0,
+        user_rate_minutes: 1,
         rules: {
           receive_only: false,
           dm: true,
@@ -179,6 +193,7 @@ describe("a new channel", () => {
       expect(api.newConfig(provider, "Team", 1)).toMatchObject({
         all_rooms: false,
         all_users: false,
+        rate: 0,
         user_rate: 0,
         grants: [],
         rules: {
@@ -216,6 +231,19 @@ describe("changes of a channel config", () => {
     for (const entry of [next.rules, next.overrides[ROOM]]) {
       expect(entry).toEqual({ ...shared, platform_history: false });
     }
+  });
+
+  it("lets another bot send and react, unless it has grants of its own", () => {
+    const first = { bot: 1, send: true, react: true, history: true };
+    const config = api.newConfig("slack", "Team", 1);
+    expect(api.withOwner(config, 2).grants).toEqual([
+      first,
+      { bot: 2, send: true, react: true, history: false },
+    ]);
+    const grants = [first, { ...api.noGrant(2), history: true }];
+    expect(api.withOwner({ ...config, grants }, 2).grants).toEqual(grants);
+    const hook = api.newConfig("incoming", "Issues", 1);
+    expect(api.withOwner(hook, 2).grants).toEqual([]);
   });
 
   it("keeps the rules of channels still taken, and both lists", () => {

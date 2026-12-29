@@ -192,10 +192,16 @@ export interface ChannelConfig {
   readonly overrides: Readonly<Record<string, Rules>>;
   /** The owner's own directions for answers and for a hook's events. */
   readonly instructions: string;
-  /** The most messages handled per minute, 1 to `MAX_RATE`. */
+  /**
+   * The most messages handled in any `rate_minutes` minutes, up to
+   * `MAX_RATE`; 0 has no limit, and keeps the minutes.
+   */
   readonly rate: number;
-  /** The most of them from one person, up to `MAX_RATE`; 0 has no limit. */
+  /** 1 to `MAX_RATE_MINUTES`. */
+  readonly rate_minutes: number;
+  /** The same for the messages of one person. */
   readonly user_rate: number;
+  readonly user_rate_minutes: number;
 }
 
 /** One message as the rules see it; `room` is always the parent channel. */
@@ -253,8 +259,9 @@ export interface Secrets {
   readonly app_token: string;
 }
 
-/** The most messages a connection may be set to handle per minute. */
-export const MAX_RATE = 120;
+/** The most messages a limit may allow, and the longest time it may span. */
+export const MAX_RATE = 1000;
+export const MAX_RATE_MINUTES = 1440;
 /** Longest wait for a read, and for a change the platform is asked about. */
 const READ_MS = 20_000;
 const WRITE_MS = 60_000;
@@ -322,6 +329,13 @@ function whole(value: Json | undefined, max = Number.MAX_SAFE_INTEGER): number {
     throw invalid();
   }
   return Number(value);
+}
+
+/** The minutes a limit spans; an engine from before them counts by one. */
+function minutes(value: Json = 1n): number {
+  const count = whole(value, MAX_RATE_MINUTES);
+  if (count === 0) throw invalid();
+  return count;
 }
 
 function texts(value: Json | undefined): string[] {
@@ -442,7 +456,9 @@ function config(value: Json | undefined): ChannelConfig {
     ),
     instructions: text(fields["instructions"]),
     rate: whole(fields["rate"], MAX_RATE),
+    rate_minutes: minutes(fields["rate_minutes"]),
     user_rate: whole(userRate, MAX_RATE),
+    user_rate_minutes: minutes(fields["user_rate_minutes"]),
   };
 }
 
@@ -751,8 +767,10 @@ export function closedConfig(
     rules: { ...defaultRules(), typing: isChat(provider) },
     overrides: {},
     instructions: "",
-    rate: 20,
+    rate: 0,
+    rate_minutes: 1,
     user_rate: 0,
+    user_rate_minutes: 1,
   };
 }
 
@@ -761,8 +779,9 @@ export function closedConfig(
  * everyone who mentions, replies to, or writes to it, in every channel it can
  * see. All allowed people may use app tools, memory, and profile in direct
  * messages and channels, and context uses the maximum message count and
- * retention. Answers, and that bot by itself, may look up older messages on
- * the platform; no other bot may. A stored config is never opened up like this.
+ * retention. Answers may look up older messages on the platform, and that bot
+ * may do so, send, and react by itself; no other bot may do anything. Nothing
+ * is limited. A stored config is never opened up like this.
  */
 export function newConfig(
   provider: Provider,
@@ -775,8 +794,7 @@ export function newConfig(
     ...closed,
     all_rooms: true,
     all_users: true,
-    user_rate: 5,
-    grants: [{ ...noGrant(owner), history: true }],
+    grants: [{ bot: owner, send: true, react: true, history: true }],
     rules: {
       ...closed.rules,
       receive_only: false,
@@ -794,12 +812,18 @@ export function newConfig(
  * `value` answered by another bot. Consent to look up older messages never
  * carries over to the next, as the engine enforces, too. Whether and for whom
  * answers use memory, then the next bot's own, and the profile stays, and so
- * does what bots may do by themselves.
+ * does what bots may do by themselves; a next bot of Discord or Slack without
+ * any grant may send and react.
  */
 export function withOwner(value: ChannelConfig, owner: number): ChannelConfig {
+  const { grants, provider } = value;
   return {
     ...value,
     owner,
+    grants:
+      isChat(provider) && !grants.some(({ bot }) => bot === owner)
+        ? [...grants, { ...noGrant(owner), send: true, react: true }]
+        : grants,
     rules: { ...value.rules, platform_history: false },
     overrides: Object.fromEntries(
       Object.entries(value.overrides).map(([room, entry]) => [
