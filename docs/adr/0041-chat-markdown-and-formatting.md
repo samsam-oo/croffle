@@ -20,6 +20,9 @@
   schemes that are not refused become links too.
 - Amended in part by: [0294](0294-diagrams-in-messages.md) (proposed), only
   item 4 for fenced `mermaid` blocks, which show as diagrams.
+- Amended in part by: [0306](0306-one-chat-component.md) (proposed), only
+  where it applies: chats between people show Markdown and have the formatting
+  tools too.
 
 ## Context
 

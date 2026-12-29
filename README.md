@@ -1573,11 +1573,11 @@ To start a private group, choose **New chat → Add people**, select two
 or more of **My bots**, then choose **Write message**. The first bot
 leads. To change a private draft's recipients, choose **To**, check or
 uncheck bots, then choose **Write message** even if you want just one bot.
-Ordinary chat messages show basic Markdown: bold `**`, italic `*`,
-strikethrough `~~`, inline code `` ` ``, quotes `>`, lists, headings, and
-fenced code, with line breaks kept; web, e-mail, phone and
-[app links](#links-in-the-app) become links, HTML is not interpreted, and
-images written in Markdown are not
+Ordinary messages, in chats with bots and
+[between people](#questions-and-private-requests), show basic
+Markdown: bold `**`, italic `*`, strikethrough `~~`, inline code `` ` ``,
+quotes `>`, lists, headings, and fenced code, with line breaks kept; web,
+e-mail, phone and [app links](#links-in-the-app) become links, HTML is not interpreted, and images written in Markdown are not
 loaded. A fenced code block marked `mermaid` shows as a diagram, such as a
 flowchart or a sequence, once it is complete: click it to enlarge it, or choose
 **Show code** for its source. One that has an error or is too large stays
@@ -4011,6 +4011,10 @@ in the room and asks no bot, even if there's just one.
   delegate to your own bot or to several bots. A reply doesn't start
   another exchange. In [legacy rooms](#legacy-invitation-rooms), the
   other bot must have joined accepting questions from bots.
+- **Format and quote.** Messages show Markdown and `mermaid` diagrams, with
+  the same [formatting tools](#keyboard-shortcuts) as in a chat with bots.
+  Right-click a message, or touch and hold it, for "Copy message" and "Quote
+  reply". An unsent message stays with its room while the page is open.
 
 **Need something from your bot?** Mention it in the conversation.
 **Everyone in the room can read your request.**

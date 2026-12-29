@@ -632,6 +632,14 @@ rules are in the [implementation table](#implementation-boundaries).
   nothing and follow no links. The page's content security policy is
   unchanged. Labels can still say anything, like any other text of a message
   ([ADR 0294](adr/0294-diagrams-in-messages.md), proposed).
+- **Posts of other people follow the same rules.** Since the proposed
+  [ADR 0306](adr/0306-one-chat-component.md), posts and bots' answers in
+  [shared rooms](#shared-rooms), also from other servers, show as Markdown.
+  HTML and Markdown images stay text, only links the
+  [link policy](adr/0293-links-that-open-from-the-app.md) allows become links,
+  diagrams are pictures, and hidden characters are spelled out. A link's words
+  can still differ from its address. The review of a private brief and a
+  private request to a bot's owner show their text exactly, never as Markdown.
 
 ## Vault and secure forms
 

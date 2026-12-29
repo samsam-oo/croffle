@@ -1737,6 +1737,13 @@ output. Report which scenarios were actually exercised:
   during selection. Never silently ask a different set or fall back to a
   shared room on `400`. Check plain text and `@all` ask all selected bots,
   leading mentions ask a subset and plain posts in shared rooms ask none.
+- In rooms, as in chats with bots ([ADR 0306](adr/0306-one-chat-component.md),
+  proposed), post Markdown, a `mermaid` block, a `javascript:` link, an image
+  and HTML. Only the first two show as more than text, and nothing loads.
+  Quote a post into a draft that mentions one bot: only that bot is asked.
+  Switch rooms with an unsent message, and lose the connection while sending:
+  each text comes back in its own room. A private brief shows its marks in the
+  review and never comes back elsewhere.
 - Exercise the [private Ask API](security.md#one-to-one-with-a-friends-bot)
   independently of the UI. Try `direct: false`, `null`, missing access,
   extra members, a caller bot, mixed selectors, duplicate or out-of-range

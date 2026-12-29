@@ -8,6 +8,9 @@
   is drafted by an agent and not approved individually.
 - Amends in part: [0041](0041-chat-markdown-and-formatting.md) item 4
   (proposed), how a fenced `mermaid` block looks.
+- Amended in part by: [0306](0306-one-chat-component.md) (proposed), only the
+  plain text of chats between people in Consequences and the open question
+  about it: they show Markdown and diagrams too.
 
 ## Context
 
