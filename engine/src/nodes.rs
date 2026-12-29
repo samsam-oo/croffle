@@ -1359,6 +1359,7 @@ impl Hub {
                         | "read_bot_import_chunk"
                         | "list_bot_import"
                         | "discover_bot_import"
+                        | "discover_openmausbot"
                 )
             );
         let expected = if file_result {

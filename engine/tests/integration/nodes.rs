@@ -175,6 +175,18 @@ impl Node {
         (task.id, name, call["params"]["arguments"].clone())
     }
 
+    /// Answers as a node that does not know the tool.
+    async fn refuse(&mut self, id: u64) {
+        self.send(Frame {
+            kind: "result".to_owned(),
+            id,
+            text: json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"unknown tool"}})
+                .to_string(),
+            ..Frame::default()
+        })
+        .await;
+    }
+
     async fn file_result(&mut self, id: u64, data: &[u8], error: Option<&str>) {
         self.file_chunk(id, data, data.len(), error).await;
     }
@@ -280,6 +292,11 @@ async fn bot_import_discovery_requires_live_files_access_and_never_unlocks_reads
         assert_eq!(name, "discover_bot_import");
         assert_eq!(args, json!({}));
         link.file_result(id, folders.as_bytes(), None).await;
+        // An older node has no such tool.
+        let (id, name, args) = link.task().await;
+        assert_eq!(name, "discover_openmausbot");
+        assert_eq!(args, json!({}));
+        link.refuse(id).await;
     });
     assert_eq!(response, (200, folders.to_owned()));
     let read = r#"{"folder":".openclaw","path":"workspace/SOUL.md"}"#;
@@ -287,13 +304,276 @@ async fn bot_import_discovery_requires_live_files_access_and_never_unlocks_reads
 
     let (response, ()) = tokio::join!(change(addr, &device.key, &route, discover), async {
         let (id, _, _) = link.task().await;
+        link.file_result(id, folders.as_bytes(), None).await;
+        let (id, _, _) = link.task().await;
         Auth::new(pool.clone())
             .revoke(device.id)
             .await
             .expect("revoke");
-        link.file_result(id, folders.as_bytes(), None).await;
+        link.file_result(id, br#"{"bots":[],"truncated":false}"#, None)
+            .await;
     });
     assert_eq!(response, (401, r#"{"error":"unauthorized"}"#.to_owned()));
+    drop(link);
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn bot_import_discovery_adds_openmausbots_by_name_and_refuses_malformed_ones() {
+    let (harness, _) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let route = format!("/api/nodes/{}/bot-import", node.id);
+    let discover = r#"{"discover":true}"#;
+    nodes::grant(&pool, node.id, FILES).await.expect("grant");
+    let (mut link, _) = Node::connect(addr, &node.key, FILES).await;
+    let bot = |folder: &str, name: &str| json!({"folder":folder,"name":name});
+
+    let many: Vec<_> = (0..127).map(|i| format!("bot{i}")).collect();
+    let mut full = many.clone();
+    full.push(".openmausbot/bot_1".to_owned());
+    let two = [
+        bot(".openmausbot/bot_1", "Example Bot"),
+        bot(".openmausbot-server/bot-2", "예시"),
+    ];
+    for (folders, bots, truncated, answer) in [
+        (
+            json!([".hermes"]),
+            json!(two),
+            false,
+            json!({
+                "folders":[".hermes",".openmausbot/bot_1",".openmausbot-server/bot-2"],
+                "truncated":false,
+                "names":{".openmausbot/bot_1":"Example Bot",".openmausbot-server/bot-2":"예시"}
+            }),
+        ),
+        (
+            json!([".hermes"]),
+            json!([]),
+            true,
+            json!({"folders":[".hermes"],"truncated":true}),
+        ),
+        (
+            json!(many),
+            json!(two),
+            false,
+            json!({
+                "folders":full,"truncated":true,"names":{".openmausbot/bot_1":"Example Bot"}
+            }),
+        ),
+    ] {
+        let (response, ()) = tokio::join!(change(addr, &device.key, &route, discover), async {
+            let (id, _, _) = link.task().await;
+            let data = json!({"folders":folders,"truncated":false}).to_string();
+            link.file_result(id, data.as_bytes(), None).await;
+            let (id, name, _) = link.task().await;
+            assert_eq!(name, "discover_openmausbot");
+            let data = json!({"bots":bots,"truncated":truncated}).to_string();
+            link.file_result(id, data.as_bytes(), None).await;
+        });
+        assert_eq!(response.0, 200);
+        let response: Value = serde_json::from_str(&response.1).expect("answer is JSON");
+        assert_eq!(response, answer);
+    }
+
+    let good = bot(".openmausbot/bot_1", "Example Bot");
+    let many: Vec<_> = (0..129)
+        .map(|i| bot(&format!(".openmausbot/bot{i}"), "Example Bot"))
+        .collect();
+    let unavailable = (503, r#"{"error":"unavailable"}"#.to_owned());
+    for (data, error) in [
+        (
+            json!({"bots":[bot(".openmausbot", "x")],"truncated":false}),
+            None,
+        ),
+        (
+            json!({"bots":[bot(".openmausbot/../x", "x")],"truncated":false}),
+            None,
+        ),
+        (
+            json!({"bots":[bot(".hermes", "x")],"truncated":false}),
+            None,
+        ),
+        (json!({"bots":[bot("bot", "x")],"truncated":false}), None),
+        (
+            json!({"bots":[bot(".openmausbot/bot_1", "")],"truncated":false}),
+            None,
+        ),
+        (
+            json!({"bots":[bot(".openmausbot/bot_1", "a\nb")],"truncated":false}),
+            None,
+        ),
+        (
+            json!({"bots":[bot(".openmausbot/bot_1", &"x".repeat(201))],"truncated":false}),
+            None,
+        ),
+        (json!({"bots":[good, good],"truncated":false}), None),
+        (
+            json!({"bots":[[".openmausbot/bot_1", "x"]],"truncated":false}),
+            None,
+        ),
+        (
+            json!({"bots":[{"folder":".openmausbot/bot_1","name":"x","soul":"x"}],"truncated":false}),
+            None,
+        ),
+        (json!({"bots":[good]}), None),
+        (json!({"bots":many,"truncated":true}), None),
+        // Only a refusal of the call means that there are none.
+        (json!({}), Some("invalid OpenMausBot data")),
+    ] {
+        let (response, ()) = tokio::join!(change(addr, &device.key, &route, discover), async {
+            let (id, _, _) = link.task().await;
+            link.file_result(id, br#"{"folders":[],"truncated":false}"#, None)
+                .await;
+            let (id, _, _) = link.task().await;
+            link.file_result(id, data.to_string().as_bytes(), error)
+                .await;
+        });
+        assert_eq!(response, unavailable, "{data}");
+    }
+
+    let (response, ()) = tokio::join!(change(addr, &device.key, &route, discover), async {
+        let (id, _, _) = link.task().await;
+        link.file_result(id, br#"{"folders":[],"truncated":false}"#, None)
+            .await;
+        link.task().await;
+        drop(link);
+    });
+    assert_eq!(response, unavailable, "a lost link is not an older node");
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn bot_import_reads_only_the_files_of_one_openmausbot() {
+    const FOLDER: &str = ".openmausbot/bot_1";
+    let (harness, _) = start().await;
+    let (addr, pool) = (harness.addr(), harness.pool.clone());
+    let device = pair(&pool, Kind::Device, 1).await;
+    let node = pair(&pool, Kind::Node, 2).await;
+    let route = format!("/api/nodes/{}/bot-import", node.id);
+    nodes::grant(&pool, node.id, FILES).await.expect("grant");
+    let (mut link, _) = Node::connect(addr, &node.key, FILES).await;
+    for folder in [
+        ".openmausbot".to_owned(),
+        ".openmausbot/".to_owned(),
+        ".openmausbot/.".to_owned(),
+        ".openmausbot/../x".to_owned(),
+        ".openmausbot/x/y".to_owned(),
+        ".openmausbot/a.b".to_owned(),
+        ".openmausbot/봇".to_owned(),
+        ".OpenMausBot/x".to_owned(),
+        "x/.openmausbot".to_owned(),
+        ".openmausbot-server".to_owned(),
+        ".openmausbot-server/data/x".to_owned(),
+        format!(".openmausbot/{}", "x".repeat(129)),
+    ] {
+        let body = json!({"folder":folder}).to_string();
+        assert_eq!(
+            change(addr, &device.key, &route, &body).await.0,
+            400,
+            "{folder}"
+        );
+    }
+
+    let revision = format!("skills/.revisions/{}/SKILL.md", "0".repeat(64));
+    let long = format!("skills/{}/SKILL.md", "x".repeat(65));
+    let refused = [
+        "bots.json",
+        "config.json",
+        "state.db",
+        "history.jsonl",
+        "sessions/1.jsonl",
+        "IDENTITY.md",
+        "soul.md",
+        "workspace/SOUL.md",
+        "../bot_2/MEMORY.md",
+        "memory/../MEMORY.md",
+        "memory/.hidden.md",
+        "memory/.md",
+        "memory/topic.txt",
+        "memory/aux.md",
+        "memory/threads/a.md",
+        "memory/log/topic.md",
+        "memory/log/2026-01-02-more.md",
+        "memory/log/2026/01.md",
+        "skills/SKILL.md",
+        "skills/a/b/SKILL.md",
+        "skills/Demo/SKILL.md",
+        "skills/demo/README.md",
+        "skills/secrets/SKILL.md",
+        "skills/scripts/SKILL.md",
+        &revision,
+        &long,
+    ];
+    for path in refused {
+        for history in [false, true] {
+            let body = json!({"folder":FOLDER,"path":path,"history":history}).to_string();
+            assert_eq!(
+                change(addr, &device.key, &route, &body).await.0,
+                400,
+                "{path}"
+            );
+        }
+        let list = json!({"folder":FOLDER,"history":true}).to_string();
+        let manifest = json!({"files":[{"path":path,"size":1}]}).to_string();
+        let (response, ()) = tokio::join!(change(addr, &device.key, &route, &list), async {
+            let (id, _, _) = link.task().await;
+            link.file_result(id, manifest.as_bytes(), None).await;
+        });
+        assert_eq!(response.0, 503, "{path}");
+    }
+    let snapshot =
+        json!({"folder":FOLDER,"path":"state.db","history":true,"snapshot":SNAPSHOT}).to_string();
+    assert_eq!(change(addr, &device.key, &route, &snapshot).await.0, 400);
+
+    let allowed = [
+        "SOUL.md",
+        "MEMORY.md",
+        "memory/여행 plans.md",
+        "memory/log/2026-01-02.md",
+        "skills/demo-2/SKILL.md",
+    ];
+    for (folder, history) in [(FOLDER, false), (".openmausbot-server/bot-2", true)] {
+        let list = json!({"folder":folder,"history":history}).to_string();
+        let files: Vec<_> = allowed
+            .iter()
+            .map(|path| json!({"path":path,"size":10_485_760}))
+            .collect();
+        let manifest = json!({"files":files}).to_string();
+        let (response, ()) = tokio::join!(change(addr, &device.key, &route, &list), async {
+            let (id, name, args) = link.task().await;
+            assert_eq!(name, "list_bot_import");
+            assert_eq!(args, json!({"folder":folder,"history":history}));
+            link.file_result(id, manifest.as_bytes(), None).await;
+        });
+        assert_eq!(response, (200, manifest));
+        for path in allowed {
+            let body = json!({"folder":folder,"path":path,"history":history}).to_string();
+            let (response, ()) = tokio::join!(change(addr, &device.key, &route, &body), async {
+                let (id, name, args) = link.task().await;
+                assert_eq!(name, "read_bot_import_chunk");
+                assert_eq!(
+                    args,
+                    json!({
+                        "folder":folder, "path":path, "history":history,
+                        "offset":0, "length":524288
+                    })
+                );
+                link.file_result(id, b"hello", None).await;
+            });
+            assert_eq!(response, (200, "hello".to_owned()));
+        }
+    }
+    // The wider notes are OpenMausBot's alone.
+    for path in ["memory/topic.md", "memory/log/2026-01-02.md"] {
+        let body = json!({"folder":".openclaw","path":path}).to_string();
+        assert_eq!(
+            change(addr, &device.key, &route, &body).await.0,
+            400,
+            "{path}"
+        );
+    }
     drop(link);
     harness.finish().await;
 }
@@ -327,6 +607,8 @@ async fn bot_import_discovery_rejects_mixed_requests_and_untrusted_folder_lists(
         json!({"folders":["bot","a/b/c"],"truncated":false}),
         json!({"folders":[".ssh"],"truncated":false}),
         json!({"folders":[".hermes/sub"],"truncated":false}),
+        json!({"folders":[".openmausbot"],"truncated":false}),
+        json!({"folders":[".openmausbot/bot_1"],"truncated":false}),
         json!({"folders":["bot/.openclaw"],"truncated":false}),
         json!({"folders":["bot/Secrets"],"truncated":false}),
         json!({"folders":["../bot"],"truncated":false}),
@@ -370,14 +652,7 @@ async fn bot_import_is_a_device_only_files_preview_on_one_live_link() {
     let (response, ()) = tokio::join!(change(addr, &device.key, &route, list), async {
         let (id, name, _) = link.task().await;
         assert_eq!(name, "list_bot_import");
-        link.send(Frame {
-            kind: "result".to_owned(),
-            id,
-            text: json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"unknown tool"}})
-                .to_string(),
-            ..Frame::default()
-        })
-        .await;
+        link.refuse(id).await;
     });
     assert_eq!(response.0, 503);
     assert_eq!(change(addr, &device.key, &route, read).await.0, 503);

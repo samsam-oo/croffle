@@ -21,7 +21,8 @@ Friends can share chats and selected bots on one engine or, with
 Everyone stays paired to their own account.
 
 croffle is built from scratch. OpenMausBot serves only as a methodology
-reference.
+reference. **Import a bot** reads its data format (proposed
+[0281](docs/adr/0281-import-from-openmausbot.md)); its code is not used.
 
 The commercial goal is to sell OLLO cloud VMs. The OLLO VM image, which comes
 with the engine and a node preinstalled, is open source as well. A VM is not
@@ -238,7 +239,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   can now reach personal documents outside a former working folder.
   Choosing a node by name in **Import a bot** checks ordinary exports,
   including `OpenManus`, and three hidden home folders: `.hermes`,
-  `.openclaw` and `.openmanus`. Only [recognized import files](docs/security.md#bot-import)
+  `.openclaw` and `.openmanus`. It also lists each OpenMausBot bot from
+  `.openmausbot` and `.openmausbot-server/data` by name (proposed
+  [0281](docs/adr/0281-import-from-openmausbot.md)).
+  Only [recognized import files](docs/security.md#bot-import)
   get this exception, not ordinary reads or writes. Update the engine
   and restart the updated node.
 
@@ -297,7 +301,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   `POST /api/bots` creates a bot from scratch. **New bot** opens a
   workspace page, not a dialog (proposed [0256](docs/adr/0256-new-bot-page.md)).
   A separate step on the same page offers
-  [import from OpenClaw, Hermes Agent or OpenManus](docs/documents.md#import-a-bot)
+  [import from OpenClaw, Hermes Agent, OpenManus or OpenMausBot](docs/documents.md#import-a-bot)
   using local files or a connected node with Files access. A node preview
   sends matching content through the engine before review; history is off
   by default there. With history on, named nodes and detected desktop
@@ -3597,7 +3601,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | One-time login for another site | proposed | [0259](docs/adr/0259-one-time-login-for-another-site.md): only a paired user can choose a nonmatching login and confirm one use on the actual HTTPS site. Amends 0237, 0244, 0245, 0248 and 0258. |
 | Trusted sites for secure input | proposed | Owner direction, 2026-12-28: allow consent in advance and manage trust separately. [0260](docs/adr/0260-trusted-sites-for-secure-input.md) drafts the scope per bot, exact site and login revision. Amends 0248 and 0259. |
 | Typing Vault values on a node's desktop | proposed | Owner direction: plain automatic input with Computer Use, without hiding the screen afterwards. [0266](docs/adr/0266-typing-vault-values-on-a-nodes-desktop.md) drafts the setting per item, the two `/secrets` operations and their limits. Amends 0237 items 2 and 5 for desktop typing only. |
-| Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills. [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. |
+| Import a bot | proposed | Owner direction, 2026-12-27: migrate personality, memories and skills from Hermes Agent or OpenManus, not the runtime; include OpenClaw, preserve past conversations and read from a connected node too. [0201](docs/adr/0201-import-a-bot.md) drafts explicit creation with disabled skills, enabled since 0275 (proposed). [0206](docs/adr/0206-import-chat-history-and-read-from-a-node.md) extends review to node files, notes and separate private chats. Owner direction, 2026-12-29: add OpenMausBot (not OpenManus) as a source, chosen per bot, with personality, memory, topic notes and skills, without reading `config.json`. [0281](docs/adr/0281-import-from-openmausbot.md) drafts the rest: two data locations, only skills that are on, no chats for now, and bot names shown before a confirmation. Amends 0201, 0215 and 0233 in part. Open: chats, asking before names are shown, and moved or container data folders. |
 | Large Hermes history | proposed | [0249](docs/adr/0249-large-hermes-history.md) amends 0206, 0215 and 0233: prepare a compact preview on the source computer without raising transfer or creation limits. |
 | Hermes write-ahead log | proposed | [0250](docs/adr/0250-hermes-write-ahead-log.md) amends 0249: include stable committed changes in compact previews even for small databases. |
 | Archive imported chats | proposed | Owner direction, 2026-12-28: archive all imported conversations. [0251](docs/adr/0251-archive-imported-chats.md) amends 0206: start each imported chat archived and archive earlier imports once, including those continued in croffle. |

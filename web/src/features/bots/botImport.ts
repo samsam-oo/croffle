@@ -1,6 +1,7 @@
 import { readChatImport } from "./chatImport";
 import { LARGE_HERMES_HINT, readHermesHistory } from "./hermesHistory";
 import { readManusPrompts } from "./openManus";
+import { isMausNote } from "./openMausBot";
 
 interface ImportedSkill {
   readonly title: string;
@@ -88,6 +89,7 @@ export function fileKind(
 ): InputKind | "journal" | null {
   if (!safeImportPath(source)) return null;
   if (direct && (source.startsWith(".") || source.includes("/"))) return null;
+  if (isMausNote(source)) return "note";
   const name = source.slice(source.lastIndexOf("/") + 1);
   const path = source.slice(source.indexOf("/") + 1);
   const local = path.startsWith("workspace/")

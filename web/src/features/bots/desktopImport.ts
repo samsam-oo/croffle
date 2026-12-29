@@ -3,9 +3,11 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { inAndroidApp } from "../../android";
 import { inDesktopApp } from "../../desktop";
 import { inIosApp } from "../../ios";
+import { displayLabels } from "../labels";
 import { isBotImportPath } from "./botImport";
 import { hermesJournalProblem, INVALID_HERMES_DATABASE } from "./hermesHistory";
 import { validPath } from "./nodeImport";
+import { isMausBot, isMausPath, MAUS_ROOT, mausLabel } from "./openMausBot";
 
 export interface DesktopBot {
   readonly id: string;
@@ -38,9 +40,39 @@ export function hasDesktopImport(): boolean {
   );
 }
 
+function mausBots(reply: unknown): DesktopBot[] {
+  if (!Array.isArray(reply) || reply.length > 128) throw new Error("invalid");
+  const seen = new Set<string>();
+  return reply.map((entry: unknown) => {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      !("id" in entry) ||
+      !("name" in entry) ||
+      Object.keys(entry).length !== 2
+    )
+      throw new Error("invalid");
+    const { id } = entry;
+    const label = mausLabel(entry.name);
+    if (
+      typeof id !== "string" ||
+      !isMausBot(id) ||
+      seen.has(id) ||
+      label === null
+    )
+      throw new Error("invalid");
+    seen.add(id);
+    return { id, label };
+  });
+}
+
 export async function discoverDesktopBots(): Promise<readonly DesktopBot[]> {
   if (!hasDesktopImport()) throw new Error("unavailable");
-  const ids = await invoke<unknown>("discover_local_bots");
+  const [ids, maus] = await Promise.all([
+    invoke<unknown>("discover_local_bots"),
+    // Older desktop apps don't have this command.
+    invoke<unknown>("discover_local_openmausbots").catch((): unknown => []),
+  ]);
   if (!Array.isArray(ids) || ids.length > LABELS.size)
     throw new Error("invalid");
   const bots: DesktopBot[] = [];
@@ -50,18 +82,25 @@ export async function discoverDesktopBots(): Promise<readonly DesktopBot[]> {
     if (!label || bots.some((bot) => bot.id === id)) throw new Error("invalid");
     bots.push({ id, label });
   }
-  return bots;
+  bots.push(...mausBots(maus));
+  const labels = displayLabels(bots, (bot) => bot.label);
+  return bots.map(({ id, label }) => ({ id, label: labels.get(id) ?? label }));
 }
 
 export async function loadDesktopBot(
   { id }: DesktopBot,
   history: boolean,
 ): Promise<readonly File[]> {
-  if (!hasDesktopImport() || !LABELS.has(id)) throw new Error("unavailable");
+  const maus = isMausBot(id);
+  if (!hasDesktopImport() || !(maus || LABELS.has(id)))
+    throw new Error("unavailable");
   const reply = await invoke<unknown>("load_local_bot", { bot: id, history });
   if (!(reply instanceof ArrayBuffer)) throw new Error("invalid");
   // A history-only installation has no records until the user opts in.
-  if (reply.byteLength === 0) return [];
+  if (reply.byteLength === 0) {
+    if (maus) throw new Error("empty");
+    return [];
+  }
 
   // Validate every record before File takes a snapshot of any private bytes.
   const data = new DataView(reply);
@@ -86,7 +125,7 @@ export async function loadDesktopBot(
     if (
       records.has(path) ||
       !validPath(path) ||
-      !isBotImportPath(path, history)
+      !(maus ? isMausPath(path) : isBotImportPath(path, history))
     )
       throw new Error("invalid");
     if (size > (path === "state.db" ? 64 : 10) * MIB) throw new Error("large");
@@ -97,7 +136,7 @@ export async function loadDesktopBot(
   return Array.from(records, ([path, bytes]) => {
     const file = new File([bytes], path.slice(path.lastIndexOf("/") + 1));
     Object.defineProperty(file, "webkitRelativePath", {
-      value: `local/${path}`,
+      value: `${maus ? MAUS_ROOT : "local"}/${path}`,
     });
     return file;
   });
@@ -112,6 +151,8 @@ export function desktopImportProblem(
   if (reason === "cancelled") return null;
   if (reason === "database") return INVALID_HERMES_DATABASE;
   if (reason === "journal") return hermesJournalProblem("desktop app");
+  if (reason instanceof Error && reason.message === "empty")
+    return "No supported files found for this bot.";
   if (
     reason === "large" ||
     (reason instanceof Error && reason.message === "large")

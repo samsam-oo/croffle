@@ -7,6 +7,9 @@
   named-node alternative below, not Local detection or confirmation.
 - Amended by [0249](0249-large-hermes-history.md) (proposed) for large
   Hermes databases after confirmation.
+- Amended by [0281](0281-import-from-openmausbot.md) (proposed): also
+  checks two OpenMausBot data folders, and the engine's page can request
+  the names of the bots in them without confirmation.
 - Owner direction: show detected bots instead of requiring a folder on desktop.
 - Amends [0213](0213-discover-bot-folders.md) for Local on desktop and
   [0018](0018-m4-app-client-shell-and-device-credentials.md) item 6 for native access.

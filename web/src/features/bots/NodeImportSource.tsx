@@ -4,7 +4,6 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Button,
   Checkbox,
-  cn,
   SettingsSelect,
   type SettingsSelectProps,
 } from "../../ui";
@@ -14,11 +13,12 @@ import { nodeLabel } from "../screen/nodeLabel";
 import { FILES } from "../screen/scopes";
 import { Problem } from "../settings/Problem";
 import {
-  botName,
-  discoverNodeFolders,
+  discoverNodeBots,
   loadNodeFiles,
   nodeImportProblem,
+  type NodeBot,
 } from "./nodeImport";
+import { isMausBot } from "./openMausBot";
 
 interface Props {
   readonly engineKey: string;
@@ -34,23 +34,12 @@ const LOCAL: Options = [
   { value: "local", label: "Local" },
 ];
 
-const CHOOSE = { id: "", value: "", label: "Choose a bot", disabled: true };
-
-function botOptions(folders: readonly string[]): Options {
-  if (folders.length < 2) return [];
-  const options = [
-    CHOOSE,
-    ...folders.map((folder, index) => ({
-      id: String(index),
-      value: String(index),
-      label: botName(folder),
-    })),
+/** By position, as the home folder's own ID is empty. */
+function botOptions(bots: readonly NodeBot[]): Options {
+  return [
+    { value: "", label: "Choose a bot", disabled: true },
+    ...bots.map(({ label }, index) => ({ value: String(index), label })),
   ];
-  const labels = displayLabels(options, (option) => option.label);
-  for (const option of options) {
-    if (option !== CHOOSE) option.label = labels.get(option.id) ?? option.label;
-  }
-  return options;
 }
 
 /** Always offer Local, even while waiting on the engine. */
@@ -170,8 +159,7 @@ export function NodeImportSource({
 }: Props) {
   const field = useId();
   const [source, setSource] = useState("");
-  const [folders, setFolders] = useState<readonly string[]>([]);
-  const [options, setOptions] = useState<Options>([]);
+  const [bots, setBots] = useState<readonly NodeBot[]>([]);
   const [choice, setChoice] = useState("");
   const [hint, setHint] = useState<string | null>(null);
   const [history, setHistory] = useState(false);
@@ -197,8 +185,7 @@ export function NodeImportSource({
     resetConsent();
     setSource(next);
     setChoice("");
-    setFolders([]);
-    setOptions([]);
+    setBots([]);
     setHint(null);
     if (next === "") return;
     onLocalChange(next === "local");
@@ -207,12 +194,11 @@ export function NodeImportSource({
     const controller = new AbortController();
     active.current = controller;
     setBusy("search");
-    void discoverNodeFolders(engineKey, Number(next), controller.signal).then(
-      ({ folders: found, truncated }) => {
+    void discoverNodeBots(engineKey, Number(next), controller.signal).then(
+      ({ bots: found, truncated }) => {
         if (controller.signal.aborted) return;
         setBusy(null);
-        setFolders(found);
-        setOptions(botOptions(found));
+        setBots(found);
         setChoice(found.length === 1 ? "0" : "");
         setHint(
           truncated
@@ -235,7 +221,8 @@ export function NodeImportSource({
   }
 
   const nodeSelected = source !== "" && source !== "local";
-  const selected = choice === "" ? undefined : folders[Number(choice)];
+  const selected = choice === "" ? undefined : bots[Number(choice)];
+  const maus = selected !== undefined && isMausBot(selected.id);
   const loading = busy === "files";
 
   function load() {
@@ -248,7 +235,7 @@ export function NodeImportSource({
     void loadNodeFiles(
       engineKey,
       Number(source),
-      selected,
+      selected.id,
       history,
       controller.signal,
     ).then(
@@ -258,7 +245,7 @@ export function NodeImportSource({
         onPendingChange?.(false);
         if (files.length === 0) {
           setProblem(
-            history
+            history || maus
               ? "No supported files found for this bot."
               : "No supported files found. For a history-only bot, turn on Include chat history and try again.",
           );
@@ -290,7 +277,7 @@ export function NodeImportSource({
         </p>
       ) : nodeSelected ? (
         <>
-          {folders.length > 1 ? (
+          {bots.length > 1 ? (
             <div
               className="
                 flex min-w-0 flex-col gap-2
@@ -311,7 +298,7 @@ export function NodeImportSource({
                 mobileField
                 disabled={loading}
                 value={choice}
-                options={options}
+                options={botOptions(bots)}
                 onValueChange={(value) => {
                   resetConsent();
                   setChoice(value);
@@ -319,14 +306,14 @@ export function NodeImportSource({
               />
             </div>
           ) : selected !== undefined ? (
-            <p className="truncate font-medium">{botName(selected)}</p>
+            <p className="truncate font-medium">{selected.label}</p>
           ) : null}
           {hint === null ? null : (
             <p role="status" className="text-muted-foreground">
               {hint}
             </p>
           )}
-          {folders.length === 0 ? (
+          {bots.length === 0 ? (
             <Button
               size="sm"
               variant="secondary"
@@ -338,9 +325,8 @@ export function NodeImportSource({
             </Button>
           ) : (
             <>
-              <div>
+              {maus ? null : (
                 <Checkbox
-                  aria-describedby={`${field}-risk`}
                   className="font-medium"
                   label="Include chat history"
                   checked={history}
@@ -351,19 +337,7 @@ export function NodeImportSource({
                     setProblem(null);
                   }}
                 />
-                <p
-                  id={`${field}-risk`}
-                  className="pl-8 text-xs text-muted-foreground"
-                >
-                  Files pass through the engine before review. History can
-                  expose secrets, full chats and the entire Hermes state.db.
-                  <span className={cn(history ? "mt-1 block" : "sr-only")}>
-                    Stop writes before loading. For databases over 64 MiB (up to
-                    8 GiB) or with a stable WAL, an updated node sends a smaller
-                    copy with recent chats.
-                  </span>
-                </p>
-              </div>
+              )}
               {loading ? (
                 <>
                   <Button size="sm" variant="secondary" onClick={cancel}>

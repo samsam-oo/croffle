@@ -494,9 +494,10 @@ proposed). For a plain answer it reads none.
 ## Import a bot
 
 On the **New bot** page (`/chats/new-bot`), choose **Import a bot**
-for OpenClaw, Hermes or OpenManus. You'll review the source separately
-from the name and model. Import creates a copy, not a connection to
-the old bot. **Update the
+for OpenClaw, Hermes, OpenManus or [OpenMausBot](#openmausbot).
+OpenManus and OpenMausBot are different products. You'll review the
+source separately from the name and model. Import creates a copy, not a
+connection to the old bot. **Update the
 engine and all paired clients before importing.** Older clients may
 reject imported messages with pictures. Start with one profile or
 project and keep the original files.
@@ -508,9 +509,11 @@ access by name. Opening the list doesn't search any computer. Selecting
 - **Local in the desktop app** (macOS, Windows or Linux). For automatic
   detection, update both the engine (server) and the app on this computer,
   then open croffle in the app, not a browser. It checks only `.hermes`, `.openclaw`,
-  `OpenManus` and `.openmanus` in your home folder. Choose a **Detected bot**,
+  `OpenManus`, `.openmanus` and the two [OpenMausBot](#openmausbot) data
+  folders in your home folder. Choose a **Detected bot**,
   optionally turn on **Include chat history**, then click **Load bot**.
-  The page served by your engine can see which installations matched.
+  The page served by your engine can see which installations matched and,
+  for OpenMausBot, the name and ID of each bot.
   Only after you confirm in the desktop app does it receive the matching
   files for review, including whole logs or databases if you chose history.
   You don't need a node for local discovery.
@@ -521,9 +524,10 @@ access by name. Opening the list doesn't search any computer. Selecting
   your bot. Use **Choose folder** only if you prefer a folder picker.
 - **Choose a computer by name** to search that node automatically.
   Both desktop and standalone nodes check `.hermes`, `.openclaw`,
-  `.openmanus` and `OpenManus` directly in the home folder of the user
-  running the node. They also look for exports at home and in ordinary
-  folders up to two levels below it. Only matching folder paths and
+  `.openmanus`, `OpenManus` and the two [OpenMausBot](#openmausbot) data
+  folders directly in the home folder of the user running the node. They
+  also look for exports at home and in ordinary folders up to two levels
+  below it. Only matching folder paths, the names of OpenMausBot bots and
   whether the search was cut short go through the engine. A single match
   is selected automatically. If several bots match, choose one by name
   under **Detected bot**. You can't enter a path.
@@ -533,7 +537,7 @@ and the node, then restart the node and choose **Search again**. For a
 desktop node, update and restart the app on that computer. For a
 [standalone node](../README.md#self-hosted-nodes), review Files access
 before restarting: the same grant can now reach personal documents
-outside the old working folder. Only the three hidden folders named
+outside the old working folder. Only the hidden folders named
 above are eligible, not hidden installations in other folders. For
 custom locations or a search that hit a limit, use **Local** with
 an export or put a copy in an ordinary folder just under the node
@@ -572,6 +576,44 @@ You can import individual Markdown files,
 `manus.py`, `state.db` or JSON/JSONL transcripts on this device. Choose
 only files you trust. The importer doesn't run Python, install tools or
 copy account settings, credentials or the shared USER profile.
+
+### OpenMausBot
+
+**Update the engine, the node and the desktop app first.** With an older
+one, OpenMausBot bots are missing from the list without an error (proposed
+[ADR 0281](adr/0281-import-from-openmausbot.md)).
+
+One OpenMausBot data folder holds all its bots. croffle looks in the home
+folder for `.openmausbot` (desktop and npm installs) and
+`.openmausbot-server/data` (server installs) and lists each bot separately
+as `OpenMausBot · <name>`. Import them one at a time.
+
+| Shown in the review | What it is |
+|---|---|
+| `SOUL.md` | The bot's personality → SOUL. OpenMausBot keeps it in `bots.json`; only this bot's text is taken from there. |
+| `MEMORY.md` | Core memory → MEMORY. |
+| `memory/<name>.md` | One separate note per topic. |
+| `memory/log/YYYY-MM-DD.md` | One separate note per day. |
+| `skills/<name>/SKILL.md` | One skill per file, only those turned on in OpenMausBot. If the bot has no record of which skills are on, all are offered. |
+
+**Not imported:**
+
+- **Chats.** These bots have no **Include chat history** choice. Keep
+  OpenMausBot if you still need them.
+- Notes that OpenMausBot keeps to one conversation, and skills that are off.
+  To bring a skill along, turn it on in OpenMausBot before loading.
+- Settings, accounts and everything else in the data folder. `config.json`
+  isn't read. The computer with the bots reads `bots.json` and the list of
+  skills itself, but sends only the text of the bot you load. To let you
+  choose, the names and IDs of the listed bots go to the engine and its page
+  [before you load anything](security.md#bot-import).
+
+**Not detected:** a data folder moved with `OMB_DATA_DIR`, Podman
+(`~/.local/share/openmausbot/data`) and Docker volumes. From such a folder,
+choose single files under **Local**, such as `MEMORY.md` and the `SKILL.md`
+files in `workspaces/<id>/`. Paste the personality into
+[the bot's profile](#bot-profile) after creating the bot. Don't choose or
+drop the whole data folder: it holds all bots and your sign-ins.
 
 ### Hermes history
 
@@ -749,7 +791,7 @@ following limits apply **before** the smaller creation limits below.
 | Source | Files | Per file | Combined |
 |---|---:|---:|---:|
 | Personality, core memory, skills and Python prompts | 512 | 128 KiB | 8 MiB |
-| Daily notes | 512 | 128 KiB | 32 MiB |
+| Daily and topic notes | 512 | 128 KiB | 32 MiB |
 | JSON and JSONL transcripts | 512 | 10 MiB | 64 MiB |
 | `state.db` (whole file or [compact preview](#hermes-history)) | 1 | 64 MiB | 64 MiB |
 
@@ -771,6 +813,19 @@ sections of an export, and 16,384 entries in total (4,096 per directory).
 `truncated` means the search hit a limit. Don't include `folder`,
 `history`, `path` or `snapshot` in a discovery request.
 
+If the node has [OpenMausBot](#openmausbot) bots with something to import,
+their folders follow in the same list and `names` gives each one's display
+name:
+
+```json
+{"folders":["Exports/Bell",".openmausbot/bot_example"],"truncated":false,"names":{".openmausbot/bot_example":"Bell"}}
+```
+
+`names` has exactly the OpenMausBot folders as keys and is absent without
+any. A name has 1 to 200 bytes and no control characters. The limit of 128
+folders covers both kinds; `truncated` is `true` if some didn't fit. With
+an older node the answer has no OpenMausBot bots and no error.
+
 `POST /api/nodes/{id}/bot-import` with `{"folder":"BotExport","history":false}`
 lists matching files as `{"files":[{"path":"SOUL.md","size":123}]}`.
 Paths are relative to `folder` (`""` for the root); sizes are bytes.
@@ -785,6 +840,12 @@ or `.openmanus`. For example, `{"folder":".hermes","history":true,"path":"state.
 requests a raw database up to 64 MiB, not a general directory read. Keep
 subdirectories in `path`, never in a hidden `folder`. Both the engine
 and node enforce the [import restrictions](security.md#bot-import).
+
+The one exception is an OpenMausBot bot: `folder` is `.openmausbot/<id>` or
+`.openmausbot-server/<id>`, with an ID of 1 to 128 letters, digits, `_` or
+`-`. This names a bot, not a real path, and `.openmausbot` alone isn't valid.
+`path` must be one of [the files listed for it](#openmausbot), at most
+10 MiB each. `history` is required as usual but changes nothing.
 
 For a [compact Hermes preview](#hermes-history), including a small
 database with a nonempty write-ahead log or inactive rollback journal, the node's file
@@ -882,8 +943,9 @@ See [ADR 0201](adr/0201-import-a-bot.md),
 [ADR 0219](adr/0219-import-detected-node-bots.md),
 [ADR 0251](adr/0251-archive-imported-chats.md),
 [ADR 0254](adr/0254-recall-imported-chats.md),
-[ADR 0255](adr/0255-long-bot-imports.md) and
-[ADR 0263](adr/0263-recall-notes-and-other-chats.md) (proposed).
+[ADR 0255](adr/0255-long-bot-imports.md),
+[ADR 0263](adr/0263-recall-notes-and-other-chats.md) and
+[ADR 0281](adr/0281-import-from-openmausbot.md) (proposed).
 
 ## Bot profile API
 

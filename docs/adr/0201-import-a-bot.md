@@ -7,6 +7,8 @@
   croffle bot, not a connection to another runtime.
 - Extends [0186](0186-explicit-bot-creation.md) item 2 and retains the
   [optional model choice](0092-default-model-in-settings-and-for-a-new-bot.md).
+- Amended by [0281](0281-import-from-openmausbot.md) (proposed):
+  OpenMausBot, a different product from OpenManus, is a source too.
 
 ## Context
 

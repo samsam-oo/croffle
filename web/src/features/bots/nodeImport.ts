@@ -1,4 +1,5 @@
 import { byteLength } from "../chat/text";
+import { displayLabels } from "../labels";
 import {
   flag,
   invalid,
@@ -11,6 +12,7 @@ import {
 } from "../connection/http";
 import { isBotImportPath } from "./botImport";
 import { hermesJournalProblem, INVALID_HERMES_DATABASE } from "./hermesHistory";
+import { isMausBot, isMausPath, MAUS_ROOT, mausLabel } from "./openMausBot";
 
 const MIB = 1024 * 1024;
 const REQUEST_MS = 185_000;
@@ -50,7 +52,7 @@ function hiddenBotName(folder: string): string | null {
   return null;
 }
 
-export function botName(folder: string): string {
+function botName(folder: string): string {
   return (
     hiddenBotName(folder) ??
     (folder.slice(folder.lastIndexOf("/") + 1) || "Home folder")
@@ -80,11 +82,22 @@ export function validPath(path: string, prefixBytes = 0, prefixDepth = 0) {
 }
 
 function validFolder(folder: string): boolean {
-  return folder === "" || hiddenBotName(folder) !== null || validPath(folder);
+  return (
+    folder === "" ||
+    hiddenBotName(folder) !== null ||
+    isMausBot(folder) ||
+    validPath(folder)
+  );
 }
 
-/** A discovery reply contains folder names only, never a file manifest. */
-export async function discoverNodeFolders(
+export interface NodeBot {
+  /** Its import folder. */
+  readonly id: string;
+  readonly label: string;
+}
+
+/** A discovery reply names bots only and is never a file manifest. */
+export async function discoverNodeBots(
   key: string,
   node: number,
   signal: AbortSignal,
@@ -101,22 +114,38 @@ export async function discoverNodeFolders(
     ),
   );
   const entries = result["folders"];
-  if (entries === undefined || Object.keys(result).length !== 2)
+  const named = result["names"];
+  if (
+    entries === undefined ||
+    Object.keys(result).length !== (named === undefined ? 2 : 3)
+  )
     throw invalid();
   const truncated = flag(result["truncated"]);
+  // Only OpenMausBot bots have names here: their folders end in an ID.
+  const names = named === undefined ? {} : record(named);
+  let unnamed = Object.keys(names).length;
   const seen = new Set<string>();
-  const folders = list(entries, 128).map((entry) => {
-    const folder = text(entry);
+  const bots = list(entries, 128).map((entry): NodeBot => {
+    const id = text(entry);
     if (
-      seen.has(folder) ||
-      !validFolder(folder) ||
-      folder.indexOf("/") !== folder.lastIndexOf("/")
+      seen.has(id) ||
+      !validFolder(id) ||
+      id.indexOf("/") !== id.lastIndexOf("/")
     )
       throw invalid();
-    seen.add(folder);
-    return folder;
+    seen.add(id);
+    if (!isMausBot(id)) return { id, label: botName(id) };
+    const label = mausLabel(names[id]);
+    if (label === null) throw invalid();
+    unnamed--;
+    return { id, label };
   });
-  return { folders, truncated };
+  if (unnamed !== 0) throw invalid();
+  const labels = displayLabels(bots, (bot) => bot.label);
+  return {
+    bots: bots.map(({ id, label }) => ({ id, label: labels.get(id) ?? label })),
+    truncated,
+  };
 }
 
 /** Validate the complete plan before asking for any file, even its first one. */
@@ -127,6 +156,7 @@ function manifest(reply: Json, folder: string, history: boolean) {
   // Count the validated folder and separator toward the full path limits.
   const prefixBytes = folder === "" ? 0 : byteLength(folder) + 1;
   const prefixDepth = folder === "" ? 0 : folder.split("/").length;
+  const maus = isMausBot(folder);
   let total = 0;
   return list(entries, 4096).map((value) => {
     const entry = record(value);
@@ -144,7 +174,7 @@ function manifest(reply: Json, folder: string, history: boolean) {
     if (
       paths.has(path) ||
       !validPath(path, prefixBytes, prefixDepth) ||
-      !isBotImportPath(path, history) ||
+      !(maus ? isMausPath(path) : isBotImportPath(path, history)) ||
       typeof size !== "bigint" ||
       size < 0n
     )
@@ -161,6 +191,7 @@ function manifest(reply: Json, folder: string, history: boolean) {
 /** Count actual bytes even when the response has no Content-Length. */
 async function readFile(
   response: Response,
+  root: string,
   path: string,
   size: number,
 ): Promise<File> {
@@ -191,7 +222,9 @@ async function readFile(
   if (remaining !== 0) throw invalid();
   const file = new File(chunks, path.slice(path.lastIndexOf("/") + 1));
   // Match a directory picker without exposing the user's real home path.
-  Object.defineProperty(file, "webkitRelativePath", { value: `node/${path}` });
+  Object.defineProperty(file, "webkitRelativePath", {
+    value: `${root}/${path}`,
+  });
   return file;
 }
 
@@ -213,6 +246,7 @@ export async function loadNodeFiles(
     REQUEST_MS,
     signal,
   );
+  const root = isMausBot(folder) ? MAUS_ROOT : "node";
   const files: File[] = [];
   for (const { path, size, snapshot } of manifest(reply, folder, history)) {
     signal.throwIfAborted();
@@ -230,7 +264,7 @@ export async function loadNodeFiles(
       referrerPolicy: "no-referrer",
       signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)]),
     });
-    files.push(await readFile(response, path, size));
+    files.push(await readFile(response, root, path, size));
   }
   return files;
 }

@@ -1157,7 +1157,7 @@ like tabs, in an order you set and your devices share (proposed
   sent yet stays and is now addressed to the new bot. The list shows a
   chat with the bot once you send the first message. Other paired devices
   stay on the page they show.
-- **Moving from OpenClaw, Hermes Agent or OpenManus?** In **New bot**,
+- **Moving from OpenClaw, Hermes Agent, OpenManus or OpenMausBot?** In **New bot**,
   open **Import a bot** and choose **Local** under **Source**. No picker
   opens automatically. For automatic detection, update both the engine
   and the desktop app on this computer, then open croffle in the app
@@ -1168,15 +1168,25 @@ like tabs, in an order you set and your devices share (proposed
   folder where supported, or choose individual files. No folder is required.
   To search a connected computer with **Files** access, choose its name
   under **Source**. Both standalone and desktop nodes check `.hermes`,
-  `.openclaw`, `.openmanus` and `OpenManus` in the node user's home as
-  well as ordinary exports. If a bot is missing, update the engine and
-  [update and restart the node](#self-hosted-nodes), then **Search again**.
-  The search sends matching folder paths through the engine, not files.
+  `.openclaw`, `.openmanus`, `OpenManus` and OpenMausBot's data folders in
+  the node user's home as well as ordinary exports. If a bot is missing,
+  update the engine and [update and restart the node](#self-hosted-nodes),
+  then **Search again**.
+  The search sends matching folder paths and the names of OpenMausBot bots
+  through the engine, not files.
   A single match is selected automatically. If several
   bots match, choose one by name under **Detected bot**. No path is needed.
   **Load from node** sends files through the engine **before** review.
   **Include chat history** can expose whole logs and databases, even
   chats you won't import.
+
+  **From OpenMausBot** (not the same product as OpenManus)? Update the
+  engine, the node and the desktop app first. Each bot is listed by name,
+  as `OpenMausBot · <name>`. Its personality, memory, notes and the skills
+  that are turned on come along. **Chats don't**, and settings and sign-ins
+  are never sent. A data folder moved with `OMB_DATA_DIR`, Podman and Docker
+  volumes aren't detected. See
+  [what is imported](docs/documents.md#openmausbot).
 
   **Hermes history?** A `state.db-wal` can remain after Hermes stops.
   Update and restart the engine and named node, or use the updated desktop
@@ -4398,7 +4408,7 @@ are not confined to that folder.
 Ordinary file tools exclude hidden files, the pairing state and
 [known locations for settings, keys and programs](docs/security.md#node-in-the-desktop-app).
 A paired device with Files access can also [import recognized bot files](docs/security.md#bot-import)
-from three hidden folders without a prompt on the node. If the home
+from a fixed set of hidden folders without a prompt on the node. If the home
 folder can't be used, the node won't start.
 
 Approve:
@@ -4551,9 +4561,9 @@ personal documents included. Hidden files such as `.ssh` and `.env`, `Library`,
 programs are off limits to file actions. A key with an ordinary name, say in
 Downloads, is not. [Bot import](docs/security.md#bot-import) can read
 matching files from `.hermes`, `.openclaw` and `.openmanus` directly
-under your home folder. Neither the app nor the standalone node can
-share a smaller folder. Turn Files off if needed; this does not limit
-Shell. If your home folder
+under your home folder, and those of single OpenMausBot bots. Neither the
+app nor the standalone node can share a smaller folder. Turn Files off if
+needed; this does not limit Shell. If your home folder
 cannot be used, the node does not start and "This computer" offers "Try again".
 
 **Later**, return to "This computer" for the current state, "Start node"

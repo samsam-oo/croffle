@@ -16,6 +16,8 @@
   [Local desktop flow](0215-detect-local-bots-on-desktop.md) is separate.
 - Amended by [0249](0249-large-hermes-history.md) (proposed): item 3
   also supports a snapshot request for large Hermes databases.
+- Amended by [0281](0281-import-from-openmausbot.md) (proposed): items 2
+  and 3 also cover selected files of single OpenMausBot bots.
 
 ## Context
 

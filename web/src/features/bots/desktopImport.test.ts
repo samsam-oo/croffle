@@ -14,6 +14,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 const bot = { id: "hermes", label: "Hermes Agent" };
+const maus = { id: ".openmausbot/fake-bot_1", label: "OpenMausBot · Pip" };
 const encoder = new TextEncoder();
 
 function record(path: string, bytes = new Uint8Array(), size = bytes.length) {
@@ -41,6 +42,8 @@ function bundle(...frames: Uint8Array[]) {
 
 beforeEach(() => {
   document.documentElement.dataset["croffleBotImport"] = "true";
+  // As in a desktop app from before OpenMausBot imports.
+  vi.mocked(invoke).mockRejectedValue(new Error("command missing"));
 });
 
 afterEach(() => {
@@ -90,7 +93,10 @@ describe("desktop bot discovery", () => {
     vi.mocked(isTauri).mockReturnValue(true);
     vi.mocked(invoke).mockResolvedValueOnce(["hermes"]);
     await expect(discoverDesktopBots()).resolves.toEqual([bot]);
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("discover_local_bots");
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ["discover_local_bots"],
+      ["discover_local_openmausbots"],
+    ]);
 
     vi.mocked(invoke).mockResolvedValueOnce(bundle(record("SOUL.md")));
     await expect(loadDesktopBot(bot, false)).resolves.toMatchObject([
@@ -119,7 +125,50 @@ describe("desktop bot discovery", () => {
       "openmanus",
     ]);
     expect(found[0]?.label).not.toEqual(found[1]?.label);
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("discover_local_bots");
+    expect(invoke).not.toHaveBeenCalledWith(
+      "load_local_bot",
+      expect.anything(),
+    );
+  });
+
+  it("adds OpenMausBot bots by name and tells equal names apart", async () => {
+    const other = ".openmausbot-server/fake-bot_2";
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(["hermes"])
+      .mockResolvedValueOnce([
+        { id: maus.id, name: "Pip" },
+        { id: other, name: "Pip" },
+      ]);
+    await expect(discoverDesktopBots()).resolves.toEqual([
+      bot,
+      { id: maus.id, label: "OpenMausBot · Pip (1)" },
+      { id: other, label: "OpenMausBot · Pip (2)" },
+    ]);
+  });
+
+  it("rejects invalid OpenMausBot discovery replies", async () => {
+    const entry = { id: maus.id, name: "Pip" };
+    for (const reply of [
+      null,
+      [maus.id],
+      [entry, entry],
+      [{ id: maus.id }],
+      [{ ...entry, path: "/private" }],
+      [{ ...entry, id: ".openmausbot" }],
+      [{ ...entry, id: "hermes" }],
+      [{ ...entry, name: "" }],
+      [{ ...entry, name: "Pip\u0000" }],
+      [{ ...entry, name: "é".repeat(101) }],
+      Array.from({ length: 129 }, (_, i) => ({
+        id: `.openmausbot/${String(i)}`,
+        name: "Pip",
+      })),
+    ]) {
+      vi.mocked(invoke)
+        .mockResolvedValueOnce(["hermes"])
+        .mockResolvedValueOnce(reply);
+      await expect(discoverDesktopBots()).rejects.toThrow("invalid");
+    }
   });
 
   it("rejects duplicate, unknown and path-bearing IDs before loading", async () => {
@@ -148,6 +197,28 @@ describe("desktop bot preview", () => {
       bot: "hermes",
       history: false,
     });
+  });
+
+  it("reads topic and daily notes only from an OpenMausBot bot", async () => {
+    const paths = ["memory/travel.md", "memory/log/2026-12-01.md"];
+    const reply = bundle(...paths.map((path) => record(path)));
+    vi.mocked(invoke).mockResolvedValueOnce(reply);
+    const files = await loadDesktopBot(maus, false);
+    expect(files.map((file) => file.webkitRelativePath)).toEqual(
+      paths.map((path) => `openmausbot/${path}`),
+    );
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("load_local_bot", {
+      bot: maus.id,
+      history: false,
+    });
+    for (const path of paths) {
+      vi.mocked(invoke).mockResolvedValueOnce(record(path).buffer);
+      await expect(loadDesktopBot(bot, false)).rejects.toThrow("invalid");
+    }
+    for (const path of ["bots.json", "memory/threads/a.md", "state.db"]) {
+      vi.mocked(invoke).mockResolvedValueOnce(record(path).buffer);
+      await expect(loadDesktopBot(maus, true)).rejects.toThrow("invalid");
+    }
   });
 
   it("keeps UTF-8 names, empty files and opaque database bytes separate", async () => {

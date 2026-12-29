@@ -1,7 +1,7 @@
 //! Read-only preview from a node. Keep the allowlist independent of both
 //! the picker and the node: neither can authorize a different file.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -15,8 +15,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
+use tokio::time;
 
-use super::{FILES, FileError, FileSource, Hub, TASK_TIMEOUT};
+use super::{Answer, FILES, FileError, FileSource, Hub, TASK_TIMEOUT};
 use crate::auth::Kind;
 use crate::http::{self, AppState};
 use crate::{Fault, api, settings};
@@ -24,6 +25,8 @@ use crate::{Fault, api, settings};
 // A history manifest can require building a compact database on the node.
 const HISTORY_LIST_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Folders one discovery may answer.
+const MAX_FOLDERS: usize = 128;
 /// History databases held in memory at once. Further requests wait.
 static HISTORIES: Semaphore = Semaphore::const_new(2);
 const HISTORY_SLICE: usize = 256 * 1024;
@@ -46,11 +49,37 @@ enum Preview {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Discovery {
     folders: Vec<String>,
     truncated: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenMausBots {
+    bots: Vec<OpenMausBot>,
+    truncated: bool,
+}
+
+#[derive(Deserialize)]
+struct OpenMausBot(#[serde(deserialize_with = "api::object")] OpenMausBotFields);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenMausBotFields {
+    folder: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct Discovered<'a> {
+    folders: Vec<&'a str>,
+    truncated: bool,
+    /// Display names, for exactly the OpenMausBot folders.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    names: BTreeMap<&'a str, &'a str>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -131,24 +160,11 @@ impl Preview {
             Self::Discover { discover: false } => return Err(Fault::Invalid),
             Self::Discover { discover: true } => {
                 let conn = hub.file_link(&state.pool, node).await?;
-                let params = json!({"name": "discover_bot_import", "arguments": {}});
-                let discovery: Discovery = hub
-                    .import_metadata(node, conn, params, TASK_TIMEOUT)
+                let response = hub
+                    .import_discovery(node, conn)
                     .await
                     .map_err(FileError::fault)?;
-                if discovery.folders.len() > 128 {
-                    return Err(Fault::Unavailable);
-                }
-                let mut seen = HashSet::with_capacity(discovery.folders.len());
-                for folder in &discovery.folders {
-                    if !seen.insert(folder)
-                        || !folder.is_empty()
-                            && (folder.matches('/').count() > 1 || !valid_folder(folder))
-                    {
-                        return Err(Fault::Unavailable);
-                    }
-                }
-                (conn, api::respond(StatusCode::OK, &discovery))
+                (conn, response)
             }
             Self::Folder {
                 folder,
@@ -162,6 +178,7 @@ impl Preview {
                     return Err(Fault::Invalid);
                 }
                 if !folder.is_empty()
+                    && !openmausbot(&folder)
                     && (folder.len() > 1024
                         || folder.matches('/').count() >= 32
                         || !valid_folder(&folder))
@@ -215,6 +232,74 @@ fn history_response(bytes: Vec<u8>, permit: SemaphorePermit<'static>) -> Respons
 }
 
 impl Hub {
+    async fn import_discovery(&self, node: i64, conn: u64) -> Result<Response, FileError> {
+        let params = json!({"name": "discover_bot_import", "arguments": {}});
+        let discovery: Discovery = self
+            .import_metadata(node, conn, params, TASK_TIMEOUT)
+            .await?;
+        if discovery.folders.len() > MAX_FOLDERS {
+            return Err(Fault::Unavailable.into());
+        }
+        let mut seen = HashSet::with_capacity(discovery.folders.len());
+        for folder in &discovery.folders {
+            if !seen.insert(folder)
+                || !folder.is_empty() && (folder.matches('/').count() > 1 || !valid_folder(folder))
+            {
+                return Err(Fault::Unavailable.into());
+            }
+        }
+
+        let OpenMausBots { bots, truncated } = self.openmausbots(node, conn).await?;
+        if bots.len() > MAX_FOLDERS {
+            return Err(Fault::Unavailable.into());
+        }
+        for OpenMausBot(bot) in &bots {
+            if !openmausbot(&bot.folder)
+                || !seen.insert(&bot.folder)
+                || !(1..=200).contains(&bot.name.len())
+                || bot.name.contains(char::is_control)
+            {
+                return Err(Fault::Unavailable.into());
+            }
+        }
+        let room = MAX_FOLDERS - discovery.folders.len();
+        let mut found = Discovered {
+            folders: discovery.folders.iter().map(String::as_str).collect(),
+            truncated: discovery.truncated || truncated || bots.len() > room,
+            names: BTreeMap::new(),
+        };
+        for OpenMausBot(bot) in bots.iter().take(room) {
+            found.folders.push(&bot.folder);
+            found.names.insert(&bot.folder, &bot.name);
+        }
+        Ok(api::respond(StatusCode::OK, &found))
+    }
+
+    /// The OpenMausBot bots on a node; none when the node refuses the call,
+    /// as one older than this tool does.
+    async fn openmausbots(&self, node: i64, conn: u64) -> Result<OpenMausBots, FileError> {
+        let params = json!({"name": "discover_openmausbot", "arguments": {}});
+        let (mut sent, _) = self
+            .send_on(node, Some(conn), FILES, "tools/call", Some(params))
+            .await?;
+        let reply = time::timeout(TASK_TIMEOUT, &mut sent.reply)
+            .await
+            .map_err(|_| Fault::Unavailable)?;
+        let Ok((text, data)) = reply else {
+            // A JSON-RPC refusal of a file task drops only its reply. A lost
+            // link is unregistered together with its tasks.
+            self.current(node, conn, FILES)?;
+            return Ok(OpenMausBots::default());
+        };
+        metadata(Answer {
+            id: sent.pending.id,
+            node,
+            conn,
+            text,
+            data,
+        })
+    }
+
     async fn import_metadata<T: DeserializeOwned>(
         &self,
         node: i64,
@@ -225,13 +310,7 @@ impl Hub {
         let (sent, _) = self
             .send_on(node, Some(conn), FILES, "tools/call", Some(params))
             .await?;
-        let (_, data, size) = sent.answer(timeout).await?.file()?;
-        if size != data.len() as u64 || !data.trim_ascii_start().starts_with(b"{") {
-            return Err(Fault::Unavailable.into());
-        }
-        // The wire bounds a file_result to 512 KiB. Re-encode only the
-        // checked fields, never forward the node's response verbatim.
-        serde_json::from_slice(&data).map_err(|_| Fault::Unavailable.into())
+        metadata(sent.answer(timeout).await?)
     }
 
     async fn import_preview(
@@ -258,7 +337,7 @@ impl Hub {
             } else {
                 None
             };
-            let source = if installation(folder) || snapshot.is_some() {
+            let source = if installation(folder) || openmausbot(folder) || snapshot.is_some() {
                 FileSource::BotImport {
                     folder,
                     path: &path,
@@ -315,6 +394,16 @@ impl Hub {
     }
 }
 
+fn metadata<T: DeserializeOwned>(answer: Answer) -> Result<T, FileError> {
+    let (_, data, size) = answer.file()?;
+    if size != data.len() as u64 || !data.trim_ascii_start().starts_with(b"{") {
+        return Err(Fault::Unavailable.into());
+    }
+    // The wire bounds a file_result to 512 KiB. Re-encode only the
+    // checked fields, never forward the node's response verbatim.
+    serde_json::from_slice(&data).map_err(|_| Fault::Unavailable.into())
+}
+
 fn one_of(name: &str, names: &[&str]) -> bool {
     names.iter().any(|item| name.eq_ignore_ascii_case(item))
 }
@@ -336,6 +425,18 @@ fn excluded(name: &str) -> bool {
 
 fn installation(folder: &str) -> bool {
     matches!(folder, ".hermes" | ".openclaw" | ".openmanus")
+}
+
+/// Whether `folder` names one bot of an OpenMausBot installation. The name
+/// is virtual: the installation keeps every bot in one folder beside secrets.
+fn openmausbot(folder: &str) -> bool {
+    folder.split_once('/').is_some_and(|(installation, id)| {
+        matches!(installation, ".openmausbot" | ".openmausbot-server")
+            && (1..=128).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    })
 }
 
 fn valid_folder(folder: &str) -> bool {
@@ -379,16 +480,46 @@ fn file_limit(folder: &str, path: &str, history: bool) -> Option<usize> {
     {
         return None;
     }
-    if history && path == "state.db" {
+    let allowed = if openmausbot(folder) {
+        openmausbot_file(path)
+    } else if history && path == "state.db" {
         return Some(64 * 1024 * 1024);
-    }
-    let allowed = markdown(path.strip_prefix("workspace/").unwrap_or(path))
-        || path
-            .strip_prefix("memories/")
-            .is_some_and(|name| name.eq_ignore_ascii_case("MEMORY.md"))
-        || path == "app/prompt/manus.py"
-        || history && transcript(path);
+    } else {
+        markdown(path.strip_prefix("workspace/").unwrap_or(path))
+            || path
+                .strip_prefix("memories/")
+                .is_some_and(|name| name.eq_ignore_ascii_case("MEMORY.md"))
+            || path == "app/prompt/manus.py"
+            || history && transcript(path)
+    };
     allowed.then_some(10 * 1024 * 1024)
+}
+
+/// The files of one OpenMausBot bot, with or without history. `path` is
+/// already [`portable`].
+fn openmausbot_file(path: &str) -> bool {
+    if let Some(day) = path.strip_prefix("memory/log/") {
+        return day.strip_suffix(".md").is_some_and(|date| {
+            date.len() == 10
+                && date.bytes().enumerate().all(|(index, byte)| match index {
+                    4 | 7 => byte == b'-',
+                    _ => byte.is_ascii_digit(),
+                })
+        });
+    }
+    if let Some(note) = path.strip_prefix("memory/") {
+        return !note.contains('/') && note.ends_with(".md");
+    }
+    if let Some(skill) = path.strip_prefix("skills/") {
+        return skill.strip_suffix("/SKILL.md").is_some_and(|name| {
+            (1..=64).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+                && !matches!(name, "assets" | "examples" | "references" | "scripts")
+        });
+    }
+    matches!(path, "SOUL.md" | "MEMORY.md")
 }
 
 fn markdown(path: &str) -> bool {

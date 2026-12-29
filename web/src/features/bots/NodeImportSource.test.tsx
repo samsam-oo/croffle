@@ -3,8 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pickOption } from "../../test/select";
+import { readBotImport } from "./botImport";
 import { NodeImportSource } from "./NodeImportSource";
-import { discoverNodeFolders, loadNodeFiles } from "./nodeImport";
+import { discoverNodeBots, loadNodeFiles } from "./nodeImport";
 
 function binary(body: string) {
   return new Response(body, {
@@ -77,6 +78,9 @@ async function chooseNode(reply = discovery(["Exports"])) {
 
 const load = () => screen.getByRole("button", { name: "Load from node" });
 
+const maus = ".openmausbot/fake-bot_1";
+const otherMaus = ".openmausbot-server/fake-bot_2";
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -107,9 +111,6 @@ describe("node import", () => {
     expect(screen.queryByText(/Exports\//)).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.getAllByRole("combobox")).toEqual([source()]);
-    expect(history()).toHaveAccessibleDescription(
-      /Files pass through the engine.*entire Hermes state.db.*smaller copy/u,
-    );
     expect(history()).not.toBeChecked();
     expect(load()).toBeEnabled();
     expect(onLocalChange.mock.calls).toEqual([[false]]);
@@ -273,6 +274,106 @@ describe("node import", () => {
       JSON.stringify(selection),
       JSON.stringify({ ...selection, path }),
     ]);
+  });
+
+  it("lists OpenMausBot bots by name and loads one without offering its chats", async () => {
+    const { fetcher, user, onFiles } = await chooseNode(
+      Response.json({
+        folders: [".hermes", maus, otherMaus],
+        truncated: false,
+        names: { [otherMaus]: "Pip", [maus]: "Pip" },
+      }),
+    );
+    const select = await detected();
+    await user.click(select);
+    expect(
+      screen.getAllByRole("option").map((item) => item.textContent),
+    ).toEqual([
+      "Choose a bot",
+      "Hermes Agent",
+      "OpenMausBot · Pip (1)",
+      "OpenMausBot · Pip (2)",
+    ]);
+    await pickOption(user, select, "Hermes Agent");
+    await user.click(history());
+    await pickOption(user, select, "OpenMausBot · Pip (2)");
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    const paths = [
+      "SOUL.md",
+      "memory/travel plans.md",
+      "memory/log/2026-12-01.md",
+      "skills/maps/SKILL.md",
+    ];
+    fetcher.mockResolvedValueOnce(
+      Response.json({ files: paths.map((path) => ({ path, size: 1 })) }),
+    );
+    fetcher.mockImplementation(() => Promise.resolve(binary("x")));
+    await user.click(load());
+    await waitFor(() => {
+      expect(onFiles).toHaveBeenCalledOnce();
+    });
+    const selection = { folder: otherMaus, history: false };
+    expect(fetcher.mock.calls.slice(2).map(([, init]) => init?.body)).toEqual([
+      JSON.stringify(selection),
+      ...paths.map((path) => JSON.stringify({ ...selection, path })),
+    ]);
+    const { items, warnings } = await readBotImport(
+      onFiles.mock.calls[0]?.[0] ?? [],
+    );
+    expect(warnings).toEqual([]);
+    expect(
+      items.map((item) => [item.kind, "title" in item ? item.title : null]),
+    ).toEqual([
+      ["soul", null],
+      ["note", "travel plans"],
+      ["note", "2026-12-01"],
+      ["skill", "Imported skill"],
+    ]);
+  });
+
+  it.each([
+    "USER.md",
+    "IDENTITY.md",
+    "bots.json",
+    "config.json",
+    "state.db",
+    "history.json",
+    "sessions/chat.json",
+    "workspace/SOUL.md",
+    "memory/.private.md",
+    "memory/notes.txt",
+    "memory/threads/chat.md",
+    "memory/log/notes.md",
+    "memory/log/2026-12-01-extra.md",
+    "skills/SKILL.md",
+    "skills/Maps/SKILL.md",
+    "skills/maps/other/SKILL.md",
+    "skills/scripts/SKILL.md",
+    "skills/config/SKILL.md",
+    "skills/.revisions/SKILL.md",
+  ])("refuses %s from an OpenMausBot bot even with history", async (path) => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ files: [{ path, size: 1 }] }));
+    vi.stubGlobal("fetch", fetcher);
+    const { signal } = new AbortController();
+    await expect(
+      loadNodeFiles("device", 1, maus, true, signal),
+    ).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it("refuses an OpenMausBot topic note from another source", async () => {
+    const files = [{ path: "memory/travel.md", size: 1 }];
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ files }));
+    vi.stubGlobal("fetch", fetcher);
+    const { signal } = new AbortController();
+    await expect(
+      loadNodeFiles("device", 1, ".openclaw", false, signal),
+    ).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledOnce();
   });
 
   it("keeps duplicate bot names distinct without exposing or changing their paths", async () => {
@@ -501,6 +602,17 @@ describe("node import", () => {
     { folders: Array.from({ length: 129 }, (_, i) => String(i)) },
     { folders: [""], truncated: "false" },
     { folders: [""], files: [] },
+    { folders: [maus] },
+    { folders: [maus], names: {} },
+    { folders: [maus], names: [["Pip"]] },
+    { folders: [maus], names: { [maus]: "" } },
+    { folders: [maus], names: { [maus]: 1 } },
+    { folders: [maus], names: { [maus]: "Pip\n" } },
+    { folders: [maus], names: { [maus]: "é".repeat(101) } },
+    { folders: [maus], names: { [maus]: "Pip", [otherMaus]: "Pip" } },
+    { folders: [maus, ".hermes"], names: { [maus]: "Pip", ".hermes": "Pip" } },
+    { folders: [maus], names: { [maus]: "Pip" }, files: [] },
+    { folders: [".openmausbot"], names: { ".openmausbot": "Pip" } },
   ])(
     "refuses invalid discovery metadata before a file request (#$#)",
     async (entry) => {
@@ -509,7 +621,7 @@ describe("node import", () => {
         .mockResolvedValueOnce(Response.json({ truncated: false, ...entry }));
       vi.stubGlobal("fetch", fetcher);
       await expect(
-        discoverNodeFolders("device", 1, new AbortController().signal),
+        discoverNodeBots("device", 1, new AbortController().signal),
       ).rejects.toThrow();
       expect(fetcher).toHaveBeenCalledOnce();
     },
@@ -525,6 +637,11 @@ describe("node import", () => {
     ".hermes/other",
     "team/.openmanus",
     ".openclaw/.hermes",
+    ".openmausbot",
+    `${maus}/memory`,
+    ".openmausbot/../fake",
+    `Exports/${maus}`,
+    `.openmausbot/${"a".repeat(129)}`,
   ])('rejects folder "%s" before contacting the node', async (folder) => {
     const fetcher = vi.fn<typeof fetch>();
     vi.stubGlobal("fetch", fetcher);
