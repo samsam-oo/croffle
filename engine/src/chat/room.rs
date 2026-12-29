@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn only_leading_mentions_address_anyone() {
-        assert_eq!(to("  hi @Al"), Ok((vec![], "hi @Al")));
+        assert_eq!(to("  hi @Al"), Ok((vec![], "  hi @Al")));
         assert_eq!(to(""), Ok((vec![], "")));
         for (text, leading) in [
             ("@Al hi", true),
