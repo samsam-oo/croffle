@@ -41,6 +41,9 @@
   (proposed), only in item 6: the agent can propose a registration with a
   node and an address, which a person approves. In `/mcp` it still chooses
   neither.
+- Superseded in part by: [0273](0273-edit-mcp-servers.md) (proposed), only in
+  item 1: the caller of a registered server can be changed. Neither side
+  stands in for the other, as before.
 - Unchanged: servers the engine calls, `CROFFLE_MCP_ENDPOINTS`, and OAuth
   sign-in ([0068](0068-oauth-sign-in-for-mcp-servers.md)).
 

@@ -439,8 +439,7 @@ pub struct McpServers {
 }
 
 /// One registered MCP server, at either a `url` or, for a node only, a
-/// `stdio` program. Its ID, name, URL or program, and caller never change;
-/// only its bots do.
+/// `stdio` program. Only its ID never changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpServer {

@@ -82,6 +82,9 @@
 - Amended in part by [0159](0159-independent-accounts.md) (proposed):
   shared room setup, invitations, speaking for a person and both sides of
   consent stay with people (item 4). A room bot has no `/manage` access.
+- Amended in part by: [0273](0273-edit-mcp-servers.md) (proposed), only item
+  2: `change_mcp` also takes `update`, which always asks. The text below is
+  unchanged.
 - Unchanged: the agent's other actions, such as `/mcp`, `/discord`,
   `/slack`, `/schedule`, `/skill`, and `/doc`, with their approvals; the
   routes the app uses; and who may use them.

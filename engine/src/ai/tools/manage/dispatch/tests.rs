@@ -83,6 +83,8 @@ fn a_model_can_never_supply_a_secret() {
         json!({"op": "create_bot", "body": {"name": concat!("xoxb-", "1234567890-abcdefghij")}}),
         json!({"op": "change_mcp", "body": {"op": "add", "name": "A", "node_id": 1,
             "bot_ids": null, "stdio": {"command": "a", "args": ["--token", "short"]}}}),
+        json!({"op": "change_mcp", "body": {"op": "update", "id": "a", "name": "A",
+            "node_id": 1, "stdio": {"command": "a", "args": ["--token", "short"]}}}),
     ] {
         refuses(request);
     }
@@ -286,6 +288,12 @@ fn a_change_answers_a_receipt_instead_of_every_entry() {
                 "bot_ids": []}}),
             json!({"servers": [{"id": "a"}, {"id": "b"}]}),
             json!({"ok": true, "id": "b"}),
+        ),
+        (
+            json!({"op": "change_mcp", "body": {"op": "update", "id": "a", "name": "C",
+                "url": "u"}}),
+            json!({"servers": [{"id": "a"}, {"id": "b"}]}),
+            json!({"ok": true}),
         ),
         (
             json!({"op": "connected_apps", "body": {"op": "dismiss", "bot_id": 1, "id": 4}}),

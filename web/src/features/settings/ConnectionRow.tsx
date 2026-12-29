@@ -126,20 +126,20 @@ export function ConnectionRow({
   );
 }
 
-const SECOND_LABELS = { signin: "Sign-in", edit: "Edit" } as const;
+const SECTION_LABELS = { signin: "Sign-in", edit: "Edit" } as const;
 
 /**
- * Switches the dialog of a connection between its bots and `second`. Plain
+ * Switches the dialog of a connection between its bots and `others`. Plain
  * text with a mark under the chosen one, so it does not read as one more
  * setting above the choice of bots.
  */
-export function ConnectionSections<T extends keyof typeof SECOND_LABELS>({
+export function ConnectionSections<T extends keyof typeof SECTION_LABELS>({
   active,
-  second,
+  others,
   onChange,
 }: {
   readonly active: "access" | T;
-  readonly second: T;
+  readonly others: readonly T[];
   readonly onChange: (view: "access" | T) => void;
 }) {
   const sections: readonly {
@@ -147,10 +147,10 @@ export function ConnectionSections<T extends keyof typeof SECOND_LABELS>({
     readonly label: string;
   }[] = [
     { view: "access", label: "Bot access" },
-    { view: second, label: SECOND_LABELS[second] },
+    ...others.map((view) => ({ view, label: SECTION_LABELS[view] })),
   ];
   return (
-    // Both are wide enough for their bold label, so neither moves.
+    // Each is wide enough for its bold label, so none moves.
     <div
       role="group"
       aria-label="Connection sections"

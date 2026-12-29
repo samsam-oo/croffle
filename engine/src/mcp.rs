@@ -8,8 +8,8 @@
 //! caller is the engine, or the paired node `node_id` names; neither ever
 //! stands in for the other. A node that is itself for some bots only keeps
 //! its servers from every other bot, whatever their `bot_ids` say.
-//! ID, name, URL or program, and caller never change; only the bots do. No
-//! header or credential is part of a registration; the only credential
+//! Everything but its random ID can be changed; its place in the list stays.
+//! No header or credential is part of a registration; the only credential
 //! ever sent is the access token of an optional OAuth grant (see
 //! [`oauth`]), never stored in PostgreSQL and never for a node's server.
 //! The endpoint rules are [`transport::validate`]'s for the engine and
@@ -28,9 +28,15 @@
 //!     [`MCP_ID_DIGITS`](settings::MCP_ID_DIGITS) lowercase hex digits;
 //!   - `{"op":"add","name":"…","stdio":{"command":"…","args"?:["…"]},
 //!     "node_id":n,"bot_ids":[n]|null}` registers a program likewise;
+//!   - `{"op":"update","id":"…","name":"…","url":"…","node_id"?:n}`, or
+//!     with `stdio` in place of `url`, replaces its name, its URL or
+//!     program, and its caller, the engine without `node_id`; its bots stay.
+//!     One that changes more than the name forgets, in the same
+//!     transaction, its OAuth grant and flow (see [`oauth`]), so that no
+//!     token ever goes to another address;
 //!   - `{"op":"assign","id":"…","bot_ids":[n]|null}` replaces its bots;
-//!   - `{"op":"remove","id":"…"}` unregisters it and, in the same
-//!     transaction, forgets its OAuth grant and flow (see [`oauth`]).
+//!   - `{"op":"remove","id":"…"}` unregisters it and likewise forgets its
+//!     OAuth grant and flow.
 //!
 //!   Names are trimmed and must be 1 to
 //!   [`MAX_MCP_NAME_BYTES`](settings::MAX_MCP_NAME_BYTES) bytes without
@@ -42,8 +48,10 @@
 //!   `null`, must be an active node (`invalid` otherwise) granted [`MCP`],
 //!   and for a program also [`SHELL`] (`forbidden` otherwise), online
 //!   or not; a node that is revoked or loses a grant later keeps its
-//!   registrations, whose calls then fail. `bot_ids` is required, `null`
-//!   or at most
+//!   registrations, whose calls then fail. An `update` that leaves the URL
+//!   or program and the caller as they are checks neither them nor the node
+//!   again, so such a server can still be renamed. `bot_ids` is required
+//!   where shown, `null` or at most
 //!   [`MAX_MCP_BOTS`](settings::MAX_MCP_BOTS) distinct IDs of existing
 //!   bots. A credential-shaped name, URL, or program, an unknown server ID,
 //!   or any other bad field is `invalid`; a registration past
@@ -116,6 +124,16 @@ enum Change {
         node_id: Option<i64>,
         #[serde(deserialize_with = "required")]
         bot_ids: Option<Vec<i64>>,
+    },
+    Update {
+        id: String,
+        name: String,
+        #[serde(default, deserialize_with = "settings::present")]
+        url: Option<String>,
+        #[serde(default, deserialize_with = "settings::present")]
+        stdio: Option<McpStdio>,
+        #[serde(default, deserialize_with = "settings::present")]
+        node_id: Option<i64>,
     },
     Assign {
         id: String,
@@ -206,9 +224,9 @@ pub(crate) fn addable(name: &str, url: &str, listed: &transport::Listed) -> Resu
 
 /// Makes the change `body` of `POST /api/mcp` in `tx` for `device`, with
 /// every check of that route, and answers the registry after it. `None`, and
-/// nothing changed, for one that takes a device's own request: a removal,
-/// and whatever concerns a server that a node calls or starts. Notify after
-/// commit. Lock order: that of [`settings::lock_mcp`].
+/// nothing changed, for one that takes a device's own request: an update, a
+/// removal, and whatever concerns a server that a node calls or starts.
+/// Notify after commit. Lock order: that of [`settings::lock_mcp`].
 pub(crate) async fn set_up(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
@@ -227,7 +245,7 @@ pub(crate) async fn set_up(
             .ok_or(Fault::Invalid)?
             .node_id
             .is_none(),
-        Change::Remove { .. } => false,
+        Change::Update { .. } | Change::Remove { .. } => false,
     };
     if !own {
         return Ok(None);
@@ -260,8 +278,8 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
         Err(response) => return response,
     };
     match apply(&state.pool, device, change).await {
-        Ok((registry, removed)) => {
-            if let Some((id, generation)) = removed {
+        Ok((registry, forgotten)) => {
+            if let Some((id, generation)) = forgotten {
                 state.oauth.forget(&id);
                 if let Some(generation) = generation {
                     oauth::store::discard(&state.pool, &generation).await;
@@ -285,16 +303,16 @@ fn parsed(stored: Option<Value>) -> Result<McpServers, Fault> {
     Ok(registry)
 }
 
-/// A removed server's ID and the generation of the OAuth grant removed
-/// with it, if any.
-type Removed = (String, Option<String>);
+/// The ID of a server whose sign-in ended with a change, and the generation
+/// of the OAuth grant removed for it, if any.
+type Forgotten = (String, Option<String>);
 
 /// [`apply_in`] in a transaction of its own.
 async fn apply(
     pool: &PgPool,
     device: i64,
     change: Change,
-) -> Result<(McpServers, Option<Removed>), Fault> {
+) -> Result<(McpServers, Option<Forgotten>), Fault> {
     let mut tx = pool.begin().await?;
     let applied = apply_in(&mut tx, device, change, transport::Listed::for_pool(pool)).await?;
     tx.commit().await?;
@@ -302,15 +320,16 @@ async fn apply(
 }
 
 /// Applies `change` for `device` in `tx` and stores the result with its
-/// `settings_changed` event; returns the registry after it and, for a
-/// removal, the removed server.
+/// `settings_changed` event; returns the registry after it and the server
+/// whose sign-in it ended: a removed one, or one with another URL, program,
+/// or caller than before.
 async fn apply_in(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
     change: Change,
     listed: &transport::Listed,
-) -> Result<(McpServers, Option<Removed>), Fault> {
-    let mut removed = None;
+) -> Result<(McpServers, Option<Forgotten>), Fault> {
+    let mut forgotten = None;
     settings::lock_mcp(tx).await?;
     let mut registry = registered(tx).await?;
     match change {
@@ -322,28 +341,9 @@ async fn apply_in(
             bot_ids,
         } => {
             let name = settings::mcp_name(&name)?;
-            let scopes = match (&url, &stdio, node_id) {
-                (Some(url), None, _) => {
-                    endpoint(url, node_id, listed)?;
-                    MCP
-                }
-                (None, Some(stdio), Some(_)) => {
-                    stdio.validate()?;
-                    MCP | SHELL
-                }
-                _ => return Err(Fault::Invalid),
-            };
-            if let Some(node) = node_id {
-                granted(tx, node, scopes).await?;
-            }
+            target(tx, url.as_deref(), stdio.as_ref(), node_id, listed).await?;
             let bot_ids = bots(tx, bot_ids).await?;
-            if registry
-                .servers
-                .iter()
-                .any(|server| settings::same_mcp_name(&server.name, name))
-            {
-                return Err(Fault::Conflict);
-            }
+            name_free(&registry, name, None)?;
             if registry.servers.len() >= settings::MAX_MCP_SERVERS {
                 return Err(Fault::Limited);
             }
@@ -357,28 +357,41 @@ async fn apply_in(
                 bot_ids,
             });
         }
+        Change::Update {
+            id,
+            name,
+            url,
+            stdio,
+            node_id,
+        } => {
+            let name = settings::mcp_name(&name)?;
+            let index = position(&registry, &id)?;
+            let server = &registry.servers[index];
+            let moved = server.url != url || server.stdio != stdio || server.node_id != node_id;
+            if moved {
+                target(tx, url.as_deref(), stdio.as_ref(), node_id, listed).await?;
+            }
+            name_free(&registry, name, Some(&id))?;
+            let server = &mut registry.servers[index];
+            name.clone_into(&mut server.name);
+            server.url = url;
+            server.stdio = stdio;
+            server.node_id = node_id;
+            forgotten = moved.then_some(id);
+        }
         Change::Assign { id, bot_ids } => {
             let bot_ids = bots(tx, bot_ids).await?;
-            let server = registry
-                .servers
-                .iter_mut()
-                .find(|server| server.id == id)
-                .ok_or(Fault::Invalid)?;
-            server.bot_ids = bot_ids;
+            let index = position(&registry, &id)?;
+            registry.servers[index].bot_ids = bot_ids;
         }
         Change::Remove { id } => {
-            let index = registry
-                .servers
-                .iter()
-                .position(|server| server.id == id)
-                .ok_or(Fault::Invalid)?;
-            registry.servers.remove(index);
-            removed = Some(id);
+            registry.servers.remove(position(&registry, &id)?);
+            forgotten = Some(id);
         }
     }
     // The device row before the grant and flow rows, in the order of a
     // device revocation, and both before the event log that `put` locks.
-    let removed = match removed {
+    let forgotten = match forgotten {
         Some(id) => {
             oauth::active(tx, device).await?;
             let generation = oauth::store::remove(tx, &id).await?;
@@ -388,10 +401,56 @@ async fn apply_in(
     };
     let value = serde_json::to_value(&registry).map_err(|_| Fault::Unavailable)?;
     settings::put(tx, device, KEY, &value, false).await?;
-    Ok((registry, removed))
+    Ok((registry, forgotten))
 }
 
-/// Checks a new server's URL: at most
+/// The place of the registered server `id`; `Invalid` for an unknown one.
+fn position(registry: &McpServers, id: &str) -> Result<usize, Fault> {
+    registry
+        .servers
+        .iter()
+        .position(|server| server.id == id)
+        .ok_or(Fault::Invalid)
+}
+
+/// `Conflict` when a registered server, other than `own` itself, has the
+/// name `name`.
+fn name_free(registry: &McpServers, name: &str, own: Option<&str>) -> Result<(), Fault> {
+    let taken = registry
+        .servers
+        .iter()
+        .any(|server| own != Some(&server.id) && settings::same_mcp_name(&server.name, name));
+    if taken { Err(Fault::Conflict) } else { Ok(()) }
+}
+
+/// Checks what a server is to be from now on: exactly one of a `url`, which
+/// its caller may call (see [`endpoint`]), and a program of a node, and a
+/// `node` that is [`granted`] what that needs.
+async fn target(
+    tx: &mut Transaction<'_, Postgres>,
+    url: Option<&str>,
+    stdio: Option<&McpStdio>,
+    node: Option<i64>,
+    listed: &transport::Listed,
+) -> Result<(), Fault> {
+    let scopes = match (url, stdio, node) {
+        (Some(url), None, _) => {
+            endpoint(url, node, listed)?;
+            MCP
+        }
+        (None, Some(stdio), Some(_)) => {
+            stdio.validate()?;
+            MCP | SHELL
+        }
+        _ => return Err(Fault::Invalid),
+    };
+    match node {
+        Some(node) => granted(tx, node, scopes).await,
+        None => Ok(()),
+    }
+}
+
+/// Checks a server's new URL: at most
 /// [`MAX_MCP_URL_BYTES`](settings::MAX_MCP_URL_BYTES) bytes, not
 /// credential-shaped, and an endpoint that [`transport::validate`] allows
 /// the engine or, for a node, [`settings::mcp_node_url`] allows. The

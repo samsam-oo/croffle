@@ -2498,7 +2498,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   disabled. Assignments save at once; removing asks
   first. The engine keeps them
   in the setting `mcp` (migration `0030`; at most 32, names unique,
-  name and URL fixed, IDs random and never reused) behind
+  IDs random and never reused) behind
   `GET`/`POST /api/mcp`, with a `settings_changed` event `mcp`. The
   engine itself is the MCP client over Streamable HTTP, without
   authentication or local (stdio) servers, and the CLIs' own MCP
@@ -2521,6 +2521,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   5 matches of one server or connected account, marked `truncated` when
   some may be missing. For an account, a few general words go to Composio's
   tool catalog.
+- Editing MCP servers (owner request, 2026-12-29: there is no way to edit
+  one; everything else drafted in the proposed
+  [0273](docs/adr/0273-edit-mcp-servers.md); usage in
+  [README.md](README.md#edit-an-mcp-server), reference in
+  [docs/documents.md](docs/documents.md#edit-a-server)): "Edit" in a server's
+  dialog changes its name, address or command, and caller, with the checks
+  for adding one; ID, place in the list, and bots stay. A new address,
+  command, or caller forgets the sign-in, also one under way, and the form
+  warns before that; a pure rename keeps it, and works also when the server
+  can no longer be used. `POST /api/mcp` takes `update` for it, and a bot can
+  ask for it through `/manage`, always with an approval, also when asked in
+  Discord or Slack (proposed 0279). Calls and approvals waiting during an edit
+  are refused, and the later
+  of two saves wins. No migration. Not run against a real MCP server.
 - One "All" checkbox for bot access (user direction, 2026-12-24: no
   confirmation for all bots, and checkboxes instead of the buttons "Selected
   bots" and "All bots"; details drafted in the proposed
@@ -2613,8 +2627,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   `mcp` unless `CROFFLE_NODE_SCOPES` is set without it, as the VM image
   does; it must still be granted. The node starts
   the program without a shell, only when a bot lists or calls its tools, and
-  in Manual both ask, showing the exact command. The command never changes,
-  must hold no secrets, and is visible on every paired device, not to bots.
+  in Manual both ask, showing the exact command. The command
+  must hold no secrets and is visible on every paired device, to bots only
+  through an approved or automatic `/manage` read.
   Not run against a real MCP server.
 - Optional integrations through Composio (owner approval, 2026-12-22, of
   [0070](docs/adr/0070-optional-integration-providers.md), with the
@@ -2669,12 +2684,12 @@ tied to a single bot: one node holds separate sessions for several bots.
   48rem, where Settings shows one page at a time, is one compact row, a
   single button with its name, its address or identity, its bot access, and
   its status or any problem. It opens the details in a dialog, on a phone a
-  sheet from the bottom, with "Bot access" and "Sign-in" (servers the
-  engine calls) or "Edit" (accounts). "More actions" (⋯) in its header holds
+  sheet from the bottom, with "Bot access", "Sign-in" (servers the
+  engine calls), and "Edit". "More actions" (⋯) in its header holds
   "Remove" (servers and imported accounts), "Disconnect", or "Forget" (other
   accounts), which still ask first.
   The page addresses are the same, and one Back returns to the list, also
-  after changing between the two parts; closing does the same, and Back
+  after changing between the parts; closing does the same, and Back
   does not open a closed dialog again, "Add MCP server" included. The exact
   request of a card with which a bot asks to change croffle, an MCP sign-in
   included, opens in such a sheet too, before and after the decision; the
@@ -2937,8 +2952,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   ([0235](docs/adr/0235-use-assigned-app-accounts-by-id.md), proposed).
   Manual asks for each. Account assignment, removal, credentials and
   sign-in stay outside Auto. For MCP servers,
-  removing, anything on a node, and disconnecting still ask, and the user
-  always starts a sign-in with the button on its card. An allowed person in
+  editing, removing, anything on a node, and disconnecting still ask, and the
+  user always starts a sign-in with the button on its card. An allowed person in
   Discord or Slack can ask in plain words to add a server for the answering
   bot alone or to sign in to one it has; that needs app tools and "Manage
   croffle", and waits under "Channel approvals". With "MCP setup" on Auto,
@@ -3440,7 +3455,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   from a node in the proposed
   [0099](docs/adr/0099-mcp-servers-called-from-a-node.md), and entering
   stdio servers in the app in the proposed
-  [0102](docs/adr/0102-stdio-commands-entered-in-the-app.md), and naming a
+  [0102](docs/adr/0102-stdio-commands-entered-in-the-app.md), editing them in
+  the proposed [0273](docs/adr/0273-edit-mcp-servers.md), and naming a
   bot's services in its turns and finding a tool by query in the proposed
   [0111](docs/adr/0111-find-service-tools-by-query-before-the-browser.md);
   the AI using
@@ -3776,7 +3792,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Date dividers and event times | proposed | Asked for by the user on 2026-12-20 ([0052](docs/adr/0052-date-dividers-and-event-times.md)): a date divider when the day changes in a chat. Drafted, not owner-approved: the database append time as `created_at_ms` (migration `0027`; older events 0, unknown, never backfilled), `Event` field 8 and the same field in `POST /api/chat/history`, dating each entry by the event it is keyed by, the full date on the device's calendar, and no divider above the first loaded or an undated entry; amends [0024](docs/adr/0024-tonal-chat-app-design.md) item 5. Open: showing stored times of day, relative labels, and dates in `/history`. |
 | Phone chat in the visible screen | proposed | Asked for by the user on 2026-12-20 ([0059](docs/adr/0059-phone-chat-in-the-visible-screen.md)): the app is still awkward on an iPhone, especially in Safari, and does not feel like a chat app. Drafted, not owner-approved: the app and dialog scrims sized to the Visual Viewport through one constructed style sheet with a `100dvh` fallback, no page scrolling, pinch-zoom kept, 16px messages and tighter spacing below `sm`, the 56px header below `sm` and on touch screens below `lg`, a log that shrinks before the composer, the "Send" Return key with Enter sending, composition-ending Enters ignored, Send and Stop keeping focus, and the phone group-chat composer row; amends [0041](docs/adr/0041-chat-markdown-and-formatting.md) item 1 below `sm`. Open: a new-line key on phones, and phone density for channel messages, date dividers, and reminder notes. |
 | Shared USER profile | proposed | Directed by the owner on 2026-12-20 ([0060](docs/adr/0060-one-user-profile-shared-by-every-bot.md)): one USER profile per engine (now per local account under 0163), shared by its bots in direct chats, for durable facts the user states about themselves (name, how to be addressed, general communication preferences), with SOUL as the bot's own identity and voice changed only on the user's explicit wish, MEMORY for confirmed experiences and project facts and decisions, knowledge in documents, procedures in skills, and group chats with SOUL as their only document (their `/history` stays). Drafted, not owner-approved: initially no UI (superseded by 0166), migration `0029` with one content-only row without `bot_id` under a unique partial index, 8192 bytes, starting empty with no copy of older memories, `context` as `{"soul","user","memory"}`, read, history, and edit by ID through any bot, no links, sources, search, or embeddings, agent edits in direct chats without approval, never the idle review, the context block with all three keys, the six-number stamp, and the guidance. Open: whether agent changes to USER should need an approval, and how reliably models keep one-off and inferred preferences out. Item 7 (never in groups) superseded in part by [0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md): USER is still never group context, but readable and editable there on request. |
-| MCP servers assigned to bots | proposed | Asked for by the owner on 2026-12-20 ([0062](docs/adr/0062-mcp-servers-assigned-to-bots.md)): register MCP servers in Settings and assign each to chosen bots or to all bots. Drafted, not owner-approved: remote Streamable HTTP by URL only, without authentication or local (stdio) servers; the engine as the MCP client through the agent's `/mcp` (`list`, `tools`, `call`) instead of the CLIs' own MCP configuration; `bot_ids` `null` for all bots including later ones, an array for chosen bots, `[]` disabled; the `mcp` setting with migration `0030`, `GET`/`POST /api/mcp`, random never-reused IDs, fixed names and URLs, and the limits; public HTTPS only with resolved addresses checked and pinned, and `CROFFLE_MCP_ENDPOINTS` for exact private URLs; calls under the bot's "Commands and files" approval (since 0140 "MCP tools") with rechecks before each request; the Settings → Connections → MCP servers page. Open: per-tool allowlists, and MCP resources and prompts; authentication is drafted as OAuth sign-in in [0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md). |
+| MCP servers assigned to bots | proposed | Asked for by the owner on 2026-12-20 ([0062](docs/adr/0062-mcp-servers-assigned-to-bots.md)): register MCP servers in Settings and assign each to chosen bots or to all bots. Drafted, not owner-approved: remote Streamable HTTP by URL only, without authentication or local (stdio) servers; the engine as the MCP client through the agent's `/mcp` (`list`, `tools`, `call`) instead of the CLIs' own MCP configuration; `bot_ids` `null` for all bots including later ones, an array for chosen bots, `[]` disabled; the `mcp` setting with migration `0030`, `GET`/`POST /api/mcp`, random never-reused IDs, fixed names and URLs (superseded by 0273), and the limits; public HTTPS only with resolved addresses checked and pinned, and `CROFFLE_MCP_ENDPOINTS` for exact private URLs; calls under the bot's "Commands and files" approval (since 0140 "MCP tools") with rechecks before each request; the Settings → Connections → MCP servers page. Open: per-tool allowlists, and MCP resources and prompts; authentication is drafted as OAuth sign-in in [0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md). |
+| Editing MCP servers | proposed | Owner request, 2026-12-29: there is no way to edit an MCP server. [0273](docs/adr/0273-edit-mcp-servers.md) drafts `update` in `POST /api/mcp` for name, address or command, and caller, the sign-in forgotten unless only the name changes, a bot's edit that always asks, and "Edit" in a server's dialog. Not run against a real MCP server. Supersedes 0062 items 2, 5 and 10, 0099 item 1 and 0102 item 1 in part; amends 0104 and 0140 in part. Open: a revision check for two devices editing at once. |
 | OAuth sign-in for MCP servers | proposed | Asked for by the owner on 2026-12-20 ([0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md)): authentication tokens for MCP servers, based on OAuth; the owner's rule of [0021](docs/adr/0021-m6-cli-ai-engines-multi-login-and-streaming.md) that no token reaches PostgreSQL stays. Drafted, not owner-approved: an optional sign-in per registration shared by its assigned bots; authorization code with PKCE `S256`, public clients only (typed client ID or dynamic registration), no pasted tokens or client secrets; RFC 9728, RFC 8414, and OpenID Connect discovery with issuer, resource, and RFC 9207 checks; the callback on the engine's `https` or loopback origin; AES-256-GCM files (their key now per [0078](docs/adr/0078-one-engine-secret-key.md)) on the `ai-profiles` volume, metadata in migration `0033`; refresh, `401` without retry, approvals bound to the sign-in; `GET`/`POST /api/mcp/oauth`; disconnect without revocation at the provider; the page. Open: key rotation, revocation at the provider, and acceptance. Sign-in from the app window added by 0134. |
 | MCP sign-in from the app window | proposed | Owner direction, 2026-12-24 ([0134](docs/adr/0134-mcp-sign-in-from-the-app-window.md)): a better approval card than one with a bare ID, and a local server in the app that passes the sign-in on. Drafted, not owner-approved: the server's registered name and address in the card with the exact request on demand; approving and opening the provider's page in one tap; `mcp_sign_in` and `cancel_mcp_sign_in`; a one-shot listener on `127.0.0.1` with a changing port, sent as `X-Croffle-Mcp-Port`; the `POST` callback bound to the device and the flow's cookie and closed to browsers; the engine staying the OAuth client; older shells pointing to a browser. Open: whether the callback arrives on a real iPhone, also after an interruption, and what to use if not, own client IDs at providers that need a fixed port, a run on each platform, and acceptance. Amends 0068 items 3, 5, and 12, 0018 item 6, 0095, and 0104. |
 | Natural replies and quiet memory steps | proposed | Directed by the owner on 2026-12-20 ([0067](docs/adr/0067-natural-replies-and-quiet-memory-steps.md)) after replies announced saves as using croffle's memory feature or profile and then confirmed them again: introductions and a new name or character for the bot answered naturally and remembered quietly, one short confirmation only after an explicit request to remember succeeded, remembered facts used without naming their source, quick actions unannounced and long work reported in the user's terms, failures said honestly, how it works explained when asked, and routine memory actions quiet in the chat. Drafted, not owner-approved: the guidance text and its examples, no filtering or rewriting of replies, `ai_tool` `/memory read`, `edit`, and `link` for the bot's own SOUL or MEMORY or the shared USER by ID (`/doc context` and every other `/doc` label unchanged), and the app hiding those steps and `/doc context` while running or after success while failures, stopped turns, approvals, and ordinary document steps still show. Not verified with real CLIs. Superseded in part by 0096 (proposed): memory steps show again. |
@@ -4180,7 +4197,9 @@ These items are not decided. Do not treat any of them as a requirement.
   ([0099](docs/adr/0099-mcp-servers-called-from-a-node.md), proposed); a
   stdio server is a command entered in the app
   ([0102](docs/adr/0102-stdio-commands-entered-in-the-app.md), proposed) or,
-  in saved entries and the API, a name set up on the node.
+  in saved entries and the API, a name set up on the node. Its name, address
+  or command, and caller can be edited
+  ([0273](docs/adr/0273-edit-mcp-servers.md), proposed).
   Not the node's own MCP server of **Computer Use**.
 - **MCP sign-in**: An optional OAuth sign-in of one **MCP server**,
   started from Settings or by approving a bot's **management request**, in
@@ -4188,7 +4207,8 @@ These items are not decided. Do not treat any of them as a requirement.
   assigned to; its tokens live only encrypted on the `ai-profiles` volume under
   the **engine secret key**, never in PostgreSQL. **Disconnect** forgets
   it on the engine and makes the server anonymous again
-  ([0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md), proposed).
+  ([0068](docs/adr/0068-oauth-sign-in-for-mcp-servers.md), proposed), and so
+  does changing the server's address or caller (0273, proposed).
 - **connected app**: An AI app outside croffle that signed in through
   OAuth at the engine's own MCP address, `/mcp`, and may talk to the one
   bot the user picked while approving it. It is no **device** and no

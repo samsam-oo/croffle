@@ -105,7 +105,7 @@ export interface View {
    * that it does not any more; `done` that the engine carried it out.
    */
   readonly step: "loading" | "ready" | "sending" | "failed" | "ended" | "done";
-  /** The exact request, once read; it never changes. */
+  /** The exact request, once read; only the server it is for may change. */
   readonly review: Review | null;
   /** Why it did not run, or why this page could not do its part. */
   readonly problem: string | null;
@@ -122,6 +122,9 @@ const UNUSABLE =
   "The request ran, but the engine's answer has no link or code this app can use. Ask the bot to try again.";
 const UNOPENED =
   "Approved, but the app could not open your browser. Set a default browser on this device, then sign in under Settings → Integrations → MCP servers or ask the bot again.";
+
+/** The server a sign-in is for was edited while its card waited. */
+const MOVED = "This server was changed after you were asked. Check it again.";
 
 /** Whether `asked` starts signing in to an MCP server. */
 function startsMcp(asked: ManageRequest): boolean {
@@ -422,9 +425,23 @@ export class ManageFlow {
     if (step !== "ready" || read === null) {
       return false;
     }
-    this.#approved = true;
     const turn = ++this.#turn;
     this.#show({ step: "sending", problem: null });
+    const shown = read.mcpServer;
+    if (shown !== null) {
+      // The request has only the server's ID, which outlives an edit.
+      const now = await reviewedServer(this.#key, read.request.body?.["id"]);
+      if (turn !== this.#turn) return false;
+      if (now !== null && (now.name !== shown.name || now.url !== shown.url)) {
+        this.#show({
+          step: "ready",
+          review: { ...read, mcpServer: now },
+          problem: MOVED,
+        });
+        return false;
+      }
+    }
+    this.#approved = true;
     let answer: Answer | null = null;
     try {
       if (startsMcp(read.request) && nativeMcp()) {
@@ -600,10 +617,11 @@ export class ManageFlow {
         review: startsMcp(read.request)
           ? {
               ...read,
-              // A server's name and URL never change, so once is enough.
-              mcpServer:
-                this.#view.review?.mcpServer ??
-                (await reviewedServer(this.#key, read.request.body?.["id"])),
+              // Read again each time: the server may have been edited since.
+              mcpServer: await reviewedServer(
+                this.#key,
+                read.request.body?.["id"],
+              ),
             }
           : read,
       };

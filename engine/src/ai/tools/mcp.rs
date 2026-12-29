@@ -48,7 +48,7 @@
 //! contacted at all, the engine checks that the turn still runs
 //! (`Conflict`), that the turn's device and the deciding device are active
 //! (`Unauthorized`), that the server is still assigned to the bot with the
-//! same URL or command and the same caller, and that its grant is still the
+//! same name, URL or command, and caller, and that its grant is still the
 //! selected one, or still none (`Forbidden`). Only then is the access token
 //! loaded, refreshed when due; with a token, the same checks run again before
 //! the handshake, and in every case right before the request that follows it. The
@@ -250,9 +250,10 @@ pub(super) async fn gated(
 /// Runs one `/mcp` request of the turn's bot. Faults: `Invalid` for a
 /// malformed request, an id not assigned to the bot, a bad cursor or query, or
 /// a request whose approval text would be over [`MAX_CHAT_TEXT_BYTES`];
-/// `Forbidden` for a denied approval or a server unassigned meanwhile;
-/// `Unavailable` for a malformed server answer; `Limited` for a tool or
-/// cursor that cannot fit an answer; and whatever [`transport::request`],
+/// `Forbidden` for a denied approval or a server unassigned or edited
+/// meanwhile; `Unavailable` for a malformed server answer; `Limited` for a
+/// tool or cursor that cannot fit an answer; and whatever
+/// [`transport::request`],
 /// [`Hub::mcp_request`](crate::nodes::Hub::mcp_request), or [`accounts`]
 /// answers. The outer fault is that of a denied approval, or of an event
 /// that could not be stored, as once the turn ended: nothing was sent then,
@@ -401,8 +402,8 @@ async fn generation(
 }
 
 /// `Ok` while the turn runs, the turn's device and `device` are active,
-/// `server` is still assigned to the bot exactly as it was read, its URL or
-/// command and its caller included, and its grant is still the one of
+/// `server` is still assigned to the bot exactly as it was read, its name, URL
+/// or command, and caller included, and its grant is still the one of
 /// generation `grant` (none when `None`).
 async fn live(
     context: &super::Context<'_>,
@@ -470,8 +471,11 @@ async fn send(
         listed,
     )
     .await;
-    if bearer.rejected() {
-        store::rejected(context.pool, &server.id, &server.url, &token).await?;
+    // A token always comes from the selected grant.
+    if bearer.rejected()
+        && let Some(grant) = grant
+    {
+        store::rejected(context.pool, &server.id, &server.url, grant, &token).await?;
     }
     outcome.map(|result| withhold_token(result, &token))
 }
@@ -523,7 +527,8 @@ async fn tools(
         let destination = destination(context, id).await?;
         let text = match &destination {
             Destination::Server(server, _) if server.stdio.is_some() => {
-                // Assigned only after `gated` looked, so no mode was decided.
+                // Assigned, or made a command, only after `gated` looked, so
+                // no mode was decided.
                 if !gated {
                     return Err(Fault::Invalid);
                 }
@@ -531,6 +536,9 @@ async fn tools(
                 guard::check(&text)?;
                 text
             }
+            // No longer the command it was when `gated` looked, so there is
+            // none to approve.
+            _ if gated => return Err(Fault::Invalid),
             _ => String::new(),
         };
         Ok::<_, Fault>((destination, position, query, text))

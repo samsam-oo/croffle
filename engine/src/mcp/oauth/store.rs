@@ -346,21 +346,28 @@ async fn renew(
     }
 }
 
-/// Marks `token` expired when it is exactly the current access token of
-/// server `id` at `url` (compared in constant time), so the next
-/// [`access`] refreshes or asks to reconnect. Any other token is ignored:
-/// the grant was refreshed or replaced meanwhile.
-pub(crate) async fn rejected(pool: &PgPool, id: &str, url: &str, token: &str) -> Result<(), Fault> {
+/// Marks `token`, of grant `generation`, expired when it is exactly the
+/// current access token of server `id` at `url` (compared in constant time),
+/// so the next [`access`] refreshes or asks to reconnect. Any other token is
+/// ignored: the grant was refreshed or replaced meanwhile, the latter maybe
+/// for another URL.
+pub(crate) async fn rejected(
+    pool: &PgPool,
+    id: &str,
+    url: &str,
+    generation: &str,
+    token: &str,
+) -> Result<(), Fault> {
     let vault = vault(pool)?;
     let mut tx = pool.begin().await?;
-    let Some((generation, status)) = locked(&mut tx, id).await? else {
+    let Some((current, status)) = locked(&mut tx, id).await? else {
         return Ok(());
     };
-    if status != CONNECTED {
+    if usable(&current, &status, Some(generation)).is_err() {
         return Ok(());
     }
-    let Stored::Found(mut grant) = vault.read::<Grant>(id, url, &generation)? else {
-        reconnect(&mut *tx, id, &generation).await?;
+    let Stored::Found(mut grant) = vault.read::<Grant>(id, url, generation)? else {
+        reconnect(&mut *tx, id, generation).await?;
         return Ok(tx.commit().await?);
     };
     let current: bool = grant.access_token.as_bytes().ct_eq(token.as_bytes()).into();
@@ -368,7 +375,7 @@ pub(crate) async fn rejected(pool: &PgPool, id: &str, url: &str, token: &str) ->
         return Ok(());
     }
     grant.expires_at = Some(0);
-    vault.write(id, url, &generation, &grant)?;
+    vault.write(id, url, generation, &grant)?;
     touch(&mut tx, id).await?;
     Ok(tx.commit().await?)
 }

@@ -237,7 +237,7 @@ describe("MCP sign-in approval failures", () => {
 });
 
 describe("the server an MCP sign-in is for", () => {
-  it("is the registered one with the requested ID, read once", async () => {
+  it("is the registered one with the requested ID, as it is now", async () => {
     register(
       registration(OTHER_ID, "Decoy"),
       registration(SERVER_ID, "Tracker"),
@@ -254,13 +254,34 @@ describe("the server an MCP sign-in is for", () => {
       exact: reviewedRequest,
     });
 
+    register(registration(SERVER_ID, "Issues"));
     flow.load();
     await waitFor(() => {
       expect(sent("review")).toHaveLength(2);
       expect(flow.snapshot().step).toBe("ready");
     });
-    expect(calls.filter(({ path }) => path === "/api/mcp")).toHaveLength(1);
-    expect(flow.snapshot().review?.mcpServer?.name).toBe("Tracker");
+    expect(flow.snapshot().review?.mcpServer?.name).toBe("Issues");
+  });
+
+  it("is shown again instead of approved when it was changed meanwhile", async () => {
+    approvalStatus = 200;
+    approvalPrivate = { url: SIGN_IN_URL };
+    register(registration(SERVER_ID, "Tracker"));
+    const flow = await readyFlow();
+    register(
+      registration(SERVER_ID, "Tracker", {
+        url: "https://new.example.com/mcp",
+      }),
+    );
+    await expect(flow.approve({}, [])).resolves.toBe(false);
+    expect(sent("approve")).toHaveLength(0);
+    expect(flow.snapshot()).toMatchObject({
+      step: "ready",
+      review: { mcpServer: { url: "https://new.example.com/mcp" } },
+      problem: expect.stringContaining("was changed") as unknown,
+    });
+    await expect(flow.approve({}, [])).resolves.toBe(true);
+    expect(sent("approve")).toHaveLength(1);
   });
 
   it.each([

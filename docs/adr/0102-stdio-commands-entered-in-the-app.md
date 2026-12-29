@@ -48,6 +48,9 @@
   [0143](0143-nodes-with-everything-on-by-default.md) (accepted): the
   approval of a node preselects MCP and Shell together, so a node approved
   as offered can run commands entered in the app. The text below is unchanged.
+- Superseded in part by: [0273](0273-edit-mcp-servers.md) (proposed), only in
+  item 1: the command of a registered server can be edited, with the checks
+  for adding one. The text below is unchanged.
 
 ## Context
 

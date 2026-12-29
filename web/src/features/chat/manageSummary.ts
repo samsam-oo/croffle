@@ -636,7 +636,11 @@ export function manageSummary(
         rows.push([fieldName(key), words(value) ?? "See the exact request"]);
     }
   }
-  if (op === "change_mcp" && kind === "add" && body["node_id"] === undefined) {
+  if (
+    op === "change_mcp" &&
+    (kind === "add" || kind === "update") &&
+    body["node_id"] === undefined
+  ) {
     rows.push(["Called from", "This engine"]);
   }
   return { rows, cautions };

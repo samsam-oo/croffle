@@ -183,6 +183,42 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
       });
       break;
     }
+    case "update": {
+      const name = String(body["name"]);
+      if (
+        engine.servers.some(
+          (entry) =>
+            entry !== found && entry.name.toLowerCase() === name.toLowerCase(),
+        )
+      ) {
+        return json(409, { error: "conflict" });
+      }
+      if (
+        found === undefined ||
+        "bot_ids" in body ||
+        "url" in body === "stdio" in body ||
+        ("stdio" in body && !("node_id" in body))
+      ) {
+        return json(400, { error: "invalid" });
+      }
+      const place = ({ url, stdio, node_id }: Stored) =>
+        JSON.stringify([url, stdio, node_id]);
+      const next: Stored = {
+        id: found.id,
+        name,
+        ...("stdio" in body
+          ? { stdio: body["stdio"] as NonNullable<Stored["stdio"]> }
+          : { url: String(body["url"]) }),
+        ...("node_id" in body ? { node_id: Number(body["node_id"]) } : {}),
+        bot_ids: found.bot_ids,
+      };
+      // A sign-in never goes to another address.
+      if (place(found) !== place(next)) engine.signIns.delete(found.id);
+      engine.servers = engine.servers.map((entry) =>
+        entry === found ? next : entry,
+      );
+      break;
+    }
     case "assign":
       if (found === undefined) return json(400, { error: "invalid" });
       found.bot_ids = botIds;
@@ -1822,6 +1858,342 @@ describe("MCP servers called by a node", () => {
   });
 });
 
+describe("editing an MCP server", () => {
+  const DOCS_URL = "https://docs.example.com/mcp";
+  const WARNING = /^Saving this ends the server’s sign-in\./u;
+
+  function idOf(index: number) {
+    return engine.servers[index]?.id ?? "";
+  }
+
+  /** Opens the "Edit" section of a server. */
+  async function openEdit(user: UserEvent, name: string) {
+    await user.click(await rowButton(name));
+    const dialog = await dialogOf(name);
+    await user.click(within(dialog).getByRole("button", { name: "Edit" }));
+    return within(dialog);
+  }
+
+  type Dialog = Awaited<ReturnType<typeof openEdit>>;
+
+  function field(dialog: Dialog, name: string) {
+    return dialog.getByRole("textbox", { name });
+  }
+
+  function saveButton(dialog: Dialog) {
+    return dialog.getByRole("button", { name: "Save" });
+  }
+
+  async function retype(user: UserEvent, input: HTMLElement, text: string) {
+    await user.clear(input);
+    await user.type(input, text);
+  }
+
+  it("renames a server at its unchanged address and keeps its sign-in", async () => {
+    engine.servers = [stored(1, "Docs", [1]), stored(2, "Tracker", [])];
+    engine.signIns.set(idOf(0), {
+      status: "connected",
+      pending: false,
+      outcome: null,
+    });
+    const user = userEvent.setup();
+    render(<Page />);
+    await rowButton("Docs", "Signed in");
+    const dialog = await openEdit(user, "Docs");
+    const name = field(dialog, "Server name");
+    expect(name).toHaveValue("Docs");
+    expect(field(dialog, "Endpoint URL")).toHaveValue(DOCS_URL);
+    expect(saveButton(dialog)).toBeDisabled();
+
+    await retype(user, name, "TRACKER");
+    await user.click(saveButton(dialog));
+    expect(dialog.getByRole("alert")).toHaveTextContent(
+      "Another server already has this name.",
+    );
+    expect(name).toHaveFocus();
+    expect(changes()).toEqual([]);
+
+    // Its own name is no conflict.
+    await retype(user, name, " DOCS {Enter}");
+    expect(await dialog.findByText("Saved.")).toBeInTheDocument();
+    expect(changes()).toEqual([
+      { op: "update", id: idOf(0), name: "DOCS", url: DOCS_URL },
+    ]);
+    expect(await dialogOf("DOCS")).toBeInTheDocument();
+    expect(name).toHaveValue("DOCS");
+    expect(saveButton(dialog)).toBeDisabled();
+    expect(dialog.queryByText(WARNING)).toBeNull();
+    expect(engine.servers[0]?.bot_ids).toEqual([1]);
+
+    await user.type(name, "2");
+    expect(dialog.queryByText("Saved.")).toBeNull();
+    await closeDialog(user, "DOCS");
+    expect(await rowButton("DOCS", "Signed in")).toBeInTheDocument();
+  });
+
+  it("says that another address ends the sign-in, then shows it ended", async () => {
+    engine.servers = [stored(1, "Docs", [1])];
+    engine.signIns.set(idOf(0), {
+      status: "connected",
+      pending: false,
+      outcome: null,
+    });
+    const user = userEvent.setup();
+    render(<Page />);
+    await rowButton("Docs", "Signed in");
+    const dialog = await openEdit(user, "Docs");
+    const url = field(dialog, "Endpoint URL");
+    await user.type(url, "/v2");
+    expect(dialog.getByText(WARNING)).toBeInTheDocument();
+    await retype(user, url, DOCS_URL);
+    expect(dialog.queryByText(WARNING)).toBeNull();
+    expect(saveButton(dialog)).toBeDisabled();
+
+    await retype(user, url, `${DOCS_URL}?key=x`);
+    await user.click(saveButton(dialog));
+    expect(dialog.getByRole("alert")).toHaveTextContent(
+      /^Leave out the query/u,
+    );
+    expect(changes()).toEqual([]);
+
+    await retype(user, url, `${DOCS_URL}/v2{Enter}`);
+    expect(await dialog.findByText("Saved.")).toBeInTheDocument();
+    expect(changes()).toEqual([
+      { op: "update", id: idOf(0), name: "Docs", url: `${DOCS_URL}/v2` },
+    ]);
+    expect(dialog.queryByText(WARNING)).toBeNull();
+    await user.click(dialog.getByRole("button", { name: "Sign-in" }));
+    expect(
+      await dialog.findByRole("button", { name: "Start sign-in" }),
+    ).toBeInTheDocument();
+  });
+
+  it("warns of a sign-in that runs, and drops its link once the server moved", async () => {
+    openSecurely("https://engine.example.com");
+    engine.servers = [stored(1, "Docs", [1])];
+    const user = userEvent.setup();
+    render(<Page />);
+    const opened = within(await openSignIn(user, "Docs"));
+    await user.click(
+      await opened.findByRole("button", { name: "Start sign-in" }),
+    );
+    await opened.findByRole("link", { name: `Continue to ${PROVIDER}` });
+    await user.click(opened.getByRole("button", { name: "Edit" }));
+    expect(opened.queryByText(WARNING)).toBeNull();
+    await user.type(field(opened, "Endpoint URL"), "/v2");
+    expect(opened.getByText(WARNING)).toBeInTheDocument();
+    await user.click(saveButton(opened));
+    await opened.findByText("Saved.");
+    await user.click(opened.getByRole("button", { name: "Sign-in" }));
+    expect(opened.queryByRole("link")).toBeNull();
+    expect(
+      await opened.findByRole("button", { name: "Start sign-in" }),
+    ).toBeEnabled();
+  });
+
+  it("moves a server from the engine to a command on a node", async () => {
+    engine.servers = [stored(1, "Docs", [1])];
+    const user = userEvent.setup();
+    render(<Page nodes={[STUDIO]} />);
+    const dialog = await openEdit(user, "Docs");
+    await pickOption(
+      user,
+      dialog.getByRole("combobox", { name: "Connect from" }),
+      "studio.local",
+    );
+    await user.click(dialog.getByRole("button", { name: "Stdio" }));
+    await user.click(saveButton(dialog));
+    expect(dialog.getByRole("alert")).toHaveTextContent(
+      "Enter the program to run.",
+    );
+    await user.type(field(dialog, "Command"), "npx");
+    await user.type(field(dialog, "Arguments"), "-y{Enter}docs");
+    await user.click(saveButton(dialog));
+    expect(await dialog.findByText("Saved.")).toBeInTheDocument();
+    expect(changes()).toEqual([
+      {
+        op: "update",
+        id: idOf(0),
+        name: "Docs",
+        stdio: { command: "npx", args: ["-y", "docs"] },
+        node_id: 7,
+      },
+    ]);
+    // Only the engine signs in.
+    expect(dialog.queryByRole("button", { name: "Sign-in" })).toBeNull();
+    expect(dialog.getByRole("button", { name: "Edit" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it.each([
+    ["is offline", [{ ...STUDIO, online: false, effective: 0 }]],
+    ["was revoked", []],
+    ["lost MCP and Shell", [{ ...STUDIO, scopes: 0, effective: 0 }]],
+  ])(
+    "renames a server whose node %s, but does not move it",
+    async (_, nodes) => {
+      // An empty argument has no line of its own to type.
+      engine.servers = [direct(1, "Files", "npx", ["-y", "my files", ""])];
+      const user = userEvent.setup();
+      render(<Page nodes={nodes} />);
+      const dialog = await openEdit(user, "Files");
+      expect(dialog.queryByRole("alert")).toBeNull();
+      await retype(user, field(dialog, "Server name"), "Papers{Enter}");
+      await dialog.findByText("Saved.");
+      const renamed = {
+        op: "update",
+        id: idOf(0),
+        name: "Papers",
+        stdio: { command: "npx", args: ["-y", "my files", ""] },
+        node_id: 7,
+      };
+      expect(changes()).toEqual([renamed]);
+
+      await retype(user, field(dialog, "Command"), "uvx{Enter}");
+      expect(dialog.getByRole("alert")).toHaveTextContent(/node/iu);
+      expect(changes()).toEqual([renamed]);
+    },
+  );
+
+  it("renames a server set up on its node and refuses another such address", async () => {
+    engine.servers = [
+      { ...stored(1, "Notes", []), url: "stdio://notes", node_id: 7 },
+    ];
+    const user = userEvent.setup();
+    render(<Page nodes={[STUDIO]} />);
+    const dialog = await openEdit(user, "Notes");
+    await retype(user, field(dialog, "Server name"), "Diary{Enter}");
+    await dialog.findByText("Saved.");
+    const renamed = {
+      op: "update",
+      id: idOf(0),
+      name: "Diary",
+      url: "stdio://notes",
+      node_id: 7,
+    };
+    expect(changes()).toEqual([renamed]);
+
+    await user.type(field(dialog, "Endpoint URL"), "2{Enter}");
+    expect(dialog.getByRole("alert")).toHaveTextContent(
+      "Start the URL with http:// or https://.",
+    );
+    expect(changes()).toEqual([renamed]);
+  });
+
+  it("goes back to the node that calls it, also while that is offline", async () => {
+    engine.servers = [direct(1, "Files", "npx", ["files"])];
+    const user = userEvent.setup();
+    render(<Page nodes={[{ ...STUDIO, online: false, effective: 0 }]} />);
+    const dialog = await openEdit(user, "Files");
+    const from = dialog.getByRole("combobox", { name: "Connect from" });
+    await pickOption(user, from, "Engine");
+    expect(saveButton(dialog)).toBeEnabled();
+    await pickOption(user, from, "studio.local · offline");
+    expect(field(dialog, "Command")).toHaveValue("npx");
+    expect(field(dialog, "Arguments")).toHaveValue("files");
+    expect(saveButton(dialog)).toBeDisabled();
+  });
+
+  it.each([
+    [400, "invalid", /CROFFLE_MCP_ENDPOINTS/u],
+    [403, "forbidden", /can no longer change MCP servers/u],
+    [409, "conflict", "Another server already has this name."],
+    [503, "unavailable", "Could not save the server. Try again."],
+  ])("keeps what was typed after a %i", async (status, error, text) => {
+    engine.servers = [stored(1, "Docs", [1])];
+    const user = userEvent.setup();
+    render(<Page />);
+    const dialog = await openEdit(user, "Docs");
+    await retype(user, field(dialog, "Server name"), "Manual");
+    await user.type(field(dialog, "Endpoint URL"), "/v2");
+    engine.refuse = { status, error };
+    await user.click(saveButton(dialog));
+    expect(await dialog.findByRole("alert")).toHaveTextContent(text);
+    expect(field(dialog, "Server name")).toHaveValue("Manual");
+    expect(field(dialog, "Endpoint URL")).toHaveValue(`${DOCS_URL}/v2`);
+
+    // Another look at the bots does not lose it either.
+    await user.click(dialog.getByRole("button", { name: "Bot access" }));
+    await user.click(dialog.getByRole("button", { name: "Edit" }));
+    await user.click(saveButton(dialog));
+    await dialog.findByText("Saved.");
+    expect(changes()).toHaveLength(2);
+    expect(engine.servers[0]).toMatchObject({
+      name: "Manual",
+      url: `${DOCS_URL}/v2`,
+    });
+  });
+
+  it("explains a node's missing scope", async () => {
+    engine.servers = [direct(1, "Files", "npx", [])];
+    const user = userEvent.setup();
+    render(<Page nodes={[STUDIO]} />);
+    const dialog = await openEdit(user, "Files");
+    await user.type(field(dialog, "Command"), "2");
+    engine.refuse = { status: 403, error: "forbidden" };
+    await user.click(saveButton(dialog));
+    expect(await dialog.findByRole("alert")).toHaveTextContent(
+      /needs both MCP and Shell/u,
+    );
+  });
+
+  it("sends an access choice made during a save after it", async () => {
+    engine.servers = [stored(1, "Docs", [1])];
+    const user = userEvent.setup();
+    render(<Page />);
+    const dialog = await openEdit(user, "Docs");
+    const answer = held();
+    engine.hold = answer.promise;
+    await retype(user, field(dialog, "Server name"), "Manual{Enter}");
+    expect(dialog.getByText("Saving…")).toBeInTheDocument();
+    await user.click(dialog.getByRole("button", { name: "Bot access" }));
+    await user.click(dialog.getByRole("checkbox", { name: "Second" }));
+    expect(changes()).toHaveLength(1);
+    answer.release();
+    await waitFor(() => {
+      expect(engine.servers[0]).toMatchObject({
+        name: "Manual",
+        bot_ids: [1, 2],
+      });
+    });
+    expect(changes().map((change) => change?.["op"])).toEqual([
+      "update",
+      "assign",
+    ]);
+  });
+
+  it("shows another device's change except in what was typed here", async () => {
+    engine.servers = [stored(1, "Docs", [1])];
+    const user = userEvent.setup();
+    const { rerender } = render(<Page />);
+    const dialog = await openEdit(user, "Docs");
+    const change = (name: string, url: string, revision: bigint) => {
+      engine.servers = [{ ...stored(1, name, [1]), url }];
+      rerender(<Page revision={revision} />);
+    };
+    change("Manual", `${DOCS_URL}/v2`, 1n);
+    await waitFor(() => {
+      expect(field(dialog, "Server name")).toHaveValue("Manual");
+    });
+    expect(field(dialog, "Endpoint URL")).toHaveValue(`${DOCS_URL}/v2`);
+
+    await retype(user, field(dialog, "Server name"), "Mine");
+    change("Theirs", `${DOCS_URL}/v3`, 2n);
+    await waitFor(() => {
+      expect(field(dialog, "Endpoint URL")).toHaveValue(`${DOCS_URL}/v3`);
+    });
+    expect(field(dialog, "Server name")).toHaveValue("Mine");
+    await user.click(saveButton(dialog));
+    await dialog.findByText("Saved.");
+    // A rename never brings the older address back.
+    expect(changes()).toEqual([
+      { op: "update", id: idOf(0), name: "Mine", url: `${DOCS_URL}/v3` },
+    ]);
+  });
+});
+
 describe("MCP sign-in API", () => {
   it("reads every server's sign-in exactly and refuses a malformed reply", async () => {
     engine.servers = [stored(1, "Docs", [1]), stored(2, "Tracker", null)];
@@ -2126,6 +2498,22 @@ describe("MCP server sign-in in the app", () => {
     expect(native.mock.calls).toEqual([stop]);
     await api.removeServer(KEY, id);
     expect(native.mock.calls).toEqual([stop, stop]);
+  });
+
+  it("stops the app's wait when a server moves, not when it is renamed", async () => {
+    engine.servers = [stored(1, "Docs", [1])];
+    const id = engine.servers[0]?.id ?? "";
+    const url = "https://docs.example.com/mcp";
+    const [docs] = await api.getServers(KEY);
+    if (docs === undefined) throw new Error("no server");
+    await api.updateServer(KEY, docs, "Manual", url, undefined);
+    engine.refuse = { status: 400, error: "invalid" };
+    await expect(
+      api.updateServer(KEY, docs, "Manual", `${url}/v2`, undefined),
+    ).rejects.toMatchObject({ code: "invalid" });
+    expect(native).not.toHaveBeenCalled();
+    await api.updateServer(KEY, docs, "Manual", `${url}/v2`, undefined);
+    expect(native.mock.calls).toEqual([["cancel_mcp_sign_in", { id }]]);
   });
 
   it("passes on known codes only", async () => {
@@ -2717,6 +3105,31 @@ describe("MCP servers by address", () => {
     });
   });
 
+  it("opens a server's form and leaves it with one Back", async () => {
+    engine.servers = [{ ...stored(1, "Figma", [1]), node_id: 7 }];
+    const path = `/settings/mcp/${engine.servers[0]?.id ?? ""}/edit`;
+    window.history.replaceState(null, "", "/settings/mcp");
+    window.history.pushState(null, "", path);
+    render(<Page nodes={[STUDIO]} />);
+    const dialog = within(await dialogOf("Figma"));
+    expect(dialog.getByRole("button", { name: "Edit" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(dialog.getByRole("textbox", { name: "Server name" })).toHaveValue(
+      "Figma",
+    );
+    expect(
+      within(dialog.getByRole("group", { name: "Connection sections" }))
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Bot access", "Edit"]);
+    expect(window.location.pathname).toBe(path);
+    await travel(-1);
+    expectNoDialog("Figma");
+    expect(window.location.pathname).toBe("/settings/mcp");
+  });
+
   it("opens the form for a new server, but not at the limit", async () => {
     const { unmount } = openAt("/settings/mcp/new");
     expect(
@@ -3124,7 +3537,7 @@ describe("MCP servers on phones", () => {
     expect(changes()).toEqual([]);
   });
 
-  it("shows only the access of a node's server, whatever the link asks for", async () => {
+  it("shows the access of a node's server when the link asks for a sign-in", async () => {
     stubPhone();
     engine.servers = [direct(1, "Files", "npx", ["-y", "files-server"])];
     const address = `/settings/mcp/${engine.servers[0]?.id ?? ""}`;
@@ -3134,7 +3547,7 @@ describe("MCP servers on phones", () => {
       sheet.getByRole("list", { name: "Bots for Files" }),
     ).toBeInTheDocument();
     expect(sheet.queryByRole("button", { name: "Sign-in" })).toBeNull();
-    expect(sheet.queryByRole("button", { name: "Bot access" })).toBeNull();
+    expect(sheet.getByRole("button", { name: "Edit" })).toBeInTheDocument();
     await waitFor(() => {
       expect(window.location.pathname).toBe(`${address}/access`);
     });

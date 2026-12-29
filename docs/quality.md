@@ -993,6 +993,15 @@ understand a screen stays unverified until people are tested with it.
   answering bot alone, one notice
   without the request while it waits, and no sign-in
   link toward the bot or the channel. Since the proposed
+  [ADR 0273](adr/0273-edit-mcp-servers.md) it also means that editing an MCP
+  server waits for an approval even with `mcp_setup` on Auto, also when asked
+  for in Discord or Slack
+  ([ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md),
+  proposed); that a sign-in card asks again when the server's name or address
+  changed since it was shown; that a new address, command or caller passes every check for
+  adding and forgets the sign-in and any still under way, while a pure rename
+  keeps them and works on a server whose node lost its grant; and that a call
+  waiting during an edit is refused. Since the proposed
   [ADR 0235](adr/0235-use-assigned-app-accounts-by-id.md), check that only
   the integration snapshot and label change join that list in the user's
   app chat. Check two accounts of one app, unattended calls, and removal

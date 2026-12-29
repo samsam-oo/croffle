@@ -191,7 +191,7 @@ const PAGES: readonly {
         id: MCP_TARGET,
         title: "MCP servers",
         keywords:
-          "mcp model context protocol remote local node computer figma stdio command arguments npx uvx tools server endpoint url streamable http add assign bots access remove oauth sign in login token client id scope connect reconnect disconnect",
+          "mcp model context protocol remote local node computer figma stdio command arguments npx uvx tools server endpoint url streamable http add edit rename assign bots access remove oauth sign in login token client id scope connect reconnect disconnect",
       },
       {
         id: INTEGRATIONS_TARGET,

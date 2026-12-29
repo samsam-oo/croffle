@@ -97,6 +97,10 @@
   of 2026-12-24), in item 10 and the notes above: access is an "All" checkbox
   over one checkbox per bot, and giving a server to all bots no longer asks
   first. "Remove" still does. The text below is unchanged.
+- Superseded in part by:
+  [0273](0273-edit-mcp-servers.md) (proposed): name, URL, and caller of a
+  server can be edited (items 2 and 10), with the operation `update` (item 5).
+  The text below is unchanged.
 
 ## Context
 

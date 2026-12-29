@@ -1,13 +1,14 @@
 //! MCP server registrations over `GET`/`POST /api/mcp`: only active
-//! paired devices read and write them; each `add`, `assign`, and `remove`
-//! is one write of the `mcp` setting announced by one `settings_changed`
-//! event; refusals store and announce nothing; names are unique and
-//! registrations bounded; IDs are fresh and never reused; the engine's own
-//! URLs are public HTTPS endpoints without credentials; and a server may
-//! instead name the node that calls it, which must be active and granted
-//! `mcp`, and also `shell` when the registration carries the program to
-//! start. Which bots see which server is covered by the agent's `/mcp`
-//! tests in `ai_tools`.
+//! paired devices read and write them; each `add`, `update`, `assign`, and
+//! `remove` is one write of the `mcp` setting announced by one
+//! `settings_changed` event; refusals store and announce nothing; names are
+//! unique and registrations bounded; IDs are fresh and never reused; an
+//! `update` replaces the name, target, and caller in place and checks the
+//! last two only when they change; the engine's own URLs are public HTTPS
+//! endpoints without credentials; and a server may instead name the node
+//! that calls it, which must be active and granted `mcp`, and also `shell`
+//! when the registration carries the program to start. Which bots see which
+//! server is covered by the agent's `/mcp` tests in `ai_tools`.
 
 use std::collections::BTreeSet;
 
@@ -104,6 +105,23 @@ pub(crate) fn add_on(node: impl Into<Value>, name: &str, url: &str, bots: Value)
 /// Registers the program `stdio` that node `node` starts.
 pub(crate) fn add_stdio(node: impl Into<Value>, name: &str, stdio: Value, bots: Value) -> Value {
     json!({ "op": "add", "name": name, "stdio": stdio, "node_id": node.into(), "bot_ids": bots })
+}
+
+/// Makes server `id` one named `name` at `url` that the engine calls.
+pub(crate) fn update(id: &str, name: &str, url: &str) -> Value {
+    json!({ "op": "update", "id": id, "name": name, "url": url })
+}
+
+/// Like [`update`], called by node `node` instead of the engine.
+pub(crate) fn update_on(node: impl Into<Value>, id: &str, name: &str, url: &str) -> Value {
+    let mut change = update(id, name, url);
+    change["node_id"] = node.into();
+    change
+}
+
+/// Makes server `id` the program `stdio` that node `node` starts.
+fn update_stdio(node: impl Into<Value>, id: &str, name: &str, stdio: Value) -> Value {
+    json!({ "op": "update", "id": id, "name": name, "stdio": stdio, "node_id": node.into() })
 }
 
 pub(crate) fn assign(id: &str, bots: Value) -> Value {
@@ -453,6 +471,282 @@ async fn only_active_devices_read_and_write_and_refusals_leave_no_trace() {
     let (_, fresh) = pair(&harness, Kind::Device).await;
     assert_eq!(listed(&harness, &fresh).await, expected);
     assert_eq!(stored(&pool).await.map(|(value, _)| value), Some(expected));
+    harness.finish().await;
+}
+
+/// Each edit replaces the name, the target, and the caller as a whole, as one
+/// announced write, and leaves the ID, the place, and the bots alone.
+#[tokio::test]
+async fn an_update_replaces_name_target_and_caller_in_place() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let (other, other_key) = pair(&harness, Kind::Device).await;
+    let (node, _) = pair(&harness, Kind::Node).await;
+    let bot = bot(&pool, device, "b").await;
+    let url = "https://mcp.example.com/mcp";
+    for (name, bots) in [
+        ("First", Value::Null),
+        ("Docs", json!([bot])),
+        ("Last", json!([])),
+    ] {
+        changed(&harness, &key, &add(name, url, bots)).await;
+    }
+    let listing = listed(&harness, &key).await;
+    let id = |name: &str| id_of(&listing, name);
+    let docs = id("Docs");
+    let around = |edited: Value| {
+        json!({ "servers": [
+            entry(&id("First"), "First", url, Value::Null),
+            edited,
+            entry(&id("Last"), "Last", url, json!([])),
+        ]})
+    };
+    let mut writes = vec![mcp_changed(device); 3];
+
+    let conflict = r#"{"error":"conflict"}"#;
+    let forbidden = r#"{"error":"forbidden"}"#;
+    let moved = "https://docs.example.com/v2/mcp";
+    let local = "http://127.0.0.1:3845/mcp";
+    let program = json!({ "command": "npx", "args": ["-y", "docs server"] });
+    let bots = json!([bot]);
+
+    // A trimmed new name, and one that differs from its own only in case.
+    for name in ["Guides", "GUIDES"] {
+        let change = update(&docs, &format!(" {name} "), url);
+        let listing = changed(&harness, &other_key, &change).await;
+        assert_eq!(listing, around(entry(&docs, name, url, bots.clone())));
+        writes.push(mcp_changed(other));
+    }
+    // Another server's name is taken, also with a new address.
+    for change in [
+        update(&docs, "first", url),
+        update(&docs, " LAST ", url),
+        update(&docs, "First", moved),
+    ] {
+        post(&harness, &key, &change.to_string())
+            .await
+            .assert_json(409, conflict);
+    }
+    assert_eq!(announced(&pool).await, writes);
+
+    let listing = changed(&harness, &key, &update(&docs, "GUIDES", moved)).await;
+    assert_eq!(listing, around(entry(&docs, "GUIDES", moved, bots.clone())));
+    writes.push(mcp_changed(device));
+
+    // A node needs its scopes as for a new server.
+    let to_node = update_on(node, &docs, "Local", local);
+    let to_program = update_stdio(node, &docs, "Local", program.clone());
+    for (scopes, refused) in [
+        (SHELL, vec![&to_node, &to_program]),
+        (MCP_SCOPE, vec![&to_program]),
+    ] {
+        nodes::grant(&pool, node, scopes).await.expect("grant");
+        for change in refused {
+            post(&harness, &key, &change.to_string())
+                .await
+                .assert_json(403, forbidden);
+        }
+    }
+    assert_eq!(listed(&harness, &key).await, listing);
+    assert_eq!(announced(&pool).await, writes);
+
+    let listing = changed(&harness, &key, &to_node).await;
+    assert_eq!(
+        listing,
+        around(node_entry(&docs, "Local", local, node, bots.clone()))
+    );
+    writes.push(mcp_changed(device));
+    nodes::grant(&pool, node, MCP_SCOPE | SHELL)
+        .await
+        .expect("grant mcp and shell");
+    let listing = changed(&harness, &key, &to_program).await;
+    assert_eq!(
+        listing,
+        around(json!({
+            "id": docs, "name": "Local", "stdio": program, "node_id": node, "bot_ids": bots,
+        }))
+    );
+    writes.push(mcp_changed(device));
+    // Without `node_id` the engine calls it again.
+    let listing = changed(&harness, &key, &update(&docs, "Docs", url)).await;
+    assert_eq!(listing, around(entry(&docs, "Docs", url, bots)));
+    writes.push(mcp_changed(device));
+
+    assert_eq!(listed(&harness, &other_key).await, listing);
+    assert_eq!(stored(&pool).await, Some((listing, Some(device))));
+    assert_eq!(announced(&pool).await, writes, "one event per edit");
+    harness.finish().await;
+}
+
+/// What a server is keeps its name free to change, also when it could not be
+/// registered like that any more; every other edit is checked like a new
+/// registration.
+#[tokio::test]
+async fn a_server_that_could_not_be_added_any_more_can_still_be_renamed() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let (_, key) = pair(&harness, Kind::Device).await;
+    let (node, _) = pair(&harness, Kind::Node).await;
+    nodes::grant(&pool, node, MCP_SCOPE | SHELL)
+        .await
+        .expect("grant mcp and shell");
+    let figma = "http://127.0.0.1:3845/mcp";
+    let public = "https://mcp.example.com/mcp";
+    let bare = json!({ "command": "npx" });
+    changed(&harness, &key, &add_on(node, "Figma", figma, Value::Null)).await;
+    let program = add_stdio(node, "Files", bare.clone(), Value::Null);
+    changed(&harness, &key, &program).await;
+    let listing = changed(&harness, &key, &add("Listed", public, Value::Null)).await;
+    let id = |name: &str| id_of(&listing, name);
+    let (on_node, program, engine) = (id("Figma"), id("Files"), id("Listed"));
+
+    // An address the operator has taken off the list since.
+    sqlx::query(
+        "UPDATE croffle.settings \
+         SET value = jsonb_set(value, '{servers,2,url}', to_jsonb($1::text)) WHERE key = 'mcp'",
+    )
+    .bind(figma)
+    .execute(&pool)
+    .await
+    .expect("store a URL that is not listed");
+    let renamed = changed(&harness, &key, &update(&engine, "Unlisted", figma)).await;
+    assert_eq!(
+        server(&renamed, "Unlisted"),
+        &entry(&engine, "Unlisted", figma, Value::Null)
+    );
+    post(
+        &harness,
+        &key,
+        &update(&engine, "Unlisted", "http://127.0.0.1:3846/mcp").to_string(),
+    )
+    .await
+    .assert_json(400, r#"{"error":"invalid"}"#);
+
+    // First the node loses its scopes, then it is revoked.
+    for (round, status, refusal) in [
+        ("withdrawn", 403, r#"{"error":"forbidden"}"#),
+        ("revoked", 400, r#"{"error":"invalid"}"#),
+    ] {
+        if round == "revoked" {
+            Auth::new(pool.clone())
+                .revoke(node)
+                .await
+                .expect("revoke the node");
+        } else {
+            nodes::grant(&pool, node, 0).await.expect("withdraw");
+        }
+        let names = [format!("Figma {round}"), format!("Files {round}")];
+        changed(&harness, &key, &update_on(node, &on_node, &names[0], figma)).await;
+        let change = update_stdio(node, &program, &names[1], bare.clone());
+        let listing = changed(&harness, &key, &change).await;
+        assert_eq!(
+            server(&listing, &names[0]),
+            &node_entry(&on_node, &names[0], figma, node, Value::Null)
+        );
+        assert_eq!(server(&listing, &names[1])["id"], json!(program));
+
+        let before = announced(&pool).await.len();
+        for change in [
+            update_on(node, &on_node, "Moved", "http://127.0.0.1:3846/mcp"),
+            update_stdio(node, &on_node, "Moved", bare.clone()),
+            update_stdio(node, &program, "Moved", json!({ "command": "uvx" })),
+            update_on(node, &engine, "Moved", figma),
+        ] {
+            post(&harness, &key, &change.to_string())
+                .await
+                .assert_json(status, refusal);
+        }
+        assert_eq!(listed(&harness, &key).await, listing);
+        assert_eq!(announced(&pool).await.len(), before);
+    }
+    // The engine can still take it over.
+    let listing = changed(&harness, &key, &update(&on_node, "Taken over", public)).await;
+    assert_eq!(
+        server(&listing, "Taken over"),
+        &entry(&on_node, "Taken over", public, Value::Null)
+    );
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn bad_updates_store_and_announce_nothing() {
+    let harness = Harness::start().await;
+    let pool = harness.pool.clone();
+    let (device, key) = pair(&harness, Kind::Device).await;
+    let (node, node_key) = pair(&harness, Kind::Node).await;
+    nodes::grant(&pool, node, MCP_SCOPE | SHELL)
+        .await
+        .expect("grant mcp and shell");
+    let url = "https://mcp.example.com/mcp";
+    let listing = changed(&harness, &key, &add("Docs", url, json!([]))).await;
+    let id = id_of(&listing, "Docs");
+    let program = json!({ "command": "npx" });
+    let with = |field: &str, value: Value| {
+        let mut change = update(&id, "Renamed", url);
+        change[field] = value;
+        change
+    };
+    let without = |field: &str| {
+        let mut change = update(&id, "Renamed", url);
+        change.as_object_mut().expect("object").remove(field);
+        change
+    };
+    let mut on_no_node = update_stdio(node, &id, "Renamed", program.clone());
+    on_no_node
+        .as_object_mut()
+        .expect("object")
+        .remove("node_id");
+    let mut both = update_stdio(node, &id, "Renamed", program.clone());
+    both["url"] = json!(url);
+
+    for change in [
+        without("id"),
+        without("name"),
+        // Exactly one target, and a program only on a node.
+        without("url"),
+        with("stdio", program),
+        both,
+        on_no_node,
+        with("url", Value::Null),
+        with("node_id", Value::Null),
+        with("node_id", json!(0)),
+        with("node_id", json!(device)),
+        with("node_id", json!(node + 1000)),
+        // Its bots are changed with `assign` alone.
+        with("bot_ids", Value::Null),
+        with("bot_ids", json!([])),
+        with("headers", json!({})),
+        with("id", json!("0".repeat(32))),
+        with("id", json!(id.to_uppercase())),
+        with("id", json!(1)),
+        with("name", json!("  ")),
+        with("name", json!("n".repeat(MAX_NAME + 1))),
+        with("name", json!(fake_credential())),
+        with("url", json!("")),
+        with("url", json!("http://mcp.example.com/mcp")),
+        with("url", json!("http://127.0.0.1:3845/mcp")),
+        with("url", json!("stdio://files")),
+        with("url", json!(format!("{url}/{}", fake_credential()))),
+        update_stdio(node, &id, "Renamed", json!({ "command": "npx -y" })),
+        update_stdio(
+            node,
+            &id,
+            "Renamed",
+            json!({ "command": "npx", "args": ["--token", "ab"] }),
+        ),
+    ] {
+        let response = post(&harness, &key, &change.to_string()).await;
+        assert_eq!(response.status, 400, "{change}: {response:?}");
+        response.assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    let valid = update(&id, "Renamed", url).to_string();
+    post(&harness, &node_key, &valid)
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+
+    assert_eq!(stored(&pool).await, Some((listing, Some(device))));
+    assert_eq!(announced(&pool).await, [mcp_changed(device)]);
     harness.finish().await;
 }
 

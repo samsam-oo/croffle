@@ -70,20 +70,21 @@
 //! URL) live only in this process, keyed by the SHA-256 digest of their
 //! state, at most one per server, for [`FLOW_LIFETIME`]. PostgreSQL holds
 //! only `croffle.mcp_oauth_pending` (server, state digest, starting device,
-//! expiry), so a cancel, a disconnect, a new start, a server removal, or a
-//! device revocation (which cascades) ends a flow even while its code
-//! exchange is on the network: the grant is saved only if, under
-//! [`settings::lock_mcp`], that row still exists and is deleted in the
-//! same transaction. No lock is held across a network request. A saved
-//! grant or a disconnect appends the `settings_changed` event `mcp`.
+//! expiry), so a cancel, a disconnect, a new start, a server removal, a
+//! change of its URL or caller, or a device revocation (which cascades) ends
+//! a flow even while its code exchange is on the network: the grant is saved
+//! only if, under [`settings::lock_mcp`], that row still exists and is
+//! deleted in the same transaction. No lock is held across a network
+//! request. A saved grant or a disconnect appends the `settings_changed`
+//! event `mcp`.
 //!
 //! A start through [`post_with_completion`] also tells its caller, once, how
 //! exactly that flow ended: `true` only after the transaction that saved its
 //! grant committed, `false` when it failed or expired, and a closed channel
-//! when it was cancelled, replaced, disconnected, or its server removed
-//! before that commit; whatever comes after it changes nothing. Expiry is
-//! noticed at the next use of [`Flows`], so a caller bounds its wait by
-//! [`COMPLETION_LIFETIME`] itself.
+//! when it was cancelled, replaced, disconnected, or its server removed or
+//! given another URL or caller before that commit; whatever comes after it
+//! changes nothing. Expiry is noticed at the next use of [`Flows`], so a
+//! caller bounds its wait by [`COMPLETION_LIFETIME`] itself.
 
 pub(crate) mod provider;
 pub(crate) mod store;
@@ -827,8 +828,9 @@ async fn finish(
 /// Exchanges the code of a claimed flow that is still current and saves
 /// the grant, ending the flow's row in the same transaction, which is
 /// returned uncommitted and holding the MCP lock; a refusal only ends the
-/// row. A flow that was cancelled, replaced, disconnected, removed, or whose
-/// device was revoked meanwhile saves nothing.
+/// row. A flow that was cancelled, replaced, disconnected, or whose server
+/// was removed or given another URL or caller, or whose device was revoked
+/// meanwhile saves nothing.
 async fn save(
     state: &AppState,
     hash: &[u8; 32],

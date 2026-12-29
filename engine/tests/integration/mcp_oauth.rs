@@ -6,10 +6,10 @@
 //! registration of a public client or an explicit client ID, PKCE `S256`,
 //! the RFC 8707 `resource`, the per-flow cookie and one-time state,
 //! denial, cancellation, replacement, replay, revoked devices, and server
-//! removal. The native app's flow, whose loopback callback the app relays
-//! as its device, and which never mixes with a browser's. Either one that
-//! the agent asked for with `/manage`, whose call waits for the end of
-//! exactly that flow and then goes on in the same turn, unless the turn
+//! edits and removal. The native app's flow, whose loopback callback the
+//! app relays as its device, and which never mixes with a browser's. Either
+//! one that the agent asked for with `/manage`, whose call waits for the end
+//! of exactly that flow and then goes on in the same turn, unless the turn
 //! ended before. A connected server's bearer reaches only its own
 //! registration and the bots it is assigned to, is refreshed near expiry
 //! and after a `401`, which never replays the request, and falls back to
@@ -45,7 +45,7 @@ use sha2::{Digest, Sha256};
 use super::manage_tools::{Asked, caused, permit};
 use super::mcp_tools::{CHILD_WAIT, ENDPOINTS, SESSION, Turn, ask, call, register, spawn, tools};
 use super::*;
-use crate::mcp::{add_on, add_stdio, assign, changed, id_of, remove};
+use crate::mcp::{add_on, add_stdio, assign, changed, id_of, remove, update, update_on};
 use crate::support::{RawResponse, send_raw};
 
 /// The engine's key variable: 64 hexadecimal digits.
@@ -133,6 +133,8 @@ struct Mocks {
     expires_in: Option<i64>,
     /// Answers the next `tools/call` with `401` and revokes its token.
     reject_call: bool,
+    /// Keeps the answer of every `tools/call` back while set.
+    hold_calls: bool,
 }
 
 #[derive(Clone)]
@@ -232,7 +234,8 @@ fn challenge_of(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-/// Every request to the mocks.
+/// Every request to the mocks. The answer of a `tools/call` waits while they
+/// hold those.
 async fn serve(
     State(mock): State<Mock>,
     method: Method,
@@ -240,9 +243,19 @@ async fn serve(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let called =
+        serde_json::from_slice(&body).is_ok_and(|message: Value| message["method"] == "tools/call");
+    let response = answer(&mock, &method, &uri, &headers, &body);
+    while called && mock.lock().hold_calls {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    response
+}
+
+fn answer(mock: &Mock, method: &Method, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> Response {
     let path = uri.path().to_owned();
     let query = uri.query().unwrap_or_default().to_owned();
-    let text = String::from_utf8_lossy(&body).into_owned();
+    let text = String::from_utf8_lossy(body).into_owned();
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -281,6 +294,9 @@ async fn serve(
             }
             if order["reject_call"] == true {
                 mocks.reject_call = true;
+            }
+            if let Some(hold) = order["hold_calls"].as_bool() {
+                mocks.hold_calls = hold;
             }
             if order["revoke"] == true {
                 mocks.access.clear();
@@ -2558,6 +2574,147 @@ async fn finish_clean(setup: Setup, api: &Api, secrets: &HashMap<String, String>
         assert_secret_free(&file.display().to_string(), &text, secrets);
     }
     setup.harness.finish().await;
+}
+
+/// A sign-in, saved or under way, belongs to the address and the caller it was
+/// made for: a new name keeps it, anything else forgets it for good, whatever
+/// is still on its way, and nothing a turn read at the old address is used for
+/// the new one.
+async fn edit_rules(base: &str) {
+    let setup = start().await;
+    let api = Api::new(setup.harness.addr(), base);
+    let key = &setup.device.key;
+    let main = Turn::main(&setup);
+    setup.store_approvals(main.bot, &[]).await;
+    let (mcp_url, alt_url) = (format!("{base}/mcp"), format!("{base}/alt"));
+    let id = register(&setup, "Locked", &mcp_url, Value::Null).await;
+    let state =
+        |status: &str, pending: bool| json!({ "id": id, "status": status, "pending": pending });
+    let edit = async |change: Value| {
+        let before = mcp_announcements(setup.pool()).await;
+        changed(&setup.harness, key, &change).await;
+        assert_eq!(mcp_announcements(setup.pool()).await, before + 1);
+    };
+    let hi = json!({ "text": "hi" });
+    let echo_call = call(&id, "echo", &hi);
+    let search = json!({ "op": "tools", "id": id, "query": "echo" });
+
+    // Signed in, with another sign-in under way: both outlive a new name.
+    let flow = api.start(key, &id, None, None).await;
+    assert_eq!(api.connect(&flow).await, CONNECTED);
+    let flow = api.start(key, &id, None, None).await;
+    let grants = grant_files();
+    assert_eq!(grants.len(), 1);
+    edit(update(&id, "Renamed", &mcp_url)).await;
+    assert_eq!(api.server(key, &id).await, state("connected", true));
+    assert_eq!(grant_files(), grants);
+    assert_eq!(
+        ask(&setup, main, &echo_call).await,
+        Ok(echo(&hi, "access-1"))
+    );
+    assert_eq!(api.connect(&flow).await, CONNECTED);
+    assert_eq!(
+        ask(&setup, main, &echo_call).await,
+        Ok(echo(&hi, "access-2"))
+    );
+
+    // Another address ends both. The turn reads the tools there anew, and
+    // without the token.
+    let from = api.hits().await;
+    assert!(ask(&setup, main, &search).await.is_ok());
+    assert!(ask(&setup, main, &search).await.is_ok());
+    assert_eq!(
+        mcp_calls(&api.since(from).await, "/mcp"),
+        session("tools/list", "access-2"),
+        "read once"
+    );
+    let flow = api.start(key, &id, None, None).await;
+    let query = api.approve(&flow).await;
+    edit(update(&id, "Renamed", &alt_url)).await;
+    assert_eq!(api.server(key, &id).await, state("none", false));
+    assert_eq!(api.outcome(key, &id).await, Value::Null);
+    assert!(grant_files().is_empty(), "{:?}", grant_files());
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM croffle.mcp_oauth_grants) \
+         + (SELECT count(*) FROM croffle.mcp_oauth_pending)",
+    )
+    .fetch_one(setup.pool())
+    .await
+    .expect("count grants and flows");
+    assert_eq!(rows, 0);
+    let from = api.hits().await;
+    assert_eq!(api.callback(&query, Some(&flow.cookie)).await, FAILED);
+    assert_eq!(api.server(key, &id).await, state("none", false));
+    assert!(ask(&setup, main, &search).await.is_ok());
+    let hits = api.since(from).await;
+    assert!(token_requests(&hits).is_empty());
+    assert!(mcp_calls(&hits, "/mcp").is_empty());
+    assert_eq!(mcp_calls(&hits, "/alt"), session("tools/list", "none"));
+
+    // An answer that comes from the old address after the edit, refusing its
+    // token, is not taken for one about the new sign-in.
+    edit(update(&id, "Renamed", &mcp_url)).await;
+    let flow = api.start(key, &id, None, None).await;
+    assert_eq!(api.connect(&flow).await, CONNECTED);
+    api.control(json!({ "reject_call": true, "hold_calls": true }))
+        .await;
+    let from = api.hits().await;
+    let late = spawn(&setup, main, &echo_call);
+    let sent = async {
+        while !api
+            .since(from)
+            .await
+            .iter()
+            .any(|hit| hit["rpc"] == "tools/call")
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(CHILD_WAIT, sent)
+        .await
+        .expect("the call reaches the old address");
+    edit(update(&id, "Renamed", &alt_url)).await;
+    let flow = api.start(key, &id, Some(PUBLIC_CLIENT), None).await;
+    assert_eq!(api.connect(&flow).await, CONNECTED);
+    api.control(json!({ "hold_calls": false })).await;
+    assert_eq!(finished(late).await, Err(Fault::Unauthorized));
+    assert_eq!(api.server(key, &id).await, state("connected", false));
+    assert_eq!(
+        ask(&setup, main, &echo_call).await,
+        Ok(echo(&hi, "access-4"))
+    );
+
+    // So does another caller, though the address stays.
+    nodes::grant(setup.pool(), setup.node.id, MCP)
+        .await
+        .expect("grant mcp");
+    edit(update_on(setup.node.id, &id, "Renamed", &alt_url)).await;
+    assert_eq!(api.server(key, &id).await, state("none", false));
+    assert!(grant_files().is_empty(), "{:?}", grant_files());
+    edit(update(&id, "Renamed", &alt_url)).await;
+    assert_eq!(api.server(key, &id).await, state("none", false));
+
+    let (_, secrets) = api.seen().await;
+    finish_clean(setup, &api, &secrets).await;
+}
+
+#[tokio::test]
+async fn an_edited_server_keeps_its_sign_in_only_with_its_address_and_caller() {
+    if let Ok(base) = std::env::var(CHILD_BASE) {
+        return edit_rules(&base).await;
+    }
+    let (mock, server, base) = mocks().await;
+    let output = in_child(
+        "an_edited_server_keeps_its_sign_in_only_with_its_address_and_caller",
+        &[
+            (ENDPOINTS, Some(&listed(&base))),
+            (KEY, Some(&fresh_key())),
+            (CHILD_BASE, Some(&base)),
+        ],
+    )
+    .await;
+    assert_secret_free("the engine's output", &output, &secret_map(&mock));
+    server.stop().await;
 }
 
 /// A connected grant is the bearer of its own registration for the bots it

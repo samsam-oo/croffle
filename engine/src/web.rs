@@ -528,7 +528,7 @@ fn is_settings_item(section: &str, item: &str) -> bool {
                     )
                 )
         }
-        ("mcp", _) => is_hex_id(id) && matches!(view, None | Some("access" | "signin")),
+        ("mcp", _) => is_hex_id(id) && matches!(view, None | Some("access" | "signin" | "edit")),
         ("integrations", _) => {
             id.strip_prefix("app_").is_some_and(is_hex_id)
                 && matches!(view, None | Some("access" | "edit"))
@@ -951,6 +951,7 @@ mod tests {
             format!("mcp/{HEX}"),
             format!("mcp/{HEX}/access"),
             format!("mcp/{HEX}/signin"),
+            format!("mcp/{HEX}/edit"),
             format!("integrations/app_{HEX}"),
             format!("integrations/app_{HEX}/access"),
             format!("integrations/app_{HEX}/edit"),
@@ -1040,7 +1041,7 @@ mod tests {
             format!("mcp/{short}"),
             format!("mcp/{upper}"),
             format!("mcp/{HEX}/"),
-            format!("mcp/{HEX}/edit"),
+            format!("mcp/{HEX}/edit/"),
             format!("mcp/{HEX}/access/"),
             "integrations/new".to_owned(),
             format!("integrations/{HEX}"),

@@ -1,12 +1,18 @@
 import { Check, TriangleAlert } from "lucide-react";
-import { useId, useMemo, useRef, useState, type SubmitEvent } from "react";
+import {
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type SubmitEvent,
+} from "react";
 
 import {
   Button,
   Checkbox,
   DialogClose,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -330,83 +336,110 @@ function SelectField({
   );
 }
 
-interface AddServerProps {
+/** What the form of a server says about how it is reached, as typed. */
+export interface Connection {
+  /** The node that calls it; undefined for the engine. */
+  readonly nodeId: number | undefined;
+  /** Counts only for a node. */
+  readonly transport: Transport;
+  readonly url: string;
+  readonly command: string;
+  /** One per line. */
+  readonly args: string;
+}
+
+const NO_CONNECTION: Connection = {
+  nodeId: undefined,
+  transport: "http",
+  url: "",
+  command: "",
+  args: "",
+};
+
+/** How a registered server is reached, as its form shows it. */
+function connectionOf({ nodeId, url, stdio }: api.McpServer): Connection {
+  return {
+    nodeId,
+    transport: stdio === undefined ? "http" : "stdio",
+    url: url ?? "",
+    command: stdio?.command ?? "",
+    args: stdio?.args.join("\n") ?? "",
+  };
+}
+
+/** The target typed, not checked yet; the arguments `stored` has stay exact. */
+function targetIn(
+  { nodeId, transport, url, command, args }: Connection,
+  stored: api.McpServer | undefined,
+): api.Target {
+  if (nodeId === undefined || transport === "http") return url.trim();
+  const kept = stored?.stdio?.args;
+  return {
+    command: command.trim(),
+    args: kept?.join("\n") === args ? kept : api.splitArgs(args),
+  };
+}
+
+/** Whether `connection` still reaches `server` as it is registered. */
+function isStored(connection: Connection, server: api.McpServer): boolean {
+  return api.isAt(server, targetIn(connection, server), connection.nodeId);
+}
+
+interface ServerFormProps {
   /** The paired nodes, any of which may call the server once it offers MCP. */
   readonly nodes: readonly NodeInfo[];
-  readonly bots: readonly Bot[];
-  readonly labels: ReadonlyMap<number, string>;
-  readonly botId: number | undefined;
   readonly servers: readonly api.McpServer[];
-  /** The registration runs: the form waits. */
+  /** The registered server that the form changes; undefined for a new one. */
+  readonly stored?: api.McpServer;
+  readonly name: string;
+  readonly connection: Connection;
+  /** The form is being sent: it waits. */
   readonly busy: boolean;
-  /** Why the engine refused the registration, if it did. */
-  readonly failure: string | null;
+  readonly onName: (name: string) => void;
+  readonly onConnection: (connection: Connection) => void;
   /**
    * `target` is the server's URL, or the command that runs it on `nodeId`,
    * the node that calls it; undefined for the engine.
    */
-  readonly onAdd: (
+  readonly onSubmit: (
     name: string,
-    target: string | api.StdioCommand,
-    access: api.Access,
+    target: api.Target,
     nodeId: number | undefined,
   ) => void;
+  /**
+   * What follows the fields, with the submit button. `blocked` tells that the
+   * chosen node may not run what was entered, `moved` that the target or the
+   * caller is not the `stored` one.
+   */
+  readonly children: (state: {
+    readonly blocked: boolean;
+    readonly moved: boolean;
+  }) => ReactNode;
 }
 
 /**
- * The panel of the "Add MCP server" dialog; its parent owns the `Dialog`,
- * which Cancel, Escape and the close button dismiss. Every opening starts
- * with an empty form. React bubbles its keys through the portal to the
- * Settings window, whose shortcuts (Ctrl/Cmd+F) would leave the page under
- * the dialog, so they stop here; Radix hears Escape on the document first.
+ * The fields of a server, new or `stored`: a name, who connects to it (the
+ * engine or a node), and its endpoint. A node reaches an HTTP endpoint, or
+ * runs a stdio server from a command entered here, which waits while the node
+ * lacks Shell. A node that cannot connect now is listed with the reason. Only
+ * what the form shows is ever sent. The submit button (or Enter in a one-line
+ * field) checks and sends it; a refused field takes the focus. How a `stored`
+ * server is reached is neither checked nor respelled until it is changed, so
+ * it can be renamed whatever its node or the rules for a new one say.
  */
-export function AddServer(props: AddServerProps) {
-  return (
-    <DialogContent
-      onKeyDown={(event) => {
-        event.stopPropagation();
-      }}
-      className="mcp-dialog-width gap-3 overflow-clip p-4"
-    >
-      <DialogHeader className="gap-0.5">
-        <DialogTitle>Add MCP server</DialogTitle>
-        <DialogDescription>
-          Only bot access can be changed later.
-        </DialogDescription>
-      </DialogHeader>
-      <AddServerForm {...props} />
-    </DialogContent>
-  );
-}
-
-/**
- * A new server: a name, who connects to it (the engine unless a node is
- * chosen), its endpoint, and its bots, the chat's bot checked by default and
- * never every bot unless chosen. A node reaches an HTTP endpoint, or runs a
- * stdio server from a command entered here, which waits while the node lacks
- * Shell. A node that cannot connect now is listed with the reason. Only what
- * the form shows is ever sent. "Add server" (or Enter in a one-line field)
- * registers it; a refused field takes the focus.
- */
-function AddServerForm({
+function ServerForm({
   nodes,
-  bots,
-  labels,
-  botId,
   servers,
+  stored,
+  name,
+  connection,
   busy,
-  failure,
-  onAdd,
-}: AddServerProps) {
-  const [name, setName] = useState("");
-  const [nodeId, setNodeId] = useState<number | undefined>(undefined);
-  const [transport, setTransport] = useState<Transport>("http");
-  const [url, setUrl] = useState("");
-  const [command, setCommand] = useState("");
-  const [args, setArgs] = useState("");
-  const [access, setAccess] = useState<api.Access>(() =>
-    botId !== undefined && bots.some((bot) => bot.id === botId) ? [botId] : [],
-  );
+  onName,
+  onConnection,
+  onSubmit,
+  children,
+}: ServerFormProps) {
+  const { nodeId, transport, url, command, args } = connection;
   const [problem, setProblem] = useState<{
     readonly field: "name" | "url" | "command" | "args";
     readonly text: string;
@@ -419,12 +452,18 @@ function AddServerForm({
 
   const nodeNames = useMemo(() => displayLabels(nodes, nodeLabel), [nodes]);
   const chosenNode = nodes.find((node) => node.id === nodeId);
+  const missingNodes = [...new Set([stored?.nodeId, nodeId])]
+    .filter((id) => id !== undefined)
+    .filter((id) => nodes.every((node) => node.id !== id));
+  const moved = stored === undefined || !isStored(connection, stored);
   // The chosen node may go offline or lose MCP while the form is open.
   const nodeText =
-    nodeId === undefined ? null : (nodeTrouble(chosenNode)?.text ?? null);
+    nodeId === undefined || !moved
+      ? null
+      : (nodeTrouble(chosenNode)?.text ?? null);
   const stdio = nodeId !== undefined && transport === "stdio";
   // It may lose Shell too: a command typed before stays, but cannot be sent.
-  const needsShell = stdio && shellTrouble(chosenNode) !== null;
+  const blocked = stdio && moved && shellTrouble(chosenNode) !== null;
   let nodeHelp: string | undefined;
   if (nodes.length === 0) {
     nodeHelp =
@@ -434,15 +473,22 @@ function AddServerForm({
       "To connect from a node, it must be online with MCP allowed in Nodes.";
   }
 
+  const change = (next: Partial<Connection>) => {
+    setProblem(null);
+    onConnection({ ...connection, ...next });
+  };
+
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (busy || needsShell) return;
+    if (busy || blocked) return;
     const trimmed = name.trim();
-    const endpoint = url.trim();
     const lower = trimmed.toLowerCase();
     const nameText =
       api.nameProblem(trimmed) ??
-      (servers.some((server) => server.name.toLowerCase() === lower)
+      (servers.some(
+        (server) =>
+          server.id !== stored?.id && server.name.toLowerCase() === lower,
+      )
         ? "Another server already has this name."
         : null);
     if (nameText !== null) {
@@ -450,51 +496,42 @@ function AddServerForm({
       nameField.current?.focus();
       return;
     }
+    if (!moved) {
+      onSubmit(trimmed, api.targetOf(stored), stored.nodeId);
+      return;
+    }
     if (nodeText !== null) {
       nodeField.current?.focus();
       return;
     }
-    let target: string | api.StdioCommand;
-    if (stdio) {
-      const program = command.trim();
-      const programText = api.commandProblem(program);
-      if (programText !== null) {
-        setProblem({ field: "command", text: programText });
-        commandField.current?.focus();
-        return;
-      }
-      const list = api.splitArgs(args);
-      const argsText = api.argsProblem(program, list);
-      if (argsText !== null) {
-        setProblem({ field: "args", text: argsText });
-        argsField.current?.focus();
-        return;
-      }
-      target = { command: program, args: list };
-    } else {
+    let target = targetIn(connection, stored);
+    if (typeof target === "string") {
       const urlText =
         nodeId === undefined
-          ? api.urlProblem(endpoint)
-          : api.nodeUrlProblem(endpoint);
+          ? api.urlProblem(target)
+          : api.nodeUrlProblem(target);
       if (urlText !== null) {
         setProblem({ field: "url", text: urlText });
         urlField.current?.focus();
         return;
       }
       // A node takes its endpoints only in their canonical spelling.
-      target = nodeId === undefined ? endpoint : new URL(endpoint).href;
+      if (nodeId !== undefined) target = new URL(target).href;
+    } else {
+      const programText = api.commandProblem(target.command);
+      if (programText !== null) {
+        setProblem({ field: "command", text: programText });
+        commandField.current?.focus();
+        return;
+      }
+      const argsText = api.argsProblem(target.command, target.args);
+      if (argsText !== null) {
+        setProblem({ field: "args", text: argsText });
+        argsField.current?.focus();
+        return;
+      }
     }
-    onAdd(
-      trimmed,
-      target,
-      access === null
-        ? null
-        : bots
-            .map((bot) => bot.id)
-            .filter((id) => access.includes(id))
-            .sort((a, b) => a - b),
-      nodeId,
-    );
+    onSubmit(trimmed, target, nodeId);
   };
 
   return (
@@ -515,8 +552,8 @@ function AddServerForm({
         enterKeyHint="next"
         readOnly={busy}
         onChange={(event) => {
-          setName(event.target.value);
           setProblem(null);
+          onName(event.target.value);
         }}
       />
       <SelectField
@@ -534,19 +571,24 @@ function AddServerForm({
             return {
               value: node.id,
               label: trouble === null ? label : `${label} · ${trouble.state}`,
-              disabled: trouble !== null,
+              // The way back to the node that calls it stays open.
+              disabled: trouble !== null && node.id !== stored?.nodeId,
             };
           }),
-          ...(nodeId !== undefined && chosenNode === undefined
-            ? [{ value: nodeId, label: MISSING_NODE, disabled: true }]
-            : []),
+          ...missingNodes.map((id) => ({
+            value: id,
+            label: MISSING_NODE,
+            disabled: id !== stored?.nodeId,
+          })),
         ]}
         onValueChange={(value) => {
-          setNodeId(value === "" ? undefined : Number(value));
+          const next = value === "" ? undefined : Number(value);
           // What one computer runs is not meant for another.
-          setCommand("");
-          setArgs("");
-          setProblem(null);
+          const own =
+            stored !== undefined && next === stored.nodeId
+              ? connectionOf(stored)
+              : NO_CONNECTION;
+          change({ nodeId: next, command: own.command, args: own.args });
         }}
       />
       {nodeId === undefined ? null : (
@@ -556,8 +598,7 @@ function AddServerForm({
           chosen={transport}
           disabled={busy}
           onChoice={(choice) => {
-            setTransport(choice);
-            setProblem(null);
+            change({ transport: choice });
           }}
         />
       )}
@@ -575,11 +616,10 @@ function AddServerForm({
             autoCorrect="off"
             spellCheck={false}
             enterKeyHint="next"
-            disabled={needsShell}
+            disabled={blocked && stored === undefined}
             readOnly={busy}
             onChange={(event) => {
-              setCommand(event.target.value);
-              setProblem(null);
+              change({ command: event.target.value });
             }}
           />
           <ArgumentsField
@@ -592,14 +632,13 @@ function AddServerForm({
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
-            disabled={needsShell}
+            disabled={blocked && stored === undefined}
             readOnly={busy}
             onChange={(event) => {
-              setArgs(event.target.value);
-              setProblem(null);
+              change({ args: event.target.value });
             }}
           />
-          {needsShell ? (
+          {blocked ? (
             <p role="status" className="text-xs text-warning">
               Enable Shell for this node in Settings → Nodes.
             </p>
@@ -642,46 +681,268 @@ function AddServerForm({
           enterKeyHint="go"
           readOnly={busy}
           onChange={(event) => {
-            setUrl(event.target.value);
-            setProblem(null);
+            change({ url: event.target.value });
           }}
         />
       )}
-      <div className="flex flex-col gap-1">
-        <span className="text-sm font-medium text-foreground">Bot access</span>
-        <AccessFields
-          selectLabel="Access"
-          listLabel="Bots"
-          access={access}
-          bots={bots}
-          labels={labels}
-          disabled={busy}
-          onChange={setAccess}
-        />
-      </div>
-      {/* Stays in reach at the bottom while a long form scrolls. It stops at
+      {children({ blocked, moved })}
+    </form>
+  );
+}
+
+/** What was typed over a registered server's own values; null for nothing. */
+export interface ServerDraft {
+  readonly name: string | null;
+  /** Kept as a whole: its parts only make sense together. */
+  readonly connection: Connection | null;
+}
+
+export const NO_SERVER_DRAFT: ServerDraft = { name: null, connection: null };
+
+/**
+ * What stays of `draft` once `before` became `server`, also on another
+ * device: only what differs from both, so untouched fields show the new
+ * values.
+ */
+export function rebased(
+  draft: ServerDraft,
+  before: api.McpServer,
+  server: api.McpServer,
+): ServerDraft {
+  const { name, connection } = draft;
+  const typed = name?.trim();
+  return {
+    name: typed === before.name || typed === server.name ? null : name,
+    connection:
+      connection === null ||
+      isStored(connection, before) ||
+      isStored(connection, server)
+        ? null
+        : connection,
+  };
+}
+
+/**
+ * Changes a registered server's name, caller, and target; its bots have a
+ * section of their own. What was typed is the parent's, so that it outlives a
+ * refusal and a turned phone.
+ */
+export function EditServer({
+  nodes,
+  servers,
+  server,
+  draft,
+  signedIn,
+  locked,
+  saving,
+  saved,
+  onDraft,
+  onSave,
+}: {
+  readonly nodes: readonly NodeInfo[];
+  readonly servers: readonly api.McpServer[];
+  readonly server: api.McpServer;
+  readonly draft: ServerDraft;
+  /** A sign-in is stored or runs, which another target or caller ends. */
+  readonly signedIn: boolean;
+  /** Another request runs: nothing can be saved now. */
+  readonly locked: boolean;
+  /** This form is being saved. */
+  readonly saving: boolean;
+  /** The last change was saved. */
+  readonly saved: boolean;
+  readonly onDraft: (draft: ServerDraft) => void;
+  readonly onSave: ServerFormProps["onSubmit"];
+}) {
+  const name = draft.name ?? server.name;
+  const connection = draft.connection ?? connectionOf(server);
+  return (
+    <ServerForm
+      nodes={nodes}
+      servers={servers}
+      stored={server}
+      name={name}
+      connection={connection}
+      busy={saving}
+      onName={(next) => {
+        onDraft({ ...draft, name: next });
+      }}
+      onConnection={(next) => {
+        onDraft({ ...draft, connection: next });
+      }}
+      onSubmit={onSave}
+    >
+      {({ blocked, moved }) => {
+        const changed = moved || name.trim() !== server.name;
+        let status = "";
+        if (saving) status = "Saving…";
+        else if (saved && !changed) status = "Saved.";
+        return (
+          <>
+            {signedIn && moved ? (
+              <p
+                role="status"
+                className="flex items-start gap-2 text-xs text-warning"
+              >
+                <TriangleAlert aria-hidden="true" className="size-4 shrink-0" />
+                <span>Saving this ends the server’s sign-in.</span>
+              </p>
+            ) : null}
+            <div
+              className="
+                flex flex-col gap-2
+                sm:flex-row sm:items-center
+              "
+            >
+              <Button
+                type="submit"
+                size="sm"
+                disabled={!changed || blocked || locked}
+              >
+                Save
+              </Button>
+              <p
+                role="status"
+                className="
+                  text-xs text-muted-foreground
+                  empty:-mt-2
+                "
+              >
+                {status}
+              </p>
+            </div>
+          </>
+        );
+      }}
+    </ServerForm>
+  );
+}
+
+interface AddServerProps extends Pick<ServerFormProps, "nodes" | "servers"> {
+  readonly bots: readonly Bot[];
+  readonly labels: ReadonlyMap<number, string>;
+  readonly botId: number | undefined;
+  /** The registration runs: the form waits. */
+  readonly busy: boolean;
+  /** Why the engine refused the registration, if it did. */
+  readonly failure: string | null;
+  readonly onAdd: (
+    name: string,
+    target: api.Target,
+    access: api.Access,
+    nodeId: number | undefined,
+  ) => void;
+}
+
+/**
+ * The panel of the "Add MCP server" dialog; its parent owns the `Dialog`,
+ * which Cancel, Escape and the close button dismiss. Every opening starts
+ * with an empty form. React bubbles its keys through the portal to the
+ * Settings window, whose shortcuts (Ctrl/Cmd+F) would leave the page under
+ * the dialog, so they stop here; Radix hears Escape on the document first.
+ */
+export function AddServer(props: AddServerProps) {
+  return (
+    <DialogContent
+      aria-describedby={undefined}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+      }}
+      className="mcp-dialog-width gap-3 overflow-clip p-4"
+    >
+      <DialogHeader>
+        <DialogTitle>Add MCP server</DialogTitle>
+      </DialogHeader>
+      <AddServerForm {...props} />
+    </DialogContent>
+  );
+}
+
+/**
+ * A new server: its fields, called by the engine unless a node is chosen, and
+ * its bots, the chat's bot checked by default and never every bot unless
+ * chosen.
+ */
+function AddServerForm({
+  nodes,
+  bots,
+  labels,
+  botId,
+  servers,
+  busy,
+  failure,
+  onAdd,
+}: AddServerProps) {
+  const [name, setName] = useState("");
+  const [connection, setConnection] = useState(NO_CONNECTION);
+  const [access, setAccess] = useState<api.Access>(() =>
+    botId !== undefined && bots.some((bot) => bot.id === botId) ? [botId] : [],
+  );
+
+  return (
+    <ServerForm
+      nodes={nodes}
+      servers={servers}
+      name={name}
+      connection={connection}
+      busy={busy}
+      onName={setName}
+      onConnection={setConnection}
+      onSubmit={(trimmed, target, nodeId) => {
+        onAdd(
+          trimmed,
+          target,
+          access === null
+            ? null
+            : bots
+                .map((bot) => bot.id)
+                .filter((id) => access.includes(id))
+                .sort((a, b) => a - b),
+          nodeId,
+        );
+      }}
+    >
+      {({ blocked }) => (
+        <>
+          <div className="flex flex-col gap-1">
+            <span className="text-sm font-medium text-foreground">
+              Bot access
+            </span>
+            <AccessFields
+              selectLabel="Access"
+              listLabel="Bots"
+              access={access}
+              bots={bots}
+              labels={labels}
+              disabled={busy}
+              onChange={setAccess}
+            />
+          </div>
+          {/* Stays in reach at the bottom while a long form scrolls. It stops at
           the overlay's bottom padding, so its fill goes on below it, over
           the form there; the dialog clips that at its own end. */}
-      <div
-        className="
-          sticky bottom-0 z-sticky -mx-4 -mb-4 flex flex-col gap-2
-          bg-surface-raised px-4 py-3
-          after:absolute after:inset-x-0 after:-bottom-10 after:h-10
-          after:bg-surface-raised
-        "
-      >
-        <Problem>{failure}</Problem>
-        <DialogFooter className="flex-row justify-end">
-          <DialogClose asChild>
-            <Button variant="secondary" size="sm">
-              Cancel
-            </Button>
-          </DialogClose>
-          <Button type="submit" size="sm" disabled={busy || needsShell}>
-            Add server
-          </Button>
-        </DialogFooter>
-      </div>
-    </form>
+          <div
+            className="
+              sticky bottom-0 z-sticky -mx-4 -mb-4 flex flex-col gap-2
+              bg-surface-raised px-4 py-3
+              after:absolute after:inset-x-0 after:-bottom-10 after:h-10
+              after:bg-surface-raised
+            "
+          >
+            <Problem>{failure}</Problem>
+            <DialogFooter className="flex-row justify-end">
+              <DialogClose asChild>
+                <Button variant="secondary" size="sm">
+                  Cancel
+                </Button>
+              </DialogClose>
+              <Button type="submit" size="sm" disabled={busy || blocked}>
+                Add server
+              </Button>
+            </DialogFooter>
+          </div>
+        </>
+      )}
+    </ServerForm>
   );
 }

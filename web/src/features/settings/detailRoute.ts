@@ -50,7 +50,7 @@ const SHAPES: ReadonlyMap<string, DetailShape> = new Map<string, DetailShape>([
     "mcp",
     {
       isId: isHex,
-      views: ["access", "signin"],
+      views: ["access", "signin", "edit"],
       defaultView: "access",
       newViews: [],
     },

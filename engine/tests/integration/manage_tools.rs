@@ -14,7 +14,7 @@
 //! [`Setup`].
 
 use super::*;
-use crate::mcp::{add, add_on, add_stdio, assign, id_of, remove};
+use crate::mcp::{add, add_on, add_stdio, assign, id_of, remove, update, update_on};
 use crate::support::{self, RawResponse};
 
 const MANAGE: &str = "/api/manage";
@@ -525,7 +525,7 @@ async fn new_discord_and_slack_saves_review_the_open_answer_defaults() {
 }
 
 #[tokio::test]
-async fn mcp_servers_are_added_assigned_and_removed_once_approved() {
+async fn mcp_servers_are_added_edited_assigned_and_removed_once_approved() {
     let setup = permitted().await;
     setup.store_approvals(setup.bot, &["mcp_setup"]).await;
     let (alpha, ..) = setup.chat_of("alpha").await;
@@ -541,9 +541,12 @@ async fn mcp_servers_are_added_assigned_and_removed_once_approved() {
 
     let (_, added) = asked.approve(&setup).await;
     let id = id_of(&read(&setup, "/api/mcp").await, "Private notes");
-    let stored = |bots: Value| json!({ "servers": [{ "id": id, "name": "Private notes", "url": URL, "bot_ids": bots }] });
+    let stored = |name: &str, url: &str, bots: Value| json!({ "servers": [{ "id": id, "name": name, "url": url, "bot_ids": bots }] });
     assert_eq!(added, json!({ "ok": true, "id": id }));
-    assert_eq!(read(&setup, "/api/mcp").await, stored(json!([setup.bot])));
+    assert_eq!(
+        read(&setup, "/api/mcp").await,
+        stored("Private notes", URL, json!([setup.bot]))
+    );
     // The turn that asked has the server at once.
     let used = json!({ "servers": [{ "id": id, "name": "Private notes" }] });
     assert_eq!(
@@ -551,23 +554,37 @@ async fn mcp_servers_are_added_assigned_and_removed_once_approved() {
         Ok(used.to_string())
     );
 
+    let moved = "https://notes.example.com/mcp";
+    let edited = run(&setup, &change(update(&id, "Secret plans", moved))).await;
+    assert_eq!(edited, json!({ "ok": true }));
+    assert_eq!(
+        read(&setup, "/api/mcp").await,
+        stored("Secret plans", moved, json!([setup.bot]))
+    );
+
     let assigned = run(&setup, &change(assign(&id, json!([alpha])))).await;
     assert_eq!(assigned, json!({ "ok": true }));
     let listed = run(&setup, &json!({ "op": "mcp" })).await;
-    assert_eq!(listed, stored(json!([alpha])));
+    assert_eq!(listed, stored("Secret plans", moved, json!([alpha])));
     assert_eq!(read(&setup, "/api/mcp").await, listed);
 
     let removed = run(&setup, &change(remove(&id))).await;
     assert_eq!(removed, json!({ "ok": true }));
     assert_eq!(read(&setup, "/api/mcp").await, json!({ "servers": [] }));
 
-    for detail in ["Private notes", "mcp.example.com", id.as_str()] {
+    for detail in [
+        "Private notes",
+        "Secret plans",
+        "mcp.example.com",
+        "notes.example.com",
+        id.as_str(),
+    ] {
         assert_eq!(kept(&setup, detail).await, 0, "{detail} is not logged");
     }
     let log = setup.log().await;
     let results: Vec<_> = log.iter().filter(|(kind, ..)| kind == "result").collect();
-    // Three changes, one read, and the bot's own list.
-    assert_eq!(results.len(), 5, "{log:?}");
+    // Four changes, one read, and the bot's own list.
+    assert_eq!(results.len(), 6, "{log:?}");
     assert!(results.iter().all(|(.., text)| text == "ok"), "{log:?}");
     setup.harness.finish().await;
 }
@@ -760,6 +777,10 @@ async fn mcp_setup_still_asks_for_other_changes_and_provider_requests() {
             Fault::Invalid,
         ),
         (assign(&"0".repeat(32), json!([])), Fault::Invalid),
+        (
+            json!({ "op": "update", "id": id, "name": "Notes", "url": URL, "bot_ids": [] }),
+            Fault::Invalid,
+        ),
     ] {
         assert_eq!(alone(&setup, &change(body)).await, Err(fault));
         let log = setup.log().await;
@@ -777,6 +798,9 @@ async fn mcp_setup_still_asks_for_other_changes_and_provider_requests() {
         change(add_on(node, "Other", URL, json!([]))),
         change(add_stdio(node, "Program", program, json!([]))),
         change(assign(on_node, json!([setup.bot]))),
+        change(update(&id, "Renamed", URL)),
+        change(update(&id, "Notes", "https://notes.example.com/mcp")),
+        change(update_on(node, on_node, "Renamed", URL)),
         change(remove(&id)),
         sign_in("start"),
         sign_in("cancel"),

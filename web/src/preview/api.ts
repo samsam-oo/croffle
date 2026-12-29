@@ -274,10 +274,10 @@ let mcpServers: readonly PreviewMcpServer[] = [
 let mcpAdded = 0;
 
 /** The sign-ins that are not `none`, by server. */
-const MCP_SIGN_INS: Readonly<Record<string, string>> = {
-  "0f1e2d3c4b5a69788796a5b4c3d2e1f0": "connected",
-  a1b2c3d4e5f60718293a4b5c6d7e8f90: "reconnect",
-};
+const mcpSignIns = new Map([
+  ["0f1e2d3c4b5a69788796a5b4c3d2e1f0", "connected"],
+  ["a1b2c3d4e5f60718293a4b5c6d7e8f90", "reconnect"],
+]);
 
 /** Answers the MCP server and sign-in routes as the engine does. */
 function mcp(
@@ -293,7 +293,7 @@ function mcp(
         redirect_uri: "https://engine.example.com/api/mcp/oauth/callback",
         servers: mcpServers.map(({ id }) => ({
           id,
-          status: MCP_SIGN_INS[id] ?? "none",
+          status: mcpSignIns.get(id) ?? "none",
           pending: false,
           outcome: null,
         })),
@@ -306,32 +306,44 @@ function mcp(
   }
   const change = JSON.parse(body) as { op: string } & PreviewMcpServer;
   switch (change.op) {
-    case "add": {
-      const { name, url, stdio, bot_ids: botIds, node_id: nodeId } = change;
+    case "add":
+    case "update": {
+      const { id, name, url, stdio, node_id: nodeId } = change;
+      const known = mcpServers.find((entry) => entry.id === id);
       if (
         (url === undefined) === (stdio === undefined) ||
-        (stdio !== undefined && nodeId === undefined)
+        (stdio !== undefined && nodeId === undefined) ||
+        (change.op === "update" && known === undefined)
       ) {
         return refusal(400, "invalid");
       }
       const lower = name.toLowerCase();
-      if (mcpServers.some((entry) => entry.name.toLowerCase() === lower)) {
+      if (
+        mcpServers.some(
+          (entry) => entry !== known && entry.name.toLowerCase() === lower,
+        )
+      ) {
         return refusal(409, "conflict");
       }
-      mcpAdded += 1;
-      mcpServers = [
-        ...mcpServers,
-        {
-          id: String(mcpAdded).padStart(32, "0"),
-          name,
-          ...(url === undefined ? {} : { url }),
-          ...(stdio === undefined
-            ? {}
-            : { stdio: { command: stdio.command, args: stdio.args ?? [] } }),
-          bot_ids: botIds,
-          ...(nodeId === undefined ? {} : { node_id: nodeId }),
-        },
-      ];
+      if (known === undefined) mcpAdded += 1;
+      const next: PreviewMcpServer = {
+        id: known?.id ?? String(mcpAdded).padStart(32, "0"),
+        name,
+        ...(url === undefined ? {} : { url }),
+        ...(stdio === undefined
+          ? {}
+          : { stdio: { command: stdio.command, args: stdio.args ?? [] } }),
+        bot_ids: known === undefined ? change.bot_ids : known.bot_ids,
+        ...(nodeId === undefined ? {} : { node_id: nodeId }),
+      };
+      if (known === undefined) {
+        mcpServers = [...mcpServers, next];
+        break;
+      }
+      mcpServers = mcpServers.map((entry) => (entry === known ? next : entry));
+      const at = ({ url, stdio, node_id }: PreviewMcpServer) =>
+        JSON.stringify([url, stdio?.command, stdio?.args, node_id]);
+      if (at(known) !== at(next)) mcpSignIns.delete(known.id);
       break;
     }
     case "assign":

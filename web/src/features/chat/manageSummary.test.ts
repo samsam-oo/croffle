@@ -216,7 +216,31 @@ describe("a request in words", () => {
     });
   });
 
-  it("names approvals as Settings does and warns about automatic browser access and MCP setup", () => {
+  it("names what an MCP server is changed to", () => {
+    const { rows } = summarize("change_mcp", {
+      op: "update",
+      id: "abc",
+      name: "Notes",
+      url: "https://notes.example.com/v2/mcp",
+    });
+    expect(rows).toEqual({
+      ID: "abc",
+      Name: "Notes",
+      Address: "https://notes.example.com/v2/mcp",
+      "Called from": "This engine",
+    });
+    expect(
+      summarize("change_mcp", {
+        op: "update",
+        id: "abc",
+        name: "Files",
+        stdio: { command: "npx" },
+        node_id: 4,
+      }).rows,
+    ).toEqual({ ID: "abc", Name: "Files", Command: "npx", Node: "Studio Mac" });
+  });
+
+  it("names approvals as Settings does", () => {
     const approvals = {
       commands: "manual",
       mcp: "auto",

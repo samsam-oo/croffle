@@ -227,7 +227,7 @@ impl Op {
                 ],
             ),
             Self::Schedules => ("op", &["list", "cancel"]),
-            Self::ChangeMcp => ("op", &["add", "assign", "remove"]),
+            Self::ChangeMcp => ("op", &["add", "update", "assign", "remove"]),
             Self::ChangeMcpOauth => ("op", &["start", "cancel", "disconnect"]),
             Self::ChangeIntegrations => (
                 "op",
@@ -433,7 +433,7 @@ impl Plan {
             return Err(Fault::Invalid);
         }
         match (op, verb) {
-            (Op::ChangeMcp, "add") => {
+            (Op::ChangeMcp, "add" | "update") => {
                 // Its arguments can hold a secret that no single one shows.
                 if let Some(program) = body.get("stdio") {
                     parse::<McpStdio>(program.clone())?.validate()?;

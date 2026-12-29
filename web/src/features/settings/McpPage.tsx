@@ -38,7 +38,13 @@ import { HttpNote } from "./HttpNote";
 import { LoadingRows } from "./LoadingRows";
 import * as api from "./mcp";
 import { MISSING_NODE, nodeTrouble, shellTrouble } from "./mcpNodes";
-import { AccessFields, AddServer } from "./McpServerForm";
+import {
+  AccessFields,
+  AddServer,
+  EditServer,
+  NO_SERVER_DRAFT,
+  rebased,
+} from "./McpServerForm";
 import { nativeMcp } from "./nativeMcp";
 import { Problem } from "./Problem";
 
@@ -46,13 +52,13 @@ import { Problem } from "./Problem";
 export const MCP_TARGET = "mcp";
 
 /** A request of the page; `add` belongs to the new-server dialog. */
-type Step = "add" | "assign" | "remove";
+type Step = "add" | "assign" | "update" | "remove";
 
 /** A sign-in request of one server. */
 type SignInStep = "start" | "cancel" | "disconnect";
 
-/** What the address opens of a server: its access or its sign-in. */
-type Detail = "access" | "signin";
+/** What the address opens of a server. */
+type Detail = "access" | "signin" | "edit";
 
 /**
  * A question in a server's dialog that waits for an answer, never in the
@@ -88,10 +94,13 @@ export const POLL_MS = 2000;
  */
 const APP_CALLBACK = "http://127.0.0.1:<port>/api/mcp/oauth/callback";
 
+const ENDPOINT_REFUSED =
+  "Use a public https:// URL, or one in the engine's CROFFLE_MCP_ENDPOINTS.";
+
 function failureText(step: Step, error: unknown): string {
   switch (error instanceof api.RequestError ? error.code : "") {
     case "conflict":
-      return step === "add"
+      return step === "add" || step === "update"
         ? "Another server already has this name."
         : "Something changed first. Try again.";
     case "limited":
@@ -100,7 +109,7 @@ function failureText(step: Step, error: unknown): string {
         : "Too many requests. Wait a moment and try again.";
     case "invalid":
       return step === "add"
-        ? "The engine refused this server. Use a public https:// endpoint, or an endpoint listed exactly in the engine's CROFFLE_MCP_ENDPOINTS."
+        ? ENDPOINT_REFUSED
         : "The engine refused this change. The server or a bot may have changed on another device.";
     case "forbidden":
     case "unauthorized":
@@ -111,6 +120,8 @@ function failureText(step: Step, error: unknown): string {
           return "Could not add the server. Try again.";
         case "assign":
           return "Could not save the access. Try again.";
+        case "update":
+          return "Could not save the server. Try again.";
         case "remove":
           return "Could not remove the server. Try again.";
       }
@@ -119,9 +130,13 @@ function failureText(step: Step, error: unknown): string {
 
 /**
  * Why a server that a node should call, or run with a `command`, was not
- * added.
+ * added or changed.
  */
-function nodeFailureText(error: unknown, command: boolean): string {
+function nodeFailureText(
+  step: "add" | "update",
+  error: unknown,
+  command: boolean,
+): string {
   switch (error instanceof api.RequestError ? error.code : "") {
     case "forbidden":
       return command
@@ -129,10 +144,10 @@ function nodeFailureText(error: unknown, command: boolean): string {
         : "MCP is not allowed on this node. Allow it in Nodes.";
     case "invalid":
       return command
-        ? "The engine refused this command. Leave out passwords, tokens, and keys. If there are none, the engine may need an update, or the node or a bot may have changed."
-        : "The engine refused this server. The node may have been revoked, or a bot may have changed.";
+        ? "The engine refused this command. Leave out passwords, tokens, and keys."
+        : "The engine refused this server. Check that the node is still paired.";
     default:
-      return failureText("add", error);
+      return failureText(step, error);
   }
 }
 
@@ -804,9 +819,10 @@ function SignInPanel({
 /**
  * One server: a single button that says what it is, who may use it, and its
  * state, and opens a dialog with the rest. The dialog names who calls the
- * server and its endpoint or command in full, and has two sections: its bots,
- * where every change saves at once, and its optional sign-in, which a server
- * called by a node never has. The removal is in the dialog's menu and is
+ * server and its endpoint or command in full, and has a section each for its
+ * bots, where every change saves at once, its optional sign-in, which a server
+ * called by a node never has, and its name and how it is reached, saved with a
+ * button. The removal is in the dialog's menu and is
  * asked at its end, so what is open above it stays. Escape takes back a
  * question before it closes the dialog. A failure also shows under the
  * button, for a dialog closed before the answer.
@@ -814,10 +830,13 @@ function SignInPanel({
 function ServerRow({
   addButton,
   server,
+  servers,
+  nodes,
   caller,
   trouble,
   access,
   saving,
+  updating,
   saved,
   bots,
   labels,
@@ -836,6 +855,7 @@ function ServerRow({
   onAsk,
   onClose,
   onAssign,
+  onUpdate,
   onRemove,
   onReloadSignIn,
   onStart,
@@ -845,6 +865,8 @@ function ServerRow({
   /** Gets the focus when the dialog closes because the server is gone. */
   readonly addButton: RefObject<HTMLButtonElement | null>;
   readonly server: api.McpServer;
+  readonly servers: readonly api.McpServer[];
+  readonly nodes: readonly NodeInfo[];
   /** What the engine or node that calls it is called. */
   readonly caller: string;
   /** Why its node cannot call it now, or null. */
@@ -852,14 +874,17 @@ function ServerRow({
   /** Who may use it as shown: the saved access or the one being saved. */
   readonly access: api.Access;
   readonly saving: boolean;
-  readonly saved: boolean;
+  /** Its name, target, and caller are being saved. */
+  readonly updating: boolean;
+  /** What was saved last, if that was of this server. */
+  readonly saved: Step | null;
   readonly bots: readonly Bot[];
   readonly labels: ReadonlyMap<number, string>;
   /** The section its dialog shows, or null while that is closed. */
   readonly detail: Detail | null;
   /** What its dialog asks. */
   readonly question: Question | null;
-  /** Another request runs: no removal now. */
+  /** Another request runs: no removal and no save now. */
   readonly locked: boolean;
   readonly removing: boolean;
   readonly failure: string | null;
@@ -879,6 +904,13 @@ function ServerRow({
   /** Closes the dialog, with any question in it. */
   readonly onClose: () => void;
   readonly onAssign: (access: api.Access) => void;
+  /** Saves the server as entered; `done` runs once the engine did. */
+  readonly onUpdate: (
+    name: string,
+    target: api.Target,
+    nodeId: number | undefined,
+    done: () => void,
+  ) => void;
   readonly onRemove: () => void;
   readonly onReloadSignIn: () => void;
   readonly onStart: (clientId: string, scope: string) => void;
@@ -894,6 +926,9 @@ function ServerRow({
   /** Where the focus goes when the dialog closes. */
   const returnFocus = useRef<HTMLElement | null>(null);
   const [draft, setDraft] = useState(NO_DRAFT);
+  const [edited, setEdited] = useState(NO_SERVER_DRAFT);
+  const [lastServer, setLastServer] = useState(server);
+  const wasUpdating = useRef(false);
   const { name } = server;
   const target =
     server.stdio === undefined ? server.url : api.commandText(server.stdio);
@@ -910,6 +945,27 @@ function ServerRow({
   if (!signingIn && draft !== NO_DRAFT) {
     setDraft(NO_DRAFT);
   }
+  // An edit goes on while the other sections are looked at.
+  if (detail === null && edited !== NO_SERVER_DRAFT) {
+    setEdited(NO_SERVER_DRAFT);
+  }
+  if (server !== lastServer) {
+    setLastServer(server);
+    if (detail !== null) setEdited(rebased(edited, lastServer, server));
+  }
+
+  // Save is disabled while it runs, which takes the focus from it.
+  useEffect(() => {
+    if (wasUpdating.current && !updating) {
+      const focused = document.activeElement;
+      if (focused === null || focused === document.body) {
+        sections.current
+          ?.querySelector<HTMLElement>('[aria-pressed="true"]')
+          ?.focus({ preventScroll: true });
+      }
+    }
+    wasUpdating.current = updating;
+  }, [updating]);
 
   // The buttons of a question go with it, so the focus moves to the button it
   // was about, unless it already is on another control.
@@ -954,11 +1010,11 @@ function ServerRow({
 
   let status = "";
   if (saving) status = "Saving…";
-  else if (saved) status = "Saved.";
+  else if (saved === "assign") status = "Saved.";
 
   let rowStatus = state;
   if (removing) rowStatus = "Removing…";
-  else if (saving) rowStatus = "Saving…";
+  else if (saving || updating) rowStatus = "Saving…";
 
   // Only an address without encryption still shows how it is reached.
   const place = target.replace(/^https:\/\//iu, "");
@@ -967,7 +1023,7 @@ function ServerRow({
     <div
       role="group"
       aria-label={`Server ${name}`}
-      aria-busy={saving || removing}
+      aria-busy={saving || updating || removing}
       className="flex flex-col"
     >
       <ConnectionRow
@@ -997,11 +1053,7 @@ function ServerRow({
         {detail === null ? null : (
           <ConnectionDialog
             title={name}
-            description={
-              canSignIn
-                ? "Which bots can use this server, and its sign-in."
-                : "Which bots can use this server."
-            }
+            description="MCP server"
             onClose={onClose}
             onEscape={question === null ? undefined : keep}
             returnFocus={returnFocus}
@@ -1031,15 +1083,13 @@ function ServerRow({
               {" · "}
               <span>{target}</span>
             </p>
-            {canSignIn ? (
-              <div ref={sections} className="flex flex-col">
-                <ConnectionSections
-                  active={detail}
-                  second="signin"
-                  onChange={showSection}
-                />
-              </div>
-            ) : null}
+            <div ref={sections} className="flex flex-col">
+              <ConnectionSections
+                active={detail}
+                others={canSignIn ? ["signin", "edit"] : ["edit"]}
+                onChange={showSection}
+              />
+            </div>
             {/* The sign-in says itself what is wrong with it. */}
             {problem === null || signingIn ? null : (
               <p className="text-sm wrap-break-word text-warning">{problem}</p>
@@ -1070,6 +1120,26 @@ function ServerRow({
                 onDisconnect={() => {
                   answering.current = "disconnect";
                   onDisconnect();
+                }}
+              />
+            ) : detail === "edit" ? (
+              <EditServer
+                nodes={nodes}
+                servers={servers}
+                server={server}
+                draft={edited}
+                signedIn={
+                  canSignIn &&
+                  (waiting || (signIn?.status ?? "none") !== "none")
+                }
+                locked={locked}
+                saving={updating}
+                saved={saved === "update"}
+                onDraft={setEdited}
+                onSave={(next, to, nodeId) => {
+                  onUpdate(next, to, nodeId, () => {
+                    setEdited(NO_SERVER_DRAFT);
+                  });
                 }}
               />
             ) : (
@@ -1135,15 +1205,16 @@ function ServerRow({
  * whose tools the bots given access may call through the agent's `/mcp`
  * tool. A server is added in a dialog, which stays open while the engine
  * registers it, for the chosen bots only; access changes save at once (one
- * request at a time, the newest choice last), removal asks first. A server
+ * request at a time, the newest choice last), its name and how it is reached
+ * with a button, and removal asks first. A server
  * the engine calls may be signed in to with OAuth, one sign-in shared by its
  * bots; one started here is checked every `POLL_MS` until it ends. Reloads
  * when any device changes the servers or a sign-in (`revision`); the servers
  * only once no change of this page runs or waits, so a choice never shows its
- * old value in between. The address says which server's access or sign-in is
+ * old value in between. The address says which section of which server is
  * open, or the form for a new one (see `useSettingsSheet`). Going between a
- * server's access and sign-in replaces the address, so one Back returns to
- * the list, as closing any of the dialogs does.
+ * server's sections replaces the address, so one Back returns to the list, as
+ * closing any of the dialogs does.
  */
 export function McpPage({
   engineKey,
@@ -1203,7 +1274,7 @@ export function McpPage({
   const [edits, setEdits] = useState<ReadonlyMap<string, api.Access>>(
     () => new Map(),
   );
-  const [savedId, setSavedId] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ id: string; step: Step } | null>(null);
   const [failure, setFailure] = useState<{ id: string; text: string } | null>(
     null,
   );
@@ -1248,8 +1319,9 @@ export function McpPage({
   const openServer = servers?.find((server) => server.id === openId);
   /** What the address opens; a node's server has no sign-in. */
   const detail: Detail =
-    openView === "signin" && openServer?.nodeId === undefined
-      ? "signin"
+    openView === "edit" ||
+    (openView === "signin" && openServer?.nodeId === undefined)
+      ? openView
       : "access";
 
   // A question, or why a server was not added, ends with the page it was on.
@@ -1515,7 +1587,7 @@ export function McpPage({
         // A newer choice of the same server is sent next; this one is done.
         if (unsaved.current.get(serverId) === access) {
           unsaved.current.delete(serverId);
-          setSavedId(serverId);
+          setSaved({ id: serverId, step: "assign" });
           setFailure((current) => (current?.id === serverId ? null : current));
         }
         setServers(list);
@@ -1541,13 +1613,13 @@ export function McpPage({
   const assign = (server: api.McpServer, access: api.Access) => {
     unsaved.current.set(server.id, access);
     setEdits(new Map(unsaved.current));
-    setSavedId(null);
+    setSaved(null);
     setNote(null);
     setFailure((current) => (current?.id === server.id ? null : current));
     flush();
   };
 
-  /** Runs one registration or removal; the list it answers replaces ours. */
+  /** Runs one change but of access; the list it answers replaces ours. */
   const run = (
     target: string,
     step: Exclude<Step, "assign">,
@@ -1559,7 +1631,7 @@ export function McpPage({
     begin(target, step);
     setFailure(null);
     setNote(null);
-    setSavedId(null);
+    setSaved(null);
     task().then(
       (list) => {
         setServers(list);
@@ -1569,6 +1641,10 @@ export function McpPage({
       },
       (error: unknown) => {
         setFailure({ id: target, text: explain(error) });
+        // It may be gone, or its name taken, on another device.
+        if (step === "update" && error instanceof api.RequestError) {
+          owed.current = true;
+        }
         end();
       },
     );
@@ -1576,7 +1652,7 @@ export function McpPage({
 
   const add = (
     name: string,
-    target: string | api.StdioCommand,
+    target: api.Target,
     access: api.Access,
     nodeId: number | undefined,
   ) => {
@@ -1592,7 +1668,45 @@ export function McpPage({
       },
       nodeId === undefined
         ? undefined
-        : (error) => nodeFailureText(error, typeof target !== "string"),
+        : (error) => nodeFailureText("add", error, typeof target !== "string"),
+    );
+  };
+
+  const update = (
+    server: api.McpServer,
+    name: string,
+    target: api.Target,
+    nodeId: number | undefined,
+    done: () => void,
+  ) => {
+    const moved = !api.isAt(server, target, nodeId);
+    run(
+      server.id,
+      "update",
+      () => api.updateServer(engineKey, server, name, target, nodeId),
+      () => {
+        setSaved({ id: server.id, step: "update" });
+        setNote(`Saved ${name}.`);
+        done();
+        if (!moved) return;
+        // Its sign-in was for the old address and ended with it.
+        forgetLink(server.id);
+        patchSignIn(server.id, {
+          status: "none",
+          pending: false,
+          outcome: null,
+        });
+        loadOauth();
+      },
+      (error) => {
+        if (!moved) return failureText("update", error);
+        if (nodeId !== undefined) {
+          return nodeFailureText("update", error, typeof target !== "string");
+        }
+        return error instanceof api.RequestError && error.code === "invalid"
+          ? ENDPOINT_REFUSED
+          : failureText("update", error);
+      },
     );
   };
 
@@ -1714,6 +1828,8 @@ export function McpPage({
                 <ServerRow
                   addButton={addButton}
                   server={server}
+                  servers={servers}
+                  nodes={nodes}
                   caller={
                     server.nodeId === undefined
                       ? "Engine"
@@ -1726,7 +1842,10 @@ export function McpPage({
                       : server.botIds
                   }
                   saving={edits.has(server.id)}
-                  saved={savedId === server.id}
+                  updating={
+                    pending?.id === server.id && pending.step === "update"
+                  }
+                  saved={saved?.id === server.id ? saved.step : null}
                   bots={bots}
                   labels={labels}
                   detail={openId === server.id ? detail : null}
@@ -1755,6 +1874,9 @@ export function McpPage({
                   }}
                   onAssign={(access) => {
                     assign(server, access);
+                  }}
+                  onUpdate={(name, target, nodeId, done) => {
+                    update(server, name, target, nodeId, done);
                   }}
                   onRemove={() => {
                     remove(server);

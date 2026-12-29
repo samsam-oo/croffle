@@ -558,7 +558,7 @@ function AccountRow({
                 <>
                   <ConnectionSections
                     active={view === "edit" ? "edit" : "access"}
-                    second="edit"
+                    others={["edit"]}
                     onChange={(next) => {
                       show(next);
                     }}

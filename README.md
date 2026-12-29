@@ -502,6 +502,7 @@ Most requests ask first, even lookups; reading the bot list never does.
 By default **MCP setup** is on
 **Auto**, which lets it check MCP servers and sign-in
 status, add a server by URL and choose bots for servers the engine calls.
+[Editing](#edit-an-mcp-server) or removing a server always asks.
 In your own app chats it can also read integration settings and rename an
 app account without a card. Changing account access, removing an account,
 entering credentials and signing in still need you. In Discord or Slack,
@@ -2118,8 +2119,9 @@ or remove the connection. Deletion cancels affected schedules and open
 handoffs and revokes connected app access.
 
 MCP servers are short rows with their address, bots, and status. Choose one
-to open its bots and its sign-in in a window over the list; "More actions"
-(⋯) at the top removes it. "Close" or Back returns to the list. On a phone,
+to open its bots, its sign-in and ["Edit"](#edit-an-mcp-server) in a window
+over the list; "More actions" (⋯) at the top removes it. "Close" or Back
+returns to the list. On a phone,
 or in any window narrower than 48rem (usually 768 pixels), it opens in a
 sheet from the bottom, which a swipe down closes too. App accounts work the
 same way there, with their label and "Disconnect"; in a wider window they
@@ -4776,6 +4778,31 @@ Not tried with a real provider or an installed app, also not on a real iPhone
 [ADR 0134](docs/adr/0134-mcp-sign-in-from-the-app-window.md)). What to watch
 out for is in [docs/security.md](docs/security.md#mcp-servers).
 
+### Edit an MCP server
+
+Open Settings → Integrations → MCP servers, choose the server and then
+"Edit". You can change its name, who connects to it ("Connect from"), and its
+address, or the command and arguments of a stdio server. Nothing changes until
+you press "Save". Its bots stay as they are; change those under "Bot access".
+
+- **A new address signs you out.** So does a new "Connect from". The form says
+  so before you save. If the server needs it, sign in again under "Sign-in".
+  Changing only the name keeps the sign-in.
+- **The old sign-in ends in croffle only.** To end it at the provider too,
+  revoke croffle's access there.
+- **Bots use the change from their next request on.** A request to use the
+  server that waits for your approval while you edit it is refused. Ask the
+  bot again.
+- **Two devices?** If both edit the same server, the later save counts.
+- **You can also ask a bot,** for example "change the address of the Docs
+  server to https://mcp.example.com/v2/mcp". It needs "Manage Croffle" and
+  always asks you first, even with "MCP setup" on Auto. Asked in Discord or
+  Slack, the request waits in the app under "Channel approvals". A new address
+  or "Connect from" ends the sign-in here too, but the card does not say so.
+
+Proposed ([ADR 0273](docs/adr/0273-edit-mcp-servers.md)), and not run against
+a real MCP server.
+
 ### MCP servers on your own computer: Figma and stdio
 
 The engine usually cannot reach an MCP server that only runs on your
@@ -4783,7 +4810,8 @@ computer. A node there can call it instead
 ([ADR 0099](docs/adr/0099-mcp-servers-called-from-a-node.md) and
 [ADR 0102](docs/adr/0102-stdio-commands-entered-in-the-app.md), proposed;
 not run against the real Figma app or another real MCP server). You choose
-who calls when you add a server. The other one never steps in: while the
+who calls when you add a server, and can [change it](#edit-an-mcp-server)
+later. The other one never steps in: while the
 node is off, calls fail. Servers the engine calls, and signing in to them,
 work as before.
 
@@ -4875,7 +4903,7 @@ Servers saved earlier as `stdio://<name>` keep working and stay in the list
 | "Command", "Arguments", and "Add server" are disabled for "Stdio" | The node needs Shell: step 1, and `shell` in `CROFFLE_NODE_SCOPES` if you set it. |
 | The command is refused | Only the program goes into "Command", everything else into "Arguments". Leave out passwords, tokens, and keys. |
 | Calls fail although the node is online | Is Figma open with its server on? Is another address listed exactly, path and final slash included? For a command: does it run in Terminal, is it in one of the directories above or entered with its full path, and does it work without your variables? With Node.js from nvm, `npx` finds no `node`: enter the full path of `node`, and the server's script as the first argument. Is Shell still allowed? |
-| The server wants a sign-in | Not possible through a node. If the engine can reach the server, add it with "Connect from" on "Engine" and sign in there. |
+| The server wants a sign-in | Not possible through a node. If the engine can reach the server, [edit it](#edit-an-mcp-server), set "Connect from" to "Engine", and sign in there. |
 
 What this opens on the node is under
 [MCP servers through a node](docs/security.md#mcp-servers-through-a-node).

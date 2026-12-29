@@ -64,6 +64,9 @@ export interface StdioCommand {
   readonly args: readonly string[];
 }
 
+/** An endpoint, or what a node runs. */
+export type Target = string | StdioCommand;
+
 interface Registration {
   readonly id: string;
   readonly name: string;
@@ -86,11 +89,38 @@ interface CommandServer extends Registration {
 }
 
 /**
- * One registered MCP server, reached at a URL or by a command; its name,
- * caller, and target never change. Its optional sign-in (`/api/mcp/oauth`)
- * is separate from the registration and never travels with it.
+ * One registered MCP server, reached at a URL or by a command; only its ID
+ * never changes. Its optional sign-in (`/api/mcp/oauth`) is separate from the
+ * registration and ends when its target or caller changes.
  */
 export type McpServer = UrlServer | CommandServer;
+
+/** What a registered server is reached at. */
+export function targetOf(server: McpServer): Target {
+  if (server.stdio === undefined) return server.url;
+  return server.stdio;
+}
+
+/**
+ * Whether `server` is reached at exactly `target`, called by `nodeId` or, when
+ * undefined, by the engine.
+ */
+export function isAt(
+  server: McpServer,
+  target: Target,
+  nodeId: number | undefined,
+): boolean {
+  if (server.nodeId !== nodeId) return false;
+  const stored = targetOf(server);
+  if (typeof stored === "string" || typeof target === "string") {
+    return stored === target;
+  }
+  return (
+    stored.command === target.command &&
+    stored.args.length === target.args.length &&
+    stored.args.every((arg, index) => arg === target.args[index])
+  );
+}
 
 function bytes(value: string): number {
   return encoder.encode(value).length;
@@ -268,6 +298,16 @@ export async function getServers(key: string): Promise<McpServer[]> {
   return servers(await request("GET", "/api/mcp", key));
 }
 
+/** How a request says what a server is reached at, and who calls it. */
+function connection(target: Target, nodeId: number | undefined) {
+  return {
+    ...(typeof target === "string"
+      ? { url: target }
+      : { stdio: { command: target.command, args: target.args } }),
+    ...(nodeId === undefined ? {} : { node_id: nodeId }),
+  };
+}
+
 /**
  * Registers a server at a URL that the engine calls, or the paired node
  * `nodeId`, or one that this node runs with a command; answers the updated
@@ -276,7 +316,7 @@ export async function getServers(key: string): Promise<McpServer[]> {
 export async function addServer(
   key: string,
   name: string,
-  target: string | StdioCommand,
+  target: Target,
   botIds: Access,
   nodeId?: number,
 ): Promise<McpServer[]> {
@@ -284,10 +324,7 @@ export async function addServer(
     await request("POST", "/api/mcp", key, {
       op: "add",
       name,
-      ...(typeof target === "string"
-        ? { url: target }
-        : { stdio: { command: target.command, args: target.args } }),
-      ...(nodeId === undefined ? {} : { node_id: nodeId }),
+      ...connection(target, nodeId),
       bot_ids: botIds,
     }),
   );
@@ -306,6 +343,30 @@ export async function assignServer(
       bot_ids: botIds,
     }),
   );
+}
+
+/**
+ * Replaces the name, target, and caller of `server`; its bots stay. Answers
+ * the updated list. The engine ends its sign-in when the target or caller is
+ * another one, and so does the app.
+ */
+export async function updateServer(
+  key: string,
+  server: McpServer,
+  name: string,
+  target: Target,
+  nodeId: number | undefined,
+): Promise<McpServer[]> {
+  const updated = servers(
+    await request("POST", "/api/mcp", key, {
+      op: "update",
+      id: server.id,
+      name,
+      ...connection(target, nodeId),
+    }),
+  );
+  if (!isAt(server, target, nodeId)) await cancelNativeMcp(server.id);
+  return updated;
 }
 
 /** Removes a server for good; answers the updated list. */

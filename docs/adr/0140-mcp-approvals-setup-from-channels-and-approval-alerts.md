@@ -54,6 +54,9 @@
   that Auto in a channel needs the user's confirmed account (item 4): "MCP
   setup" on Auto counts there for everyone whose request the bot may take. The
   text below is unchanged.
+- Amended in part by: [0273](0273-edit-mcp-servers.md) (proposed), only item
+  3: editing a server (`change_mcp` `update`) also keeps its approval on Auto.
+  The text below is unchanged.
 - Unchanged: "Manage croffle" being off by default and changed only by a
   person, every other `/manage` operation asking each time, the consent at the
   provider, how secrets are entered, node grants, and opting in to

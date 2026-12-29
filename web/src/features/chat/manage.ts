@@ -204,6 +204,7 @@ const OPERATIONS = {
     kinds: {
       add: "Add an MCP server",
       assign: "Change which bots use an MCP server",
+      update: "Change an MCP server",
       remove: "Remove an MCP server",
     },
   },

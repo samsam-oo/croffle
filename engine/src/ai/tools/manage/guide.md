@@ -19,9 +19,9 @@ what you ask for, and what was approved runs once.
   Auto. Then `mcp`,
   `mcp_oauth`, and `integrations` run at once, as do `change_mcp` to add a
   server by address without `node_id` or `assign` one that croffle calls, and
-  `change_integrations` to `rename` an account. Assigning an app account,
-  removing anything, actions on a node, and every sign-in still wait. A request
-  looks the same either way: just send it.
+  `change_integrations` to `rename` an account. Editing a server, assigning an
+  app account, removing anything, actions on a node, and every sign-in still
+  wait. A request looks the same either way: just send it.
 - Read once, then change. Take IDs and revisions from an answer of this turn,
   never from memory. This bot's own ID is in `bots`, by its name.
 - Sign-in links, device codes, and pairing tokens go only to the device that
@@ -204,8 +204,7 @@ How they work:
 
 ## MCP servers
 
-`change_mcp` takes one of these as `body`. A server cannot be edited: remove it
-and add it again; only its bots change.
+`change_mcp` takes one of these as `body`.
 
 - By address, called by croffle: public `https` only.
 
@@ -227,6 +226,13 @@ and add it again; only its bots change.
   A tool installed by nvm needs its full path, and Windows starts only `.exe`.
   It runs with the rights of the node's user: say which program will run.
 
+- `{"op":"update","id":"<id>","name":"…","url":"…","node_id"?:n}`, or with
+  `stdio` as above in place of `url`, edits a server: never remove it and add it
+  again for that. It always waits for approval and replaces everything but the
+  bots, so read `mcp` first and repeat every field that stays, all `args`
+  included. Without `node_id` Croffle calls the server. Leave `bot_ids` out:
+  `assign` changes them. A new address, program, or caller ends the server's
+  sign-in, so start a new one if it needs one; a new name alone keeps it.
 - `{"op":"assign","id":"<id>","bot_ids":[n]|null}` and
   `{"op":"remove","id":"<id>"}`.
 
@@ -253,8 +259,9 @@ report back, and send no second start meanwhile. It answers:
   `call` that may have changed something is not simply sent again: look first
   whether it did.
 - `unavailable`: it failed or took too long. `conflict`: it was cancelled or
-  replaced, or the server was removed. `unauthorized`: a device was unpaired.
-  Say so, and start another only when the user asks for it.
+  replaced, or the server was removed or got another address or caller.
+  `unauthorized`: a device was unpaired. Say so, and start another only when the
+  user asks for it.
 
 In `mcp_oauth`, `reconnect` means that a server needs a new sign-in.
 `{"op":"cancel","id":"<id>"}` stops one under way and

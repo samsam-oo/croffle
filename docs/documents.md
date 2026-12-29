@@ -2718,7 +2718,8 @@ and the agent can choose neither node, address, nor command. What differs:
   repeated or sent to another node or the engine.
 
 `GET /api/mcp` shows such an entry with `node_id`, and `POST /api/mcp` `add`
-takes it as an optional positive integer. It cannot be changed later.
+takes it as an optional positive integer. [Editing](#edit-a-server) can change
+it later.
 
 | `url` with `node_id` | Meaning |
 |---|---|
@@ -2759,6 +2760,32 @@ The node need not be online. `GET
 /api/mcp/nodes/{id}` with a device key answers the names that node offers
 now, `{"stdio":["notes"]}`, never commands; an offline node is
 `unavailable`.
+
+#### Edit a server
+
+`POST /api/mcp` `update` changes the name, address or command, and caller of a
+registered server ([ADR 0273](adr/0273-edit-mcp-servers.md), proposed; steps
+in the app are in the [README](../README.md#edit-an-mcp-server)):
+
+```json
+{"op":"update","id":"<id>","name":"Docs","url":"https://mcp.example.com/v2/mcp"}
+{"op":"update","id":"<id>","name":"Files","node_id":2,"stdio":{"command":"npx","args":["-y","<PACKAGE>"]}}
+```
+
+- **It replaces all of it.** Send the name, exactly one of `url` and `stdio`,
+  and `node_id` if a node is to call the server; without it the engine does.
+  ID, place in the list, and bots stay. `bot_ids` is `invalid` here; `assign`
+  sets them.
+- **Checks** are those of `add`, with the same faults. The name must be unique
+  among the other servers (`conflict`); an unknown ID is `invalid`. If address
+  or command and caller are exactly as stored, only the name is checked, so a
+  server that can no longer be used can still be renamed.
+- **The sign-in ends** when the address, command, or caller changes, also one
+  that is still under way. Renaming alone keeps it. croffle does not revoke it
+  at the provider.
+- **Work under way.** A call, or a manual approval of one, that waits during
+  an edit is `forbidden`, also after a rename. The next request uses the new
+  values. If two devices edit a server, the later save wins.
 
 #### Connected accounts
 
@@ -2900,6 +2927,7 @@ to their own server and have it send data there without review.
 | `change_mcp` `add` with a `url` | Runs at once | Asks |
 | `change_mcp` `assign` for a server the engine calls | Runs at once | Asks |
 | `change_mcp` with `node_id` or `stdio`, or for a node's server; `remove`; `mcp_node` | Asks | Asks |
+| `change_mcp` `update` for any server, also only its name | Asks | Asks |
 | `change_mcp_oauth` `start` | Shows the sign-in card | Shows the sign-in card |
 | `change_mcp_oauth` `cancel`, `disconnect` | Asks | Asks |
 | `integrations` (the settings snapshot) | Runs at once | Asks |
@@ -3008,7 +3036,7 @@ are `invalid`, and so is a request that contains a credential.
 | `learning`, `set_learning` | none; `bot_id`, `learning` with all seven [settings](#settings), not Dream ideas | `GET`, `POST /api/ai/learning` |
 | `mcp` | none | `GET /api/mcp` |
 | `mcp_node` (`id`) | none | `GET /api/mcp/nodes/{id}` |
-| `change_mcp` | `op` `add`, `assign`, `remove` | `POST /api/mcp` |
+| `change_mcp` | `op` `add`, `update`, `assign`, `remove`; `update` [replaces](#edit-a-server) name, address or command, and caller | `POST /api/mcp` |
 | `mcp_oauth` | none | `GET /api/mcp/oauth` |
 | `change_mcp_oauth` | `op` `start`, `cancel`, `disconnect` | `POST /api/mcp/oauth` |
 | `integrations` | none | `GET /api/integrations` |
@@ -3025,6 +3053,7 @@ The fields, limits, and faults of each route are in the
 ```text
 /manage {"op":"change_mcp","body":{"op":"add","name":"Docs","url":"https://mcp.example.com/mcp","bot_ids":[3]}}
 /manage {"op":"change_mcp","body":{"op":"add","name":"Files","node_id":7,"stdio":{"command":"npx","args":["-y","<PACKAGE>"]},"bot_ids":[3]}}
+/manage {"op":"change_mcp","body":{"op":"update","id":"<id>","name":"Docs","url":"https://mcp.example.com/v2/mcp"}}
 /manage {"op":"integrations"}
 /manage {"op":"change_integrations","body":{"op":"rename","id":"<account-id>","label":"Work"}}
 /manage {"op":"node_name","id":7,"body":{"name":"Living room"}}
@@ -3065,6 +3094,8 @@ Setting up Discord and Slack this way is described in
   `start` shows the server's registered name and address instead, and the
   exact request on demand
   ([ADR 0134](adr/0134-mcp-sign-in-from-the-app-window.md), proposed).
+  If the server was [edited](#edit-a-server) meanwhile, the card shows its new
+  name and address when you approve and asks again.
   "Approve & sign in", on a phone "Approve", starts it. In a browser the card
   then offers the link
   to the provider's page. In an app window that supports it, that page opens
@@ -3081,7 +3112,8 @@ Setting up Discord and Slack this way is described in
   The AI gets `{"status":"connected"}` once the sign-in is saved,
   `unavailable` when it failed or took too long, `conflict` when it was
   cancelled, disconnected, or replaced by another one, or the server was
-  removed, `unauthorized` when a device it depends on was revoked, and from
+  removed or got another address or caller, `unauthorized` when a device it
+  depends on was revoked, and from
   Discord or Slack `invalid` when the bot lost the server meanwhile. It is
   told not to start another unless you ask. If you stop the reply, you can
   still finish the sign-in, but the reply does not go on. A sign-in that you
