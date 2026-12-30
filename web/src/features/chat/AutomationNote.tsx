@@ -13,6 +13,7 @@ import { cn } from "../../ui";
 import { Arrival } from "./Arrival";
 import { Disclosure } from "./Disclosure";
 import { Lane } from "./Lane";
+import { LogItem } from "./LogItem";
 import { clockTime, exactTime } from "./messageTime";
 import { PlainText } from "./PlainText";
 import { isResumed, reveal } from "./text";
@@ -136,7 +137,7 @@ export function AutomationNote({
     </>
   );
   return (
-    <li
+    <LogItem
       className="
         mt-6 flex gap-3
         lg:mt-4 lg:gap-2
@@ -174,6 +175,6 @@ export function AutomationNote({
           "
         />
       </Arrival>
-    </li>
+    </LogItem>
   );
 }

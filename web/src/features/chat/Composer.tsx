@@ -43,6 +43,7 @@ import {
   membersOf,
   mentionSuggestions,
   oneToOne,
+  participantLabel,
   recipientsOf,
   shownMentions,
   unmentioned,
@@ -103,17 +104,6 @@ function blocker(status: Engine["status"]): string | null {
   }
 }
 
-/**
- * How `target` is listed to mention: everyone as `@all`, and a participant
- * by its label, with "(lead)" for the `lead` of a group.
- */
-function participantLabel(target: MentionTarget, lead: number | null): string {
-  if (target === "all") {
-    return "Everyone (@all)";
-  }
-  return target.id === lead ? `${target.label} (lead)` : target.label;
-}
-
 /** Whether a suggestion is a command; the others are whom to mention. */
 function isCommand(option: MentionTarget | Command): option is Command {
   return typeof option === "string" && option !== "all";
@@ -147,6 +137,12 @@ function textOf(
     : shownMentions(drafts?.get(sessionId) ?? "", participants);
 }
 
+/** A message that goes back into the draft. */
+export type Returned = Pick<
+  PendingSend,
+  "text" | "images" | "files" | "replyTo"
+>;
+
 /** What the conversation can do with the message field. */
 export interface ComposerHandle {
   /**
@@ -156,13 +152,20 @@ export interface ComposerHandle {
    */
   answer(cursor: bigint): void;
   /**
-   * Puts a message that was not sent back before the draft, its images and
-   * files and what it answers too, and focuses the field after its text. False, with nothing
-   * changed, while the draft's attachments are being sent.
+   * Puts a message that was not sent, or was taken back, before the draft,
+   * its images and files and what it answers too, and focuses the field after
+   * its text. False, with nothing changed, while the draft's attachments are
+   * being sent.
    */
-  restore(
-    message: Pick<PendingSend, "text" | "images" | "files" | "replyTo">,
-  ): boolean;
+  restore(message: Returned): boolean;
+  /**
+   * Takes what `restore` put before the draft out of it again, and has it
+   * answer `replyTo`, unless that text was changed since.
+   */
+  withdraw(given: {
+    readonly message: Returned;
+    readonly replyTo: bigint;
+  }): void;
   /** Whether the draft takes images or files now. */
   canAttach(): boolean;
   /** Attaches what it can of `files` to the draft, if that takes any now. */
@@ -216,6 +219,8 @@ export interface ComposerHandle {
  * until they are removed or sent, with text or alone. They are uploaded on
  * Send, which goes on in another chat; meanwhile the draft is fixed, and a
  * failure keeps all of it. A node command takes none.
+ * While `held`, another text is written elsewhere: the field shows that in
+ * place of the draft, which comes back afterwards, and takes nothing.
  * With `onSend`, the draft of a chat that does not exist yet goes there
  * instead of to the engine. While `sending` the field is empty and fixed; the
  * draft is back in it afterwards, unless it was sent.
@@ -246,6 +251,7 @@ export function Composer({
   large = false,
   onSend,
   sending = false,
+  held,
   visible = true,
   log,
 }: {
@@ -318,6 +324,8 @@ export function Composer({
     ((text: string, override: ModelOverride | undefined) => void) | undefined;
   /** `onSend` is still at work: the draft can be neither edited nor sent. */
   readonly sending?: boolean;
+  /** Why the field cannot be used now, said in it. */
+  readonly held?: string | undefined;
   /** Whether the chat is in sight; out of it, Escape stops nothing. */
   readonly visible?: boolean;
   /** The chat's messages, from where Escape stops a reply too. */
@@ -343,9 +351,10 @@ export function Composer({
   const takesImages = engine.uploadImage !== undefined;
   const takesFiles = engine.uploadFile !== undefined;
   const attaches = takesImages || takesFiles;
-  const busy = sending || attached.sending;
+  const working = sending || attached.sending;
+  const busy = working || held !== undefined;
   // The message shows above already, but its draft is kept until it is sent.
-  const handed = sending && onSend !== undefined;
+  const handed = (sending && onSend !== undefined) || held !== undefined;
   const showsAttachments = hasAttachments && !handed;
   const [draft, setDraft] = useState<Draft>(() => ({
     sessionId: bot.sessionId,
@@ -375,6 +384,8 @@ export function Composer({
   const [stopping, setStopping] = useState(0n);
   const group = participants !== undefined && !oneToOne(participants);
   const text = textOf(draft, bot.sessionId, sent, participants, drafts);
+  // The engine refuses an answer to a message that is gone.
+  const answers = quoted?.state === "gone" ? 0n : replyTo;
   // What the engine gets, and so what its limits apply to.
   const message = wireText(text, participants);
   const written = isWritten(draft, bot.sessionId, sent);
@@ -450,7 +461,9 @@ export function Composer({
   // Anything entered, or a file still being read, keeps the button Send, also
   // while it cannot be sent.
   const showsStop =
-    turn > 0n && trimmed === "" && !hasAttachments && attached.reading === 0;
+    turn > 0n &&
+    (held !== undefined ||
+      (trimmed === "" && !hasAttachments && attached.reading === 0));
   const canStop = turn > 0n && stopping !== turn && engine.status === "online";
   const cut = truncatedNote(files);
   const hint = tooLong
@@ -538,7 +551,8 @@ export function Composer({
   // Problems show. The keyboard hint, and waiting for the engine that the
   // connection strip at the top already shows, stay for assistive technology.
   const quiet =
-    !invalid && !failed && !command && refused === null && !alerting;
+    held !== undefined ||
+    (!invalid && !failed && !command && refused === null && !alerting);
 
   /** Puts a text before the draft and the caret after it, unless fixed. */
   const prepend = (textBefore: string): boolean => {
@@ -618,6 +632,25 @@ export function Composer({
       }
       return restored;
     },
+    withdraw({ message, replyTo: before }) {
+      const given = shownMentions(message.text, participants);
+      const whole = text === given;
+      if (
+        busy ||
+        (given !== "" && !whole && !text.startsWith(`${given}\n\n`))
+      ) {
+        return;
+      }
+      if (given !== "") {
+        write(whole ? "" : text.slice(given.length + 2));
+      }
+      const { images: pictures, files: originals = [] } = message;
+      attachments.withdraw(bot.sessionId, {
+        images: pictures,
+        files: originals,
+      });
+      onReply?.(before);
+    },
     canAttach: () => attaches && !busy,
     attach,
   }));
@@ -656,9 +689,9 @@ export function Composer({
       field.closeTools();
       void attachments.send(sessionId, engine, (uploaded) => {
         const taken =
-          replyTo === 0n
+          answers === 0n
             ? engine.send(sessionId, body, choice, uploaded)
-            : engine.send(sessionId, body, choice, uploaded, replyTo);
+            : engine.send(sessionId, body, choice, uploaded, answers);
         if (taken) {
           haptic("impact");
           onReply?.(0n);
@@ -668,8 +701,8 @@ export function Composer({
       return;
     }
     const accepted =
-      replyTo !== 0n
-        ? engine.send(bot.sessionId, message, choice, undefined, replyTo)
+      answers !== 0n
+        ? engine.send(bot.sessionId, message, choice, undefined, answers)
         : choice === undefined
           ? engine.send(bot.sessionId, message)
           : engine.send(bot.sessionId, message, choice);
@@ -831,6 +864,7 @@ export function Composer({
           chat-flat:flex-row chat-flat:flex-wrap chat-flat:items-end
         `,
         showsAttachments && "composer-images",
+        held !== undefined && !showsStop && "opacity-50",
         stacked && modelShown && "pointer-coarse:max-sm:composer-stacked",
         direct && "composer-narrow:composer-stacked",
       )}
@@ -908,9 +942,9 @@ export function Composer({
             large={large}
             aria-label="Message"
             aria-describedby={hintId}
-            aria-invalid={invalid}
+            aria-invalid={invalid && held === undefined}
             autoFocus={autoFocus}
-            placeholder={`Message ${name}`}
+            placeholder={held ?? `Message ${name}`}
             maxLength={MAX_MESSAGE_BYTES + text.length - message.length}
             onPaste={(event) => {
               const pasted = pastedFiles(event.clipboardData);
@@ -959,6 +993,7 @@ export function Composer({
                 aria-label="Mention a participant"
                 title="Mention a participant"
                 aria-haspopup="menu"
+                disabled={held !== undefined}
                 onClick={(event) => {
                   mentions.open(event, () =>
                     mentionActions(membersOf(participants) ?? []),
@@ -984,7 +1019,11 @@ export function Composer({
                   : "Send message"
               }
               shows={
-                showsStop ? "stop" : hasAttachments && busy ? "sending" : "send"
+                showsStop
+                  ? "stop"
+                  : hasAttachments && working
+                    ? "sending"
+                    : "send"
               }
               disabled={showsStop ? !canStop : !canSend}
               onClick={

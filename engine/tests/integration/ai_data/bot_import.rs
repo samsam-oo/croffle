@@ -193,7 +193,7 @@ async fn invalid_transcripts_and_notes_reject_the_entire_selection() {
 async fn failure_writing_the_last_conversation_rolls_back_the_whole_import() {
     let engine = Engine::start().await;
     let before = rows(&engine).await;
-    sqlx::query("ALTER TABLE croffle.events ADD CHECK (kind <> 'import_assistant')")
+    sqlx::query("ALTER TABLE croffle.event_records ADD CHECK (kind <> 'import_assistant')")
         .execute(&engine.pool)
         .await
         .expect("reject a later event in the isolated database");

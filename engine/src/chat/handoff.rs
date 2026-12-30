@@ -35,6 +35,10 @@
 //!   guest too) after a `report` event that lists each job's outcome with the start of its reply. The report prompt also
 //!   quotes the request that started the source turn and each brief. A
 //!   `send` reports nothing: it is `done` once its job ended.
+//! - While the turn that handed work on is taken back ([`super::rewind`]) the
+//!   work goes on, but its report to the user waits, and it takes none of the
+//!   chat's places. A nested one ([below](#nested-delegation)) is owed to
+//!   another chat and starts all the same.
 //! - [`cancel`] stops every job not yet started and the report, in the whole
 //!   subtree; running turns are stopped like any turn. Deleting a bot stops
 //!   every open handoff it takes part in the same way ([`retire`]).
@@ -202,11 +206,20 @@ pub(crate) struct Launch {
     pub(crate) source: i64,
 }
 
-/// Open handoffs of the source chat `session`.
+/// Whether the turn that asked for the handoff `h` still shows.
+macro_rules! asked {
+    () => {
+        "EXISTS (SELECT 1 FROM croffle.events t WHERE t.cursor = h.source_turn)"
+    };
+}
+
+/// Open handoffs of the source chat `session` whose turns still show.
 pub(crate) async fn open<'e>(db: impl PgExecutor<'e>, session: i64) -> Result<i64, Fault> {
-    Ok(sqlx::query_scalar(
-        "SELECT count(*) FROM croffle.handoffs WHERE session_id = $1 AND state = 'open'",
-    )
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT count(*) FROM croffle.handoffs h \
+         WHERE h.session_id = $1 AND h.state = 'open' AND ",
+        asked!(),
+    ))
     .bind(session)
     .fetch_one(db)
     .await?)
@@ -697,11 +710,13 @@ pub(super) async fn cut(tx: &mut Transaction<'_, Postgres>, session: i64) -> Res
     Ok(())
 }
 
-/// The event `e` that ended the turn of the job `j`, if it has ended.
+/// The event `e` that ended the turn of the job `j`, if it has ended. Also one
+/// taken back since: the turn ended all the same, and the next reply that
+/// shows there is another's.
 macro_rules! ending {
     () => {
         "CROSS JOIN LATERAL (\
-             SELECT kind, cursor, text FROM croffle.events \
+             SELECT kind, cursor, text FROM croffle.event_records \
              WHERE session_id = j.session_id AND bot_id = j.bot_id AND cursor > j.turn \
                AND kind IN ('assistant', 'ai_failed', 'ai_cancelled') \
              ORDER BY cursor LIMIT 1) e "
@@ -727,8 +742,8 @@ struct Ended {
     /// Whether it has open handoffs of its own.
     handed_on: bool,
     /// Whether it may start once more after a restart: its handoff is open,
-    /// it did not already, the turn was its own start, no report, and it
-    /// sent nothing (`sent!`).
+    /// it did not already, the turn was its own start, no report, it still
+    /// shows, and it sent nothing (`sent!`).
     again: bool,
 }
 
@@ -745,7 +760,8 @@ async fn settle(tx: &mut Transaction<'_, Postgres>, root: i64) -> Result<(), Fau
         " AS handed_on, \
                 h.state = 'open' AND j.cut_turn IS NULL AND NOT EXISTS (\
                     SELECT 1 FROM croffle.handoffs c \
-                    WHERE c.parent_job = j.id AND c.report_turn = j.turn) AND NOT ",
+                    WHERE c.parent_job = j.id AND c.report_turn = j.turn) \
+                AND EXISTS (SELECT 1 FROM croffle.events t WHERE t.cursor = j.turn) AND NOT ",
         sent!("j.session_id", "j.bot_id", "j.turn", "e.cursor"),
         " AS again \
          FROM croffle.handoffs h JOIN croffle.handoff_jobs j ON j.handoff_id = h.id ",
@@ -818,7 +834,7 @@ async fn settle(tx: &mut Transaction<'_, Postgres>, root: i64) -> Result<(), Fau
 /// Settles every tree with a job whose turn ended or that has nothing left
 /// to wait for, and lists the work ready to start, oldest first: jobs not
 /// yet started of open handoffs, and the report of each open `delegate`
-/// whose jobs all ended.
+/// whose jobs all ended, a root's only while its turn shows (`asked!`).
 pub(crate) async fn pending(pool: &PgPool) -> Result<Vec<Pending>, Fault> {
     let changed: Vec<i64> = sqlx::query_scalar(concat!(
         "SELECT coalesce(h.root_id, h.id) FROM croffle.handoff_jobs j \
@@ -841,7 +857,7 @@ pub(crate) async fn pending(pool: &PgPool) -> Result<Vec<Pending>, Fault> {
             tx.commit().await?;
         }
     }
-    let ready: Vec<(i64, i64, i64, i64, bool, i64)> = sqlx::query_as(
+    let ready: Vec<(i64, i64, i64, i64, bool, i64)> = sqlx::query_as(concat!(
         "SELECT h.device_id, coalesce(h.root_id, h.id), j.session_id, j.id, false, \
                 (extract(epoch FROM h.created_at) * 1000000)::bigint AS since \
          FROM croffle.handoff_jobs j JOIN croffle.handoffs h ON h.id = j.handoff_id \
@@ -854,8 +870,10 @@ pub(crate) async fn pending(pool: &PgPool) -> Result<Vec<Pending>, Fault> {
              SELECT max(j.ended_at) AS since, bool_and(j.ended_at IS NOT NULL) AS ended \
              FROM croffle.handoff_jobs j WHERE j.handoff_id = h.id) x \
          WHERE h.state = 'open' AND h.mode = 'delegate' AND x.ended \
-         ORDER BY since, 5, 4",
-    )
+           AND (h.parent_job IS NOT NULL OR ",
+        asked!(),
+        ") ORDER BY since, 5, 4",
+    ))
     .fetch_all(pool)
     .await?;
     Ok(ready
@@ -1040,7 +1058,7 @@ async fn claim_report(
 ) -> Result<Option<Launch>, Fault> {
     // Reported by the delegating bot. Deleting a guest does not take the
     // chat's row, so its own is held; whoever deletes it now stops the handoff.
-    let report: Option<Report> = sqlx::query_as(
+    let report: Option<Report> = sqlx::query_as(concat!(
         "SELECT h.source_turn, h.bot_id, h.cut_turn IS NOT NULL AS resumed, \
                 a.name || ' (#' || a.id || ')' AS assigner, p.brief \
          FROM croffle.handoffs h \
@@ -1054,8 +1072,10 @@ async fn claim_report(
            AND NOT EXISTS (\
                SELECT 1 FROM croffle.handoff_jobs j \
                WHERE j.handoff_id = h.id AND j.ended_at IS NULL) \
-         FOR KEY SHARE OF b SKIP LOCKED",
-    )
+           AND (h.parent_job IS NOT NULL OR ",
+        asked!(),
+        ") FOR KEY SHARE OF b SKIP LOCKED",
+    ))
     .bind(id)
     .bind(pending.session)
     .bind(pending.device)

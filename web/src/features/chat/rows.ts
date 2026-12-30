@@ -1,5 +1,7 @@
 import type { PendingSend } from "../connection";
+import type { ForkLink } from "./fork";
 import { same, sameElements } from "./kept";
+import type { Dim } from "./LogItem";
 import type { Quoted } from "./ReplyQuote";
 import type { Item, Notice } from "./timeline";
 
@@ -35,15 +37,18 @@ export class GroupLeads {
   }
 }
 
+/** Keys of the items that something stands right above. */
+type Breaks = Pick<ReadonlySet<string>, "has">;
+
 /**
  * `first`, which is at `index`, and the items right after it that `joins`
- * takes, up to one that starts a day in `breaks`.
+ * takes, up to one in `breaks`.
  */
 function runOf<T extends Item>(
   items: readonly Item[],
   index: number,
   first: T,
-  breaks: ReadonlyMap<string, number>,
+  breaks: Breaks,
   joins: (item: Item) => item is T,
 ): [T, ...T[]] {
   const run: [T, ...T[]] = [first];
@@ -60,12 +65,12 @@ function runOf<T extends Item>(
 /**
  * The rows the `items` show as: tool calls of one bot in a row form a group,
  * also a single one, and so do its notices; everything else stands alone.
- * Whatever shows between two of them, a day starting in `breaks` included,
- * parts them.
+ * Whatever shows between two of them, also what stands above those in
+ * `breaks`, parts them.
  */
 export function rowsOf(
   items: readonly Item[],
-  breaks: ReadonlyMap<string, number>,
+  breaks: Breaks,
   leads: GroupLeads,
 ): readonly Row[] {
   const rows: Row[] = [];
@@ -122,6 +127,13 @@ export interface RowView extends Pick<Row, "item" | "tools" | "notices"> {
   readonly pending: PendingSend | undefined;
   /** The message that `item` answers, if any. */
   readonly quoted: Quoted | undefined;
+  readonly dim: Dim;
+  /** What a forked chat has from its source ends above it. */
+  readonly forked: boolean;
+  /** What is about to be taken back starts with it. */
+  readonly goes: boolean;
+  /** The chats forked from it, if any. */
+  readonly forks: readonly ForkLink[] | undefined;
 }
 
 /** Neighbouring rows that render together. */
@@ -142,7 +154,11 @@ function sameView(a: RowView, b: RowView): boolean {
     a.last === b.last &&
     a.prompted === b.prompted &&
     a.pending === b.pending &&
+    a.dim === b.dim &&
+    a.forked === b.forked &&
+    a.goes === b.goes &&
     same(a.quoted, b.quoted) &&
+    same(a.forks, b.forks) &&
     sameElements(a.tools, b.tools) &&
     sameElements(a.notices, b.notices)
   );

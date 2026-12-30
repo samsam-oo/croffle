@@ -1392,6 +1392,31 @@ pub async fn expire(
     expired(tx, closed).await
 }
 
+/// Closes the approvals of node actions that users typed in `session` from
+/// the event at `from` on and nobody decided yet: those messages are taken
+/// back. Call in a transaction that holds the session row, and notify after
+/// commit.
+pub(crate) async fn expire_typed(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    from: i64,
+) -> Result<(), Fault> {
+    let closed: Vec<Closed> = sqlx::query_as(
+        "UPDATE croffle.approvals a \
+         SET state = 'denied', decided_by = a.requested_by, decided_at = now() \
+         FROM croffle.events e \
+         WHERE a.session_id = $1 AND a.state = 'pending' AND a.ai_turn IS NULL \
+           AND e.approval_id = a.id AND e.session_id = $1 AND e.cursor >= $2 \
+           AND e.kind = 'approval_requested' \
+         RETURNING a.id, a.requested_by, a.session_id, e.bot_id",
+    )
+    .bind(session)
+    .bind(from)
+    .fetch_all(&mut **tx)
+    .await?;
+    expired(tx, closed).await
+}
+
 /// An approval closed without a decision: its ID, the device that requested
 /// it, its session, and the bot that asked.
 type Closed = (i64, i64, i64, i64);

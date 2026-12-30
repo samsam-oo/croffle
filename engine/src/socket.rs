@@ -49,7 +49,8 @@
 //! account (`chat_account_override`) and takes messages with images
 //! (`chat_images`) and files (`chat_files`), which name uploads of this
 //! device (modules `images` and `files`), and messages that answer another
-//! one of their chat (`chat_replies`, module `chat::quote`). An
+//! one of their chat (`chat_replies`, module `chat::quote`), and that it can
+//! fork chats and take messages back (`chat_branches`, over HTTP). An
 //! override that [`ModelOverride::new`] refuses (for example a model that
 //! looks like a credential, an effort its provider lacks, or Fast mode on a
 //! model without it), or any in a group chat, whose bots always answer with
@@ -221,6 +222,7 @@ impl Connection {
             chat_images: true,
             chat_files: true,
             chat_replies: true,
+            chat_branches: true,
         }))
         .await?;
         self.probe().await?;

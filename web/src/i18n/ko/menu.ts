@@ -32,6 +32,7 @@ export default {
   "menu.copyMessageLink": "메시지 링크 복사",
   "menu.openChat": "채팅 열기",
   "menu.rename": "이름 바꾸기",
+  "menu.forkChat": "이 채팅 포크",
   "menu.pin": "고정",
   "menu.unpin": "고정 해제",
   "menu.archive": "보관",

@@ -18,19 +18,27 @@ import {
 import { copyText } from "../../copyText";
 import { useT, type PlainKey } from "../../i18n";
 
+/** How long what went wrong shows, and that something was copied. */
+const PROBLEM_MS = 5000;
+const COPIED_MS = 2000;
+
 /**
  * Copies messages and links to them. Call `copyLink` or `copyMessage` right
  * from a click or key press, which browsers ask for, and render `feedback`
  * once: it says "Copied.", or, where the browser does not copy, so for a
- * message and shows a link selected in a dialog.
+ * message and shows a link selected in a dialog. `tell` says there what went
+ * wrong with something else.
  */
 export function useMessageLink(): {
   copyLink: (url: string) => void;
   copyMessage: (text: string) => void;
+  tell: (problem: () => string) => void;
   feedback: ReactNode;
 } {
   const t = useT();
-  const [notice, setNotice] = useState<PlainKey | null>(null);
+  const [notice, setNotice] = useState<
+    PlainKey | { readonly problem: () => string } | null
+  >(null);
   /** The link the browser did not copy, while its dialog is open. */
   const [refused, setRefused] = useState<string | null>(null);
   /** What had the focus when the dialog opened. */
@@ -41,9 +49,12 @@ export function useMessageLink(): {
     if (notice === null) {
       return;
     }
-    const timer = setTimeout(() => {
-      setNotice(null);
-    }, 2000);
+    const timer = setTimeout(
+      () => {
+        setNotice(null);
+      },
+      typeof notice === "string" ? COPIED_MS : PROBLEM_MS,
+    );
     return () => {
       clearTimeout(timer);
     };
@@ -65,6 +76,10 @@ export function useMessageLink(): {
     void copyText(text).then((copied) => {
       setNotice(copied ? "menu.copied" : "menu.copyFailed");
     });
+  }, []);
+
+  const tell = useCallback((problem: () => string) => {
+    setNotice({ problem });
   }, []);
 
   const feedback = (
@@ -130,7 +145,7 @@ export function useMessageLink(): {
                 font-medium text-primary-foreground shadow-md
               "
             >
-              {t(notice)}
+              {typeof notice === "string" ? t(notice) : notice.problem()}
             </p>
           )}
         </div>,
@@ -139,5 +154,5 @@ export function useMessageLink(): {
     </>
   );
 
-  return { copyLink, copyMessage, feedback };
+  return { copyLink, copyMessage, tell, feedback };
 }

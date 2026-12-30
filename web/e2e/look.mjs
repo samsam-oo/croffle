@@ -13,9 +13,8 @@ export async function checkBotLook(
   page,
   { name, check, visible, gone, until, axe, screenshot },
 ) {
-  // Before the bot's name alone, after the title and bot of a titled chat.
   const opener = page.getByRole("button", {
-    name: new RegExp(`Open profile for ${name}|${name}.* Open profile$`, "u"),
+    name: new RegExp(`${name}.* Chat actions$`, "u"),
   });
   const profile = page.getByRole("dialog", { name: "Bot profile" });
   const editor = page.getByRole("dialog", { name: "Edit profile" });
@@ -29,6 +28,7 @@ export async function checkBotLook(
   };
   const edit = async () => {
     await opener.click();
+    await page.getByRole("menuitem", { name: `${name}’s profile` }).click();
     await visible(profile);
     await profile.getByRole("button", { name: "Edit profile" }).click();
     await visible(editor);

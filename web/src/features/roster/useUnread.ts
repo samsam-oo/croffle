@@ -134,6 +134,12 @@ class UnreadCounts {
           continue;
         }
         const id = Number(event.sessionId);
+        // What still waited unread there may be gone, and whoever took
+        // messages back had them on screen.
+        if (event.kind === "chat_rewound") {
+          if (this.#clear(id, event.cursor)) changed = true;
+          continue;
+        }
         // A message read as it arrives changes nothing to show.
         if (id === reading) {
           arrived ||= isMessage(event);

@@ -112,7 +112,8 @@
 //! again when the turn starts; a revoked device's queued message is dropped
 //! and its `user` stays unanswered. Cancelling stops only the running turn. The
 //! line lives in this process only: queued messages are lost, never
-//! repeated, when the engine stops.
+//! repeated, when the engine stops. A message taken back while it waits
+//! ([`rewind`]) is never answered.
 //!
 //! Such a stored message right behind the running one in line, with
 //! nothing else between them and sent while that one was first in line,
@@ -319,12 +320,14 @@ use crate::nodes::{Hub, ToolOutput};
 use crate::risk;
 use crate::settings;
 
+mod branch;
 mod calls;
 pub(crate) mod chain;
 pub(crate) mod channel;
 mod connected;
 mod delete;
 mod drain;
+pub(crate) mod fork;
 pub(crate) mod handoff;
 pub(crate) mod hidden;
 pub mod job;
@@ -333,6 +336,7 @@ pub(crate) mod notice;
 mod queue;
 pub(crate) mod quote;
 pub(crate) mod read;
+pub(crate) mod rewind;
 pub(crate) mod room;
 pub(crate) mod runaway;
 pub mod schedule;
@@ -470,13 +474,19 @@ enum Answered {
     Batch(Vec<(i64, Ending)>),
     /// A running turn took it.
     Steered,
+    /// It was taken back while it waited.
+    Withdrawn,
 }
 
 impl Answered {
     fn action(self) -> Option<Action> {
         match self {
             Self::Action(action) => Some(action),
-            Self::Approval(_) | Self::Turn(_) | Self::Batch(_) | Self::Steered => None,
+            Self::Approval(_)
+            | Self::Turn(_)
+            | Self::Batch(_)
+            | Self::Steered
+            | Self::Withdrawn => None,
         }
     }
 }
@@ -851,19 +861,33 @@ impl Chat {
             ticket.recorded();
         }
         if let (Some(user), Some(want)) = (asked, want) {
-            let mut steer = pin!(self.steer(&mut ticket, want, user, text, uploads, reply_to));
-            let steered = if steers {
-                let answer = time::timeout(STEER_FIRST, &mut steer).await;
-                self.dismiss(device, session).await?;
-                match answer {
-                    Ok(steered) => steered,
-                    Err(_) => steer.await,
+            let steered = {
+                let mut steer = pin!(self.steer(&mut ticket, want, user, text, uploads, reply_to));
+                if steers {
+                    let answer = time::timeout(STEER_FIRST, &mut steer).await;
+                    self.dismiss(device, session).await?;
+                    match answer {
+                        Ok(steered) => steered,
+                        Err(_) => steer.await,
+                    }
+                } else {
+                    steer.await
                 }
-            } else {
-                steer.await
             };
-            if steered? {
-                return Ok((user, Answered::Steered));
+            match steered {
+                Ok(true) => return Ok((user, Answered::Steered)),
+                Ok(false) => {}
+                Err(fault) => {
+                    // The turn stopped with it because messages are taken
+                    // back: no failure when it goes with them.
+                    if ticket.held() {
+                        ticket.after_turn().await;
+                        if !shows(&self.pool, user).await? {
+                            return Ok((user, Answered::Withdrawn));
+                        }
+                    }
+                    return Err(fault);
+                }
             }
         }
         ticket.after_turn().await;
@@ -993,6 +1017,12 @@ impl Chat {
         // Locks the session row before the event log, like every writer of
         // a turn's ending.
         close_open(&mut tx, session).await?;
+        if let Some(user) = asked
+            && !shows(&mut *tx, user).await?
+        {
+            self.commit(tx).await?;
+            return Ok((user, Answered::Withdrawn));
+        }
         if connection.is_none() && asked.is_none() {
             hidden::show(&mut tx, session, device).await?;
         }
@@ -2185,6 +2215,16 @@ async fn stopped<'e>(
         Some((true, true)) => Some(End::Cancelled),
         Some((false, true)) => None,
     })
+}
+
+/// Whether the message whose `user` event is at `cursor` was not taken back.
+async fn shows(db: impl PgExecutor<'_>, cursor: i64) -> Result<bool, Fault> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.events WHERE cursor = $1)")
+            .bind(cursor)
+            .fetch_one(db)
+            .await?,
+    )
 }
 
 /// Stores the `user` event of a message with `text`, which answers the one at

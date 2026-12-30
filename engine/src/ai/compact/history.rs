@@ -231,6 +231,8 @@ fn continuation(summary: &str, messages: &[Message], tasks: &[Task], budget: usi
     let room = budget.saturating_sub(START.len() + END.len());
     let (recent, earlier) = transcript::split(messages);
     let mut head = transcript::summary(summary, room / 4);
+    // As once every exchange after the checkpoint was taken back.
+    let alone = messages.is_empty() && !head.is_empty();
     let task_limit = head.len() + (room / 8).min(4096);
     for task in tasks {
         if guard::check(&task.title).is_err() {
@@ -248,7 +250,7 @@ fn continuation(summary: &str, messages: &[Message], tasks: &[Task], budget: usi
     // unsummarized gap as well, without including the six recent turns twice.
     head.push_str(&transcript::render(earlier, (room / 6).min(SUMMARY_BYTES)));
     let tail = transcript::render(recent, room - head.len());
-    if tail.is_empty() {
+    if tail.is_empty() && !alone {
         return String::new();
     }
     format!("{START}{head}{tail}{END}")
@@ -289,14 +291,14 @@ pub(super) async fn replay(
     if through == 0 && messages.len() < 2 * transcript::TAIL {
         messages.extend(transcript::imports(pool, bot, session, messages.len()).await?);
     }
-    if messages.is_empty() {
-        return Ok(String::new());
-    }
     let summary = if through > 0 && usable(summary) {
         summary
     } else {
         ""
     };
+    if messages.is_empty() && summary.is_empty() {
+        return Ok(String::new());
+    }
     let tasks = tasks(pool, bot).await?;
     Ok(continuation(summary, &messages, &tasks, budget))
 }

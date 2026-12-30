@@ -16,7 +16,16 @@ use crate::inbox::{self, Item};
 pub(super) struct Watch {
     stamp: Option<[u8; 32]>,
     known: HashSet<String>,
+    /// The newest failure seen. An older one that shows again, once messages
+    /// after it or its own are taken back or restored, is no news.
+    failed: i64,
     initialized: bool,
+}
+
+/// The position in the log of a failure, `None` for any other item.
+fn failure(item: &Item) -> Option<i64> {
+    let cursor = item.cursor.as_deref().filter(|_| item.kind == "failure")?;
+    cursor.parse().ok()
 }
 
 #[derive(sqlx::FromRow)]
@@ -69,7 +78,11 @@ impl Watch {
         }
         let items = inbox::extra(state).await?;
         let mut deliveries = Vec::new();
-        if self.initialized && items.iter().any(|item| !self.known.contains(&item.id)) {
+        let is_news = |item: &Item| {
+            !self.known.contains(&item.id)
+                && failure(item).is_none_or(|cursor| cursor > self.failed)
+        };
+        if self.initialized && items.iter().any(is_news) {
             let devices: Vec<Destination> = sqlx::query_as(
                 "SELECT device_id, web_push, generation, push_only, enabled_at_ms \
                  FROM croffle.notifications \
@@ -83,7 +96,7 @@ impl Watch {
             .await?;
             if !devices.is_empty() {
                 for item in &items {
-                    if self.known.contains(&item.id) {
+                    if !is_news(item) {
                         continue;
                     }
                     let occurrence = Arc::new(Occurrence {
@@ -102,6 +115,7 @@ impl Watch {
                 }
             }
         }
+        self.failed = items.iter().filter_map(failure).fold(self.failed, i64::max);
         self.known.clear();
         self.known.extend(items.into_iter().map(|item| item.id));
         self.stamp = Some(stamp);

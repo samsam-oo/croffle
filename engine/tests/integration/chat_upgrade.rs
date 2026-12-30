@@ -2,6 +2,7 @@
 //! shared one become independent chats with the same bots, nothing else
 //! lost. Migration `0050` marks the chats that hold nothing but a channel
 //! conversation, and only those. Migration `0122` archives imported chats.
+//! Migrations `0162`, `0167` and `0168` came after later numbers were in use.
 
 use croffle_engine::db;
 use sqlx::PgPool;
@@ -411,6 +412,70 @@ async fn upgrade_archives_imported_direct_chats_once_even_if_continued() {
     db::migrate(&pool).await.expect("next startup");
     assert_eq!(archived().await, ["Split", "Untouched"]);
 
+    pool.close().await;
+    db.drop_database().await;
+}
+
+/// Hidden chats, the marks of events and forks end in the same tables and
+/// views, also where `0163`, `0166` and `0169` were applied before them, and
+/// what was there stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn late_migrations_end_in_the_same_schema() {
+    /// The columns of what they change, by place.
+    const COLUMNS: &str = "\
+        SELECT ordinal_position::bigint, string_agg(table_name || '.' || column_name \
+            || ' ' || data_type || ' ' || coalesce(column_default, ''), ', ' ORDER BY table_name) \
+        FROM information_schema.columns WHERE table_schema = 'croffle' \
+            AND table_name IN ('sessions', 'events', 'event_records') \
+        GROUP BY ordinal_position ORDER BY ordinal_position";
+    const LATE: [i64; 3] = [162, 167, 168];
+
+    let fresh = TestDb::migrated().await;
+    let fresh_pool = fresh.pool().await;
+    let db = TestDb::create().await;
+    let pool = db.pool().await;
+    let mut early = db::migrator();
+    early.migrations = early
+        .iter()
+        .filter(|migration| !LATE.contains(&migration.version))
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    early.run(&pool).await.expect("migrate without them");
+    let device = legacy_device(&pool).await;
+    let bot = legacy_bot(&pool, device, "Croffle").await;
+    let chat: i64 =
+        sqlx::query_scalar("INSERT INTO croffle.sessions (bot_id) VALUES ($1) RETURNING id")
+            .bind(bot)
+            .fetch_one(&pool)
+            .await
+            .expect("insert a chat");
+    sqlx::query(
+        "INSERT INTO croffle.events (actor_id, kind, bot_id, session_id, approval_id, text) \
+         VALUES ($1, 'user', $2, $3, 0, 'hello')",
+    )
+    .bind(device)
+    .bind(bot)
+    .bind(chat)
+    .execute(&pool)
+    .await
+    .expect("insert a message");
+    let history = rows(&pool, HISTORY).await;
+
+    db::migrate(&pool).await.expect("migrate the rest");
+    assert_eq!(rows(&pool, HISTORY).await, history);
+    assert_eq!(rows(&pool, COLUMNS).await, rows(&fresh_pool, COLUMNS).await);
+    let plain: bool = sqlx::query_scalar(
+        "SELECT NOT hidden AND peer_bot IS NULL AND fork_of IS NULL AND rewound = 0 \
+         FROM croffle.sessions WHERE id = $1",
+    )
+    .bind(chat)
+    .fetch_one(&pool)
+    .await
+    .expect("read the chat");
+    assert!(plain);
+    fresh_pool.close().await;
+    fresh.drop_database().await;
     pool.close().await;
     db.drop_database().await;
 }

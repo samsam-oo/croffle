@@ -556,7 +556,7 @@ async fn a_turn_that_ended_meanwhile_names_no_browser() {
              UPDATE croffle.sessions SET cancel_requested = true WHERE id = NEW.session_id; \
              RETURN NULL; \
          END $$; \
-         CREATE TRIGGER cancel_turn AFTER INSERT ON croffle.events \
+         CREATE TRIGGER cancel_turn AFTER INSERT ON croffle.event_records \
          FOR EACH ROW WHEN (NEW.kind = 'ai_tool') \
          EXECUTE FUNCTION croffle.cancel_turn()",
     )

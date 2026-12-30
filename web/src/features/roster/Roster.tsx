@@ -2,15 +2,11 @@ import {
   Archive,
   BotPlus,
   CircleAlert,
-  Eye,
-  EyeOff,
   Folder,
   FolderPlus,
   MessageSquare,
   MessageSquarePlus,
   Pencil,
-  Pin,
-  PinOff,
   Search,
   X,
 } from "lucide-react";
@@ -60,6 +56,7 @@ import {
   useWorkspaceShortcut,
   type QuickAction,
 } from "../../ui";
+import { canFork, chatActions } from "./chatActions";
 import { ChatAvatar } from "./ChatAvatar";
 import { ChatListOptions, ListOption } from "./ChatListOptions";
 import { FolderFaces } from "./FolderHead";
@@ -99,6 +96,7 @@ import {
 } from "./summary";
 import {
   changeProblem,
+  forkProblem,
   organizeProblem,
   searchKey,
   undoProblem,
@@ -333,7 +331,7 @@ interface RosterProps {
 /** The parts of the engine the list shows, none of which an event changes. */
 type ListEngine = Pick<
   Engine,
-  "status" | "bots" | "changeTree" | "refresh" | "searchMessages"
+  "status" | "bots" | "changeTree" | "refresh" | "searchMessages" | "branches"
 > & {
   /** The chat tree has loaded. */
   readonly hasTree: boolean;
@@ -378,7 +376,9 @@ function Slot({ name }: { readonly name: keyof Slots }) {
  * folders by topic and put folders first at every level. It, archiving and
  * hiding can be undone from the notice they leave at the bottom of the list;
  * that no chats were related goes away by itself.
- * Rows open chats; their actions rename, pin, hide, and archive.
+ * Rows open chats; their actions rename, fork, pin, hide, and archive.
+ * A fork stands right under the chat it was copied from while both are in
+ * the same place, and moves with it.
  * Dragging reorders rows and moves chats, shared rooms and folders.
  * Only private chats can be pinned or unpinned. See `useTreeDrag`.
  * A line, shown during a chat's drag, ends the pinned chats: a chat
@@ -421,7 +421,7 @@ export function Roster({
   ...rest
 }: RosterProps) {
   const { status, bots, events, deviceId, changeTree, refresh } = engine;
-  const { searchMessages } = engine;
+  const { searchMessages, branches = null } = engine;
   const hasTree = engine.tree !== undefined;
   const unread = useUnread(engine, readingId);
   const [last] = useState(() => ({
@@ -502,10 +502,11 @@ export function Roster({
       bots,
       refresh,
       hasTree,
+      branches,
       ...(changeTree === undefined ? {} : { changeTree }),
       ...(searchMessages === undefined ? {} : { searchMessages }),
     }),
-    [status, bots, refresh, hasTree, changeTree, searchMessages],
+    [status, bots, refresh, hasTree, branches, changeTree, searchMessages],
   );
   return (
     <SlotsContext
@@ -564,6 +565,7 @@ interface RowActs {
 const ChatRow = memo(function ChatRow({
   chat,
   section,
+  under,
   folder,
   names,
   compact,
@@ -583,6 +585,8 @@ const ChatRow = memo(function ChatRow({
 }: {
   readonly chat: ChatRoom;
   readonly section: Section | null;
+  /** Whether it is a fork that stands under its source. */
+  readonly under: boolean;
   /** The title of its folder, for a search result. */
   readonly folder: string | undefined;
   readonly names: ReadonlyMap<number, string>;
@@ -614,6 +618,8 @@ const ChatRow = memo(function ChatRow({
       parentKey={typeof section === "number" ? folderKey(section) : undefined}
       title={label.heading}
       aside={label.aside}
+      fork={chat.fork !== undefined}
+      under={under}
       state={state}
       details={compact ? undefined : summary}
       tag={chat.hidden ? t("chat.hidden") : undefined}
@@ -622,7 +628,7 @@ const ChatRow = memo(function ChatRow({
       icon={
         <ChatAvatar
           {...recipients(chat, names)}
-          large={!compact}
+          large={!compact && !under}
           {...rowFaces(log, asking, settled, offline)}
           running={jobs !== undefined}
         />
@@ -1070,6 +1076,28 @@ const RosterList = memo(function RosterList({
     run([{ op: "pin", id, pinned: !pinned }]);
   };
 
+  const forking = useRef(false);
+  /** Copies all of a chat and opens the copy. */
+  const fork = ({ id }: ChatRoom) => {
+    const { branches } = engine;
+    if (branches === undefined || branches === null || forking.current) return;
+    forking.current = true;
+    setProblem(null);
+    void branches
+      .fork(BigInt(id), 0n)
+      .then(
+        (forked) => {
+          onSelect(Number(forked), wide);
+        },
+        (error: unknown) => {
+          setProblem(forkProblem(error));
+        },
+      )
+      .finally(() => {
+        forking.current = false;
+      });
+  };
+
   // Only the chat on screen, and none without a row.
   const changing =
     canChange && readingId !== null ? explorer.chats.get(readingId) : undefined;
@@ -1096,54 +1124,38 @@ const RosterList = memo(function RosterList({
         },
   );
 
-  const chatActions =
-    (chat: ChatRoom, key: RowKey) => (): readonly QuickAction[] => {
-      const open: QuickAction = {
-        label: t("menu.openChat"),
-        icon: MessageSquare,
-        onSelect: () => {
-          onSelect(chat.id);
-        },
-      };
-      if (!canChange) return [open];
-      const hidden = chat.hidden === true;
-      return [
-        open,
-        {
-          label: t("menu.rename"),
-          icon: Pencil,
-          onSelect: () => {
-            rename("chat", chat.id);
-          },
-        },
-        // Pinning a hidden chat would show nowhere.
-        ...(hidden
-          ? []
-          : [
-              {
-                label: t(chat.pinned ? "menu.unpin" : "menu.pin"),
-                icon: chat.pinned ? PinOff : Pin,
-                onSelect: () => {
-                  togglePin(chat);
-                },
-              },
-            ]),
-        {
-          label: t(hidden ? "menu.showInList" : "menu.hide"),
-          icon: hidden ? Eye : EyeOff,
-          onSelect: () => {
-            relist(chat, !hidden, key);
-          },
-        },
-        {
-          label: t("menu.archive"),
-          icon: Archive,
-          onSelect: () => {
-            archive("chat", chat.id, chatTitle(chat, names), key);
-          },
-        },
-      ];
+  const rowActions = (chat: ChatRoom, key: RowKey): readonly QuickAction[] => {
+    const open: QuickAction = {
+      label: t("menu.openChat"),
+      icon: MessageSquare,
+      onSelect: () => {
+        onSelect(chat.id);
+      },
     };
+    if (!canChange) return [open];
+    return [
+      open,
+      ...chatActions(chat, {
+        rename: () => {
+          rename("chat", chat.id);
+        },
+        fork: canFork(chat, engine)
+          ? () => {
+              fork(chat);
+            }
+          : undefined,
+        togglePin: () => {
+          togglePin(chat);
+        },
+        relist: () => {
+          relist(chat, chat.hidden !== true, key);
+        },
+        archive: () => {
+          archive("chat", chat.id, chatTitle(chat, names), key);
+        },
+      }),
+    ];
+  };
 
   const folderActions = (folder: ChatFolder) => (): readonly QuickAction[] =>
     canChange
@@ -1209,7 +1221,7 @@ const RosterList = memo(function RosterList({
       else onSelect(chat.id);
     },
     quick: openQuick,
-    actions: (chat, key) => chatActions(chat, key)(),
+    actions: rowActions,
     rename: ({ id }) => {
       rename("chat", id);
     },
@@ -1240,13 +1252,15 @@ const RosterList = memo(function RosterList({
   }));
 
   const chatRow = (chat: ChatRoom, section: Section | null) => {
-    const key = itemKey({ kind: "chat", id: chat.id });
+    const item: ChatRoot = { kind: "chat", id: chat.id };
+    const key = itemKey(item);
     const listed = section !== null;
     return (
       <ChatRow
         key={key}
         chat={chat}
         section={section}
+        under={listed && itemKey(explorer.headOf(item)) !== key}
         folder={
           listed || chat.folderId === null
             ? undefined

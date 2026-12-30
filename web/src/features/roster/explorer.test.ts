@@ -11,6 +11,7 @@ import {
   itemKey,
   keyItem,
   landingChanges,
+  landingRow,
   recipients,
   search,
   type ChatState,
@@ -267,6 +268,93 @@ describe("explore", () => {
     expect(Array.from(view(shelf, states).busy)).toEqual([[1, "asking"]]);
     states.set(21, "waiting");
     expect(Array.from(view(shelf, states).busy)).toEqual([[1, "waiting"]]);
+  });
+});
+
+describe("forks", () => {
+  const fork = (chatId: number) => ({ fork: { chatId, cursor: 1n, end: 2n } });
+  /** 50 and 52 are forks of 40, 51 one of 50; 53 and 54 left their source. */
+  const tree: ChatTree = {
+    folders: [folder(1)],
+    chats: [
+      chat(40),
+      chat(41),
+      chat(50, fork(40)),
+      chat(51, fork(50)),
+      chat(52, fork(40)),
+      chat(53, { ...fork(40), folderId: 1 }),
+      chat(54, fork(7)),
+    ],
+    order: [54, 52, 41, 51, 50, 40].map((id) => ({ kind: "chat", id })),
+  };
+  const explorer = view(tree);
+  const c = (id: number) => ({ kind: "chat", id }) as const;
+  const place = (id: number, beside: number, after: boolean) =>
+    landingChanges(explorer, c(id), {
+      section: "loose",
+      beside: c(beside),
+      after,
+    });
+  const reorder = (id: number, target: number, after: boolean) => [
+    {
+      op: "reorder",
+      ...c(id),
+      target_kind: "chat",
+      target_id: target,
+      after,
+    },
+  ];
+
+  it("follow their source where it stands, the newest first", () => {
+    expect(explorer.items("loose").map(itemKey)).toEqual([
+      "f:1",
+      "c:54",
+      "c:41",
+      "c:40",
+      "c:52",
+      "c:50",
+      "c:51",
+    ]);
+    expect(explorer.items(1).map(itemKey)).toEqual(["c:53"]);
+    expect([51, 53, 54].map((id) => explorer.headOf(c(id)).id)).toEqual([
+      40, 53, 54,
+    ]);
+  });
+
+  it("are rows like any other once their source is hidden, and leave it when they are", () => {
+    const chats = (hidden: number) =>
+      tree.chats.map((each) =>
+        each.id === hidden ? { ...each, hidden: true } : each,
+      );
+    const loose = (hidden: number) =>
+      view({ ...tree, chats: chats(hidden) })
+        .items("loose")
+        .map(itemKey);
+    expect(loose(40)).toEqual(["f:1", "c:54", "c:52", "c:41", "c:50", "c:51"]);
+    expect(loose(50)).toEqual(["f:1", "c:54", "c:41", "c:51", "c:40", "c:52"]);
+  });
+
+  it("are not parted from it by what lands between them", () => {
+    // Below any of the family is below all of it.
+    expect(place(54, 40, true)).toEqual(reorder(54, 40, true));
+    expect(place(54, 52, false)).toEqual(reorder(54, 40, true));
+    expect(landingRow(explorer, c(40), true)).toEqual({
+      item: c(51),
+      after: true,
+    });
+    expect(place(54, 40, false)).toEqual(reorder(54, 40, false));
+    // The next chat is there already; its own family is no place for one.
+    expect(place(41, 40, false)).toEqual([]);
+    expect(place(40, 51, true)).toEqual([]);
+    // A fork has its place under its source, but can leave for a folder.
+    expect(place(52, 41, false)).toEqual([]);
+    expect(
+      landingChanges(explorer, c(52), {
+        section: 1,
+        beside: null,
+        after: false,
+      }),
+    ).toEqual([{ op: "move", ...c(52), folder_id: 1 }]);
   });
 });
 

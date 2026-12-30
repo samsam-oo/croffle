@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use super::{cut, history, parse};
 use crate::Fault;
+use crate::images::original;
 
 pub(super) const HELP: &str = "/files <JSON object>: the text of files (text, code, CSV, .xlsx, \
 PDF) the user attached to messages of this chat, the current message included. Names and text \
@@ -48,8 +49,9 @@ macro_rules! visible {
             history::bound!(),
             " SELECT ",
             $columns,
-            " FROM croffle.events e JOIN croffle.chat_files f ON f.event_cursor = e.cursor \
-             WHERE e.session_id = $2 AND e.kind = 'user' AND e.bot_id = ANY ($1) \
+            " FROM croffle.events e JOIN croffle.chat_files f ON f.event_cursor = ",
+            original!("e"),
+            " WHERE e.session_id = $2 AND e.kind = 'user' AND e.bot_id = ANY ($1) \
                AND (e.cursor <= (SELECT message FROM bound) OR EXISTS ( \
                    SELECT 1 FROM croffle.events s \
                    WHERE s.session_id = $2 AND s.kind = 'ai_steered' AND s.cursor > e.cursor \

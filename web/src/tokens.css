@@ -755,6 +755,14 @@
   }
 }
 
+/* A message being edited: the same line, whether its field has the focus or
+ * not, and more room for a long text than a new one gets. */
+@utility message-editor {
+  --composer-most: 16rem;
+  outline: 1px solid var(--composer-ring);
+  outline-offset: -1px;
+}
+
 /* Around the message field and its buttons. From `lg` up, one line of text
  * and the buttons beside it make a 42px pill. */
 @utility composer-box {
@@ -818,7 +826,7 @@
       2.75rem,
       var(--viewport-height) - 10.5rem - var(--composer-row, 0rem) -
         var(--composer-images, 0rem) - var(--composer-quote, 0rem),
-      6rem
+      var(--composer-most, 6rem)
     );
   }
 
@@ -1712,12 +1720,18 @@
   }
 }
 
+/* A fork under its source: what its row holds is indented, its fill is not. */
+@utility nest-fork {
+  --row-indent: 1.125rem;
+}
+
 /* A row's button, over the button's own measures. */
 @utility roster-row {
   &[data-tree-row] {
     gap: 0.625rem;
     border-radius: inherit;
-    padding-inline: var(--row-start, 0.625rem) 0.625rem;
+    padding-inline: calc(var(--row-start, 0.625rem) + var(--row-indent, 0px))
+      0.625rem;
   }
 
   /* Tools that always show stand beside it, in room of their own. */

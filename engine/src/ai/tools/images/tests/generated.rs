@@ -215,6 +215,22 @@ async fn a_picture_is_made_shown_and_changed_later_by_its_event() {
             .await
             .expect("events");
     assert_eq!(prompts, 0);
+
+    // The copy of a message in a forked chat has the picture of the original.
+    let copy: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.event_records \
+             (actor_id, kind, bot_id, session_id, approval_id, text, image_count, origin) \
+         SELECT actor_id, kind, bot_id, $2, approval_id, text, image_count, cursor \
+         FROM croffle.events WHERE cursor = $1 RETURNING cursor",
+    )
+    .bind(user)
+    .bind(other)
+    .fetch_one(&studio.engine.database.pool)
+    .await
+    .expect("a copy");
+    studio.engine.begin(other).await;
+    studio.made(json!({"images": [{"image": copy}]})).await;
+    assert_eq!(studio.turns()[3][0]["url"], inline(BLUE));
     studio.engine.database.drop().await;
 }
 

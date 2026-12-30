@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { useLocale } from "../../i18n";
+import { LogItem } from "./LogItem";
 import { dayName } from "./messageTime";
 
 /** `YYYY-MM-DD` of the local day of `time`, for a `<time>` element. */
@@ -42,7 +43,7 @@ export function DayDivider({ time }: { readonly time: number }) {
   useLocale();
   const now = Date.parse(useSyncExternalStore(onNewDay, today));
   return (
-    <li
+    <LogItem
       className="
         mt-6 flex justify-center
         lg:mt-4
@@ -57,6 +58,6 @@ export function DayDivider({ time }: { readonly time: number }) {
       >
         {dayName(time, now)}
       </time>
-    </li>
+    </LogItem>
   );
 }

@@ -35,6 +35,8 @@ export function UserMessage({
   participants,
   linked = false,
   quote,
+  editor,
+  outlined = false,
   state,
   note,
   onQuickActions,
@@ -67,6 +69,10 @@ export function UserMessage({
   readonly linked?: boolean;
   /** The ReplyQuote of the message it answers. */
   readonly quote?: ReactNode;
+  /** Its MessageEditor, in place of its text and time. */
+  readonly editor?: ReactNode;
+  /** It is being edited elsewhere. */
+  readonly outlined?: boolean;
   /** Its time, or what became of sending it, and more about that. */
   readonly state: ReactNode;
   readonly note?: ReactNode;
@@ -83,9 +89,9 @@ export function UserMessage({
       start={start}
       arriving={arriving}
       effect={from === null ? "send" : "rise"}
-      state={state}
+      state={editor === undefined ? state : null}
       note={note}
-      barOf={barOf}
+      barOf={editor === undefined ? barOf : undefined}
       onSwipe={onSwipe}
     >
       {start && from === null ? (
@@ -97,7 +103,7 @@ export function UserMessage({
           {to === null ? null : from === null ? `To ${to}` : ` to ${to}`}
         </Sender>
       ) : null}
-      {quote === undefined || text !== null ? null : (
+      {quote === undefined || text !== null || editor !== undefined ? null : (
         <div data-slot="bubble" className={cn(bubble(true, false))}>
           <BubbleQuote>{quote}</BubbleQuote>
         </div>
@@ -128,7 +134,8 @@ export function UserMessage({
           onQuickActions={text === null ? onQuickActions : undefined}
         />
       )}
-      {text === null ? null : (
+      {editor}
+      {text === null || editor !== undefined ? null : (
         <MessageText
           text={text}
           literal={literal}
@@ -136,7 +143,11 @@ export function UserMessage({
           linked={linked}
           quote={quote}
           onQuickActions={onQuickActions}
-          className={cn(bubble(true, end), command ? "font-mono" : null)}
+          className={cn(
+            bubble(true, end),
+            command ? "font-mono" : null,
+            outlined ? "message-editor" : null,
+          )}
         />
       )}
     </MessageRow>

@@ -22,8 +22,9 @@
 //! both the uploads that wait and the pictures of events: [`attach`] moves
 //! a row to its event. An expired upload can no longer be attached; its row
 //! goes with the next upload of any device. Revoking a device deletes its
-//! waiting uploads and leaves the pictures it sent. Nothing here logs
-//! bytes, IDs, or names.
+//! waiting uploads and leaves the pictures it sent. A copy of an event has no
+//! rows of its own and shows those of the original (`original!`). Nothing here
+//! logs bytes, IDs, or names.
 //!
 //! Only a picture an AI generated is changed, when it is too large for a chat
 //! ([`Picture::fitted`], module `fit`).
@@ -64,6 +65,23 @@ const MAX_PIXELS: usize = 40_000_000;
 const MAX_STAGED: i64 = 4 * MAX_IMAGES as i64;
 /// How long an upload can be attached to a message.
 const LIFETIME_MINUTES: i32 = 10;
+
+/// The cursor of the event whose pictures and files the event `$event` shows:
+/// its own, or that of the first original of a copy.
+macro_rules! original {
+    ($event:literal) => {
+        concat!(
+            "CASE WHEN ",
+            $event,
+            ".origin > 0 THEN ",
+            $event,
+            ".origin ELSE ",
+            $event,
+            ".cursor END"
+        )
+    };
+}
+pub(crate) use original;
 
 const PNG: &str = "image/png";
 const JPEG: &str = "image/jpeg";
@@ -293,12 +311,13 @@ pub(crate) async fn read(
 
 /// Picture `index` of the event at `cursor`, if devices may see that event.
 async fn visible(pool: &PgPool, cursor: i64, index: i16) -> Result<Picture, Fault> {
-    let row = sqlx::query_as(
-        "SELECT i.mime, i.data FROM croffle.chat_images i \
-         JOIN croffle.events e ON e.cursor = i.event_cursor \
+    let row = sqlx::query_as(concat!(
+        "SELECT i.mime, i.data FROM croffle.events e \
          JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
-         WHERE i.event_cursor = $1 AND i.position = $2",
-    )
+         JOIN croffle.chat_images i ON i.event_cursor = ",
+        original!("e"),
+        " WHERE e.cursor = $1 AND i.position = $2",
+    ))
     .bind(cursor)
     .bind(index)
     .fetch_optional(pool)
@@ -314,12 +333,13 @@ pub(crate) async fn of_chat(
     cursor: i64,
     index: i16,
 ) -> Result<Option<Picture>, Fault> {
-    let row = sqlx::query_as(
-        "SELECT i.mime, i.data FROM croffle.chat_images i \
-         JOIN croffle.events e ON e.cursor = i.event_cursor \
-         WHERE i.event_cursor = $1 AND i.position = $2 AND e.session_id = $3 \
+    let row = sqlx::query_as(concat!(
+        "SELECT i.mime, i.data FROM croffle.events e \
+         JOIN croffle.chat_images i ON i.event_cursor = ",
+        original!("e"),
+        " WHERE e.cursor = $1 AND i.position = $2 AND e.session_id = $3 \
            AND e.kind IN ('user', 'assistant_images')",
-    )
+    ))
     .bind(cursor)
     .bind(index)
     .bind(session)
@@ -386,6 +406,48 @@ async fn stage(pool: &PgPool, device: i64, picture: &Picture) -> Result<String, 
     .await?;
     tx.commit().await?;
     Ok(id)
+}
+
+/// Copies the pictures of the event at `cursor`, also of one just taken back,
+/// to new uploads of `device` and names them in order. They do not have to fit
+/// into [`MAX_STAGED`]. The caller holds the device ([`hold_device`]).
+pub(crate) async fn restage(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    cursor: i64,
+) -> Result<Vec<String>, Fault> {
+    let positions: Vec<i16> = sqlx::query_scalar(concat!(
+        "SELECT i.position FROM croffle.event_records e \
+         JOIN croffle.chat_images i ON i.event_cursor = ",
+        original!("e"),
+        " WHERE e.cursor = $1 ORDER BY i.position",
+    ))
+    .bind(cursor)
+    .fetch_all(&mut **tx)
+    .await?;
+    if positions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = positions
+        .iter()
+        .map(|_| upload_id())
+        .collect::<Result<Vec<_>, _>>()?;
+    sqlx::query(concat!(
+        "INSERT INTO croffle.chat_images (upload_id, device_id, expires_at, mime, data) \
+         SELECT w.id, $1, now() + make_interval(mins => $3), i.mime, i.data \
+         FROM unnest($4::text[], $5::smallint[]) AS w (id, position) \
+         JOIN croffle.event_records e ON e.cursor = $2 \
+         JOIN croffle.chat_images i ON i.position = w.position AND i.event_cursor = ",
+        original!("e"),
+    ))
+    .bind(device)
+    .bind(cursor)
+    .bind(LIFETIME_MINUTES)
+    .bind(&ids)
+    .bind(&positions)
+    .execute(&mut **tx)
+    .await?;
+    Ok(ids)
 }
 
 /// Moves the uploads `ids` of `device` to its `user` event at `cursor`, in
@@ -485,9 +547,12 @@ pub(crate) async fn save_imported(
 /// The pictures of the event at `cursor`, in order; none for an event
 /// without any.
 pub(crate) async fn load(pool: &PgPool, cursor: i64) -> Result<Vec<Picture>, Fault> {
-    let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
-        "SELECT mime, data FROM croffle.chat_images WHERE event_cursor = $1 ORDER BY position",
-    )
+    let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(concat!(
+        "SELECT i.mime, i.data FROM croffle.events e \
+         JOIN croffle.chat_images i ON i.event_cursor = ",
+        original!("e"),
+        " WHERE e.cursor = $1 ORDER BY i.position",
+    ))
     .bind(cursor)
     .fetch_all(pool)
     .await?;

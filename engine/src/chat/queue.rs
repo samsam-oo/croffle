@@ -11,7 +11,8 @@
 //! message is dropped (refused, failed, or panicked): the messages behind
 //! it then still wait for every entry before it, so nothing overtakes and
 //! a dropped message never blocks or lingers. Nothing here is stored:
-//! messages still queued are lost when the engine stops.
+//! messages still queued are lost when the engine stops. Taking messages back
+//! ([`Queue::cut_in`]) goes before all that wait.
 //!
 //! A socket message first in line may [`Slot::open`] a running turn of its
 //! own as a steering [`Target`]. The one message right behind it, and only
@@ -51,7 +52,20 @@ struct Lines {
 struct Line {
     entries: VecDeque<(u64, bool)>,
     targets: Vec<(u64, Target)>,
+    /// Those of the entries that take messages back.
+    cuts: Vec<u64>,
     changed: watch::Sender<()>,
+}
+
+impl Line {
+    fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            targets: Vec::new(),
+            cuts: Vec::new(),
+            changed: watch::Sender::new(()),
+        }
+    }
 }
 
 /// A running interactive turn that takes a message mid-turn, through
@@ -90,11 +104,7 @@ impl Queue {
     pub(super) fn take(&self, session: i64) -> Result<Ticket, Fault> {
         let mut guard = self.lock();
         let lines = &mut *guard;
-        let line = lines.sessions.entry(session).or_insert_with(|| Line {
-            entries: VecDeque::new(),
-            targets: Vec::new(),
-            changed: watch::Sender::new(()),
-        });
+        let line = lines.sessions.entry(session).or_insert_with(Line::new);
         if line.entries.len() >= MAX_QUEUED {
             return Err(Fault::Limited);
         }
@@ -116,6 +126,33 @@ impl Queue {
             slot: Slot(entry),
             changed,
         })
+    }
+
+    /// A place of `session` right behind what is first in its line, before
+    /// every message that waits, however many: for taking messages back, which
+    /// those behind must not overtake. It has no events to store up front.
+    pub(super) fn cut_in(&self, session: i64) -> Ticket {
+        let mut guard = self.lock();
+        let lines = &mut *guard;
+        let line = lines.sessions.entry(session).or_insert_with(Line::new);
+        let head = line.entries.front().map(|(head, _)| *head);
+        let id = lines.next;
+        lines.next += 1;
+        line.entries.insert(line.entries.len().min(1), (id, true));
+        line.cuts.push(id);
+        let changed = line.changed.subscribe();
+        drop(guard);
+        Ticket {
+            session,
+            head,
+            mark: None,
+            slot: Slot(Entry {
+                queue: self.clone(),
+                session,
+                id,
+            }),
+            changed,
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Lines> {
@@ -205,6 +242,19 @@ impl Ticket {
     /// Whether a message before still waits or runs.
     pub(super) fn behind(&self) -> bool {
         self.slot.0.before().waiting > 0
+    }
+
+    /// Whether messages of the session are being taken back before this one
+    /// may go on.
+    pub(super) fn held(&self) -> bool {
+        let entry = &self.slot.0;
+        let lines = entry.queue.lock();
+        lines.sessions.get(&entry.session).is_some_and(|line| {
+            line.entries
+                .iter()
+                .take_while(|(id, _)| *id != entry.id)
+                .any(|(id, _)| line.cuts.contains(id))
+        })
     }
 
     /// Marks this message's up-front events as stored.
@@ -356,6 +406,7 @@ impl Drop for Slot {
         };
         line.entries.retain(|(id, _)| *id != self.0.id);
         line.targets.retain(|(owner, _)| *owner != self.0.id);
+        line.cuts.retain(|id| *id != self.0.id);
         if line.entries.is_empty() {
             lines.sessions.remove(&self.0.session);
         } else {
@@ -395,6 +446,37 @@ mod tests {
         assert!(next.after_turn().now_or_never().is_some());
         assert!(!next.behind());
         drop(next);
+        assert!(queue.lock().sessions.is_empty());
+    }
+
+    /// Taking messages back waits for what runs, and what waits for it, also
+    /// when the line is full; meanwhile nothing steers.
+    #[tokio::test]
+    async fn taking_back_goes_right_behind_what_runs() {
+        let queue = Queue::default();
+        let (_mark, slot) = queue.take(1).expect("head").into_parts();
+        let (target, _inbox) = target(9);
+        let _open = slot.open(target);
+        let mut waiting: Vec<Ticket> = (1..MAX_QUEUED)
+            .map(|_| queue.take(1).expect("place"))
+            .collect();
+        let want = Want {
+            device: 1,
+            bot: 5,
+            model: None,
+        };
+        assert!(waiting[0].steers(want) && !waiting[0].held());
+        let mut back = queue.cut_in(1);
+        assert!(!waiting[0].steers(want) && waiting[0].held() && !back.held());
+        assert!(back.after_turn().now_or_never().is_none());
+        drop(slot);
+        assert!(back.after_turn().now_or_never().is_some());
+        assert!(waiting[0].after_turn().now_or_never().is_none());
+        drop(back);
+        assert!(waiting[0].after_turn().now_or_never().is_some());
+        assert!(!waiting[0].held());
+        drop(waiting);
+        assert!(!queue.cut_in(1).behind(), "an idle chat");
         assert!(queue.lock().sessions.is_empty());
     }
 

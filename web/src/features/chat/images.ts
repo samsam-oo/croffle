@@ -13,12 +13,12 @@ import { dataUrl } from "../connection/dataUrl";
 const NONE: ReadonlyMap<number, string | null> = new Map();
 
 /** Loads image `index` of the event at `cursor`; rejects when it is none. */
-async function loadImage(
+export async function chatImage(
   key: string,
   cursor: bigint,
   index: number,
-  signal: AbortSignal,
-): Promise<string> {
+  signal: AbortSignal | null = null,
+): Promise<Blob> {
   const response = await fetch(
     `/api/chat/images/${String(cursor)}/${String(index)}`,
     {
@@ -44,7 +44,7 @@ async function loadImage(
   if (image === null) {
     throw new Error("no image");
   }
-  return dataUrl(image);
+  return image;
 }
 
 export interface MessageImages {
@@ -90,9 +90,11 @@ export function useMessageImages(
           );
         }
       };
-      loadImage(key, cursor, index, abort.signal).then(settle, () => {
-        settle(null);
-      });
+      chatImage(key, cursor, index, abort.signal)
+        .then(dataUrl)
+        .then(settle, () => {
+          settle(null);
+        });
     };
     for (let index = 0; index < count; index += 1) {
       start(index);

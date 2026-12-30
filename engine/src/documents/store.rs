@@ -14,7 +14,8 @@
 //! `summary`, `tags`,
 //! `aliases`, `status`, `metadata`, `content`, `links` (outbound IDs,
 //! ascending), `backlinks` (the 256 newest linking IDs, ascending),
-//! `sources` (the 256 newest event cursors, newest first), `created_at`,
+//! `sources` (the 256 newest cursors of events that still show, newest
+//! first), `created_at`,
 //! and `updated_at` (UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`). An earlier version
 //! read with `read {id, version}` carries that version's fields and links
 //! plus `current_version`, without `backlinks` and `sources`. Every answer
@@ -153,7 +154,9 @@ macro_rules! document {
              ORDER BY l.source_id DESC LIMIT 256) b), '[]'::jsonb), \
              'sources', COALESCE((SELECT jsonb_agg(s.event_cursor ORDER BY s.event_cursor DESC) \
              FROM (SELECT s.event_cursor FROM croffle.document_sources s \
-             WHERE s.document_id = d.id ORDER BY s.event_cursor DESC LIMIT 256) s), '[]'::jsonb), \
+             WHERE s.document_id = d.id AND EXISTS (\
+             SELECT 1 FROM croffle.events e WHERE e.cursor = s.event_cursor) \
+             ORDER BY s.event_cursor DESC LIMIT 256) s), '[]'::jsonb), \
              'created_at', ",
             utc!("d.created_at"),
             ", 'updated_at', ",

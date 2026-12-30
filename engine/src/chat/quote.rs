@@ -390,7 +390,7 @@ fn units(text: &str) -> i64 {
 }
 
 /// The byte at which `text` reaches `offset` UTF-16 code units, or its end.
-fn byte(text: &str, offset: i64) -> usize {
+pub(super) fn byte(text: &str, offset: i64) -> usize {
     let mut passed = 0;
     text.char_indices()
         .find(|(_, c)| {

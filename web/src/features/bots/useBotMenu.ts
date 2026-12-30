@@ -2,26 +2,22 @@ import { MessageCirclePlus, Settings, UserRound } from "lucide-react";
 import { useCallback, useContext, type ReactNode } from "react";
 
 import { t } from "../../i18n";
-import { useQuickActions, type MenuEvent, type QuickAction } from "../../ui";
+import { useQuickActions, type MenuEvent } from "../../ui";
 import { navigate, newChatPage, ProfileContext } from "../shell/navigation";
 
 /**
  * The quick actions of the user's own bots, wherever one is listed or named.
  * Render `menu` once and call `open` with what `useQuickActions` takes and
- * the bot's ID, and `more` that can be done where it is named.
+ * the bot's ID.
  */
 export function useBotMenu(): {
-  readonly open: (
-    event: MenuEvent,
-    botId: number,
-    more?: readonly QuickAction[],
-  ) => void;
+  readonly open: (event: MenuEvent, botId: number) => void;
   readonly menu: ReactNode;
 } {
   const profiles = useContext(ProfileContext);
   const { open: openActions, menu } = useQuickActions();
   const open = useCallback(
-    (event: MenuEvent, botId: number, more: readonly QuickAction[] = []) => {
+    (event: MenuEvent, botId: number) => {
       openActions(event, () => {
         const settings = {
           label: t("menu.botSettings"),
@@ -30,7 +26,7 @@ export function useBotMenu(): {
             navigate("settings", `bot-settings/${String(botId)}`);
           },
         };
-        if (!profiles?.online) return [settings, ...more];
+        if (!profiles?.online) return [settings];
         return [
           {
             label: t("menu.openProfile"),
@@ -47,7 +43,6 @@ export function useBotMenu(): {
               navigate("workspace", newChatPage([botId]));
             },
           },
-          ...more,
         ];
       });
     },

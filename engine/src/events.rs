@@ -34,6 +34,13 @@
 //! Calls of one AI turn may run at the same time, so the `result` or `error`
 //! of one that needed no approval names its `ai_tool` event in `call_id`.
 //!
+//! The log is the table `croffle.event_records`; `croffle.events` is the part
+//! of it that shows, without the messages a user took back (see
+//! `chat/rewind.rs`). Everything here reads that view, so a reader that was
+//! away while messages went learns of it only from the `chat_rewound` event.
+//! The events a forked chat begins with (see `chat/fork.rs`) are no news to a
+//! device: only `Events::history` returns them.
+//!
 //! No event text may carry a credential: [`append_in`] and [`import`]
 //! refuse credential-shaped text ([`crate::guard::check`]), the latter
 //! checking each whole message before splitting it into pieces.
@@ -99,6 +106,14 @@ macro_rules! shown {
     };
 }
 
+/// Whether event `e` of session `s` is more than the copy of another chat a
+/// fork begins with, which devices get as its history only.
+macro_rules! news {
+    () => {
+        "e.cursor > coalesce(s.fork_end, 0)"
+    };
+}
+
 /// [`Events::recent`] in one statement, so one snapshot: the newest
 /// [`RECENT_LIMIT`] visible events (`$1`) by the primary key, plus, older
 /// than all of them, the `ai_started` event of each running turn of every
@@ -124,6 +139,8 @@ const RECENT: &str = concat!(
         FROM croffle.events e \
         LEFT JOIN croffle.sessions s ON s.id = e.session_id \
         WHERE e.kind NOT IN ('channel', 'chat_read', 'schedules_changed') AND ",
+    news!(),
+    " AND ",
     shown!(),
     " ORDER BY e.cursor DESC LIMIT $1 \
     ), edge AS ( \
@@ -195,6 +212,8 @@ const VISIBLE: &str = concat!(
     FROM croffle.events e \
     LEFT JOIN croffle.sessions s ON s.id = e.session_id \
     WHERE e.cursor > $1 AND e.kind <> 'channel' AND ",
+    news!(),
+    " AND ",
     shown!(),
     " ORDER BY e.cursor LIMIT $2"
 );
@@ -453,7 +472,7 @@ impl Events {
 }
 
 /// Serialize every allocation of an event cursor until commit.
-async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
+pub(crate) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(WRITE_LOCK)
         .execute(&mut **tx)

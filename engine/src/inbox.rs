@@ -96,12 +96,15 @@ async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
 // bounded set so both pruning and expiry invalidate the snapshot.
 // A turn that answers a friend is no activity of the owner: of its hidden
 // chat only what a device decides or answers counts.
+// Taking messages back can remove a failure without adding one, so the extra
+// stamp also has the newest event that did so.
 async fn stamp(state: &AppState, extra: bool) -> Result<(Sha256, i64), Fault> {
     let (revision, head, cutoff, dispatches): (i64, i64, i64, Vec<u8>) = sqlx::query_as(concat!(
         "SELECT revision, coalesce(CASE WHEN $1 THEN \
-             (SELECT cursor FROM croffle.events WHERE kind IN ('assistant', 'ai_failed') \
+             greatest((SELECT cursor FROM croffle.events WHERE kind IN ('assistant', 'ai_failed') \
                   AND session_id <> ALL (ARRAY (SELECT session_id FROM croffle.people_sessions)) \
-              ORDER BY cursor DESC LIMIT 1) \
+              ORDER BY cursor DESC LIMIT 1), \
+              (SELECT max(hidden_by) FROM croffle.event_records WHERE hidden_by <> 0)) \
              ELSE (SELECT cursor FROM croffle.events \
               WHERE kind IN ('approval_requested', 'approval_approved', 'approval_denied', \
                              'ask_requested', 'ask_resolved') \

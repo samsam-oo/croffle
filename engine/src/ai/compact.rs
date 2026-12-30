@@ -23,6 +23,17 @@ macro_rules! direct_chat {
     };
 }
 
+/// Whether the provider session `a` (`croffle.ai_sessions`) of the session
+/// row `$chat` knows messages that were taken back since its last turn there.
+/// It is then never resumed, compacted or measured, and the next turn of its
+/// account starts anew from what the chat still has. Undoing makes it good
+/// again.
+macro_rules! stale {
+    ($chat:literal) => {
+        concat!("(", $chat, ".rewound > coalesce(a.last_turn, 0))")
+    };
+}
+
 /// Whose content may go to other chats: what the user and the bot said to
 /// each other alone, never what a connected app or a channel wrote. What a
 /// turn may do does not depend on it.
@@ -160,7 +171,7 @@ impl Meter {
 }
 
 /// What a direct turn of any cause goes on from. A turn elsewhere has nothing
-/// of it.
+/// of it. A `stale!` provider session is `pending` a fold.
 #[derive(Default, sqlx::FromRow)]
 pub(super) struct Resume {
     remote: Option<String>,
@@ -172,14 +183,17 @@ pub(super) struct Resume {
 
 impl Resume {
     pub(super) async fn load(pool: &PgPool, session: i64, account: i64) -> Result<Self, Fault> {
-        Ok(sqlx::query_as(
-            "SELECT a.remote, a.context, a.pending, COALESCE(p.keep_warm, true) AS keep_warm, \
+        Ok(sqlx::query_as(concat!(
+            "SELECT a.remote, a.context, CASE WHEN ",
+            stale!("s"),
+            " THEN 'fold' ELSE a.pending END AS pending, \
+                    COALESCE(p.keep_warm, true) AS keep_warm, \
                     COALESCE(p.recall, true) AS recall \
              FROM croffle.sessions s \
              LEFT JOIN croffle.ai_sessions a ON a.session_id = s.id AND a.account_id = $2 \
              LEFT JOIN croffle.chat_context_settings p ON p.bot_id = s.bot_id \
              WHERE s.id = $1",
-        )
+        ))
         .bind(session)
         .bind(account)
         .fetch_one(pool)
@@ -321,6 +335,67 @@ pub(super) async fn unstamp(pool: &PgPool, session: i64, account: i64, remote: O
     .bind(remote)
     .execute(pool)
     .await;
+}
+
+/// Drops the checkpoints of `session` that cover a turn from `from` on, the
+/// first one any of which was taken back, in the transaction that does it.
+pub(crate) async fn rewound(
+    tx: &mut Transaction<'_, Postgres>,
+    session: i64,
+    from: i64,
+) -> Result<(), Fault> {
+    sqlx::query(
+        "UPDATE croffle.ai_sessions SET summary = '', through_turn = 0 \
+         WHERE session_id = $1 AND through_turn >= $2",
+    )
+    .bind(session)
+    .bind(from)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Lets each account go on in the chat `fork` from the copies of its turns in
+/// `source`, in the transaction that copied the events: in a new provider
+/// session, seeded from history, since one belongs to one chat only. `remote`
+/// names none until then, as for any `fold`. A checkpoint comes along only
+/// with a later turn: the last one copied may end where it took in a message.
+pub(crate) async fn fork(
+    tx: &mut Transaction<'_, Postgres>,
+    source: i64,
+    fork: i64,
+) -> Result<(), Fault> {
+    sqlx::query(concat!(
+        "WITH mapped AS ( \
+             SELECT c.account_id, c.turn_id AS turn, n.cursor AS copy \
+             FROM croffle.ai_context_turns c \
+             JOIN croffle.event_records t ON t.cursor = c.turn_id AND t.session_id = $1 \
+             JOIN croffle.event_records n ON n.session_id = $2 AND n.origin > 0 \
+                 AND n.origin = CASE WHEN t.origin > 0 THEN t.origin ELSE t.cursor END \
+             WHERE c.session_id = $1 \
+         ), forked AS ( \
+             INSERT INTO croffle.ai_sessions \
+                 (session_id, account_id, remote, pending, last_turn, last_model, last_effort, \
+                  last_fast, summary, through_turn) \
+             SELECT $2, a.account_id, gen_random_uuid()::text, 'fold', m.last, a.last_model, \
+                    a.last_effort, a.last_fast, \
+                    CASE WHEN p.copy IS NULL THEN '' ELSE a.summary END, coalesce(p.copy, 0) \
+             FROM croffle.ai_sessions a JOIN croffle.sessions s ON s.id = a.session_id \
+             JOIN (SELECT account_id, max(copy) AS last FROM mapped GROUP BY account_id) m \
+                 ON m.account_id = a.account_id \
+             LEFT JOIN mapped p ON p.account_id = a.account_id AND p.turn = a.through_turn \
+                 AND p.copy < m.last AND NOT ",
+        stale!("s"),
+        " WHERE a.session_id = $1 \
+         ) \
+         INSERT INTO croffle.ai_context_turns (session_id, account_id, turn_id) \
+         SELECT $2, account_id, copy FROM mapped",
+    ))
+    .bind(source)
+    .bind(fork)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Hand the winning account to the chat, keeping it held until the ending

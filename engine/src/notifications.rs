@@ -195,7 +195,7 @@ const SWEEP: Duration = Duration::from_secs(60 * 60);
 /// turn its bot started before it in that chat, whose text names the event
 /// that caused the turn, unless a user's message right before it did. None
 /// tells of work between bots, nor of a report on what such work handed on.
-/// A question or approval counts whatever caused its turn.
+/// A question or approval counts whatever caused its turn. A copy is no news.
 const DUE: &str = "\
     SELECT n.device_id, n.web_push, n.generation, n.push_only, e.cursor \
     FROM croffle.notifications n \
@@ -205,7 +205,7 @@ const DUE: &str = "\
             OR NOT (s.channel_only OR s.hidden)) \
     WHERE n.scope = CASE WHEN n.web_push THEN $4::text ELSE $3::text END \
         AND e.cursor >= $1 AND (e.cursor, n.device_id, n.web_push) > ($1, $6, $7) \
-        AND e.cursor <= $2 AND e.created_at_ms >= n.enabled_at_ms \
+        AND e.cursor <= $2 AND e.origin = 0 AND e.created_at_ms >= n.enabled_at_ms \
         AND (e.kind IN ('approval_requested', 'ask_requested') OR ( \
         e.kind = 'assistant' AND (e.text ~ '\\S' OR EXISTS ( \
             SELECT 1 FROM croffle.events i \

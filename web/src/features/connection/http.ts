@@ -12,6 +12,7 @@ import type {
   ChatEvent,
   ChatFile,
   ChatFolder,
+  ChatFork,
   ChatHistory,
   ChatRoom,
   ChatRoot,
@@ -24,6 +25,7 @@ import type {
   NodeInfo,
   Quote,
   ReadMark,
+  Rewound,
   SentFile,
   TreeChange,
 } from "./types";
@@ -70,6 +72,11 @@ const SEARCH_LIMIT_MS = 15_000;
 const MAX_QUOTE_CHARS = 300;
 /** Longest wait for quotes, which show that they load meanwhile. */
 const QUOTES_LIMIT_MS = 15_000;
+/**
+ * Longest wait for a fork or for messages taken back: a long chat is copied,
+ * and a running reply has to stop first.
+ */
+const BRANCH_LIMIT_MS = 60_000;
 /** Largest value of an engine id or cursor (int64). */
 const MAX_INT64 = 2n ** 63n - 1n;
 /** Engine error codes and event kinds. */
@@ -346,6 +353,9 @@ function room(value: Json): ChatRoom {
   const members = list(fields["members"] ?? null);
   // Null without a message, absent from older engines.
   const last = fields["last_message"] ?? null;
+  // Absent without, as in older engines.
+  const source = fields["fork"] ?? null;
+  const connected = flag(fields["connected"] ?? false);
   if (members.length > MAX_MEMBERS) {
     throw invalid();
   }
@@ -360,6 +370,17 @@ function room(value: Json): ChatRoom {
     ...(flag(fields["hidden"] ?? false) ? { hidden: true } : {}),
     activity: count(fields["activity"]),
     ...(last === null ? {} : { lastMessage: lastMessage(last) }),
+    ...(source === null ? {} : { fork: fork(source) }),
+    ...(connected ? { connected } : {}),
+  };
+}
+
+function fork(value: Json): ChatFork {
+  const fields = record(value);
+  return {
+    chatId: id(fields["chat_id"]),
+    cursor: int64(fields["cursor"], 1n),
+    end: int64(fields["end"], 1n),
   };
 }
 
@@ -1068,25 +1089,28 @@ export async function chatFiles(
       FILE_LIST_LIMIT_MS,
     ),
   );
-  return list(fields["files"] ?? null, MAX_IMAGES).map((value) => {
-    const file = record(value);
-    const name = text(file["name"]);
-    const type = file["type"];
-    const length = Array.from(name).length;
-    if (
-      length === 0 ||
-      length > MAX_FILE_NAME ||
-      (type !== "text" && type !== "csv" && type !== "xlsx" && type !== "pdf")
-    ) {
-      throw invalid();
-    }
-    return {
-      name,
-      type,
-      bytes: count(file["bytes"]),
-      truncated: flag(file["truncated"]),
-    };
-  });
+  return list(fields["files"] ?? null, MAX_IMAGES).map((value) =>
+    chatFileOf(record(value)),
+  );
+}
+
+function chatFileOf(file: Record<string, Json>): ChatFile {
+  const name = text(file["name"]);
+  const type = file["type"];
+  const length = Array.from(name).length;
+  if (
+    length === 0 ||
+    length > MAX_FILE_NAME ||
+    (type !== "text" && type !== "csv" && type !== "xlsx" && type !== "pdf")
+  ) {
+    throw invalid();
+  }
+  return {
+    name,
+    type,
+    bytes: count(file["bytes"]),
+    truncated: flag(file["truncated"]),
+  };
 }
 
 /**
@@ -1241,6 +1265,109 @@ export async function loadQuotes(
       fileCount: count(quote["file_count"]),
     };
   });
+}
+
+/**
+ * `POST /api/chat/fork`: copies the chat up to the message at `cursor`, or
+ * all of it for 0; resolves to the new chat's ID.
+ */
+export async function forkChat(
+  key: string,
+  sessionId: bigint,
+  cursor: bigint,
+): Promise<bigint> {
+  checkCursors([sessionId, 1n], [cursor, 0n]);
+  const fields = record(
+    await request(
+      "POST",
+      "/api/chat/fork",
+      key,
+      { session_id: sessionId, cursor },
+      undefined,
+      BRANCH_LIMIT_MS,
+    ),
+  );
+  const forked = int64(fields["id"], 1n);
+  if (forked === sessionId) {
+    throw invalid();
+  }
+  return forked;
+}
+
+/**
+ * `POST /api/chat/rewind`: takes back the user message at `cursor` and all
+ * after it. The engine refuses it when another device wrote in the chat after
+ * `seen`, the newest event known here.
+ */
+export async function rewindChat(
+  key: string,
+  sessionId: bigint,
+  cursor: bigint,
+  seen: bigint,
+): Promise<Rewound> {
+  checkCursors([sessionId, 1n], [cursor, 1n], [seen, cursor]);
+  const fields = record(
+    await request(
+      "POST",
+      "/api/chat/rewind",
+      key,
+      { session_id: sessionId, cursor, seen },
+      undefined,
+      BRANCH_LIMIT_MS,
+    ),
+  );
+  const staged = new Set<string>();
+  const upload = (value: Json | undefined) => {
+    const uploaded = text(value);
+    if (!isUploadId(uploaded) || staged.has(uploaded)) {
+      throw invalid();
+    }
+    staged.add(uploaded);
+    return uploaded;
+  };
+  const images = list(fields["images"] ?? null, MAX_IMAGES).map((image) => ({
+    id: upload(record(image)["id"]),
+  }));
+  const files = list(fields["files"] ?? null, MAX_IMAGES).map((value) => {
+    const file = record(value);
+    return { id: upload(file["id"]), ...chatFileOf(file) };
+  });
+  if (staged.size > MAX_IMAGES) {
+    throw invalid();
+  }
+  // Its event comes after the message it takes back.
+  return { id: int64(fields["id"], cursor + 1n), images, files };
+}
+
+/** `POST /api/chat/rewind/undo`: brings back what rewind `rewound` took. */
+export async function restoreChat(
+  key: string,
+  sessionId: bigint,
+  rewound: bigint,
+): Promise<void> {
+  checkCursors([sessionId, 1n], [rewound, 1n]);
+  const fields = record(
+    await request(
+      "POST",
+      "/api/chat/rewind/undo",
+      key,
+      { session_id: sessionId, id: rewound },
+      undefined,
+      BRANCH_LIMIT_MS,
+    ),
+  );
+  if (fields["ok"] !== true) {
+    throw invalid();
+  }
+}
+
+/** Refuses to send a value the engine cannot hold or below its minimum. */
+function checkCursors(
+  ...values: readonly (readonly [value: bigint, min: bigint])[]
+): void {
+  if (values.some(([value, min]) => value < min || value > MAX_INT64)) {
+    throw invalid();
+  }
 }
 
 /**

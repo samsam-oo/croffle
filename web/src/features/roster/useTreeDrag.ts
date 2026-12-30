@@ -16,6 +16,7 @@ import {
   itemKey,
   keyItem,
   landingChanges,
+  landingRow,
   type Explorer,
   type Landing,
   type RowKey,
@@ -107,7 +108,10 @@ export interface TreeDrag {
   readonly announcement: string;
 }
 
-/** The rows in display order and the held item's neighbors in its section. */
+/**
+ * The rows in display order and the held item's neighbors among the places
+ * of its section.
+ */
 interface Targets {
   readonly list: HTMLElement;
   readonly lines: NodeListOf<HTMLElement>;
@@ -124,7 +128,7 @@ function targetsIn(
 ): Targets | null {
   const section = explorer.sectionOf(held);
   if (section === null) return null;
-  const items = explorer.items(section);
+  const items = explorer.places(section);
   const at = placeOf(items, held);
   return {
     list,
@@ -303,9 +307,19 @@ function spotAt(
         ? "after"
         : markAt(targets, at, item);
   if (sameRow?.mark === mark) return sameRow;
-  return changesOn(explorer, held, item, mark).length === 0
-    ? null
-    : { key, item, mark };
+  if (changesOn(explorer, held, item, mark).length === 0) return null;
+  if (mark === "into") return { key, item, mark };
+  const row = landingRow(explorer, item, mark === "after");
+  const lands: Over = {
+    key: itemKey(row.item),
+    item: row.item,
+    mark: row.after ? "after" : "before",
+  };
+  return typeof previous === "object" &&
+    previous?.key === lands.key &&
+    previous.mark === lands.mark
+    ? previous
+    : lands;
 }
 
 interface Pending {
@@ -428,7 +442,7 @@ export function useTreeDrag({
     const wanted = refocus.current;
     if (
       wanted === null ||
-      placeOf(explorer.items(wanted.section), wanted.item) === wanted.at
+      placeOf(explorer.places(wanted.section), wanted.item) === wanted.at
     ) {
       return;
     }
@@ -769,12 +783,21 @@ export function useTreeDrag({
     };
   }, []);
 
-  /** Moves the row of `item` one place up or down in its section. */
+  /**
+   * Moves the row of `item` one place up or down in its section, with the
+   * forks under it.
+   */
   const step = (item: ChatRoot, down: boolean) => {
     const section = explorer.sectionOf(item);
     if (!canChange || section === null) return;
-    const items = explorer.items(section);
+    const items = explorer.places(section);
     const at = placeOf(items, item);
+    if (at < 0) {
+      setAnnouncement(
+        `Can't move ${explorer.titleOf(item) ?? "This item"} here.`,
+      );
+      return;
+    }
     const next = items[at + (down ? 1 : -1)];
     if (next === undefined) {
       setAnnouncement(

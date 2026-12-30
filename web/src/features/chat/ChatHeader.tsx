@@ -86,7 +86,7 @@ export function ChatHeader({
 /**
  * The heading of a chat from `lg` up, as a pill: who or what it is, more
  * about it while there is room, and what is going on. With `onClick` it opens
- * something, else it is only text.
+ * something, with `menu` a menu under it, else it is only text.
  */
 export function HeadingPill({
   ref,
@@ -101,6 +101,7 @@ export function HeadingPill({
   popup,
   disabled = false,
   onClick,
+  menu,
   onMenu,
 }: {
   readonly ref?: Ref<HTMLButtonElement>;
@@ -119,7 +120,9 @@ export function HeadingPill({
   readonly popup?: boolean;
   readonly disabled?: boolean;
   readonly onClick?: ((opener: HTMLButtonElement) => void) | undefined;
-  /** Opens its quick actions; only with `onClick`. */
+  /** Opens the menu of the chat, instead of `onClick`; see `useChatMenu`. */
+  readonly menu?: ((event: MenuEvent) => void) | undefined;
+  /** Opens its quick actions; only with `onClick` or `menu`. */
   readonly onMenu?: (event: MenuEvent) => void;
 }) {
   const content = (
@@ -147,7 +150,7 @@ export function HeadingPill({
     text-foreground cut-input
   `);
   const start = lead === undefined ? "pl-1" : "pl-3";
-  if (onClick === undefined) {
+  if (onClick === undefined && menu === undefined) {
     return (
       <span className={cn("flex min-h-8 items-center", look, start)}>
         {content}
@@ -160,10 +163,11 @@ export function HeadingPill({
       variant="ghost"
       size="sm"
       title={tooltip}
-      aria-haspopup={popup ? "dialog" : undefined}
+      aria-haspopup={menu !== undefined ? "menu" : popup ? "dialog" : undefined}
       disabled={disabled}
       onClick={(event) => {
-        onClick(event.currentTarget);
+        if (menu !== undefined) menu(event);
+        else onClick?.(event.currentTarget);
       }}
       {...(onMenu && menuTrigger(onMenu))}
       className={cn(

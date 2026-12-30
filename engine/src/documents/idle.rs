@@ -218,6 +218,8 @@ and source numbers. Never move headings, links to documents, or notes about a pe
 /// when its reply came later; `$after` cannot tell, because a message may
 /// well be older than the last reviewed reply.
 ///
+/// A copy of a reply (`origin`), as in a forked chat, is no turn again.
+///
 /// On Discord both messages are `channel` events, whose text follows the
 /// first line.
 macro_rules! turns {
@@ -252,7 +254,7 @@ macro_rules! turns {
                    AND e.session_id = a.session_id \
                    AND e.cursor > t.cursor AND e.cursor < a.cursor \
                  ORDER BY e.cursor LIMIT 1) p ON true \
-             WHERE a.kind = 'assistant' AND a.bot_id = ",
+             WHERE a.kind = 'assistant' AND a.origin = 0 AND a.bot_id = ",
             $bot,
             " AND a.cursor > ",
             $after,
@@ -461,6 +463,19 @@ async fn stands(pool: &PgPool, claim: &Claim) -> Result<bool, Fault> {
         .await?)
 }
 
+/// Whether every reply of `sources` still shows: the user may have taken some
+/// back since a review read them. Stands until `db`, a transaction in which
+/// [`authorize`] holds the bot's chats, ends.
+async fn shown(db: impl PgExecutor<'_>, sources: &[i64]) -> Result<bool, Fault> {
+    Ok(sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM unnest($1::bigint[]) AS s (cursor) \
+             WHERE NOT EXISTS (SELECT 1 FROM croffle.events e WHERE e.cursor = s.cursor))",
+    )
+    .bind(sources)
+    .fetch_one(db)
+    .await?)
+}
+
 /// Runs the review of `claim`: reads MEMORY (and nothing else of the
 /// `context` answer), sends the next batch, and files what checks out.
 async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &Claim) -> Outcome {
@@ -531,7 +546,8 @@ async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &Claim) -> Outcome 
 /// Files `facts` and `moves` and moves the cursor past `batch`, in one
 /// transaction that holds the claim; [`Fault::Conflict`] once another
 /// review took it over or the bot's memory was switched. `false`, with
-/// nothing changed, when the bot has replied since or is replying.
+/// nothing changed, when the bot has replied since or is replying, or a turn
+/// of the batch was taken back.
 async fn file(
     pool: &PgPool,
     claim: &Claim,
@@ -546,6 +562,9 @@ async fn file(
     match authorize(pool, &mut tx, claim.bot, actor).await {
         Err(Fault::Conflict) => return Ok(false),
         authorized => authorized?,
+    }
+    if !shown(&mut *tx, &sources).await? {
+        return Ok(false);
     }
     let held = sqlx::query(
         "UPDATE croffle.idle_reviews SET cursor = $3, attempts = 0 \

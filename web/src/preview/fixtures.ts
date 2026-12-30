@@ -29,6 +29,7 @@ import {
   validFolderMoves,
 } from "../features/connection/tree";
 import { addBotAi } from "./ai";
+import { branchesOf, fork, type BranchLog } from "./branches";
 import { ASK, connectInbox, type InboxDemo } from "./inbox";
 import {
   GROUP_LOG,
@@ -242,6 +243,9 @@ function readTree(demo: Demo): ChatTree {
   const firsts = new Map<number, string>();
   for (const event of demo.events) {
     const id = Number(event.sessionId);
+    if (event.kind === "chat_rewound" || event.kind === "chat_restored") {
+      continue;
+    }
     latest.set(id, Number(event.cursor));
     if (event.kind === "user" && !firsts.has(id)) {
       const words = event.text.replace(/\s+/gu, " ").trim();
@@ -1062,10 +1066,12 @@ const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
 
 /** The preview's whole state. */
 interface Demo
-  extends Pick<Engine, "bots" | "nodes" | "devices" | "events">, ChatTree {
+  extends
+    Pick<Engine, "bots" | "nodes" | "devices">,
+    Omit<ChatTree, keyof BranchLog>,
+    BranchLog {
   /** Messages that were not sent. */
   readonly pending: readonly PendingSend[];
-  readonly order: readonly ChatRoot[];
   /** Chats a person moved, which Organize leaves alone. */
   readonly placed: readonly number[];
   /** Undo ID of the last Organize that changed something, 0 before any. */
@@ -1099,11 +1105,12 @@ interface Demo
  * "Ops standup" some that two members sent.
  * Each chat of `MANAGED` waits for its change to be approved. "Launch page
  * checks" goes back to yesterday, answers a message there, one too old to be
- * loaded and a deleted one, and holds one that was not sent. In chat
- * `JOBS_CHAT` commands run in the background, one in "Snapshot retention", and
- * some of both bots in "Ops standup".
+ * loaded and a deleted one, and holds one that was not sent. It was also
+ * forked halfway (`withFork`). In chat `JOBS_CHAT` commands run in the
+ * background, one in "Snapshot retention", and some of both bots in "Ops
+ * standup".
  */
-const DEMO: Demo = {
+const UNFORKED: Demo = {
   bots: BOTS,
   chats: CHATS,
   folders: FOLDERS,
@@ -1111,6 +1118,7 @@ const DEMO: Demo = {
   placed: [],
   organized: 0,
   undo: null,
+  taken: new Map(),
   pending: [
     {
       id: 2n ** 62n + 1n,
@@ -1273,6 +1281,52 @@ const DEMO: Demo = {
   }, []),
 };
 
+/** Forks "Launch page checks" after its fixes, and goes on there. */
+function withFork(demo: Demo): Demo {
+  const fixed = demo.events.find(
+    ({ sessionId, text }) =>
+      sessionId === 12n && text.startsWith("Both are done."),
+  );
+  const { log, id } = fork(demo, 12n, fixed?.cursor ?? 0n);
+  const sessionId = BigInt(id);
+  const said = (kind: string, text: string, ago: number): Draft => ({
+    kind,
+    sessionId,
+    text,
+    createdAtMs: BigInt(LOADED - ago),
+  });
+  const chats = log.chats.map((chat) =>
+    chat.id === id ? { ...chat, title: "Launch page, other wording" } : chat,
+  );
+  return {
+    ...demo,
+    ...log,
+    chats,
+    events: append(
+      log.events,
+      [
+        said("user", "What if the button said “Try 14 days free”?", 200_000),
+        said("ai_started", "", 199_000),
+        said(
+          "assistant",
+          "I tried it. It is a little longer, but still fits on one line on a phone.",
+          190_000,
+        ),
+        said("user", "Compare it with “Start now”.", 130_000),
+        said("ai_started", "", 129_000),
+        said(
+          "assistant",
+          "I put both side by side. The one that names the days is clearer.",
+          120_000,
+        ),
+      ],
+      chats,
+    ),
+  };
+}
+
+const DEMO = withFork(UNFORKED);
+
 /** The newest event of a chat as the preview starts, for links to it. */
 export function lastCursor(chat: number): number {
   const last = DEMO.events.findLast(
@@ -1413,6 +1467,12 @@ function createDemo() {
         // Fixture data has nothing newer to load.
       },
       send,
+      branches: branchesOf(
+        () => state,
+        (log) => {
+          update({ ...state, ...log });
+        },
+      ),
       retrySend: (id) => {
         const message = state.pending.find((known) => known.id === id);
         if (message === undefined) return Promise.resolve(false);

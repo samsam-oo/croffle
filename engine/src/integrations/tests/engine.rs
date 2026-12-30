@@ -559,7 +559,7 @@ impl Engine {
         .fetch_all(self.pool())
         .await
         .expect("list tables");
-        assert!(tables.iter().any(|table| table == "events"));
+        assert!(tables.iter().any(|table| table == "event_records"));
         for table in tables {
             let rows = format!(r#"SELECT t::text FROM croffle."{table}" t"#);
             let rows: Vec<String> = sqlx::query_scalar(AssertSqlSafe(rows))

@@ -324,6 +324,7 @@ fn expected(name: &str) -> Envelope {
             chat_images: false,
             chat_files: false,
             chat_replies: false,
+            chat_branches: false,
         }),
         "ready-empty-log" => Payload::Ready(Ready {
             device_id: 5,
@@ -332,6 +333,7 @@ fn expected(name: &str) -> Envelope {
             chat_images: false,
             chat_files: false,
             chat_replies: false,
+            chat_branches: false,
         }),
         // Engines before chat images send Ready without field 4.
         "ready-chat-account" => Payload::Ready(Ready {
@@ -341,6 +343,7 @@ fn expected(name: &str) -> Envelope {
             chat_images: false,
             chat_files: false,
             chat_replies: false,
+            chat_branches: false,
         }),
         "ready-chat-images" => Payload::Ready(Ready {
             device_id: 5,
@@ -349,6 +352,7 @@ fn expected(name: &str) -> Envelope {
             chat_images: true,
             chat_files: false,
             chat_replies: false,
+            chat_branches: false,
         }),
         "ready-chat-files" => Payload::Ready(Ready {
             device_id: 5,
@@ -357,6 +361,7 @@ fn expected(name: &str) -> Envelope {
             chat_images: true,
             chat_files: true,
             chat_replies: false,
+            chat_branches: false,
         }),
         "ready-chat-replies" => Payload::Ready(Ready {
             device_id: 5,
@@ -365,6 +370,16 @@ fn expected(name: &str) -> Envelope {
             chat_images: true,
             chat_files: true,
             chat_replies: true,
+            chat_branches: false,
+        }),
+        "ready-chat-branches" => Payload::Ready(Ready {
+            device_id: 5,
+            cursor: 300,
+            chat_account_override: true,
+            chat_images: true,
+            chat_files: true,
+            chat_replies: true,
+            chat_branches: true,
         }),
         other => panic!("no expected message for vector {other:?}"),
     };
@@ -379,7 +394,7 @@ fn valid_vectors_round_trip_byte_for_byte() {
         .into_iter()
         .filter(|v| v.kind == "valid")
         .collect();
-    assert_eq!(valid.len(), 46, "every expected message has a vector");
+    assert_eq!(valid.len(), 47, "every expected message has a vector");
     for vector in valid {
         let message = expected(vector.name);
         assert_eq!(

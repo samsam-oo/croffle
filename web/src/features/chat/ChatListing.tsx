@@ -1,8 +1,7 @@
-import { Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
 
 import { t } from "../../i18n";
-import { Button, type QuickAction } from "../../ui";
+import { Button } from "../../ui";
 import type { ChatRoom, Engine } from "../connection";
 import { changeProblem } from "../roster/TreeDialogModel";
 import { DetailList } from "./ChatDetails";
@@ -12,7 +11,9 @@ export interface ChatListing {
   readonly hidden: boolean;
   /** Null while it cannot be changed. */
   readonly change: (() => void) | null;
+  /** Why the last change failed, until dismissed or tried again. */
   readonly problem: string | null;
+  readonly dismiss: () => void;
 }
 
 /** `onChanged` learns what became of the chat, also after it was left. */
@@ -24,13 +25,16 @@ export function useChatListing(
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const hidden = room?.hidden === true;
+  const dismiss = () => {
+    setProblem(null);
+  };
   if (
     room === undefined ||
     changeTree === undefined ||
     status !== "online" ||
     busy
   ) {
-    return { hidden, change: null, problem };
+    return { hidden, change: null, problem, dismiss };
   }
   const change = () => {
     setBusy(true);
@@ -46,24 +50,7 @@ export function useChatListing(
         setBusy(false);
       });
   };
-  return { hidden, change, problem };
-}
-
-/** The change as a quick action of the chat's heading; none while it cannot. */
-export function listingActions({
-  hidden,
-  change,
-}: ChatListing): readonly QuickAction[] {
-  return change === null
-    ? []
-    : [
-        {
-          label: t(hidden ? "menu.showInList" : "menu.hide"),
-          icon: hidden ? Eye : EyeOff,
-          apart: true,
-          onSelect: change,
-        },
-      ];
+  return { hidden, change, problem, dismiss };
 }
 
 /** In Chat details: whether the chat is in the chat list. */

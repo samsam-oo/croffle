@@ -10,6 +10,7 @@ import type {
 import { compactTurn } from "../connection";
 import type { ChatHistories, HeldHistory } from "./histories";
 import { messageAt } from "./linked";
+import { takenBack } from "./takenBack";
 import { buildTimeline } from "./timeline";
 
 /** Ordinary events in the window, apart from reply pieces and tool traffic. */
@@ -40,15 +41,27 @@ const PIECES: Readonly<Record<string, true>> = {
   ai_fallback: true,
 };
 
+/**
+ * Event kinds that tell of a change to what was logged before them: messages
+ * taken back, or back again. Of their chat the live log holds nothing older.
+ */
+const REWRITES: Readonly<Record<string, true>> = {
+  chat_rewound: true,
+  chat_restored: true,
+};
+/** The first message a `chat_rewound` text names. */
+const FIRST = /^[1-9][0-9]{0,18}(?=:)/;
+
 type Direction = "older" | "newer";
 
 interface Request {
   /**
    * `fill` adds earlier events without displacing the latest ones. `latest`
-   * does so on the live tail instead of the current window; `target` loads
-   * the window around a message.
+   * does so on the live tail instead of the current window, and `renew` as
+   * well, without the reader having asked; `target` loads the window around a
+   * message.
    */
-  readonly page: Direction | "fill" | "latest" | "target";
+  readonly page: Direction | "fill" | "latest" | "renew" | "target";
   readonly cursor: bigint;
   /** Finish just the turn cut off at the head of the initial replay. */
   readonly tool?: bigint;
@@ -89,6 +102,8 @@ interface State extends HeldHistory {
   readonly request: Request | null;
   readonly failed: Direction | null;
   readonly seek: Seek | null;
+  /** The latest change of the past (`REWRITES`) it was loaded after, or 0. */
+  readonly revision: bigint;
 }
 
 /** The window as last rendered, read when a page arrives. */
@@ -110,6 +125,30 @@ interface View {
   readonly lower: bigint | null;
   readonly older: boolean;
   readonly events: readonly ChatEvent[];
+}
+
+/** The window as last built, for what of it outlives a change of the past. */
+class LastView {
+  #view: View | null = null;
+
+  /** Keeps `view` in place of the one before. */
+  keep(view: View): View {
+    this.#view = view;
+    return view;
+  }
+
+  /** The state after `change`; what is asked for in `state` still is. */
+  renew(state: State, change: ChatEvent): State {
+    return this.#view === null
+      ? initial(
+          state.key,
+          state.log,
+          state.sessionId,
+          change.cursor,
+          state.seek,
+        )
+      : renew(this.#view, change);
+  }
 }
 
 export interface ChatHistoryWindow {
@@ -148,6 +187,8 @@ export interface ChatHistoryWindow {
    * went by it while its start was not loaded.
    */
   readonly target?: bigint | null;
+  /** Changes when messages before were taken back, or came back. */
+  readonly revision: bigint;
   /**
    * Looks for the message again, from where a very long reply was left; a
    * no-op unless that failed.
@@ -161,6 +202,7 @@ function initial(
   key: string,
   log: number,
   sessionId: bigint,
+  revision: bigint,
   seek: Seek | null = null,
 ): State {
   return {
@@ -175,6 +217,54 @@ function initial(
     request: null,
     failed: null,
     seek,
+    revision,
+  };
+}
+
+/** The latest event of the session that changed what was before it. */
+function rewrite(
+  live: readonly ChatEvent[],
+  sessionId: bigint,
+): ChatEvent | null {
+  return (
+    live.findLast(
+      (event) => event.sessionId === sessionId && REWRITES[event.kind] === true,
+    ) ?? null
+  );
+}
+
+/**
+ * The state after `change`, which `last` was built before: what that showed
+ * and still shows stays until the end of the chat is loaded again. A reply
+ * that ran on past the first message that goes stays whole, so that nothing of
+ * it seems under way again.
+ */
+function renew(last: View, change: ChatEvent): State {
+  const { state, all, floor } = last;
+  const first =
+    change.kind === "chat_rewound"
+      ? BigInt(FIRST.exec(change.text)?.[0] ?? 0)
+      : change.cursor;
+  const fresh = initial(
+    state.key,
+    state.log,
+    state.sessionId,
+    change.cursor,
+    state.seek,
+  );
+  if (state.newer && all.every(({ cursor }) => cursor < first)) {
+    // Older messages, shown without the latest: none of them is changed.
+    return { ...state, revision: change.cursor };
+  }
+  if (state.newer || floor === null) return fresh;
+  const { has } = takenBack(all, first);
+  return {
+    ...fresh,
+    archive: all.filter(({ cursor }) => !has(String(cursor))),
+    from: floor,
+    through: change.cursor - 1n,
+    filled: true,
+    request: { page: "renew", cursor: change.cursor },
   };
 }
 
@@ -198,6 +288,7 @@ function reopen(
   log: number,
   sessionId: bigint,
   tail: bigint | null,
+  revision: bigint,
 ): State {
   const kept = histories?.get(sessionId);
   return kept?.key === key &&
@@ -205,9 +296,17 @@ function reopen(
     tail !== null &&
     kept.from !== null &&
     kept.from <= tail &&
-    kept.through + 1n >= tail
-    ? { ...kept, newer: false, request: null, failed: null, seek: null }
-    : initial(key, log, sessionId);
+    kept.through + 1n >= tail &&
+    kept.through >= revision
+    ? {
+        ...kept,
+        newer: false,
+        request: null,
+        failed: null,
+        seek: null,
+        revision,
+      }
+    : initial(key, log, sessionId, revision);
 }
 
 /** Reply pieces disappear on completion, so do not size pages by them. */
@@ -825,7 +924,7 @@ function advance(view: View, online: boolean, paged: boolean): State {
     return state;
   }
   if (state.from !== null && state.through + 1n < tail) {
-    return initial(state.key, state.log, state.sessionId, seek);
+    return initial(state.key, state.log, state.sessionId, state.revision, seek);
   }
   if (
     online &&
@@ -850,7 +949,7 @@ function advance(view: View, online: boolean, paged: boolean): State {
  */
 function recent(view: View): HeldHistory | null {
   const { state, live, held, lower, last } = view;
-  if (state.newer || lower === null) {
+  if (state.newer || lower === null || state.request?.page === "renew") {
     return null;
   }
   let text = 0;
@@ -974,6 +1073,26 @@ function addOlder(
   };
 }
 
+/**
+ * Puts what `renew` kept from before the page now loaded ahead of it: no
+ * change reaches that far back, and the reader may be there.
+ */
+function keepOlder(next: State, state: State): State {
+  const { from, archive } = next;
+  if (from === null || state.from === null || state.from >= from) {
+    return next;
+  }
+  return {
+    ...next,
+    archive: compact([
+      ...state.archive.filter(({ cursor }) => cursor < from),
+      ...archive,
+    ]),
+    from: state.from,
+    request: null,
+  };
+}
+
 /** Adds the page below, trimming the far end to fit. */
 function addNewer(
   view: View,
@@ -1061,6 +1180,9 @@ function addTarget(
  * the user comes back to the session.
  * With `target`, the cursor a message goes by, the window moves to that
  * message once, unless it already shows it; paging goes on from there.
+ * What the chat held before messages were taken back, or came back, is loaded
+ * again. Events up to `copied`, those a forked chat started with, come from
+ * the history alone.
  * Without `engine.history` it is the session's live events, unbounded.
  */
 export function useChatHistory(
@@ -1068,20 +1190,39 @@ export function useChatHistory(
   sessionId: bigint,
   histories?: ChatHistories,
   target: bigint | null = null,
+  copied = 0n,
 ): ChatHistoryWindow {
   const { key, history, status } = engine;
   const log = engine.log ?? 0;
-  const tail = engine.tail === undefined ? 0n : engine.tail;
-  const [stored, setState] = useState(() =>
-    reopen(histories, key, log, sessionId, tail),
+  const paged = history !== undefined;
+  const change = useMemo(
+    () => (paged ? rewrite(engine.events, sessionId) : null),
+    [paged, engine.events, sessionId],
   );
+  const revision = change?.cursor ?? 0n;
+  // Where what the live log holds of this chat begins to be all there is.
+  const since = revision > copied ? revision : copied + 1n;
+  const tail =
+    engine.tail === undefined
+      ? 0n
+      : engine.tail === null || !paged || (copied === 0n && revision === 0n)
+        ? engine.tail
+        : engine.tail > since
+          ? engine.tail
+          : since;
+  const [stored, setState] = useState(() =>
+    reopen(histories, key, log, sessionId, tail, revision),
+  );
+  const [built] = useState(() => new LastView());
   let state = stored;
   if (
     stored.key !== key ||
     stored.log !== log ||
     stored.sessionId !== sessionId
   ) {
-    state = reopen(histories, key, log, sessionId, tail);
+    state = reopen(histories, key, log, sessionId, tail, revision);
+  } else if (change !== null && change.cursor > state.revision) {
+    state = built.renew(state, change);
   }
   if ((state.seek?.cursor ?? null) !== target) {
     state = aim(state, target);
@@ -1089,11 +1230,10 @@ export function useChatHistory(
   if (state !== stored) {
     setState(state);
   }
-  const paged = history !== undefined;
   const online = status === "online";
   const view = useMemo(
-    () => build(state, engine.events, tail, paged),
-    [state, engine.events, tail, paged],
+    () => built.keep(build(state, engine.events, tail, paged)),
+    [built, state, engine.events, tail, paged],
   );
   const advanced = advance(view, online, paged);
   if (advanced !== state) {
@@ -1195,13 +1335,19 @@ export function useChatHistory(
           return;
         }
         const now = latest.current;
-        const next =
+        const joined =
           asked === "newer"
             ? addNewer(now, cursor, result, last)
             : addOlder(
-                asked === "latest"
+                asked === "latest" || asked === "renew"
                   ? build(
-                      initial(key, log, sessionId, now.state.seek),
+                      initial(
+                        key,
+                        log,
+                        sessionId,
+                        now.state.revision,
+                        now.state.seek,
+                      ),
                       now.live,
                       now.tail,
                       true,
@@ -1211,6 +1357,7 @@ export function useChatHistory(
                 result,
                 asked !== "older",
               );
+        const next = asked === "renew" ? keepOlder(joined, now.state) : joined;
         setState((prev) => (prev === now.state ? next : prev));
       },
       () => {
@@ -1221,10 +1368,10 @@ export function useChatHistory(
         setState((prev) =>
           prev !== now.state
             ? prev
-            : asked === "latest"
+            : asked === "latest" || asked === "renew"
               ? // The live tail still shows, with a retry for what is above.
                 {
-                  ...initial(key, log, sessionId, prev.seek),
+                  ...initial(key, log, sessionId, prev.revision, prev.seek),
                   failed: "older",
                 }
               : {
@@ -1269,13 +1416,13 @@ export function useChatHistory(
     );
   };
   const jumpToLatest = () => {
-    if (asked === "latest") {
+    if (asked === "latest" || asked === "renew") {
       return;
     }
     // Leaving for the latest messages also gives up on the one asked for.
     const seek: Seek | null =
       target === null ? null : { cursor: target, status: "done" };
-    const fresh = initial(key, log, sessionId, seek);
+    const fresh = initial(key, log, sessionId, state.revision, seek);
     const end = build(fresh, engine.events, tail, paged);
     setState(
       online && end.lower !== null && sparse(end)
@@ -1308,7 +1455,7 @@ export function useChatHistory(
     newer: paged && state.newer,
     full: view.full,
     loading:
-      asked === undefined || asked === "target"
+      asked === undefined || asked === "target" || asked === "renew"
         ? null
         : asked === "older" || asked === "fill"
           ? "older"
@@ -1319,6 +1466,7 @@ export function useChatHistory(
     jumpToLatest,
     seeking: seeking === "done" ? null : seeking,
     target: state.seek?.at ?? null,
+    revision: state.revision,
     retryTarget,
     seekAgain,
   };

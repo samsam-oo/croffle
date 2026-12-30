@@ -10,6 +10,8 @@ import { clockTime, exactTime } from "./messageTime";
 export interface MessageAction {
   readonly id: string;
   readonly label: string;
+  /** What its button says to a pointer on it, when that is more. */
+  readonly hint?: string;
   readonly icon: LucideIcon;
   /** Has a button of its own in the bar; the others are under More. */
   readonly bar?: boolean;
@@ -94,10 +96,18 @@ export function MessageFoot({
           pointer-coarse:-my-4
         "
       >
-        {actions.map(({ id, label, icon: Icon, run }) => (
-          <Tooltip key={id} label={label} placement="under">
+        {actions.map(({ id, label, hint, icon: Icon, run }) => (
+          <Tooltip key={id} label={hint ?? label} placement="under">
             {(trigger) => (
-              <Button {...trigger} variant="ghost" size="icon" onClick={run}>
+              <Button
+                {...trigger}
+                {...(hint === undefined
+                  ? {}
+                  : { "aria-labelledby": undefined, "aria-label": label })}
+                variant="ghost"
+                size="icon"
+                onClick={run}
+              >
                 <Icon aria-hidden="true" className="size-4" />
               </Button>
             )}

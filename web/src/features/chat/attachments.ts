@@ -73,6 +73,11 @@ const uploaded = new WeakMap<
   { readonly id: string; readonly at: number }
 >();
 
+/** `blob` is uploaded already, under `id`. */
+export function adopt(blob: Blob, id: string): void {
+  uploaded.set(blob, { id, at: Date.now() });
+}
+
 /** The ID of the upload of `blob`; one from just before is used again. */
 async function idOf(
   blob: Blob,
@@ -300,6 +305,26 @@ class Attachments {
       }
     }
     this.#change(chat, { images, files, problem });
+  }
+
+  /** Takes away those of `returned` that `restore` attached, if still there. */
+  withdraw(
+    chat: bigint,
+    returned: {
+      readonly images: readonly SentImage[];
+      readonly files: readonly SentFile[];
+    },
+  ): void {
+    const { images, files } = this.get(chat);
+    this.#change(chat, {
+      images: images.filter(({ image }) =>
+        returned.images.every((other) => other.image !== image),
+      ),
+      files: files.filter(({ data }) =>
+        returned.files.every((other) => other.data !== data),
+      ),
+      problem: null,
+    });
   }
 
   /** The draft was edited, so what was wrong before no longer shows. */

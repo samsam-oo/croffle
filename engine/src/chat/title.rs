@@ -95,6 +95,16 @@ impl Chat {
             .bind(session)
             .execute(&mut *tx)
             .await?;
+        // Taken back meanwhile, it names nothing: the message sent in its
+        // place does.
+        let shows: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM croffle.events WHERE cursor = $1)")
+                .bind(user)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !shows {
+            return Ok(());
+        }
         schedule::lock_devices(&mut tx, &[device]).await?;
         tree::set_auto_title(&mut tx, session, title, device).await?;
         self.commit(tx).await

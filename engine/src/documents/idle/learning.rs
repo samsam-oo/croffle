@@ -20,8 +20,8 @@
 //!
 //! In the chats `direct!` lets through, only turns that a device's own
 //! `user` message started and that ended with a reply count: never group
-//! chats, a guest's answers, chats that ever had notes of their own, scheduled turns, or work
-//! handed over by another bot. Of channel conversations only the exchanges
+//! chats, a guest's answers, chats that ever had notes of their own, scheduled turns, work
+//! handed over by another bot, or the copies in a forked chat. Of channel conversations only the exchanges
 //! in `croffle.discord_turns` count, whether or not they feed MEMORY: a
 //! person's message on Discord, the reply posted to it, and the tool events
 //! logged between the two. A turn that listed channels, read messages
@@ -68,7 +68,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio::time::{self, MissedTickBehavior};
 
 use super::super::{Actor, Unique, authorize, review_write};
-use super::{CLAIM, MAX_ATTEMPTS, NO_CHANGE, QUIET, RETRY, clip};
+use super::{CLAIM, MAX_ATTEMPTS, NO_CHANGE, QUIET, RETRY, clip, shown};
 use crate::ai::tools::skill::{self, Origin};
 use crate::ai::tools::{BROWSE_FAILED, COMMAND_FAILED, MCP_FAILED, OBSERVATION_FAILED};
 use crate::ai::{self, Ai, ledger};
@@ -240,7 +240,8 @@ pub async fn pass(
          JOIN croffle.sessions s ON s.bot_id = b.id \
          JOIN croffle.skill_reviews r ON r.session_id = s.id \
          CROSS JOIN LATERAL ((SELECT e.cursor FROM croffle.events e \
-             WHERE e.session_id = s.id AND e.bot_id = s.bot_id AND e.kind = 'assistant' AND ",
+             WHERE e.session_id = s.id AND e.bot_id = s.bot_id AND e.kind = 'assistant' \
+               AND e.origin = 0 AND ",
         direct!("e"),
         "    ORDER BY e.cursor DESC LIMIT 1) \
              UNION ALL (SELECT e.cursor FROM croffle.events e \
@@ -418,7 +419,7 @@ async fn run(pool: &PgPool, events: &Events, ai: &Ai, claim: &Claim) -> Outcome 
     match placed {
         Ok(None) => Outcome::Done(batch.end),
         Ok(Some((proposal, place))) => {
-            match save(pool, events, claim, batch.end, proposal, place).await {
+            match save(pool, events, claim, &batch, proposal, place).await {
                 Ok(outcome) => outcome,
                 Err(fault) => Outcome::Failed(batch.end, fault),
             }
@@ -468,12 +469,13 @@ async fn wanted(
 /// Nothing is written when a new draft would repeat a title of the bot's or
 /// the shared skills. [`Outcome::Saved`], or with nothing changed
 /// [`Outcome::Overtaken`] when the review is not [`wanted`] any more and
-/// [`Outcome::Retry`] when the bot has replied since or is replying.
+/// [`Outcome::Retry`] when the bot has replied since or is replying, or a turn
+/// of `batch` was taken back.
 async fn save(
     pool: &PgPool,
     events: &Events,
     claim: &Claim,
-    end: i64,
+    batch: &Batch,
     proposal: Proposal,
     place: Place,
 ) -> Result<Outcome, Fault> {
@@ -488,7 +490,10 @@ async fn save(
         Err(fault @ Fault::Conflict) => return Ok(Outcome::Retry(fault)),
         authorized => authorized?,
     }
-    if !finish(&mut tx, claim, end).await? {
+    if !shown(&mut *tx, &batch.sources).await? {
+        return Ok(Outcome::Retry(Fault::Conflict));
+    }
+    if !finish(&mut tx, claim, batch.end).await? {
         return Ok(Outcome::Overtaken);
     }
     let enable = learning.auto_enable && matches!(place, Place::Create { improves: None, .. });
@@ -665,7 +670,8 @@ async fn load(
              WHERE e.bot_id = a.bot_id AND e.kind = 'assistant_part' \
                AND e.session_id = a.session_id AND e.cursor > t.cursor AND e.cursor < a.cursor \
              ORDER BY e.cursor LIMIT 1) p ON true \
-         WHERE a.session_id = $1 AND a.kind = 'assistant' AND a.cursor > $2 AND a.cursor <= $3 \
+         WHERE a.session_id = $1 AND a.kind = 'assistant' AND a.origin = 0 \
+           AND a.cursor > $2 AND a.cursor <= $3 \
            AND t.cursor > o.since \
            AND EXISTS (SELECT 1 FROM croffle.events e WHERE e.session_id = a.session_id \
                AND e.bot_id = a.bot_id AND e.cursor > t.cursor AND e.cursor < a.cursor \
