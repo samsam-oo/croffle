@@ -81,6 +81,16 @@ tied to a single bot: one node holds separate sessions for several bots.
   since the bot shares it. Older browser services and nodes show other tabs only
   in control. Not verified on real phones or in the native apps.
 
+- **Shared skills** (owner direction in chat, 2026-12-30: skills for all bots,
+  chosen when a skill is made, or promoted and demoted afterwards; the rest
+  drafted in proposed [0359](docs/adr/0359-shared-skills.md)): a shared skill
+  reaches every bot of the account, later ones too, and stays when its original
+  bot is deleted. A bot's own active skill of the same name wins. The app can now
+  make, edit, turn on and share skills, in the profile and under Settings → Skills;
+  bots do it with `/skill`, which asks only with "Skills" on Manual. On Auto one
+  bot can so [put a procedure into all](docs/security.md#shared-skills). Skill
+  Learning never changes shared ones. Not verified with real AI models.
+
 - **[Vault and secure forms](README.md#vault-and-secure-forms)** (proposed
   [0237](docs/adr/0237-vault-and-secure-forms.md),
   [0238](docs/adr/0238-vault-lock-and-browser-approvals.md),
@@ -1879,8 +1889,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   `/nodes` lists approved nodes and their scopes and, through MCP
   `tools/list`, the known node tools one node offers now. The built-in
   memory skill also teaches these tools and the safe use of node and
-  channel tools. These are not user commands. Skills can now be read
-  in the bot profile, not enabled there.
+  channel tools. These are not user commands. Skills can be read
+  in the bot profile and, since the proposed 0359, made, edited and enabled there.
 - Scheduled reminders and prompts (asked for by the user
   on 2026-12-20 as the second phase: reminders, scheduled execution,
   and recurring routines; one shared agent tool, PostgreSQL storage,
@@ -3741,7 +3751,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   telemetry
   collector, egress filtering inside the stack, a general document editor
   or managers for tasks, schedules or handoffs between bots,
-  enabling a skill from a device, push for reminders, nested
+  push for reminders, nested
   delegation, dates in `/history`, deleting an image from a chat,
   per-fact provenance, more than one
   wave of questions between bots per message in a group chat, stopping
@@ -4987,7 +4997,8 @@ These items are not decided. Do not treat any of them as a requirement.
   Learning**; only an enabled version
   (approved by the user in manual mode, unless Skill Learning or a bot import
   enabled it; 0275, proposed) is **active**, and only active
-  skills are listed to the model. Not to be confused with the built-in
+  skills are listed to the model. A **shared skill** is one that every bot of
+  the account uses (0359, proposed). Not to be confused with the built-in
   memory skill
   ([0039](docs/adr/0039-agent-history-task-skill-and-node-tools.md),
   proposed).
