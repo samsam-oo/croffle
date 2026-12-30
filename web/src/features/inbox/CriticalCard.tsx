@@ -7,7 +7,10 @@ import { useMemo } from "react";
 
 import { Button } from "../../ui";
 import { PlainText } from "../chat/PlainText";
+import type { Bot, ChatTree } from "../connection";
+import { botLabels, labelText } from "../labels";
 import type { Item } from "./api";
+import { botChatLabel, senderName } from "./label";
 
 const decisions = {
   approval: { Icon: ShieldAlert, label: "Approval waiting" },
@@ -35,15 +38,38 @@ function nextDecision(items: readonly Item[]) {
   return best;
 }
 
+/** A decision's chat as its Inbox row names it, else as the engine does. */
+function whereOf(
+  item: Item,
+  bots: readonly Bot[],
+  tree: ChatTree | undefined,
+): string {
+  const label = botChatLabel(
+    item,
+    senderName(item, botLabels(bots)),
+    tree?.chats.find(({ id }) => String(id) === item.session),
+  );
+  return label === null ? item.title : labelText(label);
+}
+
 export function CriticalCard({
   items,
+  bots,
+  tree,
   onOpen,
 }: {
   readonly items: readonly Item[];
+  readonly bots: readonly Bot[];
+  /** Undefined until loaded. */
+  readonly tree: ChatTree | undefined;
   readonly onOpen: (item: Item) => void;
 }) {
   const item = useMemo(() => nextDecision(items), [items]);
-  if (item === null) return null;
+  const where = useMemo(
+    () => (item === null ? null : whereOf(item, bots, tree)),
+    [item, bots, tree],
+  );
+  if (item === null || where === null) return null;
   const { Icon, label } = decisions[item.kind];
   return (
     <div className="shrink-0 px-3 py-1">
@@ -61,7 +87,7 @@ export function CriticalCard({
         <span className="min-w-0 flex-1 font-normal">
           <span className="block font-semibold">{label}</span>{" "}
           <bdi className="block truncate text-xs text-muted-foreground">
-            <PlainText text={item.title} strict />
+            <PlainText text={where} strict />
           </bdi>
         </span>
         <ChevronRight

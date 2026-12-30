@@ -1386,6 +1386,40 @@ describe("Shared conversation", () => {
     expect(postPhoto("kai")).toBeNull();
   });
 
+  it("heads a titled one-to-one chat with its title, then whom it is with", () => {
+    const { props } = setup();
+    const chat: Local = {
+      ...group,
+      room: { ...group.room, members: group.room.members.slice(0, 2) },
+    };
+    render(
+      <Room
+        {...props}
+        api={null}
+        bots={[]}
+        local={chat}
+        thread={{
+          id: chat.room.id,
+          title: "Trip",
+          aside: "Kai",
+          avatar: "",
+          search: "",
+          summary: "",
+          pending: false,
+          unread: 0,
+        }}
+        inbox={false}
+        pending={[]}
+        onReview={vi.fn()}
+        submit={vi.fn()}
+      />,
+    );
+    const heading = screen.getByRole("heading", { name: "Trip Kai" });
+    expect(
+      within(heading).getByRole("button", { name: /Trip Kai Chat details$/u }),
+    ).toBeVisible();
+  });
+
   it("keeps the draft when viewing members and leaves only on an explicit tap", async () => {
     const { props, user } = setup();
     const submit = vi.fn();

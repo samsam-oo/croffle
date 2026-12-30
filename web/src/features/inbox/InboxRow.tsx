@@ -20,7 +20,7 @@ import type { AskingView } from "../chat/asking/useAsking";
 import { manageOp, manageText } from "../chat/manage";
 import { PlainText } from "../chat/PlainText";
 import { useDecision } from "../chat/useDecision";
-import { PRIMARY_TITLE, type Engine } from "../connection";
+import type { Engine } from "../connection";
 import { ProfileAvatar } from "../people/ProfileAvatar";
 import type { PeopleApi } from "../people/types";
 import { chatTime } from "../roster/chatTime";
@@ -98,7 +98,7 @@ export function RowLayout({
   readonly before?: ReactNode;
   readonly name: string;
   readonly strong?: boolean;
-  /** Where it was, muted after the name. */
+  /** What tells more about it, muted after the name. */
   readonly beside?: string | null;
   readonly end?: ReactNode;
   readonly mark?: ReactNode;
@@ -159,6 +159,8 @@ const Summary = memo(function Summary({
   day,
   labelId,
   name,
+  heading,
+  aside,
   avatar,
   line,
   whole,
@@ -166,14 +168,17 @@ const Summary = memo(function Summary({
   readonly item: Item;
   readonly day: number;
   readonly labelId: string;
+  /** Whom the avatar shows. */
   readonly name: string;
+  readonly heading: string;
+  readonly aside: string | undefined;
   /** Of a person, as their own profile has it. */
   readonly avatar: string;
   readonly line: string;
   readonly whole: boolean;
 }) {
   useLocale();
-  const { kind, at, pending, read, unread, sender, session, chat } = item;
+  const { kind, at, pending, read, unread, sender } = item;
   const type = kinds[kind];
   const time = chatTime(at, day);
   const id = sender?.id ?? null;
@@ -219,10 +224,9 @@ const Summary = memo(function Summary({
           {type === undefined ? null : `${type.label}. `}
         </span>
       }
-      name={name}
+      name={heading}
       strong={!read}
-      // A chat still called "General" goes by its bot, as in the chat list.
-      beside={session !== null && chat === PRIMARY_TITLE ? null : chat}
+      beside={aside ?? null}
       end={
         time === null ? null : (
           <time
@@ -420,6 +424,8 @@ export function InboxRow({
   item,
   day,
   name,
+  heading,
+  aside,
   avatar,
   chosen,
   answered,
@@ -434,6 +440,9 @@ export function InboxRow({
   readonly day: number;
   /** Who it is from, or what the engine calls it. */
   readonly name: string;
+  /** What the row says first, then dimmed; see `itemLabel`. */
+  readonly heading: string;
+  readonly aside: string | undefined;
   readonly avatar: string;
   /** Its chat is open beside the list because of it. */
   readonly chosen: boolean;
@@ -539,6 +548,8 @@ export function InboxRow({
           day={day}
           labelId={labelId}
           name={name}
+          heading={heading}
+          aside={aside}
           avatar={avatar}
           line={line}
           whole={question !== null}

@@ -256,12 +256,11 @@ function chatResults() {
 
 /**
  * The row of the chat `title` with `owner`, its bots' names, lead first. A
- * chat with one bot goes by the bot, alone while its title is the default.
+ * chat with one bot goes by the bot alone while its title is the default.
  */
 function chatRow(owner: string, title: string) {
-  let name = `^${owner},\\s*${title}`;
-  if (owner.includes(", ")) name = `^${title},\\s*${owner}`;
-  else if (title === "General")
+  let name = `^${title},\\s*${owner}`;
+  if (title === "General")
     // Not a chat with a title, but maybe one that is up to something.
     name = `^${owner}(?!,(?! (?:Replying|Running|Needs|Failed|Done)))`;
   return within(explorer()).getByRole("button", {
@@ -1054,6 +1053,8 @@ describe("Friends", () => {
     ask?: "direct" | "delegated" | "shared",
     id = shared,
     status: "active" | "closed" = "active",
+    // The engine's own title of a room nobody named.
+    title = "Jo, Bo",
   ) {
     return Response.json({
       profile,
@@ -1067,7 +1068,7 @@ describe("Friends", () => {
             id,
             host: guest.id,
             ...(ask === "direct" ? { direct: true } : {}),
-            title: "Jo and Bo",
+            title,
             status,
             messages,
             members: [
@@ -1285,7 +1286,10 @@ describe("Friends", () => {
     vi.stubGlobal("fetch", (path: string) => {
       if (path === "/api/inbox")
         return Promise.resolve(Response.json({ items: [entry] }));
-      if (path === "/api/people") return Promise.resolve(friendChat([message]));
+      if (path === "/api/people")
+        return Promise.resolve(
+          friendChat([message], undefined, shared, "active", "Lunch plans"),
+        );
       return directory(path);
     });
     let page = render(<App />);
@@ -1874,7 +1878,7 @@ describe("Friends", () => {
     const original = {
       id: shared,
       host: guest.id,
-      title: "Jo and Bo",
+      title: "Jo, Bo",
       direct,
       status: "active",
       members: [owner, me],
@@ -4345,7 +4349,7 @@ describe("workspace shortcuts", () => {
     expect(window.location.pathname).toBe("/chats/11");
     expect(
       chatResults().getByRole("option", {
-        name: /^Research 회의 일정/u,
+        name: /^회의 일정 Research/u,
         selected: true,
       }),
     ).toBeVisible();
@@ -4405,7 +4409,7 @@ describe("workspace shortcuts", () => {
     await user.click(chatSearch());
     const unread = () =>
       chatResults().getAllByRole("option", {
-        name: /^Research Review \d+ 1 unread/u,
+        name: /^Review \d+ Research 1 unread/u,
       });
     const hidden = chats.length - unread().length;
     await user.click(
@@ -5186,7 +5190,7 @@ describe("a swipe back in the iOS app", () => {
     const question: Item = {
       id: "question:21",
       kind: "question",
-      title: "Pick a time",
+      title: "Research · Plans",
       body: "Can you meet?",
       at: 1000,
       count: 1,
@@ -5197,7 +5201,7 @@ describe("a swipe back in the iOS app", () => {
       room: null,
       target: "c".repeat(32),
       sender: { kind: "bot", id: "1", name: "Research" },
-      chat: "Pick a time",
+      chat: "Plans",
       unread: 0,
       action: null,
     };
@@ -5210,7 +5214,7 @@ describe("a swipe back in the iOS app", () => {
     const chat = screen.getByRole("main", { hidden: true });
     await user.click(
       await screen.findByRole("button", {
-        name: /Question waiting Pick a time/u,
+        name: /Question waiting Plans · Research/u,
       }),
     );
     expect(window.location.pathname).toBe("/chats/21");
@@ -5222,7 +5226,7 @@ describe("a swipe back in the iOS app", () => {
     const inbox = screen.getByRole("region", { name: "Inbox" });
     inbox.scrollTop = 120;
     await user.click(
-      screen.getByRole("button", { name: /Question.*Pick a time/u }),
+      screen.getByRole("button", { name: /Question.*Plans Research/u }),
     );
     expect(window.location.pathname).toBe("/chats/21");
     const back = screen.getByRole("button", { name: "Back to Inbox" });
@@ -5482,7 +5486,7 @@ describe("the slide between panes on a phone", () => {
                 {
                   id: "reply:21",
                   kind: "reply",
-                  title: "Travel plans",
+                  title: "Research · Plans",
                   body: "A reservation",
                   at: 1000,
                   count: 1,
@@ -5493,7 +5497,7 @@ describe("the slide between panes on a phone", () => {
                   room: null,
                   target: null,
                   sender: { kind: "bot", id: "1", name: "Research" },
-                  chat: "Travel plans",
+                  chat: "Plans",
                   unread: 0,
                   action: null,
                 },
@@ -5506,7 +5510,7 @@ describe("the slide between panes on a phone", () => {
     await user.click(phoneButton("Open Inbox"));
     const list = screen.getByRole("region", { name: "Inbox" });
     await user.click(
-      await screen.findByRole("button", { name: /Travel plans/u }),
+      await screen.findByRole("button", { name: /Plans.*A reservation/u }),
     );
     const pane = list.closest('[tabindex="-1"]');
     if (pane === null) throw new Error("the Inbox has no pane");
@@ -5888,6 +5892,23 @@ describe("the page in the address", () => {
     expect(forward).toBeDisabled();
   });
 
+  it("calls a chat by its title first in the list, its header and the tab", async () => {
+    const user = userEvent.setup();
+    openAt("/chats/21");
+    const [plans] = openRows();
+    expect(plans).toHaveAccessibleName(/^Plans,\s*Research$/u);
+    expect(
+      screen.getByRole("heading", { name: "Plans, Research" }),
+    ).toBeVisible();
+    expect(document.title).toBe("Plans — Croffle");
+
+    await user.click(chatRow("Research", "General"));
+    const [general] = openRows();
+    expect(general).toHaveAccessibleName("Research");
+    expect(screen.getByRole("heading", { name: "Research" })).toBeVisible();
+    expect(document.title).toBe("Research — Croffle");
+  });
+
   it("jumps to a recent chat and drops the forward pages on a new branch", async () => {
     const user = userEvent.setup();
     openAt("/chats/21");
@@ -5934,7 +5955,7 @@ describe("the page in the address", () => {
     const entry: Item = {
       id: "reply:21:8",
       kind: "reply",
-      title: "Travel plans · Research",
+      title: "Research · Plans",
       body: "A reservation",
       at: 123,
       count: 2,
@@ -5945,7 +5966,7 @@ describe("the page in the address", () => {
       room: null,
       target: null,
       sender: { kind: "bot", id: "1", name: "Research" },
-      chat: "Travel plans",
+      chat: "Plans",
       unread: 2,
       action: null,
     };
@@ -5983,7 +6004,7 @@ describe("the page in the address", () => {
     expect(address()).toBe("/chats/inbox");
     expect(screen.queryByRole("log")).toBeNull();
     const item = await screen.findByRole("button", {
-      name: /2 unread.*Travel plans/u,
+      name: /2 unread.*Plans.*A reservation/u,
     });
     expect(phoneButton("Open Inbox")).toHaveAccessibleDescription("1 unread");
     await user.click(screen.getByRole("button", { name: "Replies" }));
@@ -6012,13 +6033,12 @@ describe("the page in the address", () => {
       "true",
     );
     expect(screen.getByText("No unread items")).toBeVisible();
-    expect(screen.queryByRole("button", { name: /Travel plans/u })).toBeNull();
+    const listed = { name: /Plans.*A reservation/u };
+    expect(screen.queryByRole("button", listed)).toBeNull();
     expect(writes).toEqual([{ read: [entry.id] }]);
     page.unmount();
     render(<App />);
-    expect(
-      await screen.findByRole("button", { name: /Travel plans/u }),
-    ).toBeVisible();
+    expect(await screen.findByRole("button", listed)).toBeVisible();
     expect(phoneButton("Open Inbox")).toHaveAttribute("aria-current", "page");
     await user.click(phoneButton("Chats"));
     expect(address()).toBe("/chats");
@@ -6233,7 +6253,7 @@ describe("the page in the address", () => {
       openAt("/chats/inbox");
       await user.click(screen.getByRole("button", { name: "Replies" }));
       await user.click(
-        await screen.findByRole("button", { name: /Research.*Plans/u }),
+        await screen.findByRole("button", { name: /Plans.*Research/u }),
       );
       resize(false);
       expect(screen.queryByRole("region", { name: "Inbox" })).toBeNull();

@@ -17,7 +17,6 @@ import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { ChatModels } from "../ai/ChatAiModel";
 import {
   isPendingId,
-  PRIMARY_TITLE,
   useLive,
   type Bot,
   type ChatRoom,
@@ -26,7 +25,7 @@ import {
 } from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Item as InboxItem } from "../inbox/api";
-import { botLabels, displayLabels } from "../labels";
+import { botLabels, directLabel, displayLabels, ownTitle } from "../labels";
 import { ChatAvatar } from "../roster/ChatAvatar";
 import { archiveIndex } from "../roster/explorer";
 import { useScreenshots, type Shot } from "../screen/shots";
@@ -40,7 +39,7 @@ import {
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { SecretRequest } from "../vault/SecretRequest";
-import { useLocale } from "../../i18n";
+import { t, useLocale } from "../../i18n";
 import { Button, cn, useParked } from "../../ui";
 import { actorName } from "./actors";
 import { settleArchive } from "./archive";
@@ -1125,7 +1124,11 @@ export function Conversation({
       new Map(
         tree.chats.map((chat) => [
           chat.id,
-          { title: chat.title, open: !hiddenChat(chat) },
+          {
+            title:
+              chat.members.length === 0 ? ownTitle(chat.title) : chat.title,
+            open: !hiddenChat(chat),
+          },
         ]),
       ),
     );
@@ -1697,9 +1700,13 @@ export function Conversation({
       <StatusLine status={status} />
     </span>
   ) : null;
-  const profileHint = "Open profile for";
-  // The bot's name already stands for the chat it came with.
-  const ownTitle = room === undefined || title === PRIMARY_TITLE ? null : title;
+  // A chat goes by its own title, then its bot, as in the chat list. What the
+  // button does is said before the bot's name alone, but after a title.
+  const { heading, aside } = directLabel(bot.name, room?.title);
+  const profileHint =
+    aside === undefined
+      ? { hint: t("chat.profile.openFor") }
+      : { opens: t("chat.profile.open") };
   const chat = (
     <section
       ref={paneRef}
@@ -1715,7 +1722,13 @@ export function Conversation({
       >
         <h2
           id={headingId}
-          aria-label={group ? title : bot.name}
+          aria-label={
+            group
+              ? title
+              : aside === undefined
+                ? heading
+                : `${heading}, ${aside}`
+          }
           className="
             min-w-0
             max-lg:flex-1
@@ -1725,13 +1738,13 @@ export function Conversation({
           {wide ? (
             participants === undefined ? (
               <HeadingPill
-                hint={profileHint}
+                {...profileHint}
                 popup
                 disabled={!profiles?.online}
                 onClick={showProfile}
                 avatar={headingAvatar}
-                title={bot.name}
-                detail={ownTitle}
+                title={heading}
+                detail={aside}
                 status={pillStatus}
               />
             ) : (
@@ -1759,14 +1772,16 @@ export function Conversation({
                 sm:gap-3
               "
             >
-              <span className="sr-only">{profileHint}</span>{" "}
+              {profileHint.hint === undefined ? null : (
+                <span className="sr-only">{profileHint.hint}</span>
+              )}{" "}
               <HeadingLines
                 avatar={headingAvatar}
                 title={
                   <span className="flex items-center gap-1">
-                    <span className="truncate text-lg font-semibold">
-                      {bot.name}
-                    </span>
+                    <bdi className="truncate text-lg font-semibold">
+                      {heading}
+                    </bdi>
                     <ChevronDown
                       aria-hidden="true"
                       className="size-4 shrink-0 text-muted-foreground"
@@ -1774,12 +1789,15 @@ export function Conversation({
                   </span>
                 }
                 subtitle={
-                  ownTitle === null ? null : (
-                    <span className="truncate">{ownTitle}</span>
+                  aside === undefined ? null : (
+                    <span className="truncate">{aside}</span>
                   )
                 }
                 status={status}
-              />
+              />{" "}
+              {profileHint.opens === undefined ? null : (
+                <span className="sr-only">{profileHint.opens}</span>
+              )}
             </Button>
           ) : (
             <Button

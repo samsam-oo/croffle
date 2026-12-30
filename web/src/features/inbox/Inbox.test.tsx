@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AskRequest, Question } from "../chat/asking/types";
 import type { AskingView } from "../chat/asking/useAsking";
 import type { Engine } from "../connection";
+import type { SharedThread } from "../people/threads";
 import type { PeopleApi } from "../people/types";
 import { MobileNavigation } from "../shell/MobileNavigation";
 import type { Item } from "./api";
@@ -74,6 +75,7 @@ function show(
   requests: AskRequest[] = [],
   bots: Engine["bots"] = [],
   shown: Shown = {},
+  tree?: Engine["tree"],
 ) {
   const engine: Engine = {
     status: "online",
@@ -94,6 +96,7 @@ function show(
     revoke: vi.fn(),
     createBot: vi.fn(),
     refresh: vi.fn(),
+    ...(tree && { tree }),
   };
   const asking: AskingView = {
     requests,
@@ -119,6 +122,7 @@ function show(
         engine={engine}
         asking={asking}
         people={null}
+        threads={[]}
         listRef={listRef}
         placeRef={placeRef}
         onOpen={onOpen}
@@ -529,6 +533,97 @@ describe("personal Inbox", () => {
     // An older engine names nobody but in the title.
     expect(names[2]).toMatch(/^Old title/u);
     expect(names[3]).toMatch(/^Vault.*A bot used a secure form$/u);
+  });
+
+  it("puts the title first in a one-to-one chat, as the chat list does, and who wrote in a group", () => {
+    const chat = (id: number, title: string, members: number[] = []) => ({
+      id,
+      botId: 1,
+      members,
+      title,
+      folderId: null,
+      pinned: false,
+      archived: false,
+      activity: 1,
+    });
+    const thread = (
+      id: string,
+      title: string,
+      changes: Partial<SharedThread> = {},
+    ): SharedThread => ({
+      id,
+      title,
+      avatar: "",
+      peers: [{ id: "a".repeat(32), name: "Kai", avatar: "" }],
+      bots: [],
+      oneToOne: true,
+      summary: "",
+      search: "",
+      pending: false,
+      unread: 0,
+      ...changes,
+    });
+    const reply = (id: string, title: string) =>
+      item("reply", title, { id, session: id, read: true });
+    const post = (room: string, title: string, sender = "Kai") =>
+      item("reply", title, {
+        id: `room:${room}`,
+        room,
+        session: null,
+        cursor: null,
+        read: true,
+        sender: { kind: "person", id: "a".repeat(32), name: sender },
+      });
+    const [trip, plain, helped, party] = ["1", "2", "3", "4"].map((id) =>
+      id.repeat(32),
+    ) as [string, string, string, string];
+    show(
+      [
+        reply("10", "Plans"),
+        reply("11", "General"),
+        reply("12", "Standup"),
+        post(trip, "Trip"),
+        post(plain, "Jo, Kai"),
+        post(helped, "Jo, Kai"),
+        post(party, "Jo, Kai, Ben"),
+      ],
+      [],
+      [{ id: 1, name: "Scout", sessionId: 11n }],
+      {
+        threads: [
+          thread(trip, "Trip", { aside: "Kai" }),
+          thread(plain, "Kai"),
+          thread(helped, "Kai · Echo", { bots: ["Echo"] }),
+          thread(party, "Jo, Kai, Ben", { oneToOne: false }),
+        ],
+      },
+      {
+        chats: [
+          chat(10, "Plans"),
+          chat(11, "General"),
+          chat(12, "Standup", [1, 2]),
+        ],
+        folders: [],
+      },
+    );
+    expect(
+      section("Today")
+        .getAllByRole("button")
+        .map((row) =>
+          Array.from(row.querySelectorAll("bdi"), (part) => part.textContent)
+            // The last is the text of the message.
+            .slice(0, -1)
+            .join(", "),
+        ),
+    ).toEqual([
+      "Plans, Scout",
+      "Scout",
+      "Scout, Standup",
+      "Trip, Kai",
+      "Kai",
+      "Kai · Echo, Kai",
+      "Kai, Jo, Kai, Ben",
+    ]);
   });
 
   it("decides only on the whole action shown, once, and again after a reconnect", async () => {

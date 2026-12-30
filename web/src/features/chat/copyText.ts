@@ -3,14 +3,20 @@ interface CopyCommand {
   readonly execCommand?: (command: "copy") => boolean;
 }
 
+/** The same content in two formats; what it is pasted into picks one. */
+export interface Formatted {
+  readonly html: string;
+  readonly text: string;
+}
+
 /**
  * Copies `text` with the older copy command, the only one a page on plain
  * HTTP has, and returns whether the browser did: it may refuse by an answer
  * or by throwing. The command copies the page's selection, so a hidden element
  * holds the text for that moment; the selection and the focus from before are
- * put back.
+ * put back. With `html`, that is copied beside the text.
  */
-function copyBySelection(text: string): boolean {
+function copyBySelection(text: string, html?: string): boolean {
   const page: CopyCommand = document;
   const selection = document.getSelection();
   if (page.execCommand === undefined || selection === null) {
@@ -22,9 +28,12 @@ function copyBySelection(text: string): boolean {
   holder.className = "sr-only";
   holder.textContent = text;
   holder.addEventListener("copy", (event) => {
-    // Only the text itself, without the element's formatting.
+    // Only what was asked for, without the element's formatting.
     if (event.clipboardData !== null) {
       event.clipboardData.setData("text/plain", text);
+      if (html !== undefined) {
+        event.clipboardData.setData("text/html", html);
+      }
       event.preventDefault();
     }
   });
@@ -69,4 +78,31 @@ export async function copyText(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Copies both formats of `content` and tells whether the browser did. Call it
+ * right from a click or key press, which browsers ask for: up to the write,
+ * nothing waits.
+ */
+export async function copyFormatted({
+  html,
+  text,
+}: Formatted): Promise<boolean> {
+  // Pages on plain HTTP and some apps' web views lack some or all of it.
+  const clipboard = navigator.clipboard as Partial<Clipboard> | undefined;
+  if (clipboard?.write !== undefined && typeof ClipboardItem !== "undefined") {
+    try {
+      await clipboard.write([
+        new ClipboardItem({
+          "text/html": new Blob([html], { type: "text/html" }),
+          "text/plain": new Blob([text], { type: "text/plain" }),
+        }),
+      ]);
+      return true;
+    } catch {
+      // The older command may still be allowed.
+    }
+  }
+  return copyBySelection(text, html);
 }

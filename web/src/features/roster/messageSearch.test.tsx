@@ -340,7 +340,7 @@ describe("in the narrow list", () => {
     await answer(page([hit(9)], { next: 9n }));
     const row = within(
       screen.getByRole("list", { name: "Search results" }),
-    ).getByRole("button", { name: /^Scout/u });
+    ).getByRole("button", { name: /^주간회의/u });
     act(() => {
       row.focus();
     });

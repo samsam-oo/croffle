@@ -235,12 +235,15 @@ describe("NoticeStack", () => {
         from('Eve (#9), chat "Attic" (#99)', "Gone"),
         ["user", "Hello"],
         from("Eve (#9), chat (#98)", "Untitled"),
+        ["user", "Bye"],
+        from('Eve (#9), chat "General" (#97)', "Default"),
       ),
     );
     expect(stacks().map(({ summary }) => summary.textContent)).toEqual([
       "Notice: From Old plans: Archived",
       "Notice: From Attic · Eve: Gone",
       "Notice: From Chat with Eve: Untitled",
+      "Notice: From Chat with Eve: Default",
     ]);
     expect(within(screen.getByRole("log")).queryAllByRole("link")).toHaveLength(
       0,
