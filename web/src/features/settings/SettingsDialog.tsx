@@ -5,6 +5,7 @@ import {
   Cable,
   CalendarClock,
   Globe,
+  Keyboard,
   KeyRound,
   MessagesSquare,
   Monitor,
@@ -38,11 +39,10 @@ import {
   DialogTrigger,
   SettingsPage,
   SettingsShell,
-  shortcutAria,
-  shortcutLabel,
   Tooltip,
   useHeld,
   usePhoneLayout,
+  useShortcuts,
   useWorkspaceShortcut,
   type SettingsShellPlace,
   type SettingsShellSection,
@@ -51,6 +51,7 @@ import { AiSection } from "../ai/AiSection";
 import { AiSettings } from "../ai/aiSettings";
 import { HELPER_ID } from "../ai/HelperPage";
 import { BotAvatar } from "../bots/BotAvatar";
+import { useBotMenu } from "../bots/useBotMenu";
 import { useLocalAction } from "../chat/manageLocal";
 import type { Bot, ChatEvent, ChatTree, TreeChange } from "../connection";
 import { botLabels } from "../labels";
@@ -115,6 +116,12 @@ import { NotificationsPage } from "./NotificationsPage";
 import { PrivacyPage } from "./PrivacyPage";
 import { rankSettingsBots } from "./rankSettingsBots";
 import { SERVER_ID, ServerPage } from "./ServerPage";
+import {
+  hasKeyboard,
+  SHORTCUTS_ID,
+  ShortcutsPage,
+  useHasKeyboard,
+} from "./ShortcutsPage";
 import type { Notifications } from "./useNotifications";
 import type { Telemetry } from "./useTelemetry";
 
@@ -185,6 +192,20 @@ const PAGES: readonly {
         title: "settings.item.helperModel",
         keywords:
           "ai account automatic luna name chats titles naming organize folders background",
+      },
+    ],
+  },
+  {
+    id: SHORTCUTS_ID,
+    title: "settings.page.shortcuts",
+    group: null,
+    icon: Keyboard,
+    items: [
+      {
+        id: SHORTCUTS_ID,
+        title: "shortcuts.title",
+        keywords:
+          "hotkeys hotkey key keybinding binding combination ctrl cmd change customize reset 단축키 키보드 바로가기 조합 변경 초기화",
       },
     ],
   },
@@ -386,11 +407,16 @@ const PAGES: readonly {
   },
 ];
 
-const FIXED_SERVER_PAGES = PAGES.filter(({ id }) => id !== SERVER_ID);
-
-/** The pages there are here: Server only in an app that can change it. */
-function settingsPages() {
-  return canChangeServer() ? PAGES : FIXED_SERVER_PAGES;
+/**
+ * The pages there are here: Server only in an app that can change it, and
+ * Shortcuts only with a keyboard.
+ */
+function settingsPages(keyboard = hasKeyboard()) {
+  const server = canChangeServer();
+  return PAGES.filter(
+    ({ id }) =>
+      (server || id !== SERVER_ID) && (keyboard || id !== SHORTCUTS_ID),
+  );
 }
 
 /**
@@ -685,6 +711,8 @@ export function SettingsDialog({
   readonly online: boolean;
 }) {
   const t = useT();
+  const shortcuts = useShortcuts();
+  const keyboard = useHasKeyboard();
   const mobile = useContext(MobileNavigation);
   const renderPane = useContext(SettingsPane);
   const route = useRouteParam("settings");
@@ -742,6 +770,7 @@ export function SettingsDialog({
   const open = place !== undefined && engineKey !== "";
   // Keep this opening's stores and route but never stack two modal focus traps.
   const profiles = useContext(ProfileContext);
+  const { open: openBotMenu, menu: botMenu } = useBotMenu();
   const visible = open && (profiles === null || profiles.active === null);
   /** The page shown, also of the window that has just closed. */
   const shownSection = useHeld(place?.section, !visible);
@@ -807,6 +836,14 @@ export function SettingsDialog({
         }
       : null,
   );
+  useWorkspaceShortcut(
+    "shortcuts",
+    route === null && keyboard
+      ? () => {
+          navigate("settings", SHORTCUTS_ID);
+        }
+      : null,
+  );
   useLocalAction("open_settings", ({ page, id, view }) => {
     const target = [page ?? LIST, id, view]
       .filter((step) => step !== undefined)
@@ -850,7 +887,7 @@ export function SettingsDialog({
   const checking = mobile && waiting ? place.section : null;
   const sections = useMemo<readonly SettingsShellSection[]>(
     () =>
-      settingsPages()
+      settingsPages(keyboard)
         .filter(
           (page) =>
             page.group !== ADMINISTRATION || admin || page.id === checking,
@@ -877,11 +914,23 @@ export function SettingsDialog({
                       preferredId: botId,
                       loading,
                       entries: botEntries,
+                      onMenu: openBotMenu,
                     },
                   }
                 : page,
         ),
-    [admin, botEntries, botId, checking, count, loading, nodeCount, t],
+    [
+      admin,
+      botEntries,
+      botId,
+      checking,
+      count,
+      keyboard,
+      loading,
+      nodeCount,
+      openBotMenu,
+      t,
+    ],
   );
 
   const pageFor = (id: string, subpageId?: number) => {
@@ -915,6 +964,8 @@ export function SettingsDialog({
           </SettingsPage>
         );
       }
+      case SHORTCUTS_ID:
+        return <ShortcutsPage />;
       case BOT_SETTINGS: {
         const bot = bots.find((entry) => entry.id === subpageId);
         return (
@@ -1100,7 +1151,7 @@ export function SettingsDialog({
           icon={Settings}
           label={t("settings.title")}
           current={open}
-          aria-keyshortcuts={shortcutAria("settings")}
+          aria-keyshortcuts={shortcuts.aria("settings")}
           description={pendingLabel}
           indicator={pending}
           onClick={() => {
@@ -1110,7 +1161,7 @@ export function SettingsDialog({
       ) : (
         <Tooltip
           label={t("settings.title")}
-          shortcut={shortcutLabel("settings")}
+          shortcut={shortcuts.label("settings")}
           align="start"
         >
           {(trigger) => (
@@ -1119,7 +1170,7 @@ export function SettingsDialog({
                 {...trigger}
                 variant="ghost"
                 size="icon"
-                aria-keyshortcuts={shortcutAria("settings")}
+                aria-keyshortcuts={shortcuts.aria("settings")}
               >
                 <Settings aria-hidden="true" className="size-4" />
               </Button>
@@ -1180,7 +1231,12 @@ export function SettingsDialog({
                 </Button>
               ) : null
             }
-            listFooter={disconnect}
+            listFooter={
+              <>
+                {disconnect}
+                {botMenu}
+              </>
+            }
             place={denied ? null : place}
             onPlaceChange={showPlace}
           >

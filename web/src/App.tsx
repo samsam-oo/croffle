@@ -46,7 +46,7 @@ import { Workspace, useOpenChat } from "./features/shell/Workspace";
 import { useTheme, type ThemeControls } from "./features/theme/useTheme";
 import { useLocale } from "./i18n";
 import { setupTakesPairingLink, useServerReady } from "./server";
-import { Button, Input, WindowDragStrip } from "./ui";
+import { Button, ContextMenu, Input, WindowDragStrip } from "./ui";
 
 /**
  * The bots of the chat a live alert is about, named as in the chat list, the
@@ -109,16 +109,19 @@ export default function App({
   }, [session.generation, session.key]);
 
   return (
-    <BotPictures key={session.generation} engine={engine}>
-      <Session
-        engine={engine}
-        theme={theme}
-        offer={offer}
-        notifications={notifications}
-        connectRequest={session.generation === 0 ? connectRequest : null}
-        notificationLink={session.generation === 0 ? notificationLink : null}
-      />
-    </BotPictures>
+    <>
+      <BotPictures key={session.generation} engine={engine}>
+        <Session
+          engine={engine}
+          theme={theme}
+          offer={offer}
+          notifications={notifications}
+          connectRequest={session.generation === 0 ? connectRequest : null}
+          notificationLink={session.generation === 0 ? notificationLink : null}
+        />
+      </BotPictures>
+      <ContextMenu />
+    </>
   );
 }
 

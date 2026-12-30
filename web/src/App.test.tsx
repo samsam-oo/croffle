@@ -43,6 +43,7 @@ import {
 import { EventSchema } from "./generated/croffle/v1/envelope_pb";
 import { notifyLive } from "./liveNotifications";
 import { useFixtureEngine } from "./preview/fixtures";
+import { changeShortcuts, resetShortcuts } from "./ui";
 import { pickOption } from "./test/select";
 import { stubSlides } from "./test/slides";
 import { stubScreenshots } from "./test/socket";
@@ -509,7 +510,7 @@ describe("pairing", () => {
     await user.type(screen.getByRole("textbox"), LINK);
     await user.click(screen.getByRole("button", { name: "Pair device" }));
     update({ status: "pairing" });
-    expect(screen.getByRole("status")).toHaveTextContent("Opening link…");
+    expect(screen.getByText("Opening link…")).toBeInTheDocument();
     expect(screen.queryByRole("textbox")).toBeNull();
 
     update({
@@ -552,7 +553,7 @@ describe("pairing", () => {
         <App pairingLink={LINK} />
       </StrictMode>,
     );
-    expect(screen.getByRole("status")).toHaveTextContent("Opening link…");
+    expect(screen.getByText("Opening link…")).toBeInTheDocument();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("button", { name: "Paste a link" })).toBeNull();
     const attempt = {
@@ -575,7 +576,7 @@ describe("pairing", () => {
     update({ linkRetry: { ...attempt, busy: true } });
     expect(retry).toBeDisabled();
     expect(cancel).toBeDisabled();
-    expect(screen.getByRole("status")).toHaveTextContent("Opening link…");
+    expect(screen.getByText("Opening link…")).toBeInTheDocument();
 
     // A fragment arriving during this attempt must not pair after Cancel.
     act(() => {
@@ -4257,6 +4258,11 @@ describe("HTTP tab notifications", () => {
 });
 
 describe("workspace shortcuts", () => {
+  // The usual ones are also kept as they are for the system of the test.
+  afterEach(() => {
+    act(resetShortcuts);
+  });
+
   it("shows and opens Settings with Command+comma on a Mac", async () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)",
@@ -4615,6 +4621,235 @@ describe("workspace shortcuts", () => {
       expect(newChat()).toBeInTheDocument();
     },
   );
+
+  /**
+   * From the top: Inbox, pinned; the folder Weekly with Retro in it; Research,
+   * which is open; and Plans.
+   */
+  const LISTED: ChatTree = {
+    folders: [{ id: 7, title: "Weekly", archived: false }],
+    chats: [
+      room(11, 1, "General", { activity: 9 }),
+      room(12, 2, "General", { activity: 1, pinned: true }),
+      room(21, 1, "Plans"),
+      room(22, 1, "Retro", { folderId: 7 }),
+    ],
+    order: [
+      { kind: "folder", id: 7 },
+      { kind: "chat", id: 22 },
+      { kind: "chat", id: 11 },
+      { kind: "chat", id: 21 },
+      { kind: "chat", id: 12 },
+    ],
+  };
+  const openPath = () => window.location.pathname;
+  const weekly = () =>
+    within(explorer()).getByRole("button", { name: /^Weekly/u, hidden: true });
+
+  it("goes through the chats in the order of the list, from one message field to the next", async () => {
+    const user = userEvent.setup();
+    fake.set(makeEngine({ tree: LISTED }));
+    render(<App />);
+    await user.type(messageField(), "for later");
+    const visited = [];
+    for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown"]) {
+      await user.keyboard(`{Alt>}{${key}}{/Alt}`);
+      visited.push(openPath());
+      expect(messageField()).toHaveFocus();
+    }
+    // Around the end, and into the open folder.
+    expect(visited).toEqual([
+      "/chats/21",
+      "/chats/12",
+      "/chats/22",
+      "/chats/11",
+    ]);
+    expect(messageField()).toHaveValue("for later");
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(openPath()).toBe("/chats/22");
+
+    // Closed around the open chat, the folder still marks where to go on.
+    await user.click(weekly());
+    await user.click(messageField());
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
+    expect(openPath()).toBe("/chats/11");
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(openPath()).toBe("/chats/12");
+    expect(weekly()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("opens the chat with the number of its row", async () => {
+    const user = userEvent.setup();
+    fake.set(makeEngine({ tree: LISTED }));
+    render(<App />);
+    await user.click(messageField());
+    await user.keyboard("{Alt>}2{/Alt}");
+    expect(openPath()).toBe("/chats/22");
+    await user.click(weekly());
+    await user.keyboard("{Alt>}3{/Alt}");
+    expect(openPath()).toBe("/chats/21");
+    expect(messageField()).toHaveFocus();
+    await user.keyboard("{Alt>}9{/Alt}");
+    expect(openPath()).toBe("/chats/21");
+    expect(messageField()).toHaveValue("");
+  });
+
+  it("finds the next unread chat, also in a closed folder", async () => {
+    const user = userEvent.setup();
+    fake.set(makeEngine({ tree: LISTED }));
+    render(<App />);
+    await user.click(weekly());
+    update({
+      events: [21, 22].map((id) =>
+        create(EventSchema, {
+          kind: "assistant",
+          cursor: BigInt(id),
+          sessionId: BigInt(id),
+          botId: 1n,
+          text: "Reply",
+        }),
+      ),
+    });
+    await user.click(messageField());
+    await user.keyboard("{Alt>}{Shift>}{ArrowDown}{/Shift}{/Alt}");
+    expect(openPath()).toBe("/chats/21");
+    await user.keyboard("{Alt>}{Shift>}{ArrowDown}{/Shift}{/Alt}");
+    expect(openPath()).toBe("/chats/22");
+    expect(weekly()).toHaveAttribute("aria-expanded", "true");
+    await user.keyboard("{Alt>}{Shift>}{ArrowDown}{/Shift}{/Alt}");
+    expect(openPath()).toBe("/chats/22");
+  });
+
+  it("goes to another chat from the Inbox and, on a phone, from Settings", async () => {
+    const setWide = stubViewport(true);
+    const user = userEvent.setup();
+    fake.set(makeEngine({ tree: LISTED }));
+    render(<App />);
+    await user.click(messageField());
+    await user.keyboard("{Control>}{Shift>}A{/Shift}{/Control}");
+    expect(openPath()).toBe("/chats/inbox");
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
+    expect(openPath()).toBe("/chats/12");
+    expect(messageField()).toHaveFocus();
+
+    setWide(false);
+    await user.keyboard("{Control>},{/Control}");
+    const settings = await phoneSettings();
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(settings).not.toBeInTheDocument();
+    expect(openPath()).toBe("/chats/21");
+    expect(messageField()).toHaveFocus();
+  });
+
+  it.each([true, false])(
+    "opens the Inbox and goes back to the chat with the same keys (wide: %s)",
+    async (wide) => {
+      stubViewport(wide);
+      window.history.replaceState(null, "", "/chats/21");
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(messageField());
+      await user.keyboard("{Control>}{Shift>}A{/Shift}{/Control}");
+      expect(openPath()).toBe("/chats/inbox");
+      await user.keyboard("{Control>}{Shift>}A{/Shift}{/Control}");
+      expect(openPath()).toBe("/chats/21");
+      expect(messageField()).toHaveFocus();
+    },
+  );
+
+  it("pins, archives and compacts from the message field, on any layout but never while composing", async () => {
+    const user = userEvent.setup();
+    const engine = makeEngine({ tree: LISTED });
+    fake.set(engine);
+    render(<App />);
+    const press = (key: string, code: string, isComposing = false) => {
+      fireEvent.keyDown(messageField(), {
+        key,
+        code,
+        isComposing,
+        ctrlKey: true,
+        shiftKey: true,
+      });
+    };
+    press("L", "KeyL", true);
+    press("H", "KeyH", true);
+    expect(engine.changeTree).not.toHaveBeenCalled();
+
+    press("ㅣ", "KeyL");
+    expect(engine.changeTree).toHaveBeenLastCalledWith({
+      op: "pin",
+      id: 11,
+      pinned: true,
+    });
+    press("ㅗ", "KeyH");
+    expect(engine.changeTree).toHaveBeenLastCalledWith({
+      op: "archive",
+      kind: "chat",
+      id: 11,
+      archived: true,
+    });
+    expect(await screen.findByText("Archived Research")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeEnabled();
+
+    const row = chatRow("Research", "Plans");
+    expect(within(row).getByText("No messages yet")).toBeInTheDocument();
+    await user.click(messageField());
+    await user.keyboard("{Control>}{Shift>}S{/Shift}{/Control}");
+    expect(within(row).queryByText("No messages yet")).toBeNull();
+    await user.keyboard("{Control>}{Shift>}S{/Shift}{/Control}");
+    expect(within(row).getByText("No messages yet")).toBeInTheDocument();
+  });
+
+  it("changes no chat offline, or one that is not on screen", async () => {
+    const setWide = stubViewport(true);
+    const user = userEvent.setup();
+    const engine = makeEngine({ tree: LISTED, status: "offline" });
+    fake.set(engine);
+    render(<App />);
+    await user.click(messageField());
+    const press = () => user.keyboard("{Control>}{Shift>}LH{/Shift}{/Control}");
+    await press();
+    update({ status: "online" });
+    setWide(false);
+    await user.click(screen.getByRole("button", { name: "Back to chats" }));
+    await press();
+    expect(engine.changeTree).not.toHaveBeenCalled();
+  });
+
+  it("opens and closes the screen of the chat", async () => {
+    const user = userEvent.setup();
+    fake.set(makeEngine({ nodes: [{ id: 9, scopes: SCREEN, online: true }] }));
+    render(<App />);
+    await user.click(messageField());
+    await user.keyboard("{Control>}{Shift>}D{/Shift}{/Control}");
+    expect(previewButton()).toHaveFocus();
+    await user.keyboard("{Control>}{Shift>}D{/Shift}{/Control}");
+    expect(previewButton()).toBeNull();
+    expect(screenButton()).toHaveFocus();
+  });
+
+  it("shows and takes changed keys at once", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const button = within(explorer()).getByRole("button", { name: "New chat" });
+    act(() => {
+      changeShortcuts({
+        newChat: [{ key: "J", code: "KeyJ", mod: true }],
+        searchChats: [],
+      });
+    });
+    expect(button).toHaveAccessibleDescription("Ctrl+J");
+    expect(button).toHaveAttribute("aria-keyshortcuts", "Control+J");
+    expect(chatSearch()).not.toHaveAttribute("aria-keyshortcuts");
+    expect(screen.queryByText("Ctrl+K")).toBeNull();
+
+    await user.click(messageField());
+    await user.keyboard("{Control>}kn{/Control}");
+    expect(messageField()).toHaveFocus();
+    expect(newChat()).toBeNull();
+    await user.keyboard("{Control>}j{/Control}");
+    expect(newChat()).toBeInTheDocument();
+  });
 });
 
 describe("archived chats", () => {

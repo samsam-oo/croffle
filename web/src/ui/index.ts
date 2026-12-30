@@ -16,6 +16,7 @@ export {
 } from "./checkbox";
 export { Choice, PictureChoice, type ChoiceProps } from "./choice";
 export { cn } from "./cn";
+export { addMenuActions, ContextMenu } from "./context-menu";
 export { DetailSheet, detailContentProps } from "./detail-sheet";
 export {
   BottomSheetContent,
@@ -37,6 +38,7 @@ export {
 } from "./dialog";
 export { Hold } from "./hold";
 export { Input, LiveSearchInput, type InputProps } from "./input";
+export { codeSource, tableSource } from "./menu-targets";
 export {
   MOVING,
   browserMoved,
@@ -48,6 +50,7 @@ export {
   useParked,
   type PaneSlide,
 } from "./paneSlide";
+export { menuTrigger, type MenuEvent } from "./menu-trigger";
 export { place, type Anchor } from "./place";
 export {
   useLongPress,
@@ -77,14 +80,29 @@ export {
   type SettingsTarget,
 } from "./settings-target";
 export {
+  SHORTCUTS,
+  SHORTCUT_GROUPS,
+  apple,
+  bindingLabel,
+  changeShortcuts,
   composes,
+  defaultBindings,
+  isShortcutChanged,
   matchesShortcut,
   modalOpen,
+  resetShortcuts,
   shortcutAria,
+  shortcutBindings,
+  shortcutCommand,
   shortcutLabel,
+  usKey,
   useBackspaceToWrite,
+  useShortcuts,
   useWorkspaceShortcut,
+  workspaceAction,
+  type Binding,
   type Shortcut,
+  type WorkspaceShortcut,
 } from "./shortcuts";
 export { Slider, type SliderProps } from "./slider";
 export { Textarea, type TextareaProps } from "./textarea";

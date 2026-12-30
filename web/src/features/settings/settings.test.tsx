@@ -1163,6 +1163,7 @@ describe("settings pages", () => {
     expect(nav.getAllByRole("button")).toEqual(
       [
         "General",
+        "Shortcuts",
         "AI Accounts",
         "Integrations",
         "Vault",
@@ -2878,6 +2879,7 @@ describe("settings links", () => {
     ["general", "reports"],
     ["general", "reply-finished"],
     ["general", "helper-model"],
+    ["shortcuts", "shortcuts"],
     ["integrations", "mcp"],
     ["integrations", "app-provider"],
     ["vault", "vault-items"],

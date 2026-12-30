@@ -177,6 +177,7 @@ const BAD_KEY: &str = "key must be one printable ASCII character or Enter, Tab, 
                        PageUp, PageDown, or Space, optionally after Control+, Alt+, Shift+, or \
                        Meta+";
 const BAD_NUMBER: &str = "x, y, delta, index, and offset must be integers within range";
+const BAD_BUTTON: &str = "button must be right, or left out for the left one";
 const BAD_VALUE: &str = "value must be an option's value or label of at most 16 KiB without \
                          control characters";
 const BAD_KEYS: &str = "text must be 1 to 500 characters without control characters";
@@ -383,7 +384,8 @@ enum Action<'a> {
     /// A key press for each ASCII character, unlike `Type`.
     Keys(&'a str),
     Press(String),
-    Pointer(u64, u64),
+    /// A click with a button that agent-browser knows by this name.
+    Pointer(u64, u64, &'static str),
     Scroll(i64),
     Hover(&'a str),
     Check(&'a str),
@@ -407,7 +409,7 @@ impl<'a> Action<'a> {
             "type" | "keys" => &["text"],
             "wait" => &["text", "ref", "gone", "ms", "load", "timeout_ms"],
             "press" => &["key"],
-            "pointer" => &["x", "y"],
+            "pointer" => &["x", "y", "button"],
             "scroll" => &["delta"],
             "tab" => &["index"],
             "zoom" => &["percent"],
@@ -463,7 +465,16 @@ impl<'a> Action<'a> {
             ),
             "wait" => Self::Wait(Wait::parse(fields)?),
             "press" => Self::Press(key(fields)?),
-            "pointer" => Self::Pointer(coordinate(fields, "x")?, coordinate(fields, "y")?),
+            "pointer" => Self::Pointer(
+                coordinate(fields, "x")?,
+                coordinate(fields, "y")?,
+                // Only for a viewer in control, not the AI.
+                match fields.get("button") {
+                    None => "left",
+                    Some(button) if button == "right" => "right",
+                    Some(_) => return Err(BAD_BUTTON),
+                },
+            ),
             "scroll" => Self::Scroll(
                 fields
                     .get("delta")
@@ -794,10 +805,13 @@ impl Browser {
             Action::Check(element) => vec![json!(["check", element])],
             Action::Uncheck(element) => vec![json!(["uncheck", element])],
             Action::Select(element, value) => vec![json!(["select", element, "--", value])],
-            Action::Pointer(x, y) => vec![
+            // Where the page has no menu of its own, Chromium on Linux opens
+            // one behind a right click that no picture shows. It gets none of
+            // these inputs, which go to the page and not to Chromium's windows.
+            Action::Pointer(x, y, button) => vec![
                 json!(["mouse", "move", x.to_string(), y.to_string()]),
-                json!(["mouse", "down"]),
-                json!(["mouse", "up"]),
+                json!(["mouse", "down", button]),
+                json!(["mouse", "up", button]),
             ],
             // The wheel turns under the pointer, so it also scrolls panes
             // inside the page.
@@ -1457,6 +1471,7 @@ mod tests {
             json!({"type": "pointer", "x": -1, "y": 1}),
             json!({"type": "pointer", "x": 1.5, "y": 1}),
             json!({"type": "pointer", "x": 1, "y": 16_384}),
+            json!({"type": "pointer", "x": 1, "y": 1, "button": "middle"}),
             json!({"type": "scroll", "delta": "10"}),
             json!({"type": "scroll", "delta": i64::MIN}),
             json!({"type": "tab", "index": -1}),
@@ -2395,6 +2410,31 @@ mod tests {
                 ]})
             );
             assert!(!fake.dir.path().join("run/bot-102.jpg").exists());
+        }
+
+        #[tokio::test]
+        async fn a_click_presses_and_releases_the_button_asked_for() {
+            let clicked = format!(
+                "[{},{},{},{TABS},{NO_DIALOG}]",
+                ok("{}"),
+                ok("{}"),
+                ok("{}")
+            );
+            let fake = Fake::new("", &[clicked.clone(), clicked]);
+            for (n, button, action) in [
+                (1, "left", json!({"type": "pointer", "x": 3, "y": 4})),
+                (
+                    2,
+                    "right",
+                    json!({"type": "pointer", "x": 3, "y": 4, "button": "right"}),
+                ),
+            ] {
+                assert!(fake.run(143, action).await.is_ok());
+                let input = fake.input(n);
+                assert_eq!(input[0], json!(["mouse", "move", "3", "4"]));
+                assert_eq!(input[1], json!(["mouse", "down", button]));
+                assert_eq!(input[2], json!(["mouse", "up", button]));
+            }
         }
 
         #[tokio::test]

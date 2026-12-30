@@ -1,6 +1,6 @@
 /**
- * The theme, Compact Mode, the bot list's width, and the language chosen on
- * this device.
+ * The theme, Compact Mode, the bot list's width, the language, and the
+ * keyboard shortcuts chosen on this device.
  * The current apps keep them in a file of their own and mark the page before
  * any script runs (native/): on Apple's systems, Windows and Linux their
  * webview forgets its own storage when the app ends, and on Android it may
@@ -16,6 +16,9 @@ import { inWindowsApp } from "./windows";
 /** `system` follows the browser. */
 export type Language = "system" | "en" | "ko";
 
+/** The bindings of each changed shortcut by its name; see ui/shortcuts.ts. */
+export type Shortcuts = Readonly<Record<string, readonly string[]>>;
+
 export interface Preferences {
   /** `system` until the user chooses. */
   readonly theme: "light" | "dark" | "system";
@@ -25,6 +28,8 @@ export interface Preferences {
   readonly roster: number | null;
   /** Absent until the user chooses, and in an app from before it. */
   readonly language?: Language;
+  /** Those changed; absent until one is, and in an app from before them. */
+  readonly shortcuts?: Shortcuts;
 }
 
 /** What the user can choose; there is no way back to an open `compact`. */
@@ -34,6 +39,8 @@ export interface PreferenceChange {
   readonly roster?: number | null;
   /** Through `saveLanguage` only. */
   readonly language?: Language;
+  /** Through `saveShortcuts` only. */
+  readonly shortcuts?: Shortcuts;
 }
 
 const UNCHOSEN: Preferences = { theme: "system", compact: null, roster: null };
@@ -44,6 +51,8 @@ const COMPACT_ENTRY = "croffle.compact-chats";
 /** A JSON object with a positive integer `roster`. */
 const WIDTHS_ENTRY = "croffle.pane-widths";
 const LANGUAGE_ENTRY = "croffle.language";
+/** A JSON object like `Shortcuts`. */
+const SHORTCUTS_ENTRY = "croffle.shortcuts";
 
 /** The answer of the app that this page understands; see `read`. */
 const FORMAT = 2;
@@ -85,6 +94,49 @@ function keepsLanguage(): boolean {
 
 export function isLanguage(value: unknown): value is Language {
   return value === "system" || value === "en" || value === "ko";
+}
+
+function keepsShortcuts(): boolean {
+  return (
+    keepsPreferences() &&
+    document.documentElement.dataset["croffleShortcuts"] === "true"
+  );
+}
+
+function isShortcuts(value: unknown): value is Shortcuts {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every(
+      (keys) =>
+        Array.isArray(keys) && keys.every((key) => typeof key === "string"),
+    )
+  );
+}
+
+/** What the app keeps comes before localStorage, as for the language. */
+export function loadShortcuts(): Shortcuts {
+  if (current.shortcuts !== undefined) return current.shortcuts;
+  try {
+    const shortcuts: unknown = JSON.parse(
+      localStorage.getItem(SHORTCUTS_ENTRY) ?? "{}",
+    );
+    if (isShortcuts(shortcuts)) return shortcuts;
+  } catch {
+    // Storage denied, or not JSON: as without a change.
+  }
+  return {};
+}
+
+/** An app from before them leaves them to its webview, as the language. */
+export function saveShortcuts(shortcuts: Shortcuts): void {
+  try {
+    localStorage.setItem(SHORTCUTS_ENTRY, JSON.stringify(shortcuts));
+  } catch {
+    // Storage denied or full: nothing is kept.
+  }
+  if (keepsShortcuts()) changePreferences({ shortcuts });
 }
 
 /** What the app keeps comes before localStorage, which has every choice. */
@@ -183,10 +235,8 @@ function saveWebPreferences({
 async function read(): Promise<{ held: Preferences; saved: boolean }> {
   const answer = await invoke<unknown>("load_preferences", { format: FORMAT });
   if (typeof answer === "object" && answer !== null) {
-    const { theme, compact, roster, language, saved } = answer as Record<
-      string,
-      unknown
-    >;
+    const { theme, compact, roster, language, shortcuts, saved } =
+      answer as Record<string, unknown>;
     if (
       isTheme(theme) &&
       (compact === null || typeof compact === "boolean") &&
@@ -197,6 +247,7 @@ async function read(): Promise<{ held: Preferences; saved: boolean }> {
         compact,
         roster,
         ...(isLanguage(language) && { language }),
+        ...(isShortcuts(shortcuts) && { shortcuts }),
       };
       return { held, saved: saved !== false };
     }

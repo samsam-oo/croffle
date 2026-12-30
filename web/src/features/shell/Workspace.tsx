@@ -56,12 +56,7 @@ import { ChatNotifications } from "../inbox/preferences";
 import { useInbox } from "../inbox/useInbox";
 import type { PairingOffer } from "../pairing/usePairingOffer";
 import { pendingForBot } from "../people/Inbox";
-import {
-  openThread,
-  PeoplePane,
-  PrivateRequests,
-  usePeople,
-} from "../people/People";
+import { PeoplePane, PrivateRequests, usePeople } from "../people/People";
 import type { SharedThread } from "../people/threads";
 import { isDirectReview, type PeopleApi } from "../people/types";
 import { BotProfile } from "../profile/BotProfile";
@@ -880,7 +875,8 @@ export function Workspace({
   const [inboxView, setInboxView] = useState(ALL_ACTIVITY);
   const inboxList = useRef<HTMLElement>(null);
   const inboxPlace = useRef(0);
-  // The chat or shared room that was open last, to go back to from the Inbox.
+  // The chat or shared room that was open last, to go back to from the Inbox;
+  // on a narrow screen also the list.
   const lastChat = useRef<string | null>(null);
   const profiles = useProfileNavigation(bots, status === "online");
   const profileBot = profiles.active;
@@ -1484,8 +1480,14 @@ export function Workspace({
   }, [profileOpen]);
 
   useLayoutEffect(() => {
-    if (routeId !== null || people.room !== null) lastChat.current = route;
-  }, [routeId, people.room, route]);
+    if (
+      routeId !== null ||
+      people.room !== null ||
+      (!wide && route === "list")
+    ) {
+      lastChat.current = route;
+    }
+  }, [routeId, people.room, route, wide]);
   // The chat its item opened stays open. The Inbox alone gives way to the
   // one before it.
   const closeInbox = () => {
@@ -1572,6 +1574,21 @@ export function Workspace({
       navigate("workspace", "new");
     }
   };
+  const openInbox = () => {
+    newBot.forget();
+    navigate("workspace", "inbox");
+  };
+  useWorkspaceShortcut(
+    "inbox",
+    inboxRail || (inInbox && !settingsTab)
+      ? () => {
+          // Back to writing, not to a row: Alt with an arrow would move that.
+          if (inInbox) composerTarget.current = lastChat.current;
+          else writableField(chatPane.current)?.focus({ preventScroll: true });
+          closeInbox();
+        }
+      : openInbox,
+  );
   const forgetBot = useEffectEvent(newBot.forget);
   useLayoutEffect(() => {
     if (!creatingBot) return;
@@ -1609,8 +1626,8 @@ export function Workspace({
     botTrigger.current = null;
     const target = typeof id === "number" ? String(id) : `shared/${id}`;
     composerTarget.current = focusComposer && target !== page ? target : null;
-    if (typeof id === "number") navigate("chat", target);
-    else openThread(id);
+    // Also from the Settings tab, by a shortcut.
+    navigate("workspace", target);
   };
   const openMessage = (id: number, message: bigint) => {
     newBot.forget();
@@ -1855,10 +1872,7 @@ export function Workspace({
       active={
         inboxRail || (inInbox && !settingsTab) || (underChat && revealInbox)
       }
-      onOpen={() => {
-        newBot.forget();
-        navigate("workspace", "inbox");
-      }}
+      onOpen={openInbox}
       onClose={closeInbox}
     />
   );
@@ -2336,6 +2350,7 @@ export function Workspace({
                     models={models}
                     navigation={back}
                     wide={wide}
+                    visible={chatOpen}
                     autoFocus={asked > 0}
                     onChoose={(next, mode) => {
                       newBot.forget();

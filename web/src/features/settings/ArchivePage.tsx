@@ -1,3 +1,4 @@
+import { ArchiveRestore, History } from "lucide-react";
 import {
   createContext,
   useContext,
@@ -9,7 +10,15 @@ import {
   type ReactNode,
 } from "react";
 
-import { Button, SettingsGroup, SettingsPage, SettingsSection } from "../../ui";
+import { t } from "../../i18n";
+import {
+  Button,
+  SettingsGroup,
+  SettingsPage,
+  SettingsSection,
+  useQuickActions,
+  type MenuEvent,
+} from "../../ui";
 import type { Bot, ChatTree, TreeChange } from "../connection";
 import { botLabels } from "../labels";
 import type { SharedThread } from "../people/threads";
@@ -142,6 +151,7 @@ export function ArchivePage({
   const refocus = useRef<number | null>(null);
   const detailId = useId();
   const closed = useContext(ClosedChats);
+  const { open: openMenu, menu } = useQuickActions();
 
   const items = useMemo(
     () => (tree === undefined ? [] : archivedIn(tree, bots, closed)),
@@ -228,8 +238,32 @@ export function ArchivePage({
           const key = `${item.kind}:${String(item.id)}`;
           const busy = pending.has(key);
           const problem = problems.get(key);
+          const onMenu = (event: MenuEvent) => {
+            openMenu(event, () =>
+              canRestore && !busy
+                ? [
+                    {
+                      label: t("menu.restore"),
+                      icon: ArchiveRestore,
+                      onSelect: () => {
+                        restore(item, at);
+                      },
+                    },
+                  ]
+                : [],
+            );
+          };
           return (
-            <li key={key} className="rounded-xl bg-surface-raised">
+            <li
+              key={key}
+              className="
+                rounded-xl bg-surface-raised
+                data-held:select-none
+              "
+              onContextMenu={onMenu}
+              onKeyDown={onMenu}
+              onTouchStart={onMenu}
+            >
               <div
                 className="
                   flex settings-row flex-wrap items-center gap-x-4 gap-y-2 px-3
@@ -273,35 +307,47 @@ export function ArchivePage({
             </li>
           );
         })}
-        {closed.map(({ id, title }) => (
-          <li
-            key={id}
-            className="
-              flex settings-row flex-wrap items-center gap-x-4 gap-y-2
-              rounded-xl bg-surface-raised px-3 py-1
-            "
-          >
-            <span
+        {closed.map(({ id, title }) => {
+          const view = () => {
+            navigate("workspace", `shared/${id}`);
+          };
+          const onMenu = (event: MenuEvent) => {
+            openMenu(event, () => [
+              { label: t("menu.viewHistory"), icon: History, onSelect: view },
+            ]);
+          };
+          return (
+            <li
+              key={id}
               className="
-                min-w-0 flex-1 basis-24 text-base font-medium wrap-break-word
-                text-foreground
+                flex settings-row flex-wrap items-center gap-x-4 gap-y-2
+                rounded-xl bg-surface-raised px-3 py-1
+                data-held:select-none
               "
+              onContextMenu={onMenu}
+              onKeyDown={onMenu}
+              onTouchStart={onMenu}
             >
-              {title}
-            </span>
-            <Button
-              size="sm"
-              variant="secondary"
-              aria-label={`View history: ${title}`}
-              onClick={() => {
-                navigate("workspace", `shared/${id}`);
-              }}
-              className="ml-auto"
-            >
-              View history
-            </Button>
-          </li>
-        ))}
+              <span
+                className="
+                  min-w-0 flex-1 basis-24 text-base font-medium wrap-break-word
+                  text-foreground
+                "
+              >
+                {title}
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-label={`View history: ${title}`}
+                onClick={view}
+                className="ml-auto"
+              >
+                View history
+              </Button>
+            </li>
+          );
+        })}
       </ul>
     );
   }
@@ -325,6 +371,7 @@ export function ArchivePage({
           </p>
         </SettingsGroup>
       </SettingsSection>
+      {menu}
     </SettingsPage>
   );
 }

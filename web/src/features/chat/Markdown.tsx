@@ -23,10 +23,10 @@ import {
 } from "react";
 
 import { useLocale } from "../../i18n";
-import { cn } from "../../ui";
+import { cn, tableSource } from "../../ui";
 import { followOwn } from "../shell/navigation";
 import { CodeBlock, Writing } from "./CodeBlock";
-import { copyFormatted } from "./copyText";
+import { copyFormatted } from "../../copyText";
 import { sameElements } from "./kept";
 import { looksLikeCode, MARKDOWN, PLACEHOLDER } from "./markdownOptions";
 import { PlainText } from "./PlainText";
@@ -264,20 +264,17 @@ function table(node: Table, context: Context): ReactNode {
         </td>
       );
     });
+  const copy = () =>
+    copyFormatted(
+      tableContent(node, {
+        text: (part) => labeled(part.value, part, context),
+        href: (part) => hrefOf(part, context),
+        source: (part) => sourceOf(part, context),
+      }),
+    );
   return (
-    <TableBlock
-      closed={ended(node, context)}
-      copy={() =>
-        copyFormatted(
-          tableContent(node, {
-            text: (part) => labeled(part.value, part, context),
-            href: (part) => hrefOf(part, context),
-            source: (part) => sourceOf(part, context),
-          }),
-        )
-      }
-    >
-      <table className="border-collapse">
+    <TableBlock closed={ended(node, context)} copy={copy}>
+      <table ref={tableSource(copy)} className="border-collapse">
         {head === undefined ? null : (
           <thead>
             <tr>{cells(head, true)}</tr>

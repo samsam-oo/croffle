@@ -1,13 +1,15 @@
-//! How the engine's page looks on this device: its theme, Compact Mode, the
-//! width of the bot list, and its language. The webview is private and forgets
-//! its own storage when the app ends; Android's keeps it, but may write a
-//! change down only a minute later. So the shell keeps these four values, and
-//! nothing else, for each engine origin.
+//! What the user chose for the engine's page on this device: its theme,
+//! Compact Mode, the width of the bot list, its language, and the changed
+//! keyboard shortcuts. The webview is private and forgets its own storage when
+//! the app ends; Android's keeps it, but may write a change down only a minute
+//! later. So the shell keeps these five values, and nothing else, for each
+//! engine origin.
 //!
 //! They are in one JSON file in the app's configuration directory, an object
 //! with the origins as its keys. The page never names an origin: it gets and
 //! changes the values of its own.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
@@ -24,13 +26,14 @@ use crate::{EngineCaller, INVALID, UNAVAILABLE, config_dir, file, surroundings};
 /// The permissions of the engine page for the commands here.
 pub(crate) const PERMISSIONS: [&str; 2] = ["allow-load-preferences", "allow-save-preferences"];
 
-/// Marks the page as shown in an app that has the commands here, keeps System
-/// and the language, and shows a page the chosen theme as the system's; see
-/// [`surroundings`].
+/// Marks the page as shown in an app that has the commands here, keeps System,
+/// the language and the shortcuts, and shows a page the chosen theme as the
+/// system's; see [`surroundings`].
 /// The class shows it from the start, also to pages from before that.
 pub(crate) const MARKER: &str = r"document.documentElement.dataset.crofflePreferences = 'true';
 document.documentElement.dataset.croffleSystemTheme = 'true';
 document.documentElement.dataset.croffleLanguage = 'true';
+document.documentElement.dataset.croffleShortcuts = 'true';
 if (matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.add('dark');";
 
@@ -38,6 +41,12 @@ const FILE: &str = "preferences.json";
 
 /// Far wider than any window, in CSS pixels.
 const MAX_ROSTER: u32 = 1_000_000;
+
+/// Far more than the page has shortcuts, or writes for one.
+const MAX_SHORTCUTS: usize = 64;
+const MAX_SHORTCUT_NAME: usize = 32;
+const MAX_SHORTCUT_KEYS: usize = 4;
+const MAX_SHORTCUT_KEY: usize = 64;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -69,8 +78,12 @@ enum Language {
     Ko,
 }
 
-/// Every field but the language is required, and no other is accepted.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The keys of each changed shortcut by its name, as the page writes them.
+type Shortcuts = BTreeMap<String, Vec<String>>;
+
+/// Every field but the language and the shortcuts is required, and no other is
+/// accepted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Preferences {
     theme: Theme,
@@ -84,6 +97,13 @@ pub(crate) struct Preferences {
     /// an app from before it knows only the other three.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     language: Option<Language>,
+    /// `None` until one is changed, for the same reason.
+    #[serde(
+        default,
+        deserialize_with = "shortcuts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    shortcuts: Option<Shortcuts>,
 }
 
 /// What the page gets.
@@ -101,11 +121,12 @@ impl Answer {
     /// outside Windows, an open Compact Mode, and `saved`. It refuses the
     /// values that it does not know.
     fn new(saved: Option<Preferences>, format: Option<u32>) -> Self {
+        let chosen = saved.is_some();
         let preferences = saved.unwrap_or_default();
         if format.is_some_and(|format| format >= 2) {
             return Self {
                 preferences,
-                saved: Some(saved.is_some()),
+                saved: Some(chosen),
             };
         }
         let theme = match preferences.theme {
@@ -129,6 +150,26 @@ fn roster<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::
         Ok(width)
     } else {
         Err(D::Error::custom("roster out of range"))
+    }
+}
+
+fn shortcuts<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Shortcuts>, D::Error> {
+    let shortcuts = Option::<Shortcuts>::deserialize(deserializer)?;
+    if shortcuts.as_ref().is_none_or(|shortcuts| {
+        shortcuts.len() <= MAX_SHORTCUTS
+            && shortcuts.iter().all(|(name, keys)| {
+                name.len() <= MAX_SHORTCUT_NAME
+                    && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    && keys.len() <= MAX_SHORTCUT_KEYS
+                    && keys.iter().all(|key| {
+                        key.len() <= MAX_SHORTCUT_KEY
+                            && key.bytes().all(|byte| matches!(byte, b' '..=b'~'))
+                    })
+            })
+    }) {
+        Ok(shortcuts)
+    } else {
+        Err(D::Error::custom("shortcuts out of range"))
     }
 }
 
@@ -179,10 +220,11 @@ pub(crate) async fn save_preferences(
     preferences: Value,
 ) -> Result<(), &'static str> {
     let preferences: Preferences = serde_json::from_value(preferences).map_err(|_| INVALID)?;
-    let save = move |dir: &Path, origin: &str| save(dir, origin, preferences);
+    let theme = preferences.theme.pinned();
+    let save = move |dir: &Path, origin: &str| save(dir, origin, &preferences);
     let saved = turns.run(&app, &caller, save).await;
     if caller.0.is_open() {
-        surroundings::apply(&app, preferences.theme.pinned()).await;
+        surroundings::apply(&app, theme).await;
     }
     saved
 }
@@ -205,7 +247,7 @@ fn pinned_in(dir: &Path, origin: &str) -> Option<tauri::Theme> {
 
 /// Saves `preferences` for `origin` and leaves those of other origins alone.
 /// On failure everything stays as it was.
-fn save(dir: &Path, origin: &str, preferences: Preferences) -> io::Result<()> {
+fn save(dir: &Path, origin: &str, preferences: &Preferences) -> io::Result<()> {
     let mut all = read(dir)?;
     all.insert(origin.to_owned(), serde_json::to_value(preferences)?);
     file::replace(dir, FILE, &serde_json::to_vec(&all)?)
@@ -234,6 +276,7 @@ mod tests {
         compact: Some(false),
         roster: Some(320),
         language: None,
+        shortcuts: None,
     };
 
     fn loaded(dir: &Path, origin: &str) -> Option<Preferences> {
@@ -276,12 +319,12 @@ mod tests {
         let root = tempfile::tempdir().expect("directory");
         let dir = root.path();
         let other = "https://other.example.com";
-        save(dir, HERE, CHOSEN).expect("save dark");
+        save(dir, HERE, &CHOSEN).expect("save dark");
         assert_eq!(pinned_in(dir, other), None);
         save(
             dir,
             other,
-            Preferences {
+            &Preferences {
                 theme: Theme::Light,
                 ..CHOSEN
             },
@@ -292,7 +335,7 @@ mod tests {
         save(
             dir,
             HERE,
-            Preferences {
+            &Preferences {
                 theme: Theme::System,
                 ..CHOSEN
             },
@@ -307,9 +350,9 @@ mod tests {
     fn saved_values_are_there_after_a_restart() {
         let root = tempfile::tempdir().expect("directory");
         let dir = root.path().join("new");
-        save(&dir, HERE, CHOSEN).expect("save");
+        save(&dir, HERE, &CHOSEN).expect("save");
         assert_eq!(loaded(&dir, HERE), Some(CHOSEN));
-        save(&dir, HERE, Preferences::default()).expect("save");
+        save(&dir, HERE, &Preferences::default()).expect("save");
         assert_eq!(loaded(&dir, HERE), Some(Preferences::default()));
     }
 
@@ -318,13 +361,13 @@ mod tests {
         let root = tempfile::tempdir().expect("directory");
         let dir = root.path();
         let other = "https://engine.example.com:8443";
-        save(dir, HERE, CHOSEN).expect("save");
+        save(dir, HERE, &CHOSEN).expect("save");
         assert_eq!(loaded(dir, other), None);
         let wide = Preferences {
             roster: Some(MAX_ROSTER),
             ..Preferences::default()
         };
-        save(dir, other, wide).expect("save");
+        save(dir, other, &wide).expect("save");
         assert_eq!(loaded(dir, other), Some(wide));
         assert_eq!(loaded(dir, HERE), Some(CHOSEN));
     }
@@ -337,7 +380,7 @@ mod tests {
             language: Some(Language::Ko),
             ..CHOSEN
         };
-        save(dir, HERE, korean).expect("save");
+        save(dir, HERE, &korean).expect("save");
         assert_eq!(
             answer(loaded(dir, HERE), Some(2)),
             json!({"theme": "dark", "compact": false, "roster": 320, "language": "ko", "saved": true})
@@ -347,6 +390,69 @@ mod tests {
             serde_json::to_value(CHOSEN).expect("value"),
             json!({"theme": "dark", "compact": false, "roster": 320})
         );
+    }
+
+    #[test]
+    fn shortcuts_are_kept_and_may_be_missing() {
+        let root = tempfile::tempdir().expect("directory");
+        let dir = root.path();
+        // One with other keys, one without any, and one for a sign.
+        let changed = json!({
+            "inbox": ["Mod+KeyJ", "Alt+Shift+F2"],
+            "quote": ["Mod+Shift+Digit7 /"],
+            "stop": [],
+        });
+        let page = json!({"theme": "dark", "compact": false, "roster": 320, "shortcuts": changed});
+        let preferences: Preferences = serde_json::from_value(page).expect("accepted");
+        save(dir, HERE, &preferences).expect("save");
+        assert_eq!(
+            answer(loaded(dir, HERE), Some(2)),
+            json!({"theme": "dark", "compact": false, "roster": 320, "shortcuts": changed, "saved": true})
+        );
+        // An app from before them reads the file as long as none is changed.
+        save(dir, HERE, &CHOSEN).expect("save");
+        assert_eq!(
+            Value::Object(read(dir).expect("read")),
+            json!({HERE: {"theme": "dark", "compact": false, "roster": 320}})
+        );
+    }
+
+    #[test]
+    fn shortcuts_are_accepted_only_within_their_bounds() {
+        let accepts = |shortcuts: Value| {
+            serde_json::from_value::<Preferences>(
+                json!({"theme": "dark", "compact": null, "roster": null, "shortcuts": shortcuts}),
+            )
+            .is_ok()
+        };
+        let named = |count: usize| {
+            let names = (0..count).map(|index| (format!("name{index}"), json!([])));
+            Value::Object(names.collect())
+        };
+        let name = |length: usize| json!({"n".repeat(length): []});
+        let keys = |count: usize, length: usize| json!({"inbox": vec!["~".repeat(length); count]});
+        for accepted in [
+            named(MAX_SHORTCUTS),
+            name(MAX_SHORTCUT_NAME),
+            keys(MAX_SHORTCUT_KEYS, MAX_SHORTCUT_KEY),
+        ] {
+            assert!(accepts(accepted.clone()), "{accepted}");
+        }
+        for refused in [
+            named(MAX_SHORTCUTS + 1),
+            name(MAX_SHORTCUT_NAME + 1),
+            keys(MAX_SHORTCUT_KEYS + 1, 1),
+            keys(1, MAX_SHORTCUT_KEY + 1),
+            json!([]),
+            json!({"inbox": "Mod+KeyJ"}),
+            json!({"inbox": [1]}),
+            json!({"in box": []}),
+            json!({"받은편지함": []}),
+            json!({"inbox": ["Mod+KeyJ é"]}),
+            json!({"inbox": ["Mod+KeyJ\n"]}),
+        ] {
+            assert!(!accepts(refused.clone()), "{refused}");
+        }
     }
 
     #[test]
@@ -388,7 +494,7 @@ mod tests {
         for damaged in ["", "{", "[]"] {
             fs::write(dir.join(FILE), damaged).expect("write");
             assert_eq!(loaded(dir, HERE), None, "{damaged:?}");
-            save(dir, HERE, CHOSEN).expect("save");
+            save(dir, HERE, &CHOSEN).expect("save");
             assert_eq!(loaded(dir, HERE), Some(CHOSEN), "{damaged:?}");
         }
         // The damage of one origin is not the damage of another.
@@ -406,7 +512,7 @@ mod tests {
         fs::create_dir(dir.join(FILE)).expect("directory");
         assert!(load(dir, HERE).is_err());
         assert_eq!(pinned_in(dir, HERE), None);
-        assert!(save(dir, HERE, CHOSEN).is_err());
+        assert!(save(dir, HERE, &CHOSEN).is_err());
         assert!(dir.join(FILE).is_dir());
     }
 }

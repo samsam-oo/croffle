@@ -729,6 +729,29 @@ describe("personal Inbox", () => {
     expect(state.refresh).toHaveBeenCalledTimes(2);
   });
 
+  it("offers what a row can do on a right click and on Shift+F10", async () => {
+    const reply = item("reply", "Plans");
+    const failure = item("failure", "Import", { pending: true });
+    const { state, user, onOpen } = show([reply, failure]);
+    const labels = () =>
+      screen.getAllByRole("menuitem").map((entry) => entry.textContent);
+
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: screen.getByRole("button", { name: /Plans/u }),
+    });
+    expect(labels()).toEqual(["Open", "Mark as read"]);
+    await user.click(screen.getByRole("menuitem", { name: "Mark as read" }));
+    expect(state.markRead).toHaveBeenCalledExactlyOnceWith([reply.id]);
+    expect(onOpen).not.toHaveBeenCalled();
+
+    screen.getByRole("button", { name: /Import/u }).focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    expect(labels()).toEqual(["Open", "Mark as read", "Mark resolved"]);
+    await user.click(screen.getByRole("menuitem", { name: "Mark resolved" }));
+    expect(state.resolve).toHaveBeenCalledExactlyOnceWith(failure.id);
+  });
+
   it("folds only the answers that the open chat has as well", () => {
     const ask = request({ id: "next", title: "Continue?", type: "boolean" });
     const question = item("question", "Build", {

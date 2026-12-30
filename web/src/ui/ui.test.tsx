@@ -860,13 +860,18 @@ describe("useQuickActions", () => {
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
   });
 
-  it("keeps the browser menu over selected text", () => {
+  it("puts what copies selected text first, above a line", () => {
     render(<Thread />);
     const bubble = screen.getByText(MESSAGE);
     window.getSelection()?.selectAllChildren(bubble);
 
-    expect(fireEvent.contextMenu(bubble)).toBe(true);
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(fireEvent.contextMenu(bubble)).toBe(false);
+    expect(
+      Array.from(
+        screen.getByRole("menu").children,
+        (item) => item.textContent || item.getAttribute("role"),
+      ),
+    ).toEqual(["Copy", "separator", "Copy message", "Quote reply"]);
     window.getSelection()?.removeAllRanges();
   });
 
@@ -900,11 +905,19 @@ describe("useQuickActions", () => {
     expect(bubble).toHaveFocus();
   });
 
-  it("hides copy actions where the page has no clipboard, as on plain HTTP", async () => {
+  it("copies with the older command where the page has no clipboard, as on plain HTTP", async () => {
     const user = userEvent.setup();
     vi.spyOn(navigator, "clipboard", "get").mockReturnValue(
       undefined as unknown as Clipboard,
     );
+    const copied: string[] = [];
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: () => copied.push(document.getSelection()?.toString() ?? "") > 0,
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(document, "execCommand");
+    });
     render(<Thread />);
 
     await user.pointer({
@@ -912,12 +925,8 @@ describe("useQuickActions", () => {
       target: screen.getByText(MESSAGE),
     });
 
-    expect(
-      screen.getByRole("menuitem", { name: "Quote reply" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("menuitem", { name: "Copy message" }),
-    ).not.toBeInTheDocument();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "Copy message" }));
+    expect(copied).toEqual([MESSAGE]);
+    expect(await screen.findByText("Copied.")).toBeInTheDocument();
   });
 });

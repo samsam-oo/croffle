@@ -219,6 +219,10 @@ pub(crate) enum Action {
     Pointer {
         x: u32,
         y: u32,
+        /// Left out for the left one; any other is only for viewers. An
+        /// older browser does not know the field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        button: Option<Button>,
     },
     /// Text inserted at the focus, for viewers.
     Type {
@@ -229,6 +233,13 @@ pub(crate) enum Action {
     Zoom {
         percent: u16,
     },
+}
+
+/// A mouse button other than the left one.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Button {
+    Right,
 }
 
 /// What a `wait` waits for, exactly one of `text`, `ref`, `ms`, and `load`.
@@ -305,8 +316,12 @@ impl Action {
     fn agent(action: Value) -> Result<Self, Fault> {
         let action = Self::parse(action)?;
         match action {
-            Self::Type { .. } | Self::Zoom { .. } => Err(Fault::Invalid),
-            Self::Pointer { x, y } if !is_pixel(x, y) => Err(Fault::Invalid),
+            Self::Type { .. }
+            | Self::Zoom { .. }
+            | Self::Pointer {
+                button: Some(_), ..
+            } => Err(Fault::Invalid),
+            Self::Pointer { x, y, .. } if !is_pixel(x, y) => Err(Fault::Invalid),
             Self::Open { url } => Ok(Self::Resume { url }),
             _ => Ok(action),
         }
@@ -1293,6 +1308,11 @@ mod tests {
                 false,
                 true,
             ),
+            (
+                json!({ "type": "pointer", "x": 0, "y": 719, "button": "right" }),
+                false,
+                true,
+            ),
             (json!({ "type": "type", "text": "안녕" }), false, true),
             (json!({ "type": "zoom", "percent": 50 }), false, true),
             (json!({ "type": "zoom", "percent": 200 }), false, true),
@@ -1368,6 +1388,7 @@ mod tests {
             json!({ "type": "observe" }),
             json!({ "type": "tab", "index": -1 }),
             json!({ "type": "pointer", "x": -1, "y": 0 }),
+            json!({ "type": "pointer", "x": 0, "y": 0, "button": "middle" }),
             json!({ "type": "type", "text": "" }),
             json!({ "type": "zoom" }),
             json!({ "type": "zoom", "percent": 0 }),

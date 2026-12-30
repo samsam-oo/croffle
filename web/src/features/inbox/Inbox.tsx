@@ -14,7 +14,14 @@ import {
 } from "react";
 
 import { selectionFeedback } from "../../haptics";
-import { Badge, Button, cn, Tooltip } from "../../ui";
+import {
+  Badge,
+  Button,
+  cn,
+  Tooltip,
+  useQuickActions,
+  useShortcuts,
+} from "../../ui";
 import { botLabels } from "../labels";
 import type { SharedThread } from "../people/threads";
 import { useToday } from "../roster/chatTime";
@@ -60,6 +67,7 @@ export function InboxButton({
     </>
   );
   const mobile = useContext(MobileNavigation);
+  const shortcuts = useShortcuts();
   const count = pending > 0 ? pending : unread;
   // Laid over the button, not in it: a number shown in it would have to be
   // part of its name.
@@ -97,7 +105,11 @@ export function InboxButton({
     );
   }
   return (
-    <Tooltip label={active ? "Close Inbox" : "Open Inbox"} align="start">
+    <Tooltip
+      label={active ? "Close Inbox" : "Open Inbox"}
+      shortcut={shortcuts.label("inbox")}
+      align="start"
+    >
       {(trigger) => (
         <>
           <Button
@@ -105,6 +117,7 @@ export function InboxButton({
             size="icon"
             variant="ghost"
             aria-describedby={status}
+            aria-keyshortcuts={shortcuts.aria("inbox")}
             className={cn(active && "bg-selected text-foreground")}
             onClick={active ? onClose : onOpen}
           >
@@ -231,6 +244,7 @@ export function Inbox({
   const { filter, unreadOnly } = view;
   const online = engine.status === "online";
   const titleId = useId();
+  const { open: openMenu, menu } = useQuickActions();
   const today = useToday();
   const mobile = onBack === undefined;
   useLayoutEffect(() => {
@@ -360,6 +374,7 @@ export function Inbox({
                 asking={asking}
                 people={people}
                 onOpen={onOpen}
+                onMenu={openMenu}
               />
             );
           })}
@@ -568,6 +583,7 @@ export function Inbox({
           {timeline.map(activity)}
         </div>
       </section>
+      {menu}
     </>
   );
 }

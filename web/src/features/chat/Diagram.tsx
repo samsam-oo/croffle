@@ -123,6 +123,7 @@ export default function Diagram({
                 <img
                   src={image.src}
                   alt=""
+                  data-picture=""
                   width={drawing.width}
                   height={drawing.height}
                   onError={() => {

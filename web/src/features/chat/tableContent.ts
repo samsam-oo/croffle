@@ -7,7 +7,7 @@ import type {
   Text,
 } from "mdast";
 
-import type { Formatted } from "./copyText";
+import type { Formatted } from "../../copyText";
 
 /** How the message shows the parts of a table, which its copy follows. */
 export interface Shown {

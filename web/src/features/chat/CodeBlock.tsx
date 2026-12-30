@@ -1,7 +1,8 @@
 import { createContext, use, type ReactNode } from "react";
 
+import { codeSource } from "../../ui";
+import { copyText } from "../../copyText";
 import { CopyButton } from "./CopyButton";
-import { copyText } from "./copyText";
 
 /** Whether more of the message around may still come, or is still to show. */
 export const Writing = createContext(false);
@@ -30,6 +31,7 @@ export function CodeBlock({
       "
     >
       <pre
+        ref={codeSource(text)}
         className="
           min-w-0 flex-1 overflow-x-auto py-2 pr-1 pl-3 font-mono text-base
           whitespace-pre

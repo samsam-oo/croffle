@@ -18,7 +18,14 @@ import {
 import type { Bot, Engine, ModelOverride, PendingSend } from "../connection";
 import { haptic } from "../../ios";
 import { useWide } from "../shell/useWide";
-import { Button, cn, Input, modalOpen, useQuickActions } from "../../ui";
+import {
+  Button,
+  cn,
+  Input,
+  modalOpen,
+  useQuickActions,
+  useWorkspaceShortcut,
+} from "../../ui";
 import { attachmentsOf } from "./attachments";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ChatContext, type ContextHandle } from "./ChatContext";
@@ -649,6 +656,7 @@ export function Composer({
       }
     });
   };
+  useWorkspaceShortcut("stop", visible && canStop ? stop : null);
   const onEscape = useEffectEvent((event: globalThis.KeyboardEvent) => {
     const { target } = event;
     if (

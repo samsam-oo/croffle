@@ -1,21 +1,14 @@
-import { Ban, Check, Ellipsis, MessageCircle, UserMinus } from "lucide-react";
+import { Check, Ellipsis, MessageCircle } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
 import {
   Button,
   Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   SettingsGroup,
   SettingsSection,
   SettingsSelect,
   Tooltip,
   useQuickActions,
-  type QuickAction,
 } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { PickerChoice, PickerFrame, usePickerSearch } from "../chat/Picker";
@@ -26,6 +19,7 @@ import { searchKey } from "../roster/TreeDialogModel";
 import { useWide } from "../shell/useWide";
 import { handle } from "./address";
 import { BotAccess, type Choice } from "./BotAccess";
+import { ConfirmEnding, endings, type AskedEnding } from "./ContactActions";
 import { PersonHeading } from "./ProfileAvatar";
 import {
   MAX_ROOM_BOTS,
@@ -48,32 +42,11 @@ function MoreActions({
 }: {
   readonly contact: Contact;
   readonly disabled: boolean;
-  readonly onConfirm: (op: "remove" | "block") => void;
+  readonly onConfirm: (op: AskedEnding["op"]) => void;
 }) {
   const { open, menu } = useQuickActions();
   const trigger = useRef<HTMLButtonElement>(null);
-  const [confirm, setConfirm] = useState<"remove" | "block" | null>(null);
-  const friend = contact.relation === "friend";
-  function actions() {
-    const items: QuickAction[] = [];
-    if (friend) {
-      items.push({
-        label: "Remove friend",
-        icon: UserMinus,
-        onSelect: () => {
-          setConfirm("remove");
-        },
-      });
-    }
-    items.push({
-      label: "Block",
-      icon: Ban,
-      onSelect: () => {
-        setConfirm("block");
-      },
-    });
-    return items;
-  }
+  const [asked, setAsked] = useState<AskedEnding | null>(null);
   return (
     <>
       <Tooltip label="More actions">
@@ -86,7 +59,11 @@ function MoreActions({
             aria-haspopup="menu"
             disabled={disabled}
             onClick={(event) => {
-              open(event, actions);
+              open(event, () =>
+                endings(contact, (op) => {
+                  setAsked({ contact, op });
+                }),
+              );
             }}
           >
             <Ellipsis aria-hidden="true" className="size-5" />
@@ -94,51 +71,19 @@ function MoreActions({
         )}
       </Tooltip>
       {menu}
-      <Dialog
-        open={confirm !== null}
-        onOpenChange={(shown) => {
-          if (!shown) setConfirm(null);
+      <ConfirmEnding
+        asked={asked}
+        disabled={disabled}
+        onConfirm={({ op }) => {
+          onConfirm(op);
         }}
-      >
-        {confirm === null ? null : (
-          <DialogContent
-            {...(friend ? {} : { "aria-describedby": undefined })}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              trigger.current?.focus({ preventScroll: true });
-            }}
-          >
-            <DialogHeader>
-              <DialogTitle>
-                {confirm === "block"
-                  ? `Block ${handle(contact.username)}?`
-                  : `Remove ${handle(contact.username)} as a friend?`}
-              </DialogTitle>
-              {friend ? (
-                <DialogDescription>
-                  Bot sharing ends and shared chats close.
-                </DialogDescription>
-              ) : null}
-            </DialogHeader>
-            <DialogFooter>
-              <DialogClose asChild>
-                <Button variant="secondary">Cancel</Button>
-              </DialogClose>
-              <DialogClose asChild>
-                <Button
-                  disabled={disabled}
-                  variant="destructive"
-                  onClick={() => {
-                    onConfirm(confirm);
-                  }}
-                >
-                  {confirm === "block" ? "Block" : "Remove friend"}
-                </Button>
-              </DialogClose>
-            </DialogFooter>
-          </DialogContent>
-        )}
-      </Dialog>
+        onClose={() => {
+          setAsked(null);
+        }}
+        onReturnFocus={() => {
+          trigger.current?.focus({ preventScroll: true });
+        }}
+      />
     </>
   );
 }

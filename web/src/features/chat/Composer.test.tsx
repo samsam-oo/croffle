@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Engine, ModelOverride } from "../connection";
 import { RequestError } from "../connection/http";
 import { haptic } from "../../ios";
-import { Button, Input } from "../../ui";
+import { Button, ContextMenu, Input } from "../../ui";
 import { Composer, type ComposerHandle } from "./Composer";
 import { participantsOf, type Participant } from "./mention";
 
@@ -61,7 +61,12 @@ function engineWith(overrides: Partial<Engine> = {}): Engine {
 function setup(turn = 0n) {
   const engine = engineWith();
   const ref = createRef<ComposerHandle>();
-  render(<Composer ref={ref} engine={engine} bot={bot} turn={turn} />);
+  render(
+    <>
+      <Composer ref={ref} engine={engine} bot={bot} turn={turn} />
+      <ContextMenu />
+    </>,
+  );
   const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: "Message",
   });
@@ -79,12 +84,13 @@ function tool(name: string): HTMLElement {
   );
 }
 
-/** Right-clicks the field, which opens the formatting tools. */
+/** Opens the formatting tools from the field's menu. */
 async function rightClick(
   user: ReturnType<typeof userEvent.setup>,
   field: HTMLTextAreaElement,
 ) {
   await user.pointer({ keys: "[MouseRight]", target: field });
+  await user.click(screen.getByRole("menuitem", { name: "Format" }));
 }
 
 /** The field's value with its selection marked by `|`. */
@@ -173,7 +179,7 @@ describe("Composer composition", () => {
 });
 
 describe("Composer formatting", () => {
-  it("opens every tool at a right-click, even in an empty draft beside Stop", async () => {
+  it("opens every tool from the menu, even in an empty draft beside Stop", async () => {
     const { field, user } = setup(7n);
     expect(toolbar()).toBeNull();
     await rightClick(user, field);
@@ -204,10 +210,12 @@ describe("Composer formatting", () => {
 
   it("keeps the browser's menu on Shift+right-click and touch long-press", () => {
     const { field } = setup();
-    expect(fireEvent.contextMenu(field, { shiftKey: true })).toBe(true);
+    expect(fireEvent.contextMenu(field, { button: 2, shiftKey: true })).toBe(
+      true,
+    );
     fireEvent.pointerDown(field, { pointerType: "touch" });
     expect(fireEvent.contextMenu(field)).toBe(true);
-    expect(toolbar()).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("keeps the selection through a right-click, formats it, and closes", async () => {
@@ -321,6 +329,7 @@ describe("Composer formatting", () => {
     );
     const { field } = setup();
     fireEvent.contextMenu(field);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Format" }));
     expect(tool("Bold")).toHaveAccessibleDescription("⌘B");
     expect(tool("Bold")).toHaveAttribute("aria-keyshortcuts", "Meta+B");
     expect(tool("Quote")).toHaveAccessibleDescription("⇧⌘9");
@@ -373,11 +382,13 @@ describe("Composer formatting", () => {
     expect(field).toHaveValue("");
   });
 
-  it("opens on Shift+F10 with focus on the tools and arrow keys between them", async () => {
+  it("opens from the menu on Shift+F10 with focus on the tools and arrow keys between them", async () => {
     const { field, user } = setup();
     await user.type(field, "x");
     field.setSelectionRange(0, 1);
     await user.keyboard("{Shift>}{F10}{/Shift}");
+    expect(screen.getByRole("menuitem", { name: "Cut" })).toHaveFocus();
+    await user.keyboard("{End}{Enter}");
     expect(tool("Bold")).toHaveFocus();
     expect(screen.getByRole("tooltip")).toHaveTextContent("BoldCtrl+B");
     await user.keyboard("{ArrowLeft}");
@@ -393,13 +404,13 @@ describe("Composer formatting", () => {
     const { field, user } = setup();
     await user.type(field, "keep");
     field.setSelectionRange(1, 3);
-    await user.keyboard("{ContextMenu}");
+    await user.keyboard("{ContextMenu}{End}{Enter}");
     expect(tool("Bold")).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(toolbar()).toBeNull();
     expect(field).toHaveFocus();
     expect(marked(field)).toBe("k|ee|p");
-    await user.keyboard("{ContextMenu}");
+    await user.keyboard("{ContextMenu}{End}{Enter}");
     await user.tab();
     expect(toolbar()).toBeNull();
     expect(field).toHaveFocus();
@@ -1881,6 +1892,26 @@ describe("Composer sending", () => {
     expect(stop()).toBeNull();
     expect(engine.send).not.toHaveBeenCalled();
     expect(engine.cancel).not.toHaveBeenCalled();
+  });
+
+  it("stops from a draft by the shortcut, once, and only in sight", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith();
+    const { rerender } = render(
+      <Composer engine={engine} bot={bot} turn={7n} visible={false} />,
+    );
+    const field = screen.getByRole("textbox", { name: "Message" });
+    expect(
+      screen.getByRole("button", { name: "Stop the reply" }),
+    ).toHaveAttribute("aria-keyshortcuts", "Control+.");
+    await user.type(field, "next");
+    await user.keyboard("{Control>}.{/Control}");
+    expect(engine.cancel).not.toHaveBeenCalled();
+
+    rerender(<Composer engine={engine} bot={bot} turn={7n} />);
+    await user.keyboard("{Control>}..{/Control}");
+    expect(engine.cancel).toHaveBeenCalledExactlyOnceWith(10n, 7n);
+    expect(field).toHaveValue("next");
   });
 
   it("keeps focus in the field on Send and Stop, and never takes it there", async () => {

@@ -20,7 +20,7 @@ import {
 
 import type { Bot, Engine } from "../connection";
 import { isWindowHidden, subscribeWindowHidden } from "../../desktop";
-import { Button, cn } from "../../ui";
+import { Button, cn, useShortcuts, useWorkspaceShortcut } from "../../ui";
 import { BrowserViewer } from "../browser/BrowserViewer";
 import { InactiveBrowser } from "../browser/InactiveBrowser";
 import { useLocalAction } from "../chat/manageLocal";
@@ -812,6 +812,22 @@ function ChatScreen({
     }
     setPickingIn(null);
   };
+  /** What the Screen button does. */
+  const press = () => {
+    if (viewing !== null) {
+      togglePin();
+    } else if (choosing) {
+      close();
+    } else {
+      focus.current = "wanted";
+      // A bot already at work on a screen makes that the one offered.
+      const used = inUse();
+      choose(used === null ? null : sourceOf(used));
+    }
+  };
+  const shortcuts = useShortcuts();
+  useWorkspaceShortcut("screen", away ? null : press);
+
   // Ahead of the viewer, which may send Escape to the page, and of the window,
   // which it minimizes: a layout effect here runs before the viewer's effects,
   // so this listener is the first on `window`.
@@ -1200,18 +1216,8 @@ function ChatScreen({
         aria-pressed={pinned}
         aria-expanded={open !== "none"}
         aria-controls={open === "none" ? undefined : frameId}
-        onClick={() => {
-          if (viewing !== null) {
-            togglePin();
-          } else if (choosing) {
-            close();
-          } else {
-            focus.current = "wanted";
-            // A bot already at work on a screen makes that the one offered.
-            const used = inUse();
-            choose(used === null ? null : sourceOf(used));
-          }
-        }}
+        aria-keyshortcuts={shortcuts.aria("screen")}
+        onClick={press}
         className="
           screen-trigger
           max-lg:-mr-2

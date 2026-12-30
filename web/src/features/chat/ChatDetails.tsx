@@ -18,6 +18,7 @@ import {
   useEdgeBack,
   usePaneSlide,
   usePaneStep,
+  type MenuEvent,
   type PaneSlide,
 } from "../../ui";
 import {
@@ -71,19 +72,25 @@ export function DetailMember({
   name,
   subtitle,
   badge,
+  onMenu,
 }: {
   readonly avatar: ReactNode;
   readonly name: string;
   readonly subtitle?: ReactNode;
   readonly badge?: ReactNode;
+  /** Opens its quick actions, on a right click or a long press. */
+  readonly onMenu?: ((event: MenuEvent) => void) | undefined;
 }) {
   return (
     <li
+      onContextMenu={onMenu}
+      onTouchStart={onMenu}
       className="
         relative flex items-center gap-3 py-3
         before:pointer-events-none before:absolute before:top-0 before:right-0
         before:left-10 before:ml-3 before:border-t before:border-border/50
         group-first/members:first:before:hidden
+        data-held:select-none
       "
     >
       {avatar}

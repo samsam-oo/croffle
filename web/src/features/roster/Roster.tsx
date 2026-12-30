@@ -44,16 +44,15 @@ import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
 import { newChatPage } from "../shell/navigation";
 import type { Unsent } from "../shell/unsent";
-import { useLocale } from "../../i18n";
+import { t, useLocale } from "../../i18n";
 import {
   Button,
   cn,
   DialogExit,
   LiveSearchInput,
-  shortcutAria,
-  shortcutLabel,
   Tooltip,
   useQuickActions,
+  useShortcuts,
   useWorkspaceShortcut,
   type QuickAction,
 } from "../../ui";
@@ -70,7 +69,9 @@ import {
 import { OrganizeButton, OrganizeOption } from "./OrganizeButton";
 import { RowGlide } from "./RowGlide";
 import {
+  chatKey,
   chatLabel,
+  chatsAmong,
   chatTitle,
   explore,
   folderChain,
@@ -128,6 +129,7 @@ function runDown(strip: HTMLElement | null, duration: number) {
 }
 
 const NO_CHATS: ReadonlySet<number> = new Set();
+const NO_FOLDERS: ReadonlySet<number> = new Set();
 
 const NO_THREADS: readonly SharedThread[] = [];
 
@@ -203,8 +205,16 @@ function treeKeys(
   event: KeyboardEvent<HTMLElement>,
   toggle: (folderId: number, open: boolean) => void,
 ) {
-  // A key the row already used, such as a reorder, moves no focus.
-  if (event.defaultPrevented) return;
+  // A key the row already used, such as a reorder, moves no focus, nor does
+  // one of a shortcut.
+  if (
+    event.defaultPrevented ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey
+  ) {
+    return;
+  }
   const row = event.target;
   if (!(row instanceof HTMLElement) || row.dataset["treeRow"] === undefined) {
     return;
@@ -320,6 +330,7 @@ interface ListProps extends Omit<
   "engine" | "readingId" | "asking" | "unsent" | "above" | "critical" | "below"
 > {
   readonly engine: ListEngine;
+  readonly readingId: number | null;
   readonly unread: ReadonlyMap<number, number>;
   readonly summaries: ReadonlyMap<number, ChatSummary>;
   readonly states: ReadonlyMap<number, ChatState>;
@@ -498,6 +509,7 @@ export function Roster({
         engine={source}
         tree={tree}
         selectedId={selectedId}
+        readingId={readingId}
         shared={rooms}
         unread={unread}
         summaries={summaries}
@@ -639,6 +651,7 @@ const RosterList = memo(function RosterList({
   engine,
   tree,
   selectedId,
+  readingId,
   shared,
   unread,
   summaries,
@@ -662,11 +675,15 @@ const RosterList = memo(function RosterList({
   const canStart =
     canChange && (bots.length > 0 || shared?.hasFriends === true);
   useWorkspaceShortcut("newChat", canStart ? onNewChat : null);
+  const shortcuts = useShortcuts();
   /** Without a tree yet, an empty list says nothing. */
   const loaded = engine.hasTree || changeTree === undefined;
   const quick = useQuickActions();
   const wide = navigationBar !== undefined;
   const { compact, setCompact } = useCompactChats();
+  useWorkspaceShortcut("compactChats", () => {
+    setCompact(!compact);
+  });
   const [query, setQuery] = useState("");
   const [request, setRequest] = useState<{ readonly query: string }>();
   // The two search surfaces do not inherit one another's query on resize.
@@ -968,10 +985,40 @@ const RosterList = memo(function RosterList({
     setDialog({ op: "rename", kind, id });
   };
 
+  const togglePin = ({ id, pinned }: ChatRoom) => {
+    run([{ op: "pin", id, pinned: !pinned }]);
+  };
+
+  // Only the chat on screen, and none without a row.
+  const changing =
+    canChange && readingId !== null ? explorer.chats.get(readingId) : undefined;
+  useWorkspaceShortcut(
+    "pinChat",
+    changing === undefined
+      ? null
+      : () => {
+          togglePin(changing);
+        },
+  );
+  useWorkspaceShortcut(
+    "archiveChat",
+    changing === undefined
+      ? null
+      : () => {
+          const { id } = changing;
+          archive("chat", id, chatTitle(changing, names), chatKey(id));
+          // The focus was not on its row and does not go to the next, which
+          // the keys for the next chat would then move.
+          if (scroller.current?.contains(document.activeElement) !== true) {
+            leaving.current = null;
+          }
+        },
+  );
+
   const chatActions =
     (chat: ChatRoom, key: RowKey) => (): readonly QuickAction[] => {
       const open: QuickAction = {
-        label: "Open chat",
+        label: t("menu.openChat"),
         icon: MessageSquare,
         onSelect: () => {
           onSelect(chat.id);
@@ -981,21 +1028,21 @@ const RosterList = memo(function RosterList({
       return [
         open,
         {
-          label: "Rename",
+          label: t("menu.rename"),
           icon: Pencil,
           onSelect: () => {
             rename("chat", chat.id);
           },
         },
         {
-          label: chat.pinned ? "Unpin" : "Pin",
+          label: t(chat.pinned ? "menu.unpin" : "menu.pin"),
           icon: chat.pinned ? PinOff : Pin,
           onSelect: () => {
-            run([{ op: "pin", id: chat.id, pinned: !chat.pinned }]);
+            togglePin(chat);
           },
         },
         {
-          label: "Archive",
+          label: t("menu.archive"),
           icon: Archive,
           onSelect: () => {
             archive("chat", chat.id, chatTitle(chat, names), key);
@@ -1008,14 +1055,14 @@ const RosterList = memo(function RosterList({
     canChange
       ? [
           {
-            label: "Rename",
+            label: t("menu.rename"),
             icon: Pencil,
             onSelect: () => {
               rename("folder", folder.id);
             },
           },
           {
-            label: "Archive",
+            label: t("menu.archive"),
             icon: Archive,
             onSelect: () => {
               archive("folder", folder.id, folder.title, folderKey(folder.id));
@@ -1167,7 +1214,7 @@ const RosterList = memo(function RosterList({
         onQuick={openQuick}
         actions={() => [
           {
-            label: "Open chat",
+            label: t("menu.openChat"),
             icon: MessageSquare,
             onSelect: () => {
               openRoom(id);
@@ -1299,16 +1346,23 @@ const RosterList = memo(function RosterList({
     items.map((item) => itemRow(item, section));
 
   /**
+   * Where the `unmapped` rooms show among `roots` until the tree catches up:
+   * before the first chat.
+   */
+  const unmappedAt = (roots: readonly ChatRoot[]) => {
+    const firstChat = roots.findIndex((item) => item.kind !== "folder");
+    return firstChat < 0 ? roots.length : firstChat;
+  };
+
+  /**
    * The rows outside any folder, chats and folders in the order the user gave
-   * them. Until the tree catches up, the `unmapped` rooms show before the
-   * first chat.
+   * them.
    */
   const looseRows = (roots: readonly ChatRoot[]) => {
     const rows = rowsOf("loose", roots);
     if (unmapped !== undefined) {
-      const firstChat = roots.findIndex((item) => item.kind !== "folder");
       rows.splice(
-        firstChat < 0 ? rows.length : firstChat,
+        unmappedAt(roots),
         0,
         ...Array.from(unmapped.values(), (thread) => roomRow(thread)),
       );
@@ -1403,6 +1457,89 @@ const RosterList = memo(function RosterList({
   const foundMessages = messages.hits.flatMap((hit) => messageOf(hit) ?? []);
 
   const sharedResults = results === null ? NO_THREADS : matchingThreads(query);
+
+  /**
+   * The IDs of the chats and shared rooms from the first row to the last,
+   * without those in the `closed` folders.
+   */
+  const inOrder = (
+    closed: ReadonlySet<number>,
+  ): readonly (number | string)[] => {
+    const ids = (items: readonly ChatRoot[]) =>
+      Array.from(chatsAmong(explorer, items, closed)).flatMap(({ kind, id }) =>
+        kind === "room" ? (explorer.rooms.get(id)?.id ?? []) : id,
+      );
+    const roots = explorer.items("loose");
+    const at = unmappedAt(roots);
+    return [
+      ...ids(explorer.items("pinned")),
+      ...ids(roots.slice(0, at)),
+      ...(unmapped === undefined ? [] : unmapped.keys()),
+      ...ids(roots.slice(at)),
+    ];
+  };
+  /** The rows of chats that show now, also of a search on a narrow screen. */
+  const listed = () =>
+    results === null
+      ? inOrder(closed)
+      : [...sharedResults, ...results].map(({ id }) => id);
+  /** As a mouse click on its row does, which puts the caret in the chat. */
+  const openListed = (id: number | string) => {
+    if (typeof id === "number") onSelect(id, true);
+    else openRoom(id, true);
+  };
+  /**
+   * Opens the nearest `wanted` one of `order` below the open chat, or with
+   * `by` -1 above it, around the ends; without an open one from the end.
+   */
+  const openNext = (
+    by: 1 | -1,
+    order: readonly (number | string)[],
+    wanted: (id: number | string) => boolean,
+  ) => {
+    const open = selected === null ? -1 : order.indexOf(selected);
+    const from = open < 0 && by < 0 ? 0 : open;
+    for (let step = 1; step <= order.length; step += 1) {
+      const id = order.at((from + by * step) % order.length);
+      if (id !== undefined && id !== selected && wanted(id)) {
+        openListed(id);
+        return;
+      }
+    }
+  };
+  const openBeside = (by: 1 | -1) => () => {
+    const rows = new Set(listed());
+    // From the place of an open chat whose folder is closed, too.
+    openNext(by, results === null ? inOrder(NO_FOLDERS) : [...rows], (id) =>
+      rows.has(id),
+    );
+  };
+  const anyChat = explorer.chats.size + threads.length > 0;
+  useWorkspaceShortcut("previousChat", anyChat ? openBeside(-1) : null);
+  useWorkspaceShortcut("nextChat", anyChat ? openBeside(1) : null);
+  useWorkspaceShortcut(
+    "numberedChat",
+    anyChat
+      ? (digit) => {
+          const id = listed()[digit - 1];
+          if (id !== undefined) openListed(id);
+        }
+      : null,
+  );
+  const unreadRooms = threads.filter((thread) => thread.unread > 0);
+  useWorkspaceShortcut(
+    "nextUnread",
+    unread.size + unreadRooms.length > 0
+      ? () => {
+          openNext(1, inOrder(NO_FOLDERS), (id) =>
+            typeof id === "number"
+              ? unread.has(id)
+              : unreadRooms.some((thread) => thread.id === id),
+          );
+        }
+      : null,
+  );
+
   const titleHits = sharedResults.length > 0 || (results?.length ?? 0) > 0;
   const note = searchNote(messages, titleHits, foundMessages.length);
   const pinned = results === null ? rowsOf("pinned") : [];
@@ -1464,7 +1601,7 @@ const RosterList = memo(function RosterList({
   const newChat = (
     <Tooltip
       label="New chat"
-      shortcut={shortcutLabel("newChat")}
+      shortcut={shortcuts.label("newChat")}
       align={wide ? "start" : "end"}
       placement={wide ? "below" : "above"}
       stacked
@@ -1480,7 +1617,7 @@ const RosterList = memo(function RosterList({
           {...trigger}
           variant={wide ? "ghost" : "default"}
           size={wide ? "icon" : "md"}
-          aria-keyshortcuts={shortcutAria("newChat")}
+          aria-keyshortcuts={shortcuts.aria("newChat")}
           disabled={!canStart}
           onClick={onNewChat}
           className={cn(
@@ -1502,6 +1639,7 @@ const RosterList = memo(function RosterList({
   const newFolder = () => {
     setDialog({ op: "folder" });
   };
+  const searchKeys = shortcuts.label("searchChats");
 
   return (
     <nav
@@ -1609,7 +1747,7 @@ const RosterList = memo(function RosterList({
               <LiveSearchInput
                 ref={searchRef}
                 aria-label="Search chats"
-                aria-keyshortcuts={shortcutAria("searchChats")}
+                aria-keyshortcuts={shortcuts.aria("searchChats")}
                 data-workspace-shortcuts=""
                 placeholder="Search chats"
                 value={query}
@@ -1625,7 +1763,7 @@ const RosterList = memo(function RosterList({
                     `,
                 )}
               />
-              {query === "" ? (
+              {query === "" && searchKeys !== undefined ? (
                 <kbd
                   aria-hidden="true"
                   className="
@@ -1634,7 +1772,7 @@ const RosterList = memo(function RosterList({
                     pointer-coarse:hidden
                   "
                 >
-                  {shortcutLabel("searchChats")}
+                  {searchKeys}
                 </kbd>
               ) : null}
               {pinDrop}

@@ -1,48 +1,62 @@
 import type { LucideIcon } from "lucide-react";
 import {
+  Fragment,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent,
-  type MouseEvent,
   type ReactNode,
   type TouchEvent,
 } from "react";
 import { createPortal } from "react-dom";
 
+import { copyText } from "../copyText";
+import { t, type PlainKey } from "../i18n";
 import { haptic } from "../ios";
+import {
+  byTouch,
+  dialogAt,
+  fieldAt,
+  isMenuKey,
+  joined,
+  leftToBrowser,
+  notePress,
+  selectedAt,
+  selects,
+  targetSections,
+} from "./menu-targets";
+import type { MenuEvent } from "./menu-trigger";
 import { place, type Anchor } from "./place";
+import { composes } from "./shortcuts";
 
-/** A quick action: run `onSelect`, or copy `copy` to the clipboard. */
-export type QuickAction =
-  | {
-      readonly label: string;
-      readonly icon: LucideIcon;
-      readonly onSelect: () => void;
-    }
-  | {
-      readonly label: string;
-      readonly icon: LucideIcon;
-      readonly copy: string;
-    };
-
-type TriggerEvent =
-  | MouseEvent<HTMLElement>
-  | KeyboardEvent<HTMLElement>
-  | TouchEvent<HTMLElement>;
+/**
+ * A quick action: run `onSelect`, or copy `copy` to the clipboard, a text or
+ * what copies something else and tells whether it did.
+ */
+export type QuickAction = {
+  readonly label: string;
+  readonly icon: LucideIcon;
+  /** The keys that do the same, shown at the right end. */
+  readonly shortcut?: string | undefined;
+  /** Begins another group, below a line. */
+  readonly apart?: boolean | undefined;
+} & (
+  | { readonly onSelect: () => void }
+  | { readonly copy: string | (() => Promise<boolean>) }
+);
 
 interface Session {
   readonly actions: readonly QuickAction[];
+  /** Gets the focus back from the menu. */
   readonly trigger: HTMLElement;
+  /** What the menu is put in: the page, or the open dialog. */
+  readonly layer: HTMLElement;
   readonly anchor: Anchor;
   /** What opened the menu, which decides where the focus goes. */
   readonly by: "pointer" | "keyboard" | "touch";
 }
-
-/** Elements inside a trigger that keep the browser's own menu. */
-const NATIVE = "a[href], input, textarea, [contenteditable]";
 
 /**
  * How long a finger rests on a trigger before the menu opens, as on a chat
@@ -52,77 +66,16 @@ const LONG_PRESS_MS = 400;
 /** How far a finger may wander before the press counts as a scroll. */
 const SLOP_PX = 8;
 
-/** Whether the event is on something in its trigger that `NATIVE` lists. */
-function onNative(event: TriggerEvent): boolean {
-  const trigger = event.currentTarget;
-  const own =
-    event.target instanceof Element ? event.target.closest(NATIVE) : null;
-  return own !== null && own !== trigger && trigger.contains(own);
-}
-
-/** Whether the page's selection holds text inside `trigger`. */
-function selects(trigger: HTMLElement): boolean {
-  const selection = window.getSelection();
-  if (selection === null || selection.isCollapsed) {
-    return false;
-  }
-  for (let index = 0; index < selection.rangeCount; index += 1) {
-    if (selection.getRangeAt(index).intersectsNode(trigger)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Where a handled event opens the menu, or null to leave the event alone.
- * `selected` is whether the trigger held selected text when the press that
- * raised this `contextmenu` began; without it, the selection now counts.
- * A click opens the menu under its trigger: the trigger is then a menu
- * button, such as a row's actions button.
- */
-function anchorFor(
-  event: Exclude<TriggerEvent, TouchEvent<HTMLElement>>,
-  selected?: boolean,
-): Anchor | null {
-  const trigger = event.currentTarget;
-  let anchor: Anchor;
-  if (event.type === "click") {
-    return event.defaultPrevented ? null : trigger.getBoundingClientRect();
-  }
-  if ("key" in event) {
-    const menuKey =
-      event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
-    if (!menuKey || event.target !== trigger) {
-      return null;
-    }
-    anchor = trigger.getBoundingClientRect();
-  } else {
-    if (event.type !== "contextmenu" || onNative(event)) {
-      return null;
-    }
-    anchor = {
-      left: event.clientX,
-      right: event.clientX,
-      top: event.clientY,
-      bottom: event.clientY,
-    };
-  }
-  if (event.defaultPrevented || (selected ?? selects(trigger))) {
-    return null;
-  }
-  return anchor;
-}
-
 /**
  * Follows the finger of a `touchstart` on a trigger until it lifts, and calls
  * `show`, which returns whether the menu opened, once it has rested there: not
  * every browser reports a long press as `contextmenu` (Safari on iOS does
  * not). Moving, scrolling, a second finger, and the browser canceling the
- * touch give the press up; links, fields, and selected text keep the
- * browser's own. Meanwhile the trigger has `data-held`, for which its styles
- * must turn text selection off. Once open, the rest of the touch neither
- * scrolls, selects, clicks, nor opens the browser's menu on the trigger.
+ * touch give the press up; fields and selected text keep the browser's own.
+ * Meanwhile the trigger has `data-held`, for which its styles must turn text
+ * selection off; tokens.css does so for the menu iOS has for links. Once open,
+ * the rest of the touch neither scrolls, selects, clicks, nor opens the
+ * browser's menu on the trigger.
  * Returns what lets go of the page, or null if there is no press: it gives up
  * a press that has not opened the menu, and leaves of one that has only the
  * listeners on the touched elements, which keep its end from clicking.
@@ -132,12 +85,15 @@ function followPress(
   show: (anchor: Anchor) => boolean,
 ): (() => void) | null {
   const trigger = event.currentTarget;
+  // A touch stays with the element it began on, even one a new render of the
+  // message took off the page, so only that element is sure to see it end.
+  const target = event.target as HTMLElement;
   const finger = event.touches[0];
   if (
     event.touches.length !== 1 ||
     finger === undefined ||
     event.defaultPrevented ||
-    onNative(event) ||
+    fieldAt(target) !== null ||
     selects(trigger)
   ) {
     return null;
@@ -170,9 +126,6 @@ function followPress(
   const timer = window.setTimeout(press, LONG_PRESS_MS);
   trigger.setAttribute("data-held", "");
 
-  // A touch stays with the element it began on, even one a new render of the
-  // message took off the page, so only that element is sure to see it end.
-  const target = event.target as HTMLElement;
   target.addEventListener(
     "touchmove",
     (moved) => {
@@ -250,6 +203,8 @@ function followPress(
   };
 }
 
+const MODIFIERS = ["Shift", "Control", "Alt", "Meta"];
+
 function Popup({
   session,
   onClose,
@@ -257,10 +212,11 @@ function Popup({
 }: {
   readonly session: Session;
   readonly onClose: () => void;
-  readonly onCopy: (text: string) => void;
+  readonly onCopy: (what: string | (() => Promise<boolean>)) => void;
 }) {
+  const id = useId();
   const ref = useRef<HTMLDivElement>(null);
-  const { trigger } = session;
+  const { trigger, layer } = session;
 
   const dismiss = useCallback(() => {
     if (ref.current?.contains(document.activeElement) === true) {
@@ -269,45 +225,122 @@ function Popup({
     onClose();
   }, [trigger, onClose]);
 
+  /**
+   * Focuses the menu or an item. A field the menu is for does not hear that
+   * it lost the focus: it gets it back, and some save or close without it.
+   */
+  const enter = useCallback(
+    (target: HTMLElement) => {
+      const quiet = (event: FocusEvent) => {
+        if (event.target === trigger && fieldAt(trigger) !== null) {
+          event.stopImmediatePropagation();
+        }
+      };
+      window.addEventListener("focusout", quiet, true);
+      target.focus({ preventScroll: true });
+      window.removeEventListener("focusout", quiet, true);
+    },
+    [trigger],
+  );
+
   useLayoutEffect(() => {
     const popup = ref.current;
     if (popup === null) {
       return;
     }
+    // In the top layer nothing around it clips or moves it.
+    if ("showPopover" in popup && !popup.matches(":popover-open")) {
+      popup.popover = "manual";
+      popup.showPopover();
+    }
     place(popup, session.anchor);
-    // Taking the focus from a field would put the on-screen keyboard away,
-    // and the resize that follows would close the menu.
-    if (
-      session.by === "touch" &&
-      document.activeElement?.matches("input, textarea") === true
-    ) {
+    if (session.by === "keyboard") {
+      enter(popup.querySelector<HTMLElement>('[role="menuitem"]') ?? popup);
       return;
     }
-    const first =
-      session.by === "keyboard"
-        ? popup.querySelector<HTMLElement>('[role="menuitem"]')
-        : null;
-    (first ?? popup).focus({ preventScroll: true });
-  }, [session]);
+    // Taking the focus from a field would hide what is selected in it, and
+    // put the on-screen keyboard away; the resize that follows would close
+    // the menu.
+    const focused = document.activeElement;
+    if (
+      focused === null ||
+      fieldAt(focused) === null ||
+      (session.by === "pointer" && focused !== trigger)
+    ) {
+      enter(popup);
+    }
+  }, [session, trigger, enter]);
 
   useEffect(() => {
     const outside = (event: Event) => {
-      if (!(
-        event.target instanceof Node && ref.current?.contains(event.target)
-      )) {
-        dismiss();
+      if (
+        event.target instanceof Node &&
+        ref.current?.contains(event.target) === true
+      ) {
+        return;
       }
+      // The press is for the menu alone: the dialog around it stays open.
+      if (event.type === "pointerdown" && layer !== document.body) {
+        event.stopPropagation();
+      }
+      dismiss();
+    };
+    // On the window, as a dialog listens in the document's capture phase and
+    // the focus may still be in a field.
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const popup = ref.current;
+      if (popup === null || composes(event)) {
+        return;
+      }
+      if (!popup.isConnected) {
+        // Gone with the dialog it was in.
+        onClose();
+        return;
+      }
+      const inside = popup.contains(document.activeElement);
+      const items = Array.from(
+        popup.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      );
+      const index = items.findIndex((item) => item === document.activeElement);
+      const last = items.length - 1;
+      const moves: Record<string, number> = {
+        ArrowDown: index === last ? 0 : index + 1,
+        ArrowUp: index <= 0 ? last : index - 1,
+        Home: 0,
+        End: last,
+      };
+      const next = items[moves[event.key] ?? -1];
+      if (next !== undefined) {
+        enter(next);
+      } else if (
+        event.key === "Escape" ||
+        event.key === "Tab" ||
+        // Not to send what is in the field.
+        (event.key === "Enter" && !inside)
+      ) {
+        dismiss();
+      } else if (!isMenuKey(event)) {
+        // Typing goes on in the field.
+        if (!inside && !MODIFIERS.includes(event.key)) {
+          onClose();
+        }
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
     };
     document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("keydown", onKeyDown, true);
     // Capture: scrolling panes do not bubble their scroll events.
     window.addEventListener("scroll", outside, true);
     window.addEventListener("resize", dismiss);
     return () => {
       document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("scroll", outside, true);
       window.removeEventListener("resize", dismiss);
     };
-  }, [dismiss]);
+  }, [layer, enter, dismiss, onClose]);
 
   const choose = (action: QuickAction) => {
     dismiss();
@@ -318,77 +351,152 @@ function Popup({
     }
   };
 
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" || event.key === "Tab") {
-      event.preventDefault();
-      event.stopPropagation();
-      dismiss();
-      return;
-    }
-    const items = Array.from(
-      event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    );
-    const index = items.findIndex((item) => item === document.activeElement);
-    const last = items.length - 1;
-    const moves: Record<string, number> = {
-      ArrowDown: index === last ? 0 : index + 1,
-      ArrowUp: index <= 0 ? last : index - 1,
-      Home: 0,
-      End: last,
-    };
-    const next = moves[event.key];
-    if (next !== undefined) {
-      event.preventDefault();
-      items[next]?.focus();
-    }
-  };
-
   return createPortal(
     <div
       ref={ref}
       role="menu"
-      aria-label="Quick actions"
+      aria-label={t("menu.quickActions")}
       tabIndex={-1}
       data-slot="quick-actions"
       className="
         fixed z-modal flex w-max max-w-full animate-pop-in flex-col
         overflow-y-auto overscroll-contain rounded-xl bg-surface-raised p-1
         text-foreground shadow-md
+        focus:outline-none
       "
-      onKeyDown={onKeyDown}
+      onMouseDown={(event) => {
+        // Keep focus, and with it the selection, in a field.
+        event.preventDefault();
+      }}
       onContextMenu={(event) => {
         event.preventDefault();
       }}
     >
-      {session.actions.map((action) => {
+      {session.actions.map((action, index) => {
         const Icon = action.icon;
+        const shortcutId = `${id}-${String(index)}`;
         return (
-          <button
-            key={action.label}
-            type="button"
-            role="menuitem"
-            tabIndex={-1}
-            className="
-              flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg
-              px-3 text-left text-sm whitespace-nowrap transition-colors
-              duration-150 ease-standard select-none
-              hover:bg-muted
-              focus-visible:bg-accent focus-visible:outline-2
-              focus-visible:outline-ring
-              pointer-coarse:min-h-11
-            "
-            onClick={() => {
-              choose(action);
-            }}
-          >
-            <Icon aria-hidden="true" className="size-4 text-muted-foreground" />
-            {action.label}
-          </button>
+          // The actions of a menu never change; the position is their identity.
+          <Fragment key={index}>
+            {action.apart === true && index > 0 ? (
+              <div
+                role="separator"
+                className="mx-3 my-1 shrink-0 border-t border-border"
+              />
+            ) : null}
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              aria-describedby={
+                action.shortcut === undefined ? undefined : shortcutId
+              }
+              className="
+                flex min-h-8 w-full shrink-0 cursor-pointer items-center gap-2
+                rounded-lg px-3 text-left text-sm whitespace-nowrap
+                transition-colors duration-150 ease-standard select-none
+                hover:bg-muted
+                focus-visible:bg-accent focus-visible:outline-2
+                focus-visible:outline-ring
+                pointer-coarse:min-h-11
+              "
+              onClick={() => {
+                choose(action);
+              }}
+            >
+              <Icon
+                aria-hidden="true"
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+              {action.label}
+              {action.shortcut === undefined ? null : (
+                <kbd
+                  id={shortcutId}
+                  aria-hidden="true"
+                  className="
+                    ml-auto pl-6 font-sans text-xs text-muted-foreground
+                    pointer-coarse:hidden
+                  "
+                >
+                  {action.shortcut}
+                </kbd>
+              )}
+            </button>
+          </Fragment>
         );
       })}
     </div>,
-    document.body,
+    layer,
   );
+}
+
+/**
+ * One menu at a time, and a short status after it. Render `menu` once;
+ * `show` opens it, and `notify` says a text for a moment, as it also does
+ * after a copy.
+ */
+export function useMenu(): {
+  readonly show: (session: Session) => void;
+  readonly notify: (text: PlainKey) => void;
+  readonly menu: ReactNode;
+} {
+  const [session, setSession] = useState<Session | null>(null);
+  const [notice, setNotice] = useState<PlainKey | null>(null);
+
+  useEffect(() => {
+    if (notice === null) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setNotice(null);
+    }, 2000);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [notice]);
+
+  const close = useCallback(() => {
+    setSession(null);
+  }, []);
+
+  const copy = useCallback((what: string | (() => Promise<boolean>)) => {
+    void (typeof what === "string" ? copyText(what) : what()).then((copied) => {
+      setNotice(copied ? "menu.copied" : "menu.copyFailed");
+    });
+  }, []);
+
+  const menu = (
+    <>
+      {session === null ? null : (
+        <Popup session={session} onClose={close} onCopy={copy} />
+      )}
+      {createPortal(
+        <div
+          role="status"
+          // Named again, as open dialogs hide all else from screen readers.
+          aria-live="polite"
+          className="
+            pointer-events-none fixed inset-x-0 toast-offset z-toast flex
+            justify-center
+          "
+        >
+          {notice === null ? null : (
+            <p
+              className="
+                animate-rise-in rounded-full bg-primary px-4 py-2 text-sm
+                font-medium text-primary-foreground shadow-md
+              "
+            >
+              {t(notice)}
+            </p>
+          )}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+
+  return { show: setSession, notify: setNotice, menu };
 }
 
 /**
@@ -422,59 +530,56 @@ export function useLongPress(): (
  * focusable with `aria-haspopup="menu"`), from a menu button's `onClick`
  * (opens under it), and from `onPointerDown` where the
  * trigger's text is selectable. `open` handles `contextmenu`, the ContextMenu
- * key and Shift+F10 and calls `getActions` only then; selected text on the
- * trigger, and links and fields inside it, keep the browser's menu. A
- * secondary press counts the selection from before it began, since macOS
+ * key and Shift+F10 and calls `getActions` only then. The menu starts with
+ * what is under the pointer inside the trigger (`targetSections`): selected
+ * text, a link, a picture, code, or a table; a click has none of that. A
+ * field inside is left to the menu of the page (`ContextMenu`), and so is all
+ * for which there are no actions; a right click with Shift is the browser's.
+ * A secondary press counts the selection from before it began, since macOS
  * selects the word under it ahead of `contextmenu`; `pointerdown` itself
  * never opens the menu. Called from `onTouchStart` too, `open` also opens the
  * menu at a finger that rests on the trigger, or under a menu button, before
- * it lifts; a trigger's styles must turn text
+ * it lifts, but selected text keeps the browser's own handles; a trigger's
+ * styles must turn text
  * selection off while it has `data-held`; a text field with the focus then
  * keeps it. Escape, Tab, a press outside, scrolling and resizing
  * close the menu; focus returns to the trigger before an action runs. Copy
- * actions appear only where the Clipboard API exists, so not on plain HTTP,
- * and report "Copied." or "Copy failed." in a status message.
+ * actions report "Copied." or "Copy failed." in a status message.
  */
 export function useQuickActions(): {
-  open: (event: TriggerEvent, getActions: () => readonly QuickAction[]) => void;
+  open: (event: MenuEvent, getActions: () => readonly QuickAction[]) => void;
   menu: ReactNode;
 } {
-  const [session, setSession] = useState<Session | null>(null);
-  const [notice, setNotice] = useState("");
-  /** The last secondary press on a trigger, until its `contextmenu`. */
-  const press = useRef<{
-    readonly trigger: HTMLElement;
-    readonly selected: boolean;
-  } | null>(null);
+  const { show, menu } = useMenu();
   const followTouch = useLongPress();
 
-  useEffect(() => {
-    if (notice === "") {
-      return;
-    }
-    const timer = setTimeout(() => {
-      setNotice("");
-    }, 2000);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [notice]);
-
   const open = useCallback(
-    (event: TriggerEvent, getActions: () => readonly QuickAction[]) => {
+    (event: MenuEvent, getActions: () => readonly QuickAction[]) => {
       const trigger = event.currentTarget;
-      /** Opens the menu if the page can run any of the actions. */
-      const show = (anchor: Anchor, by: Session["by"]): boolean => {
-        const all = getActions();
-        // The Clipboard API exists only in secure contexts.
-        const actions =
-          (navigator.clipboard as Clipboard | undefined) === undefined
-            ? all.filter((action) => !("copy" in action))
-            : all;
+      const { nativeEvent } = event;
+      const target = event.target instanceof Element ? event.target : trigger;
+      // React also passes on what happens in a dialog opened from the trigger.
+      if (!trigger.contains(target)) {
+        return;
+      }
+      /** Opens the menu if there is anything in it. */
+      const offer = (
+        anchor: Anchor,
+        by: Session["by"],
+        selected = "",
+        focus = trigger,
+      ): boolean => {
+        const actions = joined([
+          ...(event.type === "click"
+            ? []
+            : targetSections(target, trigger, selected)),
+          getActions(),
+        ]);
         if (actions.length === 0) {
           return false;
         }
-        setSession({ actions, trigger, anchor, by });
+        const layer = dialogAt(trigger) ?? document.body;
+        show({ actions, trigger: focus, layer, anchor, by });
         // For a tap on a menu button or a long press, not a right click.
         if (by === "touch" || event.type === "click") {
           haptic("selection");
@@ -482,8 +587,9 @@ export function useQuickActions(): {
         return true;
       };
       if ("touches" in event) {
+        notePress({ pointerType: "touch", button: 0, ctrlKey: false });
         followTouch(event, (finger) =>
-          show(
+          offer(
             trigger instanceof HTMLButtonElement
               ? trigger.getBoundingClientRect()
               : finger,
@@ -492,80 +598,47 @@ export function useQuickActions(): {
         );
         return;
       }
-      const last = press.current;
-      // Any later event on a trigger ends the press; only its own
-      // contextmenu may use it.
-      press.current = null;
-      if (event.type === "pointerdown") {
-        // Right button, or Ctrl+click as macOS has it. Runs before the
-        // press's default, which may select a word.
-        if (
-          !("key" in event) &&
-          (event.button === 2 || (event.button === 0 && event.ctrlKey))
-        ) {
-          press.current = { trigger, selected: selects(trigger) };
-        }
+      if (nativeEvent instanceof PointerEvent && event.type === "pointerdown") {
+        notePress(nativeEvent);
         return;
       }
-      const anchor = anchorFor(
-        event,
-        event.type === "contextmenu" && last?.trigger === trigger
-          ? last.selected
-          : undefined,
-      );
-      // A click from Enter or Space has no pointer position (detail 0).
-      const keyboard =
-        "key" in event || (event.type === "click" && event.detail === 0);
-      if (anchor !== null && show(anchor, keyboard ? "keyboard" : "pointer")) {
+      if (event.defaultPrevented) {
+        return;
+      }
+      let opened = false;
+      if (event.type === "click") {
+        // A click from Enter or Space has no pointer position (detail 0).
+        opened = offer(
+          trigger.getBoundingClientRect(),
+          event.detail === 0 ? "keyboard" : "pointer",
+        );
+      } else if (fieldAt(target) !== null) {
+        return;
+      } else if ("key" in event) {
+        opened =
+          isMenuKey(event) &&
+          offer(
+            target.getBoundingClientRect(),
+            "keyboard",
+            selectedAt(target, nativeEvent),
+            target instanceof HTMLElement ? target : trigger,
+          );
+      } else if (event.type === "contextmenu" && !leftToBrowser(event)) {
+        const { clientX: x, clientY: y } = event;
+        const touch = byTouch(nativeEvent);
+        opened =
+          !(touch && selects(trigger)) &&
+          offer(
+            { left: x, right: x, top: y, bottom: y },
+            "pointer",
+            touch ? "" : selectedAt(target, nativeEvent),
+          );
+      }
+      if (opened) {
         event.preventDefault();
       }
     },
-    [followTouch],
-  );
-
-  const close = useCallback(() => {
-    setSession(null);
-  }, []);
-
-  const copy = useCallback((text: string) => {
-    // `open` offers copy actions only where the clipboard exists.
-    navigator.clipboard.writeText(text).then(
-      () => {
-        setNotice("Copied.");
-      },
-      () => {
-        setNotice("Copy failed.");
-      },
-    );
-  }, []);
-
-  const menu = (
-    <>
-      {session === null ? null : (
-        <Popup session={session} onClose={close} onCopy={copy} />
-      )}
-      {createPortal(
-        <div
-          role="status"
-          className="
-            pointer-events-none fixed inset-x-0 toast-offset z-toast flex
-            justify-center
-          "
-        >
-          {notice === "" ? null : (
-            <p
-              className="
-                animate-rise-in rounded-full bg-primary px-4 py-2 text-sm
-                font-medium text-primary-foreground shadow-md
-              "
-            >
-              {notice}
-            </p>
-          )}
-        </div>,
-        document.body,
-      )}
-    </>
+    [show, followTouch],
   );
 
   return { open, menu };

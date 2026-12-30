@@ -93,6 +93,7 @@ describe("dropping files on a chat", () => {
         drafts={new Map()}
         ai={{ state: null, reload: vi.fn(), applyBot: vi.fn() }}
         models={{ get: vi.fn(), set: vi.fn() }}
+        visible
         people={null}
         navigation={null}
         autoFocus={false}
