@@ -1,12 +1,13 @@
 /**
  * Apps connected to a bot over the engine's own MCP server: the permissions
- * they may hold and the owner's JSON API for them (`/api/connect`, and
- * `/api/connect/consent` in the connect feature). Same request rules as the
+ * they may hold and the owner's ConnectedApps and ConnectedAppConsent RPC
+ * methods (consent lives in the connect feature). Same request rules as the
  * rest of the app (connection/http.ts). Everything an app wrote (its name
  * and its messages) is untrusted text: it is shown as plain text and never
  * acted on.
  */
 import { t, type PlainKey } from "../../i18n";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   RequestError,
   id,
@@ -94,18 +95,17 @@ export function appLabel(name: string): string {
 }
 
 /**
- * One POST of a paired device, its reply checked by `read`; numbers arrive
+ * One typed call of a paired device, its reply checked by `read`; numbers arrive
  * as exact bigints. A refusal throws `RequestError` with the engine's code.
  */
 export async function connectPost<T>(
   key: string,
-  path: string,
+  method:
+    typeof RpcMethod.CONNECTED_APPS | typeof RpcMethod.CONNECTED_APP_CONSENT,
   body: Readonly<Record<string, Body>>,
   read: (value: Json) => T,
 ): Promise<T> {
-  return read(
-    await request("POST", path, key, body, MAX_REPLY_BYTES, LIMIT_MS),
-  );
+  return read(await request(method, key, body, MAX_REPLY_BYTES, LIMIT_MS));
 }
 
 /** One app the owner connected to the bot. */
@@ -209,7 +209,7 @@ function readState(value: Json): ConnectState {
   };
 }
 
-/** `POST /api/connect`: applies one change and answers the bot's new state. */
+/** `ConnectedApps`: applies one change and answers the bot's new state. */
 export async function changeConnect(
   key: string,
   botId: number,
@@ -217,7 +217,7 @@ export async function changeConnect(
 ): Promise<ConnectState> {
   return connectPost(
     key,
-    "/api/connect",
+    RpcMethod.CONNECTED_APPS,
     { ...change, bot_id: botId },
     readState,
   );

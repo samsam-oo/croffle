@@ -17,6 +17,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             ".croffle.v1.RpcUpload",
             ".croffle.v1.RpcChunk",
             ".croffle.v1.RpcData",
+            ".croffle.v1.RpcInvoke",
+            ".croffle.v1.RpcReply",
+            ".croffle.v1.RpcValue",
+            ".croffle.v1.RpcField",
+            ".croffle.v1.RpcMediaOpen",
         ])
         .compile_protos(
             &[

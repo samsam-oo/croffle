@@ -3,8 +3,10 @@ import { act, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { subscribeInboxNotifications } from "../../liveNotifications";
 import type { Engine } from "../connection";
+import { changed } from "../connection/changes";
 import { load, type Item } from "./api";
 import { useInbox } from "./useInbox";
 
@@ -77,6 +79,12 @@ async function tick(ms = 0) {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
+}
+
+async function invalidateInbox() {
+  await tick();
+  changed(key, [RpcMethod.INBOX_GET]);
+  await tick();
 }
 
 beforeEach(() => {
@@ -197,7 +205,7 @@ describe("Inbox", () => {
     const unsubscribe = subscribeInboxNotifications(alert);
     try {
       const { result } = renderHook(() => useInbox(engine, "chat:12"));
-      await tick(15_000);
+      await invalidateInbox();
       expect(result.current.items).toEqual([request, earlier]);
       expect(alert).toHaveBeenCalledExactlyOnceWith(key, request.id, null);
     } finally {
@@ -260,7 +268,7 @@ describe("Inbox", () => {
     expect(result.current.items.at(-1)?.pending).toBe(true);
   });
 
-  it("reads the chat open beside the list, keeps new items quiet and checks for them often", async () => {
+  it("reads the chat beside the list and keeps pushed items quiet", async () => {
     const alert = vi.fn();
     const unsubscribe = subscribeInboxNotifications(alert);
     const writes: unknown[] = [];
@@ -280,12 +288,12 @@ describe("Inbox", () => {
       expect(writes).toEqual([{ read: [reply.id] }]);
       items = [approval, { ...reply, read: true, unread: 0 }, mention];
       const before = fetch.mock.calls.length;
-      await tick(3_000);
+      await invalidateInbox();
       expect(fetch.mock.calls.length).toBeGreaterThan(before);
       expect(alert).not.toHaveBeenCalled();
       rerender({ listed: false });
       items = [{ ...mention, id: "mention:2" }, ...items];
-      await tick(15_000);
+      await invalidateInbox();
       expect(alert).toHaveBeenCalledExactlyOnceWith(
         key,
         "mention:2",
@@ -375,7 +383,7 @@ describe("Inbox", () => {
       .mockResolvedValueOnce(response([failure, reply]));
     try {
       const { result } = renderHook(() => useInbox(engine, "chat:12"));
-      await tick(15_000);
+      await invalidateInbox();
       expect(result.current.items).toEqual([failure, reply]);
       expect(alert).toHaveBeenCalledExactlyOnceWith(key, failure.id, "chat:12");
       expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual([
@@ -419,7 +427,7 @@ describe("Inbox", () => {
       await tick(1000);
       expect(alert).toHaveBeenCalledExactlyOnceWith(key, failure.id, "chat:12");
       const snapshot = result.current.items;
-      await tick(15_000);
+      await invalidateInbox();
       expect(
         new Headers(fetch.mock.calls[2]?.[1].headers).get("If-None-Match"),
       ).toBe('"new"');

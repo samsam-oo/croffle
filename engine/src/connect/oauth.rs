@@ -14,7 +14,7 @@
 //!   refused request gets a page instead. A redirect URI on a loopback IP
 //!   address may name another port than the registered one (RFC 8252,
 //!   section 7.3); the code is then bound to the URI of the request.
-//! - `POST /api/connect/consent` is for paired devices only.
+//! - App RPC ConnectedAppConsent is for paired devices only.
 //!   `{"op":"inspect","request":"…"}` answers `{"client_name":"…",
 //!   "redirect_uri":"…","bots":[{"id":n,"name":"…"}],"scopes":["…"]}`.
 //!   `{"op":"allow","request":"…","bot_id":n,"scopes":["…"]}` (a subset of
@@ -372,7 +372,7 @@ async fn begin(
     Ok(hex::encode(request))
 }
 
-/// One step of `POST /api/connect/consent`.
+/// One step of ConnectedAppConsent.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Consent {
@@ -432,8 +432,8 @@ impl Pending {
     }
 }
 
-/// `POST /api/connect/consent`.
-pub(super) async fn consent(
+/// Paired-device ConnectedAppConsent domain operation.
+pub(crate) async fn consent(
     State(state): State<AppState>,
     Extension(client): Extension<ClientAddr>,
     request: Request,
@@ -799,6 +799,9 @@ async fn exchange(
     }
     if let Some(grant) = code.grant_id {
         revoke(tx, grant).await?;
+        state
+            .changes
+            .publish(croffle_proto::v1::RpcMethod::ConnectedApps);
         return Err(refuse("invalid_grant"));
     }
     if !code.live {
@@ -831,6 +834,9 @@ async fn exchange(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    state
+        .changes
+        .publish(croffle_proto::v1::RpcMethod::ConnectedApps);
     Ok((tokens, code.scopes))
 }
 
@@ -883,6 +889,7 @@ async fn refresh(
     }
     if current.refresh_hash != refresh_hash {
         revoke(tx, current.id).await?;
+        crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
         return Err(refuse("invalid_grant"));
     }
     if !current.live {
@@ -902,6 +909,7 @@ async fn refresh(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
     Ok((tokens, current.scopes))
 }
 

@@ -498,6 +498,11 @@ impl Auth {
             (None, Kind::Node) => self.redeem_linked(hash, &digest(&key), ip).await?,
             (None, Kind::Device) => return Err(Fault::Unauthorized),
         };
+        crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::DevicesList);
+        if kind == Kind::Node {
+            crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::NodesList);
+            crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::LinkedNodeGet);
+        }
         Ok(Credentials {
             id,
             key: hex::encode(key),
@@ -592,26 +597,63 @@ impl Auth {
         from: impl Into<Contact>,
         hostname: Option<&str>,
     ) -> Result<(), Fault> {
-        let Contact { ip, client } = from.into();
-        let updated = sqlx::query(
-            "UPDATE croffle.devices \
-             SET last_ip = CAST($2::text AS inet), \
-                 client = CASE WHEN kind = 'device' THEN $3::text END, \
-                 hostname = CASE WHEN kind = 'node' THEN $4::text END, \
-                 last_connected_at = now() \
-             WHERE id = $1",
+        self.record_connection(device_id, from.into(), hostname, false)
+            .await
+            .map(drop)
+    }
+
+    /// Records metadata before RPC Ready when the row is immediately writable.
+    /// A secure operation may hold a device share lock until its value reaches
+    /// a node; that must not prevent a fresh connection from requesting a lock
+    /// or revocation. `false` defers metadata only, never authentication.
+    pub(crate) async fn try_connected(
+        &self,
+        device_id: i64,
+        from: impl Into<Contact>,
+        hostname: Option<&str>,
+    ) -> Result<bool, Fault> {
+        self.record_connection(device_id, from.into(), hostname, true)
+            .await
+    }
+
+    async fn record_connection(
+        &self,
+        device_id: i64,
+        from: Contact,
+        hostname: Option<&str>,
+        skip_locked: bool,
+    ) -> Result<bool, Fault> {
+        let Contact { ip, client } = from;
+        let (updated, present): (bool, bool) = sqlx::query_as(
+            "WITH candidate AS MATERIALIZED ( \
+                 SELECT id FROM croffle.devices WHERE id = $1 AND $5 \
+                 FOR NO KEY UPDATE SKIP LOCKED \
+             ), updated AS ( \
+                 UPDATE croffle.devices \
+                 SET last_ip = CAST($2::text AS inet), \
+                     client = CASE WHEN kind = 'device' THEN $3::text END, \
+                     hostname = CASE WHEN kind = 'node' THEN $4::text END, \
+                     last_connected_at = now() \
+                 WHERE id = $1 AND (NOT $5 OR id IN (SELECT id FROM candidate)) \
+                 RETURNING id \
+             ) \
+             SELECT EXISTS (SELECT 1 FROM updated), \
+                    EXISTS (SELECT 1 FROM croffle.devices WHERE id = $1)",
         )
         .bind(device_id)
         .bind(ip.to_canonical().to_string())
         .bind(client.map(|client| client.to_string()))
         .bind(hostname)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        if updated == 0 {
+        .bind(skip_locked)
+        .fetch_one(&self.pool)
+        .await?;
+        if !updated && (!skip_locked || !present) {
             return Err(Fault::Unauthorized);
         }
-        Ok(())
+        if updated {
+            crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::DevicesList);
+        }
+        Ok(updated)
     }
 
     /// Revokes a device or node for good, by the operator or from the app
@@ -649,7 +691,12 @@ impl Auth {
             events::append_in(&mut tx, device_id, schedule::changed()).await?;
         }
         tx.commit().await?;
-        if known { Ok(()) } else { Err(Fault::Invalid) }
+        if known {
+            crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::DeviceRevoke);
+            Ok(())
+        } else {
+            Err(Fault::Invalid)
+        }
     }
 
     /// Every active device and node, oldest first, for the operator and

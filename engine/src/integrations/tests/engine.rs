@@ -1,7 +1,7 @@
-//! The engine under test: a database of its own, the real HTTP application
+//! The engine under test: a database of its own, the real RPC application
 //! on loopback, two paired devices, and a mock [`Composio`].
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Mutex;
@@ -9,9 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::db::PgPool;
 use axum::Router;
-use croffle_proto::v1;
-use reqwest::Method;
-use reqwest::header::{AUTHORIZATION, HOST, ORIGIN};
+use croffle_proto::v1::{self, RpcInvoke, RpcMethod};
 use serde_json::{Value, json};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
@@ -24,12 +22,11 @@ use crate::auth::{Auth, Credentials, Kind};
 use crate::config::ApprovalMode;
 use crate::http::{AppState, router};
 use crate::ingress::IngressPolicy;
-use crate::{Fault, db, outbound, secrets, server, test_database};
+use crate::{Fault, db, secrets, server, test_database};
 
 /// Longest wait for a state change or a tool call.
 pub(super) const WAIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
-const INTEGRATIONS: &str = "/api/integrations";
 /// `Host` of the engine reached over plain HTTP on another host than
 /// loopback.
 const LAN: &str = "croffle.example:8080";
@@ -91,14 +88,13 @@ pub(super) async fn pair(pool: &PgPool) -> Credentials {
         .expect("pair a device")
 }
 
-/// Serves `app` on a loopback port until the test ends; answers its base
-/// URL.
-async fn serve(app: Router) -> String {
+/// Serves `app` on a loopback port until the test ends.
+async fn serve(app: Router) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let addr = listener.local_addr().expect("address");
     let policy = IngressPolicy::default();
     tokio::spawn(server::serve(listener, app, policy, std::future::pending()));
-    base
+    addr
 }
 
 /// A bot's running turn.
@@ -134,9 +130,8 @@ pub(super) struct Engine {
     pub(super) device: Credentials,
     pub(super) other: Credentials,
     database: Database,
-    base: String,
+    addr: SocketAddr,
     composio_base: String,
-    http: reqwest::Client,
     /// Every API answer so far.
     answers: Mutex<Vec<String>>,
 }
@@ -159,14 +154,13 @@ impl Engine {
         let state = AppState::new(database.pool.clone());
         let composio = Composio::default();
         Self {
-            base: serve(router(state.clone())).await,
-            composio_base: serve(composio.router()).await,
+            addr: serve(router(state.clone())).await,
+            composio_base: format!("http://{}", serve(composio.router()).await),
             composio,
             state,
             device,
             other,
             database,
-            http: outbound::client().expect("HTTP client"),
             answers: Mutex::default(),
         }
     }
@@ -201,25 +195,24 @@ impl Engine {
         .expect("sessions are deleted in time");
     }
 
-    // The HTTP API, as the app uses it.
+    // Typed RPC, as the app uses it.
 
-    /// `GET path`, or `POST` with `body`, with device key `key` under the
-    /// `Host` name `host`; answers the status and JSON body.
+    /// Reads the integrations, or applies `body`, authenticated as `key`
+    /// after a real upgrade under the `Host` name `host`.
     pub(super) async fn request(
         &self,
         key: &str,
         host: &str,
-        path: &str,
         body: Option<&Value>,
     ) -> (u16, Value) {
-        self.send(key, host, None, path, body).await
+        self.send(key, host, None, body).await
     }
 
     /// Reads the integrations, or posts the change `op`, at the engine's
     /// [`LAN`] host as a page of `origin` does; answers the status and JSON
     /// body.
     pub(super) async fn page(&self, key: &str, origin: &str, op: Option<&Value>) -> (u16, Value) {
-        self.send(key, LAN, Some(origin), INTEGRATIONS, op).await
+        self.send(key, LAN, Some(origin), op).await
     }
 
     async fn send(
@@ -227,40 +220,41 @@ impl Engine {
         key: &str,
         host: &str,
         origin: Option<&str>,
-        path: &str,
         body: Option<&Value>,
     ) -> (u16, Value) {
         let method = if body.is_some() {
-            Method::POST
+            RpcMethod::IntegrationsChange
         } else {
-            Method::GET
+            RpcMethod::IntegrationsGet
         };
-        let mut request = self
-            .http
-            .request(method, format!("{}{path}", self.base))
-            .header(HOST, host)
-            .header(AUTHORIZATION, format!("Bearer {key}"));
+        let mut headers = vec![("host", host)];
         if let Some(origin) = origin {
-            request = request.header(ORIGIN, origin);
+            headers.push(("origin", origin));
         }
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        let response = request.send().await.expect("an answer");
-        let status = response.status().as_u16();
-        let text = response.text().await.expect("a body");
-        let answer = serde_json::from_str(&text).expect("a JSON body");
-        self.answers.lock().expect("answers").push(text);
-        (status, answer)
+        let response = crate::rpc::testing::invoke_with(
+            self.addr,
+            key,
+            RpcInvoke {
+                method: method as i32,
+                ..RpcInvoke::default()
+            },
+            body,
+            &headers,
+        )
+        .await;
+        self.answers
+            .lock()
+            .expect("answers")
+            .push(response.body.to_string());
+        (response.status, response.body)
     }
 
-    async fn as_device(&self, path: &str, body: Option<&Value>) -> (u16, Value) {
-        self.request(&self.device.key, "localhost", path, body)
-            .await
+    async fn as_device(&self, body: Option<&Value>) -> (u16, Value) {
+        self.request(&self.device.key, "localhost", body).await
     }
 
     pub(super) async fn overview(&self) -> Value {
-        let (status, overview) = self.as_device(INTEGRATIONS, None).await;
+        let (status, overview) = self.as_device(None).await;
         assert_eq!(status, 200, "{overview}");
         overview
     }
@@ -275,14 +269,14 @@ impl Engine {
 
     /// Applies the change `op`; answers its answer.
     pub(super) async fn change(&self, op: Value) -> Value {
-        let (status, answer) = self.as_device(INTEGRATIONS, Some(&op)).await;
+        let (status, answer) = self.as_device(Some(&op)).await;
         assert_eq!(status, 200, "{} {answer}", op["op"]);
         answer
     }
 
     /// The status of the refused change `op`.
     pub(super) async fn refused(&self, op: Value) -> u16 {
-        let (status, answer) = self.as_device(INTEGRATIONS, Some(&op)).await;
+        let (status, answer) = self.as_device(Some(&op)).await;
         assert!(answer["error"].is_string(), "{} {answer}", op["op"]);
         status
     }

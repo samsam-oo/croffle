@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use croffle_engine::ai::Ai;
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
@@ -12,11 +13,13 @@ use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::rpc::PROTOCOL;
 use croffle_proto::v1::rpc_frame::Payload;
-use croffle_proto::v1::{self, Envelope, RpcFrame, envelope};
+use croffle_proto::v1::rpc_value::Kind as ValueKind;
+use croffle_proto::v1::{self, RpcFrame, envelope};
 use croffle_proto::{
-    MAX_RPC_BYTES, RPC_CHUNK_BYTES, decode_envelope, decode_rpc, encode_envelope, encode_rpc,
+    MAX_RPC_BYTES, RPC_CHUNK_BYTES, decode_rpc, decode_value, encode_rpc, encode_value,
 };
 use futures_util::{SinkExt, StreamExt};
+use prost::Message as _;
 use serde_json::json;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -198,11 +201,26 @@ impl Client {
         .await;
     }
 
+    /// Exercise server-side rejection without the client codec rejecting first.
+    async fn unchecked(&mut self, frame: RpcFrame) {
+        self.raw(Message::Binary(frame.encode_to_vec().into()))
+            .await;
+    }
+
     async fn raw(&mut self, message: Message) {
         self.0.send(message).await.expect("send frame");
     }
 
     async fn next(&mut self) -> RpcFrame {
+        loop {
+            let response = self.wire_next().await;
+            if !matches!(response.payload, Some(Payload::Changed(_))) {
+                return response;
+            }
+        }
+    }
+
+    async fn wire_next(&mut self) -> RpcFrame {
         loop {
             match tokio::time::timeout(WAIT, self.0.next())
                 .await
@@ -257,17 +275,37 @@ impl Client {
         self.send(id, 0, Payload::Cancel(v1::RpcCancel {})).await;
     }
 
-    async fn subscribed(&mut self, id: u32) -> (Vec<v1::Event>, i64) {
+    async fn snapshot(&mut self, id: u32) -> (Vec<v1::Event>, v1::RpcSubscribed) {
         let mut events = Vec::new();
         loop {
-            let response = self.next().await;
+            let response = self.wire_next().await;
             assert_eq!((response.id, response.timeout_ms), (id, 0));
             match response.payload.expect("payload") {
                 Payload::Event(event) => events.push(event),
-                Payload::Subscribed(ready) => return (events, ready.through),
+                Payload::Subscribed(subscribed) => {
+                    let ready = subscribed
+                        .ready
+                        .as_ref()
+                        .expect("subscription capabilities");
+                    assert_eq!(ready.cursor, subscribed.through);
+                    assert!(ready.device_id > 0);
+                    assert!(
+                        ready.chat_account_override
+                            && ready.chat_images
+                            && ready.chat_files
+                            && ready.chat_replies
+                            && ready.chat_branches
+                    );
+                    return (events, subscribed);
+                }
                 _ => panic!("unexpected subscription response"),
             }
         }
+    }
+
+    async fn subscribed(&mut self, id: u32) -> (Vec<v1::Event>, i64) {
+        let (events, subscribed) = self.snapshot(id).await;
+        (events, subscribed.through)
     }
 
     async fn event(&mut self, id: u32) -> v1::Event {
@@ -310,12 +348,86 @@ impl Client {
         }
     }
 
+    async fn invoke(
+        &mut self,
+        id: u32,
+        method: v1::RpcMethod,
+        body: Option<&serde_json::Value>,
+    ) -> v1::RpcReply {
+        let mut data = body.map_or_else(Vec::new, |body| {
+            encode_value(body.to_string().as_bytes()).expect("structured arguments")
+        });
+        let size = u32::try_from(data.len()).expect("argument length");
+        let inline = data.len() <= RPC_CHUNK_BYTES;
+        self.send(
+            id,
+            CALL_MS,
+            Payload::Invoke(v1::RpcInvoke {
+                method: method as i32,
+                size,
+                data: if inline {
+                    std::mem::take(&mut data)
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            }),
+        )
+        .await;
+        if !inline {
+            self.chunks(id, &data).await;
+        }
+        self.reply(id).await
+    }
+
+    async fn reply(&mut self, id: u32) -> v1::RpcReply {
+        let first = self.wire_next().await;
+        assert_eq!((first.id, first.timeout_ms), (id, 0));
+        let Some(Payload::Reply(mut reply)) = first.payload else {
+            panic!("expected domain reply: {first:?}");
+        };
+        assert_eq!(reply.offset, 0);
+        let size = reply.size as usize;
+        assert_eq!(reply.data.len(), size.min(RPC_CHUNK_BYTES));
+        while reply.data.len() < size {
+            let frame = self.wire_next().await;
+            assert_eq!((frame.id, frame.timeout_ms), (id, 0));
+            let Some(Payload::Reply(part)) = frame.payload else {
+                panic!("expected continuation: {frame:?}");
+            };
+            assert_eq!(part.offset as usize, reply.data.len());
+            assert_eq!(part.size, reply.size);
+            assert_eq!(
+                (
+                    &part.status,
+                    &part.etag,
+                    &part.browser,
+                    &part.mime,
+                    &part.cookie
+                ),
+                (
+                    &reply.status,
+                    &reply.etag,
+                    &reply.browser,
+                    &reply.mime,
+                    &reply.cookie
+                )
+            );
+            assert_eq!(
+                part.data.len(),
+                (size - reply.data.len()).min(RPC_CHUNK_BYTES)
+            );
+            reply.data.extend(part.data);
+        }
+        reply
+    }
+
     async fn close(mut self) {
         self.0.close(None).await.expect("close socket");
     }
 }
 
-/// Attach through the existing chat transport, not by manufacturing file rows.
+/// Attach through the typed chat action, not by manufacturing file rows.
 async fn attach(
     device: &Device,
     session: i64,
@@ -323,44 +435,16 @@ async fn attach(
     files: &[String],
     expected_error: Option<&str>,
 ) -> Option<i64> {
-    let mut ws = handshake(
-        device.addr,
-        "/ws",
-        &[("sec-websocket-protocol", croffle_engine::socket::PROTOCOL)],
-    )
-    .await
-    .expect("chat upgrade");
-    for payload in [
-        envelope::Payload::Authenticate(v1::Authenticate {
-            key: device.key.clone(),
-            cursor: 0,
-        }),
-        envelope::Payload::SendChat(v1::SendChat {
-            session_id: session,
-            text: text.to_owned(),
-            file_ids: files.to_vec(),
-            ..Default::default()
-        }),
-    ] {
-        if matches!(payload, envelope::Payload::SendChat(_)) {
-            loop {
-                if matches!(chat_next(&mut ws).await, envelope::Payload::Ready(_)) {
-                    break;
-                }
-            }
-        }
-        ws.send(Message::Binary(
-            encode_envelope(&Envelope {
-                payload: Some(payload),
-            })
-            .expect("chat frame")
-            .into(),
-        ))
-        .await
-        .expect("send chat");
-    }
+    let (mut log, _, _) = support::log::Client::connect(device.addr, &device.key, 0).await;
+    log.send(envelope::Payload::SendChat(v1::SendChat {
+        session_id: session,
+        text: text.to_owned(),
+        file_ids: files.to_vec(),
+        ..Default::default()
+    }))
+    .await;
     let cursor = loop {
-        match chat_next(&mut ws).await {
+        match log.next().await {
             envelope::Payload::Event(event) if event.kind == "user" && event.text == text => {
                 assert_eq!(expected_error, None, "attachment unexpectedly accepted");
                 assert_eq!(
@@ -377,28 +461,734 @@ async fn attach(
             other => panic!("chat response: {other:?}"),
         }
     };
-    ws.close(None).await.expect("close chat");
+    log.close().await;
     cursor
 }
 
-async fn chat_next(ws: &mut Ws) -> envelope::Payload {
-    loop {
-        match tokio::time::timeout(WAIT, ws.next())
-            .await
-            .expect("chat response in time")
-            .expect("chat open")
-            .expect("valid chat socket")
-        {
-            Message::Binary(bytes) => {
-                return decode_envelope(&bytes)
-                    .expect("chat envelope")
-                    .payload
-                    .expect("chat payload");
-            }
-            Message::Ping(bytes) => ws.send(Message::Pong(bytes)).await.expect("pong"),
-            other => panic!("chat binary expected: {other:?}"),
+fn value(reply: &v1::RpcReply) -> serde_json::Value {
+    serde_json::from_slice(&decode_value(&reply.data).expect("structured result"))
+        .expect("result JSON")
+}
+
+#[tokio::test]
+async fn rpc_domain_invokes_keep_workspace_authority_and_validate_structured_arguments() {
+    let (harness, _home) = accounts::start().await;
+    let alice = Device::owner(&harness).await;
+    let bob = alice.invite("bob").await;
+    alice.bot("Alice private bot").await;
+    bob.bot("Bob private bot").await;
+    // Upgrade headers are not a second source of workspace authority.
+    let bearer = format!("Bearer {}", alice.key);
+    let ws = handshake(
+        bob.addr,
+        "/rpc",
+        &[
+            ("sec-websocket-protocol", PROTOCOL),
+            ("authorization", &bearer),
+        ],
+    )
+    .await
+    .expect("upgrade");
+    let mut client = Client(ws);
+    client.send(0, 0, auth(&bob.key)).await;
+    assert_eq!(
+        client.next().await,
+        frame(
+            0,
+            0,
+            Payload::Ready(v1::RpcReady {
+                device_id: bob.number
+            })
+        )
+    );
+    let listed = client.invoke(1, v1::RpcMethod::BotsList, None).await;
+    assert_eq!(listed.status, 200);
+    let listed = value(&listed).to_string();
+    assert!(listed.contains("Bob private bot"));
+    assert!(!listed.contains("Alice private bot"));
+
+    // Valid protobuf values still need the domain's closed request schema.
+    for (id, body) in [
+        (2, json!([])),
+        (3, json!({"name":7})),
+        (
+            4,
+            json!({"name":"No extra authority", "device":alice.number}),
+        ),
+    ] {
+        let reply = client
+            .invoke(id, v1::RpcMethod::BotCreate, Some(&body))
+            .await;
+        assert_eq!(reply.status, 400);
+        assert_eq!(value(&reply), json!({"error":"invalid"}));
+    }
+    // Canonical frames cannot make invalid structured values valid arguments.
+    let field = v1::RpcField {
+        name: "name".to_owned(),
+        value: Some(v1::RpcValue {
+            kind: Some(ValueKind::Text("Duplicate".to_owned())),
+        }),
+    };
+    let mut unknown = encode_value(br#"{"name":"Unknown wire field"}"#).expect("arguments");
+    unknown.extend_from_slice(&[0xf8, 0x07, 0]);
+    let mut deep = v1::RpcValue {
+        kind: Some(ValueKind::NullValue(true)),
+    };
+    for _ in 0..70 {
+        deep = v1::RpcValue {
+            kind: Some(ValueKind::Array(v1::RpcArray { items: vec![deep] })),
+        };
+    }
+    let mut id = 5;
+    for data in [
+        vec![0],
+        v1::RpcValue {
+            kind: Some(ValueKind::NullValue(false)),
+        }
+        .encode_to_vec(),
+        v1::RpcValue {
+            kind: Some(ValueKind::Integer(0)),
+        }
+        .encode_to_vec(),
+        v1::RpcValue {
+            kind: Some(ValueKind::Real(f64::INFINITY)),
+        }
+        .encode_to_vec(),
+        v1::RpcValue {
+            kind: Some(ValueKind::Object(v1::RpcObject {
+                fields: vec![field.clone(), field],
+            })),
+        }
+        .encode_to_vec(),
+        deep.encode_to_vec(),
+        unknown,
+    ] {
+        client
+            .send(
+                id,
+                CALL_MS,
+                Payload::Invoke(v1::RpcInvoke {
+                    method: v1::RpcMethod::BotCreate as i32,
+                    size: u32::try_from(data.len()).expect("argument length"),
+                    data,
+                    ..Default::default()
+                }),
+            )
+            .await;
+        client.error(id, "invalid").await;
+        id += 1;
+    }
+    // Query-bearing methods take only their allowlisted string-valued record.
+    for body in [
+        json!({"session_id":1}),
+        json!({"path":"/api/bots"}),
+        json!("session_id=1"),
+    ] {
+        let data = encode_value(body.to_string().as_bytes()).expect("query arguments");
+        client
+            .send(
+                id,
+                CALL_MS,
+                Payload::Invoke(v1::RpcInvoke {
+                    method: v1::RpcMethod::JobsList as i32,
+                    size: u32::try_from(data.len()).expect("query length"),
+                    data,
+                    ..Default::default()
+                }),
+            )
+            .await;
+        client.error(id, "invalid").await;
+        id += 1;
+    }
+    for meta in [
+        v1::RpcInvoke {
+            method: v1::RpcMethod::BotsList as i32,
+            target: 1,
+            ..Default::default()
+        },
+        v1::RpcInvoke {
+            method: v1::RpcMethod::TelemetryGet as i32,
+            scopes: 31,
+            ..Default::default()
+        },
+        v1::RpcInvoke {
+            method: v1::RpcMethod::BotsList as i32,
+            size: 2,
+            data: vec![8, 1],
+            ..Default::default()
+        },
+    ] {
+        client.send(id, CALL_MS, Payload::Invoke(meta)).await;
+        client.error(id, "invalid").await;
+        id += 1;
+    }
+    let unchanged = client.invoke(id, v1::RpcMethod::BotsList, None).await;
+    assert_eq!(unchanged.status, 200);
+    assert_eq!(value(&unchanged).to_string(), listed);
+    id += 1;
+    let created = client
+        .invoke(
+            id,
+            v1::RpcMethod::BotCreate,
+            Some(&json!({"name":"Created by authenticated Bob"})),
+        )
+        .await;
+    assert_eq!(created.status, 201);
+    let session = value(&created)["session_id"]
+        .as_i64()
+        .expect("created chat");
+    let creator: i64 = sqlx::query_scalar(
+        "SELECT b.created_by FROM croffle.bots b JOIN croffle.sessions s ON s.bot_id = b.id WHERE s.id = $1",
+    ).bind(session).fetch_one(&harness.pool.workspace(&bob.user)).await.expect("acting device");
+    assert_eq!(creator, bob.number);
+    id += 1;
+    let inbox = client.invoke(id, v1::RpcMethod::InboxGet, None).await;
+    assert_eq!(inbox.status, 200);
+    assert!(!inbox.etag.is_empty());
+    id += 1;
+    client
+        .send(
+            id,
+            CALL_MS,
+            Payload::Invoke(v1::RpcInvoke {
+                method: v1::RpcMethod::InboxGet as i32,
+                etag: inbox.etag.clone(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    let unchanged = client.reply(id).await;
+    assert_eq!(unchanged.status, 304);
+    assert_eq!(unchanged.etag, inbox.etag);
+    assert_eq!(unchanged.size, 0);
+    assert!(unchanged.data.is_empty());
+    client.close().await;
+    accounts::finish(harness).await;
+}
+
+#[tokio::test]
+async fn rpc_domain_large_arguments_and_replies_obey_credit_offsets_and_metadata() {
+    let env = Env::start().await;
+    let device = Device::owner(&env.harness).await;
+    let (_, bot) = env.chat(&device, "Large documents").await;
+    let mut client = Client::connect(&device).await;
+    let content = "document line\n".repeat(4500);
+    let metadata = json!({
+        "signed":i64::MIN, "unsigned":u64::MAX, "above_safe":9_007_199_254_740_993_u64,
+        "nested":[null, true, -1, "한글"]
+    });
+    let body = json!({"bot_id":bot, "op":"create", "title":"Credited document", "content":content, "metadata":metadata});
+    let encoded = encode_value(body.to_string().as_bytes()).expect("arguments");
+    assert!(encoded.len() > RPC_CHUNK_BYTES);
+    let reply = client
+        .invoke(1, v1::RpcMethod::Documents, Some(&body))
+        .await;
+    assert_eq!(reply.status, 200);
+    assert!(reply.size as usize > RPC_CHUNK_BYTES);
+    let created = value(&reply);
+    assert_eq!(created["content"], content);
+    assert_eq!(created["metadata"], metadata);
+    let read = client
+        .invoke(
+            2,
+            v1::RpcMethod::Documents,
+            Some(&json!({"bot_id":bot,"op":"read","id":created["id"]})),
+        )
+        .await;
+    assert_eq!(read.status, 200);
+    assert_eq!(value(&read)["content"], content);
+    assert_eq!(value(&read)["metadata"], metadata);
+
+    // Credit permits exactly the requested offset and length, including the final range.
+    for (id, offset, length) in [
+        (3, 1, RPC_CHUNK_BYTES),
+        (4, 0, RPC_CHUNK_BYTES - 1),
+        (5, 0, RPC_CHUNK_BYTES + 1),
+    ] {
+        client
+            .send(
+                id,
+                CALL_MS,
+                Payload::Invoke(v1::RpcInvoke {
+                    method: v1::RpcMethod::Documents as i32,
+                    size: u32::try_from(encoded.len()).expect("size"),
+                    ..Default::default()
+                }),
+            )
+            .await;
+        assert_eq!(
+            client.next().await,
+            frame(id, 0, Payload::Credit(v1::RpcCredit { offset: 0 }))
+        );
+        client
+            .send(
+                id,
+                0,
+                Payload::Chunk(v1::RpcChunk {
+                    offset,
+                    data: encoded[..length].to_vec(),
+                }),
+            )
+            .await;
+        client.error(id, "invalid").await;
+    }
+    for id in 6..=7 {
+        client
+            .send(
+                id,
+                CALL_MS,
+                Payload::Invoke(v1::RpcInvoke {
+                    method: v1::RpcMethod::Documents as i32,
+                    size: u32::try_from(encoded.len()).expect("size"),
+                    ..Default::default()
+                }),
+            )
+            .await;
+        assert_eq!(
+            client.next().await,
+            frame(id, 0, Payload::Credit(v1::RpcCredit { offset: 0 }))
+        );
+        client
+            .send(
+                id,
+                0,
+                Payload::Chunk(v1::RpcChunk {
+                    offset: 0,
+                    data: encoded[..RPC_CHUNK_BYTES].to_vec(),
+                }),
+            )
+            .await;
+        assert_eq!(
+            client.next().await,
+            frame(
+                id,
+                0,
+                Payload::Credit(v1::RpcCredit {
+                    offset: u32::try_from(RPC_CHUNK_BYTES).expect("offset"),
+                })
+            )
+        );
+        if id == 6 {
+            client
+                .send(
+                    id,
+                    0,
+                    Payload::Chunk(v1::RpcChunk {
+                        offset: u32::try_from(RPC_CHUNK_BYTES).expect("offset"),
+                        data: encoded[RPC_CHUNK_BYTES..encoded.len() - 1].to_vec(),
+                    }),
+                )
+                .await;
+            client.error(id, "invalid").await;
+        } else {
+            client.cancel(id).await;
+            client.barrier(40).await;
         }
     }
+    client
+        .send(
+            8,
+            100,
+            Payload::Invoke(v1::RpcInvoke {
+                method: v1::RpcMethod::Documents as i32,
+                size: u32::try_from(encoded.len()).expect("size"),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert_eq!(
+        client.next().await,
+        frame(8, 0, Payload::Credit(v1::RpcCredit { offset: 0 }))
+    );
+    client.error(8, "timeout").await;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.documents WHERE title = 'Credited document'",
+    )
+    .fetch_one(&env.harness.pool)
+    .await
+    .expect("document count");
+    assert_eq!(count, 1, "incomplete invokes never create a document");
+    client.close().await;
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn rpc_watch_invalidations_are_subscription_scoped_and_do_not_cross_workspaces() {
+    let (harness, _home) = accounts::start().await;
+    let alice = Device::owner(&harness).await;
+    let bob = alice.invite("bob").await;
+    let mut a = Client::connect(&alice).await;
+    let mut b = Client::connect(&bob).await;
+    let mut writer = Client::connect(&alice).await;
+    for client in [&mut a, &mut b] {
+        client
+            .send(
+                1,
+                CALL_MS,
+                Payload::Subscribe(v1::RpcSubscribe {
+                    after: 0,
+                    recent: true,
+                }),
+            )
+            .await;
+        client.subscribed(1).await;
+    }
+    // Refreshing a resource must not invalidate it and start a refresh loop.
+    let listed = writer.invoke(1, v1::RpcMethod::BotsList, None).await;
+    assert_eq!(listed.status, 200);
+    assert_eq!(value(&listed), json!([]));
+    for client in [&mut a, &mut b] {
+        client
+            .send(0, 0, Payload::Ping(v1::Ping { nonce: 53 }))
+            .await;
+        assert_eq!(
+            client.wire_next().await,
+            frame(0, 0, Payload::Ping(v1::Ping { nonce: 53 }))
+        );
+    }
+    // A mutation returns its own correlated reply; invalidations only use the live subscription ID.
+    let created = writer
+        .invoke(
+            2,
+            v1::RpcMethod::BotCreate,
+            Some(&json!({"name":"Only Alice sees this"})),
+        )
+        .await;
+    assert_eq!(created.status, 201);
+    writer
+        .send(0, 0, Payload::Ping(v1::Ping { nonce: 54 }))
+        .await;
+    assert_eq!(
+        writer.wire_next().await,
+        frame(0, 0, Payload::Ping(v1::Ping { nonce: 54 }))
+    );
+    loop {
+        let frame = a.wire_next().await;
+        assert_eq!(frame.id, 1);
+        match frame.payload.expect("payload") {
+            Payload::Changed(changed)
+                if changed.methods.contains(&(v1::RpcMethod::BotsList as i32)) =>
+            {
+                assert!(!changed.methods.contains(&(v1::RpcMethod::BotCreate as i32)));
+                break;
+            }
+            Payload::Changed(_) | Payload::Event(_) => {}
+            other => panic!("unexpected subscription payload: {other:?}"),
+        }
+    }
+    b.send(0, 0, Payload::Ping(v1::Ping { nonce: 55 })).await;
+    assert_eq!(
+        b.wire_next().await,
+        frame(0, 0, Payload::Ping(v1::Ping { nonce: 55 }))
+    );
+    a.cancel(1).await;
+    a.send(0, 0, Payload::Ping(v1::Ping { nonce: 56 })).await;
+    loop {
+        let pending = a.wire_next().await;
+        match pending.payload.as_ref().expect("payload") {
+            Payload::Event(_) | Payload::Changed(_) if pending.id == 1 => {}
+            Payload::Ping(v1::Ping { nonce: 56 }) => {
+                assert_eq!(pending.id, 0);
+                break;
+            }
+            other => panic!("unexpected cancellation barrier: {other:?}"),
+        }
+    }
+    let created = writer
+        .invoke(
+            3,
+            v1::RpcMethod::BotCreate,
+            Some(&json!({"name":"No cancelled watcher"})),
+        )
+        .await;
+    assert_eq!(created.status, 201);
+    a.send(0, 0, Payload::Ping(v1::Ping { nonce: 57 })).await;
+    assert_eq!(
+        a.wire_next().await,
+        frame(0, 0, Payload::Ping(v1::Ping { nonce: 57 }))
+    );
+    let listed = a.invoke(2, v1::RpcMethod::BotsList, None).await;
+    assert_eq!(listed.status, 200);
+    assert!(value(&listed).to_string().contains("No cancelled watcher"));
+    a.close().await;
+    b.close().await;
+    writer.close().await;
+    accounts::finish(harness).await;
+}
+
+#[tokio::test]
+async fn rpc_default_browser_availability_pushes_nodes_list_changes() {
+    let db = TestDb::migrated().await;
+    let pool = db.pool().await;
+    let browser = support::BrowserHome::default();
+    let home = tempfile::tempdir().expect("AI home");
+    let state = AppState::with_nodes(
+        pool.clone(),
+        Ai::new(home.path().to_path_buf()),
+        browser.hub(),
+    );
+    let server = TestServer::serve(http::router(state), IngressPolicy::default()).await;
+    let harness = Harness { db, pool, server };
+    let device = Device::owner(&harness).await;
+    let mut subscriber = Client::connect(&device).await;
+    let mut reader = Client::connect(&device).await;
+    subscriber
+        .send(
+            1,
+            CALL_MS,
+            Payload::Subscribe(v1::RpcSubscribe {
+                after: 0,
+                recent: true,
+            }),
+        )
+        .await;
+    subscriber.subscribed(1).await;
+    let unavailable = reader.invoke(1, v1::RpcMethod::NodesList, None).await;
+    assert_eq!(unavailable.status, 200);
+    assert!(!unavailable.browser);
+    assert_eq!(value(&unavailable), json!([]));
+
+    let mut service = Some(browser.serve());
+    for (id, available) in [(2, true), (3, false)] {
+        if !available {
+            drop(service.take());
+        }
+        loop {
+            let changed = subscriber.wire_next().await;
+            assert_eq!((changed.id, changed.timeout_ms), (1, 0));
+            match changed.payload.expect("subscription payload") {
+                Payload::Changed(changed)
+                    if changed.methods.contains(&(v1::RpcMethod::NodesList as i32)) =>
+                {
+                    break;
+                }
+                Payload::Changed(_) => {}
+                other => panic!("unexpected browser availability payload: {other:?}"),
+            }
+        }
+        let nodes = reader.invoke(id, v1::RpcMethod::NodesList, None).await;
+        assert_eq!(nodes.status, 200);
+        assert_eq!(nodes.browser, available);
+        assert_eq!(
+            value(&nodes),
+            json!([]),
+            "the default browser is not a paired node"
+        );
+    }
+    subscriber.close().await;
+    reader.close().await;
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn rpc_chat_and_decision_actions_return_correlated_results_without_replaying() {
+    let harness = Harness::manual().await;
+    let device = Device::owner(&harness).await;
+    let session = device.bot("Action results").await["session_id"]
+        .as_i64()
+        .expect("chat");
+    let mut client = Client::connect(&device).await;
+    client
+        .send(
+            1,
+            CALL_MS,
+            Payload::SendChat(v1::SendChat {
+                session_id: session,
+                text: "/run rm -rf /tmp/croffle-rpc-denied".to_owned(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    assert_eq!(
+        client.wire_next().await,
+        frame(1, 0, Payload::Ok(v1::RpcOk {}))
+    );
+    let approval: i64 = sqlx::query_scalar(
+        "SELECT id FROM croffle.approvals WHERE session_id = $1 AND state = 'pending'",
+    )
+    .bind(session)
+    .fetch_one(&harness.pool)
+    .await
+    .expect("committed request");
+    client
+        .send(
+            2,
+            CALL_MS,
+            Payload::Decide(v1::Decide {
+                approval_id: approval,
+                approve: false,
+            }),
+        )
+        .await;
+    assert_eq!(
+        client.wire_next().await,
+        frame(2, 0, Payload::Ok(v1::RpcOk {}))
+    );
+    client
+        .send(
+            3,
+            CALL_MS,
+            Payload::Decide(v1::Decide {
+                approval_id: approval,
+                approve: false,
+            }),
+        )
+        .await;
+    client.error(3, "conflict").await;
+    client
+        .send(
+            4,
+            CALL_MS,
+            Payload::SendChat(v1::SendChat {
+                session_id: i64::MAX,
+                text: "No such chat".to_owned(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    client.error(4, "invalid").await;
+    let missing = Payload::Decide(v1::Decide {
+        approval_id: i64::MAX,
+        approve: false,
+    });
+    client.send(5, CALL_MS, missing.clone()).await;
+    client.error(5, "invalid").await;
+    client.send(5, CALL_MS, missing).await;
+    client.terminal("invalid").await;
+
+    // Reconnection alone replays neither a sent chat nor its completed decision.
+    let mut reconnected = Client::connect(&device).await;
+    let history = reconnected
+        .invoke(
+            1,
+            v1::RpcMethod::ChatHistory,
+            Some(&json!({
+                "session_id":session, "after":0,
+            })),
+        )
+        .await;
+    assert_eq!(history.status, 200);
+    let history = value(&history);
+    let events = history["events"].as_array().expect("history events");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["kind"] == "user")
+            .count(),
+        1
+    );
+    let decisions: Vec<_> = events
+        .iter()
+        .filter(|event| event["kind"] == "approval_denied")
+        .collect();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0]["actor_id"], device.number);
+    assert_eq!(decisions[0]["approval_id"], approval);
+    let state: (String, i64) =
+        sqlx::query_as("SELECT state, decided_by FROM croffle.approvals WHERE id = $1")
+            .bind(approval)
+            .fetch_one(&harness.pool)
+            .await
+            .expect("durable decision");
+    assert_eq!(state, ("denied".to_owned(), device.number));
+    reconnected.close().await;
+    harness.finish().await;
+}
+
+#[tokio::test]
+async fn rpc_recent_snapshot_keeps_pending_hidden_approvals_and_resumes_exclusively() {
+    let env = Env::start().await;
+    let device = Device::owner(&env.harness).await;
+    let chat = env.chat(&device, "Recent visible history").await;
+    env.append(&device, chat, "Older than the recent window")
+        .await;
+    let hidden: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+         VALUES ($1, false, 'Hidden approval', true) RETURNING id",
+    )
+    .bind(chat.1)
+    .fetch_one(&env.harness.pool)
+    .await
+    .expect("hidden chat");
+    let approval: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.approvals (session_id, requested_by, action, ai_turn) \
+         VALUES ($1, $2, 'deploy', 1) RETURNING id",
+    )
+    .bind(hidden)
+    .bind(device.number)
+    .fetch_one(&env.harness.pool)
+    .await
+    .expect("pending approval");
+    let mut requested = env
+        .events
+        .append(
+            device.number,
+            v1::Event {
+                kind: "approval_requested".to_owned(),
+                session_id: hidden,
+                bot_id: chat.1,
+                approval_id: approval,
+                text: "deploy".to_owned(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("approval event");
+    requested.session_id = 0;
+    let mut messages = Vec::new();
+    for index in 0..105 {
+        messages.push(
+            env.append(&device, chat, &format!("Recent message {index}"))
+                .await,
+        );
+    }
+    let hidden_tail = env
+        .append(
+            &device,
+            (hidden, chat.1),
+            "Never expose the channel transcript",
+        )
+        .await;
+    let mut fresh = Client::connect(&device).await;
+    fresh
+        .send(
+            1,
+            CALL_MS,
+            Payload::Subscribe(v1::RpcSubscribe {
+                after: 0,
+                recent: true,
+            }),
+        )
+        .await;
+    let (events, subscribed) = fresh.snapshot(1).await;
+    let ready = subscribed.ready.expect("snapshot readiness");
+    assert_eq!(ready.device_id, device.number);
+    assert_eq!(ready.cursor, hidden_tail.cursor);
+    assert_eq!(subscribed.through, hidden_tail.cursor);
+    let mut expected = vec![requested];
+    expected.extend_from_slice(&messages[5..]);
+    assert_eq!(
+        events, expected,
+        "pending requests precede the newest visible window"
+    );
+    fresh.cancel(1).await;
+    fresh.barrier(60).await;
+    fresh
+        .send(
+            2,
+            CALL_MS,
+            Payload::Subscribe(v1::RpcSubscribe {
+                after: messages[102].cursor,
+                recent: true,
+            }),
+        )
+        .await;
+    assert_eq!(
+        fresh.subscribed(2).await,
+        (messages[103..].to_vec(), hidden_tail.cursor)
+    );
+    fresh.close().await;
+    env.finish().await;
 }
 
 #[tokio::test]
@@ -473,19 +1263,27 @@ async fn rpc_handshake_guards_and_device_authentication_are_fail_closed() {
     tokio::task::yield_now().await;
     support::pass(croffle_engine::rpc::AUTH_TIMEOUT + support::MARGIN).await;
     silent.terminal("unauthorized").await;
-    let mut unauthenticated = Client::open(addr).await;
-    unauthenticated.send(1, CALL_MS, list(1)).await;
-    unauthenticated.terminal("invalid").await;
+    for payload in [
+        list(1),
+        Payload::Invoke(v1::RpcInvoke {
+            method: v1::RpcMethod::BotsList as i32,
+            ..Default::default()
+        }),
+    ] {
+        let mut unauthenticated = Client::open(addr).await;
+        unauthenticated.send(1, CALL_MS, payload).await;
+        unauthenticated.terminal("invalid").await;
+    }
     let mut cursor = Client::open(addr).await;
     cursor
-        .send(
+        .unchecked(frame(
             0,
             0,
             Payload::Authenticate(v1::Authenticate {
                 key: device.key.clone(),
                 cursor: 1,
             }),
-        )
+        ))
         .await;
     cursor.terminal("invalid").await;
 
@@ -494,7 +1292,10 @@ async fn rpc_handshake_guards_and_device_authentication_are_fail_closed() {
     idle.send(
         1,
         CALL_MS,
-        Payload::Subscribe(v1::RpcSubscribe { after: 0 }),
+        Payload::Subscribe(v1::RpcSubscribe {
+            after: 0,
+            recent: false,
+        }),
     )
     .await;
     idle.subscribed(1).await;
@@ -547,9 +1348,7 @@ async fn rpc_rejects_bad_wire_control_frames_and_reused_or_decreasing_ids() {
         frame(0, 0, auth(&device.key)),
     ] {
         let mut client = Client::connect(&device).await;
-        client
-            .send(bad.id, bad.timeout_ms, bad.payload.expect("payload"))
-            .await;
+        client.unchecked(bad).await;
         client.terminal("invalid").await;
     }
     for next in [7, 6] {
@@ -581,7 +1380,10 @@ async fn rpc_replays_every_page_resumes_after_disconnect_and_delivers_live_witho
         .send(
             1,
             CALL_MS,
-            Payload::Subscribe(v1::RpcSubscribe { after: 0 }),
+            Payload::Subscribe(v1::RpcSubscribe {
+                after: 0,
+                recent: false,
+            }),
         )
         .await;
     // Race one write against the replay/live handoff, using the actual shared wake handle.
@@ -607,6 +1409,7 @@ async fn rpc_replays_every_page_resumes_after_disconnect_and_delivers_live_witho
             CALL_MS,
             Payload::Subscribe(v1::RpcSubscribe {
                 after: racing.cursor,
+                recent: false,
             }),
         )
         .await;
@@ -619,7 +1422,10 @@ async fn rpc_replays_every_page_resumes_after_disconnect_and_delivers_live_witho
         .send(
             2,
             CALL_MS,
-            Payload::Subscribe(v1::RpcSubscribe { after: 0 }),
+            Payload::Subscribe(v1::RpcSubscribe {
+                after: 0,
+                recent: false,
+            }),
         )
         .await;
     first.error(2, "limited").await;
@@ -642,6 +1448,7 @@ async fn rpc_replays_every_page_resumes_after_disconnect_and_delivers_live_witho
             CALL_MS,
             Payload::Subscribe(v1::RpcSubscribe {
                 after: applied.cursor,
+                recent: false,
             }),
         )
         .await;
@@ -666,19 +1473,22 @@ async fn rpc_replays_every_page_resumes_after_disconnect_and_delivers_live_witho
             CALL_MS,
             Payload::Subscribe(v1::RpcSubscribe {
                 after: ready + 10_000,
+                recent: false,
             }),
         )
         .await;
     resumed.error(2, "conflict").await;
     resumed
-        .send(
+        .unchecked(frame(
             3,
             CALL_MS,
-            Payload::Subscribe(v1::RpcSubscribe { after: -1 }),
-        )
+            Payload::Subscribe(v1::RpcSubscribe {
+                after: -1,
+                recent: false,
+            }),
+        ))
         .await;
-    resumed.error(3, "invalid").await;
-    resumed.close().await;
+    resumed.terminal("invalid").await;
     env.finish().await;
 }
 
@@ -878,6 +1688,7 @@ async fn rpc_limits_cancel_timeout_and_disconnect_release_pending_work_without_w
             CALL_MS,
             Payload::Subscribe(v1::RpcSubscribe {
                 after: message.cursor,
+                recent: false,
             }),
         )
         .await;
@@ -1549,7 +2360,10 @@ async fn rpc_routes_by_account_key_not_overlapping_device_chat_or_file_cursor_an
     b.send(
         3,
         CALL_MS,
-        Payload::Subscribe(v1::RpcSubscribe { after: 0 }),
+        Payload::Subscribe(v1::RpcSubscribe {
+            after: 0,
+            recent: false,
+        }),
     )
     .await;
     let (replay, _) = b.subscribed(3).await;
@@ -1575,6 +2389,40 @@ async fn rpc_routes_by_account_key_not_overlapping_device_chat_or_file_cursor_an
         owner_marks, 0,
         "Bob's overlapping chat ID must not mark Alice's chat"
     );
+
+    // Domain calls must resolve these same colliding identifiers in the
+    // protobuf-authenticated workspace, never the upgrade bearer workspace.
+    for (client, id, session, text, other_text) in [
+        (
+            &mut a,
+            3,
+            a_chat,
+            "Alice's attached message",
+            "Bob's unattached message",
+        ),
+        (
+            &mut b,
+            5,
+            b_chat,
+            "Bob's unattached message",
+            "Alice's attached message",
+        ),
+    ] {
+        let history = client
+            .invoke(
+                id,
+                v1::RpcMethod::ChatHistory,
+                Some(&json!({
+                    "session_id":session, "after":0,
+                })),
+            )
+            .await;
+        assert_eq!(history.status, 200);
+        let history = value(&history);
+        let events = history["events"].as_array().expect("history events");
+        assert!(events.iter().any(|event| event["text"] == text));
+        assert!(events.iter().all(|event| event["text"] != other_text));
+    }
 
     let suspend = |suspended| json!({"op":"suspend", "user":bob.user, "suspended":suspended});
     alice.post(ACCOUNTS, &suspend(true)).await;

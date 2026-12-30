@@ -3,7 +3,7 @@
 //! read, and stopped by the bot that started it. The passes of
 //! [`job::pass`] record how it ended, also after an engine restart, and stop
 //! it on its node once its device or grant is gone. Devices follow it by its
-//! `job_state` events and list, read, and stop it over HTTP without the bot.
+//! `job_state` events and list, read, and stop it over RPC without the bot.
 //! The event log never gets the command, its node, or its output, except where
 //! a device is asked to approve exactly that command.
 
@@ -1101,7 +1101,7 @@ async fn lists_hold_what_devices_may_see() {
         ("GET", format!("/{hidden}")),
         ("GET", format!("/{starting}")),
         ("GET", "/0".to_owned()),
-        ("GET", "/x".to_owned()),
+        ("GET", format!("/{}", i64::MAX)),
         ("GET", "?session_id=0".to_owned()),
         ("GET", format!("?session_id={home}&session_id={home}")),
         ("GET", "?chat=1".to_owned()),
@@ -1109,8 +1109,20 @@ async fn lists_hold_what_devices_may_see() {
         ("POST", format!("/{starting}/stop")),
     ] {
         let response = setup.app(method, &path).await.expect("request");
+        assert!(response.is_rpc(), "{method} {path}: {response:?}");
         response.assert_json(400, r#"{"error":"invalid"}"#);
     }
+
+    // Non-numeric paths cannot represent an RPC target. Assert their actual
+    // HTTP retirement separately from the invalid structured calls above.
+    crate::support::raw_request(
+        setup.harness.addr(),
+        "GET",
+        "/api/jobs/x",
+        &[&format!("Authorization: Bearer {}", setup.other.key)],
+    )
+    .await
+    .assert_json(404, r#"{"error":"not_found"}"#);
 
     // Only for a device that is still paired.
     let revoked = setup.other.key.clone();

@@ -1,5 +1,5 @@
 //! Paired app snapshots of delegated work. Fixtures store the same durable
-//! job transitions as the scheduler; these tests exercise the HTTP access,
+//! job transitions as the scheduler; these tests exercise the RPC access,
 //! pagination and lifecycle projection, independently of the handoff launcher.
 
 use croffle_engine::auth::Kind;
@@ -178,18 +178,19 @@ impl Env {
         self.get(&format!("session_id={}", self.source.1)).await
     }
 
-    async fn post(&self, path: &str, body: Value) -> Value {
-        parsed(
-            &support::request_with_body(
-                self.harness.addr(),
-                "POST",
-                path,
-                &["Content-Type: application/json", &bearer(&self.key)],
-                &body.to_string(),
-            )
-            .await,
-            200,
+    async fn write(&self, path: &str, body: Value) -> RawResponse {
+        support::request_with_body(
+            self.harness.addr(),
+            "POST",
+            path,
+            &["Content-Type: application/json", &bearer(&self.key)],
+            &body.to_string(),
         )
+        .await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Value {
+        parsed(&self.write(path, body).await, 200)
     }
 
     async fn finish(self) {
@@ -339,7 +340,7 @@ async fn bot_wait_replies_require_reported_done_delegation_and_paired_sender_acc
         403
     );
     assert_eq!(
-        env.read_reply("revoked-or-unknown", work.jobs[0], &query)
+        env.read_reply(&"0".repeat(64), work.jobs[0], &query)
             .await
             .status,
         401
@@ -356,10 +357,10 @@ async fn bot_wait_replies_require_reported_done_delegation_and_paired_sender_acc
         403
     );
     assert_eq!(
-        support::request(env.harness.addr(), "POST", &endpoint, &[&bearer(&env.key)])
+        support::raw_request(env.harness.addr(), "POST", &endpoint, &[&bearer(&env.key)])
             .await
             .status,
-        405
+        404
     );
     let owner = Device::authenticated(env.harness.addr(), env.device, env.key.clone()).await;
     let member = owner.invite("reply_reader").await;
@@ -455,8 +456,15 @@ async fn bot_wait_replies_require_reported_done_delegation_and_paired_sender_acc
         env.read_reply(&survivor, work.jobs[0], &query).await.status,
         200
     );
-    env.post(&format!("/api/devices/{}/revoke", env.device), json!({}))
+    let revoked = env
+        .write(&format!("/api/devices/{}/revoke", env.device), json!({}))
         .await;
+    assert_eq!(revoked.status, 200);
+    assert!(revoked.body.is_empty());
+    assert_eq!(
+        env.read_reply(&env.key, work.jobs[0], &query).await.status,
+        401
+    );
     env.read_reply(&survivor, work.jobs[0], &query)
         .await
         .assert_json(400, r#"{"error":"invalid"}"#);
@@ -536,7 +544,7 @@ async fn bot_waits_require_an_active_device_and_exact_account_sender_chat() {
     let (_, node) = pair(&env.harness, Kind::Node).await;
     assert_eq!(env.read(&peer, &query).await.status, 200);
     assert_eq!(env.read(&node, &query).await.status, 403);
-    assert_eq!(env.read("not-a-device", &query).await.status, 401);
+    assert_eq!(env.read(&"0".repeat(64), &query).await.status, 401);
     assert_eq!(
         support::request(env.harness.addr(), "GET", PATH, &[])
             .await
@@ -555,10 +563,10 @@ async fn bot_waits_require_an_active_device_and_exact_account_sender_chat() {
         403
     );
     assert_eq!(
-        support::request(env.harness.addr(), "POST", PATH, &[&bearer(&peer)])
+        support::raw_request(env.harness.addr(), "POST", PATH, &[&bearer(&peer)])
             .await
             .status,
-        405
+        404
     );
 
     for query in [
@@ -748,8 +756,17 @@ async fn bot_waits_project_pending_running_nested_and_each_terminal_outcome() {
         .expect("cancel pending handoff");
     assert_eq!(env.listing().await["waits"][0]["state"], "cancelled");
     let (_, peer) = pair(&env.harness, Kind::Device).await;
-    env.post(&format!("/api/devices/{}/revoke", env.device), json!({}))
+    let revoked = env
+        .write(&format!("/api/devices/{}/revoke", env.device), json!({}))
         .await;
+    assert_eq!(revoked.status, 200);
+    assert!(revoked.body.is_empty());
+    assert_eq!(
+        env.read(&env.key, &format!("session_id={}", env.source.1))
+            .await
+            .status,
+        401
+    );
     let remaining = parsed(
         &env.read(&peer, &format!("session_id={}", env.source.1))
             .await,

@@ -11,17 +11,26 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { PNG } from "../../test/socket";
 import type { Bot, ChatEvent, Engine } from "../connection";
+import {
+  invoke,
+  type InvokeOptions,
+  type InvokeReply,
+} from "../connection/domainRpc";
 import { Conversation } from "./Conversation";
 import { ImageGallery } from "./ImageGallery";
+
+vi.mock("../connection/domainRpc", () => ({ invoke: vi.fn() }));
 
 const KEY = "ab".repeat(32);
 
 interface Asked {
-  readonly path: string;
-  readonly init: RequestInit;
-  readonly answer: (response: Response) => void;
+  readonly key: string;
+  readonly method: RpcMethod;
+  readonly options: InvokeOptions;
+  readonly answer: (response: InvokeReply) => void;
 }
 
 let asked: Asked[] = [];
@@ -31,14 +40,25 @@ const bytes = (last: number) => Uint8Array.from([...PNG, last]);
 const urlOf = (last: number) =>
   `data:image/png;base64,${btoa(String.fromCharCode(...bytes(last)))}`;
 
-async function answer(index: number, response: Response) {
+function reply(data: Uint8Array<ArrayBuffer>, status = 200): InvokeReply {
+  return {
+    status,
+    bytes: data,
+    mime: "image/png",
+    raw: "",
+    etag: "",
+    browser: false,
+  };
+}
+
+async function answer(index: number, response: InvokeReply) {
   await act(async () => {
     asked[index]?.answer(response);
     await Promise.resolve();
   });
 }
 
-const signalOf = (index: number) => asked[index]?.init.signal;
+const signalOf = (index: number) => asked[index]?.options.signal;
 
 /** The pictures the tiles show, null for one without. */
 const pictures = () =>
@@ -48,34 +68,41 @@ const pictures = () =>
 
 beforeEach(() => {
   asked = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(
-      (path: string, init: RequestInit) =>
-        new Promise<Response>((resolve) => {
-          asked.push({ path, init, answer: resolve });
-        }),
-    ),
+  vi.mocked(invoke).mockReset();
+  vi.mocked(invoke).mockImplementation(
+    (key, method, options = {}) =>
+      new Promise<InvokeReply>((resolve) => {
+        asked.push({ key, method, options, answer: resolve });
+      }),
   );
 });
 
 describe("ImageGallery", () => {
-  it("asks for each image with the key in its header only, and keeps their order", async () => {
+  it("loads bounded image RPC replies in order without exposing the key", async () => {
     render(<ImageGallery engine={{ key: KEY }} cursor={7n} count={3} />);
-    expect(asked.map(({ path }) => path)).toEqual([
-      "/api/chat/images/7/0",
-      "/api/chat/images/7/1",
-      "/api/chat/images/7/2",
+    expect(
+      asked.map(({ method, options }) => [
+        method,
+        options.target,
+        options.index,
+      ]),
+    ).toEqual([
+      [RpcMethod.IMAGE_DOWNLOAD, 7n, 0],
+      [RpcMethod.IMAGE_DOWNLOAD, 7n, 1],
+      [RpcMethod.IMAGE_DOWNLOAD, 7n, 2],
     ]);
-    for (const { init } of asked) {
-      expect(new Headers(init.headers).get("Authorization")).toBe(
-        `Bearer ${KEY}`,
-      );
-      expect(init).toMatchObject({ cache: "no-store", redirect: "error" });
+    for (const { key, options } of asked) {
+      expect(key).toBe(KEY);
+      expect(options.maxBytes).toBe(4 * 1024 * 1024);
+      expect(
+        JSON.stringify(options, (_name, value: unknown) =>
+          typeof value === "bigint" ? value.toString() : value,
+        ),
+      ).not.toContain(KEY);
     }
     // They arrive in another order than they show in.
-    await answer(2, new Response(bytes(2)));
-    await answer(0, new Response(bytes(0)));
+    await answer(2, reply(bytes(2)));
+    await answer(0, reply(bytes(0)));
     await waitFor(() => {
       expect(pictures()).toEqual([urlOf(0), null, urlOf(2)]);
     });
@@ -86,7 +113,7 @@ describe("ImageGallery", () => {
     const user = userEvent.setup();
     render(<ImageGallery engine={{ key: KEY }} cursor={7n} count={3} />);
     for (const index of [0, 1, 2]) {
-      await answer(index, new Response(bytes(index)));
+      await answer(index, reply(bytes(index)));
     }
     await user.click(screen.getByRole("button", { name: "Open image 2" }));
     const shows = async (index: number) => {
@@ -119,7 +146,7 @@ describe("ImageGallery", () => {
     const user = userEvent.setup();
     render(<ImageGallery engine={{ key: KEY }} cursor={7n} count={3} />);
     for (const index of [0, 1, 2]) {
-      await answer(index, new Response(bytes(index)));
+      await answer(index, reply(bytes(index)));
     }
     await user.click(screen.getByRole("button", { name: "Open image 1" }));
     const viewer = (position: number) =>
@@ -146,20 +173,22 @@ describe("ImageGallery", () => {
   it("loads a failed image again while open larger, and the keys still work", async () => {
     const user = userEvent.setup();
     render(<ImageGallery engine={{ key: KEY }} cursor={7n} count={2} />);
-    await answer(0, new Response(bytes(0)));
-    await answer(1, new Response(null, { status: 404 }));
+    await answer(0, reply(bytes(0)));
+    await answer(1, reply(new Uint8Array(), 404));
     await user.click(screen.getByRole("button", { name: "Open image 1" }));
     await user.keyboard("{ArrowRight}");
     const second = screen.getByRole("dialog", { name: "Image 2 of 2" });
     await user.click(
       await within(second).findByRole("button", { name: "Retry image 2" }),
     );
-    expect(asked.map(({ path }) => path)).toEqual([
-      "/api/chat/images/7/0",
-      "/api/chat/images/7/1",
-      "/api/chat/images/7/1",
-    ]);
-    await answer(2, new Response(bytes(1)));
+    expect(asked.map(({ options }) => [options.target, options.index])).toEqual(
+      [
+        [7n, 0],
+        [7n, 1],
+        [7n, 1],
+      ],
+    );
+    await answer(2, reply(bytes(1)));
     expect(
       await within(second).findByRole("img", { name: "Image 2 of 2" }),
     ).toHaveAttribute("src", urlOf(1));
@@ -182,7 +211,7 @@ describe("ImageGallery", () => {
     const user = userEvent.setup();
     render(<ImageGallery engine={{ key: KEY }} cursor={7n} count={2} />);
     for (const index of [0, 1]) {
-      await answer(index, new Response(bytes(index)));
+      await answer(index, reply(bytes(index)));
     }
     await user.click(
       await screen.findByRole("button", { name: "Open image 1" }),
@@ -198,7 +227,7 @@ describe("ImageGallery", () => {
   it("offers no way to others for one image alone", async () => {
     const user = userEvent.setup();
     render(<ImageGallery engine={{ key: KEY }} cursor={7n} count={1} />);
-    await answer(0, new Response(bytes(0)));
+    await answer(0, reply(bytes(0)));
     await user.click(screen.getByRole("button", { name: "Open image 1" }));
     const dialog = screen.getByRole("dialog", { name: "Image" });
     expect(dialog).toHaveFocus();
@@ -211,28 +240,25 @@ describe("ImageGallery", () => {
   });
 
   it.each([
-    ["refused", () => new Response(bytes(0), { status: 404 })],
-    ["neither PNG nor JPEG", () => new Response("<svg onload='x'/>")],
+    ["refused", () => reply(bytes(0), 404)],
     [
-      "too large",
-      () =>
-        new Response(bytes(0), {
-          headers: { "Content-Length": String(4 * 1024 * 1024 + 1) },
-        }),
+      "neither PNG nor JPEG",
+      () => reply(new TextEncoder().encode("<svg onload='x'/>")),
     ],
+    ["too large", () => reply(new Uint8Array(4 * 1024 * 1024 + 1))],
   ])(
     "shows no image that is %s, and loads it again on request",
     async (_, bad) => {
       const user = userEvent.setup();
       render(<ImageGallery engine={{ key: KEY }} cursor={7n} count={2} />);
       await answer(0, bad());
-      await answer(1, new Response(bytes(1)));
+      await answer(1, reply(bytes(1)));
       await user.click(
         await screen.findByRole("button", { name: "Retry image 1" }),
       );
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(asked[2]?.path).toBe("/api/chat/images/7/0");
-      await answer(2, new Response(bytes(0)));
+      expect(asked[2]?.options).toMatchObject({ target: 7n, index: 0 });
+      await answer(2, reply(bytes(0)));
       await waitFor(() => {
         expect(pictures()).toEqual([urlOf(0), urlOf(1)]);
       });
@@ -249,11 +275,33 @@ describe("ImageGallery", () => {
     expect(signalOf(1)?.aborted).toBe(true);
   });
 
+  it("drops an aborted retry's late bytes after the event log changes", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <ImageGallery engine={{ key: KEY, log: 1 }} cursor={7n} count={1} />,
+    );
+    await answer(0, reply(new Uint8Array(), 404));
+    await user.click(
+      await screen.findByRole("button", { name: "Retry image 1" }),
+    );
+    expect(signalOf(1)?.aborted).toBe(false);
+    rerender(
+      <ImageGallery engine={{ key: KEY, log: 2 }} cursor={7n} count={1} />,
+    );
+    expect(signalOf(1)?.aborted).toBe(true);
+    await answer(2, reply(bytes(2)));
+    await waitFor(() => {
+      expect(pictures()).toEqual([urlOf(2)]);
+    });
+    await answer(1, reply(bytes(1)));
+    expect(pictures()).toEqual([urlOf(2)]);
+  });
+
   it("never shows an image of another event log under the same cursor", async () => {
     const { rerender } = render(
       <ImageGallery engine={{ key: KEY, log: 1 }} cursor={7n} count={1} />,
     );
-    await answer(0, new Response(bytes(0)));
+    await answer(0, reply(bytes(0)));
     await waitFor(() => {
       expect(pictures()).toEqual([urlOf(0)]);
     });
@@ -261,7 +309,7 @@ describe("ImageGallery", () => {
       <ImageGallery engine={{ key: KEY, log: 2 }} cursor={7n} count={1} />,
     );
     expect(pictures()).toEqual([null]);
-    await answer(1, new Response(bytes(1)));
+    await answer(1, reply(bytes(1)));
     await waitFor(() => {
       expect(pictures()).toEqual([urlOf(1)]);
     });
@@ -293,7 +341,7 @@ describe("ImageGallery", () => {
     );
     expect(asked).toHaveLength(0);
     see(true);
-    await answer(0, new Response(bytes(0)));
+    await answer(0, reply(bytes(0)));
     await waitFor(() => {
       expect(pictures()).toEqual([urlOf(0)]);
     });
@@ -322,7 +370,7 @@ describe("an image opened larger", () => {
     const user = userEvent.setup();
     render(<ImageGallery engine={{ key: KEY }} cursor={7n} count={count} />);
     for (let index = 0; index < count; index += 1) {
-      await answer(index, new Response(bytes(index)));
+      await answer(index, reply(bytes(index)));
     }
     await user.click(control("Open image 1"));
     expect(isFitted()).toBe(true);
@@ -496,14 +544,14 @@ describe("an image opened larger", () => {
   it("offers no zoom for an image that did not load", async () => {
     const user = userEvent.setup();
     render(<ImageGallery engine={{ key: KEY }} cursor={7n} count={2} />);
-    await answer(0, new Response(bytes(0)));
-    await answer(1, new Response(null, { status: 404 }));
+    await answer(0, reply(bytes(0)));
+    await answer(1, reply(new Uint8Array(), 404));
     await user.click(control("Open image 1"));
     await user.keyboard("{ArrowRight}");
     expect(control("Retry image 2")).toBeVisible();
     expect(screen.queryByRole("button", { name: /^Zoom/u })).toBeNull();
     await user.click(control("Retry image 2"));
-    await answer(2, new Response(bytes(1)));
+    await answer(2, reply(bytes(1)));
     await waitFor(() => {
       expect(control("Zoom in")).toBeVisible();
     });

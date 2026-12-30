@@ -1,8 +1,7 @@
 /**
  * Live view of a bot's browser, through the engine socket
- * `GET /api/browser/{bot}` for the default one, or
- * `GET /api/nodes/{id}/browser/{bot}` for the one on a node (ADR 0079). Both
- * speak the same. The device key travels only in the first frame.
+ * `/rpc/media` with a typed browser target, default or on a node (ADR 0079).
+ * Both speak the same. The device key travels only in the first frame.
  *
  * After the engine's binary `ready` two things go on side by side (ADR 0305).
  * The engine pushes pictures as the page changes; each is confirmed once drawn,
@@ -18,7 +17,7 @@ import { fromBinary } from "@bufbuild/protobuf";
 
 import { EnvelopeSchema } from "../../generated/croffle/v1/envelope_pb";
 import type { PlainKey } from "../../i18n";
-import { PROTOCOL, authenticateFrame } from "../connection";
+import { MEDIA_PROTOCOL, mediaOpenFrame, mediaUrl } from "../screen/media";
 import {
   type BrowserAction,
   byteLength,
@@ -186,21 +185,6 @@ const MOVES: Partial<Record<BrowserAction["type"], true>> = {
   tab: true,
   close_tab: true,
 };
-
-/**
- * Same-origin `ws:` or `wss:` URL of the browser of `botId` on `nodeId`, or
- * of its default browser for null.
- */
-export function browserUrl(
-  nodeId: number | null,
-  botId: bigint,
-  base: string,
-): string {
-  const place = nodeId === null ? "" : `/nodes/${String(nodeId)}`;
-  const url = new URL(`/api${place}/browser/${String(botId)}`, base);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  return url.href;
-}
 
 function refusalReason(code: string, nodeId: number | null): PlainKey {
   switch (code) {
@@ -411,7 +395,7 @@ export function openBrowser({
   let silenceTimer: number | undefined;
   let replyTimer: number | undefined;
 
-  const socket = new WebSocket(browserUrl(nodeId, botId, base), PROTOCOL);
+  const socket = new WebSocket(mediaUrl(base), MEDIA_PROTOCOL);
   socket.binaryType = "arraybuffer";
 
   const control = (): BrowserControl => {
@@ -847,7 +831,12 @@ export function openBrowser({
   expectReply(CONNECT_TIMEOUT_MS, "browser.reason.noAnswer");
   document.addEventListener("visibilitychange", watch);
   socket.onopen = () => {
-    socket.send(authenticateFrame(deviceKey, 0n));
+    socket.send(
+      mediaOpenFrame(deviceKey, {
+        case: "browser",
+        value: { bot: botId, node: BigInt(nodeId ?? 0) },
+      }),
+    );
   };
   socket.onmessage = (event: MessageEvent<unknown>) => {
     const { data } = event;

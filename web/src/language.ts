@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { RpcMethod } from "./generated/croffle/v1/rpc_pb";
 
 import type { Engine } from "./features/connection";
 import { request } from "./features/connection/http";
@@ -17,7 +18,7 @@ export function useEngineLanguage({
   const online = status === "online" && key !== "";
   useEffect(() => {
     if (!online) return;
-    request("POST", "/api/inbox/alerts", key, { language }).catch(
+    request(RpcMethod.ALERT_POLICY_SET, key, { language }).catch(
       () => undefined,
     );
   }, [online, key, language]);

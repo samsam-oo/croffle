@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { t } from "../../i18n";
 import type { Engine, MessageHit } from "../connection";
-import { RequestError } from "../connection/http";
 
 type SearchMessages = NonNullable<Engine["searchMessages"]>;
 
@@ -76,22 +75,16 @@ function searchable(query: string): string | null {
 /**
  * Searches message contents for `query` once it rests. Each new query drops
  * the results, and the request, of the one before. Pass no `search` while
- * offline. An engine from before message search answers 404 and is not asked
- * again until the next connection, which may be to an updated one.
+ * offline. Failed searches remain retryable on the same query.
  */
 export function useMessageSearch(
   search: SearchMessages | undefined,
   query: string,
 ): MessageSearch {
-  const [unsupported, setUnsupported] = useState(false);
-  if (unsupported && search === undefined) setUnsupported(false);
   const text = searchable(query);
   const now = useMemo<Query | null>(
-    () =>
-      search === undefined || unsupported || text === null
-        ? null
-        : { search, text },
-    [search, unsupported, text],
+    () => (search === undefined || text === null ? null : { search, text }),
+    [search, text],
   );
   const [found, setFound] = useState<Found | null>(null);
   const running = useRef<AbortController>(null);
@@ -109,12 +102,8 @@ export function useMessageSearch(
         next: page.next,
         partial: page.partial,
       };
-    } catch (error) {
+    } catch {
       if (signal.aborted) return;
-      if (error instanceof RequestError && error.status === 404) {
-        setUnsupported(true);
-        return;
-      }
       result = { ...from, state: "failed" };
     }
     if (!signal.aborted) setFound(result);

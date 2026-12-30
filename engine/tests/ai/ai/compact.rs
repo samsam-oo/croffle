@@ -587,7 +587,7 @@ async fn confirmed_boundaries_are_durable_in_history_and_the_live_stream() {
             .iter()
             .any(|event| event["text"] == "measured reply")
     );
-    socket.close(None).await.expect("close socket");
+    socket.close().await;
     env.finish(&[]).await;
 }
 

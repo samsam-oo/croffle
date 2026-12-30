@@ -1,11 +1,13 @@
 //! App-tool access in managed channel turns.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
+
+use croffle_proto::v1::{RpcInvoke, RpcMethod};
 
 use super::*;
 use crate::auth::{Auth, Kind};
 use crate::channels::registry;
-use crate::{http, outbound};
+use crate::http;
 
 mod elsewhere;
 mod login;
@@ -129,18 +131,18 @@ async fn approvals(live: &Live) -> Vec<(i64, String, String)> {
 }
 
 /// The paired device of the person who decides, and the engine it reaches
-/// over HTTP.
+/// over typed RPC.
 struct Person {
     id: i64,
     key: String,
-    engine: String,
+    addr: SocketAddr,
 }
 
 impl Person {
     /// Serves the engine of `live` and pairs a device with it.
     async fn of(live: &Live) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let engine = format!("http://{}", listener.local_addr().expect("address"));
+        let addr = listener.local_addr().expect("address");
         tokio::spawn(server::serve(
             listener,
             http::router(live.state.clone()),
@@ -156,26 +158,18 @@ impl Person {
         Self {
             id: device.id,
             key: device.key,
-            engine,
+            addr,
         }
     }
 
-    async fn send(&self, path: &str, headers: &[(&str, &str)], body: &Value) -> reqwest::Response {
-        let mut request = outbound::client()
-            .expect("client")
-            .post(format!("{}{path}", self.engine))
-            .bearer_auth(&self.key)
-            .json(body);
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        request.send().await.expect("an answer")
+    async fn send(&self, meta: RpcInvoke, body: &Value) -> crate::rpc::testing::Reply {
+        crate::rpc::testing::invoke_with(self.addr, &self.key, meta, Some(body), &[]).await
     }
 
-    async fn post(&self, path: &str, body: &Value) -> Value {
-        let response = self.send(path, &[], body).await;
-        assert_eq!(response.status().as_u16(), 200);
-        serde_json::from_str(&response.text().await.expect("a body")).expect("JSON")
+    async fn post(&self, method: RpcMethod, body: &Value) -> Value {
+        let response = crate::rpc::testing::invoke(self.addr, &self.key, method, Some(body)).await;
+        assert_eq!(response.status, 200, "{}", response.body);
+        response.body
     }
 }
 
@@ -322,7 +316,7 @@ async fn the_conversation_is_told_once_that_an_answer_waits_for_approvals() {
 async fn setup_is_handed_to_a_paired_device_and_the_conversation_told() {
     let live = with_setup(true, "manual").await;
     let person = Person::of(&live).await;
-    let post = async |body: Value| person.post("/api/manage", &body).await;
+    let post = async |body: Value| person.post(RpcMethod::Manage, &body).await;
 
     live.look_up(&[ADD_SERVER]);
     let asked = connect_request("600");

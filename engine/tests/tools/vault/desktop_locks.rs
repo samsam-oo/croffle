@@ -100,23 +100,37 @@ impl Revocation {
         ] {
             item[field] = value;
         }
-        let (path, body) = match self {
+        let (method, target, body) = match self {
             Self::Item => (
-                VAULT.to_owned(),
+                v1::RpcMethod::VaultChange,
+                0,
                 json!({"op":"save_item", "epoch":0, "item":item, "values":{}}),
             ),
             Self::Node => (
-                format!("/api/nodes/{}/scopes", setup.node.id),
+                v1::RpcMethod::NodeSetScopes,
+                setup.node.id,
                 json!({"scopes": SHELL | FILES | SCREEN, "bot_ids": []}),
             ),
-            Self::Lock => (VAULT.to_owned(), json!({"op":"lock"})),
+            Self::Lock => (v1::RpcMethod::VaultChange, 0, json!({"op":"lock"})),
         };
         async move {
-            let key = format!("Authorization: Bearer {key}");
-            let headers = [key.as_str(), "Content-Type: application/json"];
-            let body = body.to_string();
-            let response = support::request_with_body(addr, "POST", &path, &headers, &body).await;
+            // A fresh device connection must be able to revoke in-flight
+            // work, even while its dispatch transaction holds device locks.
+            let input = croffle_proto::encode_value(body.to_string().as_bytes())
+                .expect("revocation arguments");
+            let response = support::domain::invoke(
+                addr,
+                &key,
+                v1::RpcInvoke {
+                    method: method as i32,
+                    target,
+                    ..Default::default()
+                },
+                &input,
+            )
+            .await;
             private_free(&response.body);
+            assert!(response.is_rpc());
             assert_eq!(response.status, 200, "{self:?}: {}", response.body);
         }
     }

@@ -2,8 +2,7 @@
  * The background commands this page knows (ADR 0366), kept apart from React
  * so that only what shows a changed one renders. The engine is asked once per
  * connection for what runs and once for each chat that is opened; events keep
- * both up to date. Nothing here is ever an error to the user: an engine from
- * before this has no such list, and then there is nothing to show.
+ * both up to date. Failed reads keep the last known commands.
  */
 import type { ChatEvent } from "../connection";
 import { RequestError } from "../connection/http";
@@ -59,8 +58,6 @@ export class JobStore {
   #connection: AbortController | null = null;
   /** Whether that connection answered what runs. */
   #ready = false;
-  /** The engine has no `/api/jobs`. */
-  #absent = false;
   /** Lists being loaded: of a chat, or null for what runs everywhere. */
   readonly #loads = new Map<bigint | null, Load>();
   /** Chats on the page, by how often. */
@@ -108,9 +105,6 @@ export class JobStore {
   isStopping(id: number): boolean {
     return this.#stopping.has(id);
   }
-
-  /** False once the engine turned out to have no such requests. */
-  readonly available = (): boolean => !this.#absent;
 
   /** Takes what is new in the `events` of the log's generation `log`. */
   take(events: readonly ChatEvent[], log: number): void {
@@ -191,7 +185,6 @@ export class JobStore {
     const connection = new AbortController();
     this.#connection = connection;
     this.#ready = false;
-    this.#absent = false;
     this.#loaded.clear();
     this.#sought.clear();
     this.#load(null);
@@ -240,7 +233,7 @@ export class JobStore {
 
   #load(list: bigint | null): void {
     const connection = this.#connection;
-    if (connection === null || this.#absent) return;
+    if (connection === null) return;
     const load = this.#loads.get(list);
     if (load !== undefined && load.timer === undefined) return;
     clearTimeout(load?.timer);
@@ -294,11 +287,6 @@ export class JobStore {
 
   #fail(list: bigint | null, failures: number, error: unknown): void {
     const status = error instanceof RequestError ? error.status : 0;
-    if (status === 404 && list === null) {
-      this.#absent = true;
-      this.#publish();
-      return;
-    }
     // Refused for good, such as for a chat that is gone.
     if (status >= 400 && status < 500 && status !== 429) return;
     this.#loads.set(list, {

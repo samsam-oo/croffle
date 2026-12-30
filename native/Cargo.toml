@@ -25,6 +25,8 @@ tauri-build = { version = "2.8.1", default-features = false, features = ["config
 tauri-utils = { version = "2.11.1", features = ["build-2"] }
 
 [dependencies]
+croffle-proto = { path = "../proto" }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 keyring-core = "1.1.0"
 # Requests of the shell's own to the engine and, on Android, the gateway.
 # System roots except on Android; no system proxy, HTTP/2 or decompression.
@@ -37,6 +39,7 @@ tauri-plugin-opener = "2.7.3"
 # Replaces the shell's own files as a whole.
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 url = "2.5.9"
 zeroize = "1.9.1"
 

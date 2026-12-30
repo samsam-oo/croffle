@@ -554,6 +554,9 @@ async fn apply(state: &AppState, device: i64, op: Op) -> Result<Value, Fault> {
         }
     };
     state.events.notify();
+    state
+        .changes
+        .publish(croffle_proto::v1::RpcMethod::IntegrationsGet);
     Ok(answer)
 }
 
@@ -601,6 +604,9 @@ async fn add_profile(
     }
     added?;
     state.events.notify();
+    state
+        .changes
+        .publish(croffle_proto::v1::RpcMethod::IntegrationsGet);
     Ok(json!({"id": profile.id}))
 }
 
@@ -962,6 +968,9 @@ async fn disconnect(state: &AppState, device: i64, id: &str, revoke: bool) -> Re
         registry::disconnecting(pool, device, &target).await?;
         state.integrations.forget_account(id);
         state.events.notify();
+        state
+            .changes
+            .publish(croffle_proto::v1::RpcMethod::IntegrationsGet);
         let asked = match client(pool, &target.profile) {
             Ok(client) => client
                 .disconnect(&target.account.connection_id)
@@ -983,6 +992,9 @@ async fn disconnect(state: &AppState, device: i64, id: &str, revoke: bool) -> Re
         registry::remove_account(pool, device, id).await?;
         state.integrations.forget_account(id);
         state.events.notify();
+        state
+            .changes
+            .publish(croffle_proto::v1::RpcMethod::IntegrationsGet);
     }
     Ok(json!({"revoked": revoked, "deleted": deleted}))
 }

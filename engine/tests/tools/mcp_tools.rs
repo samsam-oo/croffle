@@ -1538,13 +1538,26 @@ async fn only_devices_read_the_stdio_servers_of_a_granted_node() {
         (device, setup.node.id.to_string(), 403, "forbidden"),
         (device, setup.device.id.to_string(), 400, "invalid"),
         (device, "999999".to_owned(), 400, "invalid"),
-        (device, "x".to_owned(), 400, "invalid"),
+        (device, "0".to_owned(), 400, "invalid"),
+        (device, i64::MAX.to_string(), 400, "invalid"),
         (device, offline.id.to_string(), 503, "unavailable"),
     ];
     for (key, id, status, code) in refusals {
         let response = catalog(&setup, key, id).await.expect("request");
+        assert!(response.is_rpc(), "{response:?}");
         response.assert_json(status, &format!(r#"{{"error":"{code}"}}"#));
     }
+
+    // Malformed URLs are not structured catalog requests and cannot revive
+    // the retired HTTP surface.
+    crate::support::raw_request(
+        setup.harness.addr(),
+        "GET",
+        "/api/mcp/nodes/x",
+        &[&format!("Authorization: Bearer {device}")],
+    )
+    .await
+    .assert_json(404, r#"{"error":"not_found"}"#);
 
     // None of these reached the node: this is the first it is asked.
     for (stdio, status, body) in [

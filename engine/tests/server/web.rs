@@ -324,11 +324,14 @@ async fn a_query_never_leads_away_from_the_page() {
             response.assert_security_headers();
         }
     }
-    for target in ["/api/devices?leak", "/assets/index-Ab_9.js?leak"] {
-        support::get(addr, target)
-            .await
-            .assert_json(400, r#"{"error":"invalid"}"#);
-    }
+    // The asset route still rejects queries. Retired app APIs are not UI
+    // pages, with or without a query, and must not redirect or reach a DB.
+    support::raw_request(addr, "GET", "/assets/index-Ab_9.js?leak", &[])
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+    let retired = support::raw_request(addr, "GET", "/api/devices?leak", &[]).await;
+    retired.assert_json(404, NOT_FOUND);
+    assert_eq!(retired.header("location"), None);
     support::request(addr, "POST", "/chats/16?leak", &[])
         .await
         .assert_json(405, r#"{"error":"method_not_allowed"}"#);

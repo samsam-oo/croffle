@@ -258,6 +258,15 @@ import {
   validPaneEntry,
 } from "./panes.mjs";
 import { FRAME_COLOR, startMockRfb } from "./rfb.mjs";
+import {
+  RpcMethod,
+  decodeFrame,
+  decodeMedia,
+  fixtureRpc,
+  observeRpc,
+  waitForRpc,
+  watchRpc,
+} from "./rpc.mjs";
 import { checkMarkdownTables } from "./tables.mjs";
 import {
   closeOptions,
@@ -281,7 +290,7 @@ const WEB_ROOT = path.join(REPO, "web/dist");
 const RUN_TIMEOUT_MS = 8 * 60_000;
 /** Upper bound for one wait on the app or a process. */
 const STEP_TIMEOUT_MS = 30_000;
-/** Nodes are listed by polling, so a new node may take a few polls. */
+/** Node presence arrives over the live RPC subscription. */
 const NODE_TIMEOUT_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 30_000;
 const STOP_TIMEOUT_MS = 5_000;
@@ -558,7 +567,8 @@ async function screenshotDir() {
 }
 
 /** Fails the run on any request off the engine origin or with a key in it. */
-function guard(context, origin, label) {
+async function guard(context, origin, label) {
+  await observeRpc(context);
   const inspect = (kind, url) => {
     if (url.startsWith("data:") || url.startsWith("blob:")) {
       return;
@@ -574,20 +584,49 @@ function guard(context, origin, label) {
     if (HEX_KEY.test(url) || /pair/i.test(new URL(url).search)) {
       problems.push(`${label}: ${kind} URL carries a credential`);
     }
-    // The run opts out and the engine has no report endpoint.
-    if (target.pathname === "/api/telemetry/report") {
-      problems.push(`${label}: usage report sent`);
+    if (
+      target.pathname === "/ws" ||
+      (target.pathname.startsWith("/api/") &&
+        ![
+          "/api/pair",
+          "/api/app-versions",
+          "/api/people/exchange",
+          "/api/federation/exchange",
+          "/api/mcp/oauth/callback",
+        ].includes(target.pathname))
+    ) {
+      problems.push(`${label}: retired paired HTTP transport used`);
     }
   };
   const watch = (page) => {
     page.on("request", (request) => inspect("request", request.url()));
+    watchRpc(page, ({ method }) => {
+      if (method === RpcMethod.TELEMETRY_REPORT) {
+        problems.push(`${label}: usage report sent`);
+      }
+    });
     page.on("websocket", (socket) => {
       inspect("websocket", socket.url());
       const { pathname } = new URL(socket.url());
-      if (/^\/api\/nodes\/\d+\/screen$/.test(pathname)) {
-        countSocket(socket, label, screenSockets);
-      } else if (/^\/api\/sessions\/\d+\/screenshots$/.test(pathname)) {
-        countSocket(socket, label, screenshotSockets);
+      if (pathname === "/rpc") {
+        socket.on("framesent", ({ payload }) => {
+          const frame = decodeFrame(payload);
+          if (
+            frame.payload.case === "invoke" &&
+            frame.payload.value.method === RpcMethod.TELEMETRY_REPORT
+          ) {
+            problems.push(`${label}: usage report sent`);
+          }
+        });
+      } else if (pathname === "/rpc/media") {
+        socket.once("framesent", ({ payload }) => {
+          const opening = decodeMedia(payload);
+          if (opening.stream.case === "screen") {
+            countSocket(socket, label, screenSockets, payload);
+          } else if (opening.stream.case === "screenshots") {
+            countSocket(socket, label, screenshotSockets, payload);
+          }
+        });
       }
     });
     page.on("pageerror", (error) =>
@@ -610,11 +649,11 @@ function guard(context, origin, label) {
  * Counts frames and bytes of a socket that starts with `ready` in `sockets`,
  * never their content.
  */
-function countSocket(socket, label, sockets) {
+function countSocket(socket, label, sockets, opening) {
   const counts = {
     label,
-    sent: 0,
-    sentBytes: 0,
+    sent: 1,
+    sentBytes: opening.length,
     received: 0,
     receivedBytes: 0,
     ready: false,
@@ -1054,16 +1093,11 @@ async function checkFirstRun(page, shots) {
   await visible(setup.getByText(/No AI account is signed in yet/));
   await setup.getByRole("textbox", { name: "Bot name" }).fill(LEAD);
   const [created] = await Promise.all([
-    page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/bots",
-      { timeout: STEP_TIMEOUT_MS },
-    ),
+    waitForRpc(page, RpcMethod.BOT_CREATE, STEP_TIMEOUT_MS),
     setup.getByRole("button", { name: "Create bot", exact: true }).click(),
   ]);
-  check(created.status() === 201, "creating the first bot did not return 201");
-  const session = (await created.json()).session_id;
+  check(created.status === 201, "creating the first bot did not return 201");
+  const session = created.body.session_id;
   check(Number.isSafeInteger(session) && session > 0, "no primary session id");
   await gone(setup);
   await ready(page, { draft: true });
@@ -3716,28 +3750,25 @@ function learningOf(bot) {
 
 /**
  * Runs `action` on the `section` of a bot's page and waits for the write to
- * `path` it starts: the engine must accept it and the section must then say
+ * typed `method` it starts: the engine must accept it and the section must then say
  * "Saved.", without a "Not saved" alert.
  */
-async function sectionSaved(page, section, path, stage, action) {
-  const answer = page
-    .waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === path,
-      { timeout: STEP_TIMEOUT_MS },
-    )
-    .catch((error) => error);
+async function sectionSaved(page, section, method, stage, action) {
+  const answer = waitForRpc(page, method, STEP_TIMEOUT_MS).catch(
+    (error) => error,
+  );
   await action();
   const response = await answer;
   if (response instanceof Error) {
-    throw new Error(`${stage}: no write to ${path}`, { cause: response });
+    throw new Error(`${stage}: no write for RPC method ${method}`, {
+      cause: response,
+    });
   }
   const refused = section.getByRole("alert").filter({ hasText: /^Not saved/ });
-  if (!response.ok()) {
+  if (response.status < 200 || response.status >= 300) {
     await visible(refused);
     throw new Error(
-      `${stage}: ${String(response.status())}: ${(await refused.first().innerText()).slice(0, 120)}`,
+      `${stage}: ${String(response.status)}: ${(await refused.first().innerText()).slice(0, 120)}`,
     );
   }
   await visible(section.getByRole("status").filter({ hasText: /^Saved\.$/ }));
@@ -3752,24 +3783,21 @@ async function sectionSaved(page, section, path, stage, action) {
  * awaited from before the action so a quick write is not missed.
  */
 async function autosaved(page, bot, stage, action) {
-  const answer = page
-    .waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/ai/settings",
-      { timeout: STEP_TIMEOUT_MS },
-    )
-    .catch((error) => error);
+  const answer = waitForRpc(
+    page,
+    RpcMethod.AI_SETTINGS_SET,
+    STEP_TIMEOUT_MS,
+  ).catch((error) => error);
   await action();
   const response = await answer;
   if (response instanceof Error) {
     throw new Error(`${stage}: no AI settings write`, { cause: response });
   }
   const refused = bot.getByRole("alert").filter({ hasText: /^Not saved/ });
-  if (!response.ok()) {
+  if (response.status < 200 || response.status >= 300) {
     await visible(refused);
     throw new Error(
-      `${stage}: ${String(response.status())}: ${(await refused.first().innerText()).slice(0, 120)}`,
+      `${stage}: ${String(response.status)}: ${(await refused.first().innerText()).slice(0, 120)}`,
     );
   }
   await until(`${stage}: Saved.`, () =>
@@ -5932,26 +5960,24 @@ async function act(ai, label, name) {
  */
 async function noSettingsWrite(page, stage, action) {
   let writes = 0;
-  const count = (request) => {
+  const stop = watchRpc(page, ({ method }) => {
     if (
-      request.method() === "POST" &&
       [
-        "/api/ai/settings",
-        "/api/ai/approvals",
-        "/api/ai/permissions",
-        "/api/ai/asking",
-        "/api/ai/learning",
-      ].includes(new URL(request.url()).pathname)
+        RpcMethod.AI_SETTINGS_SET,
+        RpcMethod.AI_APPROVALS_SET,
+        RpcMethod.AI_PERMISSIONS_SET,
+        RpcMethod.AI_ASKING_SET,
+        RpcMethod.AI_LEARNING_SET,
+      ].includes(method)
     ) {
       writes += 1;
     }
-  };
-  page.on("request", count);
+  });
   try {
     await action();
     await sleep(1_000);
   } finally {
-    page.off("request", count);
+    stop();
   }
   check(writes === 0, `${stage}: the AI settings were written`);
 }
@@ -6386,22 +6412,19 @@ async function checkAiSettings(page, tools, aiHome, shots) {
  * change was saved on its own.
  */
 async function helperSaved(page, helper, stage, action) {
-  const answer = page
-    .waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/ai/helper",
-      { timeout: STEP_TIMEOUT_MS },
-    )
-    .catch((error) => error);
+  const answer = waitForRpc(
+    page,
+    RpcMethod.AI_HELPER_SET,
+    STEP_TIMEOUT_MS,
+  ).catch((error) => error);
   await action();
   const response = await answer;
   if (response instanceof Error) {
     throw new Error(`${stage}: no helper write`, { cause: response });
   }
   check(
-    response.ok(),
-    `${stage}: the engine refused it with ${String(response.status())}`,
+    response.status >= 200 && response.status < 300,
+    `${stage}: the engine refused it with ${String(response.status)}`,
   );
   await visible(
     helper
@@ -6716,9 +6739,12 @@ async function checkSetDefault(page, name, shots) {
   await fields.model(CODEX_DEFAULT.label).click();
   await assertModelChosen(fields, CODEX_DEFAULT.label, narrow);
   await screenshot(page, shots, "ai-select-model-narrow");
-  await page.route("**/api/ai/settings", (route) => route.abort(), {
-    times: 1,
-  });
+  fixtureRpc(
+    page,
+    [RpcMethod.AI_SETTINGS_SET],
+    () => ({ status: 503, body: { error: "unavailable" } }),
+    { once: true },
+  );
   await fields.save.click();
   const failure = fields.dialog.getByRole("alert");
   await visible(failure);
@@ -6730,19 +6756,14 @@ async function checkSetDefault(page, name, shots) {
     await axe(page, failed);
   });
   const [saved] = await Promise.all([
-    page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === "/api/ai/settings",
-      { timeout: STEP_TIMEOUT_MS },
-    ),
+    waitForRpc(page, RpcMethod.AI_SETTINGS_SET, STEP_TIMEOUT_MS),
     fields.save.click(),
   ]);
   check(
-    saved.ok(),
-    `the engine refused ${name}'s default model with ${String(saved.status())}`,
+    saved.status >= 200 && saved.status < 300,
+    `the engine refused ${name}'s default model with ${String(saved.status)}`,
   );
-  const sent = saved.request().postDataJSON();
+  const sent = saved.input;
   check(
     sent.default_model?.model === CODEX_DEFAULT.id &&
       Array.isArray(sent.expected_steps) &&
@@ -6797,7 +6818,13 @@ async function setManualApprovals(page) {
   });
   const approvals = approvalsOf(bot);
   const saved = (stage, action) =>
-    sectionSaved(page, approvals.section, "/api/ai/approvals", stage, action);
+    sectionSaved(
+      page,
+      approvals.section,
+      RpcMethod.AI_APPROVALS_SET,
+      stage,
+      action,
+    );
   await saved("MCP setup on Manual", () =>
     pickOption(approvals.kind("MCP setup"), "Manual"),
   );
@@ -6844,31 +6871,27 @@ async function checkDreamIdeas(page, shots, settings, learning) {
   const posted = [];
   // A second batch arrives after the first two suggestions are handled.
   const batches = [[budget, packing], [packing], [routes, fares], [fares], []];
-  const fixture = async (route) => {
-    const request = route.request();
-    if (request.method() === "POST") {
-      const body = request.postDataJSON();
+  const fixture = async (body) => {
+    if (body !== undefined) {
       posted.push(body);
-      await route.fulfill({
-        json:
+      return {
+        body:
           body.op === "schedule" || body.op === "skill"
             ? { ok: true, id: 21 }
             : { ok: true },
-      });
-      return;
+      };
     }
     await ready.promise;
     const ideas = batches[posted.length] ?? [];
-    await route.fulfill({
-      json: {
+    return {
+      body: {
         bots:
           ideas.length === 0
             ? []
             : [{ bot_id: id, ideas, expires_at_ms: expires - posted.length }],
       },
-    });
+    };
   };
-  const path = "**/api/ai/dreams";
   const before = page.viewportSize() ?? DESKTOP;
   const section = learning.section;
   const item = (idea) =>
@@ -6885,7 +6908,11 @@ async function checkDreamIdeas(page, shots, settings, learning) {
     }
     await page.setViewportSize(before);
   };
-  await page.route(path, fixture);
+  const removeFixture = fixtureRpc(
+    page,
+    [RpcMethod.AI_DREAMS_GET, RpcMethod.AI_DREAMS_CHANGE],
+    fixture,
+  );
   try {
     await section.getByRole("button", { name: "Try again" }).click();
     await visible(section.getByText("Loading ideas…"));
@@ -6968,7 +6995,7 @@ async function checkDreamIdeas(page, shots, settings, learning) {
     );
   } finally {
     ready.resolve();
-    await page.unroute(path, fixture);
+    removeFixture();
     await page.setViewportSize(before);
   }
 }
@@ -6985,7 +7012,13 @@ async function checkLearning(page, shots) {
   let settings = await openSettings(page);
   let learning = learningOf(await botPage(settings));
   const saved = (name, action) =>
-    sectionSaved(page, learning.section, "/api/ai/learning", name, action);
+    sectionSaved(
+      page,
+      learning.section,
+      RpcMethod.AI_LEARNING_SET,
+      name,
+      action,
+    );
   const shows = async (name, { memories, steps, enable }) => {
     await visible(learning.steps);
     check(
@@ -7090,9 +7123,12 @@ async function checkLearning(page, shots) {
   await settled(settings.dialog, "Dream off");
   await screenshot(page, shots, "settings-dream-off");
   if (staged) {
-    await page.route("**/api/ai/dreams", (route) => route.abort(), {
-      times: 1,
-    });
+    fixtureRpc(
+      page,
+      [RpcMethod.AI_DREAMS_GET],
+      () => ({ status: 503, body: { error: "unavailable" } }),
+      { once: true },
+    );
   }
   await saved("Dream on", () => learning.dream.click());
   if (staged) {
@@ -7356,19 +7392,12 @@ async function addNodeLink(page, nodes, context, origin, shots) {
   await context.grantPermissions(["clipboard-read", "clipboard-write"], {
     origin,
   });
-  const issued = page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/nodes/pair",
-  );
+  const issued = waitForRpc(page, RpcMethod.NODE_INVITE, STEP_TIMEOUT_MS);
   await nodes.getByRole("button", { name: "Add node", exact: true }).click();
   const dialog = await visible(page.getByRole("dialog", { name: "Add node" }));
   const response = await issued;
-  check(response.status() === 200, "the app could not issue a node link");
-  check(
-    /\bno-store\b/.test(response.headers()["cache-control"] ?? ""),
-    "the issued node link may be cached",
-  );
+  check(response.status === 200, "the app could not issue a node link");
+  // A reply is a private WebSocket frame, not an HTTP-cacheable resource.
   const copyLink = dialog.getByRole("button", {
     name: "Copy link",
     exact: true,
@@ -7576,7 +7605,7 @@ async function launchPersistent(profile, origin) {
     acceptDownloads: false,
     timeout: STEP_TIMEOUT_MS,
   });
-  guard(context, origin, "device 1");
+  await guard(context, origin, "device 1");
   return context;
 }
 
@@ -7748,7 +7777,7 @@ async function demo(work) {
     locale: "en-US",
     serviceWorkers: "block",
   });
-  guard(strangerContext, origin, "unpaired browser");
+  await guard(strangerContext, origin, "unpaired browser");
   const strangerPage = await strangerContext.newPage();
   await strangerPage.goto(origin);
   await visible(signInPage(strangerPage));
@@ -8195,7 +8224,7 @@ async function demo(work) {
     locale: "en-US",
     serviceWorkers: "block",
   });
-  guard(secondContext, origin, "device 2");
+  await guard(secondContext, origin, "device 2");
   const secondPage = await secondContext.newPage();
   const secondLink = await pairingLink(engineEnv, origin, "device");
   await secondPage.goto(secondLink);

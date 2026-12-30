@@ -2,7 +2,9 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import type { Engine } from "../connection";
+import { changed } from "../connection/changes";
 import { InboxIdeas } from "./InboxIdeas";
 
 function engine(key = "fake-device"): Engine {
@@ -58,7 +60,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("finds overnight ideas on return to Inbox and removes them at expiry between polls", async () => {
+it("finds overnight ideas on return and push, and expires them without network polling", async () => {
   vi.useFakeTimers();
   const idea = "Compare <a> and <b>.";
   const batch = {
@@ -90,6 +92,9 @@ it("finds overnight ideas on return to Inbox and removes them at expiry between 
   batch.ideas = [next];
   batch.expires_at_ms = Date.now() + 3_600_000;
   await advance(5 * 60_000);
+  expect(screen.queryByRole("button", review)).toBeNull();
+  changed("fake-device", [RpcMethod.AI_DREAMS_GET]);
+  await advance(0);
   expect(screen.getByRole("button", review)).toHaveTextContent(next);
 });
 

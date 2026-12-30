@@ -1,6 +1,6 @@
 /**
  * The screenshots the bots of a chat were given as they worked, through the
- * engine socket `GET /api/sessions/{id}/screenshots` (ADR 0086). The device
+ * engine socket `/rpc/media` with a typed screenshots target. The device
  * key travels only in the first frame. After the engine's binary `ready`
  * every message is one picture; the engine replays none, and they live only
  * in the memory of this page.
@@ -9,7 +9,8 @@ import { useEffect, useState } from "react";
 
 import { t } from "../../i18n";
 import { picture } from "../browser/session";
-import { type Engine, PROTOCOL, authenticateFrame } from "../connection";
+import type { Engine } from "../connection";
+import { MEDIA_PROTOCOL, mediaOpenFrame, mediaUrl } from "./media";
 import { isReady } from "./screen";
 
 /** Most screenshots kept; the oldest gives way to a new one. */
@@ -71,11 +72,7 @@ function watch(
   deviceKey: string,
   onShot: (shot: Shot) => void,
 ): () => void {
-  const url = new URL(
-    `/api/sessions/${String(sessionId)}/screenshots`,
-    window.location.href,
-  );
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const url = mediaUrl(window.location.href);
   let socket: WebSocket | null = null;
   /** Ends the attempt under way, or starts the next one. */
   let timer: number | undefined;
@@ -93,7 +90,7 @@ function watch(
   };
 
   const open = () => {
-    const current = new WebSocket(url.href, PROTOCOL);
+    const current = new WebSocket(url, MEDIA_PROTOCOL);
     socket = current;
     let readyAt: number | null = null;
 
@@ -111,7 +108,9 @@ function watch(
     timer = window.setTimeout(lost, CONNECT_TIMEOUT_MS);
     current.binaryType = "arraybuffer";
     current.onopen = () => {
-      current.send(authenticateFrame(deviceKey, 0n));
+      current.send(
+        mediaOpenFrame(deviceKey, { case: "screenshots", value: sessionId }),
+      );
     };
     current.onmessage = ({ data }: MessageEvent<unknown>) => {
       if (readyAt === null) {

@@ -46,7 +46,7 @@ import { useFixtureEngine } from "./preview/fixtures";
 import { changeShortcuts, resetShortcuts } from "./ui";
 import { pickOption } from "./test/select";
 import { stubSlides } from "./test/slides";
-import { stubScreenshots } from "./test/socket";
+import { mediaTarget, stubScreenshots } from "./test/socket";
 import { ACROSS, RETURNED, swipeFromEdge } from "./test/swipe";
 
 /** A controllable stand-in for the engine connection; everything rendered is real. */
@@ -5445,10 +5445,9 @@ describe("screen of a conversation", () => {
         class {
           onopen: (() => void) | null = null;
           onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
-          readonly path: string;
+          path: string | undefined;
           constructor(url: string) {
-            this.path = new URL(url).pathname;
-            sockets.push(`+${this.path}`);
+            expect(new URL(url).pathname).toBe("/rpc/media");
             queueMicrotask(() => {
               this.onopen?.();
               const data = new ArrayBuffer(5);
@@ -5456,11 +5455,14 @@ describe("screen of a conversation", () => {
               this.onmessage?.({ data });
             });
           }
-          send() {
-            return undefined;
+          send(data: Uint8Array) {
+            if (this.path === undefined) {
+              this.path = mediaTarget(data);
+              sockets.push(`+${this.path}`);
+            }
           }
           close() {
-            sockets.push(`-${this.path}`);
+            if (this.path !== undefined) sockets.push(`-${this.path}`);
           }
         },
       );

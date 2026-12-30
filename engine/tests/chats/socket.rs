@@ -1,4 +1,4 @@
-//! The `/ws` event stream over real TCP: handshake rules, authentication,
+//! The `/rpc` event stream over real TCP: handshake rules, authentication,
 //! malformed frames, revocation, AI turns stored as events and replayed
 //! across devices, the bounded first load of a long log, replies of
 //! several bots on one connection, shared approvals (none in the default
@@ -17,12 +17,11 @@ use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::nodes::Hub;
-use croffle_engine::socket::PROTOCOL;
+use croffle_engine::rpc::PROTOCOL;
 use croffle_engine::{Fault, db};
 use croffle_proto::v1::envelope::Payload;
-use croffle_proto::v1::{self, Envelope};
-use croffle_proto::{MAX_ENVELOPE_BYTES, decode_envelope, encode_envelope};
-use futures_util::{SinkExt, StreamExt};
+use croffle_proto::v1::{self, RpcFrame, rpc_frame};
+use croffle_proto::{MAX_RPC_BYTES, encode_rpc};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -35,7 +34,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::chat::{Linked, linked};
 use crate::fakes::{self, Fakes, TOKEN_A, TOKEN_B};
-use crate::support::{self, Harness, TestDb, TestServer, create_bot, request, request_with_body};
+use crate::support::log::Client;
+use crate::support::{self, Harness, TestDb, TestServer, create_bot, request_with_body};
 
 mod accounts;
 mod friends_tools;
@@ -49,7 +49,7 @@ const INVALID: u16 = 1007;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// Opens `/ws` with `headers`, or returns the refused handshake's status.
+/// Opens an RPC handshake with `headers`, or returns its refused status.
 async fn handshake(
     addr: SocketAddr,
     path: &str,
@@ -97,123 +97,20 @@ fn send_chat(session_id: i64, text: &str) -> Payload {
 }
 
 fn encode(payload: Payload) -> Vec<u8> {
-    encode_envelope(&Envelope {
+    let payload = match payload {
+        Payload::Authenticate(auth) => rpc_frame::Payload::Authenticate(auth),
+        Payload::Ping(ping) => rpc_frame::Payload::Ping(ping),
+        Payload::Ready(ready) => rpc_frame::Payload::Ready(v1::RpcReady {
+            device_id: ready.device_id,
+        }),
+        other => panic!("unsupported raw frame: {other:?}"),
+    };
+    encode_rpc(&RpcFrame {
+        id: 0,
+        timeout_ms: 0,
         payload: Some(payload),
     })
-    .expect("valid envelope")
-}
-
-struct Client(Ws);
-
-impl Client {
-    async fn open(addr: SocketAddr) -> Self {
-        Self(
-            handshake(addr, "/ws", &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)])
-                .await
-                .expect("upgrade accepted"),
-        )
-    }
-
-    /// Authenticates and collects the replay up to `Ready`.
-    async fn connect(
-        addr: SocketAddr,
-        key: &str,
-        cursor: i64,
-    ) -> (Self, Vec<v1::Event>, v1::Ready) {
-        Self::open(addr).await.authenticated(key, cursor).await
-    }
-
-    /// Authenticates an opened connection and collects the replay up to
-    /// `Ready`.
-    async fn authenticated(mut self, key: &str, cursor: i64) -> (Self, Vec<v1::Event>, v1::Ready) {
-        self.send(authenticate(key, cursor)).await;
-        let mut events = Vec::new();
-        loop {
-            match self.next().await {
-                Payload::Event(event) => events.push(event),
-                Payload::Ready(ready) => return (self, events, ready),
-                other => panic!("unexpected frame during replay: {other:?}"),
-            }
-        }
-    }
-
-    async fn send(&mut self, payload: Payload) {
-        self.raw(Message::Binary(encode(payload).into())).await;
-    }
-
-    async fn raw(&mut self, message: Message) {
-        self.0.send(message).await.expect("send frame");
-    }
-
-    async fn frame(&mut self) -> Option<Message> {
-        tokio::time::timeout(WAIT, self.0.next())
-            .await
-            .expect("frame arrives in time")
-            .and_then(Result::ok)
-    }
-
-    async fn next(&mut self) -> Payload {
-        loop {
-            match self.frame().await {
-                Some(Message::Binary(bytes)) => {
-                    return decode_envelope(&bytes)
-                        .expect("engine sends valid envelopes")
-                        .payload
-                        .expect("payload set");
-                }
-                Some(Message::Ping(_) | Message::Pong(_)) => {}
-                other => panic!("expected a binary frame, got {other:?}"),
-            }
-        }
-    }
-
-    /// Frames up to and including the first one `last` accepts.
-    async fn until(&mut self, last: impl Fn(&Payload) -> bool) -> Vec<Payload> {
-        let mut frames = Vec::new();
-        loop {
-            let payload = self.next().await;
-            let done = last(&payload);
-            frames.push(payload);
-            if done {
-                return frames;
-            }
-        }
-    }
-
-    /// Expects an `Error` with `code`, then a close frame with `close`.
-    async fn refused(mut self, code: &str, close: u16) {
-        assert_eq!(
-            self.next().await,
-            Payload::Error(v1::Error {
-                code: code.to_owned()
-            })
-        );
-        match self.frame().await {
-            Some(Message::Close(Some(frame))) => assert_eq!(u16::from(frame.code), close),
-            other => panic!("expected a close frame, got {other:?}"),
-        }
-    }
-
-    /// Expects the engine to end the connection without another envelope.
-    async fn ended(mut self) {
-        match self.frame().await {
-            None | Some(Message::Close(_)) => {}
-            other => panic!("expected the connection to end, got {other:?}"),
-        }
-    }
-
-    /// Round-trips a ping and returns every frame that arrived before it.
-    async fn settle(&mut self, nonce: u64) -> Vec<Payload> {
-        let pong = Payload::Ping(v1::Ping { nonce });
-        self.send(pong.clone()).await;
-        let mut frames = self.until(|payload| *payload == pong).await;
-        frames.pop();
-        frames
-    }
-
-    async fn close(mut self) {
-        self.0.close(None).await.expect("close handshake");
-    }
+    .expect("RPC frame")
 }
 
 fn events(frames: &[Payload]) -> Vec<&v1::Event> {
@@ -406,20 +303,20 @@ async fn handshake_requires_the_subprotocol_and_same_origin() {
     let addr = harness.addr();
     let protocol = || (SEC_WEBSOCKET_PROTOCOL, PROTOCOL);
 
-    assert_eq!(handshake(addr, "/ws", &[]).await.err(), Some(400));
+    assert_eq!(handshake(addr, "/rpc", &[]).await.err(), Some(400));
     assert_eq!(
-        handshake(addr, "/ws", &[(SEC_WEBSOCKET_PROTOCOL, "croffle.v2")])
+        handshake(addr, "/rpc", &[(SEC_WEBSOCKET_PROTOCOL, "croffle.v2")])
             .await
             .err(),
         Some(400)
     );
     assert_eq!(
-        handshake(addr, "/ws?key=00", &[protocol()]).await.err(),
+        handshake(addr, "/rpc?key=00", &[protocol()]).await.err(),
         Some(400)
     );
     for origin in ["http://engine.example", "null", "https://127.0.0.1"] {
         assert_eq!(
-            handshake(addr, "/ws", &[protocol(), (ORIGIN, origin)])
+            handshake(addr, "/rpc", &[protocol(), (ORIGIN, origin)])
                 .await
                 .err(),
             Some(403),
@@ -427,14 +324,14 @@ async fn handshake_requires_the_subprotocol_and_same_origin() {
         );
     }
     // A plain HTTP request to the socket route is refused, not upgraded.
-    let plain = crate::support::get(addr, "/ws").await;
+    let plain = crate::support::get(addr, "/rpc").await;
     assert_eq!(plain.status, 400, "{plain:?}");
 
     let own = format!("http://{addr}");
-    let same = handshake(addr, "/ws", &[protocol(), (ORIGIN, own.as_str())])
+    let same = handshake(addr, "/rpc", &[protocol(), (ORIGIN, own.as_str())])
         .await
         .expect("same-origin upgrade accepted");
-    Client(same).close().await;
+    Client::from_ws(same).close().await;
     Client::open(addr).await.close().await;
     harness.finish().await;
 }
@@ -464,7 +361,13 @@ async fn unauthorized_credentials_are_refused() {
     let device = pair(&auth, Kind::Device, 3).await;
     let mut client = Client::open(addr).await;
     client.send(authenticate(&device.key, i64::MAX)).await;
-    client.refused("conflict", POLICY).await;
+    assert_eq!(
+        client.next().await,
+        Payload::Error(v1::Error {
+            code: "conflict".to_owned()
+        })
+    );
+    client.close().await;
 
     harness.finish().await;
 }
@@ -478,8 +381,14 @@ async fn malformed_frames_end_the_connection() {
 
     // Before authentication: garbage, text, an upper-case key that fails
     // wire validation, and any payload other than Authenticate.
-    let mut key = b"\x22\x09\x0a\x07".to_vec();
-    key.extend_from_slice(b"NOT-HEX");
+    let key = prost::Message::encode_to_vec(&RpcFrame {
+        id: 0,
+        timeout_ms: 0,
+        payload: Some(rpc_frame::Payload::Authenticate(v1::Authenticate {
+            key: "NOT-HEX".to_owned(),
+            cursor: 0,
+        })),
+    });
     for first in [
         Message::Binary(vec![0xff, 0xff].into()),
         Message::Text("{}".into()),
@@ -494,7 +403,7 @@ async fn malformed_frames_end_the_connection() {
     // After authentication: pings echo, then an unknown field, a second
     // Authenticate, and engine-only payloads are refused.
     let mut noncanonical = encode(Payload::Ping(v1::Ping { nonce: 5 }));
-    noncanonical.extend_from_slice(&[0x78, 0x01]);
+    noncanonical.extend_from_slice(&[0xf8, 0x07, 0x01]);
     for bad in [
         Message::Binary(noncanonical.into()),
         Message::Binary(encode(authenticate(&device.key, 0)).into()),
@@ -520,7 +429,7 @@ async fn malformed_frames_end_the_connection() {
     // Oversized frames are cut off by the transport.
     let (mut client, _, _) = Client::connect(addr, &device.key, 0).await;
     client
-        .raw(Message::Binary(vec![0; MAX_ENVELOPE_BYTES + 1].into()))
+        .raw(Message::Binary(vec![0; MAX_RPC_BYTES + 1].into()))
         .await;
     client.ended().await;
 
@@ -551,7 +460,7 @@ const FIREFOX_ON_LINUX: &str =
 const SAFARI_ON_IPHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 
-/// Opens `/ws` with `user_agent`, if any, through the trusted proxy of
+/// Opens `/rpc` with `user_agent`, if any, through the trusted proxy of
 /// [`Harness::behind_proxy`] for `client`.
 async fn open_from(addr: SocketAddr, client: IpAddr, user_agent: Option<&str>) -> Client {
     let forwarded = support::forwarded(client);
@@ -562,8 +471,8 @@ async fn open_from(addr: SocketAddr, client: IpAddr, user_agent: Option<&str>) -
             .map(|(name, value)| (HeaderName::from_static(name), value.as_str())),
     );
     headers.extend(user_agent.map(|agent| (USER_AGENT, agent)));
-    Client(
-        handshake(addr, "/ws", &headers)
+    Client::from_ws(
+        handshake(addr, "/rpc", &headers)
             .await
             .expect("upgrade accepted"),
     )
@@ -675,17 +584,40 @@ async fn devices_paired_before_the_upgrade_gain_details_when_they_connect() {
         server,
     };
     let addr = harness.addr();
-    let bearer = format!("Authorization: Bearer {LEGACY_KEY}");
-    let listing = || async {
-        let response = request(addr, "GET", "/api/devices", &[&bearer]).await;
+    // Observe through another authenticated device so listing does not itself
+    // connect the legacy device whose missing metadata is under test.
+    let observer_key = pair(&Auth::new(harness.pool.clone()), Kind::Device, 2).await;
+    let mut observer = support::domain::Client::open(addr, &observer_key.key, &[])
+        .await
+        .expect("observer authenticated");
+    let listing = async |observer: &mut support::domain::Client| {
+        let response = observer
+            .invoke(
+                v1::RpcInvoke {
+                    method: v1::RpcMethod::DevicesList as i32,
+                    ..v1::RpcInvoke::default()
+                },
+                &[],
+            )
+            .await;
         assert_eq!(response.status, 200, "{response:?}");
-        let mut devices: Vec<Value> = serde_json::from_str(&response.body).expect("JSON list");
-        assert_eq!(devices.len(), 1, "{devices:?}");
-        devices.remove(0)
+        let devices: Vec<Value> = serde_json::from_str(&response.body).expect("JSON list");
+        assert_eq!(
+            devices
+                .iter()
+                .map(|device| device["id"].as_i64().expect("id"))
+                .collect::<Vec<_>>(),
+            [id, observer_key.id],
+            "{devices:?}"
+        );
+        devices
+            .into_iter()
+            .find(|device| device["id"] == id)
+            .expect("legacy device")
     };
 
     // Its pairing time survives; what was never recorded is unknown.
-    let legacy = listing().await;
+    let legacy = listing(&mut observer).await;
     assert_eq!(legacy["id"], id, "{legacy}");
     assert_eq!(legacy["paired_at"], 1_767_323_045_678_i64, "{legacy}");
     for field in ["last_ip", "client", "last_connected_at"] {
@@ -693,10 +625,11 @@ async fn devices_paired_before_the_upgrade_gain_details_when_they_connect() {
     }
 
     // Its key still works, and connecting fills in the details.
-    let mut client = Client(
+    let before = support::database_millis(&harness.pool).await;
+    let mut client = Client::from_ws(
         handshake(
             addr,
-            "/ws",
+            "/rpc",
             &[
                 (SEC_WEBSOCKET_PROTOCOL, PROTOCOL),
                 (USER_AGENT, SAFARI_ON_IPHONE),
@@ -708,12 +641,19 @@ async fn devices_paired_before_the_upgrade_gain_details_when_they_connect() {
     let ready;
     (client, _, ready) = client.authenticated(LEGACY_KEY, 0).await;
     assert_eq!(ready.device_id, id);
-    let connected = listing().await;
+    let after = support::database_millis(&harness.pool).await;
+    let connected = listing(&mut observer).await;
     assert_eq!(connected["paired_at"], legacy["paired_at"], "{connected}");
     assert_eq!(connected["last_ip"], "127.0.0.1", "{connected}");
     assert_eq!(connected["client"], "Safari on iPhone", "{connected}");
-    assert!(connected["last_connected_at"].is_i64(), "{connected}");
+    let at = connected["last_connected_at"]
+        .as_i64()
+        .expect("connection time");
+    assert!((before..=after).contains(&at), "{connected}");
+    assert!(legacy["paired_at"].as_i64().expect("pairing time") <= at);
+    assert_eq!(listing(&mut observer).await, connected);
     client.close().await;
+    observer.finish().await;
     harness.finish().await;
 }
 

@@ -11,11 +11,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { stubExits } from "../../test/exits";
 import { openOverHttp, openSecurely, SECURE_ORIGINS } from "../../test/origin";
 import { openOptions, pickOption } from "../../test/select";
 import { Conversation } from "../chat/Conversation";
 import type { Engine } from "../connection";
+import { changed } from "../connection/changes";
 import { SecretRequest } from "./SecretRequest";
 
 vi.mock("../screen/shots", () => ({ useScreenshots: () => [] }));
@@ -120,8 +122,11 @@ function deferred<T>() {
   };
 }
 
-function nextPoll() {
-  return act(() => vi.advanceTimersByTimeAsync(2000));
+async function nextChange() {
+  await act(async () => {
+    changed(chat.engineKey, [RpcMethod.VAULT_REQUESTS_GET]);
+    await vi.advanceTimersByTimeAsync(0);
+  });
 }
 
 async function review(action: string | RegExp = /^Submit (to site|once)$/) {
@@ -167,7 +172,7 @@ function liveEngine(): Engine {
 }
 
 describe("private secure forms", () => {
-  it("polls only while this direct turn is visible and drops its inputs when the turn ends", async () => {
+  it("watches only while this direct turn is visible and drops its inputs when the turn ends", async () => {
     const { fetch } = serve(request);
     const engine = liveEngine();
     const bot = { id: chat.bot, name: chat.name, sessionId: chat.session };
@@ -249,7 +254,7 @@ describe("private secure forms", () => {
     expect(within(dialog).getAllByText("Bea")[0]).toBeVisible();
   });
 
-  it("opens a new request once, not on polls, changed choices or recovery after dismissal", async () => {
+  it("opens a new request once, not on pushes, changed choices or recovery after dismissal", async () => {
     const pending = { ...request, items: [item], allow_save: true };
     const { fetch, posts } = serve(pending);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -258,19 +263,19 @@ describe("private secure forms", () => {
     const input = screen.getByLabelText(field.label);
     fireEvent.change(input, { target: { value: "discard" } });
     fireEvent.click(screen.getByRole("checkbox"));
-    await nextPoll();
+    await nextChange();
     expect(input).toHaveValue("discard");
     fireEvent.keyDown(input, { key: "Escape" });
     expect(input).toHaveValue("");
     expect(screen.queryByRole("dialog")).toBeNull();
-    await nextPoll();
+    await nextChange();
     expect(screen.queryByRole("dialog")).toBeNull();
     pending.items = [];
-    await nextPoll();
+    await nextChange();
     expect(screen.queryByRole("dialog")).toBeNull();
     fetch.mockRejectedValueOnce(new Error("offline"));
-    await nextPoll();
-    await nextPoll();
+    await nextChange();
+    await nextChange();
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open form" }));
     expect(screen.queryByRole("combobox")).toBeNull();
@@ -279,7 +284,7 @@ describe("private secure forms", () => {
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     pending.id = "next";
-    await nextPoll();
+    await nextChange();
     expect(screen.getByRole("dialog", { name: request.title })).toBeVisible();
     expect(posts).toEqual([]);
   });
@@ -2024,6 +2029,9 @@ describe("private secure forms", () => {
         else if (how === "unmount") unmount();
         else if (how === "revision") {
           pending.origin = "https://other.example.com";
+          act(() => {
+            changed(chat.engineKey, [RpcMethod.VAULT_REQUESTS_GET]);
+          });
           await waitFor(
             () => {
               expect(signal?.aborted).toBe(true);
@@ -2160,7 +2168,7 @@ describe("private secure forms", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: "Open form" })).toBeNull();
     pending.origin = request.origin;
-    await nextPoll();
+    await nextChange();
     expect(screen.getByLabelText(field.label)).toBeVisible();
     expect(posts).toEqual([]);
   });
@@ -2175,7 +2183,7 @@ describe("private secure forms", () => {
     fireEvent.change(input, { target: { value: "discard" } });
     fireEvent.click(screen.getByRole("checkbox"));
     pending.origin = "https://accounts.example.com";
-    await nextPoll();
+    await nextChange();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(input).toHaveValue("");
     fireEvent.click(screen.getByRole("button", { name: "Open form" }));
@@ -2187,7 +2195,7 @@ describe("private secure forms", () => {
     ).toHaveAccessibleDescription(pending.origin);
     fireEvent.change(next, { target: { value: "discard" } });
     fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
-    await nextPoll();
+    await nextChange();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: "Open form" })).toBeNull();
     expect(next).toHaveValue("");

@@ -8,9 +8,9 @@ import {
   text,
   type Json,
 } from "../connection/http";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { MAX_TIME_MS } from "../connection/protocol";
 
-const PATH = "/api/inbox";
 const LIMIT_MS = 15_000;
 // Pending work does not age out. Bound the wire size, not the number of rows.
 const MAX_BYTES = 32 * 1024 * 1024;
@@ -212,7 +212,13 @@ function item(value: Json): Item {
 }
 
 export async function load(key: string, etag: string | null) {
-  const reply = await requestIfChanged(PATH, key, etag, MAX_BYTES, LIMIT_MS);
+  const reply = await requestIfChanged(
+    RpcMethod.INBOX_GET,
+    key,
+    etag,
+    MAX_BYTES,
+    LIMIT_MS,
+  );
   if (reply === null) return null;
   const rows = record(reply.value)["items"];
   if (!Array.isArray(rows)) throw invalid();
@@ -237,6 +243,12 @@ export async function save(key: string, change: Change): Promise<void> {
       : !ID.test(change.resolve)
   )
     throw invalid();
-  const reply = await request("POST", PATH, key, change, 1024, LIMIT_MS);
+  const reply = await request(
+    RpcMethod.INBOX_CHANGE,
+    key,
+    change,
+    1024,
+    LIMIT_MS,
+  );
   if (record(reply)["ok"] !== true) throw invalid();
 }

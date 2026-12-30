@@ -1,4 +1,4 @@
-//! Independent accounts over real loopback HTTP. The host test speaks the
+//! Independent accounts over real loopback RPC. The host test speaks the
 //! room protocol directly; the conversation runs two migrated engines with
 //! separate device keys, profiles, bot memories and fake Codex CLIs.
 
@@ -10,6 +10,7 @@ use croffle_engine::auth::Kind;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::{people, secrets};
+use croffle_proto::v1::{RpcInvoke, RpcMethod};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -27,17 +28,32 @@ const NOTICES: &str = "/api/people/pending";
 /// the real port for another engine to call back.
 async fn post(addr: SocketAddr, path: &str, auth: &str, body: &Value) -> RawResponse {
     let body = body.to_string();
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
-         Authorization: {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    support::send_raw(addr, request.as_bytes()).await
+    let authorization = format!("Authorization: {auth}");
+    if path == EXCHANGE {
+        // Peer exchange remains HTTP. Its loopback check needs exactly one
+        // Host; unlike invitation creation, it never advertises a callback.
+        return support::raw_request_with_body(
+            addr,
+            "POST",
+            path,
+            &[&authorization, "Content-Type: application/json"],
+            &body,
+        )
+        .await;
+    }
+    let host = format!("Host: {addr}");
+    support::request_with_body(
+        addr,
+        "POST",
+        path,
+        &[&host, &authorization, "Content-Type: application/json"],
+        &body,
+    )
+    .await
 }
 
 fn parsed(response: RawResponse, status: u16) -> Value {
     assert_eq!(response.status, status, "{}", response.body);
-    response.assert_security_headers();
     serde_json::from_str(&response.body).expect("JSON response")
 }
 
@@ -134,18 +150,39 @@ async fn a_room_key_is_not_a_device_and_cannot_speak_for_another_member() {
     for unrelated in [&host.auth, &invite] {
         refused(post(addr, EXCHANGE, unrelated, &pull).await);
     }
-    for path in [PEOPLE, NOTICES, "/api/devices"] {
-        refused(support::get(addr, path).await);
-        for header in [
-            format!("Authorization: {room_auth}"),
-            format!("Authorization: Bearer {token}"),
-            format!("Authorization: Bearer {node}"),
-        ] {
-            refused(support::request(addr, "GET", path, &[&header]).await);
+    for method in [
+        RpcMethod::PeopleGet,
+        RpcMethod::PeoplePending,
+        RpcMethod::DevicesList,
+    ] {
+        for key in [token.as_str(), node.as_str(), ""] {
+            refused(
+                support::domain::invoke(
+                    addr,
+                    key,
+                    RpcInvoke {
+                        method: method as i32,
+                        ..Default::default()
+                    },
+                    &[],
+                )
+                .await,
+            );
         }
     }
     let start = json!({"op":"start", "room":room});
-    refused(post(addr, PEOPLE, &room_auth, &start).await);
+    refused(
+        support::domain::invoke(
+            addr,
+            &token,
+            RpcInvoke {
+                method: RpcMethod::PeopleChange as i32,
+                ..Default::default()
+            },
+            &croffle_proto::encode_value(start.to_string().as_bytes()).expect("start value"),
+        )
+        .await,
+    );
     let mut send = json!({"op":"post", "room":room, "message":{
         "id":"12".repeat(16), "author":member, "kind":"message", "text":"Hello!",
         "via_bot":false, "target":null, "reply_to":null

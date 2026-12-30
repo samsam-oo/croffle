@@ -81,9 +81,12 @@ fn expected(name: &str) -> v1::RpcFrame {
         "subscribe" => frame(
             1,
             180_000,
-            Payload::Subscribe(v1::RpcSubscribe { after: 300 }),
+            Payload::Subscribe(v1::RpcSubscribe {
+                after: 300,
+                ..Default::default()
+            }),
         ),
-        "subscribe-from-start" => frame(1, 5000, Payload::Subscribe(v1::RpcSubscribe { after: 0 })),
+        "subscribe-from-start" => frame(1, 5000, Payload::Subscribe(v1::RpcSubscribe::default())),
         "event" => frame(1, 0, Payload::Event(event(301, "hi ☕"))),
         "event-max-cursor" => frame(
             1,
@@ -98,7 +101,10 @@ fn expected(name: &str) -> v1::RpcFrame {
         "subscribed" => frame(
             1,
             0,
-            Payload::Subscribed(v1::RpcSubscribed { through: 302 }),
+            Payload::Subscribed(v1::RpcSubscribed {
+                through: 302,
+                ..Default::default()
+            }),
         ),
         "mark-read-chat" => frame(
             2,
@@ -200,6 +206,91 @@ fn expected(name: &str) -> v1::RpcFrame {
                 offset: u32::MAX,
             }),
         ),
+        "subscribe-recent" => frame(
+            1,
+            5000,
+            Payload::Subscribe(v1::RpcSubscribe {
+                recent: true,
+                ..Default::default()
+            }),
+        ),
+        "subscribed-snapshot" => frame(
+            1,
+            0,
+            Payload::Subscribed(v1::RpcSubscribed {
+                through: 302,
+                ready: Some(v1::Ready {
+                    device_id: 5,
+                    cursor: 302,
+                    chat_images: true,
+                    ..Default::default()
+                }),
+            }),
+        ),
+        "invoke" => frame(
+            7,
+            5000,
+            Payload::Invoke(v1::RpcInvoke {
+                method: v1::RpcMethod::BotsList.into(),
+                ..Default::default()
+            }),
+        ),
+        "invoke-body" => frame(
+            7,
+            5000,
+            Payload::Invoke(v1::RpcInvoke {
+                method: v1::RpcMethod::BotCreate.into(),
+                size: 2,
+                data: vec![8, 1],
+                ..Default::default()
+            }),
+        ),
+        "invoke-credited" => frame(
+            7,
+            5000,
+            Payload::Invoke(v1::RpcInvoke {
+                method: v1::RpcMethod::BotImport.into(),
+                size: 49_153,
+                ..Default::default()
+            }),
+        ),
+        "reply" => frame(
+            7,
+            0,
+            Payload::Reply(v1::RpcReply {
+                status: 200,
+                size: 2,
+                data: vec![8, 1],
+                ..Default::default()
+            }),
+        ),
+        "send-chat" => frame(
+            8,
+            5000,
+            Payload::SendChat(v1::SendChat {
+                session_id: 2,
+                text: "hi".to_owned(),
+                ..Default::default()
+            }),
+        ),
+        "decide" => frame(
+            9,
+            5000,
+            Payload::Decide(v1::Decide {
+                approval_id: 3,
+                approve: true,
+            }),
+        ),
+        "changed" => frame(
+            1,
+            0,
+            Payload::Changed(v1::RpcChanged {
+                methods: vec![
+                    v1::RpcMethod::BotsList.into(),
+                    v1::RpcMethod::NodesList.into(),
+                ],
+            }),
+        ),
         _ => panic!("unrecognized valid fixture {name}"),
     }
 }
@@ -225,7 +316,15 @@ fn shared_vectors_encode_and_decode_exactly() {
                 assert_eq!(raw.encode_to_vec(), bytes, "{name} must be canonical");
                 let field = match name {
                     "authenticate-empty-key" | "authenticate-key-shape" => "key",
-                    "authenticate-negative-cursor" | "event-zero-cursor" => "cursor",
+                    "authenticate-negative-cursor"
+                    | "authenticate-resume"
+                    | "event-zero-cursor" => "cursor",
+                    "ready-zero-device" => "device_id",
+                    "request-zero-id" => "id",
+                    "request-zero-timeout" | "reply-timeout" => "timeout_ms",
+                    "invoke-unknown-method" => "method",
+                    "invoke-short-inline" | "reply-short-data" => "data",
+                    "changed-duplicate" => "methods",
                     "event-zero-actor" => "actor_id",
                     "event-image-count" => "image_count",
                     "error-code" => "code",
@@ -264,19 +363,18 @@ fn missing_payload_is_rejected_in_both_directions() {
 
 #[test]
 fn size_limit_includes_all_protobuf_overhead() {
-    // Chunk's data tag + three-byte length, then payload tag + three-byte
-    // length: eight overhead bytes. IDs/deadlines are absent in this frame.
+    // Chunk tags/lengths take eight bytes, and the nonzero call id takes two.
     let mut chunk = v1::RpcChunk {
         offset: 0,
-        data: vec![0xff; MAX_RPC_BYTES - 8],
+        data: vec![0xff; MAX_RPC_BYTES - 10],
     };
-    let boundary = frame(0, 0, Payload::Chunk(chunk.clone()));
+    let boundary = frame(1, 0, Payload::Chunk(chunk.clone()));
     let encoded = encode_rpc(&boundary).expect("exactly at limit");
     assert_eq!(encoded.len(), MAX_RPC_BYTES);
     assert_eq!(decode_rpc(&encoded).expect("decode boundary"), boundary);
 
     chunk.data.push(0xff);
-    let too_large = frame(0, 0, Payload::Chunk(chunk));
+    let too_large = frame(1, 0, Payload::Chunk(chunk));
     assert_eq!(
         encode_rpc(&too_large),
         Err(WireError::TooLarge {
@@ -317,7 +415,7 @@ fn standard_transfer_chunks_fit_with_maximum_routing_overhead() {
             data: vec![0xff; RPC_CHUNK_BYTES],
         }),
     ] {
-        let frame = frame(u32::MAX, u32::MAX, payload);
+        let frame = frame(u32::MAX, 0, payload);
         let encoded = encode_rpc(&frame).expect("48 KiB plus overhead fits");
         assert_eq!(decode_rpc(&encoded).expect("decode transfer"), frame);
     }
@@ -338,23 +436,16 @@ fn reused_event_text_bounds_apply_to_rpc() {
 }
 
 #[test]
-fn codec_leaves_request_semantics_to_handlers() {
+fn codec_leaves_existing_file_and_read_semantics_to_handlers() {
     for payload in [
-        Payload::Ready(v1::RpcReady { device_id: -1 }),
-        Payload::Subscribe(v1::RpcSubscribe { after: -1 }),
         Payload::MarkRead(v1::RpcMarkRead {
             chat: -1,
             room: "both-pairs-set".to_owned(),
             ..Default::default()
         }),
         Payload::Upload(v1::RpcUpload::default()),
-        Payload::Chunk(v1::RpcChunk::default()),
-        Payload::Authenticate(v1::Authenticate {
-            key: "00ff".to_owned(),
-            cursor: 1,
-        }),
     ] {
-        let frame = frame(0, u32::MAX, payload);
+        let frame = frame(1, 5000, payload);
         let encoded = encode_rpc(&frame).expect("structurally valid");
         assert_eq!(
             decode_rpc(&encoded).expect("decode structural frame"),

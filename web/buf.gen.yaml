@@ -7,3 +7,4 @@ plugins:
     out: src/generated
     opt:
       - target=ts
+      - erasable_syntax=true

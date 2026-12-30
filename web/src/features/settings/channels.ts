@@ -1,5 +1,5 @@
 /**
- * Channel routes of the engine's JSON API (`/api/channels`): the Discord and
+ * Channel RPC methods of the engine: the Discord and
  * Slack bots, incoming hooks, and outgoing webhooks an owner connected, who
  * may use each one, and how its messages are answered. Same request rules as
  * the rest of the app (connection/http.ts). A token or signing secret only
@@ -8,6 +8,7 @@
  * exactly as it was read.
  */
 import { t, type PlainKey } from "../../i18n";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   RequestError,
   flag,
@@ -511,13 +512,13 @@ function post(
   key: string,
   body: Readonly<Record<string, Body>>,
 ): Promise<Json> {
-  return request("POST", "/api/channels", key, body, undefined, WRITE_MS);
+  return request(RpcMethod.CHANNELS_CHANGE, key, body, undefined, WRITE_MS);
 }
 
 /** `GET /api/channels`: every connection and how it is doing. */
 export async function getChannels(key: string): Promise<Channels> {
   return overview(
-    await request("GET", "/api/channels", key, undefined, undefined, READ_MS),
+    await request(RpcMethod.CHANNELS_GET, key, undefined, undefined, READ_MS),
   );
 }
 

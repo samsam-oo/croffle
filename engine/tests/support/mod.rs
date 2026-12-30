@@ -1,5 +1,5 @@
-//! Shared helpers: per-test databases, an in-process server, and a raw
-//! HTTP/1.1 client that can send malformed requests.
+//! Shared helpers: per-test databases, a real TCP server, typed app RPC,
+//! and a raw HTTP/1.1 client for bootstrap, external protocols and ingress.
 //!
 //! The tests run over real TCP and a real PostgreSQL cluster. Database-backed
 //! tests need `DATABASE_URL` pointing at an isolated, disposable cluster whose
@@ -33,7 +33,9 @@ use tokio::task::JoinHandle;
 
 pub mod accounts;
 pub mod approvals;
+pub mod domain;
 pub mod engine;
+pub mod log;
 pub mod mcp;
 pub mod node;
 #[path = "../../src/test_database.rs"]
@@ -246,9 +248,27 @@ pub struct RawResponse {
     pub status: u16,
     headers: Vec<(String, String)>,
     pub body: String,
+    /// Binary domain data (images) or encoded RpcValue; raw HTTP body otherwise.
+    pub bytes: Vec<u8>,
+    /// Actual RpcReply default-browser availability, not a synthetic HTTP header.
+    pub browser: bool,
+    rpc: bool,
+    upgrade_headers: Vec<(String, String)>,
 }
 
 impl RawResponse {
+    pub fn is_rpc(&self) -> bool {
+        self.rpc
+    }
+
+    /// Actual WebSocket upgrade metadata, never domain reply metadata.
+    pub fn upgrade_header(&self, name: &str) -> Option<&str> {
+        self.upgrade_headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -261,6 +281,10 @@ impl RawResponse {
     }
 
     pub fn assert_security_headers(&self) {
+        assert!(
+            !self.rpc,
+            "HTTP security assertions require raw_request, not RPC"
+        );
         assert_eq!(self.header("cache-control"), Some("no-store"), "{self:?}");
         assert_eq!(
             self.header("x-content-type-options"),
@@ -283,12 +307,14 @@ impl RawResponse {
     pub fn assert_json(&self, status: u16, body: &str) {
         assert_eq!(self.status, status, "{self:?}");
         assert_eq!(self.body, body, "{self:?}");
-        assert_eq!(
-            self.header("content-type"),
-            Some("application/json"),
-            "{self:?}"
-        );
-        self.assert_security_headers();
+        if !self.rpc {
+            assert_eq!(
+                self.header("content-type"),
+                Some("application/json"),
+                "{self:?}"
+            );
+            self.assert_security_headers();
+        }
     }
 }
 
@@ -305,8 +331,21 @@ pub async fn send_raw(addr: SocketAddr, request: &[u8]) -> RawResponse {
     parse_response(&raw)
 }
 
-/// Sends `method target` with `extra_headers` and `Connection: close`.
+/// Resolves known paired fixture keys to real typed RPC; all other calls use HTTP.
 pub async fn request(
+    addr: SocketAddr,
+    method: &str,
+    target: &str,
+    extra_headers: &[&str],
+) -> RawResponse {
+    if let Some(response) = domain::fixture(addr, method, target, extra_headers, "").await {
+        return response;
+    }
+    raw_request(addr, method, target, extra_headers).await
+}
+
+/// Sends actual HTTP, including retired app paths, without fixture adaptation.
+pub async fn raw_request(
     addr: SocketAddr,
     method: &str,
     target: &str,
@@ -322,8 +361,22 @@ pub async fn request(
     send_raw(addr, request.as_bytes()).await
 }
 
-/// Like [`request`], plus `body` with its `Content-Length`.
+/// Like [`request`], with a domain JSON fixture body.
 pub async fn request_with_body(
+    addr: SocketAddr,
+    method: &str,
+    target: &str,
+    extra_headers: &[&str],
+    body: &str,
+) -> RawResponse {
+    if let Some(response) = domain::fixture(addr, method, target, extra_headers, body).await {
+        return response;
+    }
+    raw_request_with_body(addr, method, target, extra_headers, body).await
+}
+
+/// Like [`raw_request`], plus `body` with its actual HTTP `Content-Length`.
+pub async fn raw_request_with_body(
     addr: SocketAddr,
     method: &str,
     target: &str,
@@ -387,6 +440,10 @@ fn parse_response(raw: &[u8]) -> RawResponse {
         status,
         headers,
         body: body.to_owned(),
+        bytes: body.as_bytes().to_vec(),
+        rpc: false,
+        browser: false,
+        upgrade_headers: Vec::new(),
     }
 }
 

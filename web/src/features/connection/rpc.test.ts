@@ -8,7 +8,9 @@ import type { Event } from "../../generated/croffle/v1/envelope_pb";
 import {
   type RpcFrame,
   RpcFrameSchema,
+  RpcInvokeSchema,
   RpcListFilesSchema,
+  RpcMethod,
   RpcUploadSchema,
 } from "../../generated/croffle/v1/rpc_pb";
 import { closeRpc, RpcClient, RpcError, rpcFor, type RpcRequest } from "./rpc";
@@ -17,6 +19,8 @@ import {
   encodeRpc,
   RPC_CHUNK_BYTES,
   RPC_MAX_BYTES,
+  RPC_MAX_INPUT_BYTES,
+  RPC_MAX_REPLY_BYTES,
 } from "./rpcWire";
 
 type Init = MessageInitShape<typeof RpcFrameSchema>;
@@ -201,14 +205,14 @@ describe("RPC multiplexing and connection lifetime", () => {
 
   it("preserves the original total deadline across disconnect and authentication", async () => {
     const value = client();
-    const result = call(value, files, { timeoutMs: 1_000 });
+    const result = call(value, files, { timeoutMs: 2_000 });
     const ws = ready();
     await vi.advanceTimersByTimeAsync(300);
     const stale = ws.onmessage;
     ws.disconnect();
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(1_000);
     const next = ready();
-    expect(next.frames()[1]).toMatchObject({ id: 1, timeoutMs: 450 });
+    expect(next.frames()[1]).toMatchObject({ id: 1, timeoutMs: 700 });
     stale?.({
       data: encodeRpc(
         1,
@@ -217,7 +221,7 @@ describe("RPC multiplexing and connection lifetime", () => {
           .payload,
       ).buffer,
     });
-    await vi.advanceTimersByTimeAsync(450);
+    await vi.advanceTimersByTimeAsync(700);
     await expect(result).rejects.toMatchObject({ code: "timeout" });
     expect(next.frames().at(-1)?.payload.case).toBe("cancel");
     expect(Socket.all).toHaveLength(2);
@@ -237,7 +241,7 @@ describe("RPC multiplexing and connection lifetime", () => {
   it("retries an authentication watchdog failure and rejects a changed subprotocol", async () => {
     const result = call(client(), files, { timeoutMs: 20_000 });
     const ws = socket();
-    await vi.advanceTimersByTimeAsync(10_250);
+    await vi.advanceTimersByTimeAsync(11_000);
     expect(ws.closed).toBe(true);
     expect(Socket.all).toHaveLength(2);
     const next = socket();
@@ -313,18 +317,34 @@ describe("RPC multiplexing and connection lifetime", () => {
     expect(Socket.all).toEqual([]);
   });
 
-  it("enforces the shared call limit including a single subscription and frees canceled slots", async () => {
+  it("bounds pending work and drains simultaneous initial reads without overloading the connection", async () => {
     const value = client();
     const unsubscribe = value.subscribe(0n, vi.fn(), vi.fn());
     const secondSubscriptionError = vi.fn();
     value.subscribe(0n, vi.fn(), secondSubscriptionError);
     expect(secondSubscriptionError).toHaveBeenCalledWith("limited");
-    for (let index = 0; index < 15; index++) void call(value);
+    const results = Array.from({ length: 255 }, () => call(value));
     await expect(call(value)).rejects.toMatchObject({ code: "limited" });
+    const ws = ready();
+    expect(ws.frames().filter((frame) => frame.id > 0)).toHaveLength(16);
+    ws.receive({
+      id: 1,
+      payload: { case: "subscribed", value: { through: 0n } },
+    });
+    for (let id = 2; id <= 256; id++) {
+      expect(ws.frames().some((frame) => frame.id === id)).toBe(true);
+      expect(
+        ws.frames().filter((frame) => frame.payload.case === "listFiles")
+          .length -
+          (id - 2),
+      ).toBeLessThanOrEqual(15);
+      ws.receive({ id, payload: { case: "files", value: {} } });
+    }
+    await Promise.all(results);
     unsubscribe();
     const result = call(value);
-    value.close();
-    await expect(result).rejects.toMatchObject({ code: "closed" });
+    ws.receive({ id: 257, payload: { case: "files", value: {} } });
+    await expect(result).resolves.toMatchObject({ case: "files" });
   });
 
   it("queues bounded frames behind browser backpressure and recomputes send-time deadlines", async () => {
@@ -413,7 +433,7 @@ describe("retry safety and transport failures", () => {
       ws.receive({ payload: { case: "error", value: { code } } });
       expect(ws.closed).toBe(true);
       expect(errors).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(1_000);
       const next = ready();
       expect(next.frames()[1]?.payload).toMatchObject({
         case: "subscribe",
@@ -421,7 +441,7 @@ describe("retry safety and transport failures", () => {
       });
       expect(next.frames()[2]).toMatchObject({
         id: 2,
-        timeoutMs: 29_750,
+        timeoutMs: 29_000,
         payload: { case: "listFiles" },
       });
       next.receive({
@@ -466,7 +486,7 @@ describe("retry safety and transport failures", () => {
     const result = call(value, request);
     const ws = ready();
     ws.disconnect();
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(1_000);
     const next = ready();
     expect(next.frames()[1]?.payload).toEqual(ws.frames()[1]?.payload);
     next.receive({ id: 1, payload: { case: "ok", value: {} } });
@@ -484,7 +504,7 @@ describe("retry safety and transport failures", () => {
     });
     ws.receive({ payload: { case: "ready", value: { deviceId: 1n } } });
     expect(ws.closed).toBe(true);
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(1_000);
     const next = ready();
     expect(
       next
@@ -562,7 +582,7 @@ describe("resumable event subscriptions", () => {
     });
     const stale = ws.onmessage;
     ws.disconnect();
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(1_000);
     const next = ready();
     expect(next.frames()[1]?.payload).toMatchObject({
       case: "subscribe",
@@ -600,7 +620,7 @@ describe("resumable event subscriptions", () => {
       timeoutMs: 0,
       payload: { case: "ping", value: { nonce: 1n } },
     });
-    await vi.advanceTimersByTimeAsync(10_250);
+    await vi.advanceTimersByTimeAsync(11_000);
     expect(ws.closed).toBe(true);
     const next = ready();
     staleClose?.();
@@ -751,7 +771,7 @@ describe("credit-controlled upload and bounded download", () => {
     ws.receive({ id: 1, payload: { case: "credit", value: {} } });
     await vi.advanceTimersByTimeAsync(0);
     ws.disconnect();
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(1_000);
     const next = ready();
     expect(next.frames()[1]?.payload).toEqual(ws.frames()[1]?.payload);
     expect(next.frames().map((frame) => frame.payload.case)).toEqual([
@@ -794,13 +814,13 @@ describe("credit-controlled upload and bounded download", () => {
     ]);
   });
 
-  it("rejects wrong or duplicate credits and limits parallel upload memory", async () => {
+  it("rejects wrong or duplicate credits and queues uploads above the six active permits", async () => {
     const value = client();
-    for (let index = 0; index < 6; index++) void call(value, upload());
-    await expect(call(value, upload())).rejects.toMatchObject({
-      code: "limited",
-    });
+    for (let index = 0; index < 7; index++) void call(value, upload());
     const ws = ready();
+    expect(
+      ws.frames().filter((frame) => frame.payload.case === "upload"),
+    ).toHaveLength(6);
     ws.receive({ id: 1, payload: { case: "credit", value: { offset: 1 } } });
     expect(ws.closed).toBe(true);
     const another = client();
@@ -871,7 +891,7 @@ describe("pending upload reads across socket generations", () => {
     const ws = ready();
     ws.receive({ id: 1, payload: { case: "credit", value: {} } });
     ws.disconnect();
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(1_000);
     const next = ready();
     next.receive({ id: 1, payload: { case: "credit", value: {} } });
     completions[0]?.(new Uint8Array([9, 9, 9, 9]).buffer);
@@ -891,6 +911,571 @@ describe("pending upload reads across socket generations", () => {
       payload: { case: "uploaded", value: { id: "b".repeat(32) } },
     });
     await expect(result).resolves.toMatchObject({ case: "uploaded" });
+  });
+});
+
+function invoke(size = 0): RpcRequest {
+  return {
+    case: "invoke",
+    value: create(RpcInvokeSchema, {
+      method: RpcMethod.BOTS_LIST,
+      size,
+      data: new Uint8Array(size <= RPC_CHUNK_BYTES ? size : 0),
+    }),
+    bytes: new Blob([new Uint8Array(size)]),
+  };
+}
+
+describe("domain calls and action replay boundaries", () => {
+  it.each(["invoke", "sendChat", "decide"] as const)(
+    "never replays a sent %s after losing its outcome",
+    async (kind) => {
+      const value = client();
+      value.subscribe(0n, vi.fn(), vi.fn());
+      const request =
+        kind === "invoke"
+          ? invoke()
+          : create(RpcFrameSchema, {
+              payload:
+                kind === "sendChat"
+                  ? {
+                      case: "sendChat",
+                      value: { text: "hello", sessionId: 7n },
+                    }
+                  : {
+                      case: "decide",
+                      value: { approvalId: 9n, approve: true },
+                    },
+            }).payload;
+      if (
+        request.case !== "invoke" &&
+        request.case !== "sendChat" &&
+        request.case !== "decide"
+      )
+        throw new Error("missing request");
+      const result = call(value, request);
+      const ws = ready();
+      ws.receive({
+        id: 1,
+        payload: { case: "subscribed", value: { through: 0n } },
+      });
+      ws.disconnect();
+      await expect(result).rejects.toMatchObject({ code: "disconnected" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const next = ready();
+      expect(next.frames().map((frame) => frame.payload.case)).toEqual([
+        "authenticate",
+        "subscribe",
+      ]);
+    },
+  );
+
+  it("does not replay an action when send throws with an unknown delivery outcome", async () => {
+    const value = client();
+    const result = call(value, invoke());
+    const ws = socket();
+    ws.open();
+    vi.spyOn(ws, "send").mockImplementationOnce(() => {
+      throw new Error("lost delivery acknowledgement");
+    });
+    ws.receive({ payload: { case: "ready", value: { deviceId: 5n } } });
+    await expect(result).rejects.toMatchObject({ code: "disconnected" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(Socket.all).toHaveLength(1);
+  });
+
+  it("sends an unsent action only once after reconnect and keeps its original deadline", async () => {
+    const value = client();
+    const result = call(value, invoke(), { timeoutMs: 2_000 });
+    const ws = socket();
+    ws.open();
+    ws.bufferedAmount = 2 * RPC_MAX_BYTES;
+    ws.receive({ payload: { case: "ready", value: { deviceId: 5n } } });
+    ws.disconnect();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = ready();
+    expect(next.frames()[1]).toMatchObject({
+      id: 1,
+      timeoutMs: 1_000,
+      payload: { case: "invoke" },
+    });
+    next.receive({
+      id: 1,
+      payload: { case: "reply", value: { status: 304, etag: "unchanged" } },
+    });
+    await expect(result).resolves.toMatchObject({
+      case: "reply",
+      value: { status: 304, etag: "unchanged", size: 0, offset: 0 },
+    });
+  });
+
+  it("does not replay a partly assembled invoke reply after disconnect", async () => {
+    const value = client();
+    const result = call(value, invoke());
+    const queued = call(value);
+    const ws = ready();
+    ws.receive({
+      id: 1,
+      payload: {
+        case: "reply",
+        value: {
+          status: 200,
+          size: RPC_CHUNK_BYTES + 1,
+          data: new Uint8Array(RPC_CHUNK_BYTES),
+        },
+      },
+    });
+    ws.disconnect();
+    await expect(result).rejects.toMatchObject({ code: "disconnected" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = ready();
+    expect(next.frames().map((frame) => frame.payload.case)).toEqual([
+      "authenticate",
+      "listFiles",
+    ]);
+    next.receive({ id: 1, payload: { case: "files", value: {} } });
+    await queued;
+  });
+
+  it("expires and aborts queued calls without sending or canceling them", async () => {
+    const value = client();
+    for (let index = 0; index < 16; index++) void call(value);
+    const ws = ready();
+    const timeout = call(value, invoke(), { timeoutMs: 100 });
+    const controller = new AbortController();
+    const aborted = call(value, invoke(), { signal: controller.signal });
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(timeout).rejects.toMatchObject({ code: "timeout" });
+    await expect(aborted).rejects.toMatchObject({ code: "cancelled" });
+    expect(
+      ws
+        .frames()
+        .some((frame) =>
+          ["cancel", "invoke"].includes(frame.payload.case ?? ""),
+        ),
+    ).toBe(false);
+  });
+
+  it("settles send-chat and approval actions only on matching ok replies", async () => {
+    const value = client();
+    const request = create(RpcFrameSchema, {
+      payload: { case: "decide", value: { approvalId: 7n, approve: false } },
+    }).payload;
+    if (request.case !== "decide") throw new Error("missing decision");
+    const result = call(value, request);
+    const ws = ready();
+    ws.receive({ id: 1, payload: { case: "ok", value: {} } });
+    await expect(result).resolves.toMatchObject({ case: "ok" });
+  });
+});
+
+describe("credited domain input and assembled replies", () => {
+  it("streams large invokes only on credit, preserving inline small payloads", async () => {
+    const value = client();
+    const request = invoke(RPC_CHUNK_BYTES + 3);
+    const result = call(value, request);
+    const inline = call(value, invoke(3));
+    const ws = ready();
+    expect(ws.frames()[1]?.payload).toMatchObject({
+      case: "invoke",
+      value: { size: RPC_CHUNK_BYTES + 3, data: new Uint8Array(0) },
+    });
+    expect(ws.frames()[2]?.payload).toMatchObject({
+      case: "invoke",
+      value: { size: 3, data: new Uint8Array(3) },
+    });
+    ws.receive({ id: 1, payload: { case: "credit", value: { offset: 0 } } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.frames().at(-1)?.payload).toMatchObject({
+      case: "chunk",
+      value: { offset: 0, data: new Uint8Array(RPC_CHUNK_BYTES) },
+    });
+    ws.receive({
+      id: 1,
+      payload: { case: "credit", value: { offset: RPC_CHUNK_BYTES } },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.frames().at(-1)?.payload).toMatchObject({
+      case: "chunk",
+      value: { offset: RPC_CHUNK_BYTES, data: new Uint8Array(3) },
+    });
+    ws.receive({
+      id: 1,
+      payload: { case: "reply", value: { status: 201 } },
+    });
+    ws.receive({
+      id: 2,
+      payload: { case: "reply", value: { status: 422 } },
+    });
+    await expect(result).resolves.toMatchObject({
+      case: "reply",
+      value: { status: 201 },
+    });
+    await expect(inline).resolves.toMatchObject({
+      case: "reply",
+      value: { status: 422 },
+    });
+  });
+
+  it("queues credited invokes with file uploads while allowing unrelated reads through", async () => {
+    const value = client();
+    const controller = new AbortController();
+    const first = call(value, upload(), { signal: controller.signal });
+    for (let index = 0; index < 5; index++) void call(value, upload());
+    const domain = call(value, invoke(RPC_CHUNK_BYTES + 1));
+    const read = call(value);
+    const ws = ready();
+    expect(ws.frames().at(-1)?.payload.case).toBe("listFiles");
+    expect(ws.frames().some((frame) => frame.payload.case === "invoke")).toBe(
+      false,
+    );
+    controller.abort();
+    await expect(first).rejects.toMatchObject({ code: "cancelled" });
+    expect(ws.frames().at(-1)?.payload.case).toBe("invoke");
+    ws.receive({ id: 7, payload: { case: "files", value: {} } });
+    await read;
+    value.close();
+    await expect(domain).rejects.toMatchObject({ code: "closed" });
+  });
+
+  it("rejects another credit until the previous Blob chunk actually leaves backpressure", async () => {
+    const value = client();
+    const result = call(value, invoke(RPC_CHUNK_BYTES + 3));
+    const ws = ready();
+    ws.bufferedAmount = 2 * RPC_MAX_BYTES;
+    ws.receive({ id: 1, payload: { case: "credit", value: {} } });
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive({
+      id: 1,
+      payload: { case: "credit", value: { offset: RPC_CHUNK_BYTES } },
+    });
+    await expect(result).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("assembles interleaved replies without losing metadata or copying single-frame data", async () => {
+    const value = client();
+    const first = call(value, invoke());
+    const second = call(value, invoke());
+    const ws = ready();
+    const meta = {
+      status: 200,
+      size: RPC_CHUNK_BYTES + 3,
+      mime: "image/png",
+      etag: "version",
+      browser: true,
+    };
+    const initial = new Uint8Array(RPC_CHUNK_BYTES).fill(17);
+    ws.receive({
+      id: 1,
+      payload: { case: "reply", value: { ...meta, data: initial } },
+    });
+    ws.receive({
+      id: 2,
+      payload: {
+        case: "reply",
+        value: { status: 403, size: 2, data: new Uint8Array([8, 1]) },
+      },
+    });
+    await expect(second).resolves.toMatchObject({
+      case: "reply",
+      value: { status: 403, size: 2, data: new Uint8Array([8, 1]) },
+    });
+    ws.receive({
+      id: 1,
+      payload: {
+        case: "reply",
+        value: {
+          ...meta,
+          offset: RPC_CHUNK_BYTES,
+          data: new Uint8Array([18, 19, 20]),
+        },
+      },
+    });
+    const result = await first;
+    expect(result).toMatchObject({
+      case: "reply",
+      value: { ...meta, offset: 0 },
+    });
+    if (result.case !== "reply") throw new Error("missing reply");
+    expect(result.value.data).toEqual(
+      Uint8Array.from([...initial, 18, 19, 20]),
+    );
+  });
+
+  it.each(["offset", "size", "status", "etag", "browser", "mime", "cookie"])(
+    "fails closed when assembled reply %s changes",
+    async (field) => {
+      const value = client();
+      const result = call(value, invoke());
+      const ws = ready();
+      const initial = {
+        status: 200,
+        size: RPC_CHUNK_BYTES + 3,
+        data: new Uint8Array(RPC_CHUNK_BYTES),
+      };
+      ws.receive({
+        id: 1,
+        payload: { case: "reply", value: initial },
+      });
+      ws.receive({
+        id: 1,
+        payload: {
+          case: "reply",
+          value: {
+            status: 200,
+            size: initial.size,
+            offset: RPC_CHUNK_BYTES,
+            data: new Uint8Array(3),
+            [field]:
+              field === "offset"
+                ? RPC_CHUNK_BYTES - 1
+                : field === "size"
+                  ? initial.size + 1
+                  : field === "status"
+                    ? 201
+                    : field === "browser"
+                      ? true
+                      : "changed",
+          },
+        },
+      });
+      await expect(result).rejects.toMatchObject({ code: "invalid" });
+    },
+  );
+
+  it.each(["short", "beyond", "first-offset", "max-size", "call-limit"])(
+    "rejects malformed or oversized reply before assembly: %s",
+    async (kind) => {
+      const result = call(client(), invoke(), {
+        maxBytes: kind === "call-limit" ? 2 : RPC_MAX_REPLY_BYTES,
+      });
+      const ws = ready();
+      ws.receive({
+        id: 1,
+        payload: {
+          case: "reply",
+          value: {
+            status: 200,
+            offset: kind === "first-offset" ? 1 : kind === "beyond" ? 4 : 0,
+            size: kind === "max-size" ? RPC_MAX_REPLY_BYTES + 1 : 3,
+            data: new Uint8Array(kind === "short" ? 2 : 3),
+          },
+        },
+      });
+      await expect(result).rejects.toMatchObject({
+        code: kind === "call-limit" ? "limited" : "invalid",
+      });
+    },
+  );
+
+  it("bounds aggregate in-progress reply buffers and releases them after cancellation", async () => {
+    const value = client();
+    const firstController = new AbortController();
+    const first = call(value, invoke(), { signal: firstController.signal });
+    const second = call(value, invoke());
+    const third = call(value, invoke());
+    const ws = ready();
+    const initial = {
+      status: 200,
+      size: RPC_MAX_REPLY_BYTES,
+      data: new Uint8Array(RPC_CHUNK_BYTES),
+    };
+    ws.receive({ id: 1, payload: { case: "reply", value: initial } });
+    ws.receive({ id: 2, payload: { case: "reply", value: initial } });
+    await expect(second).rejects.toMatchObject({ code: "limited" });
+    expect(ws.closed).toBe(false);
+    firstController.abort();
+    await expect(first).rejects.toMatchObject({ code: "cancelled" });
+    ws.receive({ id: 3, payload: { case: "reply", value: initial } });
+    value.close();
+    await expect(third).rejects.toMatchObject({ code: "closed" });
+  });
+
+  it("validates invoke sources and argument size before opening a socket", async () => {
+    const value = client();
+    const malformed = invoke(1);
+    if (malformed.case !== "invoke") throw new Error("missing invoke");
+    malformed.value.size = 2;
+    await expect(call(value, malformed)).rejects.toMatchObject({
+      code: "invalid",
+    });
+    const oversized = invoke();
+    if (oversized.case !== "invoke") throw new Error("missing invoke");
+    oversized.value.size = RPC_MAX_INPUT_BYTES + 1;
+    await expect(call(value, oversized)).rejects.toMatchObject({
+      code: "invalid",
+    });
+    expect(Socket.all).toHaveLength(0);
+  });
+});
+
+describe("UI log snapshots, changes and reconnect resync", () => {
+  it("delivers recent snapshot readiness in order, and resyncs invalidations after reconnect", () => {
+    const value = client();
+    const order: string[] = [];
+    const errors = vi.fn();
+    value.subscribe(
+      0n,
+      (event) => order.push(`event:${String(event.cursor)}`),
+      errors,
+      {
+        recent: true,
+        onReady: (snapshot) => order.push(`ready:${String(snapshot.cursor)}`),
+        onLost: () => order.push("lost"),
+        onChanged: (methods) => order.push(`changed:${methods.join(",")}`),
+      },
+    );
+    const ws = ready();
+    expect(ws.frames()[1]?.payload).toMatchObject({
+      case: "subscribe",
+      value: { after: 0n, recent: true },
+    });
+    ws.receive({
+      id: 1,
+      payload: {
+        case: "event",
+        value: { cursor: 9n, kind: "user", actorId: 5n },
+      },
+    });
+    ws.receive({
+      id: 1,
+      payload: {
+        case: "subscribed",
+        value: { through: 12n, ready: { deviceId: 5n, cursor: 12n } },
+      },
+    });
+    ws.receive({
+      id: 1,
+      payload: { case: "changed", value: { methods: [RpcMethod.BOTS_LIST] } },
+    });
+    ws.disconnect();
+    value.reconnect();
+    const next = ready();
+    expect(next.frames()[1]?.payload).toMatchObject({
+      case: "subscribe",
+      value: { after: 12n, recent: true },
+    });
+    next.receive({
+      id: 1,
+      payload: {
+        case: "subscribed",
+        value: { through: 12n, ready: { deviceId: 5n, cursor: 12n } },
+      },
+    });
+    expect(order).toEqual([
+      "event:9",
+      "ready:12",
+      `changed:${String(RpcMethod.BOTS_LIST)}`,
+      "lost",
+      "ready:12",
+      "changed:",
+    ]);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("reports preauthentication loss and wakes immediately without retaining the old backoff timer", async () => {
+    const value = client();
+    const lost = vi.fn();
+    value.subscribe(0n, vi.fn(), vi.fn(), { onLost: lost });
+    socket().disconnect();
+    expect(lost).toHaveBeenCalledOnce();
+    value.reconnect();
+    const next = ready();
+    next.receive({
+      id: 1,
+      payload: { case: "subscribed", value: { through: 0n } },
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(Socket.all).toHaveLength(2);
+  });
+
+  it("reports constructor failures as offline and allows an explicit online wake", () => {
+    vi.stubGlobal("WebSocket", function unavailableSocket() {
+      throw new Error("browser refused the connection");
+    });
+    const value = client();
+    const lost = vi.fn();
+    value.subscribe(0n, vi.fn(), vi.fn(), { onLost: lost });
+    expect(lost).toHaveBeenCalledOnce();
+    vi.stubGlobal("WebSocket", Socket);
+    value.reconnect();
+    const ws = ready();
+    expect(ws.frames()[1]?.payload.case).toBe("subscribe");
+  });
+
+  it("recovers transient live-subscription errors without silently losing the log", async () => {
+    const value = client();
+    const errors = vi.fn();
+    const lost = vi.fn();
+    value.subscribe(0n, vi.fn(), errors, { onLost: lost });
+    const ws = ready();
+    ws.receive({
+      id: 1,
+      payload: { case: "subscribed", value: { through: 8n } },
+    });
+    ws.receive({
+      id: 1,
+      payload: { case: "error", value: { code: "unavailable" } },
+    });
+    expect(lost).toHaveBeenCalledOnce();
+    expect(errors).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(ready().frames()[1]?.payload).toMatchObject({
+      case: "subscribe",
+      value: { after: 8n },
+    });
+  });
+
+  it("does not advance a failed snapshot consumer or notify changes after unsubscribe", () => {
+    const value = client();
+    const errors = vi.fn();
+    const changed = vi.fn();
+    const unsubscribe = value.subscribe(0n, vi.fn(), errors, {
+      onReady: () => {
+        throw new Error("snapshot cannot be applied");
+      },
+      onChanged: changed,
+    });
+    const ws = ready();
+    ws.receive({
+      id: 1,
+      payload: {
+        case: "subscribed",
+        value: { through: 3n, ready: { deviceId: 5n, cursor: 3n } },
+      },
+    });
+    expect(errors).toHaveBeenCalledWith("internal");
+    unsubscribe();
+    ws.receive({
+      id: 1,
+      payload: { case: "changed", value: { methods: [RpcMethod.BOTS_LIST] } },
+    });
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid readiness identity and invalidations before subscription catch-up", () => {
+    const value = client();
+    const errors = vi.fn();
+    value.subscribe(0n, vi.fn(), errors, { onReady: vi.fn() });
+    const ws = ready();
+    ws.receive({
+      id: 1,
+      payload: {
+        case: "subscribed",
+        value: { through: 0n, ready: { deviceId: 6n } },
+      },
+    });
+    expect(errors).toHaveBeenCalledWith("invalid");
+    const other = client();
+    const otherErrors = vi.fn();
+    other.subscribe(0n, vi.fn(), otherErrors);
+    const next = ready();
+    next.receive({
+      id: 1,
+      payload: { case: "changed", value: { methods: [RpcMethod.BOTS_LIST] } },
+    });
+    expect(otherErrors).toHaveBeenCalledWith("invalid");
   });
 });
 
@@ -1036,6 +1621,70 @@ const fixtureMessages: Record<string, Init> = {
         size: 49_156,
         data: Uint8Array.from([0, 255, 1, 128]),
       },
+    },
+  },
+  "subscribe-recent": {
+    id: 1,
+    timeoutMs: 5_000,
+    payload: { case: "subscribe", value: { recent: true } },
+  },
+  "subscribed-snapshot": {
+    id: 1,
+    payload: {
+      case: "subscribed",
+      value: {
+        through: 302n,
+        ready: { deviceId: 5n, cursor: 302n, chatImages: true },
+      },
+    },
+  },
+  invoke: {
+    id: 7,
+    timeoutMs: 5_000,
+    payload: { case: "invoke", value: { method: RpcMethod.BOTS_LIST } },
+  },
+  "invoke-body": {
+    id: 7,
+    timeoutMs: 5_000,
+    payload: {
+      case: "invoke",
+      value: {
+        method: RpcMethod.BOT_CREATE,
+        size: 2,
+        data: new Uint8Array([8, 1]),
+      },
+    },
+  },
+  "invoke-credited": {
+    id: 7,
+    timeoutMs: 5_000,
+    payload: {
+      case: "invoke",
+      value: { method: RpcMethod.BOT_IMPORT, size: 49_153 },
+    },
+  },
+  reply: {
+    id: 7,
+    payload: {
+      case: "reply",
+      value: { status: 200, size: 2, data: new Uint8Array([8, 1]) },
+    },
+  },
+  "send-chat": {
+    id: 8,
+    timeoutMs: 5_000,
+    payload: { case: "sendChat", value: { sessionId: 2n, text: "hi" } },
+  },
+  decide: {
+    id: 9,
+    timeoutMs: 5_000,
+    payload: { case: "decide", value: { approvalId: 3n, approve: true } },
+  },
+  changed: {
+    id: 1,
+    payload: {
+      case: "changed",
+      value: { methods: [RpcMethod.BOTS_LIST, RpcMethod.NODES_LIST] },
     },
   },
   "max-id-offset": {

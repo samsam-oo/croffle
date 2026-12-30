@@ -4,6 +4,7 @@
  * policyAutosave.ts.
  */
 import { id, invalid, list, record, text, type Json } from "../connection/http";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import type { PolicyRoute } from "./policyAutosave";
 
 /** The most accounts the engine keeps in one list. */
@@ -38,7 +39,8 @@ function policy(value: Json): ImagePolicy {
 }
 
 export const IMAGES: PolicyRoute<ImagePolicy> = {
-  path: "/api/ai/images",
+  get: RpcMethod.AI_IMAGES_GET,
+  set: RpcMethod.AI_IMAGES_SET,
   field: "images",
   parse: policy,
 };

@@ -127,6 +127,8 @@ async fn values(
     caller.lock_turn(&mut tx).await?;
     vault::check_expiry(expires_at)?;
     tx.commit().await?;
+    crate::rpc::changes::publish(context.pool, croffle_proto::v1::RpcMethod::VaultGet);
+    crate::rpc::changes::publish(context.pool, croffle_proto::v1::RpcMethod::InboxGet);
     Ok(text)
 }
 

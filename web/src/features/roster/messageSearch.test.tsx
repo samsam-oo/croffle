@@ -277,39 +277,26 @@ describe("in the wide panel", () => {
     expect(screen.getByText("No matching chats or messages")).toBeVisible();
   });
 
-  it("offers a failed search again where it stopped", async () => {
-    const { search, answer, refuse } = answers();
-    show(search);
-    type("회의");
-    await rest();
-    await answer(page([hit(9)], { next: 9n }));
-    fireEvent.click(screen.getByRole("option", { name: "Show more messages" }));
-    await refuse(503);
-    expect(screen.getByText("Could not search messages.")).toBeVisible();
-    expect(screen.getByText(/9/u)).toBeVisible();
-    fireEvent.click(screen.getByRole("option", { name: "Search again" }));
-    expect(search.mock.calls[2]?.[1]).toBe(9n);
-    await answer(page([hit(3)]));
-    expect(active()).toHaveTextContent("회의 3");
-  });
-
-  it("shows nothing for an older engine until the next connection", async () => {
-    const { search, refuse } = answers();
-    const { connection } = show(search);
-    type("nowhere");
-    await rest();
-    await refuse(404);
-    expect(screen.getByText("No matching chats")).toBeVisible();
-    type("nowhere else");
-    expect(screen.getByText("No matching chats")).toBeVisible();
-    await rest();
-    expect(search).toHaveBeenCalledOnce();
-
-    connection("connecting");
-    connection("online");
-    await rest();
-    expect(search).toHaveBeenCalledTimes(2);
-  });
+  it.each([404, 503])(
+    "offers a failed %i search again where it stopped",
+    async (status) => {
+      const { search, answer, refuse } = answers();
+      show(search);
+      type("회의");
+      await rest();
+      await answer(page([hit(9)], { next: 9n }));
+      fireEvent.click(
+        screen.getByRole("option", { name: "Show more messages" }),
+      );
+      await refuse(status);
+      expect(screen.getByText("Could not search messages.")).toBeVisible();
+      expect(screen.getByText(/9/u)).toBeVisible();
+      fireEvent.click(screen.getByRole("option", { name: "Search again" }));
+      expect(search.mock.calls[2]?.[1]).toBe(9n);
+      await answer(page([hit(3)]));
+      expect(active()).toHaveTextContent("회의 3");
+    },
+  );
 
   it("searches no messages offline or among unread chats and recent places", async () => {
     const { search } = answers();

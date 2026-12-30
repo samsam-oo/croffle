@@ -197,6 +197,7 @@ impl Entry {
 pub(super) struct Writer {
     pub tx: Transaction<'static, Postgres>,
     pub files: Files,
+    pool: PgPool,
 }
 
 impl Writer {
@@ -206,7 +207,11 @@ impl Writer {
         mcp::oauth::active(&mut tx, device).await?;
         lock(&mut tx).await?;
         let files = Files::load(workspace, &mut tx).await?;
-        Ok(Self { tx, files })
+        Ok(Self {
+            tx,
+            files,
+            pool: pool.clone(),
+        })
     }
 
     /// Translate a public revision ID to its row under the lock. A stale
@@ -294,6 +299,7 @@ impl Writer {
             }
         }
         self.tx.commit().await?;
+        crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::VaultChange);
         for entry in rows {
             self.files.vault.delete(&entry.generation);
         }
@@ -314,6 +320,7 @@ impl Writer {
 
     async fn commit(self, old: Option<Entry>) -> Result<(), Fault> {
         self.tx.commit().await?;
+        crate::rpc::changes::publish(&self.pool, croffle_proto::v1::RpcMethod::VaultChange);
         if let Some(entry) = old {
             self.files.vault.delete(&entry.generation);
         }

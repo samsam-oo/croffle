@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::support::log::Client as Ws;
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use axum::Router;
 use axum::body::Bytes;
@@ -32,20 +33,10 @@ use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::{IngressPolicy, PROXY_KEY};
 use croffle_engine::nodes::Hub;
 use croffle_engine::notifications::{GATEWAY_URL, Notifications, Timing, WEB_PUSH_SUBJECT};
-use croffle_engine::socket::PROTOCOL;
 use croffle_engine::{db, outbound, secrets};
-use croffle_proto::v1::envelope::Payload;
-use croffle_proto::v1::{self, Envelope};
-use croffle_proto::{decode_envelope, encode_envelope};
-use futures_util::{SinkExt, StreamExt};
+use croffle_proto::v1;
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::support::{self, RawResponse, TestDb, TestServer};
 
@@ -78,8 +69,6 @@ const CALL_WAIT: Duration = Duration::from_secs(20);
 const QUIET: Duration = Duration::from_secs(1);
 /// Longer than the poll, grace, and first retry of one that must not come.
 const NO_RETRY: Duration = Duration::from_secs(2);
-
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// One notification the gateway received.
 #[derive(Debug, PartialEq, Eq)]
@@ -259,7 +248,6 @@ impl Engine {
         let response =
             support::request(self.engine.addr(), "GET", BINDING, &[&bearer(&device.key)]).await;
         assert_eq!(response.status, 200);
-        response.assert_security_headers();
         let value: Value = serde_json::from_str(&response.body).expect("binding");
         let binding = value["binding"].as_str().expect("click binding");
         assert!(
@@ -622,33 +610,7 @@ impl Fixture {
     }
 
     async fn connect(&self, device: &Device) -> Ws {
-        let mut request = format!("ws://{}/ws", self.engine.addr())
-            .into_client_request()
-            .expect("valid client request");
-        request
-            .headers_mut()
-            .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(PROTOCOL));
-        let (mut ws, _) = connect_async(request).await.expect("upgrade accepted");
-        let authenticate = encode_envelope(&Envelope {
-            payload: Some(Payload::Authenticate(v1::Authenticate {
-                key: device.key.clone(),
-                cursor: 0,
-            })),
-        })
-        .expect("valid envelope");
-        ws.send(Message::Binary(authenticate.into()))
-            .await
-            .expect("send authenticate");
-        loop {
-            let frame = tokio::time::timeout(CALL_WAIT, ws.next()).await;
-            let frame = frame.expect("frame in time").expect("socket open");
-            if let Message::Binary(bytes) = frame.expect("valid frame")
-                && let Some(Payload::Ready(_)) =
-                    decode_envelope(&bytes).expect("valid envelope").payload
-            {
-                return ws;
-            }
-        }
+        Ws::connect(self.engine.addr(), &device.key, 0).await.0
     }
 
     async fn finish(self) {
@@ -697,10 +659,9 @@ fn bearer(key: &str) -> String {
 
 /// Reads `ws`, which answers its pings, as a page in the foreground does.
 async fn read(ws: &mut Ws) {
-    while let Some(frame) = ws.next().await {
-        frame.expect("valid frame");
+    loop {
+        ws.next().await;
     }
-    panic!("the engine closed the stream");
 }
 
 fn token_dir() -> PathBuf {
@@ -797,11 +758,12 @@ async fn routes_need_an_active_device_and_strict_bodies() {
         );
     }
     let auth = bearer(&device.key);
+    // The retired HTTP endpoint has no method dispatch, even for paired keys.
     assert_eq!(
-        support::request(engine.addr(), "POST", BINDING, &[&auth])
+        support::raw_request(engine.addr(), "POST", BINDING, &[&auth])
             .await
             .status,
-        405
+        404
     );
     for body in [r#"{"cursor":1}"#, r#"{"cursor":"1","binding":"x"}"#] {
         support::request_with_body(engine.addr(), "POST", PREVIEW, &[JSON, &auth], body)
@@ -908,7 +870,6 @@ async fn routes_need_an_active_device_and_strict_bodies() {
 
 fn live_alert(response: RawResponse) -> Value {
     assert_eq!(response.status, 200, "{response:?}");
-    response.assert_security_headers();
     serde_json::from_str(&response.body).expect("live alert")
 }
 

@@ -1,3 +1,6 @@
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
+import { invoke } from "../connection/domainRpc";
+import { RpcError } from "../connection/rpc";
 import type { Access } from "../settings/mcp";
 import { kindTexts } from "./schema";
 
@@ -124,49 +127,53 @@ export class VaultError extends Error {
   }
 }
 
+type VaultMethod =
+  | typeof RpcMethod.VAULT_GET
+  | typeof RpcMethod.VAULT_CHANGE
+  | typeof RpcMethod.VAULT_REQUESTS_GET
+  | typeof RpcMethod.VAULT_REQUESTS_CHANGE;
+
 export async function vaultRequest<T>(
   engineKey: string,
-  path: string,
+  method: VaultMethod,
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
   if (
-    !/^\/api\/vault(?:\/[a-z0-9_-]+)*$/.test(path) ||
+    ![
+      RpcMethod.VAULT_GET,
+      RpcMethod.VAULT_CHANGE,
+      RpcMethod.VAULT_REQUESTS_GET,
+      RpcMethod.VAULT_REQUESTS_CHANGE,
+    ].includes(method) ||
     !engineKey ||
     (window.location.protocol !== "https:" &&
       window.location.protocol !== "http:")
   ) {
     throw new VaultError(403);
   }
-  const headers = new Headers({
-    Accept: "application/json",
-    Authorization: `Bearer ${engineKey}`,
-  });
-  const payload = body === undefined ? null : JSON.stringify(body);
-  if (payload !== null) {
-    if (new Blob([payload]).size > 256 * 1024) throw new VaultError(413);
-    headers.set("Content-Type", "application/json");
-  }
-  const response = await fetch(path, {
-    method: payload === null ? "GET" : "POST",
-    headers,
-    body: payload,
-    signal: signal ?? null,
-    mode: "same-origin",
-    credentials: "same-origin",
-    cache: "no-store",
-    redirect: "error",
-    referrerPolicy: "strict-origin",
-  });
-  if (!response.ok) throw new VaultError(response.status);
-  const limit = 4 * 1024 * 1024;
-  if (Number(response.headers.get("Content-Length")) > limit)
-    throw new VaultError(502);
-  const raw = await response.text();
-  if (raw.length > limit) throw new VaultError(502);
   try {
-    return JSON.parse(raw) as T;
-  } catch {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    if (payload !== undefined && new Blob([payload]).size > 256 * 1024)
+      throw new VaultError(413);
+    const limit = 4 * 1024 * 1024;
+    const response = await invoke(engineKey, method, {
+      ...(payload === undefined ? {} : { body: payload }),
+      ...(signal === undefined ? {} : { signal }),
+      maxBytes: limit,
+      timeoutMs: 180_000,
+    });
+    if (response.status < 200 || response.status >= 300)
+      throw new VaultError(response.status);
+    if (response.raw.length > limit || response.mime !== "")
+      throw new VaultError(502);
+    return JSON.parse(response.raw) as T;
+  } catch (error) {
+    if (error instanceof VaultError) throw error;
+    // Keep revocation actionable without exposing transport diagnostics.
+    if (error instanceof RpcError && error.code === "unauthorized")
+      throw new VaultError(401);
+    // Neither codecs nor transport diagnostics may expose secret material.
     throw new VaultError(502);
   }
 }
@@ -292,7 +299,7 @@ export async function browseProvider(
     partial?: unknown;
   } | null>(
     engineKey,
-    "/api/vault",
+    RpcMethod.VAULT_CHANGE,
     { op: "browse_provider", epoch, id, browse },
     signal,
   );
@@ -357,7 +364,7 @@ export async function vaultOverview(
 ) {
   const data = await vaultRequest<VaultOverview>(
     key,
-    "/api/vault",
+    change === undefined ? RpcMethod.VAULT_GET : RpcMethod.VAULT_CHANGE,
     change,
     signal,
   );

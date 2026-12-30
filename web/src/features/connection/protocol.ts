@@ -1,25 +1,15 @@
-/**
- * croffle.v1 client frames: bounded encoding and validated decoding of the
- * binary envelopes on `/ws` (ADR 0016 item 5), and pairing input parsing.
- */
-import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+/** Domain input validation, typed chat messages, and pairing input parsing. */
+import { create } from "@bufbuild/protobuf";
 
 import type { ModelOverride, ProblemKey } from "./types";
 
 import {
-  AuthenticateSchema,
   ChatModelSchema,
-  DecideSchema,
-  type Envelope,
-  EnvelopeSchema,
-  PingSchema,
   SendChatSchema,
 } from "../../generated/croffle/v1/envelope_pb";
 import { problemText } from "./problems";
 
-/** WebSocket subprotocol of the event stream. */
-export const PROTOCOL = "croffle.v1";
-/** Largest envelope either side may send. */
+/** Largest RPC frame either side may send. */
 export const MAX_FRAME_BYTES = 64 * 1024;
 /** Largest chat text in UTF-8 bytes. */
 export const MAX_TEXT_BYTES = 16384;
@@ -61,15 +51,11 @@ export const EFFORT = /^[a-z][a-z0-9_-]{0,31}$/u;
 
 const KEY = /^[0-9a-f]{1,128}$/;
 const TOKEN = /^[0-9a-f]{64}$/i;
-const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const UPLOAD_ID = /^[0-9a-f]{32}$/;
 const PAIR = "#pair=";
 const CONNECT = "#connect=";
 
 const encoder = new TextEncoder();
-
-/** A decoded engine frame; never empty. */
-export type Payload = Exclude<Envelope["payload"], { case: undefined }>;
 
 /** Whether `key` has the shape of a device key. */
 export function isKey(key: string): boolean {
@@ -173,26 +159,14 @@ export function isModelOverride(choice: {
   );
 }
 
-function encode(payload: Envelope["payload"]): Uint8Array<ArrayBuffer> {
-  const bytes = toBinary(EnvelopeSchema, create(EnvelopeSchema, { payload }));
-  return new Uint8Array(bytes);
-}
-
-export function authenticateFrame(key: string, cursor: bigint) {
-  return encode({
-    case: "authenticate",
-    value: create(AuthenticateSchema, { key, cursor }),
-  });
-}
-
 /**
- * A `SendChat` frame; without `modelOverride` the field stays absent, and
+ * A typed `SendChat`; without `modelOverride` the field stays absent, and
  * so do the override's `effort`, `use_saved_model`, `fast`, and
  * `account_id` when not given. `imageIds` and `fileIds` are of uploaded
  * images and files, in order. `replyTo` is the cursor of the message it
  * answers, or 0.
  */
-export function sendChatFrame(
+export function chatMessage(
   sessionId: bigint,
   text: string,
   modelOverride?: ModelOverride,
@@ -225,69 +199,7 @@ export function sendChatFrame(
       value.modelOverride.accountId = BigInt(modelOverride.accountId);
     }
   }
-  return encode({ case: "sendChat", value });
-}
-
-export function decideFrame(approvalId: bigint, approve: boolean) {
-  return encode({
-    case: "decide",
-    value: create(DecideSchema, { approvalId, approve }),
-  });
-}
-
-export function pingFrame(nonce: bigint) {
-  return encode({
-    case: "ping",
-    value: create(PingSchema, { nonce }),
-  });
-}
-
-/**
- * Decodes one engine frame, or null when it is oversized, malformed, empty,
- * or breaks the field rules of the schema.
- */
-export function decode(bytes: Uint8Array): Payload | null {
-  if (bytes.length > MAX_FRAME_BYTES) {
-    return null;
-  }
-  let envelope: Envelope;
-  try {
-    envelope = fromBinary(EnvelopeSchema, bytes, { readUnknownFields: false });
-  } catch {
-    return null;
-  }
-  const payload = envelope.payload;
-  return payload.case !== undefined && valid(payload) ? payload : null;
-}
-
-function valid(payload: Payload): boolean {
-  switch (payload.case) {
-    case "event": {
-      const event = payload.value;
-      return (
-        event.cursor > 0n &&
-        CODE.test(event.kind) &&
-        event.botId >= 0n &&
-        event.sessionId >= 0n &&
-        event.approvalId >= 0n &&
-        event.callId >= 0n &&
-        event.actorId > 0n &&
-        event.createdAtMs >= 0n &&
-        event.createdAtMs <= MAX_TIME_MS &&
-        isImageCount(event.kind, event.imageCount) &&
-        isFileCount(event.kind, event.imageCount, event.fileCount) &&
-        isReplyTo(event.kind, event.replyTo)
-      );
-    }
-    case "ready":
-      return payload.value.deviceId > 0n && payload.value.cursor >= 0n;
-    case "error":
-      return CODE.test(payload.value.code);
-    case "ping":
-      return true;
-    default:
-      return false;
-  }
+  return value;
 }
 
 /** `error` is the text of `problem`, in the language of the moment. */

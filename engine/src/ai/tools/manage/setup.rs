@@ -123,6 +123,9 @@ pub(super) async fn alone(context: &Context<'_>, plan: &Plan) -> Result<Option<S
     events::append_in(&mut tx, context.device, outcome).await?;
     tx.commit().await?;
     context.events.notify();
+    if !plan.only_reads() {
+        crate::rpc::changes::publish(context.pool, v1::RpcMethod::Manage);
+    }
     Ok(Some(answer))
 }
 

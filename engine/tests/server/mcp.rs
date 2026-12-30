@@ -250,10 +250,10 @@ async fn only_active_devices_read_and_write_and_refusals_leave_no_trace() {
     post(&harness, &node_key, &valid)
         .await
         .assert_json(403, r#"{"error":"forbidden"}"#);
-    support::request(addr, "PUT", MCP, &[&bearer(&key)])
+    support::raw_request(addr, "PUT", MCP, &[&bearer(&key)])
         .await
-        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
-    support::request_with_body(
+        .assert_json(404, r#"{"error":"not_found"}"#);
+    support::raw_request_with_body(
         addr,
         "POST",
         MCP,
@@ -261,7 +261,7 @@ async fn only_active_devices_read_and_write_and_refusals_leave_no_trace() {
         &valid,
     )
     .await
-    .assert_json(415, r#"{"error":"unsupported_media_type"}"#);
+    .assert_json(404, r#"{"error":"not_found"}"#);
 
     let listing = changed(&harness, &key, &add("Kept", url, Value::Null)).await;
     let kept = id_of(&listing, "Kept");
@@ -333,7 +333,7 @@ async fn only_active_devices_read_and_write_and_refusals_leave_no_trace() {
             .await
             .assert_json(400, r#"{"error":"invalid"}"#);
     }
-    let padded = format!("{valid}{}", " ".repeat(MAX_BODY + 1 - valid.len()));
+    let padded = json!({"padding":"a".repeat(MAX_BODY)}).to_string();
     post(&harness, &key, &padded)
         .await
         .assert_json(413, r#"{"error":"payload_too_large"}"#);

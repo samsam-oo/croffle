@@ -1,4 +1,4 @@
-// Typed app RPC foundation (proposed ADR 0375). Separate from /ws and /node.
+// Typed app RPC (ADR 0375). Separate from the node and media protocols.
 // Binary canonical protobuf over /rpc, subprotocol croffle.rpc.v1.
 syntax = "proto3";
 
@@ -34,6 +34,11 @@ message RpcFrame {
     RpcFiles files = 18;
     RpcDownload download = 19;
     RpcData data = 20;
+    RpcInvoke invoke = 21;
+    RpcReply reply = 22;
+    SendChat send_chat = 23;
+    Decide decide = 24;
+    RpcChanged changed = 25;
   }
 }
 
@@ -48,11 +53,15 @@ message RpcOk {}
 message RpcSubscribe {
   // Resume strictly after this cursor; zero starts at the beginning.
   int64 after = 1;
+  // At after=0, begin with the visible recent snapshot and pending approvals.
+  bool recent = 2;
 }
 
 message RpcSubscribed {
   // Replay has passed this log position, including hidden events.
   int64 through = 1;
+  // Snapshot capabilities and authenticated device identity.
+  Ready ready = 2;
 }
 
 // Exactly one valid pair: chat/cursor or room/count; unused pair is default.
@@ -116,4 +125,195 @@ message RpcData {
   uint32 size = 2;
   // Exactly min(49152, remaining) bytes from the requested offset.
   bytes data = 3;
+}
+
+// A closed domain method, never a URL, HTTP verb or arbitrary method string.
+enum RpcMethod {
+  RPC_METHOD_UNSPECIFIED = 0;
+  RPC_METHOD_ACCOUNTS_GET = 1;
+  RPC_METHOD_ACCOUNTS_CHANGE = 2;
+  RPC_METHOD_SOCIAL_GET = 3;
+  RPC_METHOD_SOCIAL_CHANGE = 4;
+  RPC_METHOD_FEDERATION_GET = 5;
+  RPC_METHOD_FEDERATION_CHANGE = 6;
+  RPC_METHOD_BOTS_LIST = 7;
+  RPC_METHOD_BOT_CREATE = 8;
+  RPC_METHOD_BOT_IMPORT = 9;
+  RPC_METHOD_BOT_DELETE = 10;
+  RPC_METHOD_BOT_PROFILE = 11;
+  RPC_METHOD_PEOPLE_GET = 12;
+  RPC_METHOD_PEOPLE_CHANGE = 13;
+  RPC_METHOD_PEOPLE_PENDING = 14;
+  RPC_METHOD_NODES_LIST = 15;
+  RPC_METHOD_NODE_INVITE = 16;
+  RPC_METHOD_LINKED_NODE_GET = 17;
+  RPC_METHOD_LINKED_NODE_INVITE = 18;
+  RPC_METHOD_NODE_SET_SCOPES = 19;
+  RPC_METHOD_NODE_SET_NAME = 20;
+  RPC_METHOD_NODE_BOT_IMPORT = 21;
+  RPC_METHOD_NODE_MCP_CATALOG = 22;
+  RPC_METHOD_DEVICES_LIST = 23;
+  RPC_METHOD_DEVICE_REVOKE = 24;
+  RPC_METHOD_CHAT_HISTORY = 25;
+  RPC_METHOD_CHAT_CONTEXT = 26;
+  RPC_METHOD_CHAT_COMPACT = 27;
+  RPC_METHOD_CHAT_CONTEXT_SETTINGS = 28;
+  RPC_METHOD_CHAT_SEARCH = 29;
+  RPC_METHOD_CHAT_QUOTES = 30;
+  RPC_METHOD_CHAT_REWIND = 31;
+  RPC_METHOD_CHAT_REWIND_UNDO = 32;
+  RPC_METHOD_CHAT_FORK = 33;
+  RPC_METHOD_HIDDEN_CHATS_GET = 34;
+  RPC_METHOD_HIDDEN_CHATS_CHANGE = 35;
+  RPC_METHOD_IMAGE_UPLOAD = 36;
+  RPC_METHOD_IMAGE_DOWNLOAD = 37;
+  RPC_METHOD_CHAT_TREE_GET = 38;
+  RPC_METHOD_CHAT_TREE_CHANGE = 39;
+  RPC_METHOD_TELEMETRY_GET = 40;
+  RPC_METHOD_TELEMETRY_SET = 41;
+  RPC_METHOD_TELEMETRY_REPORT = 42;
+  RPC_METHOD_INBOX_GET = 43;
+  RPC_METHOD_INBOX_CHANGE = 44;
+  RPC_METHOD_ALERT_POLICY_GET = 45;
+  RPC_METHOD_ALERT_POLICY_SET = 46;
+  RPC_METHOD_NOTIFICATIONS_GET = 47;
+  RPC_METHOD_NOTIFICATIONS_SET = 48;
+  RPC_METHOD_WEB_NOTIFICATIONS_GET = 49;
+  RPC_METHOD_WEB_NOTIFICATIONS_SET = 50;
+  RPC_METHOD_NOTIFICATION_BINDING = 51;
+  RPC_METHOD_NOTIFICATION_PREVIEW = 52;
+  RPC_METHOD_AI_GET = 53;
+  RPC_METHOD_AI_ACCOUNT_CREATE = 54;
+  RPC_METHOD_AI_ACCOUNT_RENAME = 55;
+  RPC_METHOD_AI_SETTINGS_SET = 56;
+  RPC_METHOD_AI_HELPER_GET = 57;
+  RPC_METHOD_AI_HELPER_SET = 58;
+  RPC_METHOD_AI_IMAGES_GET = 59;
+  RPC_METHOD_AI_IMAGES_SET = 60;
+  RPC_METHOD_AI_APPROVALS_GET = 61;
+  RPC_METHOD_AI_APPROVALS_SET = 62;
+  RPC_METHOD_AI_LEARNING_GET = 63;
+  RPC_METHOD_AI_LEARNING_SET = 64;
+  RPC_METHOD_AI_DREAMS_GET = 65;
+  RPC_METHOD_AI_DREAMS_CHANGE = 66;
+  RPC_METHOD_AI_PERMISSIONS_GET = 67;
+  RPC_METHOD_AI_PERMISSIONS_SET = 68;
+  RPC_METHOD_AI_ASKING_GET = 69;
+  RPC_METHOD_AI_ASKING_SET = 70;
+  RPC_METHOD_AI_ACCOUNT_REMOVE = 71;
+  RPC_METHOD_AI_MODELS = 72;
+  RPC_METHOD_AI_LOGIN = 73;
+  RPC_METHOD_TURN_CANCEL = 74;
+  RPC_METHOD_JOBS_LIST = 75;
+  RPC_METHOD_JOB_GET = 76;
+  RPC_METHOD_JOB_STOP = 77;
+  RPC_METHOD_USAGE_GET = 78;
+  RPC_METHOD_SCHEDULES_GET = 79;
+  RPC_METHOD_SCHEDULES_CHANGE = 80;
+  RPC_METHOD_SKILLS = 81;
+  RPC_METHOD_MANAGE = 82;
+  RPC_METHOD_DOCUMENTS = 83;
+  RPC_METHOD_MCP_GET = 84;
+  RPC_METHOD_MCP_CHANGE = 85;
+  RPC_METHOD_MCP_OAUTH_GET = 86;
+  RPC_METHOD_MCP_OAUTH_CHANGE = 87;
+  RPC_METHOD_INTEGRATIONS_GET = 88;
+  RPC_METHOD_INTEGRATIONS_CHANGE = 89;
+  RPC_METHOD_VAULT_GET = 90;
+  RPC_METHOD_VAULT_CHANGE = 91;
+  RPC_METHOD_VAULT_REQUESTS_GET = 92;
+  RPC_METHOD_VAULT_REQUESTS_CHANGE = 93;
+  RPC_METHOD_QUESTIONS_GET = 94;
+  RPC_METHOD_QUESTION_ANSWER = 95;
+  RPC_METHOD_CHANNELS_GET = 96;
+  RPC_METHOD_CHANNELS_CHANGE = 97;
+  RPC_METHOD_CONNECTED_APPS = 98;
+  RPC_METHOD_CONNECTED_APP_CONSENT = 99;
+  RPC_METHOD_MCP_OAUTH_NATIVE_COMPLETE = 100;
+  RPC_METHOD_BOT_WAITS_LIST = 101;
+  RPC_METHOD_BOT_WAIT_REPLY = 102;
+  RPC_METHOD_AUTO_ORGANIZE_GET = 103;
+  RPC_METHOD_AUTO_ORGANIZE_SET = 104;
+  RPC_METHOD_CHAT_ARCHIVED = 105;
+  RPC_METHOD_SECURITY_NOTIFICATIONS_GET = 106;
+  RPC_METHOD_SECURITY_NOTIFICATIONS_SET = 107;
+}
+
+message RpcInvoke {
+  RpcMethod method = 1;
+  int64 target = 2;
+  uint32 index = 3;
+  uint32 port = 4;
+  string cookie = 5;
+  uint32 scopes = 6;
+  string etag = 7;
+  string mime = 8;
+  uint32 size = 9;
+  // RpcValue, except raw ImageUpload bytes. Inline up to 49152 bytes;
+  // larger bodies use empty data then credited RpcChunk ranges.
+  bytes data = 10;
+}
+
+message RpcReply {
+  uint32 status = 1;
+  string etag = 2;
+  bool browser = 3;
+  string mime = 4;
+  // Native-only Set-Cookie binding, never exposed to browser clients.
+  string cookie = 5;
+  uint32 size = 6;
+  uint32 offset = 7;
+  // Exactly min(49152, size-offset) bytes, beginning at offset zero.
+  bytes data = 8;
+}
+
+// Resource invalidation only, on an existing live subscription's id.
+message RpcChanged {
+  repeated RpcMethod methods = 1;
+}
+
+// Canonical JSON-domain values without JSON on the wire. Null is true;
+// nonnegative integers use unsigned, negative integers use integer.
+message RpcValue {
+  oneof kind {
+    bool null_value = 1;
+    bool boolean = 2;
+    sint64 integer = 3;
+    uint64 unsigned = 4;
+    double real = 5;
+    string text = 6;
+    RpcArray array = 7;
+    RpcObject object = 8;
+  }
+}
+
+message RpcArray {
+  repeated RpcValue items = 1;
+}
+
+message RpcObject {
+  // Preserve field order; names must be unique.
+  repeated RpcField fields = 1;
+}
+
+message RpcField {
+  string name = 1;
+  RpcValue value = 2;
+}
+
+// First binary frame on /rpc/media, subprotocol croffle.media.v1.
+// Credentials never appear in the URL or subprotocol.
+message RpcMediaOpen {
+  string key = 1;
+  oneof stream {
+    int64 screen = 2;
+    RpcBrowserOpen browser = 3;
+    int64 screenshots = 4;
+  }
+}
+
+message RpcBrowserOpen {
+  int64 bot = 1;
+  // Zero selects the default node.
+  int64 node = 2;
 }

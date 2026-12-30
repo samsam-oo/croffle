@@ -18,7 +18,7 @@ use tokio::time::{sleep, timeout};
 use url::form_urlencoded;
 use zeroize::Zeroizing;
 
-/// The path of the callback, the same as the engine's own.
+/// External browser callback, also used by the engine's OAuth redirect.
 pub(super) const PATH: &str = "/api/mcp/oauth/callback";
 
 /// Largest request without a body. The browser adds the cookies of every

@@ -25,6 +25,7 @@ import { archived } from "./archived";
 import { inbox } from "./inbox";
 import { jobs } from "./jobs";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
+import { installFixtureRpc } from "./rpc";
 import { schedules } from "./schedules";
 import { botProfile, skills } from "./skills";
 import { usage } from "./usage";
@@ -1244,8 +1245,8 @@ function changeVault(
 }
 
 /**
- * Replaces `fetch` in this frame, and the socket of a chat's screenshots
- * with one that never answers; call before any app UI.
+ * Installs the memory-only RPC and fetch fixtures before any preview UI.
+ * No request or socket in this DEV frame reaches a real engine.
  */
 export function installFixtureApi(): void {
   // The preview never stores credentials or references.
@@ -1473,17 +1474,6 @@ export function installFixtureApi(): void {
       unavailable: mode === "account-partial",
     });
   }
-  window.WebSocket = new Proxy(window.WebSocket, {
-    construct(
-      target,
-      args: [url: string | URL, protocols?: string | string[]],
-    ) {
-      const { pathname } = new URL(args[0], window.location.href);
-      return /^\/api\/sessions\/\d+\/screenshots$/.test(pathname)
-        ? { close: () => undefined }
-        : new target(...args);
-    },
-  });
   window.fetch = (input, init) => {
     const url = new URL(
       input instanceof Request ? input.url : input,
@@ -1563,4 +1553,5 @@ export function installFixtureApi(): void {
             }),
     );
   };
+  installFixtureRpc(window.fetch.bind(window));
 }

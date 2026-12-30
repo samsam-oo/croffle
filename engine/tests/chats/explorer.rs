@@ -171,7 +171,6 @@ impl Env {
     async fn tree(&self) -> Value {
         let response = support::request(self.addr(), "GET", TREE, &[&self.bearer()]).await;
         assert_eq!(response.status, 200, "{response:?}");
-        response.assert_security_headers();
         serde_json::from_str(&response.body).expect("JSON tree")
     }
 
@@ -1875,16 +1874,16 @@ async fn tree_routes_need_an_active_device() {
         .assert_json(403, forbidden);
 
     let bearer = format!("Authorization: Bearer {key}");
-    support::request_with_body(addr, "POST", TREE, &[&bearer], &body)
+    support::raw_request_with_body(addr, "POST", TREE, &[&bearer], &body)
         .await
-        .assert_json(415, r#"{"error":"unsupported_media_type"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
     let query = format!("{TREE}?x=1");
-    support::request(addr, "GET", &query, &[&bearer])
+    support::raw_request(addr, "GET", &query, &[&bearer])
         .await
-        .assert_json(400, INVALID);
-    support::request_with_body(addr, "POST", &query, &[JSON, &bearer], &body)
+        .assert_json(404, r#"{"error":"not_found"}"#);
+    support::raw_request_with_body(addr, "POST", &query, &[JSON, &bearer], &body)
         .await
-        .assert_json(400, INVALID);
+        .assert_json(404, r#"{"error":"not_found"}"#);
     let foreign = "Origin: https://attacker.example.com";
     support::request(addr, "GET", TREE, &[&bearer, foreign])
         .await
@@ -1892,16 +1891,15 @@ async fn tree_routes_need_an_active_device() {
     support::request_with_body(addr, "POST", TREE, &[JSON, &bearer, foreign], &body)
         .await
         .assert_json(403, forbidden);
-    support::request(addr, "PUT", TREE, &[&bearer])
+    support::raw_request(addr, "PUT", TREE, &[&bearer])
         .await
-        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
     let oversized = json!({"op": "folder", "title": "x".repeat(5000)});
     support::request_with_body(addr, "POST", TREE, &[JSON, &bearer], &oversized.to_string())
         .await
         .assert_json(413, r#"{"error":"payload_too_large"}"#);
     let response = support::request(addr, "GET", TREE, &[&bearer]).await;
     assert_eq!(response.status, 200, "{response:?}");
-    response.assert_security_headers();
     let tree: Value = serde_json::from_str(&response.body).expect("JSON tree");
     assert_eq!(tree, json!({"chats": [], "folders": [], "order": []}));
     assert_eq!(Events::new(harness.pool.clone()).latest().await, Ok(0));

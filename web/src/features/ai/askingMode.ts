@@ -5,6 +5,7 @@
  * Loaded and saved by policyAutosave.ts. The same route forgets answers
  * the bot kept for later direct chats.
  */
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { invalid, request, type Json } from "../connection/http";
 import { expectOk, type PolicyRoute } from "./policyAutosave";
 
@@ -29,14 +30,13 @@ function mode(value: Json): AskingMode {
 }
 
 export const ASKING: PolicyRoute<AskingMode> = {
-  path: "/api/ai/asking",
+  get: RpcMethod.AI_ASKING_GET,
+  set: RpcMethod.AI_ASKING_SET,
   field: "mode",
   parse: mode,
 };
 
 /** Deletes every answer the bot remembers; its mode stays as it is. */
 export async function forgetAnswers(key: string, botId: number): Promise<void> {
-  expectOk(
-    await request("POST", ASKING.path, key, { bot_id: botId, forget: true }),
-  );
+  expectOk(await request(ASKING.set, key, { bot_id: botId, forget: true }));
 }

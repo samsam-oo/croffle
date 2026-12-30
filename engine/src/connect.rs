@@ -17,17 +17,17 @@
 //! - `GET /.well-known/oauth-protected-resource/mcp`, also without `/mcp`,
 //!   is the RFC 9728 metadata, `GET /.well-known/oauth-authorization-server`
 //!   the RFC 8414 metadata. Neither names a bot.
-//! - `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token`,
-//!   and `POST /api/connect/consent` are [`oauth`]'s, `POST /api/connect`,
-//!   where devices manage the connections and their items, is [`manage`]'s,
-//!   and the tools are [`tools`]'.
+//! - `POST /oauth/register`, `GET /oauth/authorize` and `POST /oauth/token`
+//!   are [`oauth`]'s. Paired devices manage connections through app RPC;
+//!   those domain operations live in [`manage`] and [`oauth::consent`].
+//!   The external tools are [`tools`]'s.
 //!
 //! Tokens are bound to the exact origin they were requested from
 //! ([`origin`]), which must be HTTPS or a loopback client on a loopback
 //! host.
 
 pub(crate) mod manage;
-mod oauth;
+pub(crate) mod oauth;
 mod tools;
 
 use axum::extract::{Request, State};
@@ -163,14 +163,6 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(
             "/oauth/token",
             post(oauth::token).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/connect",
-            post(http::account(manage::handle)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/connect/consent",
-            post(http::account(oauth::consent)).fallback(method_not_allowed),
         )
 }
 

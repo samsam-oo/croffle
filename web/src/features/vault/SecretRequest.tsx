@@ -10,6 +10,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { t, tx, useT, type PlainKey } from "../../i18n";
 import {
   Button,
@@ -25,13 +26,12 @@ import {
   Input,
   SettingsSelect,
 } from "../../ui";
+import { watch } from "../connection/changes";
 import { HttpNote } from "../settings/HttpNote";
 import { useWide } from "../shell/useWide";
 import { VaultError, vaultRequest, type Field, type Item } from "./api";
 import { SecretValueInput } from "./SecretRequestInput";
 import { fieldLabel, liveKinds, providerName, validOrigin } from "./schema";
-
-const PATH = "/api/vault/requests";
 
 interface RequestedField extends Field {
   readonly target: string;
@@ -129,7 +129,7 @@ function reviewKey({ items, ...form }: Pending) {
 function pendingRequests(engineKey: string, signal: AbortSignal) {
   return vaultRequest<{ requests: Pending[] }>(
     engineKey,
-    PATH,
+    RpcMethod.VAULT_REQUESTS_GET,
     undefined,
     signal,
   );
@@ -161,13 +161,16 @@ export function SecretRequest({ engineKey, session, bot, name }: Chat) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    // Remember presentation, not private input, across revisions and poll errors.
+    // Remember presentation, not private input, across revisions and read errors.
     const seen = new Set<string>();
-    let timer: number;
+    let version = 0;
+    let disabled = false;
     async function poll() {
+      if (disabled) return;
+      const own = ++version;
       try {
         const { requests } = await pendingRequests(engineKey, signal);
-        if (signal.aborted) return;
+        if (signal.aborted || own !== version) return;
         const current = requests.find(
           (request) =>
             request.id !== closed.current &&
@@ -195,22 +198,24 @@ export function SecretRequest({ engineKey, session, bot, name }: Chat) {
           );
         }
       } catch (error) {
-        if (signal.aborted) return;
+        if (signal.aborted || own !== version) return;
         setLoaded(undefined);
-        if (
-          error instanceof VaultError &&
-          [401, 403, 404].includes(error.status)
-        )
-          return;
+        disabled =
+          error instanceof VaultError && [401, 403, 404].includes(error.status);
       }
-      timer = window.setTimeout(() => {
-        void poll();
-      }, 2000);
     }
+    const unwatch = watch(engineKey, [RpcMethod.VAULT_REQUESTS_GET], () => {
+      void poll();
+    });
+    const resume = () => {
+      if (document.visibilityState === "visible") void poll();
+    };
+    document.addEventListener("visibilitychange", resume);
     void poll();
     return () => {
       controller.abort();
-      window.clearTimeout(timer);
+      unwatch();
+      document.removeEventListener("visibilitychange", resume);
     };
   }, [engineKey, session, bot]);
   if (!pending) return null;
@@ -539,7 +544,7 @@ function RequestForm({
     function find() {
       return vaultRequest<OtherLogins>(
         engineKey,
-        PATH,
+        RpcMethod.VAULT_REQUESTS_CHANGE,
         {
           action: "other_logins",
           id: request.id,
@@ -635,7 +640,12 @@ function RequestForm({
     try {
       const { id } = request;
       if (!choice) {
-        await vaultRequest(engineKey, PATH, { id, action: "cancel" }, signal);
+        await vaultRequest(
+          engineKey,
+          RpcMethod.VAULT_REQUESTS_CHANGE,
+          { id, action: "cancel" },
+          signal,
+        );
       } else {
         // Lock, revocation or another device's decision may have overtaken
         // the last poll. Recheck before sending any private input.
@@ -652,7 +662,7 @@ function RequestForm({
         }
         await vaultRequest(
           engineKey,
-          PATH,
+          RpcMethod.VAULT_REQUESTS_CHANGE,
           {
             id,
             action: "submit",

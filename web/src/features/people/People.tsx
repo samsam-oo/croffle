@@ -10,6 +10,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { t, type PlainKey } from "../../i18n";
 import { Button, cn, Tooltip } from "../../ui";
 import type { Bot, ChatTree, Engine } from "../connection";
@@ -55,6 +56,10 @@ import { usePoll } from "./usePoll";
 
 const HOME = "people";
 const JOIN = "people/join";
+const ROOM_CHANGES = [RpcMethod.PEOPLE_GET];
+const ACCOUNT_CHANGES = [RpcMethod.ACCOUNTS_GET];
+const FEDERATION_CHANGES = [RpcMethod.FEDERATION_GET];
+const SOCIAL_CHANGES = [RpcMethod.SOCIAL_GET];
 
 async function readDomain(key: string) {
   const { enabled, domain } = await getFederation(key);
@@ -151,7 +156,7 @@ export function usePeople(
   const request = destination?.kind === "request" ? destination.target : null;
   const [selected, setSelected] = useState({ room: opened, request });
   const active = home || external || opened !== null;
-  const rooms = usePoll(key, online, active, load);
+  const rooms = usePoll(key, online, active, load, ROOM_CHANGES);
   const candidate = route === "list" ? selected.room : opened;
   const current = useMemo(
     () =>
@@ -162,7 +167,7 @@ export function usePeople(
     [rooms.data, candidate],
   );
   // Only visible live conversations keep a draft behind the list. Closed
-  // history still opens when the tree is a poll behind the room status.
+  // history still opens when the tree snapshot trails the room status.
   const history =
     current !== null &&
     (isDirectReview(current) || current.room.status === "closed");
@@ -183,15 +188,22 @@ export function usePeople(
     if (request !== null) setInbox(room);
     else if (room !== inbox || selected.request !== null) setInbox(null);
   }
-  const users = usePoll(key, online, directory || administration, accounts);
+  const users = usePoll(
+    key,
+    online,
+    directory || administration,
+    accounts,
+    ACCOUNT_CHANGES,
+  );
   // Read it again on the way back from where an admin can change it.
   const federation = usePoll(
     key,
     online && home && !administration,
     contactPage === "profile",
     readDomain,
+    FEDERATION_CHANGES,
   );
-  const social = usePoll(key, online, directory, contacts);
+  const social = usePoll(key, online, directory, contacts, SOCIAL_CHANGES);
   const threads = useThreads(
     rooms.data,
     social.data,
@@ -263,7 +275,7 @@ export function usePeople(
     return change(
       async () => {
         const reply = await post(key, action);
-        // Leaving switches polling to the list, which refreshes immediately.
+        // Leaving refreshes the list immediately.
         if (action.op === "close" && window.history.state === entry)
           return reply;
         if (action.op !== "invite") await rooms.refresh();

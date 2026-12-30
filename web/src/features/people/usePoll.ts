@@ -1,14 +1,17 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
+import type { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
+import { watch } from "../connection/changes";
 import type { Snapshot } from "./api";
 
-/** Poll only a visible, connected app. A read after a write supersedes any
+/** Watch only a visible, connected app. A read after a write supersedes any
  * older read, even if the earlier reply comes back last. */
 export function usePoll<T>(
   key: string,
   enabled: boolean,
   foreground: boolean,
   read: (key: string, etag: string | null) => Promise<Snapshot<T> | null>,
+  methods: readonly RpcMethod[],
 ) {
   // Workspace is keyed by pairing. A validator belongs only to its snapshot.
   const [data, setData] = useState<T | null>(null);
@@ -19,8 +22,10 @@ export function usePoll<T>(
     if (!enabled) return;
     let version = 0;
     let reading = false;
+    let invalidations = 0;
     const refresh = async () => {
       const current = ++version;
+      const observed = invalidations;
       reading = true;
       try {
         const reply = await read(key, snapshot.current?.etag ?? null);
@@ -36,23 +41,28 @@ export function usePoll<T>(
         if (current === version && foreground) setFailed(true);
         return undefined;
       } finally {
-        if (current === version) reading = false;
+        if (current === version) {
+          reading = false;
+          if (invalidations !== observed) look();
+        }
       }
     };
     active.current = refresh;
-    const poll = () => {
-      if (!document.hidden && !reading) void refresh();
+    const look = () => {
+      if (document.hidden) return;
+      if (reading) invalidations++;
+      else void refresh();
     };
-    poll();
-    const timer = window.setInterval(poll, foreground ? 3_000 : 15_000);
-    document.addEventListener("visibilitychange", poll);
+    const unsubscribe = watch(key, methods, look);
+    look();
+    document.addEventListener("visibilitychange", look);
     return () => {
       active.current = null;
       version++;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", poll);
+      unsubscribe();
+      document.removeEventListener("visibilitychange", look);
     };
-  }, [enabled, foreground, key, read]);
+  }, [enabled, foreground, key, read, methods]);
   const refresh = useCallback(async () => active.current?.(), []);
   return { data, failed, refresh };
 }

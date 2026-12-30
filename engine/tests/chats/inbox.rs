@@ -1,4 +1,4 @@
-//! The account-wide Inbox over authenticated HTTP. A read acknowledges an
+//! The account-wide Inbox over authenticated RPC. A read acknowledges an
 //! occurrence, not a chat, a device's position, or a pending decision.
 
 mod chats;
@@ -86,7 +86,6 @@ async fn write(harness: &Harness, key: &str, body: &Value) -> RawResponse {
 
 fn only(response: &RawResponse) -> Value {
     assert_eq!(response.status, 200);
-    response.assert_security_headers();
     let mut feed: Value = serde_json::from_str(&response.body).expect("Inbox");
     let items = feed["items"].as_array_mut().expect("items");
     assert_eq!(items.len(), 1);
@@ -120,9 +119,11 @@ async fn a_conditional_read_and_an_update_both_require_an_active_device() {
         .await;
         assert_eq!(post.status, status);
     }
-    owner
-        .post(&format!("/api/devices/{}/revoke", owner.number), &json!({}))
+    let revoked = owner
+        .write(&format!("/api/devices/{}/revoke", owner.number), &json!({}))
         .await;
+    assert_eq!(revoked.status, 200);
+    assert!(revoked.body.is_empty());
     assert_eq!(owner.read(INBOX).await.status, 401);
     harness.finish().await;
 }

@@ -5,12 +5,14 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { NO_NOTIFICATIONS } from "../../test/notifications";
 import { openOverHttp, openSecurely } from "../../test/origin";
 import { openOptions, pickOption } from "../../test/select";
 import type { Bot, NodeInfo } from "../connection";
+import { changed } from "../connection/changes";
 import { MCP, SHELL } from "../screen/scopes";
-import { McpPage, POLL_MS } from "./McpPage";
+import { McpPage } from "./McpPage";
 import * as api from "./mcp";
 import { startNativeMcp } from "./nativeMcp";
 import { settingsRevisions } from "./revisions";
@@ -2386,7 +2388,10 @@ describe("MCP server sign-in in the app", () => {
     dialog = await openSignIn(user, "Docs", "Signing in…");
 
     finish(serverId, true);
-    await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    await act(async () => {
+      changed(KEY, [RpcMethod.MCP_OAUTH_GET]);
+      await Promise.resolve();
+    });
     expect(await within(dialog).findByText("Signed in.")).toBeInTheDocument();
     await closeDialog(user, "Docs");
     expect(await rowButton("Docs", "Signed in")).toBeInTheDocument();
@@ -2594,13 +2599,16 @@ describe("MCP server sign-in", () => {
     ).toHaveAttribute("href", AUTH_URL);
 
     finish(serverId, true);
-    await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    await act(async () => {
+      changed(KEY, [RpcMethod.MCP_OAUTH_GET]);
+      await Promise.resolve();
+    });
     expect(await within(dialog).findByText("Signed in.")).toBeInTheDocument();
     expect(within(dialog).queryByRole("link")).toBeNull();
 
     // Done: no more checks.
     const reads = engine.calls.length;
-    await act(() => vi.advanceTimersByTimeAsync(POLL_MS * 3));
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
     expect(engine.calls).toHaveLength(reads);
 
     await closeDialog(user, "Docs");
@@ -2640,7 +2648,10 @@ describe("MCP server sign-in", () => {
     });
 
     finish(serverId, false);
-    await act(() => vi.advanceTimersByTimeAsync(POLL_MS));
+    await act(async () => {
+      changed(KEY, [RpcMethod.MCP_OAUTH_GET]);
+      await Promise.resolve();
+    });
     expect(
       await within(dialog).findByText(
         "Sign-in did not finish. The previous sign-in is still used.",

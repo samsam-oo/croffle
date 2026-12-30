@@ -43,8 +43,8 @@ async fn overlapping_ids_do_not_mix_private_messages_or_device_revocation() {
         (SEC_WEBSOCKET_PROTOCOL, PROTOCOL),
         (AUTHORIZATION, bearer.as_str()),
     ];
-    let connection = handshake(addr, "/ws", &headers).await.expect("upgrade");
-    let (mut b, _, _) = Client(connection).authenticated(&bob.key, 0).await;
+    let connection = handshake(addr, "/rpc", &headers).await.expect("upgrade");
+    let (mut b, _, _) = Client::from_ws(connection).authenticated(&bob.key, 0).await;
     let sketch = "Draw a golden retriever";
     let recipe = "Bake an apple tart";
     a.send(send_chat(session, sketch)).await;

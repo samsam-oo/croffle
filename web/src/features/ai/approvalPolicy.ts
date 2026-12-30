@@ -10,6 +10,7 @@
  * Loaded and saved by policyAutosave.ts.
  */
 import { t, type PlainKey } from "../../i18n";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { invalid, record, type Json } from "../connection/http";
 import type { PolicyRoute } from "./policyAutosave";
 
@@ -80,7 +81,8 @@ function policy(value: Json): ApprovalPolicy {
 }
 
 export const APPROVALS: PolicyRoute<ApprovalPolicy> = {
-  path: "/api/ai/approvals",
+  get: RpcMethod.AI_APPROVALS_GET,
+  set: RpcMethod.AI_APPROVALS_SET,
   field: "approvals",
   parse: policy,
 };

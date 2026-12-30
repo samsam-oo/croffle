@@ -20,6 +20,7 @@ import {
   type Json,
 } from "../connection/http";
 import type { PlainKey } from "../../i18n";
+import type { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { same } from "../chat/kept";
 import { errorCode } from "./names";
 
@@ -28,9 +29,10 @@ export type Policy =
   | string
   | Readonly<Record<string, string | number | boolean | readonly number[]>>;
 
-/** Where one kind of policy is read and written. */
+/** Typed methods through which one kind of policy is read and written. */
 export interface PolicyRoute<T extends Policy> {
-  readonly path: string;
+  readonly get: RpcMethod;
+  readonly set: RpcMethod;
   /** The field that holds the policy, beside `bot_id`. */
   readonly field: string;
   /** Checks a policy the engine sent; throws for any other value. */
@@ -38,14 +40,14 @@ export interface PolicyRoute<T extends Policy> {
 }
 
 /**
- * `GET`: every bot's effective policy, by bot. A reply out of ID order, or
+ * Every bot's effective policy, by bot. A reply out of ID order, or
  * naming a bot twice, is refused.
  */
 export async function loadPolicies<T extends Policy>(
   key: string,
-  { path, field, parse }: PolicyRoute<T>,
+  { get, field, parse }: PolicyRoute<T>,
 ): Promise<ReadonlyMap<number, T>> {
-  const fields = record(await request("GET", path, key));
+  const fields = record(await request(get, key));
   const found = new Map<number, T>();
   let last = 0;
   for (const item of list(fields["bots"] ?? null)) {
@@ -68,16 +70,14 @@ export function expectOk(reply: Json): void {
   }
 }
 
-/** `POST`: stores the bot's whole policy. */
+/** Stores the bot's whole policy. */
 export async function savePolicy<T extends Policy>(
   key: string,
-  { path, field }: PolicyRoute<T>,
+  { set, field }: PolicyRoute<T>,
   botId: number,
   policy: T,
 ): Promise<void> {
-  expectOk(
-    await request("POST", path, key, { bot_id: botId, [field]: policy }),
-  );
+  expectOk(await request(set, key, { bot_id: botId, [field]: policy }));
 }
 
 /** `policy`, or null when it is what `base` already holds. */

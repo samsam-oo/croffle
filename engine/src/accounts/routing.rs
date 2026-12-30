@@ -3,27 +3,12 @@
 //! use a random, non-secret eight-byte prefix, unrelated to user IDs.
 //! Every channel still verifies the entire credential in the selected scope.
 
-use axum::http::HeaderMap;
-
 use super::directory;
 use crate::Fault;
-use crate::api;
 use crate::auth::{self, Contact, Credentials, Kind};
 use crate::http::AppState;
 
 pub(crate) const ROUTE_BYTES: usize = 8;
-
-/// Only device-authenticated endpoints use the HTTP bearer. In particular,
-/// a WebSocket's upgrade headers cannot choose the workspace for its frames.
-pub(crate) async fn select(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<Option<AppState>, Fault> {
-    match api::bearer(headers) {
-        Ok(key) => member(state, key).await,
-        Err(_) => Ok(None), // The endpoint handles malformed/missing credentials.
-    }
-}
 
 /// The limiter is engine-wide, including malformed and wrong-kind tokens.
 /// Charge it before the first lookup, not again in the destination workspace.

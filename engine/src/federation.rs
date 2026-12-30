@@ -304,12 +304,14 @@ async fn receive(pool: &PgPool, event: Delivery) -> Result<bool, Fault> {
     let mut work = tx.begin().await?;
     let result = match event.kind.as_str() {
         "social" => social::receive(&mut work, &event.from, event.body).await,
-        "room" => people::receive(&mut work, &event.from, event.body).await,
+        "room" => people::receive(&mut work, &event.from, event.body)
+            .await
+            .map(|()| Vec::new()),
         _ => return Err(Fault::Invalid),
     };
-    match result {
-        Ok(()) => work.commit().await?,
-        Err(fault @ (Fault::Limited | Fault::Unavailable)) => return Err(fault),
+    match &result {
+        Ok(_) => work.commit().await?,
+        Err(fault @ (Fault::Limited | Fault::Unavailable)) => return Err(*fault),
         Err(_) => work.rollback().await?,
     }
     sqlx::query(
@@ -322,6 +324,13 @@ async fn receive(pool: &PgPool, event: Delivery) -> Result<bool, Fault> {
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    if let Ok(recipients) = &result
+        && let Some(accounts) = crate::accounts::for_pool(pool)
+    {
+        for participant in recipients {
+            accounts.changed(participant, croffle_proto::v1::RpcMethod::SocialGet);
+        }
+    }
     Ok(result.is_ok())
 }
 

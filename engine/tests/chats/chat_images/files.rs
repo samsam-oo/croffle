@@ -3,11 +3,10 @@
 //! Their number is all the log holds. Every active device lists and
 //! downloads them; nobody else does.
 
-use reqwest::header::CONTENT_DISPOSITION;
+use croffle_proto::v1::rpc_frame::Payload as RpcPayload;
 
 use super::*;
 
-const FILES: &str = "/api/chat/files";
 const PDF: &[u8] = b"%PDF-1.7\n%%EOF";
 /// What the file of [`Env::stage_note`] says.
 pub(super) const NOTE: &str = "The first one is newer.";
@@ -34,13 +33,30 @@ fn with_files(session: i64, text: &str, images: &[String], files: &[String]) -> 
 
 impl Env {
     async fn upload_file(&self, key: &str, body: &Value) -> Answer {
-        let request = self
-            .http
-            .post(self.url(FILES))
-            .bearer_auth(key)
-            .header(CONTENT_TYPE, "application/json")
-            .body(body.to_string());
-        Answer::of(request).await
+        let mut data = STANDARD
+            .decode(body["data"].as_str().expect("fixture original"))
+            .expect("fixture base64");
+        let size = u32::try_from(data.len()).expect("file size");
+        let text = body["text"].as_str().unwrap_or_default();
+        data.extend_from_slice(text.as_bytes());
+        let mut token = vec![0; 16];
+        getrandom::fill(&mut token).expect("random upload token");
+        let meta = v1::RpcUpload {
+            token,
+            name: body["name"].as_str().expect("fixture name").to_owned(),
+            kind: body["type"].as_str().expect("fixture kind").to_owned(),
+            size,
+            text_size: u32::try_from(text.len()).expect("extracted text size"),
+            truncated: body["truncated"].as_bool().unwrap_or_default(),
+        };
+        match support::domain::upload(self.server.addr(), key, meta, &data).await {
+            Ok(uploaded) => Answer {
+                status: 200,
+                mime: String::new(),
+                body: serde_json::to_vec(&json!({"id": uploaded.id})).expect("upload JSON"),
+            },
+            Err(response) => Answer::of(response),
+        }
     }
 
     /// Uploads `body` as the device; answers its ID.
@@ -65,20 +81,76 @@ impl Env {
         ids
     }
 
-    async fn get(&self, key: &str, path: &str) -> Answer {
-        Answer::of(self.http.get(self.url(path)).bearer_auth(key)).await
+    async fn file_reply(&self, key: &str, cursor: i64, index: Option<u32>) -> Answer {
+        let Some(index) = index else {
+            return match support::domain::call(
+                self.server.addr(),
+                key,
+                RpcPayload::ListFiles(v1::RpcListFiles { cursor }),
+            )
+            .await
+            {
+                Ok(RpcPayload::Files(list)) => Answer {
+                    status: 200,
+                    mime: String::new(),
+                    body: serde_json::to_vec(&json!({"files": list.files.iter().map(|file| {
+                        json!({"name":file.name, "type":file.kind, "bytes":file.size,
+                            "truncated":file.truncated})
+                    }).collect::<Vec<_>>()}))
+                    .expect("file listing JSON"),
+                },
+                Ok(other) => panic!("unexpected file listing: {other:?}"),
+                Err(response) => Answer::of(response),
+            };
+        };
+        let mut body = Vec::new();
+        let mut size = None;
+        loop {
+            let response = support::domain::call(
+                self.server.addr(),
+                key,
+                RpcPayload::Download(v1::RpcDownload {
+                    cursor,
+                    index,
+                    offset: u32::try_from(body.len()).expect("download offset"),
+                }),
+            )
+            .await;
+            match response {
+                Ok(RpcPayload::Data(data)) => {
+                    assert_eq!(data.offset as usize, body.len());
+                    assert_eq!(*size.get_or_insert(data.size), data.size);
+                    let remaining = (data.size as usize)
+                        .checked_sub(body.len())
+                        .expect("download within declared size");
+                    assert_eq!(
+                        data.data.len(),
+                        remaining.min(croffle_proto::RPC_CHUNK_BYTES)
+                    );
+                    body.extend_from_slice(&data.data);
+                    if body.len() == data.size as usize {
+                        return Answer {
+                            status: 200,
+                            mime: String::new(),
+                            body,
+                        };
+                    }
+                }
+                Ok(other) => panic!("unexpected file download: {other:?}"),
+                Err(response) => return Answer::of(response),
+            }
+        }
     }
 
     async fn files(&self, key: &str, cursor: i64) -> Value {
-        let answer = self.get(key, &format!("{FILES}/{cursor}")).await;
+        let answer = self.file_reply(key, cursor, None).await;
         assert_eq!(answer.status, 200, "{answer:?}");
         serde_json::from_slice(&answer.body).expect("JSON answer")
     }
 
     /// The first bot's chat in the chat list.
     async fn listed(&self) -> Value {
-        let answer = self.get(&self.key, "/api/chat/tree").await;
-        let tree: Value = serde_json::from_slice(&answer.body).expect("JSON answer");
+        let tree = self.fetch("/api/chat/tree").await;
         tree["chats"]
             .as_array()
             .expect("chats")
@@ -184,16 +256,12 @@ async fn sends_files(provider: &str) {
             {"name": "report.pdf", "type": "pdf", "bytes": PDF.len(), "truncated": true},
         ]})
     );
-    let original = env.get(&other.key, &format!("{FILES}/{cursor}/2")).await;
+    let original = env.file_reply(&other.key, cursor, Some(2)).await;
     assert_eq!((original.status, original.body.as_slice()), (200, PDF));
-    assert_eq!(original.header(CONTENT_TYPE), "application/octet-stream");
-    assert_eq!(original.header(CONTENT_DISPOSITION), "attachment");
-    assert_eq!(original.header(CACHE_CONTROL), "no-store");
-    assert_eq!(original.header(X_CONTENT_TYPE_OPTIONS), "nosniff");
 
     // A long file alone: nothing is put in the user's mouth, and its text
     // stays out of the prompt.
-    let long = "줄 하나\n".repeat(1600);
+    let long = "줄 하나\n".repeat(6000);
     let more = env
         .stage_files(&[file("long.txt", "text", long.as_bytes(), None)])
         .await;
@@ -211,22 +279,33 @@ async fn sends_files(provider: &str) {
     assert!(head.contains("/files"), "{head}");
     assert!(!after.trim().is_empty(), "the CLI is told what to do");
     assert!(!text.contains("줄 하나"));
+    let original = env.file_reply(&other.key, log[0].cursor, Some(0)).await;
+    assert_eq!(original.status, 200);
+    assert_eq!(original.body, long.as_bytes());
 
     // Only active devices get at files, and only where there are any.
     let end = log.last().expect("end").cursor;
     let node = redeem(&env.auth, Kind::Node).await;
     env.auth.revoke(other.id).await.expect("revoke");
-    for (path, valid) in [
-        (format!("{FILES}/{cursor}"), true),
-        (format!("{FILES}/{cursor}/0"), true),
-        (format!("{FILES}/{cursor}/3"), false),
-        (format!("{FILES}/{end}"), false),
-        (format!("{FILES}/{end}/0"), false),
+    for (cursor, index, valid) in [
+        (cursor, None, true),
+        (cursor, Some(0), true),
+        (cursor, Some(3), false),
+        (end, None, false),
+        (end, Some(0), false),
     ] {
         let expected = if valid { 200 } else { 400 };
-        assert_eq!(env.get(&env.key, &path).await.status, expected, "{path}");
-        assert_eq!(env.get(&node.key, &path).await.status, 403, "{path}");
-        assert_eq!(env.get(&other.key, &path).await.status, 401, "{path}");
+        assert_eq!(
+            env.file_reply(&env.key, cursor, index).await.status,
+            expected
+        );
+        assert_eq!(env.file_reply(&node.key, cursor, index).await.status, 403);
+        assert_eq!(env.file_reply(&other.key, cursor, index).await.status, 401);
+        assert_eq!(env.file_reply("", cursor, index).await.status, 400);
+        assert_eq!(
+            env.file_reply(&"0".repeat(64), cursor, index).await.status,
+            401
+        );
     }
     let mut hidden = [ids, more, images].concat();
     hidden.extend(["notes.md", "report.pdf", "approves", "Taken from"].map(str::to_owned));
@@ -367,11 +446,10 @@ async fn a_refused_message_spends_neither_pictures_nor_files() {
     images.extend(picture);
     let mut files = env.stage_files(&[note.clone(), note.clone()]).await;
     files.push(good);
-    let envelope = Envelope {
-        payload: Some(with_files(session, "seven", &images, &files)),
-    };
     let mut second = env.page(&env.key).await;
-    second.put_raw(envelope.encode_to_vec()).await;
+    second
+        .put_unchecked(with_files(session, "seven", &images, &files))
+        .await;
     assert_eq!(second.error(session).await, "invalid");
     assert_eq!(env.stored().await, before);
     let log = page.turn_with(session, "six", &images, &files[1..]).await;
@@ -386,21 +464,24 @@ async fn a_refused_message_spends_neither_pictures_nor_files() {
     env.finish(&[]).await;
 }
 
-/// Only an active device uploads, only JSON, and only so many at once.
+/// Only an active device uploads valid typed file metadata, and only so many
+/// staged files at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn uploads_take_only_files_from_devices() {
     let env = Env::start().await;
     let node = redeem(&env.auth, Kind::Node).await;
     let good = file("a.txt", "text", b"hello", None);
     assert_eq!(env.upload_file(&node.key, &good).await.status, 403);
+    assert_eq!(env.upload_file("", &good).await.status, 400);
+    assert_eq!(env.upload_file("not-a-key", &good).await.status, 400);
     assert_eq!(env.upload_file("00", &good).await.status, 401);
-    let raw = env
-        .http
-        .post(env.url(FILES))
-        .bearer_auth(&env.key)
-        .header(CONTENT_TYPE, "application/pdf")
-        .body(PDF);
-    assert_eq!(Answer::of(raw).await.status, 415);
+    assert_eq!(env.upload_file(&"0".repeat(64), &good).await.status, 401);
+    let retired = support::send_raw(
+        env.server.addr(),
+        b"POST /api/chat/files HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(retired.status, 404);
     for (what, body) in [
         ("a path as name", file("../a.txt", "text", b"hello", None)),
         ("no PDF", file("a.pdf", "pdf", b"hello", Some("hello"))),
@@ -417,18 +498,22 @@ async fn uploads_take_only_files_from_devices() {
     let text = "a\n".repeat(512 * 1024);
     env.stage_file(&file("large.pdf", "pdf", &large, Some(&text)))
         .await;
-    let refused = support::request(
+    // Oversized declared originals are refused before granting upload credit.
+    let refused = support::domain::call(
         env.server.addr(),
-        "POST",
-        FILES,
-        &[
-            &format!("Authorization: Bearer {}", env.key),
-            "Content-Type: application/json",
-            &format!("Content-Length: {}", 21 * 1024 * 1024),
-        ],
+        &env.key,
+        RpcPayload::Upload(v1::RpcUpload {
+            token: vec![1; 16],
+            name: "too-large.pdf".to_owned(),
+            kind: "pdf".to_owned(),
+            size: 10 * 1024 * 1024 + 1,
+            text_size: 1,
+            truncated: false,
+        }),
     )
-    .await;
-    assert_eq!(refused.status, 413, "{refused:?}");
+    .await
+    .expect_err("oversized original rejected");
+    assert_eq!(refused.status, 400, "{refused:?}");
 
     for _ in 1..24 {
         env.stage_file(&good).await;

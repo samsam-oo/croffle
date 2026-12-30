@@ -58,10 +58,7 @@ export function useJob(id: number): Job | undefined {
 /** Whether the engine can show the log of a command. */
 export function useJobLogs(): boolean {
   const store = useContext(JobsContext);
-  return useSyncExternalStore(
-    store?.subscribe ?? never,
-    store?.available ?? (() => false),
-  );
+  return store !== null;
 }
 
 export interface Stopping {

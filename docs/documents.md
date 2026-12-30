@@ -1,5 +1,17 @@
 # Bot documents: SOUL, USER, MEMORY, search, automatic learning, and agent tools
 
+**Transport amendment, 2026-12-31:** paired app operations now use the
+[active named RPC methods](rpc.md), including `BotProfile`, `Documents`,
+`Skills`, `SchedulesGet`/`SchedulesChange` and
+`BotWaitsList`/`BotWaitReply`. Endpoint-shaped paired API references below
+retain retired interface/body-shape documentation, not active HTTP routes
+or HTTP authentication instructions. Engine/web/native 1.0.3 ship together
+with no 1.0.2 fallback. Agent tool commands and external peer protocols
+are separate and unchanged. The live-MCP-Login approval rule follows
+accepted [0387](adr/0387-live-mcp-logins-follow-permission.md), not 0380's
+superseded unconditional prompt. Integrated and real-service verification
+is not claimed by this amendment.
+
 - Status: proposed for the [bot profile](#bot-profile) in
   [ADR 0166](adr/0166-bot-profile-and-memory-browser.md) and the bot's drawn
   picture in [ADR 0307](adr/0307-customize-a-bots-picture.md) and

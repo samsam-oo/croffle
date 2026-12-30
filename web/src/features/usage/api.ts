@@ -1,11 +1,11 @@
 /**
- * `/api/usage`: what the AI runs of this account used, summed by the engine
+ * `UsageGet`: what the AI runs of this account used, summed by the engine
  * (ADR 0357). Null is what no run reported, never 0.
  */
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { invalid, requestPlainIfChanged } from "../connection/http";
 import { isDay, type Range } from "./period";
 
-const PATH = "/api/usage";
 const LIMIT_MS = 15_000;
 /** A row takes about 200 bytes, and there is one per day. */
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -163,17 +163,18 @@ export async function getUsage(
   etag: string | null,
   signal: AbortSignal,
 ): Promise<{ readonly usage: Usage; readonly etag: string | null } | null> {
-  const query = new URLSearchParams({ zone });
-  if (from !== null) query.set("from", from);
-  if (to !== null) query.set("to", to);
+  const query: Record<string, string> = { zone, by: "day,bot,model,kind" };
+  if (from !== null) query["from"] = from;
+  if (to !== null) query["to"] = to;
   // Costs are fractions, which exact numbers refuse.
   const reply = await requestPlainIfChanged(
-    `${PATH}?${query.toString()}&by=day,bot,model,kind`,
+    RpcMethod.USAGE_GET,
     key,
     etag,
     MAX_BYTES,
     LIMIT_MS,
     signal,
+    query,
   );
   return reply && { usage: usage(reply.value), etag: reply.etag };
 }

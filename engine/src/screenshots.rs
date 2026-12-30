@@ -1,13 +1,13 @@
-//! Live screenshots of one chat at `GET /api/sessions/{id}/screenshots`.
+//! Live screenshots of one chat selected by typed opening at `/rpc/media`.
 //!
 //! When the AI gets a picture of a computer or browser as the result of its
 //! own action, the engine also sends that picture to the pages showing the
 //! chat ([`Events::screenshot`](crate::events::Events::screenshot)). The
 //! socket follows the policy of [`crate::viewer`]: the handshake must offer
-//! the [`PROTOCOL`] subprotocol, the route guard in [`crate::http`] has
+//! the [`viewer::PROTOCOL`] subprotocol, the route guard in [`crate::http`] has
 //! already refused query strings and cross-origin browsers, and the first
-//! message must be a binary `Authenticate` envelope with an active device key
-//! and cursor `0`. A session that does not exist or that only a channel uses
+//! message must be a binary `RpcMediaOpen` with an active device key and a
+//! screenshots target. A session that does not exist or that only a channel uses
 //! is `Invalid`. A failure is one `Error` envelope with a [`Fault`] code,
 //! then a close frame.
 //!
@@ -15,7 +15,7 @@
 //! message per picture: the cursor of the `ai_tool` or `approval_requested`
 //! event of the action (8 bytes, big-endian), its source (one byte: `0` for a
 //! computer, `1` for a browser), and the unchanged PNG or JPEG bytes, at most
-//! [`MAX_IMAGE`]. After `ready` the client sends nothing: any message ends
+//! [`MAX_IMAGE`](crate::node_wire::MAX_IMAGE). After `ready` the client sends nothing: any message ends
 //! the connection as `Invalid`.
 //!
 //! Pictures are live only. They are never stored, logged, or replayed: a page
@@ -30,14 +30,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::rejection::PathRejection;
-use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
-use axum::response::Response;
+use axum::extract::ws::{Message, WebSocket};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use croffle_proto::MAX_ENVELOPE_BYTES;
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{self, Instant, MissedTickBehavior};
@@ -45,14 +40,12 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use crate::Fault;
 use crate::auth::Kind;
 use crate::browser::IDLE_TIMEOUT;
-use crate::http::{self, AppState};
-use crate::node_wire::MAX_IMAGE;
+use crate::http::AppState;
 use crate::nodes::Image;
-use crate::socket::PROTOCOL;
 use crate::viewer::{self, READY, Stop};
 
 /// Pictures of the whole engine waiting for its slowest connection. Bounds
-/// their memory to this many times [`MAX_IMAGE`]; older ones are dropped.
+/// their memory to this many times [`MAX_IMAGE`](crate::node_wire::MAX_IMAGE); older ones are dropped.
 pub(crate) const CAPACITY: usize = 8;
 /// Interval of the pings that notice a page that vanished.
 const PING_INTERVAL: Duration = Duration::from_secs(10);
@@ -85,44 +78,23 @@ impl Shot {
     }
 }
 
-/// Upgrades `GET /api/sessions/{id}/screenshots` to the live screenshots of
-/// session `id`.
-pub(crate) async fn upgrade(
-    State(state): State<AppState>,
-    session: Result<Path<i64>, PathRejection>,
-    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
-) -> Response {
-    let (Ok(Path(session)), Ok(upgrade)) = (session, upgrade) else {
-        return http::fault(Fault::Invalid);
+/// Runs the live feed after the shared typed media opening.
+pub(crate) async fn stream(socket: WebSocket, state: AppState, device: i64, session: i64) {
+    let mut feed = Feed {
+        socket,
+        state,
+        session,
     };
-    if session <= 0 {
-        return http::fault(Fault::Invalid);
+    let shots = match feed.open().await {
+        Ok(shots) => shots,
+        Err(Stop::Close(fault)) => return viewer::refuse(&mut feed.socket, fault).await,
+        Err(Stop::Gone) => return,
+    };
+    let Err(stop) = feed.serve(device, shots).await;
+    if let Stop::Close(fault) = stop {
+        tracing::debug!(fault = fault.code(), "screenshot stream closed");
+        viewer::close(&mut feed.socket, viewer::code(fault)).await;
     }
-    let upgrade = upgrade.protocols([PROTOCOL]);
-    if upgrade.selected_protocol().is_none() {
-        return http::fault(Fault::Invalid);
-    }
-    upgrade
-        .max_message_size(MAX_ENVELOPE_BYTES)
-        .max_frame_size(MAX_ENVELOPE_BYTES)
-        .max_write_buffer_size(2 * MAX_IMAGE)
-        .on_upgrade(move |socket| async move {
-            let mut feed = Feed {
-                socket,
-                state,
-                session,
-            };
-            let (device, shots) = match feed.open().await {
-                Ok(opened) => opened,
-                Err(Stop::Close(fault)) => return viewer::refuse(&mut feed.socket, fault).await,
-                Err(Stop::Gone) => return,
-            };
-            let Err(stop) = feed.serve(device, shots).await;
-            if let Stop::Close(fault) = stop {
-                tracing::debug!(fault = fault.code(), "screenshot stream closed");
-                viewer::close(&mut feed.socket, viewer::code(fault)).await;
-            }
-        })
 }
 
 /// One page's connection.
@@ -133,17 +105,15 @@ struct Feed {
 }
 
 impl Feed {
-    /// Authenticates the device and checks the session; answers the device
-    /// and its pictures from here on once [`READY`] was sent.
-    async fn open(&mut self) -> Result<(i64, Receiver<Shot>), Stop> {
-        let device = viewer::authenticate(&mut self.socket, &mut self.state).await?;
+    /// Checks the session and subscribes before [`READY`] is sent.
+    async fn open(&mut self) -> Result<Receiver<Shot>, Stop> {
         if !self.state.events.shows(self.session).await? {
             return Err(Fault::Invalid.into());
         }
         // Before `ready`, so a client that saw it misses nothing after it.
         let shots = self.state.events.screenshots();
         viewer::send(&mut self.socket, Message::Binary(READY.into())).await?;
-        Ok((device, shots))
+        Ok(shots)
     }
 
     /// Sends the session's pictures until the connection ends.

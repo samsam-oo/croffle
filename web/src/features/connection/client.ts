@@ -1,10 +1,16 @@
 /**
  * Engine connection state machine behind `useEngine`: pairing, the stored
- * device key, the authenticated `/ws` event stream with resumable cursors,
- * typed RPC, and the remaining JSON API. Chat stays in memory only; nothing
+ * device key and the multiplexed RPC log with resumable cursors.
+ * Chat stays in memory only; nothing
  * here is persisted except the device key, through the storage feature.
  */
-import type { Event } from "../../generated/croffle/v1/envelope_pb";
+import { create } from "@bufbuild/protobuf";
+import {
+  DecideSchema,
+  type Event,
+  type Ready,
+} from "../../generated/croffle/v1/envelope_pb";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import type {
   Attachments,
   Bot,
@@ -49,22 +55,17 @@ import { PairingStore } from "../storage/pairing";
 import { compactTurn } from "./compact";
 import * as chatRpc from "./chatRpc";
 import * as api from "./http";
-import { closeRpc } from "./rpc";
-import { Outbox, type Refusal } from "./outbox";
+import { closeRpc, rpcFor, RpcError } from "./rpc";
+import { changed } from "./changes";
+import { Outbox, type Outgoing } from "./outbox";
 import { MAX_NAME_CHARS, problemText } from "./problems";
 import {
-  PROTOCOL,
-  type Payload,
-  authenticateFrame,
-  decideFrame,
-  decode,
   areUploadIds,
   isChatText,
   isKey,
   isModelOverride,
   pairingToken,
-  pingFrame,
-  sendChatFrame,
+  chatMessage,
 } from "./protocol";
 import { ReadReports, readMark } from "./reads";
 import { replyTail } from "./replyTail";
@@ -79,19 +80,6 @@ import {
 
 /** Maximum time to hold a link here. The server counts from issue. */
 const LINK_LIMIT_MS = 5 * 60_000;
-/** First reconnect delay; doubles per failed attempt up to the maximum. */
-export const RETRY_BASE_MS = 1000;
-export const RETRY_MAX_MS = 30_000;
-/** Interval of the node and device poll while online. */
-export const POLL_MS = 15_000;
-/** Watchdog tick: ping cadence and stalled-socket detection. */
-export const WATCHDOG_MS = 5000;
-/** Time to reach `Ready` before a connection attempt is abandoned. */
-export const CONNECT_TIMEOUT_MS = 15_000;
-/** Idle time after which the engine is pinged. */
-export const PING_AFTER_MS = 25_000;
-/** Silence after which an online socket counts as dead. */
-export const DEAD_AFTER_MS = 60_000;
 /** Time between updates in an ordinary burst of live events. */
 export const PUBLISH_MS = 50;
 /** Longest wait for the events of a change this device just made. */
@@ -397,12 +385,12 @@ export class EngineClient {
   #published: readonly Event[] = [];
   /** Messages sent that `#published` does not hold yet. */
   readonly #outbox = new Outbox();
+  /** A retry replaces the previous attempt's still-pending receipt. */
+  readonly #receipts = new WeakMap<Outgoing, Promise<unknown>>();
   /** What was read here and the engine does not know yet. */
   readonly #reads = new ReadReports((mark) => this.#postRead(mark));
   /** Read marks of shared rooms the log told of; replaced on change. */
   #roomReads: ReadonlyMap<string, number> = new Map();
-  /** The refusal `#error` tells of under `errorId`, while it does. */
-  #refusal: { readonly of: Refusal; readonly errorId: number } | null = null;
   /** Whether live events were appended since `#published` was copied. */
   #unpublished = false;
   /** Whether any of those is more than a piece of a reply. */
@@ -427,7 +415,9 @@ export class EngineClient {
   /** Bumped when the log is reloaded from zero, staling history pages. */
   #log = 0;
 
-  #socket: WebSocket | null = null;
+  #subscription: (() => void) | null = null;
+  /** Invalidates callbacks from a removed subscription, including call receipts. */
+  #connection = 0;
   #ready = false;
   /**
    * Whether this connection's `Ready` announced that the engine honors a
@@ -445,23 +435,14 @@ export class EngineClient {
   #chatBranches = false;
   /** Connection attempts that failed since the last `Ready`. */
   #failures = 0;
-  /** The log is stale (engine `conflict` on resume); replay from zero. */
-  #reset = false;
   #cursor = 0n;
-  #openedAt = 0;
-  #lastFrame = 0;
-  #lastPing = 0;
-  #nonce = 0n;
-  #retry: number | undefined;
-  #watchdog: number | undefined;
-  #poll: number | undefined;
   readonly #requests: Record<Resource, number> = {
     bots: 0,
     nodes: 0,
     devices: 0,
     tree: 0,
   };
-  /** Resources whose newest read failed; the poll reads them again. */
+  /** Resources whose newest read failed; the next invalidation retries them. */
   readonly #unread = new Set<Resource>();
 
   constructor() {
@@ -511,8 +492,8 @@ export class EngineClient {
     window.removeEventListener("online", this.#onOnline);
     window.removeEventListener("pagehide", this.#onPageHide);
     document.removeEventListener("visibilitychange", this.#onVisibility);
-    closeRpc(this.#key);
     this.#close();
+    closeRpc(this.#key);
     this.#emit();
   };
 
@@ -553,19 +534,16 @@ export class EngineClient {
     replyTo = 0n,
   ): boolean => {
     const { imageIds, images, fileIds, files } = attached;
-    if (
-      !this.#sendChat(
-        sessionId,
-        text,
-        modelOverride,
-        imageIds,
-        fileIds,
-        replyTo,
-      )
-    ) {
-      return false;
-    }
-    this.#outbox.add(
+    const receipt = this.#sendChat(
+      sessionId,
+      text,
+      modelOverride,
+      imageIds,
+      fileIds,
+      replyTo,
+    );
+    if (receipt === null) return false;
+    const sent = this.#outbox.add(
       sessionId,
       text,
       modelOverride,
@@ -574,6 +552,7 @@ export class EngineClient {
       files,
       replyTo,
     );
+    this.#receipt(receipt, sent);
     this.#emit();
     return true;
   };
@@ -610,12 +589,11 @@ export class EngineClient {
     imageIds: readonly string[],
     fileIds: readonly string[],
     replyTo: bigint,
-  ): boolean {
+  ): Promise<unknown> | null {
     const images = imageIds.length > 0;
     const files = fileIds.length > 0;
-    const socket = this.#socket;
     if (
-      socket === null ||
+      this.#subscription === null ||
       !this.#ready ||
       sessionId <= 0n ||
       !(isChatText(text) || ((images || files) && text === "")) ||
@@ -628,12 +606,52 @@ export class EngineClient {
         (!isModelOverride(modelOverride) ||
           (modelOverride.accountId !== undefined && !this.#accountOverride)))
     ) {
-      return false;
+      return null;
     }
-    socket.send(
-      sendChatFrame(sessionId, text, modelOverride, imageIds, fileIds, replyTo),
-    );
-    return true;
+    return rpcFor(this.#key).call({
+      case: "sendChat",
+      value: chatMessage(
+        sessionId,
+        text,
+        modelOverride,
+        imageIds,
+        fileIds,
+        replyTo,
+      ),
+    });
+  }
+
+  /**
+   * Receipts identify their action, unlike the old stream's untagged errors.
+   * A lost reply is not proof of failure: only replay can resolve that send,
+   * and neither the transport nor this client resends it automatically.
+   */
+  #receipt(receipt: Promise<unknown>, sent?: Outgoing): void {
+    const key = this.#key;
+    const connection = this.#connection;
+    if (sent !== undefined) this.#receipts.set(sent, receipt);
+    void receipt.catch((error: unknown) => {
+      if (
+        key !== this.#key ||
+        connection !== this.#connection ||
+        (sent !== undefined && this.#receipts.get(sent) !== receipt)
+      )
+        return;
+      const code = error instanceof RpcError ? error.code : "unavailable";
+      if (code === "unauthorized") {
+        this.#forget("connection.unauthorized");
+        return;
+      }
+      if (code === "closed" || code === "disconnected" || code === "timeout")
+        return;
+      if (code === "forbidden") this.#fetch("devices");
+      if (sent?.cursor === null) {
+        this.#outbox.fail(sent, codeProblem(code));
+        this.#emit();
+      } else {
+        this.#report(codeProblem(code));
+      }
+    });
   }
 
   readonly retrySend = async (id: bigint): Promise<boolean> => {
@@ -673,8 +691,9 @@ export class EngineClient {
       fileIds,
       sent.replyTo,
     );
-    if (taken) {
+    if (taken !== null) {
       this.#outbox.resent(sent);
+      this.#receipt(taken, sent);
     } else {
       this.#outbox.fail(
         sent,
@@ -682,7 +701,7 @@ export class EngineClient {
       );
     }
     this.#emit();
-    return taken;
+    return taken !== null;
   };
 
   readonly discardSend = (id: bigint): void => {
@@ -725,6 +744,10 @@ export class EngineClient {
   };
 
   async #postRead(mark: ReadMark): Promise<void> {
+    // A queued flush must not reopen the shared transport behind a hidden
+    // mobile app after its log subscription was suspended.
+    if (away() && this.#subscription === null)
+      throw new RpcError("disconnected");
     const key = this.#key;
     try {
       await chatRpc.markRead(key, mark);
@@ -741,14 +764,17 @@ export class EngineClient {
   }
 
   readonly decide = (approvalId: bigint, approve: boolean): void => {
-    const socket = this.#socket;
-    if (socket === null || !this.#ready) {
+    if (this.#subscription === null || !this.#ready) {
       this.#report("connection.notConnected");
       return;
     }
     if (approvalId > 0n) {
-      this.#outbox.decided(approvalId);
-      socket.send(decideFrame(approvalId, approve));
+      this.#receipt(
+        rpcFor(this.#key).call({
+          case: "decide",
+          value: create(DecideSchema, { approvalId, approve }),
+        }),
+      );
     }
   };
 
@@ -1387,13 +1413,6 @@ export class EngineClient {
   #emit(pieces = false): void {
     window.clearTimeout(this.#trailing);
     this.#trailing = undefined;
-    if (this.#refusal?.of.told === true) {
-      const { of, errorId } = this.#refusal;
-      this.#refusal = null;
-      if (errorId === this.#errorId && of.problem === this.#error) {
-        this.#error = null;
-      }
-    }
     const publishing = this.#unpublished;
     let alerts: readonly bigint[] = [];
     if (publishing) {
@@ -1524,8 +1543,8 @@ export class EngineClient {
     this.#dropLink();
     this.#replaced = true;
     cancelPushChoice();
-    closeRpc(this.#suspended || this.#key);
     this.#close();
+    closeRpc(this.#suspended || this.#key);
     this.#clearData();
     this.#suspended = "";
     this.#key = "";
@@ -1667,10 +1686,10 @@ export class EngineClient {
       return;
     }
     if (previous === "") haptic("success");
+    this.#close();
     closeRpc(previous);
     this.#suspended = "";
     this.#pairing = false;
-    this.#close();
     this.#clearData();
     this.#key = paired.key;
     this.#error = null;
@@ -1772,8 +1791,8 @@ export class EngineClient {
     this.#epoch += 1;
     this.#dropLink();
     const previous = this.#suspended || this.#key;
-    closeRpc(previous);
     this.#close();
+    closeRpc(previous);
     this.#clearData();
     this.#suspended = "";
     this.#key = "";
@@ -1808,8 +1827,8 @@ export class EngineClient {
   /** A suspended account may be restored. Keep the key, not its contents. */
   #suspend(): void {
     cancelPushChoice();
-    closeRpc(this.#key);
     this.#close();
+    closeRpc(this.#key);
     this.#clearData();
     this.#suspended = this.#key;
     this.#key = "";
@@ -1839,7 +1858,6 @@ export class EngineClient {
     this.#outbox.clear();
     this.#restart();
     this.#failures = 0;
-    this.#reset = false;
   }
 
   /**
@@ -1866,8 +1884,8 @@ export class EngineClient {
   }
 
   readonly #onOnline = (): void => {
-    if (this.#socket === null && this.#retry !== undefined) {
-      this.#connect();
+    if (!this.#ready && this.#subscription !== null) {
+      rpcFor(this.#key).reconnect();
     }
   };
 
@@ -1881,6 +1899,7 @@ export class EngineClient {
     if (document.visibilityState === "hidden") this.#reads.flush();
     if (away()) {
       this.#close();
+      closeRpc(this.#key);
       this.#emit();
     } else if (inIosApp() || inAndroidApp()) {
       this.#connect();
@@ -1888,192 +1907,136 @@ export class EngineClient {
   };
 
   #connect(): void {
-    if (!this.#running || this.#key === "" || this.#socket !== null || away()) {
+    if (
+      !this.#running ||
+      this.#key === "" ||
+      this.#subscription !== null ||
+      away()
+    ) {
       return;
     }
-    window.clearTimeout(this.#retry);
-    this.#retry = undefined;
-    const url = new URL("/ws", window.location.href);
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    url.search = "";
-    url.hash = "";
-    const socket = new WebSocket(url.href, PROTOCOL);
-    socket.binaryType = "arraybuffer";
-    this.#socket = socket;
-    this.#openedAt = Date.now();
-    const key = this.#key;
-    socket.onopen = () => {
-      if (socket !== this.#socket) {
-        return;
-      }
-      if (socket.protocol !== PROTOCOL) {
-        this.#drop(socket);
-        return;
-      }
-      socket.send(authenticateFrame(key, this.#cursor));
-    };
-    socket.onmessage = (message: MessageEvent<unknown>) => {
-      this.#receive(socket, message.data);
-    };
-    socket.onclose = () => {
-      this.#closed(socket);
-    };
-    this.#watchdog = window.setInterval(this.#watch, WATCHDOG_MS);
+    const connection = ++this.#connection;
+    const current = () => this.#connection === connection;
+    let connected = false;
+    const unsubscribe = rpcFor(this.#key).subscribe(
+      this.#cursor,
+      (event) => {
+        if (current()) this.#append(event);
+      },
+      (code) => {
+        if (!current()) return;
+        if (code === "conflict") {
+          this.#close();
+          closeRpc(this.#key);
+          this.#events = [];
+          this.#open.clear();
+          this.#published = [];
+          this.#outbox.restart();
+          this.#restart();
+          if (this.#tree !== null) {
+            this.#tree = {
+              ...this.#tree,
+              chats: this.#tree.chats.map((chat) => ({
+                ...chat,
+                lastMessage: undefined,
+              })),
+            };
+          }
+          this.#connect();
+          this.#emit();
+        } else if (code === "unauthorized") {
+          this.#forget("connection.unauthorized");
+        } else if (code === "forbidden") {
+          this.#suspend();
+        } else {
+          this.#close();
+          this.#failures += 1;
+          this.#report(codeProblem(code));
+        }
+      },
+      {
+        recent: true,
+        onReady: (ready) => {
+          if (!current()) return;
+          this.#connected(ready, !connected);
+          connected = true;
+        },
+        onLost: () => {
+          if (!current()) return;
+          this.#ready = false;
+          this.#toolTraffic = false;
+          this.#accountOverride = false;
+          this.#outbox.closed();
+          this.#reads.closed();
+          this.#failures += 1;
+          if (this.#error === null || this.#error === "connection.unanswered") {
+            this.#error = "connection.unreachable";
+          }
+          this.#emit();
+        },
+        onChanged: (methods) => {
+          if (!current()) return;
+          changed(this.#key, methods);
+          const all = methods.length === 0;
+          const resources: readonly [RpcMethod, Resource][] = [
+            [RpcMethod.BOTS_LIST, "bots"],
+            [RpcMethod.NODES_LIST, "nodes"],
+            [RpcMethod.DEVICES_LIST, "devices"],
+            [RpcMethod.CHAT_TREE_GET, "tree"],
+          ];
+          for (const [method, resource] of resources) {
+            if (all || methods.includes(method) || this.#unread.has(resource)) {
+              this.#fetch(resource);
+            }
+          }
+        },
+      },
+    );
+    // subscribe can synchronously refuse; never retain that dead subscription.
+    if (current()) this.#subscription = unsubscribe;
+    else unsubscribe();
   }
 
-  readonly #watch = (): void => {
-    const socket = this.#socket;
-    if (socket === null) {
-      return;
-    }
-    const now = Date.now();
-    if (!this.#ready) {
-      if (now - this.#openedAt > CONNECT_TIMEOUT_MS) {
-        this.#drop(socket);
-      }
-      return;
-    }
-    if (now - this.#lastFrame > DEAD_AFTER_MS) {
-      this.#drop(socket);
-    } else if (
-      now - Math.max(this.#lastFrame, this.#lastPing) >
-      PING_AFTER_MS
-    ) {
-      this.#lastPing = now;
-      this.#nonce += 1n;
-      socket.send(pingFrame(this.#nonce));
-    }
-  };
-
-  /**
-   * Closes the socket without a reconnect. The caller emits, which publishes
-   * the events still pending.
-   */
+  /** Stops this log consumer; the shared transport owns reconnect and pings. */
   #close(): void {
-    const socket = this.#socket;
-    this.#socket = null;
+    const unsubscribe = this.#subscription;
+    this.#subscription = null;
+    this.#connection += 1;
     this.#ready = false;
     this.#toolTraffic = false;
     this.#accountOverride = false;
     this.#outbox.closed();
     this.#reads.closed();
-    window.clearTimeout(this.#retry);
-    window.clearInterval(this.#watchdog);
-    window.clearInterval(this.#poll);
     window.clearTimeout(this.#trailing);
     this.#trailing = undefined;
-    this.#retry = undefined;
-    this.#watchdog = undefined;
-    this.#poll = undefined;
-    if (socket !== null) {
-      socket.onopen = null;
-      socket.onmessage = null;
-      socket.onclose = null;
-      socket.close();
-    }
+    unsubscribe?.();
   }
 
-  /** Abandons a broken socket and reconnects. */
-  #drop(socket: WebSocket): void {
-    socket.onclose = null;
-    socket.close();
-    this.#closed(socket);
-  }
-
-  #closed(socket: WebSocket): void {
-    if (socket !== this.#socket) {
-      return;
+  #connected(ready: Ready, first: boolean): void {
+    this.#ready = true;
+    this.#accountOverride = ready.chatAccountOverride;
+    this.#chatImages = ready.chatImages;
+    this.#chatFiles = ready.chatFiles;
+    this.#chatReplies = ready.chatReplies;
+    this.#chatBranches = ready.chatBranches;
+    this.#failures = 0;
+    this.#error = null;
+    this.#deviceId = ready.deviceId;
+    if (ready.cursor > this.#cursor) this.#cursor = ready.cursor;
+    if (this.#start === null) {
+      this.#start =
+        this.#replay.length < RECENT_EVENTS ? 0n : (this.#replay[0] ?? 0n);
+      this.#replay = [];
     }
-    this.#close();
-    if (this.#reset) {
-      this.#reset = false;
-      this.#connect();
-    } else {
-      this.#failures += 1;
-      if (this.#error === null || this.#error === "connection.unanswered") {
-        this.#error = "connection.unreachable";
-      }
-      const delay = Math.min(
-        RETRY_MAX_MS,
-        RETRY_BASE_MS * 2 ** Math.min(this.#failures - 1, 16),
-      );
-      this.#retry = window.setTimeout(() => {
-        this.#retry = undefined;
-        this.#connect();
-      }, delay);
-    }
+    this.#outbox.replayed(
+      (session) => this.#replying(session),
+      "connection.unconfirmed",
+    );
+    this.#reads.opened();
+    this.#unpublished = true;
+    // Reconnect invalidations come from the transport after onReady.
+    if (first) this.refresh();
     this.#emit();
-  }
-
-  #receive(socket: WebSocket, data: unknown): void {
-    if (socket !== this.#socket) {
-      return;
-    }
-    const payload =
-      data instanceof ArrayBuffer ? decode(new Uint8Array(data)) : null;
-    if (payload === null) {
-      this.#drop(socket);
-      return;
-    }
-    this.#lastFrame = Date.now();
-    this.#handle(socket, payload);
-  }
-
-  #handle(socket: WebSocket, payload: Payload): void {
-    switch (payload.case) {
-      case "event":
-        this.#append(payload.value);
-        return;
-      case "ready":
-        if (this.#ready) {
-          this.#drop(socket);
-          return;
-        }
-        this.#ready = true;
-        this.#accountOverride = payload.value.chatAccountOverride;
-        this.#chatImages = payload.value.chatImages;
-        this.#chatFiles = payload.value.chatFiles;
-        this.#chatReplies = payload.value.chatReplies;
-        this.#chatBranches = payload.value.chatBranches;
-        this.#failures = 0;
-        this.#error = null;
-        this.#deviceId = payload.value.deviceId;
-        if (payload.value.cursor > this.#cursor) {
-          this.#cursor = payload.value.cursor;
-        }
-        if (this.#start === null) {
-          // Fewer events than the window: the replay was the whole log.
-          // Otherwise the window starts no later than the last
-          // `RECENT_EVENTS` replayed, even with older open-turn context
-          // ahead of it and new events after it.
-          this.#start =
-            this.#replay.length < RECENT_EVENTS ? 0n : (this.#replay[0] ?? 0n);
-          this.#replay = [];
-        }
-        this.#outbox.replayed(
-          (session) => this.#replying(session),
-          "connection.unconfirmed",
-        );
-        this.#reads.opened();
-        this.#poll = window.setInterval(() => {
-          for (const resource of new Set<Resource>([
-            "nodes",
-            "devices",
-            ...this.#unread,
-          ])) {
-            this.#fetch(resource);
-          }
-        }, POLL_MS);
-        this.#unpublished = true;
-        this.refresh();
-        this.#emit();
-        return;
-      case "error":
-        this.#refused(payload.value.code);
-        return;
-      default:
-        return;
-    }
   }
 
   #append(event: Event): void {
@@ -2501,53 +2464,6 @@ export class EngineClient {
     if (cut >= this.#cut) {
       this.#cut = cut + 1n;
     }
-  }
-
-  #refused(code: string): void {
-    if (code === "unauthorized") {
-      this.#forget("connection.unauthorized");
-      return;
-    }
-    if (code === "forbidden") {
-      if (!this.#ready) {
-        this.#suspend();
-        return;
-      }
-      // After Ready a single action can also be forbidden. Ask a route
-      // that every active device may read before locking the workspace.
-      this.#fetch("devices");
-    }
-    if (!this.#ready) {
-      // Refused before Ready: the engine closes the socket next.
-      if (code === "conflict") {
-        // Our cursor is ahead of the engine's log: drop it and replay.
-        this.#reset = true;
-        this.#events = [];
-        this.#open.clear();
-        this.#published = [];
-        this.#outbox.restart();
-        this.#restart();
-        // The tree stays until the next read, without the old log's messages.
-        if (this.#tree !== null) {
-          this.#tree = {
-            ...this.#tree,
-            chats: this.#tree.chats.map((chat) => ({
-              ...chat,
-              lastMessage: undefined,
-            })),
-          };
-        }
-      }
-      return;
-    }
-    const refusal = this.#outbox.refused(code, codeProblem(code));
-    if (refusal.told) {
-      // The message it is about says so itself.
-      this.#emit();
-      return;
-    }
-    this.#report(refusal.problem);
-    this.#refusal = { of: refusal, errorId: this.#errorId };
   }
 
   /**

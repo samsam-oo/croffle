@@ -53,6 +53,9 @@ pub(super) async fn lock(state: &AppState, device: i64) -> Result<(), Fault> {
     tx.commit().await?;
     state.events.secret_input().cancel_all();
     state.nodes.login_names().clear();
+    state
+        .changes
+        .publish(croffle_proto::v1::RpcMethod::VaultChange);
     Ok(())
 }
 
@@ -79,6 +82,9 @@ pub(super) async fn change(
     }
     state.nodes.login_names().clear();
     super::warm_up_soon(state, device);
+    state
+        .changes
+        .publish(croffle_proto::v1::RpcMethod::VaultChange);
     Ok(())
 }
 

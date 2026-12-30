@@ -15,6 +15,7 @@ import {
   type Json,
 } from "../connection/http";
 import { MAX_TIME_MS } from "../connection/protocol";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import type { PolicyRoute } from "./policyAutosave";
 
 /** The successful tool steps after which a chat may be reviewed. */
@@ -68,7 +69,8 @@ function policy(value: Json): LearningPolicy {
 }
 
 export const LEARNING: PolicyRoute<LearningPolicy> = {
-  path: "/api/ai/learning",
+  get: RpcMethod.AI_LEARNING_GET,
+  set: RpcMethod.AI_LEARNING_SET,
   field: "learning",
   parse: policy,
 };
@@ -85,8 +87,7 @@ const IDEAS_LIMIT_MS = 15_000;
 async function readIdeas(key: string): Promise<Batches> {
   const reply = record(
     await request(
-      "GET",
-      "/api/ai/dreams",
+      RpcMethod.AI_DREAMS_GET,
       key,
       undefined,
       undefined,
@@ -171,7 +172,7 @@ export async function applyIdea(
   action: IdeaAction,
 ): Promise<void> {
   const reply = record(
-    await request("POST", "/api/ai/dreams", key, {
+    await request(RpcMethod.AI_DREAMS_CHANGE, key, {
       bot_id: botId,
       idea,
       expires_at_ms: expires,

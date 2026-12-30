@@ -22,6 +22,8 @@ import {
 } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
+import * as domainRpc from "../connection/domainRpc";
 import { setLocale } from "../../i18n";
 import { PNG } from "../../test/socket";
 import { Input } from "../../ui";
@@ -2064,10 +2066,17 @@ describe("Conversation", () => {
 
 describe("Conversation with images in several messages", () => {
   it("loads imported captions and image-only messages from their final event cursors", async () => {
-    const fetch = vi.fn<(path: string) => Promise<Response>>(() =>
-      Promise.resolve(new Response(Uint8Array.from(PNG))),
-    );
-    vi.stubGlobal("fetch", fetch);
+    const rpc = vi.spyOn(domainRpc, "invoke").mockResolvedValue({
+      status: 200,
+      bytes: Uint8Array.from(PNG),
+      mime: "image/png",
+      raw: "",
+      etag: "",
+      browser: false,
+    });
+    onTestFinished(() => {
+      rpc.mockRestore();
+    });
     const part = event("import_user_part", { text: "Photo " });
     const sent = event("import_user", { text: "caption", imageCount: 1 });
     const answer = event("import_assistant", { imageCount: 1 });
@@ -2080,9 +2089,15 @@ describe("Conversation with images in several messages", () => {
     await waitFor(() => {
       expect(log().querySelectorAll(PICTURE)).toHaveLength(2);
     });
-    expect(fetch.mock.calls.map(([path]) => path)).toEqual([
-      `/api/chat/images/${String(sent.cursor)}/0`,
-      `/api/chat/images/${String(answer.cursor)}/0`,
+    expect(
+      rpc.mock.calls.map(([, method, options]) => [
+        method,
+        options?.target,
+        options?.index,
+      ]),
+    ).toEqual([
+      [RpcMethod.IMAGE_DOWNLOAD, sent.cursor, 0],
+      [RpcMethod.IMAGE_DOWNLOAD, answer.cursor, 0],
     ]);
     expect(bubble("Photo caption").closest("li")).toHaveTextContent("You");
     const galleries = within(log()).getAllByRole("group", { name: "1 image" });
@@ -2091,20 +2106,26 @@ describe("Conversation with images in several messages", () => {
   });
 
   it("keeps the arrow keys to the message whose image is open", async () => {
-    // Each image holds the path it was read from, which tells them apart.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((path: string) =>
-        Promise.resolve(
-          new Response(
-            Uint8Array.from([
-              ...PNG,
-              ...Array.from(path, (char) => char.charCodeAt(0)),
-            ]),
-          ),
-        ),
-      ),
-    );
+    // Distinguish the raw replies by cursor and image index, not a URL.
+    const rpc = vi
+      .spyOn(domainRpc, "invoke")
+      .mockImplementation((_key, _method, options) => {
+        const label = `${String(options?.target)}/${String(options?.index)}`;
+        return Promise.resolve({
+          status: 200,
+          bytes: Uint8Array.from([
+            ...PNG,
+            ...Array.from(label, (char) => char.charCodeAt(0)),
+          ]),
+          mime: "image/png",
+          raw: "",
+          etag: "",
+          browser: false,
+        });
+      });
+    onTestFinished(() => {
+      rpc.mockRestore();
+    });
     const sent = event("user", { text: "Which one?", imageCount: 2 });
     const received = event("assistant_images", { imageCount: 3 });
     const engine = engineWith({
@@ -2126,14 +2147,14 @@ describe("Conversation with images in several messages", () => {
       ).getByRole("button", { name: `Open image ${String(position)}` });
     const expectShown = async (message: ChatEvent, position: number) => {
       const name = `Image ${String(position)} of ${String(message.imageCount)}`;
-      const path = `/api/chat/images/${String(message.cursor)}/${String(position - 1)}`;
+      const label = `${String(message.cursor)}/${String(position - 1)}`;
       expect(
         await within(screen.getByRole("dialog", { name })).findByRole("img", {
           name,
         }),
       ).toHaveAttribute(
         "src",
-        `data:image/png;base64,${btoa(String.fromCharCode(...PNG) + path)}`,
+        `data:image/png;base64,${btoa(String.fromCharCode(...PNG) + label)}`,
       );
     };
 

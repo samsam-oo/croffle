@@ -17,6 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::support::log::Client as Ws;
 use croffle_engine::Fault;
 use croffle_engine::ai::{Ai, ModelOverride};
 use croffle_engine::auth::{Auth, Kind};
@@ -28,18 +29,10 @@ use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::nodes::Hub;
-use croffle_engine::socket::PROTOCOL;
+use croffle_proto::v1;
 use croffle_proto::v1::envelope::Payload;
-use croffle_proto::v1::{self, Envelope};
-use croffle_proto::{decode_envelope, encode_envelope};
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::fakes::{
     self, CLAUDE_ALPHA, CLAUDE_BRAVO, CLAUDE_CODE, CLAUDE_STATE, CLAUDE_URL, CODEX_ALPHA,
@@ -2537,54 +2530,13 @@ async fn removal_erases_profiles_and_rewrites_orders() {
     env.finish(&[]).await;
 }
 
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
-fn encode(payload: Payload) -> Message {
-    Message::Binary(
-        encode_envelope(&Envelope {
-            payload: Some(payload),
-        })
-        .expect("valid envelope")
-        .into(),
-    )
-}
-
-/// Opens `/ws` as the device with `key`, skipping the replay.
+/// Opens a typed RPC subscription as the device, skipping the replay.
 async fn connect(addr: SocketAddr, key: &str, cursor: i64) -> Ws {
-    let mut request = format!("ws://{addr}/ws")
-        .into_client_request()
-        .expect("valid client request");
-    request
-        .headers_mut()
-        .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(PROTOCOL));
-    let (mut ws, _) = connect_async(request).await.expect("upgrade accepted");
-    ws.send(encode(Payload::Authenticate(v1::Authenticate {
-        key: key.to_owned(),
-        cursor,
-    })))
-    .await
-    .expect("send authenticate");
-    loop {
-        if let Payload::Ready(_) = next(&mut ws).await {
-            return ws;
-        }
-    }
+    Ws::connect(addr, key, cursor).await.0
 }
 
 async fn next(ws: &mut Ws) -> Payload {
-    loop {
-        let frame = tokio::time::timeout(WAIT, ws.next())
-            .await
-            .expect("frame in time")
-            .expect("socket open")
-            .expect("valid frame");
-        if let Message::Binary(bytes) = frame {
-            return decode_envelope(&bytes)
-                .expect("valid envelope")
-                .payload
-                .expect("payload set");
-        }
-    }
+    ws.next().await
 }
 
 /// Sends `text` over the socket and collects the session's events up to
@@ -2636,21 +2588,11 @@ async fn chat_tuned(
     text: &str,
     model: Option<v1::ChatModel>,
 ) -> Vec<v1::Event> {
-    ws.send(encode(send_chat(session, text, model)))
-        .await
-        .expect("send chat");
-    let mut events = Vec::new();
-    loop {
-        if let Payload::Event(event) = next(ws).await
-            && event.session_id == session
-        {
-            let end = ["assistant", "ai_cancelled", "ai_failed"].contains(&event.kind.as_str());
-            events.push(event);
-            if end {
-                return events;
-            }
-        }
-    }
+    ws.send(send_chat(session, text, model)).await;
+    read_until(ws, session, |event| {
+        ["assistant", "ai_cancelled", "ai_failed"].contains(&event.kind.as_str())
+    })
+    .await
 }
 
 /// The last line of the fakes' record `name`.
@@ -2872,13 +2814,12 @@ async fn socket_model_override_applies_to_one_message() {
         env.fakes.lines("threads-claude").len(),
     );
     let secret = format!("sk-{}-{}", "proj", "Ab1".repeat(14));
-    ws.send(encode(send_chat(
+    ws.send(send_chat(
         session,
         "refused",
         Some(chat_model("codex", secret.as_str())),
-    )))
-    .await
-    .expect("send chat");
+    ))
+    .await;
     assert_eq!(
         next(&mut ws).await,
         Payload::Error(v1::Error {
@@ -2953,12 +2894,8 @@ async fn socket_model_override_applies_to_one_message() {
     for choice in malformed {
         let label = format!("{choice:?}");
         let mut bad = connect(env.addr(), &env.key, before).await;
-        let unchecked = prost::Message::encode_to_vec(&Envelope {
-            payload: Some(send_chat(session, "refused", Some(choice))),
-        });
-        bad.send(Message::Binary(unchecked.into()))
-            .await
-            .expect("send chat");
+        bad.send_unchecked(send_chat(session, "refused", Some(choice)))
+            .await;
         assert_eq!(
             next(&mut bad).await,
             Payload::Error(v1::Error {
@@ -2966,11 +2903,9 @@ async fn socket_model_override_applies_to_one_message() {
             }),
             "{label}"
         );
-        let close = tokio::time::timeout(WAIT, bad.next())
-            .await
-            .expect("close in time");
+        let close = bad.frame().await;
         assert!(
-            matches!(&close, Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code) == 1007),
+            matches!(&close, Some(Message::Close(Some(frame))) if u16::from(frame.code) == 1007),
             "{label}: {close:?}"
         );
     }
@@ -3137,9 +3072,7 @@ async fn socket_follow_ups_run_in_order_after_the_reply() {
     let mut ws_other = connect(env.addr(), &other_key, start).await;
 
     // With nothing running, a message starts its turn as before.
-    ws.send(encode(send_chat(session, "first", None)))
-        .await
-        .expect("send first");
+    ws.send(send_chat(session, "first", None)).await;
     let mut log = read_until(&mut ws, session, |event| event.kind == "ai_delta").await;
     assert_eq!(kinds_of(&log), ["user", "ai_started", "ai_delta"]);
     assert_eq!((log[0].text.as_str(), log[1].text.as_str()), ("first", ""));
@@ -3153,19 +3086,12 @@ async fn socket_follow_ups_run_in_order_after_the_reply() {
         effort: Some("low".to_owned()),
         ..chat_model("codex", "gpt-fake-2")
     };
-    ws.send(encode(send_chat(session, "second", Some(tuned))))
-        .await
-        .expect("send second");
+    ws.send(send_chat(session, "second", Some(tuned))).await;
     log.extend(read_until(&mut ws, session, |event| event.kind == "user").await);
     let second = log.last().expect("second recorded").clone();
     ws_other
-        .send(encode(send_chat(
-            session,
-            "third",
-            Some(chat_model("codex", "")),
-        )))
-        .await
-        .expect("send third");
+        .send(send_chat(session, "third", Some(chat_model("codex", ""))))
+        .await;
     log.extend(read_until(&mut ws, session, |event| event.kind == "user").await);
     let third = log.last().expect("third recorded").clone();
     assert_eq!(
@@ -3303,6 +3229,91 @@ async fn socket_follow_ups_run_in_order_after_the_reply() {
     let seen = read_until(&mut ws_other, session, |event| event.cursor == last).await;
     assert_eq!(seen, log);
     env.finish(&[]).await;
+}
+
+/// Losing a sent action's waiter must not lose or rerun the accepted turn.
+/// Reconnect while the provider is still paused, then observe its one ending.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_and_disconnected_actions_replay_their_pending_turn_once() {
+    for cancel in [true, false] {
+        let env = Env::start().await;
+        let (account, _) = env.signed_in("codex", "Main", TOKEN_A).await;
+        env.choose(env.bot, &[("codex", account, "gpt-fake-1")])
+            .await;
+        env.fakes.plan("codex", TOKEN_A, "gate");
+        let before = env.events.latest().await.expect("latest cursor");
+        let mut client = connect(env.addr(), &env.key, before).await;
+        let id = client
+            .start(send_chat(env.session, "keep this turn", None))
+            .await;
+        let accepted = read_until(&mut client, env.session, |event| event.kind == "ai_delta").await;
+        assert_eq!(kinds_of(&accepted), ["user", "ai_started", "ai_delta"]);
+        let turn = accepted[1].cursor;
+
+        if cancel {
+            client.cancel(id).await;
+            assert!(client.settle(81).await.is_empty(), "cancellation is silent");
+        }
+        client.close().await;
+
+        // Replaying the accepted request cannot launch a second CLI, and
+        // closing its sender cannot clear the original turn's lease.
+        let (mut resumed, replay, ready) = Ws::connect(env.addr(), &env.key, before).await;
+        assert_eq!(replay, accepted);
+        assert_eq!(
+            ready.cursor,
+            accepted.last().expect("accepted events").cursor
+        );
+        assert_eq!(env.ai_turn().await, Some(turn));
+        assert_eq!(env.fakes.lines("threads-codex").len(), 1);
+
+        env.fakes.open_gate();
+        let ending = read_until(&mut resumed, env.session, |event| event.kind == "assistant").await;
+        let mut complete = replay;
+        complete.extend(ending);
+        assert_eq!(
+            Turn::after(&env.events, before, env.session).await.events,
+            complete,
+            "reconnect delivers exactly the durable turn"
+        );
+        let messages: Vec<_> = complete
+            .iter()
+            .filter(|event| event.kind == "user")
+            .collect();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "keep this turn");
+        assert_eq!(
+            complete
+                .iter()
+                .filter(|event| event.kind == "ai_started")
+                .count(),
+            1
+        );
+        assert_eq!(
+            complete
+                .iter()
+                .filter(|event| {
+                    ["assistant", "ai_failed", "ai_cancelled"].contains(&event.kind.as_str())
+                })
+                .map(|event| event.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["assistant"]
+        );
+        let reply: String = complete
+            .iter()
+            .filter(|event| ["assistant", "assistant_part"].contains(&event.kind.as_str()))
+            .map(|event| event.text.as_str())
+            .collect();
+        assert_eq!(reply, "held released");
+        assert_eq!(env.fakes.lines("threads-codex").len(), 1);
+        let last = complete.last().expect("finished turn").cursor;
+        resumed.close().await;
+        let (caught_up, replay, ready) = Ws::connect(env.addr(), &env.key, last).await;
+        assert!(replay.is_empty(), "no request is retried on reconnect");
+        assert_eq!(ready.cursor, last);
+        caught_up.close().await;
+        env.finish(&[]).await;
+    }
 }
 
 /// The real engine process: in-app logins of two Codex accounts with
@@ -3637,31 +3648,23 @@ async fn reload_signal_drains_accepted_replies_before_exit() {
         .await
         .expect("latest cursor");
     let mut ws = connect(addr, &device.key, latest).await;
-    ws.send(encode(send_chat(session, "first", None)))
-        .await
-        .expect("send first");
+    ws.send(send_chat(session, "first", None)).await;
     read_until(&mut ws, session, |event| event.kind == "ai_delta").await;
     fakes.plan("codex", TOKEN_A, "reply");
-    ws.send(encode(send_chat(
-        session,
-        "second",
-        Some(chat_model("codex", "")),
-    )))
-    .await
-    .expect("send second");
+    ws.send(send_chat(session, "second", Some(chat_model("codex", ""))))
+        .await;
     read_until(&mut ws, session, |event| event.kind == "user").await;
 
     // The reload drains: the engine keeps serving and accepts follow-ups.
     engine.signal("USR1");
     engine.wait_for_log("reload requested; draining").await;
     assert_eq!(request(addr, "GET", "/healthz", &[]).await.status, 200);
-    ws.send(encode(send_chat(
+    ws.send(send_chat(
         session,
         "third",
         Some(chat_model("codex", "gpt-fake-2")),
-    )))
-    .await
-    .expect("send third");
+    ))
+    .await;
     read_until(&mut ws, session, |event| event.kind == "user").await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(engine.running(), "a held reply keeps the engine running");

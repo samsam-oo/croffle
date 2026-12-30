@@ -1194,12 +1194,6 @@ fn bearer(key: &str) -> String {
 /// The JSON body of `response`, which must have `status`.
 fn parsed(response: &RawResponse, status: u16) -> Value {
     assert_eq!(response.status, status, "{response:?}");
-    assert_eq!(
-        response.header("content-type"),
-        Some("application/json"),
-        "{response:?}"
-    );
-    response.assert_security_headers();
     serde_json::from_str(&response.body).expect("JSON body")
 }
 
@@ -1475,9 +1469,9 @@ async fn approval_writes_are_strict_and_refusals_leave_no_trace() {
     post(&harness, APPROVALS, &node_key, &valid)
         .await
         .assert_json(403, r#"{"error":"forbidden"}"#);
-    support::request(addr, "PUT", APPROVALS, &[&bearer(&key)])
+    support::raw_request(addr, "PUT", APPROVALS, &[&bearer(&key)])
         .await
-        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
 
     // Every policy names all ten kinds, each exactly `auto` or `manual`.
     let mut bodies = Vec::new();
@@ -1531,7 +1525,7 @@ async fn approval_writes_are_strict_and_refusals_leave_no_trace() {
             .await
             .assert_json(400, r#"{"error":"invalid"}"#);
     }
-    support::request_with_body(
+    support::raw_request_with_body(
         addr,
         "POST",
         APPROVALS,
@@ -1539,8 +1533,8 @@ async fn approval_writes_are_strict_and_refusals_leave_no_trace() {
         &valid,
     )
     .await
-    .assert_json(415, r#"{"error":"unsupported_media_type"}"#);
-    let padded = format!("{valid}{}", " ".repeat(1024));
+    .assert_json(404, r#"{"error":"not_found"}"#);
+    let padded = json!({"padding":"a".repeat(1024)}).to_string();
     post(&harness, APPROVALS, &key, &padded)
         .await
         .assert_json(413, r#"{"error":"payload_too_large"}"#);
@@ -1726,9 +1720,9 @@ async fn learning_writes_are_strict_and_refusals_leave_no_trace() {
     post(&harness, LEARNING, &node_key, &valid)
         .await
         .assert_json(403, r#"{"error":"forbidden"}"#);
-    support::request(addr, "PUT", LEARNING, &[&bearer(&key)])
+    support::raw_request(addr, "PUT", LEARNING, &[&bearer(&key)])
         .await
-        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
 
     let mut learnings = vec![
         json!(null),
@@ -2024,9 +2018,9 @@ async fn only_paired_devices_can_read_fresh_dream_ideas_and_switching_off_discar
     support::request(addr, "GET", DREAMS, &[&bearer(&node_key)])
         .await
         .assert_json(403, r#"{"error":"forbidden"}"#);
-    support::request(addr, "PUT", DREAMS, &[&bearer(&key)])
+    support::raw_request(addr, "PUT", DREAMS, &[&bearer(&key)])
         .await
-        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
 
     // These zones are exactly one day apart. Moving the clock either
     // way keeps the same reservation, retry budget and history window.
@@ -2309,9 +2303,9 @@ async fn permission_writes_are_strict_and_refusals_leave_no_trace() {
     post(&harness, PERMISSIONS, &node_key, &valid)
         .await
         .assert_json(403, r#"{"error":"forbidden"}"#);
-    support::request(addr, "PUT", PERMISSIONS, &[&bearer(&key)])
+    support::raw_request(addr, "PUT", PERMISSIONS, &[&bearer(&key)])
         .await
-        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
     // Nor past the route's own check.
     for (writer, fault) in [(gone, Fault::Unauthorized), (node, Fault::Forbidden)] {
         let refused = put(&pool, writer, &permissions_key(bot), on.clone(), false).await;

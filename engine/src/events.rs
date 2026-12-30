@@ -260,10 +260,15 @@ pub struct Events {
     shots: broadcast::Sender<Shot>,
     manage: manage::Pending,
     secret_input: secret_input::Pending,
+    changes: crate::rpc::changes::Changes,
 }
 
 impl Events {
     pub fn new(pool: PgPool) -> Self {
+        Self::with_changes(pool, crate::rpc::changes::Changes::default())
+    }
+
+    pub(crate) fn with_changes(pool: PgPool, changes: crate::rpc::changes::Changes) -> Self {
         let (wake, _) = broadcast::channel(WAKE_CAPACITY);
         let (shots, _) = broadcast::channel(screenshots::CAPACITY);
         Self {
@@ -271,7 +276,8 @@ impl Events {
             wake,
             shots,
             manage: manage::Pending::default(),
-            secret_input: secret_input::Pending::default(),
+            secret_input: secret_input::Pending::with_changes(changes.clone()),
+            changes,
         }
     }
 
@@ -281,7 +287,8 @@ impl Events {
         let mut tx = self.pool.begin().await?;
         let event = append_in(&mut tx, actor_id, event).await?;
         tx.commit().await?;
-        self.notify();
+        self.wake.send(()).ok();
+        self.changes.event(&event.kind);
         Ok(event)
     }
 
@@ -430,6 +437,13 @@ impl Events {
     /// Wakes subscribers. Call after committing a transaction that used
     /// [`append_in`]. The signal carries no data.
     pub fn notify(&self) {
+        self.wake();
+        self.changes.committed();
+    }
+
+    /// A streaming log append needs no resource refresh: the subscription
+    /// already carries its delta. Never use this for resource mutations.
+    pub(crate) fn wake(&self) {
         // An error only means nobody is subscribed, so nobody needs waking.
         self.wake.send(()).ok();
     }

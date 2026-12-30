@@ -1,4 +1,4 @@
-//! Paired-device bot profiles over the real HTTP router and store.
+//! Paired-device bot profiles over real binary RPC and the store.
 
 use std::net::IpAddr;
 
@@ -23,7 +23,6 @@ async fn pair(harness: &Harness, kind: Kind) -> Credentials {
 
 fn ok(response: RawResponse) -> Value {
     assert_eq!(response.status, 200, "{response:?}");
-    response.assert_security_headers();
     serde_json::from_str(&response.body).expect("JSON")
 }
 

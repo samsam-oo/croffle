@@ -9,8 +9,11 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import type { Engine } from "../connection";
+import { changed } from "../connection/changes";
 import { ApprovalCard } from "./ApprovalCard";
+import { forgetManageFlows } from "./manageFlow";
 import { applyLocal } from "./manageLocal";
 import type { Item } from "./timeline";
 
@@ -177,6 +180,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetManageFlows("");
   vi.useRealTimers();
   clearMocks();
   delete document.documentElement.dataset["croffleMcp"];
@@ -323,7 +327,10 @@ describe("a bot's request to change croffle", () => {
     expect(screen.getByRole("link")).toHaveAttribute("href", SIGN_IN_URL);
 
     signInIs(false, "connected");
-    await act(() => vi.advanceTimersByTimeAsync(2500));
+    await act(async () => {
+      changed("test-key", [RpcMethod.MCP_OAUTH_GET]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(screen.getByRole("status")).toHaveTextContent(/^Signed in\.$/u);
     expect(
       screen.getByRole("article", { name: "Tracker sign-in Signed in" }),
@@ -728,7 +735,10 @@ describe("a bot's request to sign in to an MCP server", () => {
       /^The sign-in did not finish\./u,
       async () => {
         signInIs(false, "failed");
-        await act(() => vi.advanceTimersByTimeAsync(2500));
+        await act(async () => {
+          changed("test-key", [RpcMethod.MCP_OAUTH_GET]);
+          await vi.advanceTimersByTimeAsync(0);
+        });
       },
     ],
     [
@@ -816,7 +826,10 @@ describe("a bot's request to sign in to an MCP server", () => {
     expect(engine.refresh).toHaveBeenCalledOnce();
 
     signInIs(false, "connected");
-    await act(() => vi.advanceTimersByTimeAsync(2500));
+    await act(async () => {
+      changed("test-key", [RpcMethod.MCP_OAUTH_GET]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(
       screen.getByRole("article", { name: "Tracker sign-in Signed in" }),
     ).toBeInTheDocument();

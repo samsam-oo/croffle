@@ -15,7 +15,8 @@ import {
   type Envelope,
   EnvelopeSchema,
 } from "./generated/croffle/v1/envelope_pb";
-import { decode, isModelOverride } from "./features/connection/protocol";
+import { isModelOverride } from "./features/connection/protocol";
+import { decodeRpc, encodeRpc } from "./features/connection/rpcWire";
 
 interface Vector {
   kind: string;
@@ -466,7 +467,9 @@ describe("croffle.v1.Envelope wire interop", () => {
     const decoded = fromBinary(EnvelopeSchema, bytes);
     expect(toBinary(EnvelopeSchema, decoded)).toEqual(bytes);
     if (decoded.payload.case === "event") {
-      expect(decode(bytes)).toBeNull();
+      // Envelope vectors still specify the shared event message; the app
+      // validates that message inside its current typed RPC subscription.
+      expect(decodeRpc(encodeRpc(1, 0, decoded.payload))).toBeNull();
       return;
     }
     const override =

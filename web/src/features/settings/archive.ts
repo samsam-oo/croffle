@@ -1,4 +1,5 @@
 /** Archived private chats. Closed shared history stays in the people feature. */
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   count,
   flag,
@@ -259,7 +260,7 @@ export async function archivedChats(
 ): Promise<ArchiveResult> {
   const body = bodyOf(query);
   const fields = record(
-    await request("POST", "/api/chat/archived", key, body, undefined, 15_000),
+    await request(RpcMethod.CHAT_ARCHIVED, key, body, undefined, 15_000),
   );
   const chats = list(fields["chats"] ?? false, query.limit ?? 100).map(
     (value) =>

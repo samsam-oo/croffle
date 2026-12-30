@@ -225,7 +225,7 @@ async fn controls_require_an_active_device_and_the_latest_epoch() {
         "control::controls_require_an_active_device_and_the_latest_epoch",
         async |setup| {
             let key = &setup.device.key;
-            // Unknown routes reject bodies before the router can return 404.
+            // Removed controls stay absent, even when given a legacy body.
             let path = "/api/vault/passkey";
             support::request(
                 setup.harness.addr(),
@@ -238,7 +238,7 @@ async fn controls_require_an_active_device_and_the_latest_epoch() {
             let old = json!({"op":"begin_registration"});
             request(setup, Some(key), path, Some(&old))
                 .await
-                .assert_json(413, r#"{"error":"payload_too_large"}"#);
+                .assert_json(404, r#"{"error":"not_found"}"#);
             let lock = json!({"op":"lock"});
             let first = device(setup, VAULT, Some(&lock)).await;
             let second = device(setup, VAULT, Some(&lock)).await;

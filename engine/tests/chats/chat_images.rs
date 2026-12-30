@@ -23,20 +23,9 @@ use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::nodes::Hub;
-use croffle_engine::socket::PROTOCOL;
 use croffle_proto::v1::envelope::Payload;
-use croffle_proto::v1::{self, Envelope};
-use croffle_proto::{decode_envelope, encode_envelope};
-use futures_util::{SinkExt, StreamExt};
-use prost::Message as _;
-use reqwest::header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
+use croffle_proto::v1::{self, RpcMethod};
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::fakes::{Fakes, TOKEN_A, TOKEN_B, tag};
 use crate::support::{self, TestDb, TestServer};
@@ -46,9 +35,6 @@ mod files;
 mod generated;
 mod replies;
 
-/// Longest wait for a frame, a turn, or a fake to react.
-const WAIT: Duration = Duration::from_secs(30);
-const UPLOAD: &str = "/api/chat/images";
 const PNG: &str = "image/png";
 const JPEG: &str = "image/jpeg";
 /// The largest picture, in bytes.
@@ -119,7 +105,6 @@ struct Env {
     fakes: Fakes,
     auth: Auth,
     server: TestServer,
-    http: reqwest::Client,
     key: String,
     bot: i64,
     session: i64,
@@ -154,7 +139,6 @@ impl Env {
             fakes,
             auth,
             server,
-            http: reqwest::Client::new(),
             key: device.key,
             bot,
             session,
@@ -242,13 +226,13 @@ impl Env {
     }
 
     async fn upload(&self, key: &str, mime: &str, body: Vec<u8>) -> Answer {
-        let request = self
-            .http
-            .post(self.url(UPLOAD))
-            .bearer_auth(key)
-            .header(CONTENT_TYPE, mime)
-            .body(body);
-        Answer::of(request).await
+        let meta = v1::RpcInvoke {
+            method: RpcMethod::ImageUpload as i32,
+            mime: mime.to_owned(),
+            size: u32::try_from(body.len()).expect("image size"),
+            ..Default::default()
+        };
+        Answer::of(support::domain::invoke(self.server.addr(), key, meta, &body).await)
     }
 
     /// Uploads `body` as the device; answers its ID.
@@ -273,14 +257,15 @@ impl Env {
         ids
     }
 
-    fn url(&self, path: &str) -> String {
-        format!("http://{}{path}", self.server.addr())
-    }
-
-    /// `GET`s picture `index` of the event at `cursor`.
+    /// Reads picture `index` of the event at `cursor`.
     async fn read(&self, key: &str, cursor: i64, index: usize) -> Answer {
-        let url = self.url(&format!("{UPLOAD}/{cursor}/{index}"));
-        Answer::of(self.http.get(url).bearer_auth(key)).await
+        let meta = v1::RpcInvoke {
+            method: RpcMethod::ImageDownload as i32,
+            target: cursor,
+            index: u32::try_from(index).expect("image index"),
+            ..Default::default()
+        };
+        Answer::of(support::domain::invoke(self.server.addr(), key, meta, &[]).await)
     }
 
     /// Checks that `event` holds exactly `pictures`, in order.
@@ -293,9 +278,7 @@ impl Env {
         for (index, picture) in pictures.iter().enumerate() {
             let answer = self.read(key, event.cursor, index).await;
             assert_eq!(answer.status, 200, "{index}: {answer:?}");
-            assert_eq!(answer.header(CONTENT_TYPE), picture.0, "{index}");
-            assert_eq!(answer.header(CACHE_CONTROL), "no-store");
-            assert_eq!(answer.header(X_CONTENT_TYPE_OPTIONS), "nosniff");
+            assert_eq!(answer.mime, picture.0, "{index}");
             assert_eq!(answer.body, picture.bytes(), "{index}");
         }
         let past = self.read(key, event.cursor, pictures.len()).await;
@@ -357,25 +340,26 @@ async fn redeem(auth: &Auth, kind: Kind) -> Credentials {
 #[derive(Debug)]
 struct Answer {
     status: u16,
-    headers: reqwest::header::HeaderMap,
+    mime: String,
     body: Vec<u8>,
 }
 
 impl Answer {
-    async fn of(request: reqwest::RequestBuilder) -> Self {
-        let response = request.timeout(WAIT).send().await.expect("response");
-        Self {
-            status: response.status().as_u16(),
-            headers: response.headers().clone(),
-            body: response.bytes().await.expect("response body").into(),
-        }
-    }
-
-    fn header(&self, name: reqwest::header::HeaderName) -> &str {
-        self.headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
+    fn of(response: support::RawResponse) -> Self {
+        let mime = response
+            .header("content-type")
             .unwrap_or_default()
+            .to_owned();
+        let body = if mime.starts_with("image/") {
+            response.bytes
+        } else {
+            response.body.into_bytes()
+        };
+        Self {
+            status: response.status,
+            mime,
+            body,
+        }
     }
 }
 
@@ -451,66 +435,27 @@ fn message(session: i64, text: &str, ids: &[String]) -> Payload {
 }
 
 /// A device's open socket.
-struct Page(WebSocketStream<MaybeTlsStream<TcpStream>>);
+struct Page(support::log::Client);
 
 impl Page {
     /// Connects with `key` after `cursor`; answers also what was replayed.
     async fn open(env: &Env, key: &str, cursor: i64) -> (Self, Vec<v1::Event>) {
-        let mut request = format!("ws://{}/ws", env.server.addr())
-            .into_client_request()
-            .expect("valid client request");
-        request
-            .headers_mut()
-            .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(PROTOCOL));
-        let (ws, _) = connect_async(request).await.expect("upgrade accepted");
-        let mut page = Self(ws);
-        page.put(Payload::Authenticate(v1::Authenticate {
-            key: key.to_owned(),
-            cursor,
-        }))
-        .await;
-        let mut replayed = Vec::new();
-        loop {
-            match page.next().await {
-                Payload::Event(event) => replayed.push(event),
-                Payload::Ready(ready) => {
-                    assert!(ready.chat_images && ready.chat_files, "{ready:?}");
-                    return (page, replayed);
-                }
-                other => panic!("unexpected frame: {other:?}"),
-            }
-        }
+        let (client, replayed, ready) =
+            support::log::Client::connect(env.server.addr(), key, cursor).await;
+        assert!(ready.chat_images && ready.chat_files, "{ready:?}");
+        (Self(client), replayed)
     }
 
     async fn put(&mut self, payload: Payload) {
-        let bytes = encode_envelope(&Envelope {
-            payload: Some(payload),
-        })
-        .expect("valid envelope");
-        self.put_raw(bytes).await;
+        self.0.send(payload).await;
     }
 
-    async fn put_raw(&mut self, bytes: Vec<u8>) {
-        self.0
-            .send(Message::Binary(bytes.into()))
-            .await
-            .expect("send frame");
+    async fn put_unchecked(&mut self, payload: Payload) {
+        self.0.send_unchecked(payload).await;
     }
 
     async fn next(&mut self) -> Payload {
-        loop {
-            let frame = tokio::time::timeout(WAIT, self.0.next())
-                .await
-                .expect("frame in time")
-                .expect("socket open")
-                .expect("valid frame");
-            if let Message::Binary(bytes) = frame {
-                return decode_envelope(&bytes)
-                    .expect("valid envelope")
-                    .payload
-                    .expect("payload set");
-            }
-        }
+        self.0.next().await
     }
 
     async fn send(&mut self, session: i64, text: &str, ids: &[String]) {
@@ -613,17 +558,23 @@ async fn sends(provider: &str) {
     // its device is active.
     let end = log.last().expect("end").cursor;
     assert_eq!(env.read(&env.key, end, 0).await.status, 400);
-    let query = env.url(&format!("{UPLOAD}/{}/0?key=1", user.cursor));
-    let query = env.http.get(query).bearer_auth(&env.key);
-    assert_eq!(Answer::of(query).await.status, 400);
+    // Old image URLs, including credential-shaped queries, are retired.
+    let retired = support::send_raw(
+        env.server.addr(),
+        format!(
+            "GET /api/chat/images/{}/0?key=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            user.cursor
+        )
+        .as_bytes(),
+    )
+    .await;
+    assert_eq!(retired.status, 404);
     let node = redeem(&env.auth, Kind::Node).await;
     assert_eq!(env.read(&node.key, user.cursor, 0).await.status, 403);
     env.auth.revoke(other.id).await.expect("revoke");
     assert_eq!(env.read(&other.key, user.cursor, 0).await.status, 401);
-    let bare = env
-        .http
-        .get(env.url(&format!("{UPLOAD}/{}/0", user.cursor)));
-    assert_eq!(Answer::of(bare).await.status, 401);
+    assert_eq!(env.read("", user.cursor, 0).await.status, 400);
+    assert_eq!(env.read(&"0".repeat(64), user.cursor, 0).await.status, 401);
 
     env.finish(&[ids, more].concat()).await;
 }
@@ -818,11 +769,8 @@ async fn refused_messages_store_nothing_and_spend_nothing() {
         ),
         ("seven", seven.clone()),
     ] {
-        let envelope = Envelope {
-            payload: Some(message(session, text, &ids)),
-        };
         let mut page = env.page(&env.key).await;
-        page.put_raw(envelope.encode_to_vec()).await;
+        page.put_unchecked(message(session, text, &ids)).await;
         assert_eq!(page.error(session).await, "invalid", "{text}");
         assert_eq!(env.stored().await, before, "{text}");
     }
@@ -852,12 +800,13 @@ async fn refused_messages_store_nothing_and_spend_nothing() {
 async fn uploads_take_only_whole_pictures_from_devices() {
     let env = Env::start().await;
     let node = redeem(&env.auth, Kind::Node).await;
-    let bare = env
-        .http
-        .post(env.url(UPLOAD))
-        .header(CONTENT_TYPE, PNG)
-        .body(RED.bytes());
-    assert_eq!(Answer::of(bare).await.status, 401);
+    assert_eq!(env.upload("", PNG, RED.bytes()).await.status, 400);
+    assert_eq!(env.upload("not-a-key", PNG, RED.bytes()).await.status, 400);
+    assert_eq!(env.upload("00", PNG, RED.bytes()).await.status, 401);
+    assert_eq!(
+        env.upload(&"0".repeat(64), PNG, RED.bytes()).await.status,
+        401
+    );
     let refused = env.upload(&node.key, PNG, RED.bytes()).await;
     assert_eq!(refused.status, 403, "{refused:?}");
 
@@ -879,22 +828,36 @@ async fn uploads_take_only_whole_pictures_from_devices() {
         assert_eq!(refused.status, 400, "{what}: {refused:?}");
     }
 
-    // The largest picture passes; one byte more is refused by its declared
-    // length, before any of it is read.
+    // The largest picture passes across credited chunks; one byte more is
+    // refused before storage.
     env.stage_bytes(JPEG, padded(MAX_BYTES)).await;
-    let refused = support::request(
-        env.server.addr(),
-        "POST",
-        UPLOAD,
-        &[
-            &format!("Authorization: Bearer {}", env.key),
-            "Content-Type: image/jpeg",
-            &format!("Content-Length: {}", MAX_BYTES + 1),
-        ],
-    )
-    .await;
+    let refused = env.upload(&env.key, JPEG, padded(MAX_BYTES + 1)).await;
     assert_eq!(refused.status, 413, "{refused:?}");
     env.finish(&[]).await;
+}
+
+/// Image upload credit and reply reassembly preserve bytes at both sides of a
+/// chunk boundary, including an exact multiple with no extra empty frame.
+#[tokio::test(flavor = "multi_thread")]
+async fn image_transfers_preserve_chunk_boundary_bytes() {
+    let env = Env::on("codex").await;
+    let chunk = croffle_proto::RPC_CHUNK_BYTES;
+    let pictures = [padded(chunk), padded(chunk + 1), padded(2 * chunk)];
+    let mut ids = Vec::new();
+    for picture in &pictures {
+        ids.push(env.stage_bytes(JPEG, picture.clone()).await);
+    }
+    let mut page = env.page(&env.key).await;
+    let log = page.turn(env.session, "compare boundaries", &ids).await;
+    let user = of_kind(&log, "user")[0];
+    assert_eq!(user.image_count, 3);
+    for (index, original) in pictures.iter().enumerate() {
+        let downloaded = env.read(&env.key, user.cursor, index).await;
+        assert_eq!(downloaded.status, 200);
+        assert_eq!(downloaded.mime, JPEG);
+        assert_eq!(&downloaded.body, original);
+    }
+    env.finish(&ids).await;
 }
 
 /// What a CLI generates natively is stored once per picture and in order,

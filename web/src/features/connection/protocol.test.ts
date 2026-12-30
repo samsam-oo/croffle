@@ -1,32 +1,34 @@
-import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { create, toBinary } from "@bufbuild/protobuf";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  type Envelope,
-  EnvelopeSchema,
+  AuthenticateSchema,
+  DecideSchema,
   EventSchema,
 } from "../../generated/croffle/v1/envelope_pb";
 import {
   MAX_FRAME_BYTES,
   MAX_TIME_MS,
   areUploadIds,
-  authenticateFrame,
-  decode,
-  decideFrame,
   isChatText,
   isEffort,
   isModelOverride,
   pairingToken,
-  sendChatFrame,
+  chatMessage,
   takeConnectFragment,
   takePairingFragment,
 } from "./protocol";
 
+import {
+  type RpcFrame,
+  RpcFrameSchema,
+} from "../../generated/croffle/v1/rpc_pb";
+import { decodeRpc, encodeRpc } from "./rpcWire";
 const TOKEN = "ab".repeat(32);
 const ORIGIN = "http://engine.example.com:8080";
 
-function frame(payload: Envelope["payload"]): Uint8Array {
-  return toBinary(EnvelopeSchema, create(EnvelopeSchema, { payload }));
+function frame(payload: RpcFrame["payload"]): Uint8Array {
+  return toBinary(RpcFrameSchema, create(RpcFrameSchema, { id: 1, payload }));
 }
 
 function event(fields: {
@@ -114,73 +116,72 @@ describe("takePairingFragment", () => {
   });
 });
 
-describe("frames", () => {
-  it("encodes client frames with exact 64-bit values", () => {
+describe("typed RPC messages", () => {
+  it("encodes client messages with exact 64-bit values", () => {
     const big = 2n ** 62n + 1n;
     expect(
-      fromBinary(EnvelopeSchema, authenticateFrame("ab12", big)).payload,
+      decodeRpc(
+        encodeRpc(0, 0, {
+          case: "authenticate",
+          value: create(AuthenticateSchema, { key: "ab12" }),
+        }),
+      )?.payload,
     ).toMatchObject({
       case: "authenticate",
-      value: { key: "ab12", cursor: big },
+      value: { key: "ab12", cursor: 0n },
     });
     expect(
-      fromBinary(EnvelopeSchema, sendChatFrame(big, "hi")).payload,
+      decodeRpc(
+        encodeRpc(1, 30000, {
+          case: "sendChat",
+          value: chatMessage(big, "hi"),
+        }),
+      )?.payload,
     ).toMatchObject({
       case: "sendChat",
       value: { sessionId: big, text: "hi" },
     });
     expect(
-      fromBinary(EnvelopeSchema, decideFrame(big, false)).payload,
+      decodeRpc(
+        encodeRpc(2, 30000, {
+          case: "decide",
+          value: create(DecideSchema, { approvalId: big, approve: false }),
+        }),
+      )?.payload,
     ).toMatchObject({
       case: "decide",
       value: { approvalId: big, approve: false },
     });
   });
 
-  it("encodes a model override only when given, keeping Auto explicit", () => {
-    const plain = sendChatFrame(7n, "hi");
-    const auto = sendChatFrame(7n, "hi", { provider: "codex", model: "" });
-    // The plain frame keeps the bytes of a client without overrides.
-    expect(Array.from(plain)).toEqual([
-      0x2a, 0x06, 0x08, 0x07, 0x12, 0x02, 0x68, 0x69,
-    ]);
-    expect(auto.length).toBeGreaterThan(plain.length);
-    expect(fromBinary(EnvelopeSchema, auto).payload).toMatchObject({
-      case: "sendChat",
-      value: { modelOverride: { provider: "codex", model: "" } },
-    });
-  });
-
-  it("encodes effort, saved model, and Fast only when given", () => {
-    const sent = (override: Parameters<typeof sendChatFrame>[2]) => {
-      const payload = fromBinary(
-        EnvelopeSchema,
-        sendChatFrame(7n, "hi", override),
-      ).payload;
-      return payload.case === "sendChat"
-        ? payload.value.modelOverride
-        : undefined;
-    };
-    const plain = sent({ provider: "claude", model: "opus" });
+  it("keeps model override presence and Auto explicit", () => {
+    expect(chatMessage(7n, "hi").modelOverride).toBeUndefined();
+    expect(
+      chatMessage(7n, "hi", { provider: "codex", model: "" }).modelOverride,
+    ).toMatchObject({ provider: "codex", model: "" });
+    const plain = chatMessage(7n, "hi", {
+      provider: "claude",
+      model: "opus",
+    }).modelOverride;
     expect(plain?.effort).toBeUndefined();
     expect(plain?.fast).toBeUndefined();
     expect(plain?.useSavedModel).toBe(false);
     expect(plain?.accountId).toBeUndefined();
-    // The largest account ID a number holds exactly reaches the wire intact.
     expect(
-      sent({ provider: "claude", model: "", accountId: 2 ** 53 - 1 })
-        ?.accountId,
+      chatMessage(7n, "hi", {
+        provider: "claude",
+        model: "",
+        accountId: 2 ** 53 - 1,
+      }).modelOverride?.accountId,
     ).toBe(2n ** 53n - 1n);
-    // An empty effort is an explicit Auto, not the saved effort.
-    expect(sent({ provider: "codex", model: "", effort: "" })?.effort).toBe("");
     expect(
-      sent({
+      chatMessage(7n, "hi", {
         provider: "codex",
         model: "",
         effort: "xhigh",
         useSavedModel: true,
         fast: false,
-      }),
+      }).modelOverride,
     ).toMatchObject({
       provider: "codex",
       model: "",
@@ -188,43 +189,42 @@ describe("frames", () => {
       useSavedModel: true,
       fast: false,
     });
+    expect(
+      chatMessage(7n, "hi", { provider: "codex", model: "", effort: "" })
+        .modelOverride?.effort,
+    ).toBe("");
   });
 
-  it("decodes valid engine frames exactly", () => {
+  it("preserves exact event cursors and times", () => {
     const cursor = 2n ** 53n + 1n;
-    expect(decode(event({ cursor }))).toMatchObject({
+    expect(decodeRpc(event({ cursor }))?.payload).toMatchObject({
       case: "event",
-      value: { cursor, kind: "user", actorId: 2n },
-    });
-  });
-
-  it("decodes event times exactly, keeping an absent time unknown", () => {
-    expect(decode(event({}))).toMatchObject({
-      value: { createdAtMs: 0n },
+      value: { cursor, kind: "user", actorId: 2n, createdAtMs: 0n },
     });
     for (const createdAtMs of [1_797_759_000_000n, MAX_TIME_MS]) {
-      expect(decode(event({ createdAtMs }))).toMatchObject({
+      expect(decodeRpc(event({ createdAtMs }))?.payload).toMatchObject({
         case: "event",
         value: { createdAtMs },
       });
     }
   });
 
-  it("rejects invalid, empty, client-only, and oversized frames", () => {
-    expect(decode(event({ actorId: 0n }))).toBeNull();
-    expect(decode(event({ cursor: 0n }))).toBeNull();
-    expect(decode(event({ kind: "Bad Kind" }))).toBeNull();
-    expect(decode(event({ createdAtMs: -1n }))).toBeNull();
-    expect(decode(event({ callId: -1n }))).toBeNull();
-    expect(decode(event({ createdAtMs: MAX_TIME_MS + 1n }))).toBeNull();
-    expect(decode(new Uint8Array())).toBeNull();
-    expect(decode(new Uint8Array([0xff, 0xff]))).toBeNull();
-    expect(decode(authenticateFrame("ab", 0n))).toBeNull();
-    // The retired Delta frame (field 10: session 1, text "a").
-    expect(
-      decode(new Uint8Array([0x52, 0x05, 0x08, 0x01, 0x12, 0x01, 0x61])),
-    ).toBeNull();
-    expect(decode(new Uint8Array(MAX_FRAME_BYTES + 1))).toBeNull();
+  it("rejects malformed, noncanonical, invalid and oversized RPC frames", () => {
+    for (const fields of [
+      { actorId: 0n },
+      { cursor: 0n },
+      { kind: "Bad Kind" },
+      { createdAtMs: -1n },
+      { callId: -1n },
+      { createdAtMs: MAX_TIME_MS + 1n },
+    ]) {
+      expect(decodeRpc(event(fields))).toBeNull();
+    }
+    expect(decodeRpc(new Uint8Array())).toBeNull();
+    expect(decodeRpc(new Uint8Array([0xff, 0xff]))).toBeNull();
+    expect(decodeRpc(new Uint8Array(MAX_FRAME_BYTES + 1))).toBeNull();
+    const valid = event({});
+    expect(decodeRpc(new Uint8Array([...valid, 8, 1]))).toBeNull();
   });
 });
 

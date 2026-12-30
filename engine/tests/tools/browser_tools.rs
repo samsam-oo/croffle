@@ -14,10 +14,9 @@
 use croffle_engine::ai::tools::{BROWSE_FAILED, BROWSED};
 use croffle_engine::node_wire::BROWSER;
 use croffle_engine::nodes::browser::{INACTIVE_AFTER, Target};
-use croffle_engine::socket::PROTOCOL;
-use croffle_engine::viewer::READY;
-use croffle_proto::encode_envelope;
-use croffle_proto::v1::envelope::Payload;
+use croffle_engine::viewer::{PROTOCOL, READY};
+use croffle_proto::encode_media;
+use croffle_proto::v1::rpc_media_open::Stream as MediaStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
@@ -109,11 +108,11 @@ pub(super) struct Viewer(Ws);
 
 impl Viewer {
     pub(super) async fn connect(setup: &Setup, target: Target) -> Self {
-        let path = match target {
-            Target::Default => format!("/api/browser/{}", setup.bot),
-            Target::Node(node) => format!("/api/nodes/{node}/browser/{}", setup.bot),
+        let node = match target {
+            Target::Default => 0,
+            Target::Node(node) => node,
         };
-        let mut request = format!("ws://{}{path}", setup.harness.addr())
+        let mut request = format!("ws://{}/rpc/media", setup.harness.addr())
             .into_client_request()
             .expect("valid client request");
         request
@@ -121,13 +120,14 @@ impl Viewer {
             .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(PROTOCOL));
         let (ws, _) = connect_async(request).await.expect("viewer upgrade");
         let mut viewer = Self(ws);
-        let envelope = v1::Envelope {
-            payload: Some(Payload::Authenticate(v1::Authenticate {
-                key: setup.other.key.clone(),
-                cursor: 0,
+        let open = v1::RpcMediaOpen {
+            key: setup.other.key.clone(),
+            stream: Some(MediaStream::Browser(v1::RpcBrowserOpen {
+                bot: setup.bot,
+                node,
             })),
         };
-        let bytes = encode_envelope(&envelope).expect("valid envelope");
+        let bytes = encode_media(&open).expect("valid media opening");
         viewer
             .0
             .send(Message::Binary(bytes.into()))

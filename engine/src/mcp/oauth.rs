@@ -5,7 +5,7 @@
 //! Discovery, client registration, the token requests, and refresh are
 //! [`provider`]'s; the encrypted grants are [`store`]'s.
 //!
-//! - `GET /api/mcp/oauth` answers `{"enabled":bool,"redirect_uri":"…"|null,
+//! - `McpOauthGet` answers `{"enabled":bool,"redirect_uri":"…"|null,
 //!   "servers":[{"id":"…","status":"none"|"connected"|"reconnect",
 //!   "pending":bool,"outcome":"connected"|"failed"|null}]}` for every
 //!   registered server in registration order, always `none` without a flow
@@ -18,14 +18,15 @@
 //!   or exchanges its code; `outcome` for
 //!   [`OUTCOME_LIFETIME`] after one ended, `failed` also when it expired
 //!   unanswered, and `null` while pending or otherwise.
-//! - `POST /api/mcp/oauth` (JSON of at most [`MAX_MCP_OAUTH_BYTES`]) takes
+//! - `McpOauthChange` (domain input of at most [`MAX_MCP_OAUTH_BYTES`]) takes
 //!   one of:
 //!   - `{"op":"start","id":"…","client_id"?:"…","scope"?:"…"}`: discovers
 //!     the server's authorization server, registers a public client
 //!     dynamically unless `client_id` is given, and answers `{"url":"…"}`,
 //!     the authorization URL to open in a new tab of the same browser,
-//!     with a `Set-Cookie` binding the flow to that browser (see
-//!     [`cookie`]). It replaces the server's earlier flow, from any device.
+//!     bound to the HttpOnly session proof set by the same-origin `/rpc`
+//!     upgrade (see [`bind_rpc`]). No browser proof is returned in the reply.
+//!     It replaces the server's earlier flow, from any device.
 //!     `unavailable` unless `enabled`, `forbidden` from an origin
 //!     without `redirect_uri`, `limited` past [`MAX_FLOWS`] flows;
 //!     [`provider::start`]'s faults pass through.
@@ -34,16 +35,17 @@
 //!   - `{"op":"disconnect","id":"…"}`: forgets the server's grant and any
 //!     flow for it, so it is anonymous again, and answers `{"ok":true}`.
 //!
-//!   A start from the native app carries [`PORT_HEADER`], the port on
+//!   A start from the native app carries typed port metadata (internally
+//!   [`PORT_HEADER`]), the port on
 //!   `127.0.0.1` where the app itself waits for the redirect: whatever origin
 //!   the request was sent to, the flow's callback URL is then
 //!   `http://127.0.0.1:<port>` with [`CALLBACK_PATH`], and only the app's
-//!   `POST` below completes it (see [`native_port`]). No body field chooses a
+//!   `McpOauthNativeComplete` below completes it (see [`native_port`]). No body field chooses a
 //!   port or a callback URL.
 //!
 //!   An unknown server ID, or that of a server a node calls, is `invalid`.
-//!   Cancel and disconnect also expire the flow cookie. Both routes need
-//!   `Authorization: Bearer <key>` of an active device.
+//!   Native cancel and disconnect also expire the per-flow cookie. All
+//!   calls need an active device authenticated on `/rpc`.
 //! - `GET /api/mcp/oauth/callback` is the redirect target of a flow started
 //!   in a browser: the only route here with a query string, without the
 //!   device key (`HEAD` is `method_not_allowed` and never touches a flow).
@@ -53,14 +55,14 @@
 //!   starting device, and a still registered server with the same URL. It
 //!   always answers `303 See Other` to the fixed page [`CONNECTED_PATH`]
 //!   or [`FAILED_PATH`], with no code or state in the address bar, and
-//!   expires the flow cookie of a flow it identified. A wrong cookie or
+//!   retains the session proof for other sockets and flows. A wrong cookie or
 //!   state leaves the flow waiting; a denial or refused code ends it as
 //!   `failed` and keeps an earlier grant. It never completes a flow the
 //!   native app started.
-//! - `POST /api/mcp/oauth/callback` `{"query":"…"}` (at most
+//! - `McpOauthNativeComplete` `{"query":"…"}` (at most
 //!   [`MAX_MCP_OAUTH_BYTES`]) hands in the query, without its `?`, of the
 //!   redirect the native app received. It needs the key of the starting
-//!   device, the flow's [`PORT_HEADER`] and cookie, and the same `state` and
+//!   device, the flow's typed port and cookie metadata, and the same `state` and
 //!   issuer as above; it never completes a flow started in a browser. It
 //!   answers `{"ok":true}` once the grant is saved, `forbidden` when it fits
 //!   no waiting flow, which leaves every flow as it was, and `unavailable`
@@ -146,6 +148,12 @@ pub(crate) const OUTCOME_LIFETIME: Duration = Duration::from_secs(600);
 pub(crate) const MAX_FLOWS: usize = 2 * settings::MAX_MCP_SERVERS;
 /// Name prefix of the flow cookie; the server ID follows.
 const COOKIE_PREFIX: &str = "croffle_mcp_oauth_";
+/// A browser proof is shared by flows, not authentication. Distinct names
+/// prevent simultaneous first upgrades from overwriting each other's proof.
+const RPC_COOKIE_PREFIX: &str = "croffle_rpc_oauth_";
+const SECURE_RPC_COOKIE_PREFIX: &str = "__Host-croffle_rpc_oauth_";
+/// Selected only by `bind_rpc`, never accepted from the upgrading client.
+const RPC_BINDING: HeaderName = HeaderName::from_static("x-croffle-rpc-oauth-binding");
 /// Bytes of a routed state and of a random cookie value.
 const SECRET_BYTES: usize = 32;
 
@@ -166,7 +174,8 @@ struct Flow {
     server: String,
     url: String,
     device: i64,
-    /// SHA-256 digest of the flow cookie's value.
+    /// Name and SHA-256 digest of the callback's proof cookie.
+    cookie_name: String,
     cookie: [u8; 32],
     callback: Callback,
     stage: Stage,
@@ -176,6 +185,8 @@ struct Flow {
     /// Told once whether the flow saved its grant; dropped with a flow that
     /// is forgotten first.
     completion: Option<oneshot::Sender<bool>>,
+    /// Dropped when replaced, cancelled, or ended, stopping its timer.
+    expiry: Option<oneshot::Sender<()>>,
 }
 
 impl Flow {
@@ -183,6 +194,7 @@ impl Flow {
     fn end(&mut self, ok: bool, until: Instant) {
         self.stage = Stage::Done(ok);
         self.until = until;
+        drop(self.expiry.take());
         if let Some(completion) = self.completion.take() {
             // Nobody waits any more when the receiver is gone.
             let _ = completion.send(ok);
@@ -207,6 +219,13 @@ impl Callback {
             Self::Native { port, .. } => format!("http://127.0.0.1:{port}{CALLBACK_PATH}").into(),
         }
     }
+}
+
+/// Proof chosen by the trusted upgrade, or generated for a native start.
+struct Binding {
+    callback: Callback,
+    name: String,
+    value: Option<String>,
 }
 
 enum Stage {
@@ -245,6 +264,45 @@ impl Flows {
         self.lock().remove(state);
     }
 
+    /// Timer-driven expiry needs no request or device credential. Notify
+    /// only when this still-current flow actually transitions to failed.
+    fn expire(&self, state: &[u8; 32]) -> bool {
+        let now = Instant::now();
+        let mut flows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(flow) = flows.get_mut(state) else {
+            return false;
+        };
+        if flow.until > now || matches!(flow.stage, Stage::Done(_)) {
+            return false;
+        }
+        flow.end(false, flow.until + OUTCOME_LIFETIME);
+        true
+    }
+
+    /// At most one timer per held flow. Dropping its sender on replacement,
+    /// cancellation or completion also drops the timer's workspace handles.
+    fn watch(&self, hash: [u8; 32], changes: crate::rpc::changes::Changes) {
+        let (cancel, cancelled) = oneshot::channel();
+        let mut flows = self.lock();
+        let Some(flow) = flows.get_mut(&hash) else {
+            return;
+        };
+        let until = flow.until;
+        flow.expiry = Some(cancel);
+        drop(flows);
+        let flows = self.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = tokio::time::sleep_until(until.into()) => {
+                    if flows.expire(&hash) {
+                        changes.publish(v1::RpcMethod::McpOauthChange);
+                    }
+                }
+                _ = cancelled => {}
+            }
+        });
+    }
+
     /// Takes the waiting flow of `state` for its exchange when the request
     /// carries its cookie and arrived at its callback; `None` leaves every
     /// flow as it was.
@@ -254,7 +312,7 @@ impl Flows {
         if !matches!(flow.stage, Stage::Waiting(_)) || flow.callback != *callback {
             return None;
         }
-        let value = cookie_value(headers, &cookie_name(&flow.server))?;
+        let value = cookie_value(headers, &flow.cookie_name)?;
         if !bool::from(digest(value)[..].ct_eq(&flow.cookie[..])) {
             return None;
         }
@@ -335,7 +393,7 @@ fn purge(flows: &mut HashMap<[u8; 32], Flow>, now: Instant) {
     });
 }
 
-/// Answer of `GET /api/mcp/oauth`.
+/// Answer of `McpOauthGet`.
 #[derive(Serialize)]
 struct Overview<'a> {
     enabled: bool,
@@ -351,7 +409,7 @@ struct ServerState<'a> {
     outcome: Option<&'static str>,
 }
 
-/// One change of `POST /api/mcp/oauth`.
+/// One change of `McpOauthChange`.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Op {
@@ -370,7 +428,7 @@ enum Op {
     },
 }
 
-/// Body of `POST /api/mcp/oauth/callback`.
+/// Body of `McpOauthNativeComplete`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Relayed {
@@ -394,7 +452,7 @@ enum Answer {
     Refused,
 }
 
-/// `GET /api/mcp/oauth`.
+/// `McpOauthGet`, using only trusted upgrade context.
 pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Response {
     // Only the parts: the body is not `Sync`, so no reference to the
     // request may live across an `await`.
@@ -435,7 +493,7 @@ pub(crate) async fn get(State(state): State<AppState>, request: Request) -> Resp
     respond(StatusCode::OK, &overview)
 }
 
-/// `POST /api/mcp/oauth`.
+/// `McpOauthChange`, using only trusted upgrade context.
 pub(crate) async fn post(state: State<AppState>, request: Request) -> Response {
     post_with_completion(state, request, None).await
 }
@@ -460,6 +518,8 @@ pub(crate) async fn post_with_completion(
             .map(Callback::Browser),
         Err(fault) => return http::fault(fault),
     };
+    let browser_proof = browser_binding(request.headers());
+    let native = matches!(callback, Some(Callback::Native { .. }));
     let op: Op = match read_json_within(request, MAX_MCP_OAUTH_BYTES).await {
         Ok(op) => op,
         Err(response) => return response,
@@ -473,7 +533,18 @@ pub(crate) async fn post_with_completion(
             let started = start(
                 &state,
                 device,
-                callback,
+                callback.and_then(|callback| {
+                    let proof = if native {
+                        Some((cookie_name(&id), None))
+                    } else {
+                        browser_proof.map(|(name, value)| (name, Some(value)))
+                    };
+                    proof.map(|(name, value)| Binding {
+                        callback,
+                        name,
+                        value,
+                    })
+                }),
                 &id,
                 client_id.as_deref(),
                 scope.as_deref(),
@@ -483,7 +554,9 @@ pub(crate) async fn post_with_completion(
             return match started {
                 Ok((url, value)) => {
                     let mut response = respond(StatusCode::OK, &Started { url });
-                    set_cookie(&mut response, &cookie(&id, &value, secure));
+                    if let Some(value) = value {
+                        set_cookie(&mut response, &cookie(&id, &value, secure));
+                    }
                     response
                 }
                 Err(fault) => http::fault(fault),
@@ -495,7 +568,9 @@ pub(crate) async fn post_with_completion(
     match result {
         Ok(()) => {
             let mut response = respond(StatusCode::OK, &Acknowledged { ok: true });
-            set_cookie(&mut response, &expired_cookie(&id, secure));
+            if native {
+                set_cookie(&mut response, &expired_cookie(&id, secure));
+            }
             response
         }
         Err(fault) => http::fault(fault),
@@ -531,14 +606,14 @@ pub(crate) async fn callback(State(state): State<AppState>, request: Request) ->
     else {
         return redirect(FAILED_PATH, None);
     };
-    let secure = client.https();
-    let clear = expired_cookie(&claimed.server, secure);
+    // The browser proof also binds other waiting flows and sockets. Never
+    // clear or rotate it when one flow completes.
     // The exchange runs on its own task, so a dropped request never leaves
     // a claimed flow half done.
     let ok = tokio::spawn(complete(state, hash, claimed, answer))
         .await
         .unwrap_or(false);
-    redirect(if ok { CONNECTED_PATH } else { FAILED_PATH }, Some(&clear))
+    redirect(if ok { CONNECTED_PATH } else { FAILED_PATH }, None)
 }
 
 /// A browser has no device bearer on the return trip. Use only the route
@@ -557,11 +632,8 @@ fn callback_route(query: &str) -> Option<[u8; routing::ROUTE_BYTES]> {
     bytes[..routing::ROUTE_BYTES].try_into().ok()
 }
 
-/// `POST /api/mcp/oauth/callback`.
+/// `McpOauthNativeComplete`, never exposed as an HTTP POST.
 pub(crate) async fn native_callback(State(state): State<AppState>, request: Request) -> Response {
-    if request.uri().query().is_some() {
-        return http::fault(Fault::Invalid);
-    }
     let port = match native_port(request.headers()) {
         Ok(Some(port)) => port,
         Ok(None) => return http::fault(Fault::Invalid),
@@ -609,6 +681,77 @@ fn callback_url(headers: &HeaderMap, client: &ClientAddr) -> Option<String> {
     Some(url.into())
 }
 
+/// Bind browser OAuth starts to a proof delivered only as an HttpOnly
+/// cookie on this same-origin upgrade. This is not device authentication.
+/// A session cookie outlives a socket and its pending flows; individual
+/// one-time states and their database rows still expire after ten minutes.
+pub(crate) fn bind_rpc(
+    headers: &mut HeaderMap,
+    client: &ClientAddr,
+) -> Result<Option<HeaderValue>, Fault> {
+    headers.remove(RPC_BINDING);
+    if !headers.contains_key(header::ORIGIN) {
+        return Ok(None);
+    }
+    if !http::same_origin(headers, client) {
+        return Err(Fault::Forbidden);
+    }
+    if callback_url(headers, client).is_none() {
+        return Ok(None);
+    }
+    let prefix = if client.https() {
+        SECURE_RPC_COOKIE_PREFIX
+    } else {
+        RPC_COOKIE_PREFIX
+    };
+    // Reuse a unique, well-formed proof. Do not overwrite any other cookie:
+    // parallel first upgrades may both have arrived without cookies.
+    let existing = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .flat_map(|header| header.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .map(|(name, _)| name)
+        .filter(|name| name.strip_prefix(prefix).is_some_and(valid_secret))
+        .filter(|name| cookie_value(headers, name).is_some_and(valid_secret))
+        .min()
+        .map(str::to_owned);
+    let (name, set) = if let Some(name) = existing {
+        (name, None)
+    } else {
+        let name = format!("{prefix}{}", random()?);
+        let pair = format!("{name}={}", random()?);
+        let set = HeaderValue::from_str(&format!(
+            "{pair}; Path=/; HttpOnly; SameSite=Lax{}",
+            if client.https() { "; Secure" } else { "" },
+        ))
+        .map_err(|_| Fault::Unavailable)?;
+        headers.append(
+            header::COOKIE,
+            HeaderValue::from_str(&pair).map_err(|_| Fault::Unavailable)?,
+        );
+        (name, Some(set))
+    };
+    headers.insert(
+        RPC_BINDING,
+        HeaderValue::from_str(&name).map_err(|_| Fault::Unavailable)?,
+    );
+    Ok(set)
+}
+
+fn valid_secret(value: &str) -> bool {
+    let mut bytes = Zeroizing::new([0_u8; SECRET_BYTES]);
+    value.len() == 43
+        && URL_SAFE_NO_PAD.decode_slice(value, &mut bytes[..]).ok() == Some(SECRET_BYTES)
+}
+
+fn browser_binding(headers: &HeaderMap) -> Option<(String, String)> {
+    let name = headers.get(RPC_BINDING)?.to_str().ok()?;
+    let value = cookie_value(headers, name)?;
+    valid_secret(value).then(|| (name.to_owned(), value.to_owned()))
+}
+
 /// The port of the native app's own callback, from its one [`PORT_HEADER`]:
 /// a plain decimal from 1024 to 65535, or `Invalid`. `None` without the
 /// header. Only the app itself may send it: with an `Origin`, the engine's
@@ -639,20 +782,25 @@ pub(crate) fn native_port(headers: &HeaderMap) -> Result<Option<u16>, Fault> {
 async fn start(
     state: &AppState,
     device: i64,
-    callback: Option<Callback>,
+    callback: Option<Binding>,
     id: &str,
     client_id: Option<&str>,
     scope: Option<&str>,
     completion: Option<oneshot::Sender<bool>>,
-) -> Result<(String, String), Fault> {
+) -> Result<(String, Option<Zeroizing<String>>), Fault> {
     let url = registered(&parsed(settings::get(&state.pool, KEY).await?)?, id)?;
     if !store::enabled() {
         return Err(Fault::Unavailable);
     }
-    let callback = callback.ok_or(Fault::Forbidden)?;
+    let Binding {
+        callback,
+        name: cookie_name,
+        value,
+    } = callback.ok_or(Fault::Forbidden)?;
+    let native = matches!(callback, Callback::Native { .. });
     let bytes = Zeroizing::new(state.auth.credential().await?);
     let secret = Zeroizing::new(URL_SAFE_NO_PAD.encode(&bytes[..]));
-    let value = random()?;
+    let value = Zeroizing::new(value.map_or_else(random, Ok)?);
     let listed = Listed::for_pool(&state.pool);
     let (pending, authorize) =
         provider::start(&url, &callback.url(), &secret, client_id, scope, listed).await?;
@@ -691,18 +839,23 @@ async fn start(
             server: id.to_owned(),
             url,
             device,
-            cookie: digest(&value),
+            cookie_name,
+            cookie: digest(value.as_bytes()),
             callback,
             stage: Stage::Waiting(pending),
             until: Instant::now() + FLOW_LIFETIME,
             completion,
+            expiry: None,
         },
     )?;
     if let Err(err) = tx.commit().await {
         state.oauth.remove(&hash);
         return Err(err.into());
     }
-    Ok((authorize, value))
+    state.oauth.watch(hash, state.changes.clone());
+    // Only native callers receive a per-flow cookie. The browser's proof
+    // stays in the trusted handshake headers, never in an RPC reply.
+    Ok((authorize, native.then_some(value)))
 }
 
 /// Ends `device`'s flow for server `id`.
@@ -794,6 +947,9 @@ async fn complete(state: AppState, hash: [u8; 32], claimed: Claimed, answer: Ans
         });
     // Already recorded when it came to the commit of a grant.
     state.oauth.finish(&hash, ok);
+    // The unauthenticated external callback has no domain RPC response to
+    // invalidate the initiating device's pending/outcome view.
+    state.changes.publish(v1::RpcMethod::McpOauthChange);
     ok
 }
 
@@ -1168,6 +1324,101 @@ mod tests {
     }
 
     #[test]
+    fn rpc_browser_proof_is_upgrade_only_host_scoped_and_reused() {
+        let mut headers = HeaderMap::from_iter([
+            (header::HOST, HeaderValue::from_static("engine.example.com")),
+            (
+                header::ORIGIN,
+                HeaderValue::from_static("https://engine.example.com"),
+            ),
+            (RPC_BINDING, HeaderValue::from_static("attacker")),
+        ]);
+        let set = bind_rpc(&mut headers, &client(true))
+            .expect("same origin")
+            .expect("new proof");
+        let set = set.to_str().expect("cookie");
+        assert!(set.starts_with(SECURE_RPC_COOKIE_PREFIX));
+        assert!(set.ends_with("; Path=/; HttpOnly; SameSite=Lax; Secure"));
+        assert!(!set.contains("Domain="));
+        assert!(
+            !set.contains("Max-Age="),
+            "proof lasts for the browser session"
+        );
+        let bound = browser_binding(&headers).expect("trusted proof");
+        assert_ne!(bound.0, "attacker");
+        let first = headers.clone();
+        assert!(
+            bind_rpc(&mut headers, &client(true))
+                .expect("reconnect")
+                .is_none()
+        );
+        assert_eq!(browser_binding(&headers), Some(bound));
+        assert_eq!(headers.get(header::COOKIE), first.get(header::COOKIE));
+
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.example"),
+        );
+        assert_eq!(bind_rpc(&mut headers, &client(true)), Err(Fault::Forbidden));
+        assert!(
+            browser_binding(&headers).is_none(),
+            "failed upgrades retain no binding"
+        );
+        headers.remove(header::ORIGIN);
+        headers.insert(RPC_BINDING, HeaderValue::from_static("attacker"));
+        assert!(
+            bind_rpc(&mut headers, &client(true))
+                .expect("native")
+                .is_none()
+        );
+        assert!(
+            browser_binding(&headers).is_none(),
+            "native cannot select a browser proof"
+        );
+    }
+
+    #[test]
+    fn simultaneous_browser_upgrades_and_callbacks_do_not_invalidate_other_flows() {
+        let origin = HeaderMap::from_iter([
+            (header::HOST, HeaderValue::from_static("engine.example.com")),
+            (
+                header::ORIGIN,
+                HeaderValue::from_static("https://engine.example.com"),
+            ),
+        ]);
+        let mut first = origin.clone();
+        let mut second = origin.clone();
+        bind_rpc(&mut first, &client(true)).expect("first upgrade");
+        bind_rpc(&mut second, &client(true)).expect("concurrent upgrade");
+        let (first_name, first_value) = browser_binding(&first).expect("first proof");
+        let (second_name, second_value) = browser_binding(&second).expect("second proof");
+        assert_ne!(first_name, second_name, "no shared Set-Cookie name to race");
+        let callback =
+            Callback::Browser("https://engine.example.com/api/mcp/oauth/callback".into());
+        let flows = Flows::default();
+        for (state, server, name, value) in [
+            ("first", "a", &first_name, &first_value),
+            ("second", "b", &second_name, &second_value),
+        ] {
+            let mut flow = waiting(server, callback.clone(), None);
+            flow.cookie_name = name.clone();
+            flow.cookie = digest(value);
+            flows.insert(digest(state), flow).expect("start");
+        }
+        let query = |state| format!("state={state}&code=c&iss=https%3A%2F%2Fauth.example.com");
+        assert!(accept(&flows, &second, &callback, &query("first")).is_none());
+        let mut browser = first.clone();
+        browser.append(header::COOKIE, second[header::COOKIE].clone());
+        let mut duplicate = browser.clone();
+        duplicate.append(header::COOKIE, first[header::COOKIE].clone());
+        assert!(accept(&flows, &duplicate, &callback, &query("first")).is_none());
+        assert!(accept(&flows, &browser, &callback, &query("first")).is_some());
+        flows.finish(&digest("first"), true);
+        assert!(accept(&flows, &browser, &callback, &query("second")).is_some());
+        assert!(accept(&flows, &browser, &callback, &query("first")).is_none());
+    }
+
+    #[test]
     fn native_port_is_one_plain_unprivileged_port_no_page_can_send() {
         let port = |ports: &[&str], extra: Option<(HeaderName, &'static str)>| {
             let mut headers = HeaderMap::new();
@@ -1244,11 +1495,13 @@ mod tests {
             server: server.to_owned(),
             url: String::new(),
             device: 1,
+            cookie_name: cookie_name(server),
             cookie: digest("cookie"),
             callback,
             stage: Stage::Waiting(pending),
             until: Instant::now() + FLOW_LIFETIME,
             completion,
+            expiry: None,
         }
     }
 
@@ -1411,6 +1664,26 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_expiry_timer_does_not_consume_another_flows_transition() {
+        let flows = Flows::default();
+        let (done, mut ended) = oneshot::channel();
+        let flow = Flow {
+            until: Instant::now() - Duration::from_secs(1),
+            ..waiting("a", Callback::Browser(String::new()), Some(done))
+        };
+        flows
+            .0
+            .lock()
+            .expect("flow lock")
+            .insert(digest("current"), flow);
+        assert!(!flows.expire(&digest("replaced")));
+        assert_eq!(ended.try_recv(), Err(TryRecvError::Empty));
+        assert!(flows.expire(&digest("current")));
+        assert_eq!(ended.try_recv(), Ok(false));
+        assert!(!flows.expire(&digest("current")));
+    }
+
+    #[test]
     fn unanswered_flows_fail_then_disappear() {
         let start = Instant::now();
         let mut flows = HashMap::new();
@@ -1418,11 +1691,13 @@ mod tests {
             server: "a".to_owned(),
             url: String::new(),
             device: 1,
+            cookie_name: cookie_name("a"),
             cookie: [0; 32],
             callback: Callback::Browser(String::new()),
             stage: Stage::Done(ok),
             until: start + FLOW_LIFETIME,
             completion: None,
+            expiry: None,
         };
         flows.insert([1; 32], ended(true));
         flows.insert(

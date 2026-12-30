@@ -370,6 +370,9 @@ async fn merge(state: &AppState, room: &str, new: Timeline) -> Result<(), Fault>
     }
     super::save(&mut tx, &new).await?;
     tx.commit().await?;
+    state
+        .changes
+        .publish(croffle_proto::v1::RpcMethod::PeopleChange);
     Ok(())
 }
 

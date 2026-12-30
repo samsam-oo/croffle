@@ -161,34 +161,50 @@ describe("JobStore", () => {
     expect(asked).toEqual([]);
   });
 
-  it("shows nothing and asks no more of an engine without the list", async () => {
+  it("keeps known commands after a refusal and recovers on a pushed invalidation", async () => {
     const store = new JobStore("key");
-    store.open(CHAT);
-    store.connect();
-    asked.shift()?.answer(Response.json({ error: "x" }, { status: 404 }));
+    const running = told(1, 1, "running");
+    store.take([running], 0);
+    const leave = store.connect();
+    asked
+      .shift()
+      ?.answer(Response.json({ error: "not_found" }, { status: 404 }));
+    await flush();
     await vi.advanceTimersByTimeAsync(10 * RETRY_MS);
-    store.open(20n);
+    expect(known(store)).toEqual(["1 running"]);
     expect(asked).toEqual([]);
-    expect(store.available()).toBe(false);
-    expect(store.counts().size).toBe(0);
+
+    const rewound = create(EventSchema, {
+      cursor: 2n,
+      kind: "chat_rewound",
+      sessionId: CHAT,
+      text: "1:1",
+    });
+    store.take([running, rewound], 0);
+    await answer(ALL, 2, listed(2));
+    expect(known(store)).toEqual(["2 running"]);
+    leave();
   });
 
-  it("asks again after a failure, until the connection ends", async () => {
-    const store = new JobStore("key");
-    const leave = store.connect();
-    asked.shift()?.answer(Response.json({ error: "x" }, { status: 503 }));
-    await vi.advanceTimersByTimeAsync(RETRY_MS);
-    asked.shift()?.answer(Response.json({ error: "x" }, { status: 503 }));
-    await vi.advanceTimersByTimeAsync(2 * RETRY_MS);
-    await answer(ALL, 10, listed(1));
-    expect(known(store)).toEqual(["1 running"]);
-    store.open(CHAT);
-    asked.shift()?.answer(Response.json({ error: "x" }, { status: 503 }));
-    await flush();
-    leave();
-    await vi.advanceTimersByTimeAsync(10 * RETRY_MS);
-    expect(asked).toEqual([]);
-  });
+  it.each([429, 503])(
+    "asks again after a %i failure, until the connection ends",
+    async (status) => {
+      const store = new JobStore("key");
+      const leave = store.connect();
+      asked.shift()?.answer(Response.json({ error: "x" }, { status }));
+      await vi.advanceTimersByTimeAsync(RETRY_MS);
+      asked.shift()?.answer(Response.json({ error: "x" }, { status }));
+      await vi.advanceTimersByTimeAsync(2 * RETRY_MS);
+      await answer(ALL, 10, listed(1));
+      expect(known(store)).toEqual(["1 running"]);
+      store.open(CHAT);
+      asked.shift()?.answer(Response.json({ error: "x" }, { status }));
+      await flush();
+      leave();
+      await vi.advanceTimersByTimeAsync(10 * RETRY_MS);
+      expect(asked).toEqual([]);
+    },
+  );
 });
 
 it.each([

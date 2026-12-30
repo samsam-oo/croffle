@@ -155,6 +155,31 @@ impl Accounts {
         }
     }
 
+    /// Wake only an already-open participant. Notifications never open a
+    /// workspace, grant authority, or carry another participant's identity.
+    pub(crate) fn changed(&self, id: &str, method: croffle_proto::v1::RpcMethod) {
+        let Ok(registry) = self.registry() else {
+            return;
+        };
+        if registry
+            .primary_id
+            .get()
+            .is_some_and(|primary| primary == id)
+        {
+            if let Ok(state) = registry.primary() {
+                state.changes.publish(method);
+            }
+            return;
+        }
+        let workspaces = registry
+            .workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(state) = workspaces.get(id).and_then(|slot| slot.state.get()) {
+            state.changes.publish(method);
+        }
+    }
+
     pub(crate) async fn id(&self) -> Result<String, Fault> {
         if let Some(id) = &self.0.member {
             return Ok(id.clone());

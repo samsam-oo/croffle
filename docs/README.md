@@ -1,10 +1,15 @@
 # Documentation index
 
-The [phase 1 app RPC foundation](adr/0375-typed-rpc-and-rest-retirement.md)
-adds `/rpc` and migrates read marks and chat files. It does **not** remove
-REST routes or replace the main app's `/ws` log yet. The record includes the
-full route inventory, node/native caller plan and narrow HTTP exceptions;
-wire defaults remain proposed, and no verification result is asserted there.
+The **2026-12-31 owner-directed coordinated 1.0.3 switch** updates engine,
+web and installed macOS/Windows/iOS/Android apps together, with **no 1.0.2
+compatibility or fallback**. App calls/log use `/rpc`, media `/rpc/media`;
+paired REST and `/ws` are retired. See the [active method and HTTP exception
+inventory](rpc.md), [upgrade guide](../README.md#app-103-coordinated-upgrade)
+and proposed [ADR 0376](adr/0376-coordinated-app-rpc-cutover.md).
+[0375](adr/0375-typed-rpc-and-rest-retirement.md) retains phase 1 history.
+Wire defaults remain proposed and integrated/real-device verification is
+not claimed. Endpoint-shaped paired API references elsewhere in feature
+docs are retired interface/body-shape references, not active HTTP routes.
 
 Local accounts now share one PostgreSQL database with forced workspace row
 security, a non-owner runtime role and an offline import for existing member
@@ -97,7 +102,7 @@ renaming, and archiving
 with an archive icon and an "Undo" notice floating above "Settings", all
 kept in the engine, archived bot chats restored before they
 open from Settings → Archived chats, a separate read-only
-[`POST /api/chat/archived`](security.md) for detailed archive discovery,
+[`ChatArchived` RPC method](rpc.md) for detailed archive discovery,
 literal title/bot/folder search, opt-in message search and matching snippets,
 filters, sorts and bounded pages, used by the archive details and search UI
 (migration `0179` records future archive dates, old dates stay unknown),
@@ -326,7 +331,8 @@ input methods, scaling and two-window handoff remain unverified.
 | [AGENTS.md](../AGENTS.md) | Working rules for agents and contributors, including commit rules. |
 | [Workspace upgrade](../README.md#upgrade-and-operation) | Provision the non-owner LOGIN runtime role, optional independent runtime password, offline database/profile/key backup, `migrate-workspaces [--dry-run]`, verification and rollback. See proposed [ADR 0373](adr/0373-workspace-row-security.md). |
 | [quality.md](quality.md) | Shared quality contract, gate commands, and the first-view review every new or changed UI gets (proposed). |
-| [App RPC and route inventory](adr/0375-typed-rpc-and-rest-retirement.md) | Owner-directed REST retirement, proposed wire/security defaults, phase 1 read/file migration, remaining native/node/web calls and HTTP exceptions. |
+| [Active app RPC inventory](rpc.md) | Coordinated 1.0.3 methods, log/media, limits, native/web callers, retained bootstrap/external/peer protocols and unverified scenarios. |
+| [App RPC cutover](adr/0376-coordinated-app-rpc-cutover.md) | Proposed implementation of the owner-directed 2026-12-31 coordinated switch, no 1.0.2 compatibility; 0375 remains phase 1 history. |
 | [security.md](security.md) | Threat-model notes, security rules, and M1 to M7 boundaries, MCP servers, also through a node, their OAuth sign-in, integrations, channel connections, connected apps, and notifications included (living skeleton). |
 | [documents.md](documents.md) | [Import a bot and chats](documents.md#import-a-bot), [bot profile and memory browser](documents.md#bot-profile), bot documents and the shared USER profile: the `POST /api/bots/profile`, `POST /api/documents` and `/doc` reference, where something belongs, the built-in memory skill and guides, the agent's `/history`, `/task`, `/thread` (notes for one chat), `/ask` (questions to the user), `/skill`, `/nodes`, `/schedule` (with `POST /api/schedules`), `/bots`, `/notify` (facts for another chat), `/room call`, `/mcp`, and `/manage` (the AI setting up croffle itself, with its permission per bot), search, the embedding service, Capture, Consolidation, [Dream](documents.md#dream), and Skill Learning with their settings per bot, upgrades, cost, and verification limits. |
 | [channels.md](channels.md) | Discord and Slack bots and webhooks: setup, per-bot tool permissions, attachment uploads and downloads, memory and profile, who is speaking, what the bot learns from Discord, raw API scope and approval behavior, who may talk to a bot and where, answer/context rules, and the agent's `/discord`, `/slack`, and `/webhook` tools (proposed). |
@@ -697,7 +703,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0371](adr/0371-four-engine-test-binaries.md) | Four engine test binaries | proposed; splitting the tests by area and keeping the engine crate whole owner-directed 2026-12-30; the four areas and the shared helpers drafted |
 | [0372](adr/0372-public-domain-in-the-compose-stack.md) | Public domain in the Compose stack | proposed; automatic HTTPS on a public domain and the published browser image through `.env` alone, with unchanged defaults, owner-approved 2026-12-31; the profile `public`, the check of the name and a volume of its own drafted. Settles an open question of 0006 for Compose |
 | [0373](adr/0373-workspace-row-security.md) | Workspace row security in one PostgreSQL database | proposed; shared PostgreSQL database with forced RLS and migration of existing users owner-directed 2026-12-31; workspace keys, runtime role, transaction context and offline importer/rollback drafted. Supersedes 0163's separate databases in part |
-| [0375](adr/0375-typed-rpc-and-rest-retirement.md) | Typed RPC and retirement of the app REST API | proposed; RPC/REST-removal direction owner-directed 2026-12-31, endpoint/schema/limits and two-phase plan drafted. Phase 1 migrates web read marks and chat files, keeps production `/ws` and every REST handler, inventories routes and native/node callers; HTTP bootstrap and peer exchange decisions remain open |
+| [0375](adr/0375-typed-rpc-and-rest-retirement.md) | Typed RPC and retirement of the app REST API | proposed; historical phase 1 read/file foundation and route snapshot. Deferred phase 2 rollout amended by 0376; original implementation and earlier questions retained as history |
+| [0376](adr/0376-coordinated-app-rpc-cutover.md) | Coordinated 1.0.3 app RPC cutover | proposed implementation; owner-directed 2026-12-31 engine/web/native switch with no 1.0.2 compatibility, paired REST or `/ws` fallback. Finite domain methods, one log plus invalidation, bounded media and retained protocol exceptions; integrated checks and real devices unverified |
 | [0377](adr/0377-mentions-anywhere-and-multiline-answers.md) | Mentions anywhere and multiline answers | proposed; one-to-one references, any-position user mentions and multiline answers owner-directed 2026-12-31; owner-confirmed drafts 11 and 08: Enter/Shift+Enter only add newlines in every in-app free-input question card, including Inbox, and only the send arrow submits; OS notification replies unchanged. Before the first send New chat grows downward with title/first line fixed, text-field ceilings of 384px desktop / 352px mobile and earlier text-only scrolling in short space; existing behavior after send unchanged. Command isolation, punctuation, shared access/literal modes and retained answer limits drafted; no migration |
 | [0378](adr/0378-scroll-and-navigation-without-surprises.md) | Scroll and navigation without surprises | proposed; bounded table scrolling, earlier-message loading, temporary desktop views outside history, no tab-root back swipe, and centered browser pictures without shared viewport resizing; owner feedback 2026-12-31, details drafted; amends 0037, 0041, 0168, 0182, 0202, 0268, 0356 and 0367 in part; wide non-modal Settings design confirmed separately in 0384; real devices and native shells unverified |
 | [0379](adr/0379-reread-bot-messages-and-wait-data.md) | Reread bot messages and expose wait data | proposed; recover long bot messages and expose waiting owner-directed 2026-12-31; 16 KiB total exact approval including framing/all briefs, 12 KiB read pages, scoped rereads, pointers, paired source-chat wait snapshots and reported reply pages drafted; waits bind to source turns, named target replies to report turns; approved chat presentation implemented separately under 0385 |

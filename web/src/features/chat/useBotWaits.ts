@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import type { Engine } from "../connection";
+import { watch } from "../connection/changes";
 import { RequestError } from "../connection/http";
 import type { BotWait } from "./botWaits";
 
-/** Only unfinished delegation needs a fallback when no chat event arrives. */
-export const BOT_WAITS_REFRESH_MS = 10_000;
 /** Fold a burst of tool outcomes into one snapshot, never one per token. */
 export const BOT_WAITS_EVENT_MS = 250;
 
@@ -103,18 +103,16 @@ export function useBotWaits(
     const lifetime = new AbortController();
     const work = { busy: false, dirty: false };
     let disabled = false;
+    let resync = false;
     let timer: number | undefined;
     let controller: AbortController | undefined;
 
-    const finish = (retry: boolean) => {
+    const finish = () => {
       work.busy = false;
-      if (!lifetime.signal.aborted && !disabled && (work.dirty || retry)) {
-        timer = window.setTimeout(
-          () => {
-            void run();
-          },
-          work.dirty ? BOT_WAITS_EVENT_MS : BOT_WAITS_REFRESH_MS,
-        );
+      if (!lifetime.signal.aborted && !disabled && work.dirty) {
+        timer = window.setTimeout(() => {
+          void run();
+        }, BOT_WAITS_EVENT_MS);
       }
     };
     const run = async () => {
@@ -130,8 +128,8 @@ export function useBotWaits(
       const removed = new Set<number>();
       const fetched = new Set<string | null>();
       const head = new Set<number>();
-      const initial = entries.size === 0;
-      let retry = false;
+      const initial = entries.size === 0 || resync;
+      resync = false;
       try {
         const groups = new Map<string | null, Set<number>>([[null, new Set()]]);
         for (const [id, { wait, before }] of entries) {
@@ -217,11 +215,9 @@ export function useBotWaits(
           )
             updated.push(wait);
         }
-        let open = false;
         for (const [id, { wait }] of entries) {
           if (wait.source_rewound || wait.handoff_state === "cancelled")
             continue;
-          open ||= wait.handoff_state === "open";
           if (!head.has(id)) updated.push(wait);
         }
         updated.sort((a, b) => b.handoff_id - a.handoff_id);
@@ -235,7 +231,6 @@ export function useBotWaits(
             ? previous
             : { scope, waits: shown },
         );
-        retry = open;
       } catch (error) {
         if (request.signal.aborted) return;
         disabled =
@@ -250,9 +245,9 @@ export function useBotWaits(
           entries.clear();
           shown = EMPTY;
           setHeld({ scope, waits: EMPTY });
-        } else retry = true;
+        }
       } finally {
-        finish(retry);
+        finish();
       }
     };
     refresh.current = {
@@ -260,10 +255,8 @@ export function useBotWaits(
       run: (reset) => {
         if (disabled) return;
         if (reset) {
+          resync = true;
           controller?.abort();
-          entries.clear();
-          shown = EMPTY;
-          setHeld({ scope, waits: EMPTY });
         }
         if (work.busy) work.dirty = true;
         else {
@@ -274,8 +267,12 @@ export function useBotWaits(
         }
       },
     };
+    const unwatch = watch(key, [RpcMethod.BOT_WAITS_LIST], () => {
+      refresh.current?.run(true);
+    });
     void run();
     return () => {
+      unwatch();
       lifetime.abort();
       controller?.abort();
       window.clearTimeout(timer);

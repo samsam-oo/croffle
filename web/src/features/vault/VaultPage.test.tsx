@@ -9,9 +9,11 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { stubExits } from "../../test/exits";
 import { openOverHttp, openSecurely, SECURE_ORIGINS } from "../../test/origin";
 import { openOptions, pickOption } from "../../test/select";
+import { changed } from "../connection/changes";
 import {
   vaultOverview,
   vaultRequest,
@@ -243,17 +245,24 @@ afterEach(() => {
 
 describe("Vault", () => {
   it.each([
-    ["http://engine.example.com", "", "/api/vault"],
-    ["http://engine.example.com", "test-device", "/api/vault/../other"],
-    ["ftp://engine.example.com", "test-device", "/api/vault"],
-  ])("blocks invalid requests at %s (%s, %s)", async (origin, key, path) => {
-    openOverHttp(origin);
-    const fetch = vi.fn();
-    vi.stubGlobal("fetch", fetch);
-    const request = vaultRequest(key, path);
-    await expect(request).rejects.toMatchObject({ status: 403 });
-    expect(fetch).not.toHaveBeenCalled();
-  });
+    ["http://engine.example.com", "", RpcMethod.VAULT_GET],
+    [
+      "http://engine.example.com",
+      "test-device",
+      RpcMethod.NODES_LIST as typeof RpcMethod.VAULT_GET,
+    ],
+    ["ftp://engine.example.com", "test-device", RpcMethod.VAULT_GET],
+  ] as const)(
+    "blocks invalid requests at %s (%s, %s)",
+    async (origin, key, method) => {
+      openOverHttp(origin);
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      const request = vaultRequest(key, method);
+      await expect(request).rejects.toMatchObject({ status: 403 });
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(SECURE_ORIGINS)("omits the HTTP note on %s", async (origin) => {
     openSecurely(origin);
@@ -269,7 +278,7 @@ describe("Vault", () => {
       Promise.resolve(new Response("private diagnostic")),
     );
     await expect(
-      vaultRequest("test-device", "/api/vault"),
+      vaultRequest("test-device", RpcMethod.VAULT_GET),
     ).rejects.toMatchObject({ message: "Vault request failed", status: 502 });
   });
 
@@ -340,7 +349,10 @@ describe("Vault", () => {
     const password = screen.getByLabelText("Password");
     fireEvent.change(password, { target: { value: "discard" } });
     setOverview({ ...data, epoch: data.epoch + 2 });
-    await act(() => vi.advanceTimersByTimeAsync(3100));
+    await act(async () => {
+      changed("test-device", [RpcMethod.VAULT_GET]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
     vi.useRealTimers();
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();

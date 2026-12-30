@@ -62,17 +62,20 @@ async fn page(harness: &Harness, key: &str, origin: &str, body: Option<&Value>) 
     let method = if body.is_some() { "POST" } else { "GET" };
     let body = body.map(Value::to_string).unwrap_or_default();
     let auth = bearer(key);
-    let request = format!(
-        "{method} {CHANNELS} HTTP/1.1\r\nHost: {LAN}\r\nConnection: close\r\n\
-         Origin: {origin}\r\n{auth}\r\n{JSON}\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    support::send_raw(harness.addr(), request.as_bytes()).await
+    let host = format!("Host: {LAN}");
+    let origin = format!("Origin: {origin}");
+    support::request_with_body(
+        harness.addr(),
+        method,
+        CHANNELS,
+        &[&host, &origin, &auth, JSON],
+        &body,
+    )
+    .await
 }
 
 fn parsed(response: &RawResponse) -> Value {
     assert_eq!(response.status, 200, "{response:?}");
-    response.assert_security_headers();
     serde_json::from_str(&response.body).expect("JSON body")
 }
 
@@ -134,7 +137,7 @@ async fn only_devices_of_the_engines_origin_reach_the_connections() {
         let foreign = [JSON, &auth, "Origin: http://evil.example.com"];
         refused(&send(&foreign, CHANNELS).await, 403, "forbidden");
         let query = format!("{CHANNELS}?a=1");
-        refused(&send(&[JSON, &auth], &query).await, 400, "invalid");
+        refused(&send(&[JSON, &auth], &query).await, 404, "not_found");
     }
 
     // Another host than loopback answers the same; without the engine's
@@ -168,13 +171,10 @@ async fn only_devices_of_the_engines_origin_reach_the_connections() {
         let response = post(&harness, &key, &body).await;
         assert_eq!(response.status, 400, "{body}: {response:?}");
     }
-    // Refused by its declared length, before any of it is read.
-    let long = format!(
-        "POST {CHANNELS} HTTP/1.1\r\nHost: {LAN}\r\nConnection: close\r\n{auth}\r\n{JSON}\r\n\
-         Content-Length: {}\r\n\r\n",
-        MAX_BODY + 1
-    );
-    let response = support::send_raw(harness.addr(), long.as_bytes()).await;
+    // The domain bound applies to reassembled arguments, not HTTP framing.
+    let long = json!({"padding":"a".repeat(MAX_BODY)}).to_string();
+    let response =
+        support::request_with_body(harness.addr(), "POST", CHANNELS, &[&auth, JSON], &long).await;
     refused(&response, 413, "payload_too_large");
 
     assert_eq!(count(&harness.pool, "connections").await, 0);

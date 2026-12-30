@@ -29,16 +29,20 @@ async fn only_a_device_can_import() {
 }
 
 async fn check_picture(device: &Device, cursor: i64) {
-    let response = reqwest::Client::new()
-        .get(format!("http://{}/api/chat/images/{cursor}/0", device.addr))
-        .bearer_auth(&device.key)
-        .send()
-        .await
-        .expect("fetch imported picture");
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.headers()["content-type"], "image/png");
-    let bytes = response.bytes().await.expect("picture body");
-    assert_eq!(STANDARD.encode(bytes), PNG);
+    let response = support::domain::invoke(
+        device.addr,
+        &device.key,
+        croffle_proto::v1::RpcInvoke {
+            method: croffle_proto::v1::RpcMethod::ImageDownload as i32,
+            target: cursor,
+            ..Default::default()
+        },
+        &[],
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("content-type"), Some("image/png"));
+    assert_eq!(STANDARD.encode(response.bytes), PNG);
 }
 
 /// Reassemble a chat from the same exclusive cursors a device uses. In

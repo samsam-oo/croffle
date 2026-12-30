@@ -1,5 +1,5 @@
 /**
- * `/api/schedules`: every schedule of the account, and what this device may do
+ * Schedule RPC methods: every schedule of the account, and what this device may do
  * with one (ADR 0330). The engine works out all due times; nothing here does.
  */
 import {
@@ -15,11 +15,11 @@ import {
   type Body,
   type Json,
 } from "../connection/http";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { MAX_TIME_MS } from "../connection/protocol";
 
 export { RequestError };
 
-const PATH = "/api/schedules";
 const LIMIT_MS = 15_000;
 /** Up to 64 schedules in each of many chats, each with up to 2 KiB of text. */
 const MAX_BYTES = 32 * 1024 * 1024;
@@ -187,7 +187,7 @@ function distinct<T extends { readonly id: number }>(items: T[]): T[] {
 
 export async function getSchedules(key: string): Promise<Schedule[]> {
   const reply = record(
-    await request("GET", PATH, key, undefined, MAX_BYTES, LIMIT_MS),
+    await request(RpcMethod.SCHEDULES_GET, key, undefined, MAX_BYTES, LIMIT_MS),
   );
   return distinct(list(reply["schedules"] ?? null, Infinity).map(schedule));
 }
@@ -196,7 +196,7 @@ function post(
   key: string,
   body: Readonly<Record<string, Body>>,
 ): Promise<Json> {
-  return request("POST", PATH, key, body, undefined, LIMIT_MS);
+  return request(RpcMethod.SCHEDULES_CHANGE, key, body, undefined, LIMIT_MS);
 }
 
 export async function createSchedule(

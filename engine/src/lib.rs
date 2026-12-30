@@ -5,7 +5,8 @@
 //! documents with local semantic search and idle review, the secret guard,
 //! the engine's secret key and the keys derived from it, the node link with
 //! the screen and browser viewers, the live screenshots of a chat, the
-//! pictures of its messages, the served web UI, and the opt-in outbound
+//! pictures of its messages, typed app RPC and bounded media upgrades, the
+//! served web UI, and the opt-in outbound
 //! integrations (linked chat channels, notifications, telemetry) used by
 //! the `croffle-engine` binary and its tests.
 

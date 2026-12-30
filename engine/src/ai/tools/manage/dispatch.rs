@@ -809,6 +809,9 @@ impl Plan {
         .map_err(|_| Fault::Unavailable)??;
         let (parts, body) = answered.into_parts();
         refused(parts.status)?;
+        if !self.only_reads() {
+            crate::rpc::changes::publish(&pool, croffle_proto::v1::RpcMethod::Manage);
+        }
         // The engine's own answer, bounded by what it stores.
         let bytes = to_bytes(body, usize::MAX)
             .await

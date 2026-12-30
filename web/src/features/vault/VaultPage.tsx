@@ -1,6 +1,7 @@
 import { ChevronLeft, Plus } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { dateFormat, t, tx, type PlainKey } from "../../i18n";
 import {
   Button,
@@ -14,6 +15,7 @@ import {
   type SettingsTarget,
 } from "../../ui";
 import type { Bot, NodeInfo } from "../connection";
+import { watch } from "../connection/changes";
 import { botLabels, displayLabels } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
 import { ConnectionDialog } from "../settings/ConnectionDialog";
@@ -185,24 +187,22 @@ export function VaultPage({
     if (!subject && !catalog) return;
     const controller = new AbortController();
     const { signal } = controller;
-    let timer: number;
+    let version = 0;
     async function check() {
+      const own = ++version;
       try {
         const next = await vaultOverview(engineKey, undefined, signal);
-        if (signal.aborted) return;
+        if (signal.aborted || own !== version) return;
         if (
           next.epoch === epoch &&
           next.locked === locked &&
           (!catalog || currentProvider(next, catalog.provider))
         ) {
-          timer = window.setTimeout(() => {
-            void check();
-          }, 3000);
           return;
         }
         setData(next);
       } catch {
-        if (signal.aborted) return;
+        if (signal.aborted || own !== version) return;
         setData(null);
         setReload((current) => current + 1);
       }
@@ -210,32 +210,47 @@ export function VaultPage({
       setCatalog(null);
       setQuery("");
     }
+    const unwatch = watch(engineKey, [RpcMethod.VAULT_GET], () => {
+      void check();
+    });
     void check();
     return () => {
       controller.abort();
-      window.clearTimeout(timer);
+      unwatch();
     };
   }, [engineKey, epoch, locked, subject, catalog]);
   useEffect(() => {
+    if (subject || catalog) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void vaultOverview(engineKey, undefined, signal).then(
-      (next) => {
-        if (!signal.aborted) setData(next);
-      },
-      (error: unknown) => {
-        if (!signal.aborted)
-          setFailure(
-            error instanceof VaultError && error.status === 403
-              ? "vault.failed.unpaired"
-              : "vault.failed.load",
-          );
-      },
-    );
+    let version = 0;
+    const load = () => {
+      const own = ++version;
+      void vaultOverview(engineKey, undefined, signal).then(
+        (next) => {
+          if (!signal.aborted && own === version) {
+            setData(next);
+            setFailure(null);
+          }
+        },
+        (error: unknown) => {
+          if (!signal.aborted && own === version)
+            setFailure(
+              error instanceof VaultError && error.status === 403
+                ? "vault.failed.unpaired"
+                : "vault.failed.load",
+            );
+        },
+      );
+    };
+    // The draft guard above owns refreshes while private inputs are open.
+    const unwatch = watch(engineKey, [RpcMethod.VAULT_GET], load);
+    load();
     return () => {
       controller.abort();
+      unwatch();
     };
-  }, [engineKey, reload]);
+  }, [engineKey, reload, subject, catalog]);
   useEffect(
     () => () => {
       control.current?.abort();

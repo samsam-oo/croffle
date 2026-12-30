@@ -1,10 +1,11 @@
 /**
- * What bots ask the user and still wait for (`/api/asking`, ADR 0116): one
+ * What bots ask the user and still wait for (QuestionsGet, ADR 0116): one
  * list for the whole app, so the chat list and the open chat agree. Same
  * request rules as the rest of the app (connection/http.ts).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { RpcMethod } from "../../../generated/croffle/v1/rpc_pb";
 import { t, type PlainKey } from "../../../i18n";
 import type { ChatEvent, Engine } from "../../connection";
 import {
@@ -18,7 +19,6 @@ import { parseResolved } from "./resolved";
 import { SubmitError } from "./SubmitError";
 import type { AskRequest, QuestionType, Submission } from "./types";
 
-const ROUTE = "/api/asking";
 /**
  * Largest list read: prompts are the only long part, and each comes from one
  * bounded tool call.
@@ -119,21 +119,23 @@ function askRequest(value: unknown): AskRequest {
   return value as AskRequest;
 }
 
-/** `GET /api/asking`: every question still open, of all chats. */
+/** `QuestionsGet`: every question still open, of all chats. */
 export async function getAsking(key: string): Promise<readonly AskRequest[]> {
   // Limits and defaults may be fractions, which exact numbers refuse.
-  const reply = fields(await requestPlain("GET", ROUTE, key, MAX_LIST_BYTES));
+  const reply = fields(
+    await requestPlain(RpcMethod.QUESTIONS_GET, key, MAX_LIST_BYTES),
+  );
   return items(reply["requests"]).map(askRequest);
 }
 
-/** `POST /api/asking`: answers or cancels a request; the first one counts. */
+/** `QuestionAnswer`: answers or cancels a request; the first one counts. */
 export async function sendSubmission(
   key: string,
   submission: Submission,
 ): Promise<void> {
   // An interface has no index signature, though every part of it is JSON.
   const body = submission as unknown as Readonly<Record<string, Body>>;
-  const reply = fields(await request("POST", ROUTE, key, body));
+  const reply = fields(await request(RpcMethod.QUESTION_ANSWER, key, body));
   if (reply["ok"] !== true) {
     throw invalid();
   }
@@ -203,7 +205,7 @@ export interface AskingView {
 /**
  * Loads the open questions once online, again after each reconnect, and on
  * every event about one. They stay while offline, so that what the user
- * entered is not lost. An engine without the route has none.
+ * entered is not lost. A failed read keeps the last known questions.
  */
 export function useAsking({
   key,
@@ -225,9 +227,7 @@ export function useAsking({
   const reload = useCallback(async () => {
     started.current += 1;
     const mine = started.current;
-    const fresh = await getAsking(key).catch((error: unknown) =>
-      error instanceof RequestError && error.status === 404 ? NONE : null,
-    );
+    const fresh = await getAsking(key).catch(() => null);
     if (mine < applied.current) {
       return;
     }

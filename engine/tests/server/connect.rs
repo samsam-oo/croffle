@@ -490,14 +490,22 @@ fn opened(response: &RawResponse) -> String {
     request.to_owned()
 }
 
-/// The JSON body of `response`, which must have `status`.
+/// The JSON body of `response`, which must have the domain or HTTP `status`.
 fn body(response: &RawResponse, status: u16) -> Value {
     assert_eq!(response.status, status, "{response:?}");
-    assert_eq!(
-        response.header("cache-control"),
-        Some("no-store"),
-        "{response:?}"
-    );
+    // Paired calls carry a domain status, not HTTP response headers. Their
+    // cache policy belongs to the actual WebSocket upgrade instead.
+    let cache_control = if response.is_rpc() {
+        assert_eq!(
+            response.upgrade_header("sec-websocket-protocol"),
+            Some("croffle.rpc.v1"),
+            "{response:?}"
+        );
+        response.upgrade_header("cache-control")
+    } else {
+        response.header("cache-control")
+    };
+    assert_eq!(cache_control, Some("no-store"), "{response:?}");
     serde_json::from_str(&response.body).expect("JSON body")
 }
 

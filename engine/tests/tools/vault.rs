@@ -1,4 +1,4 @@
-//! `/secrets` from a live private turn, through paired HTTP devices and the
+//! `/secrets` from a live private turn, through paired RPC devices and the
 //! default browser's service socket. Only the browser may see the inputs.
 
 use std::fs;
@@ -180,29 +180,34 @@ async fn request(
         support::request(addr, "GET", path, &headers).await
     };
     private_free(&response.body);
-    response.assert_security_headers();
     response
 }
 
 /// Exercise the isolated harness's trusted proxy with a LAN client and an
 /// HTTP page on a non-loopback host. The form destination remains HTTPS.
+/// The synthetic RFC1918 address is intentional: plain-HTTP Vault access
+/// requires a local/private client; a TEST-NET address would be denied.
 async fn lan_device(setup: &Setup, path: &str, body: Option<&Value>) -> Value {
     let method = if body.is_some() { "POST" } else { "GET" };
     let body = body.map(Value::to_string).unwrap_or_default();
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: engine.example.com:8080\r\n\
-         Origin: http://engine.example.com:8080\r\nConnection: close\r\n\
-         X-Croffle-Proxy-Key: {}\r\nX-Forwarded-For: {}\r\n\
-         Authorization: Bearer {}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\n\r\n{body}",
-        catalog::PROXY,
-        std::net::Ipv4Addr::new(10, 0, 1, 42),
-        setup.device.key,
-        body.len()
-    );
-    let response = support::send_raw(setup.harness.addr(), request.as_bytes()).await;
+    let proxy = format!("X-Croffle-Proxy-Key: {}", catalog::PROXY);
+    let authorization = format!("Authorization: Bearer {}", setup.device.key);
+    let response = support::request_with_body(
+        setup.harness.addr(),
+        method,
+        path,
+        &[
+            "Host: engine.example.com:8080",
+            "Origin: http://engine.example.com:8080",
+            &proxy,
+            "X-Forwarded-For: 10.0.1.42",
+            &authorization,
+            "Content-Type: application/json",
+        ],
+        &body,
+    )
+    .await;
     private_free(&response.body);
-    response.assert_security_headers();
     device_json(path, &response)
 }
 
@@ -397,8 +402,8 @@ async fn sealed(setup: &Setup, count: usize) {
     }
 }
 
-/// Both write endpoints must reject credentials in the URL, cross-origin
-/// pages and oversized request bodies, even on a local connection.
+/// Retired URLs stay absent; RPC writes reject cross-origin handshakes and
+/// oversized domain arguments, even on a local connection.
 #[tokio::test]
 async fn vault_writes_require_a_device_and_reject_cross_origin_requests() {
     let setup = Setup::start().await;
@@ -412,15 +417,22 @@ async fn vault_writes_require_a_device_and_reject_cross_origin_requests() {
         }
         let bearer = format!("Authorization: Bearer {}", setup.device.key);
         let json = "Content-Type: application/json";
-        for (target, extra, status) in [
-            (format!("{path}?token=x"), "Content-Length: 0", 400),
-            (path.to_owned(), "Origin: https://other.example.com", 403),
-            (path.to_owned(), "Content-Length: 1048576", 413),
-        ] {
-            let response = support::request(addr, "POST", &target, &[&bearer, json, extra]).await;
-            assert_eq!(response.status, status, "{path}");
-            response.assert_security_headers();
-        }
+        support::raw_request(addr, "POST", &format!("{path}?token=x"), &[&bearer, json])
+            .await
+            .assert_json(404, r#"{"error":"not_found"}"#);
+        support::request_with_body(
+            addr,
+            "POST",
+            path,
+            &[&bearer, json, "Origin: https://other.example.com"],
+            "{}",
+        )
+        .await
+        .assert_json(403, r#"{"error":"forbidden"}"#);
+        let oversized = json!({"padding":"a".repeat(1024 * 1024)}).to_string();
+        support::request_with_body(addr, "POST", path, &[&bearer, json], &oversized)
+            .await
+            .assert_json(413, r#"{"error":"payload_too_large"}"#);
     }
     setup.harness.finish().await;
 }
@@ -441,25 +453,47 @@ async fn one_shot_is_private_and_cannot_be_saved_or_replayed() {
                 .revoke(setup.other.id)
                 .await
                 .expect("revoke device");
-            for path in [VAULT, REQUESTS] {
-                for (key, status) in [
-                    (None, 401),
-                    (Some(setup.node.key.as_str()), 403),
-                    (Some(setup.other.key.as_str()), 401),
+            let unexpected =
+                croffle_proto::encode_value(br#"{"extra":1}"#).expect("unexpected read arguments");
+            for (path, method) in [
+                (VAULT, v1::RpcMethod::VaultGet),
+                (REQUESTS, v1::RpcMethod::VaultRequestsGet),
+            ] {
+                for (key, status, error) in [
+                    (None, 401, "unauthorized"),
+                    (Some(setup.node.key.as_str()), 403, "forbidden"),
+                    (Some(setup.other.key.as_str()), 401, "unauthorized"),
                 ] {
                     for payload in [None, Some(&body)] {
                         let response = request(setup, key, path, payload).await;
-                        assert_eq!(response.status, status);
+                        assert!(response.is_rpc());
+                        response.assert_json(status, &json!({"error":error}).to_string());
                         assert!(!response.body.contains(form.id.as_str().expect("form ID")));
                     }
                 }
-                let query = format!("{path}?extra=1");
-                assert_eq!(
-                    request(setup, Some(&setup.device.key), &query, None)
-                        .await
-                        .status,
-                    400
-                );
+                // These reads have no query capability. Exercise the actual
+                // typed boundary, not the fixture's retired URL fallback.
+                let response = support::domain::invoke(
+                    setup.harness.addr(),
+                    &setup.device.key,
+                    v1::RpcInvoke {
+                        method: method as i32,
+                        ..Default::default()
+                    },
+                    &unexpected,
+                )
+                .await;
+                assert!(response.is_rpc());
+                response.assert_json(400, r#"{"error":"invalid"}"#);
+                let bearer = format!("Authorization: Bearer {}", setup.device.key);
+                support::raw_request(
+                    setup.harness.addr(),
+                    "GET",
+                    &format!("{path}?extra=1"),
+                    &[&bearer],
+                )
+                .await
+                .assert_json(404, r#"{"error":"not_found"}"#);
             }
             body["save"] = json!(true);
             denied(setup, &setup.device.key, REQUESTS, &body).await;

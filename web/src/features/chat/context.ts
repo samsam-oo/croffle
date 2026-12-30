@@ -1,3 +1,4 @@
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   flag,
   id,
@@ -44,8 +45,7 @@ export async function readContext(
 ): Promise<Reading> {
   const fields = record(
     await request(
-      "POST",
-      `/api/chat/${action}`,
+      action === "context" ? RpcMethod.CHAT_CONTEXT : RpcMethod.CHAT_COMPACT,
       key,
       {
         session_id: sessionId,
@@ -99,8 +99,7 @@ export async function saveContext(
 ): Promise<void> {
   const fields = record(
     await request(
-      "POST",
-      "/api/chat/context/settings",
+      RpcMethod.CHAT_CONTEXT_SETTINGS,
       key,
       {
         session_id: sessionId,

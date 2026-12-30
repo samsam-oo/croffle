@@ -1,145 +1,12 @@
-//! HTTP routes and request hardening.
+//! HTTP bootstrap, external protocols, static documents and RPC upgrades.
 //!
-//! Routes: `/healthz` (readiness), `GET /api/app-versions` (mobile minimums),
-//! `POST /api/pair`, `GET`/`POST /api/bots`, `POST /api/bots/import`,
-//! `POST /api/bots/delete`,
-//! `GET`/`POST /api/accounts` and `GET`/`POST /api/social`,
-//! `GET`/`POST /api/federation` and machine-only `POST /api/federation/exchange`,
-//! `POST /api/nodes/pair` and `GET`/`POST /api/nodes/linked` (see
-//! [`crate::api`]), `GET`/`POST /api/people`, `GET /api/people/pending` and
-//! machine-only `POST /api/people/exchange` (see [`crate::people`]),
-//! `GET /api/nodes` and
-//! `POST /api/nodes/{id}/scopes`, `POST /api/nodes/{id}/bot-import`
-//! and `POST /api/nodes/{id}/name` (see
-//! [`crate::nodes`]), `GET /ws` (see [`crate::socket`]) and `GET /rpc`
-//! (see [`crate::rpc`]),
-//! `GET /api/nodes/{id}/screen` (see [`crate::viewer`]),
-//! `GET /api/browser/{bot}` and `GET /api/nodes/{id}/browser/{bot}` (see
-//! [`crate::browser`]),
-//! `GET /api/sessions/{id}/screenshots` (see `screenshots.rs`),
-//! `POST /api/chat/images` and `GET /api/chat/images/{cursor}/{index}` (see
-//! `images.rs`), `POST /api/chat/files`, `GET /api/chat/files/{cursor}` and
-//! `GET /api/chat/files/{cursor}/{index}` (see `files.rs`),
-//! `GET /api/devices`
-//! and `POST /api/devices/{id}/revoke`, `POST /api/chat/history` (see
-//! [`crate::api`]), `GET`/`POST /api/chat/tree` (see `chat/tree.rs`),
-//! `POST /api/chat/context`, `POST /api/chat/compact` and
-//! `POST /api/chat/context/settings` (see `ai/compact/api.rs`),
-//! `POST /api/chat/read` (see `chat/read.rs`),
-//! `POST /api/chat/search` (see `chat/search.rs`),
-//! `POST /api/chat/archived` (see `chat/archived.rs`),
-//! `GET`/`POST /api/chat/hidden` (see `chat/hidden.rs`),
-//! `GET`/`POST /api/chat/auto-organize` (see `chat/auto_organize.rs`),
-//! `POST /api/chat/quotes` (see `chat/quote.rs`), `POST /api/chat/rewind` and
-//! `POST /api/chat/rewind/undo` (see `chat/rewind.rs`), `POST /api/chat/fork`
-//! (see `chat/fork.rs`),
-//! `GET`/`POST /api/telemetry` and `POST /api/telemetry/report` (see
-//! [`crate::telemetry`]), `GET`/`POST /api/notifications`, `/api/notifications/web`,
-//! `/api/notifications/security`,
-//! `GET /api/notifications/binding` and `POST /api/notifications/preview`
-//! (see [`crate::notifications`]), `GET`/`POST /api/inbox` and
-//! `/api/inbox/alerts`, `GET /api/usage` (see `usage/api.rs`), `GET /api/ai`,
-//! `POST /api/ai/accounts`, `POST /api/ai/rename`, `POST /api/ai/settings`,
-//! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/images`,
-//! `GET`/`POST /api/ai/approvals`, `GET`/`POST /api/ai/learning`,
-//! `GET`/`POST /api/ai/dreams`, `GET`/`POST /api/ai/permissions`, and
-//! `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/models`
-//! (see [`crate::ai::catalog`]), `POST /api/ai/login`
-//! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
-//! [`crate::chat`]), `GET /api/jobs`, `GET /api/jobs/{id}` and
-//! `POST /api/jobs/{id}/stop` (see [`chat::job::api`]),
-//! `GET /api/bot-waits` and `GET /api/bot-waits/{job_id}/reply` (see `chat/waits.rs`),
-//! `GET`/`POST /api/schedules` (see [`ai::tools::schedule`]),
-//! `POST /api/skills` (see `ai/tools/skill/device.rs`),
-//! `POST /api/manage` (see `ai/tools/manage.rs`),
-//! `POST /api/documents` and `POST /api/bots/profile` (see [`crate::documents`]),
-//! `GET`/`POST /api/mcp`
-//! (see `mcp.rs`), `GET`/`POST /api/mcp/oauth` and its redirect target
-//! `GET /api/mcp/oauth/callback` with the fixed pages
-//! `GET /mcp/oauth/connected` and `GET /mcp/oauth/failed`, and
-//! `POST /api/mcp/oauth/callback` for the native app (see
-//! `mcp/oauth.rs`), `GET /api/mcp/nodes/{id}` (see `nodes/mcp.rs`),
-//! `GET`/`POST /api/integrations` (see
-//! `integrations/api.rs`), `GET`/`POST /api/vault` and `/api/vault/requests`
-//! (both require HTTPS for public clients; see `vault.rs`),
-//! `GET`/`POST /api/asking` (see
-//! `ai/tools/asking.rs`), `GET`/`POST /api/ai/asking` (see
-//! `ai/tools/asking/preferences.rs`), `GET`/`POST /api/channels` (see
-//! `channels/api.rs`), webhook deliveries on `POST /hooks/{id}` (see
-//! `channels/webhook.rs`), the MCP endpoint for outside apps `POST /mcp`
-//! with its `/.well-known/oauth-*` metadata, `POST /oauth/register`,
-//! `GET /oauth/authorize`, `POST /oauth/token`, `POST /api/connect`, and
-//! `POST /api/connect/consent` (see `connect.rs`), the node link
-//! `GET /node` (see [`crate::nodes`]), and, when the web UI is loaded, `GET /`,
-//! the app's page addresses under `/chats` and `/settings`, and
-//! `GET /assets/{name}` (see [`crate::web`]). Every HTTP response
-//! carries restrictive security headers and no CORS headers, so browsers
-//! keep the default same-origin policy; only the UI responses set their own
-//! `Cache-Control` and content security policy. Only the JSON `POST` routes,
-//! webhook deliveries (bounded by `channels::webhook::MAX_BYTES`), the
-//! form of `/oauth/token`, and the picture of `POST /api/chat/images`
-//! (bounded by `images::MAX_BYTES`) included, accept a request body, bounded by
-//! [`MAX_JSON_BYTES`] except for `/api/documents`, bounded by [`MAX_DOCUMENT_BYTES`],
-//! `/api/chat/files`, bounded by `files::MAX_BODY`,
-//! `/api/bots/profile`, bounded by [`MAX_BOT_PROFILE_BYTES`],
-//! `/api/bots/import`, bounded by [`MAX_BOT_IMPORT_BYTES`],
-//! `/api/manage`, bounded by [`MAX_MANAGE_BYTES`],
-//! `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
-//! `/api/ai/dreams` and `/api/skills`, bounded by [`MAX_IDEA_BYTES`],
-//! `/api/schedules`, bounded by [`MAX_SCHEDULE_BYTES`],
-//! `/api/nodes/{id}/scopes`, bounded by [`MAX_NODE_GRANT_BYTES`],
-//! `/api/nodes/{id}/bot-import`, bounded by [`MAX_NODE_IMPORT_BYTES`],
-//! `/api/chat/tree`, bounded by [`MAX_TREE_BYTES`], `/api/chat/archived`,
-//! bounded by `chat::archived::MAX_BYTES`, `/api/notifications`
-//! and `/api/notifications/web`,
-//! bounded by [`MAX_NOTIFICATIONS_BYTES`], `/api/inbox`, bounded by
-//! `inbox::MAX_BYTES`, `/api/mcp`, bounded by
-//! [`MAX_MCP_BYTES`], `/api/mcp/oauth` and its callback, bounded by
-//! [`MAX_MCP_OAUTH_BYTES`], `/api/integrations`, bounded by
-//! [`MAX_INTEGRATIONS_BYTES`], `/api/vault` and `/api/vault/requests`, bounded
-//! by `vault::MAX_BYTES`, `/api/asking`, bounded by
-//! `ai::tools::asking::MAX_BYTES`, `/api/channels`, bounded by
-//! [`MAX_CHANNELS_BYTES`], `/api/people` and `/api/people/exchange`, bounded
-//! by [`MAX_PEOPLE_BYTES`], `/api/federation` and `/api/federation/exchange`,
-//! bounded by `federation::settings::MAX_BYTES` and `federation::MAX_BYTES`,
-//! `/api/accounts` and `/api/social`, bounded by
-//! [`MAX_ACCOUNTS_BYTES`] and [`MAX_SOCIAL_BYTES`], `/mcp` and `/api/connect`, bounded by
-//! [`MAX_CONNECT_BYTES`], and `/oauth/register` and `/oauth/token`, bounded
-//! by [`MAX_OAUTH_BYTES`]. Routes take no query string (credentials never
-//! travel in URLs), except `GET /api/usage`, whose query names a time zone, a
-//! period, and lists, `GET /api/jobs`, whose query names a chat,
-//! `GET /api/bot-waits`, whose query selects a sender chat and page,
-//! `GET /api/bot-waits/{job_id}/reply`, whose query selects a sender chat and
-//! reply byte offset, and two that OAuth requires. No query is ever logged.
-//! The two of OAuth are the redirect target, whose one-time `state` and
-//! authorization code arrive in its query, and `/oauth/authorize`, whose
-//! query holds an outside app's sign-in request. A page of the web UI takes
-//! none either, except the bots of a new chat (see [`crate::web`]), and
-//! redirects to its address without anything else in the query. The API,
-//! OAuth, MCP, and socket routes and the redirect target refuse browser
-//! requests whose `Origin` is not the engine's own; the node link, room
-//! and federation exchanges and webhook deliveries refuse every request that carries an
-//! `Origin`, since none comes from a browser. Handling is bounded by
-//! [`REQUEST_TIMEOUT`], except for the OAuth start and redirect target,
-//! which wait for an authorization server, bounded by
-//! [`MCP_OAUTH_TIMEOUT`], `POST /api/integrations`, which waits for an
-//! integration provider, bounded by [`INTEGRATIONS_TIMEOUT`],
-//! `POST /api/channels`, which waits for a chat platform, bounded by
-//! [`CHANNELS_TIMEOUT`], `POST /api/pair`, which can provision a
-//! workspace, bounded by [`ACCOUNTS_TIMEOUT`], the two import routes,
-//! bounded by [`BOT_IMPORT_TIMEOUT`] and [`NODE_IMPORT_TIMEOUT`],
-//! `POST /api/people`, which can wait for AI and the
-//! room host, bounded by [`PEOPLE_TIMEOUT`], `POST /api/chat/tree`, whose Organize waits for
-//! the helper AI, bounded by [`TREE_TIMEOUT`], `POST /api/manage`, which may
-//! run any of these, bounded by [`MANAGE_TIMEOUT`], `POST /mcp`, bounded
-//! by [`CONNECT_TIMEOUT`], `POST /api/vault/requests`, which can wait for
-//! password managers, bounded by [`SECRET_REQUESTS_TIMEOUT`],
-//! `POST /api/vault`, which can wait for a password manager to list a whole
-//! vault, bounded by [`VAULT_TIMEOUT`], and
-//! `POST /api/chat/images` and `POST /api/chat/files`, whose upload can take
-//! long on a slow network, bounded by [`IMAGE_TIMEOUT`] and [`FILE_TIMEOUT`].
-//! A request over its bound is answered `503` and logged as one warning with
-//! the bound alone.
+//! Paired app operations use `/rpc`; interactive media uses `/rpc/media`.
+//! HTTP remains only for readiness, pairing and version bootstrap, peer
+//! exchanges, external OAuth/MCP/webhooks and the web application's documents.
+//! Every response receives restrictive security headers. Browser-facing
+//! entry points enforce same-origin requests; machine entry points refuse
+//! browser origins. Request limits use only the admitted client address,
+//! never untrusted forwarding headers.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -147,16 +14,14 @@ use std::time::{Duration, Instant};
 use crate::db::PgPool;
 use axum::Router;
 use axum::extract::{MatchedPath, Request, State};
-use axum::handler::Handler;
 use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use axum::http::{Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use croffle_proto::MAX_CHAT_TEXT_BYTES;
-use futures_util::future::BoxFuture;
 
-use crate::accounts::{self, Accounts, Registry};
+use crate::accounts::{Accounts, Registry};
 use crate::ai::{self, Ai};
 use crate::auth::Auth;
 use crate::channels::{self, Channels};
@@ -169,60 +34,57 @@ use crate::notifications::Notifications;
 use crate::telemetry::Telemetry;
 use crate::web::{self, WebAssets};
 use crate::{
-    Fault, api, browser, chat, connect, db, documents, federation, files, images, inbox,
-    integrations, mcp, nodes, notifications, people, screenshots, socket, telemetry, usage, vault,
-    viewer,
+    Fault, api, chat, connect, db, federation, integrations, mcp, nodes, people, vault, viewer,
 };
 
 /// Longest accepted request target (path plus query), in bytes.
 pub const MAX_URI_LEN: usize = 2048;
-/// Largest accepted JSON request body, in bytes.
+/// Default domain input limit and pairing HTTP body limit, in bytes.
 pub const MAX_JSON_BYTES: usize = 1024;
-/// Largest JSON body of `POST /api/documents`, in bytes.
+/// Largest Documents domain input, in bytes.
 pub const MAX_DOCUMENT_BYTES: usize = 128 * 1024;
-/// `POST /api/bots/profile`: even fully escaped, a 64 KiB SOUL and a
+/// BotProfile: even fully escaped, a 64 KiB SOUL and a
 /// base64-encoded 32 KiB photo fit alongside the name, bio and envelope.
 pub const MAX_BOT_PROFILE_BYTES: usize = 648 * 1024;
-/// Largest JSON body of `POST /api/bots/import` with chats or notes, in bytes.
+/// Largest BotImport domain input with chats or notes, in bytes.
 pub const MAX_BOT_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 /// Imports of only personality, memory and skills retain their smaller bound.
 pub(crate) const MAX_BOT_PROFILE_IMPORT_BYTES: usize = 1024 * 1024;
 /// The selected folder and optional file path of a node preview.
 pub(crate) const MAX_NODE_IMPORT_BYTES: usize = 8 * 1024;
-/// Largest accepted JSON request body of `POST /api/ai/settings`, in bytes:
+/// Largest AiSettingsSet domain input, in bytes:
 /// a bot's largest AI order ([`MAX_STEPS`](crate::settings::MAX_STEPS)
 /// steps of the longest provider, account IDs, models, and efforts, all in
 /// Fast mode) fits.
 pub const MAX_AI_SETTINGS_BYTES: usize = 128 * 1024;
-/// Largest `POST /api/ai/dreams` or `POST /api/skills` body, including an
+/// Largest AiDreamsChange or Skills domain input, including an
 /// escaped skill draft.
 pub const MAX_IDEA_BYTES: usize = 64 * 1024;
-/// Largest JSON body of `/api/schedules`, in bytes: a schedule's text of 2048
+/// Largest SchedulesChange domain input, in bytes: a schedule's text of 2048
 /// bytes, however it is escaped, and 1 KiB for the rest.
 pub const MAX_SCHEDULE_BYTES: usize = 6 * 2048 + 1024;
-/// Largest accepted JSON request body of `POST /api/chat/tree`, in bytes:
+/// Largest ChatTreeChange domain input, in bytes:
 /// a group chat of the most members with the longest IDs and title fits.
 pub const MAX_TREE_BYTES: usize = 4 * 1024;
-/// Largest `POST /api/nodes/{id}/scopes` body, including two lists of up to
+/// Largest NodeSetScopes domain input, including two lists of up to
 /// 128 bot IDs each (the proposed grant and the one the device reviewed).
 pub const MAX_NODE_GRANT_BYTES: usize = 8 * 1024;
 /// Largest accepted notification registration body in bytes, for either
 /// a gateway send token or a Web Push subscription.
 pub const MAX_NOTIFICATIONS_BYTES: usize = 8 * 1024;
-/// Largest accepted JSON request body of `POST /api/mcp`, in bytes: an
+/// Largest McpChange domain input, in bytes: an
 /// added server with the longest name and URL, even fully escaped, and the
 /// most bots of the longest IDs fits.
 pub const MAX_MCP_BYTES: usize = 16 * 1024;
-/// Largest accepted JSON request body of `POST /api/mcp/oauth` and `POST
-/// /api/mcp/oauth/callback`, in bytes: a start with a long client ID and
+/// Largest MCP OAuth domain input, in bytes: a start with a long client ID and
 /// scope fits, and so does a query as long as the redirect target takes
 /// ([`MAX_URI_LEN`]).
 pub const MAX_MCP_OAUTH_BYTES: usize = 4 * 1024;
-/// Largest accepted JSON request body of `POST /api/integrations`, in
+/// Largest IntegrationsChange domain input, in
 /// bytes: the longest label, even fully escaped, with the most bots of the
 /// longest IDs fits.
 pub const MAX_INTEGRATIONS_BYTES: usize = 8 * 1024;
-/// Largest accepted JSON request body of `POST /api/channels`, in bytes:
+/// Largest ChannelsChange domain input, in bytes:
 /// the largest stored configuration fits twice.
 pub const MAX_CHANNELS_BYTES: usize = 128 * 1024;
 /// A shared room request, including an owner's fully escaped reply and rule.
@@ -231,11 +93,11 @@ pub const MAX_PEOPLE_BYTES: usize = 64 * 1024;
 pub const MAX_ACCOUNTS_BYTES: usize = 128 * 1024;
 /// A sharing update with escaped rules for every one of 64 bots.
 pub const MAX_SOCIAL_BYTES: usize = 544 * 1024;
-/// Largest accepted JSON request body of `POST /api/manage`, in bytes: two
+/// Largest Manage domain input, in bytes: two
 /// of the longest secrets a channel takes, even fully escaped, fit.
 pub const MAX_MANAGE_BYTES: usize = 64 * 1024;
-/// Largest accepted JSON request body of `POST /mcp` and `POST
-/// /api/connect`, in bytes: the longest chat text, even fully escaped, fits.
+/// Largest external MCP body and ConnectedApps domain input, in bytes:
+/// the longest chat text, even fully escaped, fits.
 pub const MAX_CONNECT_BYTES: usize = 128 * 1024;
 const _: () = assert!(MAX_CONNECT_BYTES > 6 * MAX_CHAT_TEXT_BYTES + 1024);
 /// Largest accepted request body of `POST /oauth/register` and `POST
@@ -249,28 +111,28 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Accepting a member invitation can create and migrate a PostgreSQL database.
 pub const ACCOUNTS_TIMEOUT: Duration = Duration::from_secs(60);
 /// Receive the reviewed history, check pictures and commit the import.
-const BOT_IMPORT_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const BOT_IMPORT_TIMEOUT: Duration = Duration::from_secs(120);
 /// A node preview can transfer a database in chunks over the node link.
-const NODE_IMPORT_TIMEOUT: Duration = Duration::from_secs(180);
-/// Upper bound for `POST /api/mcp/oauth` and its redirect target, which
+pub(crate) const NODE_IMPORT_TIMEOUT: Duration = Duration::from_secs(180);
+/// Upper bound for MCP OAuth operations and the redirect target, which
 /// contact an MCP server's authorization server.
 pub const MCP_OAUTH_TIMEOUT: Duration = Duration::from_secs(60);
-/// Upper bound for `POST /api/integrations`, which contacts an integration
+/// Upper bound for IntegrationsChange, which contacts an integration
 /// provider.
 pub const INTEGRATIONS_TIMEOUT: Duration = Duration::from_secs(60);
-/// Upper bound for `POST /api/channels`, which checks new secrets with the
+/// Upper bound for ChannelsChange, which checks new secrets with the
 /// chat platform.
 pub const CHANNELS_TIMEOUT: Duration = Duration::from_secs(60);
 /// One shared room AI call plus database and host requests.
 pub const PEOPLE_TIMEOUT: Duration = people::AI_TIMEOUT.saturating_add(Duration::from_secs(30));
-/// Upper bound for `POST /api/chat/tree`: Organize waits for one helper run
+/// Upper bound for ChatTreeChange: Organize waits for one helper run
 /// ([`Ai::assist`]) besides its own work.
 pub const TREE_TIMEOUT: Duration = ai::assist::DEADLINE.saturating_add(REQUEST_TIMEOUT);
-/// Upper bound for `POST /api/chat/rewind`, which waits for a running reply to
-/// stop, and `POST /api/chat/fork`, which may copy a long chat.
+/// Upper bound for ChatRewind, which waits for a running reply to stop,
+/// and ChatFork, which may copy a long chat.
 pub const BRANCH_TIMEOUT: Duration = chat::rewind::STOP_WAIT.saturating_add(REQUEST_TIMEOUT);
-/// Upper bound for `POST /api/manage`, which runs one approved request
-/// within its own route's bound, at most [`TREE_TIMEOUT`], besides its own
+/// Upper bound for Manage, which runs one approved request
+/// within its own domain bound, at most [`TREE_TIMEOUT`], besides its own
 /// work.
 pub const MANAGE_TIMEOUT: Duration = TREE_TIMEOUT.saturating_add(REQUEST_TIMEOUT);
 const _: () = assert!(
@@ -281,21 +143,21 @@ const _: () = assert!(
 /// Upper bound for `POST /mcp`, whose `ask` tool waits for one chat turn
 /// besides its own work. The turn goes on when the request ends.
 pub const CONNECT_TIMEOUT: Duration = connect::ASK_TIMEOUT.saturating_add(REQUEST_TIMEOUT);
-/// Upper bound for `POST /api/vault/requests`: finding a login takes up to
+/// Upper bound for VaultRequestsChange: finding a login takes up to
 /// two password manager lookups of 15 seconds, one after the other, besides
 /// its own work.
 pub const SECRET_REQUESTS_TIMEOUT: Duration =
     Duration::from_secs(30).saturating_add(REQUEST_TIMEOUT);
-/// Upper bound for `POST /api/vault`: listing the items of a vault takes a
+/// Upper bound for VaultChange: listing the items of a vault takes a
 /// password manager up to 60 seconds, and a node may add its share, besides
 /// the request's own work.
 pub const VAULT_TIMEOUT: Duration = Duration::from_secs(60)
     .saturating_add(vault::providers::LINK)
     .saturating_add(REQUEST_TIMEOUT);
-/// Upper bound for `POST /api/chat/images`: the largest picture arrives in
+/// Upper bound for ImageUpload: the largest picture arrives in
 /// time at 1 Mbit/s.
 pub const IMAGE_TIMEOUT: Duration = Duration::from_secs(60);
-/// Upper bound for `POST /api/chat/files`: the largest body arrives in time
+/// Upper bound for a credited file upload: the largest body arrives in time
 /// at 1 Mbit/s.
 pub const FILE_TIMEOUT: Duration = Duration::from_secs(180);
 /// Upper bound for the database round trip of a readiness check.
@@ -311,50 +173,7 @@ const SECURITY_HEADERS: [(HeaderName, &str); 4] = [
     (header::REFERRER_POLICY, "no-referrer"),
 ];
 
-/// Routes that accept a JSON body with `POST`, besides
-/// `/api/nodes/{id}/scopes`, `/api/nodes/{id}/name`, `/api/nodes/{id}/bot-import`, and
-/// `/api/devices/{id}/revoke`.
-const JSON_ROUTES: &[&str] = &[
-    "/api/pair",
-    "/api/bots",
-    "/api/bots/delete",
-    "/api/nodes/pair",
-    "/api/nodes/linked",
-    "/api/telemetry",
-    "/api/telemetry/report",
-    "/api/notifications/preview",
-    "/api/notifications/security",
-    "/api/inbox/alerts",
-    "/api/ai/accounts",
-    "/api/ai/rename",
-    "/api/ai/settings",
-    "/api/ai/helper",
-    "/api/ai/images",
-    "/api/ai/approvals",
-    "/api/ai/learning",
-    "/api/ai/asking",
-    "/api/ai/permissions",
-    "/api/ai/remove",
-    "/api/ai/models",
-    "/api/ai/login",
-    "/api/ai/cancel",
-    "/api/chat/history",
-    "/api/chat/context",
-    "/api/chat/compact",
-    "/api/chat/context/settings",
-    "/api/chat/read",
-    "/api/chat/search",
-    "/api/chat/archived",
-    "/api/chat/quotes",
-    "/api/chat/rewind",
-    "/api/chat/rewind/undo",
-    "/api/chat/fork",
-    "/api/chat/hidden",
-    "/api/chat/auto-organize",
-    "/api/connect/consent",
-];
-
-/// Shared state of the HTTP layer.
+/// Shared state of the HTTP and RPC entry points.
 #[derive(Clone)]
 pub struct AppState {
     // Only the entry state keeps the registry alive, never the states
@@ -366,6 +185,8 @@ pub struct AppState {
     pub(crate) pool: PgPool,
     pub(crate) auth: Auth,
     pub(crate) events: Events,
+    /// Workspace-local resource invalidations shared by all app sessions.
+    pub(crate) changes: crate::rpc::changes::Changes,
     pub(crate) chat: Chat,
     pub(crate) nodes: Hub,
     /// Runs the vendor CLIs of the AI account profiles.
@@ -454,7 +275,8 @@ impl AppState {
         accounts: Accounts,
         drain: chat::Drain,
     ) -> Self {
-        let events = Events::new(pool.clone());
+        let changes = crate::rpc::changes::Changes::default();
+        let events = Events::with_changes(pool.clone(), changes.clone());
         let auth = Auth::for_account(pool.clone(), accounts.clone());
         let chat = Chat::new(pool.clone(), events.clone(), ai.clone(), nodes.clone())
             .with_runtime(auth.clone(), drain);
@@ -465,6 +287,7 @@ impl AppState {
             auth,
             chat,
             events,
+            changes,
             nodes,
             ai,
             logins: ai::login::Logins::default(),
@@ -519,33 +342,6 @@ impl AppState {
     }
 }
 
-/// Bind State before axum extracts it. Only device endpoints use this
-/// adapter: pairing and upgrades select by token and first frame instead.
-/// The selected handler still authenticates the entire key.
-#[derive(Clone)]
-pub(crate) struct Account<H>(H);
-
-pub(crate) fn account<H>(handler: H) -> Account<H> {
-    Account(handler)
-}
-
-impl<H, T> Handler<T, AppState> for Account<H>
-where
-    H: Handler<T, AppState>,
-    T: 'static,
-{
-    type Future = BoxFuture<'static, Response>;
-
-    fn call(self, request: Request, state: AppState) -> Self::Future {
-        Box::pin(async move {
-            match accounts::routing::select(&state, request.headers()).await {
-                Ok(selected) => self.0.call(request, selected.unwrap_or(state)).await,
-                Err(error) => fault(error),
-            }
-        })
-    }
-}
-
 /// Builds the engine's HTTP application.
 pub fn router(state: AppState) -> Router {
     state.register(None);
@@ -556,403 +352,15 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/pair", post(api::pair).fallback(method_not_allowed))
         .route(
-            "/api/accounts",
-            get(account(accounts::api::get))
-                .post(account(accounts::api::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/social",
-            get(account(accounts::social::get))
-                .post(account(accounts::social::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/federation",
-            get(account(federation::settings::get))
-                .post(account(federation::settings::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/bots",
-            get(account(api::bots))
-                .post(account(api::create_bot))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/bots/import",
-            post(account(api::import_bot)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/bots/delete",
-            post(account(api::delete_bot)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/bots/profile",
-            post(account(documents::profile::handle)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/people",
-            get(account(people::get))
-                .post(account(people::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/people/pending",
-            get(account(people::pending)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/nodes",
-            get(account(nodes::list)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/nodes/pair",
-            post(account(api::pair_node)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/nodes/linked",
-            get(account(api::linked_node))
-                .post(account(api::invite_linked_node))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/nodes/{id}/scopes",
-            post(account(nodes::set_scopes)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/nodes/{id}/name",
-            post(account(nodes::set_name)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/nodes/{id}/bot-import",
-            post(account(nodes::bot_import)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/nodes/{id}/screen",
-            get(viewer::upgrade).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/nodes/{id}/browser/{bot}",
-            get(browser::upgrade_node).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/browser/{bot}",
-            get(browser::upgrade_default).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/sessions/{id}/screenshots",
-            get(screenshots::upgrade).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/mcp/nodes/{id}",
-            get(account(nodes::mcp::catalog)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/devices",
-            get(account(api::devices)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/devices/{id}/revoke",
-            post(account(api::revoke_device)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/history",
-            post(account(api::chat_history)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/context",
-            post(account(ai::compact::api::context)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/compact",
-            post(account(ai::compact::api::compact)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/context/settings",
-            post(account(ai::compact::api::settings)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/read",
-            post(account(chat::read::post)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/search",
-            post(account(chat::search::post)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/archived",
-            post(account(chat::archived::post)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/quotes",
-            post(account(chat::quote::post)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/rewind",
-            post(account(chat::rewind::post)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/rewind/undo",
-            post(account(chat::rewind::undo)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/fork",
-            post(account(chat::fork::post)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/hidden",
-            get(account(chat::hidden::get))
-                .post(account(chat::hidden::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/auto-organize",
-            get(account(chat::auto_organize::get))
-                .post(account(chat::auto_organize::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/images",
-            post(account(images::upload)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/images/{cursor}/{index}",
-            get(account(images::read)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/files",
-            post(account(files::upload)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/files/{cursor}",
-            get(account(files::list)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/files/{cursor}/{index}",
-            get(account(files::read)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/telemetry",
-            get(account(telemetry::get))
-                .post(account(telemetry::set))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/telemetry/report",
-            post(account(telemetry::report)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/inbox",
-            get(account(inbox::get))
-                .post(account(inbox::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/inbox/alerts",
-            get(account(notifications::policy::get))
-                .post(account(notifications::policy::set))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/notifications",
-            get(account(notifications::get))
-                .post(account(notifications::set))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/notifications/security",
-            get(account(notifications::security::get))
-                .post(account(notifications::security::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/notifications/web",
-            get(account(notifications::get_web))
-                .post(account(notifications::set_web))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/notifications/binding",
-            get(account(notifications::live::binding)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/notifications/preview",
-            post(account(notifications::live::preview)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai",
-            get(account(ai::data::list)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/accounts",
-            post(account(ai::data::create)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/rename",
-            post(account(ai::data::rename)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/settings",
-            post(account(ai::data::settings)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/helper",
-            get(account(ai::data::get_helper))
-                .post(account(ai::data::set_helper))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/images",
-            get(account(ai::data::images))
-                .post(account(ai::data::set_images))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/approvals",
-            get(account(ai::data::approvals))
-                .post(account(ai::data::set_approvals))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/learning",
-            get(account(ai::data::learning))
-                .post(account(ai::data::set_learning))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/dreams",
-            get(account(ai::data::dreams))
-                .post(account(ai::data::ideas::handle))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/permissions",
-            get(account(ai::data::permissions))
-                .post(account(ai::data::set_permissions))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/asking",
-            get(account(ai::tools::asking::preferences::get))
-                .post(account(ai::tools::asking::preferences::set))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/remove",
-            post(account(ai::data::remove)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/models",
-            post(account(ai::catalog::handle)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/login",
-            post(account(ai::login::handle)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/ai/cancel",
-            post(account(chat::cancel)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/chat/tree",
-            get(account(chat::tree::get))
-                .post(account(chat::tree::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/jobs/{id}",
-            get(account(chat::job::api::get_one)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/jobs/{id}/stop",
-            post(account(chat::job::api::post_stop)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/schedules",
-            get(account(ai::tools::schedule::get))
-                .post(account(ai::tools::schedule::handle))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/skills",
-            post(account(ai::tools::skill::device::handle)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/manage",
-            post(account(ai::tools::manage::handle)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/documents",
-            post(account(documents::handle)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/mcp",
-            get(account(mcp::get))
-                .post(account(mcp::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/mcp/oauth",
-            get(account(mcp::oauth::get))
-                .post(account(mcp::oauth::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/integrations",
-            get(account(integrations::api::get))
-                .post(account(integrations::api::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/vault",
-            get(account(vault::get))
-                .post(account(vault::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/vault/requests",
-            get(account(ai::tools::secret_input::get))
-                .post(account(ai::tools::secret_input::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/asking",
-            get(account(ai::tools::asking::get))
-                .post(account(ai::tools::asking::post))
-                .fallback(method_not_allowed),
-        )
-        .route(
-            "/api/channels",
-            get(account(channels::api::get))
-                .post(account(channels::api::post))
-                .fallback(method_not_allowed),
-        )
-        .route("/ws", get(socket::upgrade).fallback(method_not_allowed))
-        .route(
             "/rpc",
             get(crate::rpc::upgrade).fallback(method_not_allowed),
         )
+        .route(
+            "/rpc/media",
+            get(viewer::upgrade).fallback(method_not_allowed),
+        )
         .merge(connect::routes())
         .route_layer(middleware::from_fn(guard));
-    // Take a query, which `guard` refuses.
-    let queried = Router::new()
-        .route(
-            "/api/usage",
-            get(account(usage::api::get)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/jobs",
-            get(account(chat::job::api::get)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/bot-waits",
-            get(account(chat::waits::get)).fallback(method_not_allowed),
-        )
-        .route(
-            "/api/bot-waits/{job_id}/reply",
-            get(account(chat::waits::get_reply)).fallback(method_not_allowed),
-        )
-        .route_layer(middleware::from_fn(origin_guard));
     let machines = Router::new()
         .route("/node", get(nodes::upgrade).fallback(method_not_allowed))
         .route(
@@ -976,7 +384,6 @@ pub fn router(state: AppState) -> Router {
             mcp::oauth::CALLBACK_PATH,
             get(mcp::oauth::callback)
                 .head(method_not_allowed)
-                .post(account(mcp::oauth::native_callback))
                 .fallback(method_not_allowed),
         )
         .route(
@@ -990,7 +397,6 @@ pub fn router(state: AppState) -> Router {
         // Takes a query; the handler checks the origin.
         .route(connect::AUTHORIZE_PATH, connect::authorize())
         .merge(guarded)
-        .merge(queried)
         .merge(machines);
     if let Some(web) = state.web.clone() {
         for route in web::PAGE_ROUTES {
@@ -1012,7 +418,7 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Checks shared by the API and socket routes: no query string, and
+/// Checks shared by bootstrap, external protocols and RPC: no query, and
 /// [`origin_guard`].
 async fn guard(request: Request, next: Next) -> Response {
     if request.uri().query().is_some() {
@@ -1026,11 +432,7 @@ async fn origin_guard(request: Request, next: Next) -> Response {
     let same = request
         .extensions()
         .get::<ClientAddr>()
-        .is_some_and(|client| {
-            same_origin(request.headers(), client)
-                && (!request.uri().path().starts_with("/api/vault")
-                    || vault_transport(request.headers(), client))
-        });
+        .is_some_and(|client| same_origin(request.headers(), client));
     if !same {
         return fault(Fault::Forbidden);
     }
@@ -1039,7 +441,7 @@ async fn origin_guard(request: Request, next: Next) -> Response {
 
 /// Only the admitted client address can qualify for plain HTTP, never
 /// the Host. Require a valid Host even when the client omits Origin.
-fn vault_transport(headers: &HeaderMap, client: &ClientAddr) -> bool {
+pub(crate) fn vault_transport(headers: &HeaderMap, client: &ClientAddr) -> bool {
     (client.https() || client.is_local()) && requested(headers, client).is_some()
 }
 
@@ -1188,9 +590,10 @@ pub(crate) fn json(status: StatusCode, body: impl Into<axum::body::Body>) -> Res
         .into_response()
 }
 
-/// Rejects oversized targets and request bodies (except on the `POST`
-/// routes that read at most their [`body_limit`]), bounds handling time,
-/// and adds the security headers to every response.
+/// Rejects oversized targets and bodies of registered routes (except the
+/// `POST` exceptions bounded by [`body_limit`]), bounds handling time, and
+/// adds security headers to every response. Unmatched requests reach the
+/// fixed 404 fallback without reading their body.
 async fn harden(request: Request, next: Next) -> Response {
     let max_uri = if request.uri().path() == connect::AUTHORIZE_PATH {
         MAX_AUTHORIZE_URI_LEN
@@ -1203,7 +606,10 @@ async fn harden(request: Request, next: Next) -> Response {
         .is_some_and(|target| target.as_str().len() > max_uri)
     {
         json(StatusCode::URI_TOO_LONG, r#"{"error":"uri_too_long"}"#)
-    } else if declares_body(&request) && !accepts_body(&request) {
+    } else if request.extensions().get::<MatchedPath>().is_some()
+        && declares_body(&request)
+        && !accepts_body(&request)
+    {
         json(
             StatusCode::PAYLOAD_TOO_LARGE,
             r#"{"error":"payload_too_large"}"#,
@@ -1221,59 +627,16 @@ async fn harden(request: Request, next: Next) -> Response {
     response
 }
 
-/// [`MCP_OAUTH_TIMEOUT`] for the routes that wait for an authorization
-/// server, [`INTEGRATIONS_TIMEOUT`] for the one that waits for an
-/// integration provider, [`CHANNELS_TIMEOUT`] for the one that waits for a
-/// chat platform, [`ACCOUNTS_TIMEOUT`] for account provisioning,
-/// [`BOT_IMPORT_TIMEOUT`] for importing reviewed data and
-/// [`NODE_IMPORT_TIMEOUT`] for node previews,
-/// [`PEOPLE_TIMEOUT`] for shared room changes,
-/// [`TREE_TIMEOUT`] for chat tree changes,
-/// [`MANAGE_TIMEOUT`] for approved management requests,
-/// [`CONNECT_TIMEOUT`] for the MCP endpoint, [`SECRET_REQUESTS_TIMEOUT`] for
-/// secure form answers and login searches, [`VAULT_TIMEOUT`] for browsing
-/// and changing Vault, [`IMAGE_TIMEOUT`] for picture uploads,
-/// [`FILE_TIMEOUT`] for those of files, [`REQUEST_TIMEOUT`] for every other
-/// request.
+/// HTTP exceptions retain their protocol-specific deadlines. Paired calls
+/// enforce their domain deadlines inside RPC instead.
 fn time_limit(request: &Request) -> Duration {
     let path = request.uri().path();
-    if (request.method() == Method::POST && path == "/api/mcp/oauth")
-        || (matches!(*request.method(), Method::GET | Method::POST)
-            && path == mcp::oauth::CALLBACK_PATH)
-    {
-        MCP_OAUTH_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/integrations" {
-        INTEGRATIONS_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/channels" {
-        CHANNELS_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/pair" {
-        ACCOUNTS_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/bots/import" {
-        BOT_IMPORT_TIMEOUT
-    } else if request.method() == Method::POST && numbered(path, "/api/nodes/", "/bot-import") {
-        NODE_IMPORT_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/people" {
-        PEOPLE_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/chat/tree" {
-        TREE_TIMEOUT
-    } else if request.method() == Method::POST
-        && matches!(path, "/api/chat/rewind" | "/api/chat/fork")
-    {
-        BRANCH_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/manage" {
-        MANAGE_TIMEOUT
-    } else if request.method() == Method::POST && path == connect::MCP_PATH {
-        CONNECT_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/vault/requests" {
-        SECRET_REQUESTS_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/vault" {
-        VAULT_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/chat/images" {
-        IMAGE_TIMEOUT
-    } else if request.method() == Method::POST && path == "/api/chat/files" {
-        FILE_TIMEOUT
-    } else {
-        REQUEST_TIMEOUT
+    match (request.method(), path) {
+        (&Method::GET, mcp::oauth::CALLBACK_PATH) => MCP_OAUTH_TIMEOUT,
+        (&Method::POST, "/api/pair") => ACCOUNTS_TIMEOUT,
+        (&Method::POST, "/api/people/exchange") => PEOPLE_TIMEOUT,
+        (&Method::POST, connect::MCP_PATH) => CONNECT_TIMEOUT,
+        _ => REQUEST_TIMEOUT,
     }
 }
 
@@ -1319,81 +682,17 @@ fn accepts_body(request: &Request) -> bool {
         })
 }
 
-fn numbered(path: &str, prefix: &str, suffix: &str) -> bool {
-    path.strip_prefix(prefix)
-        .and_then(|rest| rest.strip_suffix(suffix))
-        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-}
-
 /// Largest body the `POST` route `path` takes, or `None` for a route that
 /// takes no body.
 fn body_limit(path: &str) -> Option<usize> {
-    if path == "/api/documents" {
-        Some(MAX_DOCUMENT_BYTES)
-    } else if path == "/api/bots/profile" {
-        Some(MAX_BOT_PROFILE_BYTES)
-    } else if path == "/api/bots/import" {
-        Some(MAX_BOT_IMPORT_BYTES)
-    } else if path == "/api/manage" {
-        Some(MAX_MANAGE_BYTES)
-    } else if path == "/api/ai/settings" {
-        Some(MAX_AI_SETTINGS_BYTES)
-    } else if matches!(path, "/api/ai/dreams" | "/api/skills") {
-        Some(MAX_IDEA_BYTES)
-    } else if path == "/api/schedules" {
-        Some(MAX_SCHEDULE_BYTES)
-    } else if path == "/api/chat/tree" {
-        Some(MAX_TREE_BYTES)
-    } else if path == "/api/chat/archived" {
-        Some(chat::archived::MAX_BYTES)
-    } else if path == "/api/inbox" {
-        Some(inbox::MAX_BYTES)
-    } else if matches!(path, "/api/notifications" | "/api/notifications/web") {
-        Some(MAX_NOTIFICATIONS_BYTES)
-    } else if path == "/api/chat/images" {
-        Some(images::MAX_BYTES)
-    } else if path == "/api/chat/files" {
-        Some(files::MAX_BODY)
-    } else if path == "/api/mcp" {
-        Some(MAX_MCP_BYTES)
-    } else if path == "/api/mcp/oauth" || path == mcp::oauth::CALLBACK_PATH {
-        Some(MAX_MCP_OAUTH_BYTES)
-    } else if path == "/api/integrations" {
-        Some(MAX_INTEGRATIONS_BYTES)
-    } else if matches!(path, "/api/vault" | "/api/vault/requests") {
-        Some(vault::MAX_BYTES)
-    } else if path == "/api/asking" {
-        Some(ai::tools::asking::MAX_BYTES)
-    } else if path == "/api/channels" {
-        Some(MAX_CHANNELS_BYTES)
-    } else if path == "/api/accounts" {
-        Some(MAX_ACCOUNTS_BYTES)
-    } else if path == "/api/social" {
-        Some(MAX_SOCIAL_BYTES)
-    } else if path == "/api/federation" {
-        Some(federation::settings::MAX_BYTES)
-    } else if path == federation::EXCHANGE {
-        Some(federation::MAX_BYTES)
-    } else if matches!(path, "/api/people" | "/api/people/exchange") {
-        Some(MAX_PEOPLE_BYTES)
-    } else if path == connect::MCP_PATH || path == "/api/connect" {
-        Some(MAX_CONNECT_BYTES)
-    } else if path == "/oauth/register" || path == "/oauth/token" {
-        Some(MAX_OAUTH_BYTES)
-    } else if ingress::is_hook(path) {
-        Some(channels::webhook::MAX_BYTES)
-    } else if numbered(path, "/api/nodes/", "/scopes") {
-        Some(MAX_NODE_GRANT_BYTES)
-    } else if numbered(path, "/api/nodes/", "/bot-import") {
-        Some(MAX_NODE_IMPORT_BYTES)
-    } else if JSON_ROUTES.contains(&path)
-        || numbered(path, "/api/nodes/", "/name")
-        || numbered(path, "/api/devices/", "/revoke")
-        || numbered(path, "/api/jobs/", "/stop")
-    {
-        Some(MAX_JSON_BYTES)
-    } else {
-        None
+    match path {
+        "/api/pair" => Some(MAX_JSON_BYTES),
+        "/api/people/exchange" => Some(MAX_PEOPLE_BYTES),
+        federation::EXCHANGE => Some(federation::MAX_BYTES),
+        connect::MCP_PATH => Some(MAX_CONNECT_BYTES),
+        "/oauth/register" | "/oauth/token" => Some(MAX_OAUTH_BYTES),
+        _ if ingress::is_hook(path) => Some(channels::webhook::MAX_BYTES),
+        _ => None,
     }
 }
 
@@ -1602,29 +901,31 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_list_of_a_vaults_items_is_not_cut_off() {
+    fn http_exceptions_keep_their_deadlines() {
         let limit = |method: Method, path: &str| {
             let request = Request::builder()
                 .method(method)
                 .uri(path)
                 .body(axum::body::Body::empty())
-                .expect("test request is well formed");
+                .expect("well formed request");
             time_limit(&request)
         };
-        let items = croffle_provider::Browse::Items {
-            vault: String::new(),
-        };
-        let slowest = items.limit() + vault::providers::LINK;
-        assert!(limit(Method::POST, "/api/vault") >= slowest + REQUEST_TIMEOUT);
-        assert_eq!(limit(Method::GET, "/api/vault"), REQUEST_TIMEOUT);
+        assert_eq!(limit(Method::POST, "/api/pair"), ACCOUNTS_TIMEOUT);
+        assert_eq!(limit(Method::POST, "/api/people/exchange"), PEOPLE_TIMEOUT);
+        assert_eq!(limit(Method::POST, "/mcp"), CONNECT_TIMEOUT);
         assert_eq!(
-            limit(Method::POST, "/api/vault/requests"),
-            SECRET_REQUESTS_TIMEOUT
+            limit(Method::GET, mcp::oauth::CALLBACK_PATH),
+            MCP_OAUTH_TIMEOUT
+        );
+        assert_eq!(limit(Method::POST, "/rpc"), REQUEST_TIMEOUT);
+        assert_eq!(
+            limit(Method::POST, mcp::oauth::CALLBACK_PATH),
+            REQUEST_TIMEOUT
         );
     }
 
     #[test]
-    fn only_json_routes_accept_bounded_bodies() {
+    fn only_remaining_http_exceptions_accept_bounded_bodies() {
         let req = |method: Method, uri: &str, length: Option<&str>| {
             let mut builder = Request::builder().method(method).uri(uri);
             if let Some(length) = length {
@@ -1632,162 +933,13 @@ mod tests {
             }
             builder
                 .body(axum::body::Body::empty())
-                .expect("test request is well formed")
+                .expect("well formed request")
         };
-        assert!(accepts_body(&req(Method::POST, "/api/pair", Some("1024"))));
-        assert!(accepts_body(&req(
-            Method::POST,
-            "/api/nodes/pair",
-            Some("2")
-        )));
-        assert!(!accepts_body(&req(
-            Method::GET,
-            "/api/nodes/pair",
-            Some("2")
-        )));
-        assert!(!accepts_body(&req(
-            Method::POST,
-            "/api/nodes/pair/",
-            Some("2")
-        )));
-        assert!(accepts_body(&req(Method::POST, "/api/bots", None)));
-        assert!(accepts_body(&req(
-            Method::POST,
-            "/api/bots/delete",
-            Some("1024")
-        )));
-        assert!(!accepts_body(&req(
-            Method::POST,
-            "/api/bots/delete",
-            Some("1025")
-        )));
-        assert!(!accepts_body(&req(Method::POST, "/api/pair", Some("1025"))));
-        assert!(!accepts_body(&req(Method::POST, "/api/pair", Some("+1"))));
-        assert!(!accepts_body(&req(Method::GET, "/api/bots", Some("1"))));
-        assert!(!accepts_body(&req(Method::POST, "/healthz", Some("1"))));
-        assert!(!accepts_body(&req(Method::POST, "/api/pair/", Some("1"))));
-        let documents = MAX_DOCUMENT_BYTES.to_string();
-        let over = (MAX_DOCUMENT_BYTES + 1).to_string();
-        assert!(accepts_body(&req(
-            Method::POST,
-            "/api/documents",
-            Some(&documents)
-        )));
-        assert!(!accepts_body(&req(
-            Method::POST,
-            "/api/documents",
-            Some(&over)
-        )));
-        assert!(!accepts_body(&req(
-            Method::GET,
-            "/api/documents",
-            Some("1")
-        )));
-        assert!(!accepts_body(&req(
-            Method::POST,
-            "/api/documents/",
-            Some("1")
-        )));
-        assert!(!accepts_body(&req(Method::POST, "/api/bots", Some("1025"))));
-        assert!(accepts_body(&req(
-            Method::POST,
-            "/api/bots/profile",
-            Some(&MAX_BOT_PROFILE_BYTES.to_string())
-        )));
-        assert!(!accepts_body(&req(
-            Method::POST,
-            "/api/bots/profile",
-            Some(&(MAX_BOT_PROFILE_BYTES + 1).to_string())
-        )));
-        let settings = MAX_AI_SETTINGS_BYTES.to_string();
-        let over = (MAX_AI_SETTINGS_BYTES + 1).to_string();
-        assert!(accepts_body(&req(
-            Method::POST,
-            "/api/ai/settings",
-            Some(&settings)
-        )));
-        assert!(!accepts_body(&req(
-            Method::POST,
-            "/api/ai/settings",
-            Some(&over)
-        )));
-        assert!(!accepts_body(&req(
-            Method::GET,
-            "/api/ai/settings",
-            Some("1")
-        )));
-        let tree = MAX_TREE_BYTES.to_string();
-        let over = (MAX_TREE_BYTES + 1).to_string();
-        assert!(accepts_body(&req(
-            Method::POST,
-            "/api/chat/tree",
-            Some(&tree)
-        )));
-        assert!(!accepts_body(&req(
-            Method::POST,
-            "/api/chat/tree",
-            Some(&over)
-        )));
-        assert!(!accepts_body(&req(
-            Method::GET,
-            "/api/chat/tree",
-            Some("1")
-        )));
-        let mcp = MAX_MCP_BYTES.to_string();
-        let over = (MAX_MCP_BYTES + 1).to_string();
-        assert!(accepts_body(&req(Method::POST, "/api/mcp", Some(&mcp))));
-        assert!(!accepts_body(&req(Method::POST, "/api/mcp", Some(&over))));
-        assert!(!accepts_body(&req(Method::GET, "/api/mcp", Some("1"))));
-        assert!(!accepts_body(&req(Method::POST, "/api/mcp/", Some("1"))));
-        let oauth = MAX_MCP_OAUTH_BYTES.to_string();
-        let over = (MAX_MCP_OAUTH_BYTES + 1).to_string();
-        assert!(accepts_body(&req(
-            Method::POST,
-            "/api/mcp/oauth",
-            Some(&oauth)
-        )));
-        assert!(!accepts_body(&req(
-            Method::POST,
-            "/api/mcp/oauth",
-            Some(&over)
-        )));
         for (path, limit) in [
-            ("/api/ai/dreams", MAX_IDEA_BYTES),
-            ("/api/schedules", MAX_SCHEDULE_BYTES),
-            ("/api/skills", MAX_IDEA_BYTES),
-            ("/api/nodes/12/scopes", MAX_NODE_GRANT_BYTES),
-            ("/api/jobs/12/stop", MAX_JSON_BYTES),
-            ("/api/mcp/oauth/callback", MAX_MCP_OAUTH_BYTES),
-            ("/api/manage", MAX_MANAGE_BYTES),
-            ("/api/inbox", inbox::MAX_BYTES),
-            ("/api/notifications", MAX_NOTIFICATIONS_BYTES),
-            ("/api/notifications/web", MAX_NOTIFICATIONS_BYTES),
-            ("/api/notifications/security", MAX_JSON_BYTES),
-            ("/api/integrations", MAX_INTEGRATIONS_BYTES),
-            ("/api/asking", ai::tools::asking::MAX_BYTES),
-            ("/api/channels", MAX_CHANNELS_BYTES),
-            ("/api/accounts", MAX_ACCOUNTS_BYTES),
-            ("/api/social", MAX_SOCIAL_BYTES),
-            ("/api/federation", federation::settings::MAX_BYTES),
-            ("/api/federation/exchange", federation::MAX_BYTES),
-            ("/api/people", MAX_PEOPLE_BYTES),
+            ("/api/pair", MAX_JSON_BYTES),
             ("/api/people/exchange", MAX_PEOPLE_BYTES),
-            ("/api/chat/context", MAX_JSON_BYTES),
-            ("/api/chat/compact", MAX_JSON_BYTES),
-            ("/api/chat/context/settings", MAX_JSON_BYTES),
-            ("/api/chat/read", MAX_JSON_BYTES),
-            ("/api/chat/search", MAX_JSON_BYTES),
-            ("/api/chat/archived", chat::archived::MAX_BYTES),
-            ("/api/chat/quotes", MAX_JSON_BYTES),
-            ("/api/chat/rewind", MAX_JSON_BYTES),
-            ("/api/chat/rewind/undo", MAX_JSON_BYTES),
-            ("/api/chat/fork", MAX_JSON_BYTES),
-            ("/api/chat/hidden", MAX_JSON_BYTES),
-            ("/api/chat/auto-organize", MAX_JSON_BYTES),
-            ("/api/chat/images", images::MAX_BYTES),
-            ("/api/chat/files", files::MAX_BODY),
+            (federation::EXCHANGE, federation::MAX_BYTES),
             ("/mcp", MAX_CONNECT_BYTES),
-            ("/api/connect", MAX_CONNECT_BYTES),
             ("/oauth/register", MAX_OAUTH_BYTES),
             ("/oauth/token", MAX_OAUTH_BYTES),
             (
@@ -1795,112 +947,53 @@ mod tests {
                 channels::webhook::MAX_BYTES,
             ),
         ] {
-            let over = (limit + 1).to_string();
+            assert!(accepts_body(&req(Method::POST, path, None)), "{path}");
             assert!(
                 accepts_body(&req(Method::POST, path, Some(&limit.to_string()))),
                 "{path}"
             );
             assert!(
-                !accepts_body(&req(Method::POST, path, Some(&over))),
+                !accepts_body(&req(Method::POST, path, Some(&(limit + 1).to_string()))),
                 "{path}"
             );
             assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");
-        }
-        for path in [
-            "/mcp/oauth/connected",
-            "/mcp/oauth/failed",
-            "/api/notifications/binding",
-            "/api/people/pending",
-            "/api/usage",
-        ] {
-            assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");
-            assert!(!accepts_body(&req(Method::POST, path, Some("1"))), "{path}");
-        }
-        for path in [
-            "/api/telemetry",
-            "/api/telemetry/report",
-            "/api/notifications/preview",
-            "/api/inbox/alerts",
-            "/api/ai/accounts",
-            "/api/ai/rename",
-            "/api/ai/helper",
-            "/api/ai/images",
-            "/api/ai/approvals",
-            "/api/ai/learning",
-            "/api/ai/asking",
-            "/api/ai/permissions",
-            "/api/ai/remove",
-            "/api/ai/models",
-            "/api/ai/login",
-            "/api/ai/cancel",
-        ] {
             assert!(
-                accepts_body(&req(Method::POST, path, Some("1024"))),
+                !accepts_body(&req(Method::POST, &format!("{path}/"), Some("1"))),
                 "{path}"
             );
-            assert!(
-                !accepts_body(&req(Method::POST, path, Some("1025"))),
-                "{path}"
-            );
-            assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");
+        }
+        for invalid in ["1025", "+1", "-1", "", " 1", "1,1"] {
+            assert!(!accepts_body(&req(
+                Method::POST,
+                "/api/pair",
+                Some(invalid)
+            )));
         }
         for path in [
-            "/api/telemetry/",
-            "/api/people/",
-            "/api/people/exchange/",
-            "/api/federation/",
-            "/api/federation/exchange/",
-            "/api/inbox/",
-            "/api/inbox/alerts/",
-            "/api/notifications/",
-            "/api/notifications/web/",
-            "/api/notifications/binding/",
-            "/api/notifications/preview/",
-            "/api/ai",
-            "/api/ai/",
-            "/api/ai/login/",
-            "/api/ai/accounts/1",
-        ] {
-            assert!(!accepts_body(&req(Method::POST, path, Some("1"))), "{path}");
-        }
-        assert!(accepts_body(&req(
-            Method::POST,
-            "/api/nodes/12/name",
-            Some("1024")
-        )));
-        for path in [
-            "/api/nodes//scopes",
-            "/api/nodes/x/scopes",
-            "/api/nodes/1/2/scopes",
-            "/api/nodes/1/screen",
-            "/api/nodes/1/browser/2",
-            "/api/browser/2",
-            "/api/sessions/2/screenshots",
-            "/api/chat/images/2/0",
-            "/api/chat/files/2",
-            "/api/chat/files/2/0",
-            "/api/mcp/nodes/1",
-            "/api/nodes",
-            "/node",
-            "/hooks/0123456789abcdef",
-            "/hooks/0123456789abcdef0123456789abcdef/",
-        ] {
-            assert!(!accepts_body(&req(Method::POST, path, Some("1"))), "{path}");
-        }
-        assert!(accepts_body(&req(
-            Method::POST,
+            "/api/accounts",
+            "/api/bots",
+            "/api/bots/import",
+            "/api/nodes/pair",
+            "/api/nodes/12/scopes",
             "/api/devices/3/revoke",
-            Some("2")
-        )));
-        for path in [
-            "/api/devices",
-            "/api/devices//revoke",
-            "/api/devices/-1/revoke",
-            "/api/devices/3/revoke/",
+            "/api/chat/read",
+            "/api/chat/files",
+            "/api/chat/images",
+            "/api/vault",
+            "/api/connect",
+            "/api/connect/consent",
+            "/api/mcp/oauth/callback",
+            "/api/usage",
+            "/api/bot-waits",
+            "/ws",
+            "/rpc",
+            "/rpc/media",
+            "/node",
+            "/healthz",
+            "/hooks/0123456789abcdef",
             "/",
-            "/assets/index.js",
         ] {
-            assert!(!accepts_body(&req(Method::POST, path, Some("2"))), "{path}");
+            assert!(!accepts_body(&req(Method::POST, path, Some("1"))), "{path}");
         }
     }
 

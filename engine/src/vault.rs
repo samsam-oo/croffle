@@ -672,7 +672,10 @@ pub(crate) async fn audit(
     }
     let mut tx = pool.begin().await?;
     activity(&mut tx, bot, origin, outcome, false).await?;
-    Ok(tx.commit().await?)
+    tx.commit().await?;
+    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::VaultGet);
+    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::InboxGet);
+    Ok(())
 }
 
 /// The authorization transaction records dispatch before waiting on the
@@ -746,6 +749,8 @@ pub(crate) async fn finish_dispatch(
     .bind(outcome)
     .execute(pool)
     .await?;
+    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::VaultGet);
+    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::InboxGet);
     Ok(())
 }
 

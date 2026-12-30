@@ -1,28 +1,14 @@
 //! Files people attach to chat messages: text and code, CSV, .xlsx and PDF.
 //!
-//! - `POST /api/chat/files` takes `{"name":s,"type":"text"|"csv"|"xlsx"|
-//!   "pdf","data":base64,"text"?:s,"truncated"?:bool}`, at most [`MAX_BODY`]
-//!   bytes, and answers `{"id":"<32 lowercase hex digits>"}`. The ID attaches
-//!   the file to one message of the same device (`SendChat.file_ids`) within
-//!   [`LIFETIME_MINUTES`]. `data` is the original in standard base64. For
-//!   `text` and `csv` it is the text itself, as UTF-8 without NUL, at most
-//!   [`MAX_TEXT`], and `text` must be left out. For `xlsx` and `pdf` it is at
-//!   most [`MAX_ORIGINAL`] with the signature of its type, and `text` is what
-//!   the device took from it, at most [`MAX_TEXT`]; `truncated` says that
-//!   there was more. Text is never blank. A device with [`MAX_STAGED`] unsent
-//!   uploads is `limited`; a larger body is answered with `413`, and anything
-//!   else that breaks these rules with `invalid`.
-//! - `GET /api/chat/files/{cursor}` answers `{"files":[{"name":s,"type":s,
-//!   "bytes":n,"truncated":bool}]}` for the event at `cursor`, in order;
-//!   `bytes` is the size of the original. `GET
-//!   /api/chat/files/{cursor}/{index}` answers the original of file `index`,
-//!   from 0, as a download. Like the event, every paired device may read
-//!   them; an event without files, or one of a chat only a channel uses, is
-//!   `invalid`.
+//! RPC accepts raw, credited uploads with a name, kind, original bytes and,
+//! for PDFs and workbooks, extracted UTF-8 text. The staged ID attaches to
+//! one message of the same active device within [`LIFETIME_MINUTES`].
+//! Text/CSV originals and extracted text fit [`MAX_TEXT`]; binary originals
+//! fit [`MAX_ORIGINAL`]. Names and signatures are checked before storage,
+//! and one device may have at most [`MAX_STAGED`] unsent uploads.
 //!
-//! All need `Authorization: Bearer <key>` of an active device; node keys are
-//! refused. Responses carry the headers of [`crate::http`], so nothing caches
-//! a file or takes it for another type.
+//! Typed RPC listing and download operations expose only files belonging to
+//! visible events in this workspace, including the original of copied events.
 //!
 //! `croffle.chat_files` holds both the uploads that wait and the files of
 //! events, with the rules of pictures ([`crate::images`]): [`attach`] moves a
@@ -35,23 +21,15 @@
 //! unknown origin: they are never checked for secrets, never count as the
 //! user's words, and are in no event or log.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::db::PgPool;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::{Postgres, Transaction};
 
 use crate::ai::compact::json_line;
-use crate::http::{self, AppState};
 use crate::images::original;
-use crate::{Fault, api, images};
+use crate::{Fault, images};
 
 pub(crate) mod rpc;
 
@@ -59,9 +37,6 @@ pub(crate) mod rpc;
 const MAX_TEXT: usize = 1024 * 1024;
 /// Largest original of an .xlsx or PDF, in bytes.
 const MAX_ORIGINAL: usize = 10 * 1024 * 1024;
-/// Largest body of an upload: the largest original in base64, the longest
-/// text with every byte escaped as `\u00XX`, and the other fields.
-pub(crate) const MAX_BODY: usize = MAX_ORIGINAL.div_ceil(3) * 4 + 6 * MAX_TEXT + 8 * 1024;
 /// Longest name, in characters.
 const MAX_NAME: usize = 128;
 /// Unsent, unexpired uploads one device may have: four full messages.
@@ -73,8 +48,7 @@ const MAX_INLINE: i32 = 16 * 1024;
 /// Readers find the header of a PDF anywhere in its first bytes.
 const PDF_LEAD: usize = 1024;
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy)]
 enum Kind {
     Text,
     Csv,
@@ -105,21 +79,6 @@ impl Kind {
     }
 }
 
-/// The body of an upload. Without escapes, which base64 never needs, `data`
-/// is borrowed from it.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Body<'a> {
-    name: String,
-    #[serde(rename = "type")]
-    kind: Kind,
-    #[serde(borrow)]
-    data: Cow<'a, str>,
-    text: Option<String>,
-    #[serde(default)]
-    truncated: bool,
-}
-
 /// A checked file.
 struct File {
     name: String,
@@ -131,29 +90,7 @@ struct File {
 }
 
 impl File {
-    /// The file in the JSON object `body`.
-    fn parse(body: &[u8]) -> Result<Self, Fault> {
-        // Derived structs also deserialize from arrays; only objects are valid.
-        if !body.trim_ascii_start().starts_with(b"{") {
-            return Err(Fault::Invalid);
-        }
-        let Body {
-            name,
-            kind,
-            data,
-            text,
-            truncated,
-        } = serde_json::from_slice(body).map_err(|_| Fault::Invalid)?;
-        if !valid_name(&name) || data.len() > kind.limit().div_ceil(3) * 4 {
-            return Err(Fault::Invalid);
-        }
-        let data = STANDARD
-            .decode(data.as_bytes())
-            .map_err(|_| Fault::Invalid)?;
-        Self::new(name, kind, data, text, truncated)
-    }
-
-    /// Checks the same file rules for REST's decoded bytes and RPC's chunks.
+    /// Validates the original and extracted bytes assembled by RPC.
     fn new(
         name: String,
         kind: Kind,
@@ -195,44 +132,6 @@ fn valid_name(name: &str) -> bool {
 
 fn is_readable(text: &str) -> bool {
     text.len() <= MAX_TEXT && !text.contains('\0') && !text.trim().is_empty()
-}
-
-/// Answer of `POST /api/chat/files`.
-#[derive(Serialize)]
-struct Uploaded {
-    id: String,
-}
-
-/// `POST /api/chat/files`.
-pub(crate) async fn upload(State(state): State<AppState>, request: Request) -> Response {
-    let device = match api::device(&state, request.headers()).await {
-        Ok(device) => device,
-        Err(fault) => return http::fault(fault),
-    };
-    let body = match api::read_json_bytes(request, MAX_BODY).await {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    let staged = async {
-        // Many megabytes to parse and decode: off the async threads.
-        let file = tokio::task::spawn_blocking(move || File::parse(&body))
-            .await
-            .map_err(|_| Fault::Invalid)??;
-        stage(&state.pool, device, &file).await
-    };
-    match staged.await {
-        Ok(id) => api::respond(StatusCode::OK, &Uploaded { id }),
-        Err(fault) => http::fault(fault),
-    }
-}
-
-/// Keeps `file` for the next messages of `device` and names it.
-async fn stage(pool: &PgPool, device: i64, file: &File) -> Result<String, Fault> {
-    let mut tx = pool.begin().await?;
-    images::hold_device(&mut tx, device).await?;
-    let id = stage_locked(&mut tx, device, file).await?;
-    tx.commit().await?;
-    Ok(id)
 }
 
 /// Stages a file within the caller's transaction, which holds the device.
@@ -376,36 +275,12 @@ pub(crate) async fn attach(
 }
 
 /// A file as devices list it.
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(sqlx::FromRow)]
 struct Listed {
     name: String,
     r#type: String,
     bytes: i32,
     truncated: bool,
-}
-
-#[derive(Serialize)]
-struct Files {
-    files: Vec<Listed>,
-}
-
-/// `GET /api/chat/files/{cursor}`.
-pub(crate) async fn list(
-    State(state): State<AppState>,
-    place: Result<Path<i64>, PathRejection>,
-    headers: HeaderMap,
-) -> Response {
-    let found = async {
-        api::device(&state, &headers).await?;
-        let Ok(Path(cursor)) = place else {
-            return Err(Fault::Invalid);
-        };
-        visible_files(&state.pool, cursor).await
-    };
-    match found.await {
-        Ok(files) => api::respond(StatusCode::OK, &Files { files }),
-        Err(fault) => http::fault(fault),
-    }
 }
 
 /// The files of an event visible to devices in this workspace.
@@ -428,33 +303,6 @@ async fn visible_files(pool: &PgPool, cursor: i64) -> Result<Vec<Listed>, Fault>
         return Err(Fault::Invalid);
     }
     Ok(files)
-}
-
-/// `GET /api/chat/files/{cursor}/{index}`.
-pub(crate) async fn read(
-    State(state): State<AppState>,
-    place: Result<Path<(i64, i16)>, PathRejection>,
-    headers: HeaderMap,
-) -> Response {
-    let found = async {
-        api::device(&state, &headers).await?;
-        let Ok(Path((cursor, index))) = place else {
-            return Err(Fault::Invalid);
-        };
-        let (_, data) = visible_data(&state.pool, cursor, index, 0, MAX_ORIGINAL as i32).await?;
-        Ok::<_, Fault>(data)
-    };
-    match found.await {
-        Ok(data) => (
-            [
-                (header::CONTENT_TYPE, "application/octet-stream"),
-                (header::CONTENT_DISPOSITION, "attachment"),
-            ],
-            data,
-        )
-            .into_response(),
-        Err(fault) => http::fault(fault),
-    }
 }
 
 /// One range of an original visible to devices. PostgreSQL slices the
@@ -570,102 +418,85 @@ mod tests {
     const XLSX: &[u8] = b"PK\x03\x04rest";
     const PDF: &[u8] = b"%PDF-1.7 rest";
 
-    fn body(kind: &str, data: &[u8], text: Option<&str>) -> Value {
-        let mut body = json!({"name": "a.b", "type": kind, "data": STANDARD.encode(data)});
-        if let Some(text) = text {
-            body["text"] = text.into();
-        }
-        body
-    }
-
-    fn parsed(body: &Value) -> Result<File, Fault> {
-        File::parse(body.to_string().as_bytes())
-    }
-
-    fn with(mut body: Value, field: &str, value: Value) -> Value {
-        body[field] = value;
-        body
+    fn file(kind: Kind, data: &[u8], text: Option<&str>) -> Result<File, Fault> {
+        File::new(
+            "a.b".to_owned(),
+            kind,
+            data.to_vec(),
+            text.map(str::to_owned),
+            false,
+        )
     }
 
     #[test]
     fn whole_files_are_kept_as_they_came() {
         for (kind, data, text) in [
-            ("text", "fn main() {}\n".as_bytes(), None),
-            ("csv", "이름,값\n가,1\n".as_bytes(), None),
-            ("xlsx", XLSX, Some("a\tb")),
-            ("pdf", PDF, Some("Title \u{1} \"q\"")),
-            ("pdf", b"\n\njunk %PDF-1.4", Some("x")),
+            (Kind::Text, "fn main() {}\n".as_bytes(), None),
+            (Kind::Csv, "이름,값\n가,1\n".as_bytes(), None),
+            (Kind::Xlsx, XLSX, Some("a\tb")),
+            (Kind::Pdf, PDF, Some("Title \u{1} \"q\"")),
+            (Kind::Pdf, b"\n\njunk %PDF-1.4", Some("x")),
         ] {
-            let file = parsed(&body(kind, data, text)).expect(kind);
-            assert_eq!(file.kind.as_str(), kind);
-            assert_eq!(file.data, data);
-            assert_eq!(file.extracted.as_deref(), text);
-            assert!(!file.truncated);
+            let checked = file(kind, data, text).expect("valid file");
+            assert_eq!(checked.kind.as_str(), kind.as_str());
+            assert_eq!(checked.data, data);
+            assert_eq!(checked.extracted.as_deref(), text);
+            assert!(!checked.truncated);
         }
-        let cut = with(body("pdf", PDF, Some("x")), "truncated", true.into());
-        assert!(parsed(&cut).expect("a cut text").truncated);
+        assert!(
+            File::new(
+                "a.pdf".to_owned(),
+                Kind::Pdf,
+                PDF.to_vec(),
+                Some("x".to_owned()),
+                true
+            )
+            .expect("truncated extracted text")
+            .truncated
+        );
     }
 
     #[test]
     fn what_is_no_such_file_is_refused() {
-        let text = || body("text", b"hi", None);
-        let pdf = || body("pdf", PDF, Some("x"));
-        for (what, body) in [
-            ("no name", with(text(), "name", "".into())),
-            ("a path", with(text(), "name", "a/b.txt".into())),
-            ("a windows path", with(text(), "name", "a\\b.txt".into())),
-            ("a line in the name", with(text(), "name", "a\nb".into())),
-            ("a long name", with(text(), "name", "가".repeat(129).into())),
-            ("another type", with(text(), "type", "docx".into())),
-            ("another field", with(text(), "mime", "a".into())),
-            ("no base64", with(text(), "data", "*".into())),
-            ("base64 cut", with(text(), "data", "aGk".into())),
-            ("text beside text", body("text", b"hi", Some("hi"))),
-            ("text beside csv", body("csv", b"a,b", Some("a,b"))),
-            ("cut text file", with(text(), "truncated", true.into())),
-            ("latin-1", body("text", b"caf\xe9", None)),
-            ("NUL", body("text", b"a\0b", None)),
-            ("blank", body("csv", b" \r\n\t", None)),
-            ("empty", body("text", b"", None)),
-            ("no text", body("pdf", PDF, None)),
-            ("blank text", body("pdf", PDF, Some(" \n"))),
-            ("NUL in the text", body("xlsx", XLSX, Some("a\0b"))),
-            ("PDF as xlsx", body("xlsx", PDF, Some("x"))),
-            ("xlsx as PDF", body("pdf", XLSX, Some("x"))),
-            ("a late header", {
-                let mut late = vec![b' '; PDF_LEAD];
-                late.extend_from_slice(PDF);
-                body("pdf", &late, Some("x"))
-            }),
-            ("an array", json!([pdf()])),
-        ] {
-            assert!(matches!(parsed(&body), Err(Fault::Invalid)), "{what}");
+        for name in ["", "a/b.txt", "a\\b.txt", "a\nb"] {
+            assert!(File::new(name.to_owned(), Kind::Text, b"hi".to_vec(), None, false).is_err());
         }
-        assert!(parsed(&with(text(), "name", "가".repeat(128).into())).is_ok());
-        assert!(parsed(&pdf()).is_ok());
+        assert!(File::new("가".repeat(129), Kind::Text, b"hi".to_vec(), None, false).is_err());
+        assert!(File::new("가".repeat(128), Kind::Text, b"hi".to_vec(), None, false).is_ok());
+        for (kind, data, text) in [
+            (Kind::Text, b"hi".as_slice(), Some("hi")),
+            (Kind::Csv, b"a,b".as_slice(), Some("a,b")),
+            (Kind::Text, b"caf\xe9".as_slice(), None),
+            (Kind::Text, b"a\0b".as_slice(), None),
+            (Kind::Csv, b" \r\n\t".as_slice(), None),
+            (Kind::Text, b"".as_slice(), None),
+            (Kind::Pdf, PDF, None),
+            (Kind::Pdf, PDF, Some(" \n")),
+            (Kind::Xlsx, XLSX, Some("a\0b")),
+            (Kind::Xlsx, PDF, Some("x")),
+            (Kind::Pdf, XLSX, Some("x")),
+        ] {
+            assert!(matches!(file(kind, data, text), Err(Fault::Invalid)));
+        }
+        assert!(File::new("a.txt".to_owned(), Kind::Text, b"hi".to_vec(), None, true).is_err());
+        let mut late = vec![b' '; PDF_LEAD];
+        late.extend_from_slice(PDF);
+        assert!(file(Kind::Pdf, &late, Some("x")).is_err());
     }
 
     #[test]
     fn sizes_end_exactly_at_their_limits() {
         let long = "a".repeat(MAX_TEXT + 1);
-        assert!(parsed(&body("text", &long.as_bytes()[1..], None)).is_ok());
-        assert!(parsed(&body("text", long.as_bytes(), None)).is_err());
-        assert!(parsed(&body("pdf", PDF, Some(&long[1..]))).is_ok());
-        assert!(parsed(&body("pdf", PDF, Some(&long))).is_err());
-
-        // The largest upload of all still fits a body.
+        assert!(file(Kind::Text, &long.as_bytes()[1..], None).is_ok());
+        assert!(file(Kind::Text, long.as_bytes(), None).is_err());
+        assert!(file(Kind::Pdf, PDF, Some(&long[1..])).is_ok());
+        assert!(file(Kind::Pdf, PDF, Some(&long)).is_err());
         let mut large = PDF.to_vec();
         large.resize(MAX_ORIGINAL, 0);
         let widest = "\u{1}".repeat(MAX_TEXT);
-        let largest = with(
-            body("pdf", &large, Some(&widest)),
-            "name",
-            "가".repeat(MAX_NAME).into(),
-        );
-        assert!(largest.to_string().len() <= MAX_BODY);
-        assert!(parsed(&largest).is_ok());
+        assert!(file(Kind::Pdf, &large, Some(&widest)).is_ok());
         large.push(0);
-        assert!(parsed(&body("pdf", &large, Some("x"))).is_err());
+        assert!(file(Kind::Pdf, &large, Some("x")).is_err());
     }
 
     #[test]

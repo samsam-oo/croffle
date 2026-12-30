@@ -19,8 +19,6 @@ import {
 } from "vitest";
 
 import {
-  type Envelope,
-  EnvelopeSchema,
   ErrorSchema,
   EventSchema,
   ReadySchema,
@@ -52,35 +50,41 @@ import {
   EngineClient,
   MAX_EVENTS,
   MESSAGES,
-  POLL_MS,
   PUBLISH_MS,
-  RETRY_BASE_MS,
   TAKEN_BACK_MS,
   type Snapshot,
 } from "./client";
 import {
   RpcOkSchema,
+  RpcReadySchema,
+  RpcSubscribedSchema,
+  RpcChangedSchema,
+  RpcMethod,
+  RpcFrameSchema,
   RpcUploadedSchema,
   type RpcFrame,
 } from "../../generated/croffle/v1/rpc_pb";
-import { closeRpc, RpcError, type RpcClient } from "./rpc";
+import {
+  closeRpc,
+  RpcError,
+  RpcClient,
+  RPC_RETRY_BASE as RETRY_BASE_MS,
+} from "./rpc";
 import { READ_DELAY_MS } from "./reads";
 import { useEngine } from "./useEngine";
 
-const { rpcCall } = vi.hoisted(() => ({
-  rpcCall: vi.fn<RpcClient["call"]>(),
-}));
-
 vi.mock(import("./rpc"), async (importOriginal) => {
   const original = await importOriginal();
-  return {
-    ...original,
-    rpcFor: vi.fn((key: string) =>
-      Object.assign(new original.RpcClient(key), { call: rpcCall }),
-    ),
-    closeRpc: vi.fn(),
-  };
+  return { ...original, closeRpc: vi.fn(original.closeRpc) };
 });
+
+// Save the method before installing the spy: a forwarding Vitest spy has no
+// explicit mock implementation. The descriptor retains its dynamic receiver.
+const callDescriptor: TypedPropertyDescriptor<RpcClient["call"]> | undefined =
+  Object.getOwnPropertyDescriptor(RpcClient.prototype, "call");
+const realCall = callDescriptor?.value;
+if (realCall === undefined) throw new Error("RPC call implementation missing");
+let rpcCall = vi.spyOn(RpcClient.prototype, "call");
 
 vi.mock("../storage", () => ({
   loadKey: vi.fn(),
@@ -124,7 +128,7 @@ function revoked(id: number): string {
   return JSON.stringify({ id });
 }
 
-type Payload = Envelope["payload"];
+type Payload = RpcFrame["payload"];
 
 /** In-memory WebSocket that records what the client sends. */
 class FakeSocket {
@@ -136,9 +140,15 @@ class FakeSocket {
   protocol = "";
   closed = false;
   readonly sent: Payload[] = [];
+  readonly frames: RpcFrame[] = [];
+  readonly completed = new Set<number>();
+  bufferedAmount = 0;
+  /** Current server checkpoint for fixtures that add no further events. */
+  cursor = 0n;
   onopen: (() => void) | null = null;
   onmessage: ((message: { data: unknown }) => void) | null = null;
   onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
 
   constructor(url: string, protocols?: string | string[]) {
     this.url = url;
@@ -147,7 +157,14 @@ class FakeSocket {
   }
 
   send(data: Uint8Array) {
-    this.sent.push(fromBinary(EnvelopeSchema, data).payload);
+    const frame = fromBinary(RpcFrameSchema, data);
+    this.frames.push(frame);
+    this.sent.push(frame.payload);
+    if (frame.payload.case === "subscribe")
+      this.cursor = frame.payload.value.after;
+    if (frame.payload.case === "markRead") {
+      this.receive({ case: "ok", value: create(RpcOkSchema) }, frame.id);
+    }
   }
 
   close() {
@@ -155,14 +172,56 @@ class FakeSocket {
   }
 
   /** The engine accepts the subprotocol. */
-  open(protocol = "croffle.v1") {
+  open(protocol = "croffle.rpc.v1", deviceId = 2n) {
     this.protocol = protocol;
     this.onopen?.();
+    if (protocol === "croffle.rpc.v1") {
+      this.receive(
+        { case: "ready", value: create(RpcReadySchema, { deviceId }) },
+        0,
+      );
+    }
   }
 
-  receive(payload: Payload) {
-    const bytes = toBinary(EnvelopeSchema, create(EnvelopeSchema, { payload }));
+  /** Deliver a real typed frame, normally on the live subscription's ID. */
+  receive(payload: Payload, id?: number) {
+    const subscription = this.frames.find(
+      (frame) => frame.payload.case === "subscribe",
+    );
+    if (
+      id === undefined &&
+      payload.case === "error" &&
+      payload.value.code === "unauthorized"
+    ) {
+      id = 0;
+    }
+    if (id === undefined && payload.case === "error") {
+      id = this.frames.find(
+        (frame) =>
+          !this.completed.has(frame.id) &&
+          (frame.payload.case === "sendChat" ||
+            frame.payload.case === "decide"),
+      )?.id;
+    }
+    id ??= subscription?.id ?? 0;
+    if (payload.case === "event" && payload.value.cursor > this.cursor) {
+      this.cursor = payload.value.cursor;
+    }
+    if (payload.case === "error" || payload.case === "ok")
+      this.completed.add(id);
+    const bytes = toBinary(
+      RpcFrameSchema,
+      create(RpcFrameSchema, { id, payload }),
+    );
     this.onmessage?.({ data: bytes.slice().buffer });
+  }
+
+  /** Resource changes arrive only on the established log subscription. */
+  changed(...methods: RpcMethod[]) {
+    this.receive({
+      case: "changed",
+      value: create(RpcChangedSchema, { methods }),
+    });
   }
 
   raw(data: unknown) {
@@ -222,15 +281,18 @@ function ready(
   chatBranches = false,
 ): Payload {
   return {
-    case: "ready",
-    value: create(ReadySchema, {
-      deviceId,
-      cursor,
-      chatAccountOverride,
-      chatImages,
-      chatFiles,
-      chatReplies,
-      chatBranches,
+    case: "subscribed",
+    value: create(RpcSubscribedSchema, {
+      through: cursor,
+      ready: create(ReadySchema, {
+        deviceId,
+        cursor,
+        chatAccountOverride,
+        chatImages,
+        chatFiles,
+        chatReplies,
+        chatBranches,
+      }),
     }),
   };
 }
@@ -344,7 +406,14 @@ async function online(replay: Payload[] = []) {
   for (const payload of replay) {
     socket.receive(payload);
   }
-  socket.receive(ready(2n, 0n));
+  const through = replay.reduce(
+    (cursor, payload) =>
+      payload.case === "event" && payload.value.cursor > cursor
+        ? payload.value.cursor
+        : cursor,
+    0n,
+  );
+  socket.receive(ready(2n, through));
   await settle();
   published();
   return { ...result, socket };
@@ -352,9 +421,13 @@ async function online(replay: Payload[] = []) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  rpcCall.mockReset().mockResolvedValue({
-    case: "ok",
-    value: create(RpcOkSchema),
+  rpcCall = vi.spyOn(RpcClient.prototype, "call");
+  rpcCall.mockReset().mockImplementation(function (
+    this: RpcClient,
+    request,
+    options,
+  ) {
+    return realCall.call(this, request, options);
   });
   vi.useFakeTimers();
   FakeSocket.sockets.length = 0;
@@ -431,11 +504,11 @@ describe("pairing and authentication", () => {
     expect(state()).toMatchObject({ status: "connecting", key: KEY });
 
     const socket = latest();
-    expect(socket.url).toBe(`ws://${window.location.host}/ws`);
-    expect(socket.protocols).toBe("croffle.v1");
+    expect(socket.url).toBe(`ws://${window.location.host}/rpc`);
+    expect(socket.protocols).toBe("croffle.rpc.v1");
     expect(socket.binaryType).toBe("arraybuffer");
     socket.open();
-    expect(socket.sent).toHaveLength(1);
+    expect(socket.sent).toHaveLength(2);
     expect(socket.sent[0]).toMatchObject({
       case: "authenticate",
       value: { key: KEY, cursor: 0n },
@@ -469,12 +542,12 @@ describe("pairing and authentication", () => {
     expect(haptic).toHaveBeenCalledExactlyOnceWith("success");
 
     latest().open();
-    latest().receive(ready(2n, 0n));
+    latest().receive(ready(2n, latest().cursor));
     await settle();
     latest().end();
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
     latest().open();
-    latest().receive(ready(2n, 0n));
+    latest().receive(ready(2n, latest().cursor));
     await settle();
     expect(state().status).toBe("online");
 
@@ -497,7 +570,7 @@ describe("pairing and authentication", () => {
     engine.pair(TOKEN);
     await settle();
     latest().open();
-    latest().receive(ready(2n, 0n));
+    latest().receive(ready(2n, latest().cursor));
     await settle();
     void engine.createBot("Helper", vi.fn());
     void engine.grant(3, 1);
@@ -1342,7 +1415,12 @@ describe("event stream", () => {
     third.open();
     expect(third.sent[0]).toMatchObject({
       case: "authenticate",
-      value: { key: KEY, cursor: 2n },
+      value: { key: KEY, cursor: 0n },
+    });
+    expect(third.frames[1]).toMatchObject({
+      id: 1,
+      timeoutMs: 30_000 - 3 * RETRY_BASE_MS,
+      payload: { case: "subscribe", value: { after: 2n, recent: true } },
     });
     third.receive(event(2n, "assistant"));
     third.receive(event(3n, "user", { actorId: 5n }));
@@ -1351,6 +1429,70 @@ describe("event stream", () => {
     expect(state().status).toBe("online");
     expect(state().error).toBeNull();
     expect(state().events.map((item) => item.cursor)).toEqual([1n, 2n, 3n]);
+  });
+
+  it("keeps snapshot approvals private until subscribed and advances over hidden cursors", async () => {
+    vi.mocked(loadKey).mockResolvedValue(KEY);
+    const { engine, state } = client();
+    const notify = vi.fn();
+    onTestFinished(subscribeLiveNotifications(notify));
+    engine.start();
+    await settle();
+    const socket = latest();
+    socket.open();
+    expect(socket.frames[0]).toMatchObject({
+      id: 0,
+      timeoutMs: 0,
+      payload: { case: "authenticate", value: { key: KEY, cursor: 0n } },
+    });
+    expect(socket.frames[1]).toMatchObject({
+      id: 1,
+      timeoutMs: 30000,
+      payload: { case: "subscribe", value: { after: 0n, recent: true } },
+    });
+    socket.receive(event(2n, "approval_requested", { approvalId: 7n }));
+    socket.receive(event(100n, "user", { text: "recent" }));
+    expect(state()).toMatchObject({ status: "connecting", events: [] });
+    socket.receive(ready(2n, 105n, true, true, true, true, true));
+    await settle();
+    expect(state()).toMatchObject({
+      status: "online",
+      chatImages: true,
+      chatFiles: true,
+      chatReplies: true,
+      chatBranches: true,
+    });
+    expect(state().events.map((item) => item.cursor)).toEqual([2n, 100n]);
+    expect(notify).not.toHaveBeenCalled();
+    socket.end();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    latest().open();
+    expect(latest().sent[1]).toMatchObject({
+      case: "subscribe",
+      value: { after: 105n, recent: true },
+    });
+  });
+
+  it("resynchronizes resources once after reconnect without notifying for replay", async () => {
+    const { state, socket } = await online();
+    const before = calls.length;
+    const notify = vi.fn();
+    onTestFinished(subscribeLiveNotifications(notify));
+    route("GET", "/api/nodes", 200, "[]");
+    socket.end();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    latest().open();
+    latest().receive(event(1n, "approval_requested", { approvalId: 7n }));
+    latest().receive(ready(2n, 1n));
+    await settle();
+    expect(state().nodes).toEqual([]);
+    expect(
+      calls
+        .slice(before)
+        .map((call) => call.url)
+        .sort(),
+    ).toEqual(["/api/bots", "/api/chat/tree", "/api/devices", "/api/nodes"]);
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("keeps log order and ignores repeated or older cursors", async () => {
@@ -1492,7 +1634,7 @@ describe("event stream", () => {
       latest().end();
       await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
       latest().open();
-      latest().receive(ready(2n, 0n, support));
+      latest().receive(ready(2n, latest().cursor, support));
       await settle();
       return latest();
     };
@@ -1546,7 +1688,7 @@ describe("event stream", () => {
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
     const current = latest();
     current.open();
-    current.receive(ready(2n, 0n, false, true));
+    current.receive(ready(2n, latest().cursor, false, true));
     await settle();
     expect(state().chatImages).toBe(true);
     expect(engine.send(1n, "", undefined, imagesOf(ids))).toBe(true);
@@ -1584,7 +1726,7 @@ describe("event stream", () => {
       await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
       next = latest();
       next.open();
-      next.receive(ready(2n, 0n, false, true, chatFiles));
+      next.receive(ready(2n, latest().cursor, false, true, chatFiles));
       await settle();
     };
     // One from before files has images only.
@@ -1867,7 +2009,7 @@ describe("event stream", () => {
     expect(fresh.sent[0]).toMatchObject({ value: { cursor: 0n } });
   });
 
-  it("drops text, malformed, and oversized frames and reconnects", async () => {
+  it("closes malformed streams without retrying a protocol violation", async () => {
     for (const bad of [
       "text",
       new Uint8Array([0xff]).buffer,
@@ -1878,8 +2020,9 @@ describe("event stream", () => {
       socket.raw(bad);
       expect(socket.closed).toBe(true);
       expect(state().status).toBe("offline");
+      expect(state().error).toBe(MESSAGES.invalid);
       await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
-      expect(FakeSocket.sockets).toHaveLength(2);
+      expect(FakeSocket.sockets).toHaveLength(1);
       engine.stop();
     }
   });
@@ -1901,7 +2044,7 @@ describe("event stream", () => {
     expect(engine.send(1n, "hello")).toBe(false);
     engine.decide(5n, true);
     expect(state().error).toBe(MESSAGES.notConnected);
-    expect(socket.sent).toHaveLength(1);
+    expect(socket.sent).toHaveLength(2);
   });
 
   it("sends decisions and shows refusals without changing events", async () => {
@@ -1909,11 +2052,14 @@ describe("event stream", () => {
       event(1n, "approval_requested"),
     ]);
     engine.decide(1n, false);
+    const decision = socket.frames.at(-1);
+    expect(decision?.id).toBeGreaterThan(1);
     expect(socket.sent.at(-1)).toMatchObject({
       case: "decide",
       value: { approvalId: 1n, approve: false },
     });
-    socket.receive(failure("conflict"));
+    socket.receive(failure("conflict"), decision?.id);
+    await settle();
     expect(state().error).toBe(MESSAGES.conflict);
     expect(state().events).toHaveLength(1);
     expect(state().status).toBe("online");
@@ -2066,7 +2212,7 @@ describe("pending messages", () => {
       await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
       next = latest();
       next.open();
-      next.receive(ready(2n, 0n, false, true));
+      next.receive(ready(2n, latest().cursor, false, true));
       await settle();
     };
     await back();
@@ -2103,6 +2249,7 @@ describe("pending messages", () => {
     const { engine, state, socket } = await online();
     engine.send(1n, "refused");
     socket.receive(failure("invalid"));
+    await settle();
     expect(state().pending).toMatchObject([
       { text: "refused", state: "failed", problem: MESSAGES.invalid },
     ]);
@@ -2112,85 +2259,88 @@ describe("pending messages", () => {
     expect(state().pending).toEqual([]);
   });
 
-  it("waits to blame a message until the others went through", async () => {
+  it("attributes out-of-order receipts to exactly their message, never another action", async () => {
     const { engine, state, socket } = await online();
     engine.send(1n, "one");
+    const one = socket.frames.at(-1)?.id;
+    engine.decide(7n, true);
+    const decision = socket.frames.at(-1)?.id;
     engine.send(5n, "two");
-    socket.receive(failure("limited"));
-    expect(state().error).toBe(MESSAGES.limited);
+    const two = socket.frames.at(-1)?.id;
+    socket.receive(failure("limited"), two);
+    await settle();
     expect(pending(state)).toEqual([
       ["one", "sending"],
-      ["two", "sending"],
+      ["two", "failed"],
     ]);
+    expect(state().pending[1]?.problem).toBe(MESSAGES.limited);
+    expect(state().error).toBeNull();
+    socket.receive({ case: "ok", value: create(RpcOkSchema) }, one);
+    await settle();
+    // An acceptance receipt is not the durable user event.
+    expect(pending(state)).toEqual([
+      ["one", "sending"],
+      ["two", "failed"],
+    ]);
+    socket.receive(failure("conflict"), decision);
+    await settle();
+    expect(state().error).toBe(MESSAGES.conflict);
     socket.receive(mine(1n, "one"));
     published();
     expect(pending(state)).toEqual([["two", "failed"]]);
-    expect(state().error).toBeNull();
+    expect(state().error).toBe(MESSAGES.conflict);
   });
 
-  it.each(["a later message got through", "a failed one is sent again"])(
-    "stops telling of a refusal that may be a message's once %s",
-    async (how) => {
-      const { engine, state, socket } = await online();
-      engine.send(1n, "failed");
-      socket.receive(failure("invalid"));
-      const failed = state().pending[0]?.id ?? 0n;
-      engine.decide(7n, true);
-      engine.send(1n, "unsure");
-      socket.receive(failure("conflict"));
-      expect(state().error).toBe(MESSAGES.conflict);
+  it("reports a stored command's refusal without blaming a later message", async () => {
+    const { engine, state, socket } = await online();
+    engine.send(1n, "/run uptime");
+    const command = socket.frames.at(-1)?.id;
+    socket.receive(mine(1n, "/run uptime"));
+    published();
+    engine.send(1n, "on its way");
+    const later = socket.frames.at(-1)?.id;
+    socket.receive(failure("unavailable"), command);
+    await settle();
+    expect(pending(state)).toEqual([["on its way", "sending"]]);
+    expect(state().error).toBe(MESSAGES.unavailable);
+    socket.receive(failure("invalid"), later);
+    await settle();
+    expect(pending(state)).toEqual([["on its way", "failed"]]);
+  });
 
-      if (how === "a failed one is sent again") {
-        await engine.retrySend(failed);
-      } else {
-        engine.send(1n, "later");
-        expect(state().error).toBe(MESSAGES.conflict);
-        socket.receive(mine(1n, "later"));
-        published();
-      }
-      expect(state().error).toBeNull();
-    },
-  );
+  it("ignores receipts from an obsolete socket and never resends an accepted action", async () => {
+    const { engine, state, socket } = await online();
+    engine.send(1n, "accepted");
+    const accepted = socket.frames.at(-1)?.id;
+    socket.receive({ case: "ok", value: create(RpcOkSchema) }, accepted);
+    await settle();
+    const next = await reconnect(socket, [mine(1n, "accepted")], 1n);
+    socket.receive(failure("invalid"), accepted);
+    await settle();
+    expect(state().pending).toEqual([]);
+    expect(state().error).toBeNull();
+    expect(next.sent.some((payload) => payload.case === "sendChat")).toBe(
+      false,
+    );
+  });
 
-  it("keeps telling of a refused decision, and of another problem since, whatever is sent", async () => {
+  it("keeps a refused decision visible while later messages succeed", async () => {
     const { engine, state, socket } = await online();
     engine.decide(7n, true);
+    const decision = socket.frames.at(-1)?.id;
     engine.send(1n, "with it");
-    socket.receive(failure("conflict"));
+    socket.receive(failure("conflict"), decision);
+    await settle();
     socket.receive(mine(1n, "with it"));
     engine.send(1n, "later");
     socket.receive(mine(2n, "later"));
     published();
     expect(state().error).toBe(MESSAGES.conflict);
-
-    engine.decide(8n, true);
-    engine.send(1n, "unsure");
-    socket.receive(failure("conflict"));
     await engine.renameNode(3, "");
     engine.send(1n, "latest");
     socket.receive(mine(3n, "latest"));
     published();
     expect(state().error).toBe(MESSAGES.nodeName);
-  });
-
-  it("does not blame a message for a decision, or for a stored one that failed", async () => {
-    const { engine, state, socket } = await online();
-    engine.decide(7n, true);
-    engine.send(1n, "after a decision");
-    socket.receive(failure("conflict"));
-    expect(pending(state)).toEqual([["after a decision", "sending"]]);
-    socket.receive(mine(1n, "after a decision"));
-    published();
-
-    const next = await reconnect(socket, [], 1n);
-    engine.send(1n, "stored");
-    next.receive(mine(2n, "stored"));
-    engine.send(1n, "on its way");
-    next.receive(failure("unavailable"));
-    expect(pending(state)).toEqual([["on its way", "sending"]]);
-    // A refusal of the input itself is never about a stored one.
-    next.receive(failure("invalid"));
-    expect(pending(state)).toEqual([["on its way", "failed"]]);
   });
 
   it("forgets them with the pairing", async () => {
@@ -2343,7 +2493,7 @@ describe("messages taken back", () => {
     const socket = latest();
     act(() => {
       socket.open();
-      socket.receive(ready(2n, 0n));
+      socket.receive(ready(2n, latest().cursor));
     });
     expect(result.current.branches).toBeNull();
     act(() => {
@@ -2352,7 +2502,9 @@ describe("messages taken back", () => {
     await act(() => vi.advanceTimersByTimeAsync(RETRY_BASE_MS));
     act(() => {
       latest().open();
-      latest().receive(ready(2n, 0n, false, false, false, false, true));
+      latest().receive(
+        ready(2n, latest().cursor, false, false, false, false, true),
+      );
     });
     expect(result.current.branches).not.toBeNull();
   });
@@ -2385,7 +2537,7 @@ describe("read marks", () => {
   async function resume() {
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
     latest().open();
-    latest().receive(ready(2n, 0n));
+    latest().receive(ready(2n, latest().cursor));
     await settle();
   }
 
@@ -2495,17 +2647,36 @@ describe("read marks", () => {
       (hides ? document : window).dispatchEvent(new Event(type));
       expect(told().at(-1)).toEqual({ chat: 1, cursor: 6 });
       expect(socket.closed).toBe(hides);
-      expect(closeRpc).not.toHaveBeenCalledWith(KEY);
+      if (hides) expect(closeRpc).toHaveBeenCalledWith(KEY);
+      else expect(closeRpc).not.toHaveBeenCalledWith(KEY);
 
       engine.markRead({ chat: 1, cursor: 7n });
       answer(accepted());
       await settle();
-      expect(told()).toEqual([
+      if (hides) {
+        expect(told()).toEqual([
+          { chat: 1, cursor: 5 },
+          { chat: 1, cursor: 6 },
+        ]);
+        expect(FakeSocket.sockets).toHaveLength(1);
+        visibility.mockReturnValue("visible");
+        document.dispatchEvent(new Event("visibilitychange"));
+        latest().open();
+        latest().receive(ready(2n, latest().cursor));
+        await pause();
+        await pause();
+      }
+      expect(told().slice(0, 2)).toEqual([
         { chat: 1, cursor: 5 },
         { chat: 1, cursor: 6 },
-        { room: "a:b", count: 3 },
-        { chat: 1, cursor: 7 },
       ]);
+      expect(told().slice(2)).toEqual(
+        expect.arrayContaining([
+          { room: "a:b", count: 3 },
+          { chat: 1, cursor: 7 },
+        ]),
+      );
+      expect(told()).toHaveLength(4);
     },
   );
 
@@ -2599,7 +2770,7 @@ describe("read marks", () => {
     engine.pair(TOKEN);
     await settle();
     latest().open();
-    latest().receive(ready(2n, 0n));
+    latest().receive(ready(2n, latest().cursor));
     await pause();
     expect(told()).toEqual([]);
     expect(closeRpc).toHaveBeenCalledWith(KEY);
@@ -2745,10 +2916,13 @@ describe("publishing live events", () => {
   it("shows pending events with any other change, and only once", async () => {
     const { engine, socket } = await online();
     socket.receive(event(1n, "user"));
+    engine.decide(7n, true);
+    const decision = socket.frames.at(-1)?.id;
     const shown = watch(engine);
     socket.receive(event(2n, "user"));
     expect(shown).toEqual([]);
-    socket.receive(failure("conflict"));
+    socket.receive(failure("conflict"), decision);
+    await settle();
     expect(shown).toHaveLength(1);
     expect(shown[0]).toMatchObject({ error: MESSAGES.conflict });
     expect(shown.map(cursorsOf)).toEqual([[1n, 2n]]);
@@ -2771,7 +2945,11 @@ describe("publishing live events", () => {
 
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
     latest().open();
-    expect(latest().sent[0]).toMatchObject({ value: { cursor: 2n } });
+    expect(latest().sent[0]).toMatchObject({ value: { cursor: 0n } });
+    expect(latest().sent[1]).toMatchObject({
+      case: "subscribe",
+      value: { after: 2n },
+    });
   });
 
   it.each(["user", "ai_tool"])(
@@ -2804,7 +2982,7 @@ describe("publishing live events", () => {
     published();
     expect(state()).toMatchObject({ key: OTHER_KEY, events: [] });
 
-    latest().open();
+    latest().open("croffle.rpc.v1", 4n);
     latest().receive(ready(4n, 0n));
     latest().receive(event(1n, "assistant", { text: "for this one" }));
     engine.disconnect();
@@ -2825,7 +3003,7 @@ describe("publishing live events", () => {
     socket.receive(event(1n, "ai_tool"));
     socket.receive(event(2n, "result"));
     await settle();
-    latest().open();
+    latest().open("croffle.rpc.v1", 4n);
     latest().receive(ready(4n, 0n));
     await settle();
     const shown = watch(engine);
@@ -3176,6 +3354,7 @@ describe("api actions", () => {
     void old.engine.grant(3, 23);
     await settle();
     expect(calls).toHaveLength(before);
+    old.engine.stop();
 
     // A bit only a newer engine knows is not offered here.
     route(
@@ -3414,7 +3593,7 @@ describe("api actions", () => {
     await act(settle);
     act(() => {
       latest().open();
-      latest().receive(ready(2n, 0n));
+      latest().receive(ready(2n, latest().cursor));
     });
     await act(settle);
 
@@ -3803,13 +3982,14 @@ describe("api actions", () => {
       throw new Error("fetch is not mocked");
     }
     vi.mocked(fetch).mockRejectedValue(new TypeError("network"));
-    await vi.advanceTimersByTimeAsync(POLL_MS);
+    latest().changed(RpcMethod.NODES_LIST, RpcMethod.DEVICES_LIST);
+    await settle();
     expect(state()).toMatchObject({
       status: "online",
       error: MESSAGES.unanswered,
     });
     vi.mocked(fetch).mockImplementation(respond);
-    await vi.advanceTimersByTimeAsync(POLL_MS);
+    latest().changed(RpcMethod.NODES_LIST, RpcMethod.DEVICES_LIST);
     await settle();
     expect(state().error).toBeNull();
 
@@ -3829,10 +4009,13 @@ describe("api actions", () => {
     expect(state().tree).toBe(tree);
   });
 
-  it("polls nodes and devices while online", async () => {
-    await online();
+  it("refreshes only pushed resources, with no roster polling", async () => {
+    const { socket } = await online();
     const before = calls.length;
     await vi.advanceTimersByTimeAsync(15_000);
+    expect(calls).toHaveLength(before);
+    socket.changed(RpcMethod.NODES_LIST, RpcMethod.DEVICES_LIST);
+    await settle();
     expect(
       calls
         .slice(before)
@@ -3844,7 +4027,8 @@ describe("api actions", () => {
   it("follows the engine's own browser with the node list, also without nodes", async () => {
     const listed = async (body: string, headers?: Record<string, string>) => {
       route("GET", "/api/nodes", 200, body, headers);
-      await vi.advanceTimersByTimeAsync(POLL_MS);
+      latest().changed(RpcMethod.NODES_LIST, RpcMethod.DEVICES_LIST);
+      await settle();
       await settle();
     };
     const available = { "X-Croffle-Browser": "1" };
@@ -3855,7 +4039,7 @@ describe("api actions", () => {
     const { engine, state } = await online();
     expect(state()).toMatchObject({ nodes: [node], defaultBrowser: false });
 
-    // Few enough polls that the silent socket does not count as dead.
+    // Every change updates capabilities even when no node is connected.
     await listed(JSON.stringify([node]), available);
     expect(state()).toMatchObject({ nodes: [node], defaultBrowser: true });
     await listed("[]");
@@ -4147,7 +4331,7 @@ describe("chat tree", () => {
     expect(state().tree).toBe(tree);
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
     latest().open();
-    latest().receive(ready(2n, 0n));
+    latest().receive(ready(2n, latest().cursor));
     await settle();
     expect(treeLoads()).toBe(2);
   });
@@ -4163,7 +4347,7 @@ describe("chat tree", () => {
       tree: { chats: [], folders: [] },
     });
 
-    await vi.advanceTimersByTimeAsync(POLL_MS);
+    latest().changed(RpcMethod.NODES_LIST, RpcMethod.DEVICES_LIST);
     await settle();
     expect(treeLoads()).toBe(1);
     expect(
@@ -4252,7 +4436,7 @@ describe("chat tree", () => {
     });
 
     routes.set("GET /api/bots", bots);
-    await vi.advanceTimersByTimeAsync(POLL_MS);
+    latest().changed(RpcMethod.NODES_LIST, RpcMethod.DEVICES_LIST);
     await settle();
     expect(state().bots).toHaveLength(1);
     expect(state().tree?.chats).toHaveLength(1);
@@ -4569,9 +4753,10 @@ describe("chat tree", () => {
     expect(answers).toHaveLength(1);
     socket.end();
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
-    latest().open();
-    latest().receive(failure("conflict"));
-    latest().end();
+    const stale = latest();
+    stale.open();
+    stale.receive(failure("conflict"));
+    stale.end();
     answers[0]?.(
       new Response(
         treeReply([chatRow(1, { last_message: messageRow(50) }), chatRow(2)]),
@@ -4586,7 +4771,7 @@ describe("chat tree", () => {
     // Even while the new tree cannot be read, low cursors count again.
     route("GET", TREE, 503, `{"error":"unavailable"}`);
     latest().open();
-    latest().receive(ready(2n, 0n));
+    latest().receive(ready(2n, latest().cursor));
     await settle();
     latest().receive(event(1n, "user", { text: "new" }));
     published();
@@ -4631,7 +4816,14 @@ describe("chat tree", () => {
     socket.end();
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
     latest().open();
-    expect(latest().sent[0]).toMatchObject({ value: { cursor: 4n } });
+    expect(latest().sent[0]).toMatchObject({
+      case: "authenticate",
+      value: { cursor: 0n },
+    });
+    expect(latest().sent[1]).toMatchObject({
+      case: "subscribe",
+      value: { after: 4n },
+    });
   });
 
   it("reads the tree again for a first message that a read under way may predate", async () => {
@@ -4790,9 +4982,9 @@ describe("chat tree", () => {
   });
 
   it("gives an organize its AI run's time and then gives up", async () => {
+    const { engine } = await online();
     const limit = vi.spyOn(AbortSignal, "timeout");
     try {
-      const { engine } = await online();
       expect(limit).not.toHaveBeenCalled();
       const stop = new AbortController();
       limit.mockReturnValue(stop.signal);
@@ -4888,7 +5080,7 @@ describe("chat tree", () => {
 
     // Another device removed it meanwhile; later activity adds nothing.
     route("GET", TREE, 200, treeReply([chatRow(1)]));
-    await vi.advanceTimersByTimeAsync(POLL_MS);
+    latest().changed(RpcMethod.NODES_LIST, RpcMethod.DEVICES_LIST);
     await settle();
     expect(state().tree?.chats.map((chat) => chat.id)).toEqual([1]);
     socket.receive(event(1n, "user", { sessionId: 1n }));
@@ -5464,7 +5656,7 @@ describe("dropping chats before the engine answers", () => {
 
     // Until the engine can be read again and says otherwise.
     serve("c1 c7^ c4 f5 c9/5");
-    await vi.advanceTimersByTimeAsync(POLL_MS);
+    latest().changed(RpcMethod.NODES_LIST, RpcMethod.DEVICES_LIST);
     await settle();
     expect(shown()).toBe("c1 c7^ c4 f5 c9/5");
   });
@@ -5553,7 +5745,7 @@ describe("dropping chats before the engine answers", () => {
     // The tree read on reconnecting still predates the change.
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
     latest().open();
-    latest().receive(ready(2n, 0n));
+    latest().receive(ready(2n, latest().cursor));
     await settle();
     expect(shown()).toBe(dropped);
 
@@ -5582,7 +5774,7 @@ describe("dropping chats before the engine answers", () => {
     );
     engine.pair(TOKEN);
     await settle();
-    latest().open();
+    latest().open("croffle.rpc.v1", 4n);
     latest().receive(ready(4n, 0n));
     await settle();
     expect(shown()).toBe(START);
@@ -5635,7 +5827,7 @@ describe("dropping chats before the engine answers", () => {
     await act(settle);
     act(() => {
       latest().open();
-      latest().receive(ready(2n, 0n));
+      latest().receive(ready(2n, latest().cursor));
     });
     await act(settle);
     expect(rows()).toEqual(["c:4", "f:5", "c:9"]);
@@ -5757,7 +5949,14 @@ describe("chat history", () => {
     socket.end();
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
     latest().open();
-    expect(latest().sent[0]).toMatchObject({ value: { cursor: 6n } });
+    expect(latest().sent[0]).toMatchObject({
+      case: "authenticate",
+      value: { cursor: 0n },
+    });
+    expect(latest().sent[1]).toMatchObject({
+      case: "subscribe",
+      value: { after: 6n },
+    });
   });
 
   it("reads how many files an event has, six with its images at most", async () => {
@@ -6144,7 +6343,11 @@ describe.each(["iOS", "Android"])("the %s app", (os) => {
     latest().open();
     expect(latest().sent[0]).toMatchObject({
       case: "authenticate",
-      value: { key: KEY, cursor: 4n },
+      value: { key: KEY, cursor: 0n },
+    });
+    expect(latest().sent[1]).toMatchObject({
+      case: "subscribe",
+      value: { after: 4n, recent: true },
     });
     latest().receive(ready(2n, 4n));
     await settle();
@@ -6350,7 +6553,7 @@ describe("useEngine", () => {
     const socket = latest();
     act(() => {
       socket.open();
-      socket.receive(ready(2n, 0n));
+      socket.receive(ready(2n, latest().cursor));
     });
     await act(settle);
     expect(engine?.status).toBe("online");
@@ -6384,7 +6587,7 @@ describe("useEngine", () => {
     const socket = latest();
     act(() => {
       socket.open();
-      socket.receive(ready(2n, 0n));
+      socket.receive(ready(2n, latest().cursor));
     });
     await act(settle);
     expect(view.result.current).toMatchObject({
@@ -6397,7 +6600,10 @@ describe("useEngine", () => {
     old.decide(1n, true);
     old.disconnect();
     expect(socket.closed).toBe(false);
-    expect(socket.sent.map(({ case: kind }) => kind)).toEqual(["authenticate"]);
+    expect(socket.sent.map(({ case: kind }) => kind)).toEqual([
+      "authenticate",
+      "subscribe",
+    ]);
     expect(view.result.current.send(1n, "right account")).toBe(true);
     view.unmount();
   });

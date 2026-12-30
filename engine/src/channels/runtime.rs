@@ -96,8 +96,19 @@ fn live(managed: &Managed) -> MutexGuard<'_, HashMap<String, Live>> {
 }
 
 fn set(state: &AppState, id: &str, status: &'static str) {
-    if let Some(live) = live(&state.channels.managed).get_mut(id) {
+    let mut connections = live(&state.channels.managed);
+    let changed = if let Some(live) = connections.get_mut(id) {
+        let changed = live.status != status;
         live.status = status;
+        changed
+    } else {
+        false
+    };
+    drop(connections);
+    if changed {
+        state
+            .changes
+            .publish(croffle_proto::v1::RpcMethod::ChannelsGet);
     }
 }
 
@@ -188,6 +199,7 @@ struct Running {
     managed: Arc<Managed>,
     revision: i64,
     task: JoinHandle<()>,
+    changes: crate::rpc::changes::Changes,
 }
 
 // Dropping a JoinHandle alone detaches the provider session. Suspension
@@ -195,7 +207,10 @@ struct Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.task.abort();
-        live(&self.managed).remove(&self.id);
+        if live(&self.managed).remove(&self.id).is_some() {
+            self.changes
+                .publish(croffle_proto::v1::RpcMethod::ChannelsGet);
+        }
     }
 }
 
@@ -242,6 +257,7 @@ async fn refresh(state: &AppState, running: &mut HashMap<String, Running>) -> Re
                 managed: Arc::clone(&state.channels.managed),
                 revision,
                 task: tokio::spawn(run(state.clone(), c, wake)),
+                changes: state.changes.clone(),
             });
         }
     }
@@ -257,8 +273,8 @@ async fn refresh(state: &AppState, running: &mut HashMap<String, Running>) -> Re
 
 /// Lists `c` as running; answers the signal that wakes its worker.
 fn open(state: &AppState, c: &Connection) -> Arc<Notify> {
-    let mut live = live(&state.channels.managed);
-    let live = live.entry(c.id.clone()).or_insert_with(|| Live {
+    let mut connections = live(&state.channels.managed);
+    let live = connections.entry(c.id.clone()).or_insert_with(|| Live {
         status: CONNECTING,
         wake: Arc::default(),
         answering: None,
@@ -269,7 +285,12 @@ fn open(state: &AppState, c: &Connection) -> Arc<Notify> {
         "discord" | "slack" => CONNECTING,
         _ => CONNECTED,
     };
-    Arc::clone(&live.wake)
+    let wake = Arc::clone(&live.wake);
+    drop(connections);
+    state
+        .changes
+        .publish(croffle_proto::v1::RpcMethod::ChannelsGet);
+    wake
 }
 
 /// Drops messages that waited too long and conversation text past its
@@ -1607,13 +1628,22 @@ mod tests {
         let mut c = connection('6', json!({ "provider": "outgoing" }));
         store(&db, &mut c).await;
         let mut running = HashMap::new();
+        let mut changes = state.changes.subscribe();
         assert_eq!(status(&state, &c.id), DISABLED);
 
         refresh(&state, &mut running).await.expect("start");
         assert_eq!(status(&state, &c.id), CONNECTED);
+        assert_eq!(
+            changes.try_recv(),
+            Ok(croffle_proto::v1::RpcMethod::ChannelsGet)
+        );
         let first = running[&c.id].task.id();
         refresh(&state, &mut running).await.expect("no change");
         assert_eq!(running[&c.id].task.id(), first, "started once");
+        assert_eq!(
+            changes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        );
 
         update(&db, &mut c).await;
         refresh(&state, &mut running).await.expect("change");

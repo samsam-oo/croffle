@@ -1,11 +1,13 @@
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 
 import { isWindowHidden, subscribeWindowHidden } from "../../desktop";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   hasLiveInboxNotifications,
   notifyInboxItem,
 } from "../../liveNotifications";
 import type { ChatEvent, Engine } from "../connection";
+import { watch } from "../connection/changes";
 import { load, READ_BATCH, save, type Change, type Item } from "./api";
 import { focused, setInboxView } from "./visibility";
 
@@ -106,12 +108,14 @@ class Feed {
   connect(): () => void {
     this.#online = true;
     const unsubscribe = subscribeWindowHidden(this.#resume);
+    const unwatch = watch(this.#key, [RpcMethod.INBOX_GET], this.refresh);
     document.addEventListener("visibilitychange", this.#resume);
     window.addEventListener("focus", this.#resume);
     window.addEventListener("pageshow", this.#resume);
     this.refresh();
     return () => {
       unsubscribe();
+      unwatch();
       document.removeEventListener("visibilitychange", this.#resume);
       window.removeEventListener("focus", this.#resume);
       window.removeEventListener("pageshow", this.#resume);
@@ -343,13 +347,6 @@ export function useInbox(
   useLayoutEffect(() => {
     feed.follow(events);
   }, [feed, events, online, log]);
-  useLayoutEffect(() => {
-    if (!online) return;
-    const timer = window.setInterval(feed.poll, listed ? 3_000 : 15_000);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [feed, online, listed]);
   return useMemo(
     () => ({
       ...current,

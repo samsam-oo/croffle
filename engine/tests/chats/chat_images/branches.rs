@@ -14,13 +14,18 @@ const FORK: &str = "/api/chat/fork";
 impl Env {
     /// The status of a `POST` as the device.
     async fn status(&self, path: &str, body: &Value) -> u16 {
-        let request = self
-            .http
-            .post(self.url(path))
-            .bearer_auth(&self.key)
-            .header(CONTENT_TYPE, "application/json")
-            .body(body.to_string());
-        Answer::of(request).await.status
+        support::request_with_body(
+            self.server.addr(),
+            "POST",
+            path,
+            &[
+                "Content-Type: application/json",
+                &format!("Authorization: Bearer {}", self.key),
+            ],
+            &body.to_string(),
+        )
+        .await
+        .status
     }
 
     async fn latest(&self) -> i64 {
@@ -51,10 +56,16 @@ impl Env {
         page["events"].as_array().expect("events").clone()
     }
 
-    async fn fetch(&self, path: &str) -> Value {
-        let answer = Answer::of(self.http.get(self.url(path)).bearer_auth(&self.key)).await;
+    pub(super) async fn fetch(&self, path: &str) -> Value {
+        let answer = support::request(
+            self.server.addr(),
+            "GET",
+            path,
+            &[&format!("Authorization: Bearer {}", self.key)],
+        )
+        .await;
         assert_eq!(answer.status, 200, "{answer:?}");
-        serde_json::from_slice(&answer.body).expect("JSON answer")
+        serde_json::from_str(&answer.body).expect("JSON answer")
     }
 
     /// The chat `session` in the chat list.
@@ -381,8 +392,18 @@ async fn a_fork_starts_with_a_copy_and_goes_its_own_way() {
         assert!(replayed.iter().all(|event| event.session_id != fork));
     }
     assert_eq!(env.fetch("/api/inbox").await["items"], inbox);
-    let read = json!({"chat": fork, "cursor": env.latest().await});
-    env.post("/api/chat/read", &read).await;
+    let read = support::domain::call(
+        env.server.addr(),
+        &env.key,
+        v1::rpc_frame::Payload::MarkRead(v1::RpcMarkRead {
+            chat: fork,
+            cursor: env.latest().await,
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("fork read accepted");
+    assert!(matches!(read, v1::rpc_frame::Payload::Ok(_)), "{read:?}");
     let reads: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM croffle.events WHERE kind = 'chat_read' AND text LIKE 'chat:' || $1 || ':%'",
     )

@@ -1643,7 +1643,8 @@ impl Chat {
         for chunk in chunks(unstored) {
             events::append_in(&mut tx, running.device, running.event("ai_delta", chunk)).await?;
         }
-        self.commit(tx).await?;
+        tx.commit().await?;
+        self.events.wake();
         reply.stored = reply.text.len();
         Ok(())
     }

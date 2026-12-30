@@ -1,7 +1,6 @@
 import { onComputer } from "./computer";
 import { flag, record, request, text } from "./features/connection/http";
-
-const PATH = "/api/notifications/web";
+import { RpcMethod } from "./generated/croffle/v1/rpc_pb";
 const SCOPE = "/assets/";
 const PREFERENCE = "croffle.web-push";
 // The check runs before Settings offers to turn push on. A failed capability
@@ -48,7 +47,13 @@ async function engine(key: string, subscription?: PushSubscription | null) {
             : {}),
         };
   const reply = record(
-    await request(body ? "POST" : "GET", PATH, key, body, 4096, 15_000),
+    await request(
+      body ? RpcMethod.WEB_NOTIFICATIONS_SET : RpcMethod.WEB_NOTIFICATIONS_GET,
+      key,
+      body,
+      4096,
+      15_000,
+    ),
   );
   const enabled = flag(reply["enabled"]);
   if (body && enabled !== (subscription !== null))

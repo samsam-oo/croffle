@@ -868,12 +868,22 @@ describe("without a model that answers", () => {
 
     // Read before the save, answered after it.
     const old = json(200, { accounts: server.accounts, bots: server.bots });
-    const read = vi.spyOn(old, "text");
-    let answer: (reply: Response) => void = () => undefined;
-    server.heldLoad = new Promise((resolve) => {
-      answer = resolve;
+    const body = old.body;
+    if (body === null) throw new Error("Missing stale AI fixture body");
+    const getReader = body.getReader.bind(body);
+    const consumed = Promise.withResolvers<undefined>();
+    const read = vi.spyOn(body, "getReader").mockImplementation(() => {
+      const reader = getReader();
+      // Capture before the fixture releases the reader's lock.
+      void reader.closed.then(() => {
+        consumed.resolve(undefined);
+      }, consumed.reject);
+      return reader;
     });
+    const { promise, resolve: answer } = Promise.withResolvers<Response>();
+    server.heldLoad = promise;
     const { loads } = server;
+    // The pushed settings revision starts the read; no polling timer does.
     rerender(<Harness revision={1n} />);
     await waitFor(() => {
       expect(server.loads).toBe(loads + 1);
@@ -890,7 +900,7 @@ describe("without a model that answers", () => {
       expect(read).toHaveBeenCalled();
     });
     await act(async () => {
-      await read.mock.results[0]?.value;
+      await consumed.promise;
     });
     expect(trigger()).toHaveAccessibleName(
       "Account and model for this chat: Work · Fake Beta",

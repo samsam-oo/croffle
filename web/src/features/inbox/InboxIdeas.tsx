@@ -1,6 +1,7 @@
 import { Lightbulb } from "lucide-react";
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { t, useLocale } from "../../i18n";
 import {
   Button,
@@ -27,12 +28,11 @@ import {
 } from "../ai/learningPolicy";
 import { loadPolicies } from "../ai/policyAutosave";
 import type { Bot, Engine } from "../connection";
+import { watch } from "../connection/changes";
 import { botLabels } from "../labels";
 import { oneLine } from "../roster/summary";
 import { Problem } from "../settings/Problem";
 import { ListHeading, RowLayout, RowMark } from "./InboxRow";
-
-const REFRESH_MS = 5 * 60_000;
 
 interface Group {
   readonly id: number;
@@ -82,8 +82,7 @@ const AvailableIdeas = memo(function AvailableIdeas({
   const [attempt, setAttempt] = useState(0);
   const names = useMemo(() => botLabels(bots), [bots]);
 
-  // Reviews and the end of a snooze have no event. A write or a return to
-  // the foreground supersedes even a read still in flight.
+  // A push or a return to the foreground supersedes a read still in flight.
   useEffect(() => {
     let version = 0;
     const refresh = () => {
@@ -103,16 +102,16 @@ const AvailableIdeas = memo(function AvailableIdeas({
       );
     };
     const unsubscribe = subscribeIdeaChanges(engineKey, refresh);
+    const unwatch = watch(engineKey, [RpcMethod.AI_DREAMS_GET], refresh);
     document.addEventListener("visibilitychange", refresh);
-    const timer = window.setInterval(refresh, REFRESH_MS);
     queueMicrotask(() => {
       if (version === 0) refresh();
     });
     return () => {
       version++;
       unsubscribe();
+      unwatch();
       document.removeEventListener("visibilitychange", refresh);
-      window.clearInterval(timer);
     };
   }, [engineKey, attempt]);
 
@@ -129,7 +128,7 @@ const AvailableIdeas = memo(function AvailableIdeas({
     count += batch.ideas.length;
   }
 
-  // The next local deadline can be earlier than the next poll.
+  // Snooze and expiry are local deadlines, not network reads.
   useEffect(() => {
     if (changeAt === Infinity) return;
     const timer = window.setTimeout(

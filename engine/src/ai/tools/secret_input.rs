@@ -755,6 +755,7 @@ struct Waiting {
 struct Registry {
     waiting: Mutex<Vec<Waiting>>,
     approvals: Approvals,
+    changes: crate::rpc::changes::Changes,
 }
 
 #[derive(Clone, Default)]
@@ -767,19 +768,43 @@ struct Registration<'a> {
 
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
-        self.pending
-            .lock()
-            .retain(|entry| !Arc::ptr_eq(&entry.card, &self.card));
+        let mut waiting = self.pending.lock();
+        let before = waiting.len();
+        waiting.retain(|entry| !Arc::ptr_eq(&entry.card, &self.card));
+        let removed = waiting.len() != before;
+        drop(waiting);
+        if removed {
+            self.pending
+                .0
+                .changes
+                .publish(croffle_proto::v1::RpcMethod::VaultRequestsGet);
+        }
     }
 }
 
 impl Pending {
+    pub(crate) fn with_changes(changes: crate::rpc::changes::Changes) -> Self {
+        Self(Arc::new(Registry {
+            waiting: Mutex::default(),
+            approvals: Approvals::default(),
+            changes,
+        }))
+    }
+
     /// Dropping the senders wakes all waiters. Already-claimed answers,
     /// approvals in use and requests on other workers still have to pass
     /// their epoch gates.
     pub(crate) fn cancel_all(&self) {
-        self.lock().clear();
+        let mut waiting = self.lock();
+        let changed = !waiting.is_empty();
+        waiting.clear();
+        drop(waiting);
         self.approvals().clear();
+        if changed {
+            self.0
+                .changes
+                .publish(croffle_proto::v1::RpcMethod::VaultRequestsGet);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Waiting>> {
@@ -848,7 +873,12 @@ impl Pending {
             .position(|entry| Arc::ptr_eq(&entry.card, card) && Instant::now() < card.deadline)
             .ok_or(Fault::Conflict)?;
         self.approvals().end(card.form.caller.session);
-        Ok(entries.swap_remove(index).send)
+        let send = entries.swap_remove(index).send;
+        drop(entries);
+        self.0
+            .changes
+            .publish(croffle_proto::v1::RpcMethod::VaultRequestsGet);
+        Ok(send)
     }
 
     async fn wait(
@@ -869,6 +899,9 @@ impl Pending {
         caller.lock_turn(&mut tx).await?;
         let registration = self.open(form, direct, logins, next_steps, sender)?;
         tx.commit().await?;
+        self.0
+            .changes
+            .publish(croffle_proto::v1::RpcMethod::VaultRequestsGet);
         loop {
             tokio::select! {
                 biased;

@@ -1,8 +1,4 @@
-/**
- * Telemetry and notification routes of the engine's JSON API. Same request
- * rules as the connection feature: path-only URLs, the device key only in
- * the `Authorization` header, small bounded bodies, exact field checks.
- */
+/** Telemetry and notification RPCs, with bounded replies and exact field checks. */
 
 import {
   CHANNEL_APPROVALS,
@@ -13,11 +9,12 @@ import {
   type NotificationQuestion,
 } from "../../liveNotifications";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
+import { invoke } from "../connection/domainRpc";
+import { RpcError } from "../connection/rpc";
+
 /** Largest response body read, including a bounded notification preview. */
 const MAX_BODY_CHARS = 4096;
-const ALERTS = "/api/inbox/alerts";
-const AUTO_ORGANIZE = "/api/chat/auto-organize";
-const SECURITY_NOTIFICATIONS = "/api/notifications/security";
 
 export interface TelemetryState {
   enabled: boolean;
@@ -63,48 +60,34 @@ function flag(value: unknown): boolean {
 }
 
 async function request(
-  method: "GET" | "POST",
-  path: string,
+  method: RpcMethod,
   key: string,
   body?: Record<string, string | number | boolean | null>,
 ): Promise<Record<string, unknown>> {
-  const headers = new Headers({
-    Accept: "application/json",
-    Authorization: `Bearer ${key}`,
-  });
-  if (body !== undefined) {
-    headers.set("Content-Type", "application/json");
-  }
-  const response = await fetch(path, {
-    method,
-    headers,
-    body: body === undefined ? null : JSON.stringify(body),
-    cache: "no-store",
-    credentials: "same-origin",
-    redirect: "error",
-    referrerPolicy: "no-referrer",
-    ...(path === ALERTS
-      ? {
-          keepalive:
-            body?.["view"] === null || body?.["input_ms_ago"] !== undefined,
-        }
-      : {}),
-    ...(path === ALERTS ||
-    path === AUTO_ORGANIZE ||
-    path === SECURITY_NOTIFICATIONS
-      ? { signal: AbortSignal.timeout(10_000) }
-      : {}),
-  });
   // Up to 4096 per-conversation overrides.
-  const limit = path === ALERTS ? 256 * 1024 : MAX_BODY_CHARS;
-  if (Number(response.headers.get("Content-Length")) > limit) {
+  const alerts =
+    method === RpcMethod.ALERT_POLICY_GET ||
+    method === RpcMethod.ALERT_POLICY_SET;
+  const limit = alerts ? 256 * 1024 : MAX_BODY_CHARS;
+  const response = await invoke(key, method, {
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    maxBytes: limit,
+    ...(alerts ||
+    method === RpcMethod.AUTO_ORGANIZE_GET ||
+    method === RpcMethod.AUTO_ORGANIZE_SET ||
+    method === RpcMethod.SECURITY_NOTIFICATIONS_GET ||
+    method === RpcMethod.SECURITY_NOTIFICATIONS_SET
+      ? { timeoutMs: 10_000 }
+      : {}),
+  }).catch((error: unknown) => {
+    if (error instanceof RpcError) throw new ServiceError(error.code);
+    throw error;
+  });
+  const { raw } = response;
+  if (raw.length > limit || response.mime !== "") {
     throw new ServiceError("invalid");
   }
-  const raw = await response.text();
-  if (raw.length > limit) {
-    throw new ServiceError("invalid");
-  }
-  if (!response.ok) {
+  if (response.status < 200 || response.status >= 300) {
     let code = "unavailable";
     try {
       const error = fields(raw)["error"];
@@ -112,7 +95,7 @@ async function request(
         code = error;
       }
     } catch {
-      // Not an engine error body, for example an older engine's 404 page.
+      // Never expose a malformed engine error body.
     }
     throw new ServiceError(code);
   }
@@ -140,7 +123,7 @@ function notifications(value: Record<string, unknown>): NotificationsState {
 }
 
 export async function getTelemetry(key: string): Promise<TelemetryState> {
-  return telemetry(await request("GET", "/api/telemetry", key));
+  return telemetry(await request(RpcMethod.TELEMETRY_GET, key));
 }
 
 /**
@@ -154,8 +137,7 @@ export async function setTelemetry(
 ): Promise<TelemetryState> {
   return telemetry(
     await request(
-      "POST",
-      "/api/telemetry",
+      RpcMethod.TELEMETRY_SET,
       key,
       first ? { enabled, first } : { enabled },
     ),
@@ -172,8 +154,8 @@ export async function hiddenByDefault(
   hide?: boolean,
 ): Promise<boolean> {
   const value = await (hide === undefined
-    ? request("GET", "/api/chat/hidden", key)
-    : request("POST", "/api/chat/hidden", key, { by_default: hide }));
+    ? request(RpcMethod.HIDDEN_CHATS_GET, key)
+    : request(RpcMethod.HIDDEN_CHATS_CHANGE, key, { by_default: hide }));
   return flag(value["by_default"]);
 }
 
@@ -183,8 +165,9 @@ export async function autoOrganize(
   enabled?: boolean,
 ): Promise<boolean> {
   const value = await request(
-    enabled === undefined ? "GET" : "POST",
-    AUTO_ORGANIZE,
+    enabled === undefined
+      ? RpcMethod.AUTO_ORGANIZE_GET
+      : RpcMethod.AUTO_ORGANIZE_SET,
     key,
     enabled === undefined ? undefined : { enabled },
   );
@@ -197,8 +180,9 @@ export async function securityNotifications(
   enabled?: boolean,
 ): Promise<boolean> {
   const value = await request(
-    enabled === undefined ? "GET" : "POST",
-    SECURITY_NOTIFICATIONS,
+    enabled === undefined
+      ? RpcMethod.SECURITY_NOTIFICATIONS_GET
+      : RpcMethod.SECURITY_NOTIFICATIONS_SET,
     key,
     enabled === undefined ? undefined : { enabled },
   );
@@ -207,13 +191,13 @@ export async function securityNotifications(
 
 /** Sends one fixed report kind and nothing else; the reply is not needed. */
 export async function report(key: string, kind: ReportKind): Promise<void> {
-  await request("POST", "/api/telemetry/report", key, { kind });
+  await request(RpcMethod.TELEMETRY_REPORT, key, { kind });
 }
 
 export async function getNotifications(
   key: string,
 ): Promise<NotificationsState> {
-  return notifications(await request("GET", "/api/notifications", key));
+  return notifications(await request(RpcMethod.NOTIFICATIONS_GET, key));
 }
 
 /**
@@ -227,7 +211,7 @@ export async function setNotifications(
   pushOnly = false,
 ): Promise<NotificationsState> {
   return notifications(
-    await request("POST", "/api/notifications", key, {
+    await request(RpcMethod.NOTIFICATIONS_SET, key, {
       send_token: sendToken,
       ...(sendToken !== null && pushOnly ? { push_only: true } : {}),
       ...(sendToken !== null && previewKey !== null
@@ -289,8 +273,9 @@ export async function alertPreferences(
     }
   }
   const value = await request(
-    change === undefined ? "GET" : "POST",
-    ALERTS,
+    change === undefined
+      ? RpcMethod.ALERT_POLICY_GET
+      : RpcMethod.ALERT_POLICY_SET,
     key,
     change,
   );
@@ -338,7 +323,7 @@ export async function setAlertView(
   tab: string,
   view: string | null,
 ): Promise<void> {
-  await request("POST", ALERTS, key, { tab, view });
+  await request(RpcMethod.ALERT_POLICY_SET, key, { tab, view });
 }
 
 /** Someone used this device `ago` ms ago, looking at `view` unless null. */
@@ -348,11 +333,15 @@ export async function reportInput(
   view: string | null,
   computer: boolean,
 ): Promise<void> {
-  await request("POST", ALERTS, key, { input_ms_ago: ago, view, computer });
+  await request(RpcMethod.ALERT_POLICY_SET, key, {
+    input_ms_ago: ago,
+    view,
+    computer,
+  });
 }
 
 export async function notificationBinding(key: string): Promise<string> {
-  const { binding } = await request("GET", "/api/notifications/binding", key);
+  const { binding } = await request(RpcMethod.NOTIFICATION_BINDING, key);
   if (!isBinding(binding)) throw new ServiceError("invalid");
   return binding;
 }
@@ -379,8 +368,7 @@ export async function notificationPreview(
   source: bigint | string,
 ): Promise<NotificationAlert> {
   const value = await request(
-    "POST",
-    "/api/notifications/preview",
+    RpcMethod.NOTIFICATION_PREVIEW,
     key,
     typeof source === "bigint" ? { cursor: String(source) } : { item: source },
   );

@@ -13,6 +13,7 @@ import {
   type RefObject,
 } from "react";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { t, type PlainKey } from "../../i18n";
 import {
   Button,
@@ -26,6 +27,7 @@ import {
   SettingsSection,
 } from "../../ui";
 import type { Bot, NodeInfo } from "../connection";
+import { watch } from "../connection/changes";
 import { botLabels, displayLabels } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
 import { ConnectionDialog } from "./ConnectionDialog";
@@ -85,7 +87,7 @@ const NO_DRAFT: SignInDraft = {
   advanced: false,
 };
 
-/** How often a sign-in started on this device is checked while it runs. */
+/** How often an active external app-provider sign-in is checked. */
 export const POLL_MS = 2000;
 
 /**
@@ -1170,7 +1172,7 @@ function ServerRow({
  * request at a time, the newest choice last), its name and how it is reached
  * with a button, and removal asks first. A server
  * the engine calls may be signed in to with OAuth, one sign-in shared by its
- * bots; one started here is checked every `POLL_MS` until it ends. Reloads
+ * bots; its outcome arrives through the RPC subscription. Reloads
  * when any device changes the servers or a sign-in (`revision`); the servers
  * only once no change of this page runs or waits, so a choice never shows its
  * old value in between. The address says which section of which server is
@@ -1247,8 +1249,6 @@ export function McpPage({
   const oauthWorking = useRef(false);
   const [oauth, setOauth] = useState<api.OauthState | null>(null);
   const [oauthFailed, setOauthFailed] = useState(false);
-  /** Settled sign-in loads; each one may schedule the next check. */
-  const [oauthLoads, setOauthLoads] = useState(0);
   const [signInPending, setSignInPending] = useState<{
     id: string;
     step: SignInStep;
@@ -1355,30 +1355,25 @@ export function McpPage({
   const loadOauth = useCallback(() => {
     oauthLatest.current += 1;
     const ticket = oauthLatest.current;
-    api
-      .getSignIns(engineKey)
-      .then(
-        (state) => {
-          if (ticket !== oauthLatest.current) return;
-          setOauth(state);
-          setOauthFailed(false);
-          // A sign-in that no longer runs has no page to continue to.
-          setLinks((current) => {
-            const kept = new Map(
-              [...current].filter(
-                ([serverId]) => state.servers.get(serverId)?.pending === true,
-              ),
-            );
-            return kept.size === current.size ? current : kept;
-          });
-        },
-        () => {
-          if (ticket === oauthLatest.current) setOauthFailed(true);
-        },
-      )
-      .finally(() => {
-        setOauthLoads((count) => count + 1);
-      });
+    api.getSignIns(engineKey).then(
+      (state) => {
+        if (ticket !== oauthLatest.current) return;
+        setOauth(state);
+        setOauthFailed(false);
+        // A sign-in that no longer runs has no page to continue to.
+        setLinks((current) => {
+          const kept = new Map(
+            [...current].filter(
+              ([serverId]) => state.servers.get(serverId)?.pending === true,
+            ),
+          );
+          return kept.size === current.size ? current : kept;
+        });
+      },
+      () => {
+        if (ticket === oauthLatest.current) setOauthFailed(true);
+      },
+    );
   }, [engineKey]);
 
   useEffect(() => {
@@ -1389,18 +1384,21 @@ export function McpPage({
     loadOauth();
   }, [loadOauth, revision]);
 
-  // A sign-in started here ends in another tab or app: check until it does.
-  const signingIn =
-    links.size > 0 ||
-    (oauth !== null &&
-      [...oauth.servers.values()].some((entry) => entry.pending));
   useEffect(() => {
-    if (!signingIn) return undefined;
-    const timer = setTimeout(loadOauth, POLL_MS);
-    return () => {
-      clearTimeout(timer);
+    const unwatchServers = watch(engineKey, [RpcMethod.MCP_GET], load);
+    const unwatchOauth = watch(engineKey, [RpcMethod.MCP_OAUTH_GET], loadOauth);
+    const resume = () => {
+      if (document.visibilityState !== "visible") return;
+      load();
+      loadOauth();
     };
-  }, [signingIn, oauthLoads, loadOauth]);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      unwatchServers();
+      unwatchOauth();
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [engineKey, load, loadOauth]);
 
   /** Runs one sign-in request of a server, then reloads the sign-ins. */
   const runSignIn = <T,>(

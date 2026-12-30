@@ -556,10 +556,10 @@ async fn archive_requires_an_active_device_and_valid_bounded_json() {
         403
     );
     assert_eq!(
-        support::request_with_body(setup.device.addr, "POST", ARCHIVED, &[&auth], "{}")
+        support::raw_request_with_body(setup.device.addr, "POST", ARCHIVED, &[&auth], "{}")
             .await
             .status,
-        415
+        404
     );
     assert_eq!(
         support::request_with_body(
@@ -567,7 +567,7 @@ async fn archive_requires_an_active_device_and_valid_bounded_json() {
             "POST",
             ARCHIVED,
             &[json_header, &auth],
-            &" ".repeat(8193)
+            &json!({"padding":"a".repeat(8193)}).to_string()
         )
         .await
         .status,
@@ -616,13 +616,15 @@ async fn archive_requires_an_active_device_and_valid_bounded_json() {
         .status,
         401
     );
-    setup
+    let revoked = setup
         .device
-        .post(
+        .write(
             &format!("/api/devices/{}/revoke", setup.device.number),
             &json!({}),
         )
         .await;
+    assert_eq!(revoked.status, 200);
+    assert!(revoked.body.is_empty());
     assert_eq!(setup.device.write(ARCHIVED, &json!({})).await.status, 401);
     setup.finish().await;
 }

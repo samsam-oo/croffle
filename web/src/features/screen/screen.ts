@@ -1,6 +1,6 @@
 /**
- * Live screen of a node through the engine relay `GET /api/nodes/{id}/screen`
- * (ADR 0017 item 7). The socket speaks `croffle.v1` until the engine sends
+ * Live screen of a node through the engine relay `/rpc/media`.
+ * A typed media opening selects the node before the engine sends
  * the binary message `ready`; from then on every message is raw RFB, so the
  * open socket is handed to noVNC in the same message callback and no byte of
  * the server greeting is lost. The device key travels only in the first
@@ -14,9 +14,9 @@ import {
   EnvelopeSchema,
 } from "../../generated/croffle/v1/envelope_pb";
 import type { PlainKey } from "../../i18n";
-import { PROTOCOL, authenticateFrame } from "../connection";
+import { MEDIA_PROTOCOL, mediaOpenFrame, mediaUrl } from "./media";
 
-/** Switch from `croffle.v1` to raw RFB, sent once by the engine. */
+/** Successful typed opening switches to raw RFB, sent once by the engine. */
 const READY = new TextEncoder().encode("ready");
 /** Largest refusal decoded before `ready`; an `Error` envelope is tiny. */
 const MAX_REFUSAL = 1024;
@@ -65,13 +65,6 @@ export function loadViewer(): Promise<Viewer> {
     },
   );
   return viewer;
-}
-
-/** Same-origin `ws:` or `wss:` URL of the screen relay of `nodeId`. */
-export function screenUrl(nodeId: number, base: string): string {
-  const url = new URL(`/api/nodes/${String(nodeId)}/screen`, base);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  return url.href;
 }
 
 /** Whether `data` is the engine's binary `ready`. */
@@ -291,11 +284,13 @@ export function openScreen({
         return;
       }
       report({ kind: "connecting" });
-      const ws = new WebSocket(screenUrl(nodeId, base), PROTOCOL);
+      const ws = new WebSocket(mediaUrl(base), MEDIA_PROTOCOL);
       socket = ws;
       ws.binaryType = "arraybuffer";
       ws.onopen = () => {
-        ws.send(authenticateFrame(deviceKey, 0n));
+        ws.send(
+          mediaOpenFrame(deviceKey, { case: "screen", value: BigInt(nodeId) }),
+        );
       };
       ws.onmessage = (event: MessageEvent) => {
         const data: unknown = event.data;

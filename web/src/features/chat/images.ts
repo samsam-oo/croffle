@@ -1,12 +1,12 @@
 /**
- * The images of a chat message, read one by one from the engine at
- * `GET /api/chat/images/{cursor}/{index}`. The device key travels only in the
- * `Authorization` header. The images live only in the memory of this page,
- * and only while the message that shows them asks for them.
+ * Chat images arrive as bounded raw RPC replies. They live only in page memory
+ * while the message that shows them asks for them.
  */
 import { useEffect, useRef, useState } from "react";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { picture } from "../browser/session";
+import { invoke } from "../connection/domainRpc";
 import { MAX_IMAGE_BYTES, type Engine } from "../connection";
 import { dataUrl } from "../connection/dataUrl";
 
@@ -19,28 +19,22 @@ export async function chatImage(
   index: number,
   signal: AbortSignal | null = null,
 ): Promise<Blob> {
-  const response = await fetch(
-    `/api/chat/images/${String(cursor)}/${String(index)}`,
-    {
-      method: "GET",
-      headers: new Headers({
-        Accept: "image/png, image/jpeg",
-        Authorization: `Bearer ${key}`,
-      }),
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "error",
-      referrerPolicy: "no-referrer",
-      signal,
-    },
-  );
-  const length = Number(response.headers.get("Content-Length") ?? "0");
-  if (!response.ok || length > MAX_IMAGE_BYTES) {
-    await response.body?.cancel();
+  const response = await invoke(key, RpcMethod.IMAGE_DOWNLOAD, {
+    target: cursor,
+    index,
+    maxBytes: MAX_IMAGE_BYTES,
+    ...(signal === null ? {} : { signal }),
+  });
+  if (
+    response.status < 200 ||
+    response.status >= 300 ||
+    response.mime === "" ||
+    response.bytes.byteLength > MAX_IMAGE_BYTES
+  ) {
     throw new Error("no image");
   }
   // Its type comes from its first bytes, never from what the reply claims.
-  const image = picture(new Uint8Array(await response.arrayBuffer()));
+  const image = picture(response.bytes);
   if (image === null) {
     throw new Error("no image");
   }

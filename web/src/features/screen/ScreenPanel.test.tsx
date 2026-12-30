@@ -17,6 +17,8 @@ import {
   ErrorSchema,
   EventSchema,
 } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMediaOpenSchema } from "../../generated/croffle/v1/rpc_pb";
+import { mediaTarget } from "../../test/socket";
 import { Button } from "../../ui";
 import { applyLocal } from "../chat/manageLocal";
 import type { Bot, ChatEvent, Engine, NodeInfo } from "../connection";
@@ -37,13 +39,25 @@ class FakeSocket {
   static readonly CLOSING = 2;
   static readonly CLOSED = 3;
   static instances: FakeSocket[] = [];
-  /** Every opening and closing in order, as `<+|-><path>`. */
-  static history: string[] = [];
+  /** Every opening and closing, retaining the actual typed opening target. */
+  static events: { readonly socket: FakeSocket; readonly kind: "+" | "-" }[] =
+    [];
+  static get history(): string[] {
+    return FakeSocket.events.map(({ socket, kind }) => `${kind}${socket.path}`);
+  }
 
   readyState = FakeSocket.CONNECTING;
   binaryType = "blob";
   protocol = "";
-  onopen: ((event: Event) => void) | null = null;
+  #onopen: ((event: Event) => void) | null = null;
+  #opening: ((event: Event) => void) | null = null;
+  get onopen() {
+    return this.#onopen;
+  }
+  set onopen(value: ((event: Event) => void) | null) {
+    this.#onopen = value;
+    if (value !== null) this.#opening = value;
+  }
   onmessage: ((event: MessageEvent) => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
@@ -57,11 +71,15 @@ class FakeSocket {
     this.url = url;
     this.protocols = protocols;
     FakeSocket.instances.push(this);
-    FakeSocket.history.push(`+${this.path}`);
+    FakeSocket.events.push({ socket: this, kind: "+" });
   }
 
   get path() {
-    return new URL(this.url).pathname;
+    if (this.sent.length === 0) this.#opening?.(new Event("open"));
+    const first = this.sent[0];
+    if (!(first instanceof Uint8Array))
+      throw new Error("missing media opening");
+    return mediaTarget(first);
   }
 
   send(data: string | Uint8Array) {
@@ -70,7 +88,7 @@ class FakeSocket {
 
   close() {
     if (!this.closed) {
-      FakeSocket.history.push(`-${this.path}`);
+      FakeSocket.events.push({ socket: this, kind: "-" });
     }
     this.closed = true;
     this.readyState = FakeSocket.CLOSED;
@@ -78,7 +96,7 @@ class FakeSocket {
 
   open() {
     this.readyState = FakeSocket.OPEN;
-    this.protocol = "croffle.v1";
+    this.protocol = "croffle.media.v1";
     this.onopen?.(new Event("open"));
   }
 
@@ -368,7 +386,7 @@ async function handBackFrom(desktop: string) {
 
 beforeEach(() => {
   FakeSocket.instances = [];
-  FakeSocket.history = [];
+  FakeSocket.events = [];
   novnc.FakeRfb.instances = [];
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -535,7 +553,8 @@ describe("idle popup", () => {
     await waitFor(() => {
       expect(FakeSocket.instances).toHaveLength(1);
     });
-    expect(lastSocket().url).toContain("/api/nodes/6/screen");
+    expect(lastSocket().url).toBe("ws://localhost:3000/rpc/media");
+    expect(lastSocket().path).toBe("/api/nodes/6/screen");
     expect(viewed()).toBe("Screen of Studio (3)");
   });
 });
@@ -552,9 +571,9 @@ describe("screen viewer", () => {
       expect(FakeSocket.instances).toHaveLength(1);
     });
     const socket = lastSocket();
-    expect(socket.url).toBe("ws://localhost:3000/api/nodes/4/screen");
+    expect(socket.url).toBe("ws://localhost:3000/rpc/media");
     expect(socket.url).not.toContain(KEY);
-    expect(socket.protocols).toBe("croffle.v1");
+    expect(socket.protocols).toBe("croffle.media.v1");
     expect(socket.binaryType).toBe("arraybuffer");
 
     act(() => {
@@ -563,11 +582,9 @@ describe("screen viewer", () => {
     expect(socket.sent).toHaveLength(1);
     const [first] = socket.sent;
     if (!(first instanceof Uint8Array)) throw new Error("no frame");
-    const auth = fromBinary(EnvelopeSchema, first).payload;
-    expect(auth.case).toBe("authenticate");
-    if (auth.case !== "authenticate") return;
-    expect(auth.value.key).toBe(KEY);
-    expect(auth.value.cursor).toBe(0n);
+    const opening = fromBinary(RpcMediaOpenSchema, first);
+    expect(opening.key).toBe(KEY);
+    expect(opening.stream).toEqual({ case: "screen", value: 4n });
 
     act(() => {
       socket.receive(bytes("ready"));
@@ -831,7 +848,8 @@ describe("screen viewer", () => {
     expect(popup()).toHaveTextContent("The screen of Laptop can be viewed");
     await user.click(button("Close screen"));
     const { socket, rfb } = await startPreview(user);
-    expect(socket.url).toContain("/api/nodes/6/screen");
+    expect(socket.url).toBe("ws://localhost:3000/rpc/media");
+    expect(socket.path).toBe("/api/nodes/6/screen");
     act(() => {
       rfb.emit("connect", {});
     });
@@ -4520,7 +4538,7 @@ describe("a screen in the address", () => {
     const { engine } = visit("/chats/1/browser/default/bots/1", {}, [1, 2]);
     expect(path()).toBe("/chats/1/browser/default");
     cleanup();
-    FakeSocket.history = [];
+    FakeSocket.events = [];
 
     const led = (bot: Bot) => (
       <ScreenPanel
@@ -4712,9 +4730,18 @@ describe("openScreen", () => {
     await waitFor(() => {
       expect(FakeSocket.instances).toHaveLength(1);
     });
-    expect(lastSocket().url).toBe(
-      "wss://engine.example.com:8443/api/nodes/12/screen",
-    );
+    const socket = lastSocket();
+    expect(socket.url).toBe("wss://engine.example.com:8443/rpc/media");
+    expect(socket.protocols).toBe("croffle.media.v1");
+    act(() => {
+      socket.open();
+    });
+    const [opening] = socket.sent;
+    if (!(opening instanceof Uint8Array)) throw new Error("no media opening");
+    expect(fromBinary(RpcMediaOpenSchema, opening)).toMatchObject({
+      key: KEY,
+      stream: { case: "screen", value: 12n },
+    });
     session.close();
     expect(lastSocket().closed).toBe(true);
   });

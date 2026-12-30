@@ -69,6 +69,7 @@ mod preferences;
 mod quick_chat;
 #[cfg(any(target_os = "macos", windows, test))]
 mod quick_shortcut;
+mod rpc;
 #[cfg(any(target_vendor = "apple", windows, test))]
 mod server;
 pub mod shell;

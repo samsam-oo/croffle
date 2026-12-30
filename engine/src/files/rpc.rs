@@ -164,7 +164,7 @@ fn fingerprint(file: &File) -> [u8; 32] {
 }
 
 /// The gateway authenticates and selects this device's workspace before
-/// calling either read operation; visibility is the same core as REST.
+/// calling either read operation; both enforce visible-event ownership.
 pub(crate) async fn list(
     state: &AppState,
     request: v1::RpcListFiles,

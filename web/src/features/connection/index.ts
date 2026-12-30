@@ -44,8 +44,6 @@ export {
   MAX_IMAGES,
   MAX_IMAGES_BYTES,
   MAX_QUOTES,
-  PROTOCOL,
-  authenticateFrame,
   takeConnectFragment,
   takeNotificationFragment,
   takePairingFragment,

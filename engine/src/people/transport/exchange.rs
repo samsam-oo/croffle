@@ -137,6 +137,7 @@ async fn handle(pool: &PgPool, op: Exchange, digest: &[u8]) -> Result<Option<Tim
         super::transition(&mut tx, &mut timeline, "closed").await?;
     }
     tx.commit().await?;
+    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::PeopleChange);
     Ok(Some(timeline))
 }
 
@@ -213,5 +214,6 @@ async fn redeem(
     }
     super::save(&mut tx, &timeline).await?;
     tx.commit().await?;
+    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::PeopleChange);
     Ok(timeline)
 }

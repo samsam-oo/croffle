@@ -1,0 +1,193 @@
+# App RPC inventory — coordinated 1.0.3 switch
+
+Owner switch dated **2026-12-31**: ship the engine, served web client and
+installed **macOS, Windows, iOS and Android 1.0.3 apps together**. There is
+**no 1.0.2 compatibility, paired app REST fallback or `/ws` fallback**.
+[ADR 0376](adr/0376-coordinated-app-rpc-cutover.md) records the implementation
+contract; [ADR 0375](adr/0375-typed-rpc-and-rest-retirement.md) retains the
+historical phase 1 route snapshot, not the active API inventory.
+
+This is the coordinated source/contract inventory, not verification evidence.
+The integrated implementation and real-device workflows remain unverified
+here; see [required checks](quality.md#app-rpc-coordinated-103-cutover).
+
+## Entry points and wire contract
+
+| Entry point | Purpose |
+|---|---|
+| `GET /rpc`, `croffle.rpc.v1` | Binary canonical protobuf app calls and the single production event subscription. |
+| `GET /rpc/media`, `croffle.media.v1` | Typed opening request for existing bounded screen/browser/screenshot streams. |
+| `GET /node` | Unchanged outbound node link, separate credentials, scopes and Apache codec. Not app RPC. |
+
+The schemas in [`rpc.proto`](../proto/croffle/v1/rpc.proto) and the codecs,
+[`engine/src/rpc.rs`](../engine/src/rpc.rs) and direct domain dispatch in
+[`engine/src/rpc/domain.rs`](../engine/src/rpc/domain.rs) define the
+implementation, rather than endpoint-shaped labels in older feature docs.
+No production request supplies an arbitrary URL, HTTP verb or headers.
+No JSON message is sent on the app RPC wire.
+
+- Complete frames are at most 65,536 bytes. Authenticate first on ID 0
+  within ten seconds; a device key selects its workspace. Node keys do not
+  authenticate app calls. Keys never appear in URLs or the subprotocol.
+- New-call IDs are nonzero, strictly increasing per socket. Initial
+  deadlines are 1–180,000 ms; chunks/cancel reference the original ID.
+  At most 16 calls, including one subscription, are active per connection;
+  at most six partial uploads are retained per connection.
+- Domain `RpcInvoke` uses a closed `RpcMethod`, `target` for a dynamic ID,
+  `index` for an image index, `scopes` for node scope negotiation, `etag` for
+  conditional reads and `mime` for raw image upload. Native MCP flow
+  metadata alone uses `port` and `cookie`; it is not a general header API.
+- `data` contains binary `RpcValue`, except raw image bytes for
+  `ImageUpload`. No-input calls use empty data. `RpcValue` distinguishes
+  null, boolean, signed integer, unsigned integer, finite real, text, array
+  and ordered object fields. Nonnegative integers use unsigned values;
+  negative integers use signed values. Preserve exact 64-bit integers;
+  reject duplicate fields, invalid/nonfinite values and excessive depth or
+  size. JSON strings in web/domain adapters are an internal conversion
+  boundary, not wire JSON.
+- `size` declares aggregate input. Up to 49,152 bytes is inline; larger
+  input starts with empty data, then each server credit requests the next
+  exact `min(49152, remaining)` chunk at that offset. Encoded arguments
+  are at most 64 MiB, additionally bounded by each domain operation.
+  Retained invoke input has a process-wide 128 MiB budget held through
+  domain completion; cancel/disconnect/timeout releases it.
+- `RpcReply` has numeric domain `status`, `etag`, `browser`, `mime`, native
+  `cookie`, total `size`, `offset` and `data`. `browser` reports default
+  browser availability for `NodesList`. Non-image data is encoded
+  `RpcValue`; images use raw bytes with `mime`; unchanged 304 has empty
+  data. Native cookies never expose browser HttpOnly proof to JavaScript.
+  Every frame repeats consistent metadata. Output begins at offset zero,
+  each frame has exactly `min(49152, remaining)` bytes, and a zero-size
+  reply is one empty frame. Replies are at most 128 MiB with a process-wide
+  256 MiB retained-reply budget. Sequential sends await internal writer
+  acknowledgements, **not client credits or client acknowledgements**.
+  Budget saturation fails `limited`; it does not authorize replay. Retained
+  byte budgets do not bound total allocations, storage or all replicas.
+- Return domain statuses and structured refusals unchanged. Protocol/codec
+  faults are transport errors. Never log values. No automatic replay of
+  an invoke, `SendChat` or `Decide`; a lost answer, timeout or cancel is not
+  proof of no effect. Existing safe read-mark and token-deduplicated
+  chat-file retry policies retain their original total deadline.
+
+## Typed actions, files, log and media
+
+| Request/message | Reply or effect |
+|---|---|
+| `RpcSubscribe {after,recent}` | Visible durable event replay, then `RpcSubscribed {through,ready}` and live events on the subscription ID. With `after=0,recent=true`, start from the visible recent snapshot including pending approvals; without `recent`, 0 starts at the beginning. Resume after the last applied cursor. |
+| `RpcChanged {methods}` | Live resource invalidation on the subscription ID; read-side method identifiers, no values. Refresh affected views. Reconnect resynchronizes all watched resources; invalidations are not durable events. No second always-on log. |
+| `SendChat`, `Decide` | Existing typed chat send/approval decision, answered by `RpcOk` or `Error`; no automatic replay. |
+| `RpcMarkRead` | Existing typed chat/room mark; monotone and idempotent, future positions conflict. |
+| `RpcUpload` / `RpcChunk` | Existing credited chat-file upload; `RpcCredit`, then `RpcUploaded`. Device-scoped durable token deduplication remains. |
+| `RpcListFiles`, `RpcDownload` | Existing visible attachment listing and bounded original-byte range download. |
+| `RpcCancel` | Best-effort silent cancellation, not rollback. |
+| ID-0 ping | Connection ping echo; not a method or subscription checkpoint. |
+| `RpcMediaOpen` on `/rpc/media` | Authenticated opening with key and one of `screen` (node), `browser` (bot, node; 0 selects default), `screenshots` (chat). Existing bounded interactive media follows, with the same permissions/revocation checks; old `/api/...` media upgrades are retired. |
+
+`RpcSubscribed.through` advances over invisible events without disclosing
+them and must not skip unapplied visible events. `Ready` carries snapshot
+capabilities and the device identity. Channel-only history stays excluded.
+Notification receipts keep their existing suppression behavior; an
+invalidation is not a new user notification.
+
+## Domain method inventory
+
+Names below are the `RpcMethod` names used in Rust. Protobuf uses the
+`RPC_METHOD_` prefix and SCREAMING_SNAKE_CASE; generated TypeScript uses
+that uppercase name without the prefix. `Unspecified` is not callable.
+Get/Change suffixes name methods, not HTTP verbs. Existing domain action
+unions and response shapes remain validated by their domain implementation;
+this inventory does not invent new operation variants or permissions.
+
+| Domain | Active enum methods |
+|---|---|
+| Accounts, social, federation | `AccountsGet`, `AccountsChange`, `SocialGet`, `SocialChange`, `FederationGet`, `FederationChange` |
+| Bots, people | `BotsList`, `BotCreate`, `BotImport`, `BotDelete`, `BotProfile`, `PeopleGet`, `PeopleChange`, `PeoplePending` |
+| Nodes | `NodesList`, `NodeInvite`, `LinkedNodeGet`, `LinkedNodeInvite`, `NodeSetScopes`, `NodeSetName`, `NodeBotImport`, `NodeMcpCatalog` |
+| Devices | `DevicesList`, `DeviceRevoke` |
+| Chat history/context | `ChatHistory`, `ChatContext`, `ChatCompact`, `ChatContextSettings`, `ChatSearch`, `ChatQuotes` |
+| Chat changes | `ChatRewind`, `ChatRewindUndo`, `ChatFork`, `HiddenChatsGet`, `HiddenChatsChange`, `ChatTreeGet`, `ChatTreeChange` |
+| Images | `ImageUpload`, `ImageDownload` |
+| Archive and automatic filing | `AutoOrganizeGet`, `AutoOrganizeSet`, `ChatArchived` |
+| Bot waits and full replies | `BotWaitsList`, `BotWaitReply` |
+| Telemetry | `TelemetryGet`, `TelemetrySet`, `TelemetryReport` |
+| Inbox | `InboxGet`, `InboxChange`, `AlertPolicyGet`, `AlertPolicySet` |
+| Notifications | `NotificationsGet`, `NotificationsSet`, `WebNotificationsGet`, `WebNotificationsSet`, `NotificationBinding`, `NotificationPreview`, `SecurityNotificationsGet`, `SecurityNotificationsSet` |
+| AI accounts/settings | `AiGet`, `AiAccountCreate`, `AiAccountRename`, `AiSettingsSet`, `AiAccountRemove`, `AiModels`, `AiLogin` |
+| AI helper/images | `AiHelperGet`, `AiHelperSet`, `AiImagesGet`, `AiImagesSet` |
+| AI policy/learning | `AiApprovalsGet`, `AiApprovalsSet`, `AiLearningGet`, `AiLearningSet`, `AiDreamsGet`, `AiDreamsChange`, `AiPermissionsGet`, `AiPermissionsSet`, `AiAskingGet`, `AiAskingSet` |
+| Turns/jobs/usage | `TurnCancel`, `JobsList`, `JobGet`, `JobStop`, `UsageGet` |
+| Schedules, skills, management, documents | `SchedulesGet`, `SchedulesChange`, `Skills`, `Manage`, `Documents` |
+| MCP and sign-in | `McpGet`, `McpChange`, `McpOauthGet`, `McpOauthChange`, `McpOauthNativeComplete` |
+| Integrations, Vault | `IntegrationsGet`, `IntegrationsChange`, `VaultGet`, `VaultChange`, `VaultRequestsGet`, `VaultRequestsChange` |
+| Questions/channels/connected apps | `QuestionsGet`, `QuestionAnswer`, `ChannelsGet`, `ChannelsChange`, `ConnectedApps`, `ConnectedAppConsent` |
+
+`BotWaitsList`, `BotWaitReply`, `UsageGet` and `JobsList` use a `RpcValue`
+record mapping existing query names to strings, not a query string or URL.
+Absent optional fields stay absent. `target` selects the job for
+`BotWaitReply`/`JobGet`/`JobStop`, and the device/node or image cursor where
+that method requires one. Wait/reply access remains bound to the exact
+source chat, source/report visibility and UTF-8 page offsets. Reading a
+reply does not rerun delegation. `context_compacted` stays a durable log
+event, not a new call or a polling channel.
+
+## Retained HTTP and independent protocols
+
+These exceptions retain their existing ingress, origin, credential, body,
+query, rate and timeout checks. Remaining HTTP does not mean public access
+or permission to substitute an app key for another credential.
+
+| Surface | Why it remains |
+|---|---|
+| `GET`/`HEAD /healthz` | Readiness and native discovery. |
+| `GET /api/app-versions` (ordinary GET/HEAD route) | Pre-auth native version discovery; not paired app compatibility. |
+| `POST /api/pair` | Token/kind/account-bound onboarding, including standalone and linked nodes. |
+| `POST /api/people/exchange`, `POST /api/federation/exchange` | Peer-engine protocols and credentials; no browser origin. |
+| `POST /hooks/{id}` | External signed incoming webhooks. |
+| `POST /mcp` | External OAuth-authorized MCP Streamable HTTP JSON-RPC; not app/device RPC. |
+| `GET`/`HEAD /.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` | Standards-based OAuth discovery. |
+| `POST /oauth/register`, `GET /oauth/authorize`, `POST /oauth/token` | Outside OAuth clients/system browser. Authorization GET retains its checked query and refuses HEAD. |
+| `GET /api/mcp/oauth/callback` | External provider callback with checked code/state query; refuses HEAD. The paired native completion POST is removed in favor of `McpOauthNativeComplete`. |
+| `GET`/`HEAD /mcp/oauth/connected`, `/mcp/oauth/failed` | Fixed non-secret callback result documents. |
+| Checked `/`, `/chats/...`, `/settings/...`, `/assets/{name}` | App documents, deep links and allowlisted startup-loaded assets. No generic SPA/file or paired data fallback. |
+
+The native loopback HTTP GET callback remains on the user's device for the
+system browser. Native code forwards completion over RPC with the original
+port/cookie/state/device bindings. Browser flows instead use upgrade-bound
+HttpOnly proof and the external redirect; JavaScript cannot read or supply
+that proof as RPC data. A same-origin `/rpc` upgrade sets or reuses a
+host-only `SameSite=Lax` session cookie with `Path=/`; HTTPS adds `Secure`
+and a `__Host-` name. A random cookie-name suffix avoids clobbering proofs
+during simultaneous first upgrades. The callback retains this shared proof
+for other sockets/flows; each flow still has one-time state and a
+ten-minute expiry. Browser RPC replies contain neither the proof nor
+Set-Cookie. Native alone receives per-flow `reply.cookie`. Absence of
+`Origin`/`Sec-Fetch-Site` is not a privilege bypass.
+
+The outbound `/node` link, AI CLI stdio, browser-service control, external
+MCP/provider/platform protocols, push delivery, telemetry collectors and
+outgoing webhooks retain their own protocols. Updating an app transport is
+not a migration of those peers.
+
+## Security, operation and verification boundary
+
+Use only the authenticated workspace/device, admitted `ClientAddr` and
+trusted handshake origin/host/context. Caller data cannot nominate an
+account or forge forwarded headers. Vault methods still require HTTPS or
+an admitted local client, not merely a successful `/rpc` origin check.
+Plain LAN `ws://` is not encryption; use trusted networks or `wss://`.
+Object visibility, grants, suspension/revocation, native local-node consent,
+key storage, encrypted secret files and output masking remain unchanged.
+
+Accepted [ADR 0387](adr/0387-live-mcp-logins-follow-permission.md) also applies:
+a granted fresh exact-origin live Login does not itself ask; MCP tools on
+Manual and effective Ask items still ask. No new command-grant control,
+saved-item default change or weakened origin/grant/masking check is part of
+this cutover.
+
+Follow [the upgrade guide](../README.md#app-103-coordinated-upgrade).
+No build, test, formatter or leak check was run for this documentation
+update. Route/method/caller completeness, full wait/reply readers, security
+negative cases, coordinated installed-app updates, real devices,
+macOS/Windows, public/proxy deployment, providers and adverse network
+conditions require the coordinator's checks and real-environment evidence.
+Do not infer success from the inventory or from earlier phase 1 results.

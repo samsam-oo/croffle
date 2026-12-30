@@ -179,7 +179,8 @@ async fn run(
     url: Option<String>,
 ) -> Result<Overview, Fault> {
     let mut tx = pool.begin().await?;
-    if matches!(op, Op::Get {}) {
+    let changed = !matches!(op, Op::Get {});
+    if !changed {
         known(&mut tx, bot).await?;
     } else {
         lock(&mut tx, device, bot).await?;
@@ -187,6 +188,9 @@ async fn run(
     }
     let overview = overview(&mut tx, bot, url).await?;
     tx.commit().await?;
+    if changed {
+        crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::ConnectedApps);
+    }
     Ok(overview)
 }
 

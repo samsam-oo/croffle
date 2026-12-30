@@ -1,6 +1,11 @@
 import { create } from "@bufbuild/protobuf";
 
-import type { Event } from "../../generated/croffle/v1/envelope_pb";
+import type {
+  Decide,
+  Event,
+  Ready,
+  SendChat,
+} from "../../generated/croffle/v1/envelope_pb";
 import {
   AuthenticateSchema,
   PingSchema,
@@ -10,8 +15,11 @@ import {
   RpcChunkSchema,
   type RpcDownload,
   type RpcFrame,
+  type RpcInvoke,
   type RpcListFiles,
   type RpcMarkRead,
+  type RpcMethod,
+  type RpcReply,
   RpcSubscribeSchema,
   type RpcUpload,
 } from "../../generated/croffle/v1/rpc_pb";
@@ -20,6 +28,8 @@ import {
   encodeRpc,
   RPC_CHUNK_BYTES,
   RPC_MAX_BYTES,
+  RPC_MAX_INPUT_BYTES,
+  RPC_MAX_REPLY_BYTES,
   RPC_PROTOCOL,
 } from "./rpcWire";
 
@@ -27,7 +37,17 @@ export type RpcRequest =
   | { case: "markRead"; value: RpcMarkRead }
   | { case: "listFiles"; value: RpcListFiles }
   | { case: "download"; value: RpcDownload }
-  | { case: "upload"; value: RpcUpload; bytes: Blob };
+  | { case: "upload"; value: RpcUpload; bytes: Blob }
+  | { case: "invoke"; value: RpcInvoke; bytes?: Blob }
+  | { case: "sendChat"; value: SendChat }
+  | { case: "decide"; value: Decide };
+
+export interface RpcSubscribeOptions {
+  recent?: boolean;
+  onReady?: (ready: Ready) => void;
+  onLost?: () => void;
+  onChanged?: (methods: RpcMethod[]) => void;
+}
 
 export class RpcError extends Error {
   readonly code: string;
@@ -46,7 +66,27 @@ const PING_INTERVAL = 25_000;
 const PONG_TIMEOUT = 10_000;
 const MAX_CALLS = 16;
 const MAX_UPLOADS = 6;
+const MAX_PENDING = 256;
+const MAX_PENDING_BYTES = 2 * RPC_MAX_INPUT_BYTES;
 const BUFFER_LIMIT = 2 * RPC_MAX_BYTES;
+export const RPC_RETRY_BASE = 1_000;
+export const RPC_RETRY_MAX = 30_000;
+
+function requestBytes(request: RpcRequest): number {
+  if (request.case === "upload") return request.bytes.size;
+  return request.case === "invoke" ? request.value.size : 0;
+}
+
+function streamed(request: RpcRequest): boolean {
+  return (
+    request.case === "upload" ||
+    (request.case === "invoke" && request.value.size > RPC_CHUNK_BYTES)
+  );
+}
+
+function transient(code: string): boolean {
+  return code === "limited" || code === "unavailable" || code === "timeout";
+}
 
 type Entry = {
   id: number;
@@ -63,6 +103,8 @@ type Entry = {
       offset: number;
       reading: boolean;
       finished: boolean;
+      maxBytes: number;
+      reply?: { meta: RpcReply; data: Uint8Array<ArrayBuffer>; offset: number };
     }
   | {
       kind: "subscription";
@@ -70,6 +112,8 @@ type Entry = {
       subscribed: boolean;
       onEvent: (event: Event) => void;
       onError: (code: string) => void;
+      options: RpcSubscribeOptions;
+      resumed: boolean;
     }
 );
 
@@ -81,7 +125,7 @@ interface Outbound {
   start: boolean;
 }
 
-/** One lazy socket per paired key, with bounded multiplexing and safe retries. */
+/** One lazy socket per paired key; only explicitly idempotent calls replay. */
 export class RpcClient {
   readonly #key: string;
   #socket: WebSocket | undefined;
@@ -99,6 +143,10 @@ export class RpcClient {
   #retry = 0;
   #nonce = 0n;
   #awaitingPong: bigint | undefined;
+  #pendingBytes = 0;
+  #replyBytes = 0;
+  #scheduling = false;
+  #deviceId = 0n;
 
   constructor(key: string) {
     this.#key = key;
@@ -106,7 +154,11 @@ export class RpcClient {
 
   call(
     request: RpcRequest,
-    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+    options: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      maxBytes?: number;
+    } = {},
   ): Promise<RpcFrame["payload"]> {
     const timeout = options.timeoutMs ?? DEFAULT_TIMEOUT;
     if (this.#terminal !== undefined) {
@@ -117,14 +169,13 @@ export class RpcClient {
     if (!Number.isInteger(timeout) || timeout < 1 || timeout > MAX_TIMEOUT) {
       return Promise.reject(new RpcError("invalid"));
     }
-    let uploads = 0;
-    if (request.case === "upload") {
-      for (const entry of this.#entries) {
-        if (entry.kind === "call" && entry.request.case === "upload") uploads++;
-      }
-    }
-    if (this.#entries.size >= MAX_CALLS || uploads >= MAX_UPLOADS) {
-      return Promise.reject(new RpcError("limited"));
+    const maxBytes = options.maxBytes ?? RPC_MAX_REPLY_BYTES;
+    if (
+      !Number.isInteger(maxBytes) ||
+      maxBytes < 0 ||
+      maxBytes > RPC_MAX_REPLY_BYTES
+    ) {
+      return Promise.reject(new RpcError("invalid"));
     }
     if (
       request.case === "upload" &&
@@ -133,6 +184,28 @@ export class RpcClient {
     ) {
       return Promise.reject(new RpcError("invalid"));
     }
+    if (
+      request.case === "invoke" &&
+      (!Number.isInteger(request.value.size) ||
+        request.value.size < 0 ||
+        request.value.size > RPC_MAX_INPUT_BYTES ||
+        (request.value.size <= RPC_CHUNK_BYTES
+          ? request.value.data.length !== request.value.size ||
+            (request.bytes !== undefined &&
+              request.bytes.size !== request.value.size)
+          : request.value.data.length !== 0 ||
+            request.bytes?.size !== request.value.size))
+    ) {
+      return Promise.reject(new RpcError("invalid"));
+    }
+    const bytes = requestBytes(request);
+    if (
+      this.#entries.size >= MAX_PENDING ||
+      bytes > MAX_PENDING_BYTES - this.#pendingBytes
+    ) {
+      return Promise.reject(new RpcError("limited"));
+    }
+    // The web runtime targets ES2023, before Promise.withResolvers.
     return new Promise((resolve, reject) => {
       const abort = () => {
         this.#fail(entry, "cancelled", true);
@@ -152,12 +225,14 @@ export class RpcClient {
         offset: 0,
         reading: false,
         finished: false,
+        maxBytes,
       };
       this.#entries.add(entry);
+      this.#pendingBytes += bytes;
       options.signal?.addEventListener("abort", abort, { once: true });
       this.#deadline(entry);
       this.#connect();
-      if (this.#ready) this.#start(entry);
+      this.#schedule();
     });
   }
 
@@ -165,6 +240,7 @@ export class RpcClient {
     after: bigint,
     onEvent: (event: Event) => void,
     onError: (code: string) => void,
+    options: RpcSubscribeOptions = {},
   ): () => void {
     let hasSubscription = false;
     for (const entry of this.#entries) {
@@ -177,7 +253,7 @@ export class RpcClient {
       this.#terminal ??
       (after < 0n
         ? "invalid"
-        : this.#entries.size >= MAX_CALLS || hasSubscription
+        : this.#entries.size >= MAX_PENDING || hasSubscription
           ? "limited"
           : undefined);
     if (error !== undefined) {
@@ -194,11 +270,13 @@ export class RpcClient {
       subscribed: false,
       onEvent,
       onError,
+      options,
+      resumed: false,
     };
     this.#entries.add(entry);
     this.#deadline(entry);
     this.#connect();
-    if (this.#ready) this.#start(entry);
+    this.#schedule();
     return () => {
       this.#remove(entry, true);
     };
@@ -206,6 +284,15 @@ export class RpcClient {
 
   close(): void {
     this.#stop("closed");
+  }
+
+  /** Resume immediately after an online/visible wake, without replaying actions. */
+  reconnect(): void {
+    if (this.#terminal !== undefined) return;
+    if (this.#socket !== undefined) this.#lost(this.#socket);
+    clearTimeout(this.#reconnectTimer);
+    this.#reconnectTimer = undefined;
+    this.#connect();
   }
 
   #deadline(entry: Entry): void {
@@ -233,6 +320,15 @@ export class RpcClient {
       socket = new WebSocket(url.href, RPC_PROTOCOL);
     } catch {
       this.#reconnect();
+      for (const entry of this.#entries) {
+        if (entry.kind !== "subscription") continue;
+        entry.resumed = true;
+        try {
+          entry.options.onLost?.();
+        } catch {
+          this.#fail(entry, "internal", false);
+        }
+      }
       return;
     }
     this.#socket = socket;
@@ -273,15 +369,44 @@ export class RpcClient {
     };
   }
 
-  #start(entry: Entry): void {
-    if (!this.#ready || !this.#entries.has(entry) || entry.id !== 0) return;
+  #schedule(): void {
+    if (!this.#ready || this.#scheduling) return;
+    this.#scheduling = true;
+    try {
+      let uploads = 0;
+      for (const entry of this.#ids.values()) {
+        if (entry.kind === "call" && streamed(entry.request)) uploads++;
+      }
+      // Reserve a free slot for the UI log before starting more queued reads.
+      for (const entry of this.#entries) {
+        if (entry.kind === "subscription" && entry.id === 0) {
+          if (this.#ids.size < MAX_CALLS) this.#start(entry);
+          break;
+        }
+      }
+      for (const entry of this.#entries) {
+        if (this.#socket === undefined || this.#ids.size >= MAX_CALLS) break;
+        if (entry.id !== 0 || entry.kind !== "call") continue;
+        const upload = streamed(entry.request);
+        if (upload && uploads >= MAX_UPLOADS) continue;
+        const started = this.#start(entry);
+        if (upload && started) uploads++;
+      }
+    } finally {
+      this.#scheduling = false;
+    }
+  }
+
+  #start(entry: Entry): boolean {
+    if (!this.#ready || !this.#entries.has(entry) || entry.id !== 0)
+      return false;
     if (entry.deadline <= Date.now()) {
       this.#fail(entry, "timeout", false);
-      return;
+      return false;
     }
     if (this.#nextId > 0xffff_ffff) {
       if (this.#socket !== undefined) this.#lost(this.#socket);
-      return;
+      return false;
     }
     entry.id = this.#nextId++;
     entry.sent = false;
@@ -290,13 +415,17 @@ export class RpcClient {
       entry.kind === "subscription"
         ? {
             case: "subscribe" as const,
-            value: create(RpcSubscribeSchema, { after: entry.cursor }),
+            value: create(RpcSubscribeSchema, {
+              after: entry.cursor,
+              recent: entry.options.recent ?? false,
+            }),
           }
         : ({
             case: entry.request.case,
             value: entry.request.value,
           } as RpcFrame["payload"]);
     this.#queue(entry.id, payload, entry, true);
+    return this.#ids.get(entry.id) === entry;
   }
 
   #queue(
@@ -353,8 +482,19 @@ export class RpcClient {
           item.start && entry !== undefined
             ? Math.min(MAX_TIMEOUT, Math.max(1, entry.deadline - Date.now()))
             : 0;
-        socket.send(encodeRpc(id, timeout, item.payload));
+        const bytes = encodeRpc(id, timeout, item.payload);
+        // A send failure is not proof that an action never reached the server.
         if (item.start && entry !== undefined) entry.sent = true;
+        socket.send(bytes);
+        if (
+          entry?.kind === "call" &&
+          item.payload.case === "chunk" &&
+          this.#entries.has(entry)
+        ) {
+          entry.reading = false;
+          entry.offset += item.payload.value.data.length;
+          entry.finished = entry.offset === requestBytes(entry.request);
+        }
       } catch (error) {
         if (error instanceof RangeError && entry !== undefined) {
           this.#fail(entry, "invalid", false);
@@ -371,11 +511,7 @@ export class RpcClient {
     if (frame.id === 0) {
       if (payload.case === "error") {
         const { code } = payload.value;
-        if (
-          code === "limited" ||
-          code === "unavailable" ||
-          code === "timeout"
-        ) {
+        if (transient(code)) {
           this.#lost(socket);
         } else {
           this.#stop(code);
@@ -387,9 +523,10 @@ export class RpcClient {
       ) {
         clearTimeout(this.#authTimer);
         this.#ready = true;
+        this.#deviceId = payload.value.deviceId;
         this.#retry = 0;
         this.#schedulePing(socket);
-        for (const entry of this.#entries) this.#start(entry);
+        this.#schedule();
       } else if (
         payload.case === "ping" &&
         this.#ready &&
@@ -408,10 +545,24 @@ export class RpcClient {
       return;
     }
     const entry = this.#ids.get(frame.id);
-    // Canceled/deadline-expired calls may still have a result in flight.
-    if (entry === undefined) return;
+    // Canceled/completed calls may still have a result in flight, but a
+    // server cannot reply to an ID this socket has never assigned or sent.
+    if (entry === undefined) {
+      if (frame.id >= this.#nextId) this.#stop("invalid");
+      return;
+    }
+    if (!entry.sent) {
+      this.#stop("invalid");
+      return;
+    }
     if (payload.case === "error") {
-      this.#fail(entry, payload.value.code, false);
+      if (entry.kind === "subscription" && transient(payload.value.code)) {
+        this.#lost(socket);
+      } else if (payload.value.code === "unauthorized") {
+        this.#stop(payload.value.code);
+      } else {
+        this.#fail(entry, payload.value.code, false);
+      }
       return;
     }
     if (entry.kind === "subscription") {
@@ -430,16 +581,40 @@ export class RpcClient {
         !entry.subscribed &&
         payload.value.through >= entry.cursor
       ) {
+        const ready = payload.value.ready;
+        if (
+          (ready !== undefined &&
+            (ready.deviceId !== this.#deviceId ||
+              ready.cursor !== payload.value.through)) ||
+          (entry.options.onReady !== undefined && ready === undefined)
+        ) {
+          this.#stop("invalid");
+          return;
+        }
         entry.cursor = payload.value.through;
         entry.subscribed = true;
         clearTimeout(entry.timer);
         entry.timer = undefined;
+        try {
+          if (ready !== undefined) entry.options.onReady?.(ready);
+          if (entry.resumed && this.#entries.has(entry)) {
+            entry.options.onChanged?.([]);
+          }
+        } catch {
+          this.#fail(entry, "internal", true);
+        }
+      } else if (payload.case === "changed" && entry.subscribed) {
+        try {
+          entry.options.onChanged?.(payload.value.methods);
+        } catch {
+          this.#fail(entry, "internal", true);
+        }
       } else {
         this.#stop("invalid");
       }
       return;
     }
-    if (entry.request.case === "upload" && payload.case === "credit") {
+    if (streamed(entry.request) && payload.case === "credit") {
       if (
         entry.reading ||
         entry.finished ||
@@ -456,6 +631,9 @@ export class RpcClient {
       listFiles: "files",
       download: "data",
       upload: "uploaded",
+      invoke: "reply",
+      sendChat: "ok",
+      decide: "ok",
     }[entry.request.case];
     if (payload.case !== expected) {
       this.#stop("invalid");
@@ -472,6 +650,14 @@ export class RpcClient {
         return;
       }
     }
+    if (entry.request.case === "invoke" && payload.case === "reply") {
+      if (streamed(entry.request) && !entry.finished) {
+        this.#stop("invalid");
+        return;
+      }
+      this.#reply(entry, payload.value);
+      return;
+    }
     this.#remove(entry, false);
     entry.resolve(payload);
   }
@@ -480,16 +666,18 @@ export class RpcClient {
     socket: WebSocket,
     entry: Extract<Entry, { kind: "call" }>,
   ): Promise<void> {
-    if (entry.request.case !== "upload") return;
+    const source =
+      entry.request.case === "upload" || entry.request.case === "invoke"
+        ? entry.request.bytes
+        : undefined;
+    if (source === undefined) return;
     const id = entry.id;
     const offset = entry.offset;
     entry.reading = true;
     let data: Uint8Array;
     try {
       data = new Uint8Array(
-        await entry.request.bytes
-          .slice(offset, offset + RPC_CHUNK_BYTES)
-          .arrayBuffer(),
+        await source.slice(offset, offset + RPC_CHUNK_BYTES).arrayBuffer(),
       );
     } catch {
       if (
@@ -503,14 +691,71 @@ export class RpcClient {
     }
     if (this.#socket !== socket || entry.id !== id || !this.#entries.has(entry))
       return;
-    entry.reading = false;
-    entry.offset += data.length;
-    entry.finished = entry.offset === entry.request.bytes.size;
+    if (data.length !== Math.min(RPC_CHUNK_BYTES, source.size - offset)) {
+      this.#fail(entry, "invalid", true);
+      return;
+    }
+    // Keep the credit consumed until this chunk actually leaves backpressure.
     this.#queue(
       id,
       { case: "chunk", value: create(RpcChunkSchema, { offset, data }) },
       entry,
     );
+  }
+
+  #reply(entry: Extract<Entry, { kind: "call" }>, reply: RpcReply): void {
+    const { size, offset, data } = reply;
+    const assembly = entry.reply;
+    if (size > entry.maxBytes) {
+      this.#fail(entry, "limited", true);
+      return;
+    }
+    if (
+      offset !== (assembly?.offset ?? 0) ||
+      offset > size ||
+      data.length !== Math.min(RPC_CHUNK_BYTES, size - offset) ||
+      reply.cookie !== "" ||
+      (assembly !== undefined &&
+        (reply.status !== assembly.meta.status ||
+          reply.etag !== assembly.meta.etag ||
+          reply.browser !== assembly.meta.browser ||
+          reply.mime !== assembly.meta.mime ||
+          size !== assembly.meta.size))
+    ) {
+      this.#stop("invalid");
+      return;
+    }
+    if (assembly === undefined && data.length === size) {
+      this.#remove(entry, false);
+      entry.resolve({ case: "reply", value: reply });
+      return;
+    }
+    if (assembly === undefined) {
+      if (size > RPC_MAX_REPLY_BYTES - this.#replyBytes) {
+        this.#fail(entry, "limited", true);
+        return;
+      }
+      this.#replyBytes += size;
+      entry.reply = {
+        // Retain metadata, not the first chunk's redundant backing buffer.
+        meta: { ...reply, data: new Uint8Array(0) },
+        data: new Uint8Array(size),
+        offset: 0,
+      };
+    }
+    const current = entry.reply;
+    if (current === undefined) return;
+    current.data.set(data, offset);
+    current.offset += data.length;
+    if (current.offset === size) {
+      const result: RpcReply = {
+        ...current.meta,
+        offset: 0,
+        data: current.data,
+      };
+      this.#remove(entry, false);
+      entry.resolve({ case: "reply", value: result });
+    }
   }
 
   #schedulePing(socket: WebSocket): void {
@@ -532,13 +777,25 @@ export class RpcClient {
     if (!this.#entries.delete(entry)) return;
     this.#ids.delete(entry.id);
     clearTimeout(entry.timer);
-    if (entry.kind === "call") entry.detach();
+    if (entry.kind === "call") {
+      entry.detach();
+      this.#pendingBytes -= requestBytes(entry.request);
+      this.#releaseReply(entry);
+    }
     if (cancel && entry.sent && this.#ready) {
       this.#queue(entry.id, { case: "cancel", value: create(RpcCancelSchema) });
     }
     if (this.#entries.size === 0) {
       clearTimeout(this.#reconnectTimer);
       this.#reconnectTimer = undefined;
+    }
+    this.#schedule();
+  }
+
+  #releaseReply(entry: Extract<Entry, { kind: "call" }>): void {
+    if (entry.reply !== undefined) {
+      this.#replyBytes -= entry.reply.data.length;
+      delete entry.reply;
     }
   }
 
@@ -572,27 +829,51 @@ export class RpcClient {
   #lost(socket: WebSocket): void {
     if (this.#socket !== socket) return;
     this.#clearSocket();
+    let subscription: Extract<Entry, { kind: "subscription" }> | undefined;
     for (const entry of this.#entries) {
+      if (
+        entry.kind === "call" &&
+        entry.sent &&
+        (entry.request.case === "invoke" ||
+          entry.request.case === "sendChat" ||
+          entry.request.case === "decide")
+      ) {
+        this.#fail(entry, "disconnected", false);
+        continue;
+      }
       entry.id = 0;
       entry.sent = false;
       if (entry.kind === "call") {
-        // These are all explicitly retry-safe: monotone read marks, read-only
-        // methods, and device/token-deduplicated uploads. No generic replay.
+        this.#releaseReply(entry);
         entry.offset = 0;
         entry.reading = false;
         entry.finished = false;
-      } else if (entry.subscribed) {
-        entry.subscribed = false;
-        entry.deadline = Date.now() + DEFAULT_TIMEOUT;
-        this.#deadline(entry);
+      } else {
+        subscription = entry;
+        entry.resumed = true;
+        if (entry.subscribed) {
+          entry.subscribed = false;
+          entry.deadline = Date.now() + DEFAULT_TIMEOUT;
+          this.#deadline(entry);
+        }
       }
     }
     this.#reconnect();
+    if (subscription !== undefined) {
+      try {
+        subscription.options.onLost?.();
+      } catch {
+        this.#fail(subscription, "internal", false);
+      }
+    }
   }
 
   #reconnect(): void {
     if (this.#terminal !== undefined || this.#entries.size === 0) return;
-    const delay = Math.min(250 * 2 ** Math.min(this.#retry++, 5), 8_000);
+    const delay = Math.min(
+      RPC_RETRY_BASE * 2 ** Math.min(this.#retry++, 5),
+      RPC_RETRY_MAX,
+    );
     this.#reconnectTimer = setTimeout(() => {
       this.#reconnectTimer = undefined;
       this.#connect();

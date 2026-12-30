@@ -2,11 +2,12 @@ import { create } from "@bufbuild/protobuf";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useSyncExternalStore } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import type { Bot, Branches, ChatEvent, ChatRoom, Engine } from "../connection";
-import { FakeSocket, PNG } from "../../test/socket";
+import { PNG } from "../../test/socket";
+import * as domainRpc from "../connection/domainRpc";
 import { RequestError } from "../connection/http";
 import { PRIMARY_TITLE } from "../connection/tree";
 import { navigate } from "../shell/navigation";
@@ -357,11 +358,17 @@ describe("going back to before a message", () => {
   });
 
   it("has its images back too, which go without another upload", async () => {
-    vi.stubGlobal("WebSocket", FakeSocket);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(() => Promise.resolve(new Response(new Uint8Array(PNG)))),
-    );
+    const rpc = vi.spyOn(domainRpc, "invoke").mockResolvedValue({
+      status: 200,
+      bytes: Uint8Array.from(PNG),
+      mime: "image/png",
+      raw: "",
+      etag: "",
+      browser: false,
+    });
+    onTestFinished(() => {
+      rpc.mockRestore();
+    });
     const uploadImage = vi.fn(() => Promise.resolve("b".repeat(32)));
     const { user, branches, send } = setup({
       key: "key",

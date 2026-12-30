@@ -1,6 +1,6 @@
 //! Live view and human control of a bot's browser: the default one, the
-//! engine's own browser service, at `GET /api/browser/{bot}`, and the one on
-//! a node at `GET /api/nodes/{id}/browser/{bot}`. Neither route ever falls
+//! engine's own browser service, and the one on a node, selected by the typed
+//! opening at `/rpc/media`. Neither target ever falls
 //! back to the other's browser.
 //!
 //! The handshake, the first frame, and refusals before [`READY`] are those
@@ -128,11 +128,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::rejection::PathRejection;
-use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade, close_code};
-use axum::extract::{Path, State};
-use axum::response::Response;
+use axum::extract::ws::{Message, WebSocket, close_code};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
@@ -143,10 +139,9 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::Fault;
 use crate::auth::Kind;
-use crate::http::{self, AppState};
-use crate::node_wire::MAX_IMAGE;
+use crate::http::AppState;
 use crate::nodes::browser::{Access, Action, Control, Page, Sight, Target, Turn, View, is_tab};
-use crate::socket::{POLL_INTERVAL, PROTOCOL, SEND_TIMEOUT};
+use crate::socket::{POLL_INTERVAL, SEND_TIMEOUT};
 use crate::viewer::{self, READY, Stop};
 
 /// Largest message a viewer may send, in bytes.
@@ -169,69 +164,29 @@ const RETRY: [Duration; 3] = [
     Duration::from_secs(2),
 ];
 
-/// Upgrades `GET /api/browser/{bot}` to a view of the default browser of
-/// `bot`.
-pub async fn upgrade_default(
-    State(state): State<AppState>,
-    path: Result<Path<i64>, PathRejection>,
-    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
-) -> Response {
-    match path {
-        Ok(Path(bot)) => view(state, Target::Default, bot, upgrade),
-        Err(_) => http::fault(Fault::Invalid),
-    }
-}
-
-/// Upgrades `GET /api/nodes/{id}/browser/{bot}` to a view of the browser of
-/// `bot` on node `id`.
-pub async fn upgrade_node(
-    State(state): State<AppState>,
-    path: Result<Path<(i64, i64)>, PathRejection>,
-    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
-) -> Response {
-    match path {
-        Ok(Path((node, bot))) if node > 0 => view(state, Target::Node(node), bot, upgrade),
-        _ => http::fault(Fault::Invalid),
-    }
-}
-
-fn view(
+/// Runs the browser protocol after the shared typed media opening.
+pub(crate) async fn stream(
+    mut socket: WebSocket,
     state: AppState,
+    device: i64,
     target: Target,
     bot: i64,
-    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
-) -> Response {
-    let Ok(upgrade) = upgrade else {
-        return http::fault(Fault::Invalid);
+) {
+    let session = match open(&mut socket, state, device, target, bot).await {
+        Ok(session) => session,
+        Err(Stop::Close(fault)) => return viewer::refuse(&mut socket, fault).await,
+        Err(Stop::Gone) => return,
     };
-    if bot <= 0 {
-        return http::fault(Fault::Invalid);
+    // Control is given back in here, before the closing handshake.
+    let (reason, close) = match serve(&mut socket, &session).await {
+        End::Inactive => (IDLE, close_code::NORMAL),
+        End::Stopped(Stop::Close(fault)) => (fault.code(), viewer::code(fault)),
+        End::Stopped(Stop::Gone) => return,
+    };
+    tracing::debug!(reason, "browser view closed");
+    if viewer::send(&mut socket, error(reason)).await.is_ok() {
+        viewer::close(&mut socket, close).await;
     }
-    let upgrade = upgrade.protocols([PROTOCOL]);
-    if upgrade.selected_protocol().is_none() {
-        return http::fault(Fault::Invalid);
-    }
-    upgrade
-        .max_message_size(MAX_REQUEST)
-        .max_frame_size(MAX_REQUEST)
-        .max_write_buffer_size(2 * MAX_IMAGE)
-        .on_upgrade(move |mut socket| async move {
-            let session = match open(&mut socket, state, target, bot).await {
-                Ok(session) => session,
-                Err(Stop::Close(fault)) => return viewer::refuse(&mut socket, fault).await,
-                Err(Stop::Gone) => return,
-            };
-            // Control is given back in here, before the closing handshake.
-            let (reason, close) = match serve(&mut socket, &session).await {
-                End::Inactive => (IDLE, close_code::NORMAL),
-                End::Stopped(Stop::Close(fault)) => (fault.code(), viewer::code(fault)),
-                End::Stopped(Stop::Gone) => return,
-            };
-            tracing::debug!(reason, "browser view closed");
-            if viewer::send(&mut socket, error(reason)).await.is_ok() {
-                viewer::close(&mut socket, close).await;
-            }
-        })
 }
 
 /// Why a view ends.
@@ -245,11 +200,11 @@ enum End {
 /// [`READY`] was sent.
 async fn open(
     socket: &mut WebSocket,
-    mut state: AppState,
+    state: AppState,
+    device: i64,
     target: Target,
     bot: i64,
 ) -> Result<Session, Stop> {
-    let device = viewer::authenticate(socket, &mut state).await?;
     active_bot(&state, bot).await?;
     let access = state.nodes.check_browser(&state.pool, target, bot).await?;
     drop(state.nodes.use_browser(target, bot));
@@ -529,7 +484,8 @@ impl<'a> Link<'a> {
     ) -> Result<Infallible, Stop> {
         loop {
             let text = match time::timeout(IDLE_TIMEOUT, stream.next()).await {
-                Ok(Some(Ok(Message::Text(text)))) => text,
+                Ok(Some(Ok(Message::Text(text)))) if text.len() <= MAX_REQUEST => text,
+                Ok(Some(Ok(Message::Text(_)))) => return Err(Stop::Gone),
                 Ok(Some(Ok(Message::Binary(_)))) => return Err(Fault::Invalid.into()),
                 Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
                 Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => return Err(Stop::Gone),

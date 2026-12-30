@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { mediaTarget } from "../../test/socket";
 import { Input } from "../../ui";
 import { applyLocal } from "../chat/manageLocal";
 import type { Bot, ChatEvent, Engine, NodeInfo } from "../connection";
@@ -23,16 +24,32 @@ const SKEW = 7 * MINUTE;
 class FakeSocket {
   static instances: FakeSocket[] = [];
   binaryType = "blob";
-  onopen: (() => void) | null = null;
+  #onopen: (() => void) | null = null;
+  #opening: (() => void) | null = null;
+  get onopen() {
+    return this.#onopen;
+  }
+  set onopen(value: (() => void) | null) {
+    this.#onopen = value;
+    if (value !== null) this.#opening = value;
+  }
   onmessage: ((event: MessageEvent) => void) | null = null;
   onclose: (() => void) | null = null;
   readonly sent: unknown[] = [];
   closed = false;
-  readonly path: string;
+  readonly url: string;
 
   constructor(url: string) {
-    this.path = new URL(url).pathname;
+    this.url = url;
     FakeSocket.instances.push(this);
+  }
+
+  get path() {
+    if (this.sent.length === 0) this.#opening?.();
+    const first = this.sent[0];
+    if (!(first instanceof Uint8Array))
+      throw new Error("missing media opening");
+    return mediaTarget(first);
   }
 
   send(data: unknown) {

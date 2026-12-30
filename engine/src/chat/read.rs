@@ -1,5 +1,5 @@
 //! What the account has seen of its chats and shared rooms, reported by the
-//! device that shows them (`POST /api/chat/read`).
+//! device that shows them with typed RPC read marks.
 //!
 //! One mark per chat and room only moves forward, never past what exists.
 //! Each move that covers something unread appends one `chat_read` event, so
@@ -9,18 +9,14 @@
 //! marks (see [`crate::inbox`]).
 
 use crate::db::PgPool;
-use axum::extract::{Request, State};
-use axum::http::StatusCode;
-use axum::response::Response;
 use croffle_proto::v1;
-use serde::Deserialize;
 use sqlx::Postgres;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
 
 use crate::auth::Kind;
-use crate::http::{self, AppState};
-use crate::{Fault, api, events, people};
+use crate::http::AppState;
+use crate::{Fault, events, people};
 
 /// Largest number a JavaScript client holds exactly.
 const MAX_NUMBER: i64 = (1 << 53) - 1;
@@ -49,50 +45,25 @@ const ROOM: &str = "\
     ) seen \
     WHERE p.id = $1 AND NOT p.direct_owner";
 
-/// Body of the request: exactly one of a chat or a room.
-#[derive(Deserialize)]
-#[serde(untagged)]
+/// A checked read mark: exactly one of a chat or a room.
 enum Seen {
     Chat(SeenChat),
     Room(SeenRoom),
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct SeenChat {
     chat: i64,
     cursor: i64,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct SeenRoom {
     room: String,
     count: i64,
 }
 
-/// `POST /api/chat/read` `{"chat":n,"cursor":n}` or `{"room":id,"count":n}`:
-/// every message of the chat up to that position of the event log, or the
-/// first `count` messages of the room, was seen. Answers `{"ok":true}`, also
-/// when that is nothing new; an unknown chat or room is `invalid`.
-pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Response {
-    let device = match api::device(&state, request.headers()).await {
-        Ok(device) => device,
-        Err(fault) => return http::fault(fault),
-    };
-    let seen = match api::read_json(request).await {
-        Ok(seen) => seen,
-        Err(response) => return response,
-    };
-    match record(&state, device, seen).await {
-        Ok(()) => http::json(StatusCode::OK, r#"{"ok":true}"#),
-        Err(fault) => http::fault(fault),
-    }
-}
-
-/// Typed read marks share the existing monotone write and event transaction.
-/// Unlike the legacy REST adapter, RPC refuses a future position: retrying
-/// an accepted mark must never mark messages that arrived after that mark.
+/// Typed read marks share the monotone write and event transaction.
+/// Future positions are refused: retrying an accepted mark must never mark
+/// messages that arrived after that mark.
 pub(crate) async fn rpc(state: &AppState, device: i64, mark: v1::RpcMarkRead) -> Result<(), Fault> {
     state.auth.check(device, Kind::Device).await?;
     let seen = match mark {

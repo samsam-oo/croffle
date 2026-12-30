@@ -18,7 +18,7 @@ const BASE: &str = "CROFFLE_TEST_CHANNEL_LOGIN_BASE";
 /// Longest run of the child process.
 const CHILD_WAIT: Duration = Duration::from_secs(120);
 /// Where the native app would wait for the redirect; nothing listens there.
-const APP_PORT: &str = "47321";
+const APP_PORT: u32 = 47321;
 const CODE: &str = "offline-mock-code";
 const ACCESS: &str = "offline-mock-access";
 const SIGNED_IN: &str = r#"{"status":"connected"}"#;
@@ -109,15 +109,25 @@ impl Person {
             ("/manage change_mcp_oauth", "pending")
         );
         let body = json!({ "approval_id": id, "action": "approve", "values": {} });
-        let port = [("x-croffle-mcp-port", APP_PORT)];
-        let response = self.send("/api/manage", &port, &body).await;
-        assert_eq!(response.status().as_u16(), 200);
-        let cookie = response.headers()[header::SET_COOKIE]
-            .to_str()
-            .expect("a cookie");
-        let cookie = cookie.split(';').next().expect("its pair").to_owned();
-        let answer = response.text().await.expect("a body");
-        let answer: Value = serde_json::from_str(&answer).expect("JSON");
+        let response = self
+            .send(
+                RpcInvoke {
+                    method: RpcMethod::Manage as i32,
+                    port: APP_PORT,
+                    ..RpcInvoke::default()
+                },
+                &body,
+            )
+            .await;
+        assert_eq!(response.status, 200, "{}", response.body);
+        assert!(!response.cookie.is_empty(), "a native flow cookie");
+        let cookie = response
+            .cookie
+            .split(';')
+            .next()
+            .expect("its pair")
+            .to_owned();
+        let answer = response.body;
         let url = answer["private"]["url"].as_str().expect("the link");
         let url = Url::parse(url).expect("a URL");
         let state = url
@@ -131,13 +141,18 @@ impl Person {
     /// Hands in the redirect with `query` as the native app; answers the
     /// status.
     async fn redirect(&self, started: &Started, query: &str) -> u16 {
-        let headers = [
-            ("x-croffle-mcp-port", APP_PORT),
-            ("cookie", started.cookie.as_str()),
-        ];
         let body = json!({ "query": query });
-        let response = self.send("/api/mcp/oauth/callback", &headers, &body).await;
-        response.status().as_u16()
+        self.send(
+            RpcInvoke {
+                method: RpcMethod::McpOauthNativeComplete as i32,
+                port: APP_PORT,
+                cookie: started.cookie.clone(),
+                ..RpcInvoke::default()
+            },
+            &body,
+        )
+        .await
+        .status
     }
 }
 
@@ -163,7 +178,7 @@ async fn sign_ins(base: &str) {
         "op": "add", "name": "Notes", "url": format!("{base}/mcp"),
         "bot_ids": [live.c.config.owner],
     });
-    let listed = person.post("/api/mcp", &add).await;
+    let listed = person.post(RpcMethod::McpChange, &add).await;
     let id = listed["servers"][0]["id"].as_str().expect("an ID");
     let start = json!({ "op": "change_mcp_oauth", "body": { "op": "start", "id": id } });
     let start = format!("/manage {start}");
@@ -198,12 +213,12 @@ async fn sign_ins(base: &str) {
                 }
                 End::Cancels => {
                     let cancel = json!({ "op": "cancel", "id": id });
-                    person.post("/api/mcp/oauth", &cancel).await;
+                    person.post(RpcMethod::McpOauthChange, &cancel).await;
                 }
                 End::Connects | End::Unassigns => {
                     if matches!(end, End::Unassigns) {
                         let assign = json!({ "op": "assign", "id": id, "bot_ids": [] });
-                        person.post("/api/mcp", &assign).await;
+                        person.post(RpcMethod::McpChange, &assign).await;
                     }
                     let agreed = redirect(&started.state);
                     assert_eq!(person.redirect(&started, &agreed).await, 200);

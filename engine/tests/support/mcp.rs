@@ -1,4 +1,4 @@
-//! Pairing over HTTP, and MCP registrations through `POST /api/mcp`.
+//! Pairing over HTTP, and MCP registrations through real authenticated RPC.
 
 use croffle_engine::auth::{Auth, Kind};
 use croffle_engine::db::PgPool;
@@ -38,12 +38,14 @@ pub fn bearer(key: &str) -> String {
 /// The JSON body of `response`, which must have `status`.
 pub fn parsed(response: &RawResponse, status: u16) -> Value {
     assert_eq!(response.status, status, "{response:?}");
-    assert_eq!(
-        response.header("content-type"),
-        Some("application/json"),
-        "{response:?}"
-    );
-    response.assert_security_headers();
+    if !response.is_rpc() {
+        assert_eq!(
+            response.header("content-type"),
+            Some("application/json"),
+            "{response:?}"
+        );
+        response.assert_security_headers();
+    }
     serde_json::from_str(&response.body).expect("JSON body")
 }
 

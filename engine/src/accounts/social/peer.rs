@@ -356,9 +356,39 @@ pub(crate) async fn receive(
     tx: &mut Transaction<'_, Postgres>,
     domain: &str,
     body: Value,
-) -> Result<(), Fault> {
+) -> Result<Vec<String>, Fault> {
     let db = &mut **tx;
-    let event = serde_json::from_value(body).map_err(|_| Fault::Invalid)?;
+    let event: Event = serde_json::from_value(body).map_err(|_| Fault::Invalid)?;
+    let recipients = match &event {
+        Event::Request { username, .. } => {
+            sqlx::query_scalar("SELECT id FROM croffle.users WHERE username = $1 AND provisioned")
+                .bind(username)
+                .fetch_all(&mut *db)
+                .await?
+        }
+        Event::Missing { ticket } => {
+            sqlx::query_scalar(
+                "SELECT me FROM croffle.social_requests WHERE domain = $1 AND ticket = $2",
+            )
+            .bind(domain)
+            .bind(ticket)
+            .fetch_all(&mut *db)
+            .await?
+        }
+        Event::Resolved { target, .. }
+        | Event::Accept { target, .. }
+        | Event::End { target, .. }
+        | Event::Grants { target, .. } => vec![target.clone()],
+        Event::Profile { profile } => {
+            sqlx::query_scalar(
+                "SELECT me FROM croffle.social_links WHERE domain = $1 AND peer = $2",
+            )
+            .bind(domain)
+            .bind(&profile.id)
+            .fetch_all(&mut *db)
+            .await?
+        }
+    };
     match event {
         Event::Request {
             ticket,
@@ -432,7 +462,8 @@ pub(crate) async fn receive(
             grants::receive(db, &actor, &target, bots).await
         }
         Event::Profile { profile } => profile.update(db, domain).await,
-    }
+    }?;
+    Ok(recipients)
 }
 
 /// Under another domain of ours every peer has to be added again. Deleting an

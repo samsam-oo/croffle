@@ -1,11 +1,12 @@
 /**
- * Integration routes of the engine's JSON API (`/api/integrations`,
- * ADR 0070): provider profiles, the app accounts connected through them, and
+ * Integration RPC methods of the engine (ADR 0070): provider profiles,
+ * the app accounts connected through them, and
  * which bots may use each one. Same request rules as the rest of the app
  * (connection/http.ts). A profile's API key only ever travels to the engine;
  * no reply carries one, and nothing here is kept in the browser.
  */
 import { t } from "../../i18n";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   RequestError,
   flag,
@@ -255,21 +256,21 @@ function existingAccount(value: Json): ExistingAccount {
   };
 }
 
-function post(key: string, body: Parameters<typeof request>[3]): Promise<Json> {
-  return request("POST", "/api/integrations", key, body);
+function post(key: string, body: Parameters<typeof request>[2]): Promise<Json> {
+  return request(RpcMethod.INTEGRATIONS_CHANGE, key, body);
 }
 
 /** Sends a change that answers nothing but its success. */
 async function change(
   key: string,
-  body: Parameters<typeof request>[3],
+  body: Parameters<typeof request>[2],
 ): Promise<void> {
   if (record(await post(key, body))["ok"] !== true) throw invalid();
 }
 
 /** `GET /api/integrations`: every profile and connected account. */
 export async function getIntegrations(key: string): Promise<Integrations> {
-  const fields = record(await request("GET", "/api/integrations", key));
+  const fields = record(await request(RpcMethod.INTEGRATIONS_GET, key));
   return {
     enabled: flag(fields["enabled"]),
     profiles: list(fields["profiles"] ?? false, MAX_PROFILES).map(profile),

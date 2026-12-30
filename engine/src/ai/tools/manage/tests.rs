@@ -1,6 +1,6 @@
 //! Slack and Discord set up by a permitted bot's turn whose changes wait for
 //! an approval, from [`tools::execute`] over the engine's own
-//! HTTP server to a loopback platform: the person's device enters the
+//! typed RPC server to a loopback platform: the person's device enters the
 //! tokens, and the turn, the event log, and the database never get them.
 //! Also what a turn in a channel conversation may ask for, and who may still
 //! go on once a sign-in ended; whole channel answers are in
@@ -15,7 +15,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
-use croffle_proto::v1;
+use croffle_proto::v1::{self, RpcMethod};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -31,7 +31,7 @@ use crate::channels::testing::{Database, Loopback};
 use crate::config::ApprovalMode;
 use crate::http::{self, AppState};
 use crate::ingress::IngressPolicy;
-use crate::{Fault, outbound, server};
+use crate::{Fault, server};
 
 const WAIT: Duration = Duration::from_secs(20);
 const SLACK_BOT: &str = "U0TESTBOT";
@@ -183,7 +183,7 @@ impl Engine {
             _platforms: loopback,
         };
         let permit = json!({ "bot_id": bot, "permissions": { "manage": true } });
-        let (status, saved) = engine.post("/api/ai/permissions", &permit).await;
+        let (status, saved) = engine.post(RpcMethod::AiPermissionsSet, &permit).await;
         assert_eq!(status, 200, "{saved}");
         engine.approve_kinds(&["manage"]).await;
         engine
@@ -200,7 +200,7 @@ impl Engine {
             approvals[*kind] = "manual".into();
         }
         let approvals = json!({ "bot_id": self.bot, "approvals": approvals });
-        let (status, saved) = self.post("/api/ai/approvals", &approvals).await;
+        let (status, saved) = self.post(RpcMethod::AiApprovalsSet, &approvals).await;
         assert_eq!(status, 200, "{saved}");
     }
 
@@ -272,7 +272,7 @@ impl Engine {
             "op": "add", "name": "Notes", "url": "https://mcp.example.com/mcp",
             "bot_ids": [self.bot],
         });
-        let (status, listed) = self.post("/api/mcp", &add).await;
+        let (status, listed) = self.post(RpcMethod::McpChange, &add).await;
         assert_eq!(status, 200, "{listed}");
         listed["servers"][0]["id"].clone()
     }
@@ -463,25 +463,17 @@ impl Engine {
         approval
     }
 
-    async fn post(&self, path: &str, body: &Value) -> (u16, Value) {
-        let response = outbound::client()
-            .expect("client")
-            .post(format!("http://{}{path}", self.addr))
-            .bearer_auth(&self.person.key)
-            .json(body)
-            .send()
-            .await
-            .expect("an answer");
-        let status = response.status().as_u16();
-        let text = response.text().await.expect("a body");
-        (status, serde_json::from_str(&text).expect("JSON body"))
+    async fn post(&self, method: RpcMethod, body: &Value) -> (u16, Value) {
+        let reply =
+            crate::rpc::testing::invoke(self.addr, &self.person.key, method, Some(body)).await;
+        (reply.status, reply.body)
     }
 
     /// The request shown to the person, and the names of the fields they
     /// have to fill in, sorted.
     async fn review(&self, asked: &Asked) -> (Value, Vec<String>) {
         let body = json!({ "approval_id": asked.approval, "action": "review" });
-        let (status, shown) = self.post("/api/manage", &body).await;
+        let (status, shown) = self.post(RpcMethod::Manage, &body).await;
         assert_eq!(status, 200, "{shown}");
         let mut fields: Vec<String> =
             serde_json::from_value(shown["fields"].clone()).expect("field names");
@@ -493,7 +485,7 @@ impl Engine {
     /// and what the turn does.
     async fn approve(&self, asked: Asked, values: Value) -> (u16, Result<Value, Fault>) {
         let body = json!({ "approval_id": asked.approval, "action": "approve", "values": values });
-        let (status, answer) = self.post("/api/manage", &body).await;
+        let (status, answer) = self.post(RpcMethod::Manage, &body).await;
         let heard = tokio::time::timeout(WAIT, asked.call)
             .await
             .expect("the call ends in time")
@@ -672,7 +664,7 @@ async fn a_lookup_goes_on_only_if_the_bot_still_has_the_permission_once_read() {
     let approvals = engine.stored_rows().await.1;
     let permissions = json!({ "bot_id": engine.bot, "permissions": { "manage": false } });
     let revoke = async {
-        let (status, saved) = engine.post("/api/ai/permissions", &permissions).await;
+        let (status, saved) = engine.post(RpcMethod::AiPermissionsSet, &permissions).await;
         assert_eq!(status, 200, "{saved}");
     };
     let call = engine.accounts_during(revoke).await;
@@ -858,10 +850,10 @@ async fn a_page_carries_out_what_a_channel_asked_of_the_app() {
         .await;
     let approval = asked.approval;
     let approve = json!({ "approval_id": approval, "action": "approve", "values": {} });
-    let (status, answer) = engine.post("/api/manage", &approve).await;
+    let (status, answer) = engine.post(RpcMethod::Manage, &approve).await;
     assert_eq!((status, &answer["local"]), (200, &theme));
     let applied = json!({ "approval_id": approval, "action": "complete", "applied": true });
-    assert_eq!(engine.post("/api/manage", &applied).await.0, 200);
+    assert_eq!(engine.post(RpcMethod::Manage, &applied).await.0, 200);
     let heard = asked.call.await.expect("the call does not panic");
     assert_eq!(heard, Ok(json!({ "applied": true }).to_string()));
     engine.finish().await;
@@ -897,7 +889,7 @@ async fn a_channel_turn_needs_the_permission_whatever_started_it() {
 
     engine.approve_kinds(&[]).await;
     let permissions = json!({ "bot_id": engine.bot, "permissions": { "manage": false } });
-    let (status, saved) = engine.post("/api/ai/permissions", &permissions).await;
+    let (status, saved) = engine.post(RpcMethod::AiPermissionsSet, &permissions).await;
     assert_eq!(status, 200, "{saved}");
     for cause in causes {
         engine.start_turn(cause).await;
@@ -998,7 +990,7 @@ async fn slack_is_connected_with_tokens_only_the_person_enters() {
         json!({ "token": SLACK_TOKEN, "app_token": SLACK_APP_TOKEN, "code": "1" }),
     ] {
         let body = json!({ "approval_id": asked.approval, "action": "approve", "values": values });
-        assert_eq!(engine.post("/api/manage", &body).await.0, 400);
+        assert_eq!(engine.post(RpcMethod::Manage, &body).await.0, 400);
     }
     assert!(engine.calls().is_empty() && !asked.call.is_finished());
 

@@ -12,11 +12,10 @@
 
 use croffle_proto::v1;
 use croffle_proto::v1::envelope::Payload;
-use futures_util::SinkExt;
 use serde_json::json;
 
 use super::{
-    Env, Turn, Ws, chat_model, connect, encode, kinds_of, next, pair_device, read_until, send_chat,
+    Env, Turn, Ws, chat_model, connect, kinds_of, next, pair_device, read_until, send_chat,
     wait_until,
 };
 use crate::fakes::TOKEN_A;
@@ -75,9 +74,7 @@ async fn env_on(provider: &str, plan: &str) -> Env {
 /// Sends `text` over `ws` and reads its turn until the reply streamed
 /// `held`: the `user`, its `ai_started`, and the deltas.
 async fn hold(ws: &mut Ws, session: i64, text: &str, held: &str) -> Vec<v1::Event> {
-    ws.send(encode(send_chat(session, text, None)))
-        .await
-        .expect("send the held message");
+    ws.send(send_chat(session, text, None)).await;
     let mut log: Vec<v1::Event> = Vec::new();
     while log
         .iter()
@@ -116,9 +113,7 @@ async fn steers(provider: &str) {
     // A run after this one would answer as usual; none starts.
     env.fakes.plan(provider, TOKEN_A, "reply");
 
-    ws.send(encode(send_chat(session, &second_text, None)))
-        .await
-        .expect("send second");
+    ws.send(send_chat(session, &second_text, None)).await;
     let at = log.len();
     let (more, errors) = gather(&mut ws, session, |events, _| {
         events.last().is_some_and(|event| {
@@ -216,9 +211,7 @@ async fn refuses(provider: &str, answer: &str) {
     let mut log = hold(&mut ws, session, "first", HELD).await;
     env.fakes.plan(provider, TOKEN_A, "reply");
 
-    ws.send(encode(send_chat(session, "second", None)))
-        .await
-        .expect("send second");
+    ws.send(send_chat(session, "second", None)).await;
     let (more, errors) = gather(&mut ws, session, |events, _| {
         events
             .iter()
@@ -281,9 +274,7 @@ async fn claude_refused_steering_waits_for_its_own_turn() {
 /// `ai_started` is empty, or names `third` itself when the turn before
 /// still held the session's place as it arrived; returns that text.
 async fn next_turn_is_fresh(env: &Env, ws: &mut Ws) -> String {
-    ws.send(encode(send_chat(env.session, "third", None)))
-        .await
-        .expect("send third");
+    ws.send(send_chat(env.session, "third", None)).await;
     let (after, errors) = gather(ws, env.session, |events, _| {
         events.last().is_some_and(|event| {
             ["assistant", "ai_cancelled", "ai_failed"].contains(&event.kind.as_str())
@@ -315,9 +306,7 @@ async fn unknown_steering_is_reported_and_never_replayed() {
     let mut log = hold(&mut ws, session, "first", HELD).await;
     env.fakes.plan("codex", TOKEN_A, "reply");
 
-    ws.send(encode(send_chat(session, "second", None)))
-        .await
-        .expect("send second");
+    ws.send(send_chat(session, "second", None)).await;
     let (more, errors) = gather(&mut ws, session, |events, errors| {
         has(events, "assistant") && !errors.is_empty()
     })
@@ -351,9 +340,7 @@ async fn stops(provider: &str) {
     let turn = log[1].cursor;
     env.fakes.plan(provider, TOKEN_A, "reply");
 
-    ws.send(encode(send_chat(session, "second", None)))
-        .await
-        .expect("send second");
+    ws.send(send_chat(session, "second", None)).await;
     log.extend(read_until(&mut ws, session, |event| event.kind == "user").await);
     wait_until(|| !steered(&env, provider).is_empty()).await;
     env.post(
@@ -407,17 +394,14 @@ async fn other_messages_keep_their_place_in_line() {
     env.fakes.plan("codex", TOKEN_A, "reply");
 
     // Another model choice, then a match queued behind it.
-    ws.send(encode(send_chat(
+    ws.send(send_chat(
         session,
         "second",
         Some(chat_model("codex", "gpt-fake-2")),
-    )))
-    .await
-    .expect("send second");
+    ))
+    .await;
     log.extend(read_until(&mut ws, session, |event| event.kind == "user").await);
-    ws.send(encode(send_chat(session, "third", None)))
-        .await
-        .expect("send third");
+    ws.send(send_chat(session, "third", None)).await;
     log.extend(read_until(&mut ws, session, |event| event.kind == "user").await);
     let users: Vec<v1::Event> = log
         .iter()
@@ -496,9 +480,7 @@ async fn a_group_member_named_alone_takes_steering() {
     let mut log = hold(&mut ws, room, "first앞@Bea!", HELD).await;
     env.fakes.plan("codex", TOKEN_A, "reply");
 
-    ws.send(encode(send_chat(room, "and then?@Bea.", None)))
-        .await
-        .expect("send steering");
+    ws.send(send_chat(room, "and then?@Bea.", None)).await;
     let at = log.len();
     let (more, errors) = gather(&mut ws, room, |events, _| {
         events.last().is_some_and(|event| {

@@ -7,9 +7,11 @@
  * never kept at all.
  */
 import { isTauri } from "@tauri-apps/api/core";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { t, type PlainKey } from "../../i18n";
 import { POLL_MS } from "../ai/login";
 import { official, signIn, submitCode, type Login } from "../ai/api";
+import { watch } from "../connection/changes";
 import {
   RequestError,
   flag,
@@ -34,7 +36,6 @@ import {
 } from "./manage";
 import { applyLocal } from "./manageLocal";
 
-const ROUTE = "/api/manage";
 /** Longest wait for the exact request; it is only read from memory. */
 const REVIEW_LIMIT_MS = 15_000;
 /** Longest wait for a server's name, which a request can do without. */
@@ -210,8 +211,7 @@ async function reviewManage(
 ): Promise<Review> {
   return review(
     await request(
-      "POST",
-      ROUTE,
+      RpcMethod.MANAGE,
       key,
       { approval_id: approvalId, action: "review" },
       undefined,
@@ -257,7 +257,7 @@ async function approveManage(
   values: ManageValues,
 ): Promise<Answer> {
   const reply = record(
-    await request("POST", ROUTE, key, {
+    await request(RpcMethod.MANAGE, key, {
       approval_id: approvalId,
       action: "approve",
       values: { ...values },
@@ -278,7 +278,7 @@ async function completeManage(
   approvalId: bigint,
   applied: boolean,
 ): Promise<void> {
-  await request("POST", ROUTE, key, {
+  await request(RpcMethod.MANAGE, key, {
     approval_id: approvalId,
     action: "complete",
     applied,
@@ -409,6 +409,9 @@ export class ManageFlow {
   /** Bumped by every new step, so a late answer to an older one is ignored. */
   #turn = 0;
   #poll: number | undefined;
+  #unwatch: (() => void) | undefined;
+  #checking = false;
+  #checkAgain = false;
   #expiry: number | undefined;
 
   constructor(key: string, approvalId: bigint, op: ManageOp) {
@@ -431,6 +434,8 @@ export class ManageFlow {
     this.#turn += 1;
     window.clearTimeout(this.#poll);
     window.clearTimeout(this.#expiry);
+    this.#unwatch?.();
+    this.#unwatch = undefined;
     this.#state = {
       step: "ended",
       review: null,
@@ -531,7 +536,13 @@ export class ManageFlow {
           follow.kind === "node" ? INVITE_LIFETIME_MS : SIGN_IN_MS,
         );
         if (follow.kind === "login" || follow.kind === "mcp") {
-          void this.#check(this.#turn);
+          const turn = this.#turn;
+          if (follow.kind === "mcp") {
+            this.#unwatch = watch(this.#key, [RpcMethod.MCP_OAUTH_GET], () => {
+              void this.#check(turn);
+            });
+          }
+          void this.#check(turn);
         }
       }
     } catch {
@@ -680,6 +691,12 @@ export class ManageFlow {
 
   /** Asks how the sign-in goes; one unanswered question is asked again. */
   async #check(turn: number): Promise<void> {
+    if (turn !== this.#turn) return;
+    if (this.#checking) {
+      this.#checkAgain = true;
+      return;
+    }
+    this.#checking = true;
     try {
       if (this.#state.follow?.kind === "login") {
         let login: Login;
@@ -702,7 +719,7 @@ export class ManageFlow {
         return;
       }
       if (server?.pending === true) {
-        this.#again(turn);
+        return;
       } else if (server?.outcome === "connected") {
         this.#end("done");
       } else {
@@ -714,9 +731,14 @@ export class ManageFlow {
       }
       if (error instanceof RequestError) {
         this.#end("failed", "chatManage.follow.ended");
-      } else {
+      } else if (this.#state.follow?.kind === "login") {
         this.#again(turn);
       }
+    } finally {
+      this.#checking = false;
+      const again = this.#checkAgain;
+      this.#checkAgain = false;
+      if (again && turn === this.#turn) void this.#check(turn);
     }
   }
 
@@ -755,6 +777,8 @@ export class ManageFlow {
     this.#turn += 1;
     window.clearTimeout(this.#poll);
     window.clearTimeout(this.#expiry);
+    this.#unwatch?.();
+    this.#unwatch = undefined;
     this.#follow({ state, url: null, code: null, token: null, problem });
   }
 

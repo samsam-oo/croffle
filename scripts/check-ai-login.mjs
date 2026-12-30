@@ -7,6 +7,10 @@
  *   node scripts/check-ai-login.mjs [--keep-image]
  *   node scripts/check-ai-login.mjs --image <ref>
  *
+ * First install workspace dependencies and generate the shared RPC schemas:
+ * `pnpm install --frozen-lockfile && pnpm --dir web run codegen`.
+ * The script uses Node's WebSocket client, not a browser or an HTTP bridge.
+ *
  * By default it builds deploy/engine.Dockerfile with a unique local tag
  * removed at the end unless `--keep-image` is given. Alternatively, supply
  * a local engine image. Both containers run the same inspected image.
@@ -34,7 +38,7 @@
  * in a 0700 directory next to the AI home. It sets up the owner, pairs two
  * devices, checks the roster is empty, creates a bot without a model and
  * one Claude Code and one Codex account, and for each: starts the sign-in
- * with POST /api/ai/login (passing that bot), polls until the prompt is
+ * with typed AiLogin RPC (passing that bot), polls until the prompt is
  * complete, checks the link (https,
  * a known vendor sign-in page, no user info, port, or fragment) and, for
  * Codex, the device code shape, checks that the account's new profile
@@ -78,6 +82,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { callRpc, RpcMethod } from "../web/e2e/rpc.mjs";
 
 const REPO = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const LABEL = "com.docker.compose.project=croffle-dev";
@@ -397,7 +402,9 @@ async function psql(state, sql) {
 
 function imageEnv(image, key) {
   const prefix = `${key}=`;
-  return image.Config.Env?.find((v) => v.startsWith(prefix))?.slice(prefix.length);
+  return image.Config.Env?.find((v) => v.startsWith(prefix))?.slice(
+    prefix.length,
+  );
 }
 
 async function prepareImage(state, options) {
@@ -422,7 +429,9 @@ async function prepareImage(state, options) {
     engine.Config.Entrypoint?.[0] !== "/usr/local/bin/croffle-engine" ||
     !imageEnv(engine, "PATH")?.split(":").includes(`${CLI_ROOT}/bin`)
   )
-    fail("expected a croffle engine image with CLI support for its architecture");
+    fail(
+      "expected a croffle engine image with CLI support for its architecture",
+    );
   const pins = {
     codex: imageEnv(engine, "CODEX_CLI_VERSION"),
     claude: imageEnv(engine, "CLAUDE_CLI_VERSION"),
@@ -561,15 +570,17 @@ async function engineOutput(state) {
 
 // ----------------------------------------------------------------------- API
 
-/** Calls the API; answers `{status, body}` and never reveals the body on failure. */
-async function api(state, path, { key = null, body = undefined } = {}) {
-  const headers = {};
-  if (key) headers.authorization = `Bearer ${key}`;
-  if (body !== undefined) headers["content-type"] = "application/json";
-  const response = await fetch(`${state.base}${path}`, {
-    method: body === undefined ? "GET" : "POST",
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+/** Paired calls use real typed RPC, never an HTTP fallback. */
+async function api(state, method, { key, body = undefined }) {
+  return callRpc(state.base, key, method, body);
+}
+
+/** Pairing is the unauthenticated HTTP bootstrap exception. */
+async function bootstrapPair(state, body) {
+  const response = await fetch(`${state.base}/api/pair`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
   });
   const text = await response.text();
   let parsed = null;
@@ -589,10 +600,10 @@ function errorCode(answer) {
     : "no code";
 }
 
-async function expectOk(state, path, options, what) {
-  const answer = await api(state, path, options);
+async function expectOk(state, method, options, what) {
+  const answer = await api(state, method, options);
   if (answer.status < 200 || answer.status > 299 || answer.body === null) {
-    fail(`${what}: HTTP ${answer.status} (${errorCode(answer)})`);
+    fail(`${what}: RPC status ${answer.status} (${errorCode(answer)})`);
   }
   return answer.body;
 }
@@ -616,12 +627,15 @@ async function pairDevice(state, ownerProfile) {
   state.secrets.push(token);
   const body = { token, kind: "device" };
   if (ownerProfile) {
-    const probe = await api(state, "/api/pair", { body });
+    const probe = await bootstrapPair(state, body);
     if (probe.status !== 422)
       fail(`owner setup: expected HTTP 422, got HTTP ${probe.status}`);
     Object.assign(body, ownerProfile);
   }
-  const paired = await expectOk(state, "/api/pair", { body }, "pairing");
+  const answer = await bootstrapPair(state, body);
+  if (answer.status !== 200 || answer.body === null)
+    fail(`pairing: HTTP ${answer.status} (${errorCode(answer)})`);
+  const paired = answer.body;
   if (typeof paired.key !== "string" || !/^[0-9a-f]{64}$/.test(paired.key))
     fail("pairing answered no device key");
   state.secrets.push(paired.key);
@@ -725,7 +739,7 @@ function checkLink(provider, link) {
 async function startSignIn(state, key, provider, account, botId) {
   const start = await expectOk(
     state,
-    "/api/ai/login",
+    RpcMethod.AI_LOGIN,
     { key, body: { account_id: account, action: "start", bot_id: botId } },
     `${provider}: start`,
   );
@@ -746,7 +760,7 @@ async function startSignIn(state, key, provider, account, botId) {
     await sleep(POLL_MS);
     prompt = await expectOk(
       state,
-      "/api/ai/login",
+      RpcMethod.AI_LOGIN,
       { key, body: { account_id: account, action: "poll" } },
       `${provider}: poll`,
     );
@@ -771,7 +785,7 @@ async function checkProvider(state, keys, provider, label, botId) {
   const [key, other] = keys;
   const created = await expectOk(
     state,
-    "/api/ai/accounts",
+    RpcMethod.AI_ACCOUNT_CREATE,
     { key, body: { provider, label } },
     `${provider}: create account`,
   );
@@ -795,21 +809,21 @@ async function checkProvider(state, keys, provider, label, botId) {
       `${provider} ${attempt}: profile directory is 0700, 32-hex, owned by the engine user`,
     );
 
-    const peek = await api(state, "/api/ai/login", {
+    const peek = await api(state, RpcMethod.AI_LOGIN, {
       key: other,
       body: { account_id: account, action: "poll" },
     });
     if (peek.status !== 403 || peek.body?.url || peek.body?.code)
       fail(
-        `${provider}: another device's poll answered HTTP ${peek.status}, not 403`,
+        `${provider}: another device's poll answered RPC status ${peek.status}, not 403`,
       );
-    const steal = await api(state, "/api/ai/login", {
+    const steal = await api(state, RpcMethod.AI_LOGIN, {
       key: other,
       body: { account_id: account, action: "start", bot_id: botId },
     });
     if (steal.status !== 409 || steal.body?.url || steal.body?.code)
       fail(
-        `${provider}: another device's start answered HTTP ${steal.status}, not 409`,
+        `${provider}: another device's start answered RPC status ${steal.status}, not 409`,
       );
     ok(
       `${provider} ${attempt}: another device sees no prompt (${errorCode(peek)}) and cannot restart it (${errorCode(steal)})`,
@@ -817,7 +831,7 @@ async function checkProvider(state, keys, provider, label, botId) {
 
     const cancel = await expectOk(
       state,
-      "/api/ai/login",
+      RpcMethod.AI_LOGIN,
       { key, body: { account_id: account, action: "cancel" } },
       `${provider}: cancel`,
     );
@@ -837,7 +851,12 @@ async function checkProvider(state, keys, provider, label, botId) {
       `${provider} ${attempt}: cancel answered "${String(cancel.phase).slice(0, 16)}" with the profile directory ${how}`,
     );
 
-    const listed = await expectOk(state, "/api/ai", { key }, "list accounts");
+    const listed = await expectOk(
+      state,
+      RpcMethod.AI_GET,
+      { key },
+      "list accounts",
+    );
     const row = listed.accounts?.find((entry) => entry.id === account);
     if (!row) fail(`${provider}: the account metadata is gone after cancel`);
     if (row.status === "signed_in")
@@ -923,16 +942,28 @@ async function check(state, options) {
   });
   const other = await pairDevice(state);
   ok("two devices paired (keys kept in memory only)");
-  const path = "/api/bots";
-  const initial = await expectOk(state, path, { key }, "initial bot list");
+  const initial = await expectOk(
+    state,
+    RpcMethod.BOTS_LIST,
+    { key },
+    "initial bot list",
+  );
   if (!isDeepStrictEqual(initial, [])) fail("the new account has bots");
   const name = "Login check";
-  const created = await api(state, path, { key, body: { name } });
-  if (created.status !== 201) fail(`create bot: HTTP ${created.status}`);
+  const created = await api(state, RpcMethod.BOT_CREATE, {
+    key,
+    body: { name },
+  });
+  if (created.status !== 201) fail(`create bot: RPC status ${created.status}`);
   const session = created.body?.session_id;
   if (!Number.isSafeInteger(session) || session <= 0)
     fail("bot creation answered no session ID");
-  const bots = await expectOk(state, path, { key: other }, "list bots");
+  const bots = await expectOk(
+    state,
+    RpcMethod.BOTS_LIST,
+    { key: other },
+    "list bots",
+  );
   const botId = bots[0]?.id;
   if (
     !Number.isSafeInteger(botId) ||
@@ -944,7 +975,12 @@ async function check(state, options) {
   await checkProvider(state, [key, other], "claude", "Claude 1", botId);
   await checkProvider(state, [key, other], "codex", "ChatGPT 1", botId);
 
-  const ai = await expectOk(state, "/api/ai", { key }, "list AI settings");
+  const ai = await expectOk(
+    state,
+    RpcMethod.AI_GET,
+    { key },
+    "list AI settings",
+  );
   const bot = ai.bots?.find((entry) => entry.bot_id === botId);
   if (!isDeepStrictEqual(bot?.steps, [UNBOUND_STEP]))
     fail(

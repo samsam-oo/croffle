@@ -1013,17 +1013,25 @@ mod tests {
             request.insert(name, HeaderValue::from_static(value));
         }
         let policy = traefik();
-        let send = |method, mut map| {
-            policy.admit(proxy_peer(), &method, &Uri::from_static("/ws"), &mut map)
-        };
-        assert_eq!(
-            send(Method::POST, request.clone()),
-            Err(Denial::ForwardedInvalid)
-        );
-        for (name, _, invalid) in handshake {
-            let mut map = request.clone();
-            map.insert(name, HeaderValue::from_static(invalid));
-            assert_eq!(send(Method::GET, map), Err(Denial::ForwardedInvalid));
+        for path in ["/rpc", "/rpc/media", "/node"] {
+            let send = |method, mut map| {
+                policy.admit(proxy_peer(), &method, &Uri::from_static(path), &mut map)
+            };
+            assert!(send(Method::GET, request.clone()).is_ok(), "{path}");
+            assert_eq!(
+                send(Method::POST, request.clone()),
+                Err(Denial::ForwardedInvalid),
+                "{path}"
+            );
+            for (name, _, invalid) in &handshake {
+                let mut map = request.clone();
+                map.insert(name, HeaderValue::from_static(invalid));
+                assert_eq!(
+                    send(Method::GET, map),
+                    Err(Denial::ForwardedInvalid),
+                    "{path}"
+                );
+            }
         }
     }
 
@@ -1074,7 +1082,7 @@ mod tests {
         );
         assert!(check(proxy_peer(), Method::GET, path, local.clone()).is_err());
         assert!(check(loopback(), Method::HEAD, path, local.clone()).is_err());
-        for other in ["/healthz?", "/healthz?x", "/healthz/", "/ws"] {
+        for other in ["/healthz?", "/healthz?x", "/healthz/", "/rpc", "/rpc/media"] {
             assert!(check(loopback(), Method::GET, other, local.clone()).is_err());
         }
         for name in [

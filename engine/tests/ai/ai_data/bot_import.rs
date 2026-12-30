@@ -33,14 +33,11 @@ async fn a_rejected_selection_leaves_no_bot_documents_or_events() {
     engine.sign_in(account, "claude", TOKEN_A).await;
     let before = rows(&engine).await;
     let bearer = format!("Authorization: Bearer {}", engine.key);
-    let size = format!("Content-Length: {}", 32 * 1024 * 1024 + 1);
-    support::request(engine.addr(), "POST", IMPORT, &[JSON, &bearer, &size])
+    let oversized = json!({"padding":"a".repeat(32 * 1024 * 1024)}).to_string();
+    support::request_with_body(engine.addr(), "POST", IMPORT, &[JSON, &bearer], &oversized)
         .await
         .assert_json(413, r#"{"error":"payload_too_large"}"#);
-    let legacy = format!(
-        r#"{{"name":"New","memory":"Keep"}}{}"#,
-        " ".repeat(1024 * 1024)
-    );
+    let legacy = json!({"name":"New","memory":"a".repeat(1024 * 1024)}).to_string();
     engine
         .post(IMPORT, &legacy)
         .await

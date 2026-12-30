@@ -8,9 +8,11 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { PNG } from "../../../test/socket";
+import { RpcMethod } from "../../../generated/croffle/v1/rpc_pb";
+import * as domainRpc from "../../connection/domainRpc";
 import { QuestionInput } from "./QuestionInput";
 import type { Answer, Option, Presentation, Question } from "./types";
 
@@ -188,20 +190,23 @@ describe("choices", () => {
     expect(screen.getAllByRole("radio")).toHaveLength(2);
   });
 
-  it("loads pictures with the key in the header only, and offers a retry", async () => {
+  it("retries bounded raw picture RPCs without exposing the device key", async () => {
     const user = userEvent.setup();
     let loads = 0;
-    const fetched = vi.fn<
-      (path: string, init: RequestInit) => Promise<Response>
-    >(() => {
+    const fetched = vi.spyOn(domainRpc, "invoke").mockImplementation(() => {
       loads += 1;
-      return Promise.resolve(
-        loads > 2
-          ? new Response(Uint8Array.from(PNG))
-          : new Response(null, { status: 404 }),
-      );
+      return Promise.resolve({
+        status: loads > 2 ? 200 : 404,
+        bytes: loads > 2 ? Uint8Array.from(PNG) : new Uint8Array(),
+        mime: "image/png",
+        raw: "",
+        etag: "",
+        browser: false,
+      });
     });
-    vi.stubGlobal("fetch", fetched);
+    onTestFinished(() => {
+      fetched.mockRestore();
+    });
     const onChange = show({
       type: "image_select",
       image_cursor: "42",
@@ -224,16 +229,19 @@ describe("choices", () => {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(enlarge).toHaveFocus();
-    expect(fetched.mock.calls.map(([path]) => path)).toEqual([
-      "/api/chat/images/42/0",
-      "/api/chat/images/42/1",
-      "/api/chat/images/42/0",
+    expect(
+      fetched.mock.calls.map(([key, method, options]) => [
+        key,
+        method,
+        options?.target,
+        options?.index,
+      ]),
+    ).toEqual([
+      [KEY, RpcMethod.IMAGE_DOWNLOAD, 42n, 0],
+      [KEY, RpcMethod.IMAGE_DOWNLOAD, 42n, 1],
+      [KEY, RpcMethod.IMAGE_DOWNLOAD, 42n, 0],
     ]);
-    for (const [, init] of fetched.mock.calls) {
-      expect(new Headers(init.headers).get("Authorization")).toBe(
-        `Bearer ${KEY}`,
-      );
-    }
+    expect(document.body.innerHTML).not.toContain(KEY);
     // A picture's own buttons and its larger view do not pick it.
     expect(onChange).not.toHaveBeenCalled();
     await user.click(screen.getByRole("radio", { name: "Logo B" }));

@@ -1036,7 +1036,6 @@ async fn lookups_need_only_the_permission() {
     let before = setup.log().await.len();
     let bots = read(&setup, "/api/bots").await;
     assert_eq!(bots.as_array().map(Vec::len), Some(2));
-    let devices = without(read(&setup, "/api/devices").await, "last_ip");
     let mut chats = read(&setup, "/api/chat/tree").await;
     chats["chats"] = without(chats["chats"].take(), "last_message");
     let session = setup.session;
@@ -1054,7 +1053,6 @@ async fn lookups_need_only_the_permission() {
     let expected = [
         (json!({ "op": "chats" }), chats),
         (json!({ "op": "bots" }), json!({ "bots": bots })),
-        (json!({ "op": "devices" }), json!({ "devices": devices })),
         (json!({ "op": "ai" }), read(&setup, "/api/ai").await),
         (
             json!({ "op": "image_accounts" }),
@@ -1098,6 +1096,17 @@ async fn lookups_need_only_the_permission() {
         assert_eq!(alone(&setup, &request).await, Ok(answer), "{request}");
         logged(&request, "result", "ok");
     }
+    // Sample devices after the app's other lookups have connected: each new
+    // authenticated RPC connection legitimately updates its connection time.
+    // The tool must match every visible field of this latest app snapshot.
+    let devices = json!({ "op": "devices" });
+    let visible = without(read(&setup, "/api/devices").await, "last_ip");
+    assert_eq!(
+        alone(&setup, &devices).await,
+        Ok(json!({ "devices": visible })),
+        "{devices}"
+    );
+    logged(&devices, "result", "ok");
     // Every scope is known here, whatever the app that asks knows.
     let nodes = json!({ "op": "nodes" });
     let listed = alone(&setup, &nodes).await.expect("the nodes");

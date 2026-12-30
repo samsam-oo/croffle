@@ -289,6 +289,7 @@ async fn store(
         });
     }
     tx.commit().await?;
+    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::NodeSetScopes);
     Ok(())
 }
 
@@ -942,6 +943,7 @@ impl Hub {
             .execute(pool)
             .await?;
         let row = rows(pool, Some(node)).await?.pop().ok_or(Fault::Invalid)?;
+        crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::NodeSetName);
         NodeInfo::of(&self.table(), row)
     }
 
@@ -1681,6 +1683,7 @@ impl Hub {
             node,
             conn,
             kicked,
+            changes: None,
         }
     }
 
@@ -1813,6 +1816,7 @@ struct Attached {
     node: i64,
     conn: u64,
     kicked: oneshot::Receiver<Kick>,
+    changes: Option<crate::rpc::changes::Changes>,
 }
 
 impl Drop for Attached {
@@ -1821,15 +1825,20 @@ impl Drop for Attached {
     fn drop(&mut self) {
         let conn = self.conn;
         let mut table = self.hub.table();
-        if table
+        let removed = table
             .links
             .get(&self.node)
-            .is_some_and(|link| link.conn == conn)
-        {
+            .is_some_and(|link| link.conn == conn);
+        if removed {
             table.links.remove(&self.node);
         }
         table.tasks.retain(|_, task| task.conn != conn);
         table.streams.retain(|_, channel| channel.conn != conn);
+        drop(table);
+        if removed && let Some(changes) = &self.changes {
+            changes.publish(croffle_proto::v1::RpcMethod::NodesList);
+            changes.publish(croffle_proto::v1::RpcMethod::VaultGet);
+        }
     }
 }
 
@@ -2154,6 +2163,13 @@ impl Connection {
         let scopes = grant & auth.scopes;
         let (frames, mut outgoing) = mpsc::channel(FRAME_QUEUE);
         let mut attached = hub.attach(node, grant, scopes, frames);
+        attached.changes = Some(state.changes.clone());
+        state
+            .changes
+            .publish(croffle_proto::v1::RpcMethod::NodesList);
+        state
+            .changes
+            .publish(croffle_proto::v1::RpcMethod::VaultGet);
         self.send(Frame {
             kind: "ready".to_owned(),
             scopes,
@@ -2172,6 +2188,7 @@ impl Connection {
                     let frame = frame?;
                     if frame.kind == "vault_catalog" {
                         hub.register_providers(pool, node, attached.conn, self.address.https(), &frame.data)?;
+                        state.changes.publish(croffle_proto::v1::RpcMethod::VaultGet);
                         tokio::spawn(crate::vault::warm_up(pool.clone(), hub.clone(), None));
                     } else if let Some(reply) = hub.inbound(node, attached.conn, frame).await? {
                         self.send(reply).await?;

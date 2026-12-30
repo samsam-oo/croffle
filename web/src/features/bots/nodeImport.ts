@@ -1,4 +1,7 @@
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { t, type PlainKey } from "../../i18n";
+import { invoke } from "../connection/domainRpc";
+import { RpcError } from "../connection/rpc";
 import { byteLength } from "../chat/text";
 import { displayLabels } from "../labels";
 import {
@@ -15,7 +18,7 @@ import { isBotImportPath } from "./botImport";
 import { isMausBot, isMausPath, MAUS_ROOT, mausLabel } from "./openMausBot";
 
 const MIB = 1024 * 1024;
-const REQUEST_MS = 185_000;
+const REQUEST_MS = 180_000;
 
 export function nodeImportProblem(error: unknown): PlainKey {
   if (error instanceof RequestError) {
@@ -112,13 +115,13 @@ export async function discoverNodeBots(
 ) {
   const result = record(
     await request(
-      "POST",
-      `/api/nodes/${String(node)}/bot-import`,
+      RpcMethod.NODE_BOT_IMPORT,
       key,
       { discover: true },
       128 * 1024,
       35_000,
       signal,
+      { target: BigInt(node) },
     ),
   );
   const entries = result["folders"];
@@ -192,46 +195,6 @@ function manifest(reply: Json, folder: string, history: boolean) {
   });
 }
 
-/** Count actual bytes even when the response has no Content-Length. */
-async function readFile(
-  response: Response,
-  root: string,
-  path: string,
-  size: number,
-): Promise<File> {
-  const length = response.headers.get("Content-Length");
-  if (
-    !response.ok ||
-    response.headers.get("Content-Type") !== "application/octet-stream" ||
-    (length !== null && Number(length) !== size)
-  ) {
-    await response.body?.cancel();
-    throw new RequestError(response.status, "unavailable");
-  }
-  const chunks: BlobPart[] = [];
-  let remaining = size;
-  const reader = response.body?.getReader();
-  if (reader) {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      remaining -= chunk.value.byteLength;
-      if (remaining < 0) {
-        await reader.cancel();
-        throw invalid();
-      }
-      chunks.push(chunk.value);
-    }
-  }
-  if (remaining !== 0) throw invalid();
-  const file = new File(chunks, path.slice(path.lastIndexOf("/") + 1));
-  // Match a directory picker without exposing the user's real home path.
-  Object.defineProperty(file, "webkitRelativePath", {
-    value: `${root}/${path}`,
-  });
-  return file;
-}
-
 export async function loadNodeFiles(
   key: string,
   node: number,
@@ -240,35 +203,52 @@ export async function loadNodeFiles(
   signal: AbortSignal,
 ): Promise<File[]> {
   if (!validFolder(folder)) throw invalid();
-  const endpoint = `/api/nodes/${String(node)}/bot-import`;
   const reply = await request(
-    "POST",
-    endpoint,
+    RpcMethod.NODE_BOT_IMPORT,
     key,
     { folder, history },
     512 * 1024,
     REQUEST_MS,
     signal,
+    { target: BigInt(node) },
   );
   const root = isMausBot(folder) ? MAUS_ROOT : "node";
   const files: File[] = [];
   for (const { path, size, snapshot } of manifest(reply, folder, history)) {
     signal.throwIfAborted();
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: new Headers({
-        Accept: "application/octet-stream",
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${key}`,
-      }),
+    const response = await invoke(key, RpcMethod.NODE_BOT_IMPORT, {
+      target: BigInt(node),
       body: JSON.stringify({ folder, history, path, snapshot }),
-      cache: "no-store",
-      credentials: "same-origin",
-      redirect: "error",
-      referrerPolicy: "no-referrer",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS)]),
+      // Leave room for a bounded structured refusal, even for an empty file.
+      maxBytes: Math.max(size, 4096),
+      timeoutMs: REQUEST_MS,
+      signal,
+    }).catch((error: unknown) => {
+      if (error instanceof RpcError)
+        throw new RequestError(
+          error.code === "unauthorized" ? 401 : 0,
+          error.code,
+        );
+      throw error;
     });
-    files.push(await readFile(response, root, path, size));
+    if (response.status < 200 || response.status >= 300) {
+      throw new RequestError(response.status, "unavailable");
+    }
+    if (
+      response.mime !== "application/octet-stream" ||
+      response.bytes.byteLength !== size
+    ) {
+      throw invalid();
+    }
+    const file = new File(
+      [response.bytes],
+      path.slice(path.lastIndexOf("/") + 1),
+    );
+    // Match a directory picker without exposing the user's real home path.
+    Object.defineProperty(file, "webkitRelativePath", {
+      value: `${root}/${path}`,
+    });
+    files.push(file);
   }
   return files;
 }

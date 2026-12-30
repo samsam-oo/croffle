@@ -1,10 +1,11 @@
 /**
  * The owner's answer to an app that asks to connect to a bot
- * (`/api/connect/consent`). The app's name and address come from the app
+ * (ConnectedAppConsent). The app's name and address come from the app
  * itself: the name is only ever shown as text, and the browser goes only to
  * the exact address the owner was shown.
  */
 import type { PlainKey } from "../../i18n";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   RequestError,
   id,
@@ -15,7 +16,6 @@ import {
 } from "../connection/http";
 import { connectPost, readAppName, scopes, texts } from "../settings/connect";
 
-const PATH = "/api/connect/consent";
 /** Code of a reply that names another address than the one shown. */
 const ELSEWHERE = "elsewhere";
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
@@ -62,27 +62,32 @@ function callbackUrl(value: string): URL | null {
 
 /** Reads who asks for what; it changes nothing and may be repeated. */
 export function inspect(key: string, request: string): Promise<ConnectingApp> {
-  return connectPost(key, PATH, { op: "inspect", request }, (value) => {
-    const fields = record(value);
-    const callback = callbackUrl(text(fields["redirect_uri"]));
-    const requested = texts(fields["scopes"]);
-    if (
-      callback === null ||
-      !requested.every((scope) => scopes.includes(scope))
-    ) {
-      throw invalid();
-    }
-    return {
-      name: readAppName(fields["client_name"]),
-      callback,
-      local: LOOPBACK.test(callback.hostname),
-      bots: list(fields["bots"] ?? null).map((entry) => {
-        const bot = record(entry);
-        return { id: id(bot["id"]), name: text(bot["name"]) };
-      }),
-      scopes: requested,
-    };
-  });
+  return connectPost(
+    key,
+    RpcMethod.CONNECTED_APP_CONSENT,
+    { op: "inspect", request },
+    (value) => {
+      const fields = record(value);
+      const callback = callbackUrl(text(fields["redirect_uri"]));
+      const requested = texts(fields["scopes"]);
+      if (
+        callback === null ||
+        !requested.every((scope) => scopes.includes(scope))
+      ) {
+        throw invalid();
+      }
+      return {
+        name: readAppName(fields["client_name"]),
+        callback,
+        local: LOOPBACK.test(callback.hostname),
+        bots: list(fields["bots"] ?? null).map((entry) => {
+          const bot = record(entry);
+          return { id: id(bot["id"]), name: text(bot["name"]) };
+        }),
+        scopes: requested,
+      };
+    },
+  );
 }
 
 /**
@@ -95,16 +100,21 @@ export function answer(
   decision: Decision,
   callback: URL,
 ): Promise<string> {
-  return connectPost(key, PATH, { ...decision, request }, (value) => {
-    const target = callbackUrl(text(record(value)["redirect_uri"]));
-    if (
-      target?.origin !== callback.origin ||
-      target.pathname !== callback.pathname
-    ) {
-      throw new RequestError(0, ELSEWHERE);
-    }
-    return target.href;
-  });
+  return connectPost(
+    key,
+    RpcMethod.CONNECTED_APP_CONSENT,
+    { ...decision, request },
+    (value) => {
+      const target = callbackUrl(text(record(value)["redirect_uri"]));
+      if (
+        target?.origin !== callback.origin ||
+        target.pathname !== callback.pathname
+      ) {
+        throw new RequestError(0, ELSEWHERE);
+      }
+      return target.href;
+    },
+  );
 }
 
 export interface Failure {

@@ -110,6 +110,137 @@ async fn unknown_paths_are_not_found() {
     harness.finish().await;
 }
 
+/// The 1.0.3 app and engine switch together: a valid installed-app credential
+/// must not revive any old domain or log/media HTTP endpoint.
+#[tokio::test]
+async fn paired_http_surface_is_retired_for_installed_apps_too() {
+    let harness = Harness::start().await;
+    let auth = Auth::new(harness.pool.clone());
+    let device = paired(&auth, Kind::Device, 1).await;
+    let authorization = bearer(&device);
+    let headers = [
+        authorization.as_str(),
+        "User-Agent: croffle/1.0.2",
+        "Content-Type: application/json",
+    ];
+    for path in [
+        "/api/accounts",
+        "/api/social",
+        "/api/federation",
+        "/api/bots",
+        "/api/bots/import",
+        "/api/bots/delete",
+        "/api/bots/profile",
+        "/api/people",
+        "/api/people/pending",
+        "/api/nodes",
+        "/api/nodes/pair",
+        "/api/nodes/linked",
+        "/api/nodes/1/scopes",
+        "/api/nodes/1/name",
+        "/api/nodes/1/bot-import",
+        "/api/mcp/nodes/1",
+        "/api/devices",
+        "/api/devices/1/revoke",
+        "/api/chat/history",
+        "/api/chat/context",
+        "/api/chat/compact",
+        "/api/chat/context/settings",
+        "/api/chat/read",
+        "/api/chat/search",
+        "/api/chat/quotes",
+        "/api/chat/rewind",
+        "/api/chat/rewind/undo",
+        "/api/chat/fork",
+        "/api/chat/hidden",
+        "/api/chat/images",
+        "/api/chat/images/1/0",
+        "/api/chat/files",
+        "/api/chat/files/1",
+        "/api/chat/files/1/0",
+        "/api/chat/tree",
+        "/api/chat/auto-organize",
+        "/api/chat/archived",
+        "/api/telemetry",
+        "/api/telemetry/report",
+        "/api/inbox",
+        "/api/inbox/alerts",
+        "/api/notifications",
+        "/api/notifications/web",
+        "/api/notifications/binding",
+        "/api/notifications/preview",
+        "/api/notifications/security",
+        "/api/ai",
+        "/api/ai/accounts",
+        "/api/ai/rename",
+        "/api/ai/settings",
+        "/api/ai/helper",
+        "/api/ai/images",
+        "/api/ai/approvals",
+        "/api/ai/learning",
+        "/api/ai/dreams",
+        "/api/ai/permissions",
+        "/api/ai/asking",
+        "/api/ai/remove",
+        "/api/ai/models",
+        "/api/ai/login",
+        "/api/ai/cancel",
+        "/api/jobs",
+        "/api/jobs/1",
+        "/api/jobs/1/stop",
+        "/api/usage",
+        "/api/schedules",
+        "/api/skills",
+        "/api/manage",
+        "/api/documents",
+        "/api/mcp",
+        "/api/mcp/oauth",
+        "/api/integrations",
+        "/api/vault",
+        "/api/vault/requests",
+        "/api/asking",
+        "/api/channels",
+        "/api/connect",
+        "/api/connect/consent",
+        "/api/bot-waits",
+        "/api/bot-waits/1/reply",
+        "/api/nodes/1/screen",
+        "/api/browser/1",
+        "/api/nodes/1/browser/1",
+        "/api/sessions/1/screenshots",
+        "/ws",
+    ] {
+        for method in ["GET", "POST", "OPTIONS"] {
+            let response = support::raw_request(harness.addr(), method, path, &headers).await;
+            response.assert_json(404, r#"{"error":"not_found"}"#);
+            assert_eq!(response.header("allow"), None, "{method} {path}");
+        }
+        // A request body cannot select a hidden compatibility handler.
+        support::raw_request_with_body(harness.addr(), "POST", path, &headers, "{}")
+            .await
+            .assert_json(404, r#"{"error":"not_found"}"#);
+    }
+    support::raw_request(harness.addr(), "POST", "/api/mcp/oauth/callback", &headers)
+        .await
+        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+    for path in ["/ws", "/api/nodes/1/screen", "/api/browser/1"] {
+        support::raw_request(
+            harness.addr(),
+            "GET",
+            path,
+            &[
+                "Connection: Upgrade",
+                "Upgrade: websocket",
+                "Sec-WebSocket-Version: 13",
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+            ],
+        )
+        .await
+        .assert_json(404, r#"{"error":"not_found"}"#);
+    }
+    harness.finish().await;
+}
+
 #[tokio::test]
 async fn other_methods_are_not_allowed() {
     let harness = Harness::start().await;
@@ -161,12 +292,19 @@ async fn request_bodies_are_rejected() {
         ("GET", "/healthz", "Content-Length: 5"),
         ("POST", "/healthz", "Content-Length: 5"),
         ("GET", "/healthz", "Transfer-Encoding: chunked"),
-        ("PUT", "/nowhere", "Content-Length: 1048576"),
     ] {
         support::request(harness.addr(), method, target, &[header])
             .await
             .assert_json(413, too_large);
     }
+    support::raw_request(
+        harness.addr(),
+        "PUT",
+        "/nowhere",
+        &["Content-Length: 1048576"],
+    )
+    .await
+    .assert_json(404, r#"{"error":"not_found"}"#);
     harness.finish().await;
 }
 
@@ -217,9 +355,7 @@ async fn malformed_requests_are_rejected() {
     harness.finish().await;
 }
 
-/// The AI routes admit only an active paired device, on the engine's own
-/// origin, without a query, with the right method and a bounded JSON body;
-/// everything else is refused before any handler work.
+/// AI calls require an active app device and retain their domain body bounds.
 #[tokio::test]
 async fn ai_routes_admit_only_active_devices() {
     let harness = Harness::start().await;
@@ -259,9 +395,9 @@ async fn ai_routes_admit_only_active_devices() {
     support::request(addr, "GET", "/api/ai", &[&node])
         .await
         .assert_json(403, r#"{"error":"forbidden"}"#);
-    support::request(addr, "GET", "/api/ai?x=1", &[&device])
+    support::raw_request(addr, "GET", "/api/ai?x=1", &[&device])
         .await
-        .assert_json(400, r#"{"error":"invalid"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
     support::request(
         addr,
         "GET",
@@ -270,20 +406,15 @@ async fn ai_routes_admit_only_active_devices() {
     )
     .await
     .assert_json(403, r#"{"error":"forbidden"}"#);
-    support::request_with_body(addr, "POST", "/api/ai", &[JSON, &device], "{}")
+    support::raw_request_with_body(addr, "POST", "/api/ai", &[JSON, &device], "{}")
         .await
-        .assert_json(413, r#"{"error":"payload_too_large"}"#);
-    support::request(addr, "POST", "/api/ai", &[&device])
-        .await
-        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
 
     let oversized = format!(r#"{{"label":"{}"}}"#, "a".repeat(1100));
-    // A model order has a larger bound of its own, refused from the head
-    // alone so the test never writes that much.
-    let declared = format!(
-        "Content-Length: {}",
-        croffle_engine::http::MAX_AI_SETTINGS_BYTES + 1
-    );
+    let oversized_settings = json!({
+        "padding": "a".repeat(croffle_engine::http::MAX_AI_SETTINGS_BYTES)
+    })
+    .to_string();
     for path in posts {
         for key in [None, Some(&revoked)] {
             let mut headers = vec![JSON];
@@ -297,7 +428,7 @@ async fn ai_routes_admit_only_active_devices() {
             .assert_json(403, r#"{"error":"forbidden"}"#);
         support::request_with_body(addr, "POST", &format!("{path}?x=1"), &[JSON, &device], "{}")
             .await
-            .assert_json(400, r#"{"error":"invalid"}"#);
+            .assert_json(404, r#"{"error":"not_found"}"#);
         support::request_with_body(
             addr,
             "POST",
@@ -308,18 +439,168 @@ async fn ai_routes_admit_only_active_devices() {
         .await
         .assert_json(403, r#"{"error":"forbidden"}"#);
         let too_large = if path == "/api/ai/settings" {
-            support::request(addr, "POST", path, &[JSON, &device, &declared]).await
+            support::request_with_body(addr, "POST", path, &[JSON, &device], &oversized_settings)
+                .await
         } else {
             support::request_with_body(addr, "POST", path, &[JSON, &device], &oversized).await
         };
         too_large.assert_json(413, r#"{"error":"payload_too_large"}"#);
-        support::request(addr, "GET", path, &[&device])
+        support::raw_request(addr, "GET", path, &[&device])
             .await
-            .assert_json(405, r#"{"error":"method_not_allowed"}"#);
-        support::request_with_body(addr, "POST", path, &[&device], "{}")
-            .await
-            .assert_json(415, r#"{"error":"unsupported_media_type"}"#);
+            .assert_json(404, r#"{"error":"not_found"}"#);
     }
+    harness.finish().await;
+}
+
+/// The closed enum and method-specific metadata are the boundary, not an
+/// arbitrary HTTP path/header proxy. Refusals cannot perform a mutation.
+#[tokio::test]
+async fn domain_rpc_rejects_unexpected_metadata_and_untrusted_arguments() {
+    use v1::RpcMethod;
+    let harness = Harness::start().await;
+    let auth = Auth::new(harness.pool.clone());
+    let device = paired(&auth, Kind::Device, 1).await;
+    let base = v1::RpcInvoke {
+        method: RpcMethod::BotsList as i32,
+        ..Default::default()
+    };
+    let before = Events::new(harness.pool.clone())
+        .latest()
+        .await
+        .expect("cursor");
+    for meta in [
+        v1::RpcInvoke {
+            target: device.id,
+            ..base.clone()
+        },
+        v1::RpcInvoke {
+            index: 1,
+            ..base.clone()
+        },
+        v1::RpcInvoke {
+            port: 4321,
+            ..base.clone()
+        },
+        v1::RpcInvoke {
+            cookie: "binding=secret".into(),
+            ..base.clone()
+        },
+        v1::RpcInvoke {
+            scopes: 31,
+            ..base.clone()
+        },
+        v1::RpcInvoke {
+            etag: "tag".into(),
+            ..base.clone()
+        },
+        v1::RpcInvoke {
+            mime: "application/json".into(),
+            ..base.clone()
+        },
+        v1::RpcInvoke {
+            method: RpcMethod::DeviceRevoke as i32,
+            target: 0,
+            ..Default::default()
+        },
+    ] {
+        let response = support::domain::invoke(harness.addr(), &device.key, meta, &[]).await;
+        assert!(response.is_rpc());
+        response.assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    // Read methods do not accept an extra body, even a well-formed value.
+    let injected = croffle_proto::encode_value(
+        br#"{"path":"/api/devices/1/revoke","method":"POST","headers":{"X-Forwarded-Proto":"https"}}"#,
+    ).expect("binary value");
+    support::domain::invoke(harness.addr(), &device.key, base.clone(), &injected)
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+    // Query-bearing methods take a fixed record of strings, never a URI or
+    // untyped query string; unknown fields and non-string values fail closed.
+    for input in [
+        br#""zone=UTC""#.as_slice(),
+        br#"{"zone":7}"#.as_slice(),
+        br#"{"zone":"UTC","path":"/api/bots"}"#.as_slice(),
+    ] {
+        let value = croffle_proto::encode_value(input).expect("binary query value");
+        support::domain::invoke(
+            harness.addr(),
+            &device.key,
+            v1::RpcInvoke {
+                method: RpcMethod::UsageGet as i32,
+                ..Default::default()
+            },
+            &value,
+        )
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    assert_eq!(Events::new(harness.pool.clone()).latest().await, Ok(before));
+    let response = support::domain::invoke(harness.addr(), &device.key, base, &[]).await;
+    assert!(response.is_rpc());
+    assert_eq!(response.header("content-type"), None);
+    response.assert_json(200, "[]");
+    harness.finish().await;
+}
+
+/// Server-side RpcValue decoding rejects malformed binary arguments. Domain
+/// validation keeps its status/body, whereas authentication is an RPC fault.
+#[tokio::test]
+async fn domain_rpc_preserves_domain_refusals_and_rejects_malformed_values() {
+    let harness = Harness::start().await;
+    let auth = Auth::new(harness.pool.clone());
+    let device = paired(&auth, Kind::Device, 1).await;
+    let meta = v1::RpcInvoke {
+        method: v1::RpcMethod::BotCreate as i32,
+        ..Default::default()
+    };
+    // A duplicate object field is encoded directly to bypass the safe client
+    // codec, not replaced with an expected status by the harness.
+    let duplicate = v1::RpcValue {
+        kind: Some(v1::rpc_value::Kind::Object(v1::RpcObject {
+            fields: ["First", "Second"]
+                .into_iter()
+                .map(|name| v1::RpcField {
+                    name: "name".into(),
+                    value: Some(v1::RpcValue {
+                        kind: Some(v1::rpc_value::Kind::Text(name.into())),
+                    }),
+                })
+                .collect(),
+        })),
+    };
+    let duplicate = prost::Message::encode_to_vec(&duplicate);
+    for input in [&[0xff][..], duplicate.as_slice()] {
+        support::domain::invoke(harness.addr(), &device.key, meta.clone(), input)
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+    }
+    let invalid = croffle_proto::encode_value(br#"{"name":""}"#).expect("binary value");
+    support::domain::invoke(harness.addr(), &device.key, meta.clone(), &invalid)
+        .await
+        .assert_json(400, r#"{"error":"invalid"}"#);
+    let valid =
+        croffle_proto::encode_value(br#"{"name":"Created over RPC"}"#).expect("binary value");
+    let created = support::domain::invoke(harness.addr(), &device.key, meta.clone(), &valid).await;
+    assert!(created.is_rpc());
+    assert_eq!(created.status, 201, "{created:?}");
+    let session = serde_json::from_str::<Value>(&created.body).expect("bot")["session_id"]
+        .as_i64()
+        .expect("created session");
+    assert!(session > 0);
+    let named: String = sqlx::query_scalar(
+        "SELECT b.name FROM croffle.bots b JOIN croffle.sessions s ON s.bot_id = b.id WHERE s.id = $1",
+    )
+    .bind(session).fetch_one(&harness.pool).await.expect("created bot");
+    assert_eq!(named, "Created over RPC");
+    auth.revoke(device.id).await.expect("revoke");
+    support::domain::invoke(harness.addr(), &device.key, meta, &[0xff])
+        .await
+        .assert_json(401, r#"{"error":"unauthorized"}"#);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM croffle.bots")
+        .fetch_one(&harness.pool)
+        .await
+        .expect("bots");
+    assert_eq!(count, 1);
     harness.finish().await;
 }
 
@@ -580,19 +861,11 @@ async fn history(addr: SocketAddr, key: &str, body: &Value) -> Page {
     let response =
         support::request_with_body(addr, "POST", HISTORY, &[JSON, key], &body.to_string()).await;
     assert_eq!(response.status, 200, "{body}: {response:?}");
-    assert_eq!(
-        response.header("content-type"),
-        Some("application/json"),
-        "{response:?}"
-    );
-    response.assert_security_headers();
     serde_json::from_str(&response.body).expect("a history page")
 }
 
-/// Chat history admits only an active paired device, on the engine's own
-/// origin, without a query, with a bounded JSON body naming an existing
-/// session and exactly one positive `before` or nonnegative `after`
-/// cursor; credentials are checked before the body is read.
+/// History authenticates before decoding its binary arguments and requires an
+/// existing session and exactly one positive `before` or nonnegative `after`.
 #[tokio::test]
 async fn chat_history_admits_only_active_devices_and_strict_bodies() {
     const UNAUTHORIZED: &str = r#"{"error":"unauthorized"}"#;
@@ -610,13 +883,8 @@ async fn chat_history_admits_only_active_devices_and_strict_bodies() {
     let (_, session) = chat_session(&harness.pool, credentials.id, "a").await;
     let valid = json!({"session_id": session, "after": 0}).to_string();
 
-    // A body that is not JSON shows the credential is checked first.
-    for headers in [
-        vec![JSON],
-        vec![JSON, revoked.as_str()],
-        vec![JSON, "Authorization: Bearer not-a-key"],
-        vec![JSON, device.as_str(), device.as_str()],
-    ] {
+    // A malformed binary value shows authentication is checked first.
+    for headers in [vec![JSON], vec![JSON, revoked.as_str()]] {
         support::request_with_body(addr, "POST", HISTORY, &headers, "not json")
             .await
             .assert_json(401, UNAUTHORIZED);
@@ -632,7 +900,7 @@ async fn chat_history_admits_only_active_devices_and_strict_bodies() {
         &valid,
     )
     .await
-    .assert_json(400, INVALID);
+    .assert_json(404, r#"{"error":"not_found"}"#);
     support::request_with_body(
         addr,
         "POST",
@@ -642,12 +910,9 @@ async fn chat_history_admits_only_active_devices_and_strict_bodies() {
     )
     .await
     .assert_json(403, FORBIDDEN);
-    support::request(addr, "GET", HISTORY, &[&device])
+    support::raw_request(addr, "GET", HISTORY, &[&device])
         .await
-        .assert_json(405, r#"{"error":"method_not_allowed"}"#);
-    support::request_with_body(addr, "POST", HISTORY, &[&device], &valid)
-        .await
-        .assert_json(415, r#"{"error":"unsupported_media_type"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
     let oversized = format!(
         r#"{{"session_id":{session},"after":0,"pad":"{}"}}"#,
         "a".repeat(croffle_engine::http::MAX_JSON_BYTES)

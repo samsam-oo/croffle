@@ -1,3 +1,4 @@
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   count,
   flag,
@@ -9,7 +10,6 @@ import {
   type Json,
 } from "./http";
 
-const PATH = "/api/federation";
 const TIMEOUT_MS = 15_000;
 
 export interface Federation {
@@ -52,7 +52,13 @@ function policy(value: Json): Federation {
 /** On a member's device only the enabled public address is disclosed. */
 export async function getFederation(key: string): Promise<Federation> {
   return policy(
-    await request("GET", PATH, key, undefined, undefined, TIMEOUT_MS),
+    await request(
+      RpcMethod.FEDERATION_GET,
+      key,
+      undefined,
+      undefined,
+      TIMEOUT_MS,
+    ),
   );
 }
 
@@ -68,8 +74,7 @@ export async function setFederation(
   const { enabled, domain, allowed, blocked } = settings;
   return policy(
     await request(
-      "POST",
-      PATH,
+      RpcMethod.FEDERATION_CHANGE,
       key,
       { enabled, domain, allowed, blocked, ...change },
       undefined,

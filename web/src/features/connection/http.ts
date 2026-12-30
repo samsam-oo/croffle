@@ -1,8 +1,4 @@
-/**
- * Same-origin JSON API of the engine (ADR 0016 item 5, ADR 0017, ADR 0007).
- * Requests use path-only URLs; the device key travels only in the
- * `Authorization` header, never in a URL.
- */
+/** Typed paired-domain RPC adapters. Pairing alone remains HTTP bootstrap. */
 import { create } from "@bufbuild/protobuf";
 
 import type { BotImport } from "../bots/botImport";
@@ -32,6 +28,9 @@ import type {
 } from "./types";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
+import { invoke } from "./domainRpc";
+import { RpcError } from "./rpc";
 import {
   MAX_FILE_NAME,
   MAX_IMAGES,
@@ -53,7 +52,6 @@ const MAX_BOT_IMPORT_BYTES = 1024 * 1024;
 const MAX_BOT_ARCHIVE_BYTES = 32 * 1024 * 1024;
 /** Leave time for the engine's two-minute upload and import deadline. */
 const BOT_IMPORT_LIMIT_MS = 125_000;
-const BOT_IMPORT_PATH = "/api/bots/import";
 /** Don't leave a deletion confirmation locked on an unanswered request. */
 const DELETE_BOT_LIMIT_MS = 15_000;
 /**
@@ -84,11 +82,6 @@ const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const MAX_ITEMS = 10_000;
 /** Every node scope bit known here: shell, files, screen, browser, MCP. */
 const ALL_SCOPES = 31;
-/**
- * Tells the engine which scope bits this app knows. Without it the engine
- * leaves MCP out of every node, for apps that refuse a bit they do not know.
- */
-const SCOPES_HEADER = "X-Croffle-Scopes";
 /** Longest canonical IP address text (IPv4-mapped IPv6). */
 const MAX_IP_LENGTH = 45;
 /** A canonical IPv4 address, or IPv6 text in hex digits and colons. */
@@ -546,10 +539,10 @@ function device(value: Json): Device {
 }
 
 function jsonPayload(
-  path: string,
+  method: RpcMethod,
   body: Readonly<Record<string, Body>>,
 ): string {
-  if (path !== BOT_IMPORT_PATH) return serialize(body);
+  if (method !== RpcMethod.BOT_IMPORT) return serialize(body);
   const archive = body["chats"] !== undefined || body["notes"] !== undefined;
   const limit = archive ? MAX_BOT_ARCHIVE_BYTES : MAX_BOT_IMPORT_BYTES;
   // Reviewed imports have no bigints. Avoid building and joining a second
@@ -565,163 +558,124 @@ function jsonPayload(
   return payload;
 }
 
-/** The text and headers of an accepted reply; otherwise as `request`. */
+/** Typed metadata, never headers or a path supplied by a paired caller. */
+export interface RequestOptions {
+  readonly target?: bigint;
+  readonly index?: number;
+  readonly scopes?: number;
+  readonly mime?: string;
+}
+
+/** Preserve domain refusals and transport failures without replaying writes. */
 async function exchange(
-  method: "GET" | "POST",
-  path: string,
-  key: string | null,
+  method: RpcMethod,
+  key: string,
   body?: Readonly<Record<string, Body>> | Blob,
   maxBytes = MAX_BODY_BYTES,
   limitMs?: number,
   etag: string | null = null,
-  signal: AbortSignal | null = null,
-  keepalive = false,
-): Promise<{
-  readonly raw: string;
-  readonly headers: Headers;
-  readonly unchanged?: true;
-}> {
-  const headers = new Headers({
-    Accept: "application/json",
-    [SCOPES_HEADER]: String(ALL_SCOPES),
-  });
-  if (key !== null) {
-    headers.set("Authorization", `Bearer ${key}`);
-  }
-  if (etag !== null) {
-    headers.set("If-None-Match", etag);
-  }
-  const file = body instanceof Blob;
-  if (body !== undefined) {
-    headers.set("Content-Type", file ? body.type : "application/json");
-  }
-  const payload =
-    body === undefined ? null : file ? body : jsonPayload(path, body);
-  if (limitMs !== undefined) {
-    const timeout = AbortSignal.timeout(limitMs);
-    signal = signal === null ? timeout : AbortSignal.any([signal, timeout]);
-  }
-  const response = await fetch(path, {
-    method,
-    headers,
-    body: payload,
-    cache: "no-store",
-    credentials: "same-origin",
-    redirect: "error",
-    referrerPolicy: "no-referrer",
-    signal,
-    ...(keepalive && { keepalive }),
-  });
-  if (etag !== null && response.status === 304) {
-    return { raw: "", headers: response.headers, unchanged: true };
-  }
-  const length = Number(response.headers.get("Content-Length") ?? "0");
-  if (length > maxBytes) {
-    throw new RequestError(response.status, "invalid");
-  }
-  let raw: string;
+  signal?: AbortSignal,
+  options: RequestOptions = {},
+) {
   try {
-    raw = await response.text();
+    const reply = await invoke(key, method, {
+      ...options,
+      scopes:
+        options.scopes ??
+        (method === RpcMethod.NODES_LIST ||
+        method === RpcMethod.NODE_SET_SCOPES ||
+        method === RpcMethod.NODE_SET_NAME
+          ? ALL_SCOPES
+          : 0),
+      ...(body === undefined
+        ? {}
+        : {
+            body: body instanceof Blob ? body : jsonPayload(method, body),
+            ...(body instanceof Blob ? { mime: body.type } : {}),
+          }),
+      maxBytes,
+      ...(limitMs === undefined ? {} : { timeoutMs: limitMs }),
+      ...(signal === undefined ? {} : { signal }),
+      ...(etag === null ? {} : { etag }),
+    });
+    if (etag !== null && reply.status === 304) {
+      return { ...reply, unchanged: true as const };
+    }
+    if (reply.status < 200 || reply.status >= 300) {
+      throw refusal(reply.status, reply.raw);
+    }
+    return { ...reply, unchanged: false as const };
   } catch (error) {
-    // A truncated error body must not turn a definitive refusal (e.g. an
-    // expired link) into a retryable network failure.
-    if (response.ok) throw error;
-    throw new RequestError(response.status, "unavailable");
+    if (error instanceof RpcError) {
+      throw new RequestError(
+        error.code === "unauthorized" ? 401 : 0,
+        error.code,
+      );
+    }
+    throw error;
   }
-  if (raw.length > maxBytes) {
-    throw new RequestError(response.status, "invalid");
-  }
-  if (!response.ok) {
-    throw refusal(response.status, raw);
-  }
-  return { raw, headers: response.headers };
 }
 
-/**
- * One same-origin JSON request: the key, if any, only in the
- * `Authorization` header, no caching or redirects, a bounded reply parsed
- * with exact numbers. A refusal throws `RequestError` with the engine's code.
- * A `Blob` is sent as it is, under its own type.
- * With `limitMs`, a request without its whole reply by then fails.
- * With `keepalive`, a small one is still sent when the page goes.
- */
+/** One bounded typed domain call; numbers are parsed as exact bigints. */
 export async function request(
-  method: "GET" | "POST",
-  path: string,
-  key: string | null,
+  method: RpcMethod,
+  key: string,
   body?: Readonly<Record<string, Body>> | Blob,
   maxBytes?: number,
   limitMs?: number,
   signal?: AbortSignal,
-  keepalive?: boolean,
+  options?: RequestOptions,
 ): Promise<Json> {
   const { raw } = await exchange(
     method,
-    path,
     key,
     body,
     maxBytes,
     limitMs,
     null,
     signal,
-    keepalive,
+    options,
   );
   return parse(raw);
 }
 
-/** A conditional GET. Keep `etag` only with the reply and pairing it came from. */
+/** Keep an ETag only with the reply and pairing it came from. */
 export async function requestIfChanged(
-  path: string,
+  method: RpcMethod,
   key: string,
   etag: string | null,
   maxBytes: number,
   limitMs: number,
 ): Promise<{ value: Json; etag: string | null } | null> {
-  const reply = await exchange(
-    "GET",
-    path,
-    key,
-    undefined,
-    maxBytes,
-    limitMs,
-    etag,
-  );
+  const reply = await exchange(method, key, undefined, maxBytes, limitMs, etag);
   return reply.unchanged
     ? null
-    : {
-        value: parse(reply.raw),
-        etag: reply.headers.get("ETag"),
-      };
+    : { value: parse(reply.raw), etag: reply.etag || null };
 }
 
-/**
- * As `request`, for a reply whose numbers may be fractions and need not be
- * exact: they are plain JavaScript numbers.
- */
+/** For fractional domain values, such as usage costs. */
 export async function requestPlain(
-  method: "GET",
-  path: string,
+  method: RpcMethod,
   key: string,
   maxBytes: number,
 ): Promise<unknown> {
-  const { raw } = await exchange(method, path, key, undefined, maxBytes);
+  const { raw } = await exchange(method, key, undefined, maxBytes);
   return JSON.parse(raw);
 }
 
-/** As `requestIfChanged`, with plain numbers as `requestPlain` has them. */
 export async function requestPlainIfChanged(
-  path: string,
+  method: RpcMethod,
   key: string,
   etag: string | null,
   maxBytes: number,
   limitMs: number,
   signal: AbortSignal,
+  body?: Readonly<Record<string, Body>>,
 ): Promise<{ value: unknown; etag: string | null } | null> {
   const reply = await exchange(
-    "GET",
-    path,
+    method,
     key,
-    undefined,
+    body,
     maxBytes,
     limitMs,
     etag,
@@ -729,7 +683,7 @@ export async function requestPlainIfChanged(
   );
   return reply.unchanged
     ? null
-    : { value: JSON.parse(reply.raw), etag: reply.headers.get("ETag") };
+    : { value: JSON.parse(reply.raw), etag: reply.etag || null };
 }
 
 function refusal(status: number, raw: string): RequestError {
@@ -754,10 +708,7 @@ export async function redeem(
   profile?: JoinProfile,
 ): Promise<Paired> {
   const fields = record(
-    await request(
-      "POST",
-      "/api/pair",
-      null,
+    await pair(
       profile === undefined
         ? { token, kind: "device" }
         : {
@@ -766,7 +717,6 @@ export async function redeem(
             username: profile.username,
             name: profile.name,
           },
-      undefined,
       profile === undefined ? PAIR_LIMIT_MS : JOIN_LIMIT_MS,
     ),
   );
@@ -777,8 +727,39 @@ export async function redeem(
   return { id: id(fields["id"]), key };
 }
 
+/** The unauthenticated bootstrap protocol is intentionally not domain RPC. */
+async function pair(
+  body: Readonly<Record<string, Body>>,
+  limitMs: number,
+): Promise<Json> {
+  const response = await fetch("/api/pair", {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: serialize(body),
+    cache: "no-store",
+    credentials: "same-origin",
+    redirect: "error",
+    referrerPolicy: "no-referrer",
+    signal: AbortSignal.timeout(limitMs),
+  });
+  const length = Number(response.headers.get("Content-Length") ?? "0");
+  if (length > MAX_BODY_BYTES)
+    throw new RequestError(response.status, "invalid");
+  let raw: string;
+  try {
+    raw = await response.text();
+  } catch (error) {
+    if (response.ok) throw error;
+    throw new RequestError(response.status, "unavailable");
+  }
+  if (raw.length > MAX_BODY_BYTES)
+    throw new RequestError(response.status, "invalid");
+  if (!response.ok) throw refusal(response.status, raw);
+  return parse(raw);
+}
+
 export async function listBots(key: string): Promise<Bot[]> {
-  return list(await request("GET", "/api/bots", key)).map(bot);
+  return list(await request(RpcMethod.BOTS_LIST, key)).map(bot);
 }
 
 /** Removes the bot and every private chat it belongs to. */
@@ -786,8 +767,7 @@ export async function deleteBot(key: string, botId: number): Promise<void> {
   if (!Number.isSafeInteger(botId) || botId <= 0) throw invalid();
   const fields = record(
     await request(
-      "POST",
-      "/api/bots/delete",
+      RpcMethod.BOT_DELETE,
       key,
       { bot_id: botId },
       undefined,
@@ -807,7 +787,8 @@ export async function createBot(
   ai?: BotModel,
   imported?: BotImport,
 ): Promise<bigint> {
-  const path = imported === undefined ? "/api/bots" : BOT_IMPORT_PATH;
+  const method =
+    imported === undefined ? RpcMethod.BOT_CREATE : RpcMethod.BOT_IMPORT;
   const body: Record<string, Body> = { name };
   if (ai !== undefined) {
     body["ai"] = { account_id: ai.accountId, model: ai.model };
@@ -842,19 +823,17 @@ export async function createBot(
     }));
   }
   const limitMs = imported === undefined ? undefined : BOT_IMPORT_LIMIT_MS;
-  const fields = record(
-    await request("POST", path, key, body, undefined, limitMs),
-  );
+  const fields = record(await request(method, key, body, undefined, limitMs));
   return int64(fields["session_id"], 1n);
 }
 
 /**
- * `GET /api/chat/tree`: chats, folders and the account's arrangement,
+ * `ChatTreeGet`: chats, folders and the account's arrangement,
  * including private order IDs for shared rooms.
  */
 export async function loadTree(key: string): Promise<ChatTree> {
   const fields = record(
-    await request("GET", "/api/chat/tree", key, undefined, MAX_TREE_BYTES),
+    await request(RpcMethod.CHAT_TREE_GET, key, undefined, MAX_TREE_BYTES),
   );
   const arranged = arrangement(fields);
   const folders = list(fields["folders"] ?? null, MAX_TREE_FOLDERS).map(folder);
@@ -867,7 +846,7 @@ export async function loadTree(key: string): Promise<ChatTree> {
 }
 
 /**
- * `POST /api/chat/tree`: applies one checked change; resolves to the ID of
+ * `ChatTreeChange`: applies one checked change; resolves to the ID of
  * the item it created or changed, or to the undo ID of `organize`,
  * the one change that may answer 0: no filing or reordering needed.
  */
@@ -878,8 +857,7 @@ export async function changeTree(
   const organize = change.op === "organize";
   const { id: changed } = record(
     await request(
-      "POST",
-      "/api/chat/tree",
+      RpcMethod.CHAT_TREE_CHANGE,
       key,
       change,
       MAX_BODY_BYTES,
@@ -894,16 +872,15 @@ export async function changeTree(
 }
 
 /**
- * `GET /api/nodes`: the paired nodes, and whether the engine's own browser,
- * which is none of them, is available; the engine tells that in a header.
+ * `NodesList`: the paired nodes, and typed metadata telling whether the
+ * engine's own browser, which is none of them, is available.
  */
 export async function listNodes(
   key: string,
   signal?: AbortSignal,
 ): Promise<{ nodes: NodeInfo[]; defaultBrowser: boolean }> {
-  const { raw, headers } = await exchange(
-    "GET",
-    "/api/nodes",
+  const { raw, browser } = await exchange(
+    RpcMethod.NODES_LIST,
     key,
     undefined,
     MAX_NODES_BYTES,
@@ -913,18 +890,27 @@ export async function listNodes(
   );
   return {
     nodes: list(parse(raw)).map(node),
-    defaultBrowser: headers.get("X-Croffle-Browser") === "1",
+    defaultBrowser: browser,
   };
 }
 
-/** `POST /api/nodes/{id}/name`: names the node; null clears its name. */
+/** `NodeSetName`: names the target node; null clears its name. */
 export async function renameNode(
   key: string,
   nodeId: number,
   name: string | null,
 ): Promise<NodeInfo> {
+  if (!Number.isSafeInteger(nodeId) || nodeId <= 0) throw invalid();
   const renamed = node(
-    await request("POST", `/api/nodes/${String(nodeId)}/name`, key, { name }),
+    await request(
+      RpcMethod.NODE_SET_NAME,
+      key,
+      { name },
+      undefined,
+      undefined,
+      undefined,
+      { target: BigInt(nodeId) },
+    ),
   );
   if (renamed.id !== nodeId) {
     throw invalid();
@@ -933,7 +919,7 @@ export async function renameNode(
 }
 
 /**
- * `POST /api/nodes/{id}/scopes`: sets what the node allows and, with
+ * `NodeSetScopes`: sets what the target node allows and, with
  * `botIds`, which bots may use it; without it the engine keeps them.
  */
 export async function grantNode(
@@ -942,31 +928,52 @@ export async function grantNode(
   scopes: number,
   botIds?: readonly number[] | null,
 ): Promise<NodeInfo> {
+  if (!Number.isSafeInteger(nodeId) || nodeId <= 0) throw invalid();
   return node(
-    await request("POST", `/api/nodes/${String(nodeId)}/scopes`, key, {
-      scopes,
-      ...(botIds === undefined ? {} : { bot_ids: botIds }),
-    }),
+    await request(
+      RpcMethod.NODE_SET_SCOPES,
+      key,
+      {
+        scopes,
+        ...(botIds === undefined ? {} : { bot_ids: botIds }),
+      },
+      undefined,
+      undefined,
+      undefined,
+      { target: BigInt(nodeId) },
+    ),
   );
 }
 
 export async function listDevices(key: string): Promise<Device[]> {
   return list(
-    await request("GET", "/api/devices", key, undefined, MAX_DEVICES_BYTES),
+    await request(RpcMethod.DEVICES_LIST, key, undefined, MAX_DEVICES_BYTES),
   ).map(device);
 }
 
 /**
- * `POST /api/devices/{id}/revoke`: deletes the device; repeating it
- * succeeds the same way. A reply naming another device is refused.
+ * `DeviceRevoke`: deletes the target device; repeating it succeeds the same
+ * way. Self-revocation acknowledges with an empty 200 before closing the
+ * connection. A nonempty reply naming another device is refused.
  */
 export async function revokeDevice(
   key: string,
   deviceId: number,
 ): Promise<void> {
-  const fields = record(
-    await request("POST", `/api/devices/${String(deviceId)}/revoke`, key, {}),
+  if (!Number.isSafeInteger(deviceId) || deviceId <= 0) throw invalid();
+  const { raw, status, mime } = await exchange(
+    RpcMethod.DEVICE_REVOKE,
+    key,
+    {},
+    undefined,
+    undefined,
+    null,
+    undefined,
+    { target: BigInt(deviceId) },
   );
+  if (mime !== "") throw invalid();
+  if (status === 200 && raw === "") return;
+  const fields = record(parse(raw));
   if (id(fields["id"]) !== deviceId) {
     throw invalid();
   }
@@ -981,7 +988,7 @@ function int64(value: Json | undefined, min: bigint): bigint {
 }
 
 /**
- * One logged event of `sessionId`, held to the same rules as on `/ws`. An
+ * One logged event of `sessionId`, held to the same rules as the RPC log. An
  * absent `created_at_ms`, from an engine before event times, is unknown (0),
  * an absent `image_count` or `file_count`, from one before images or files,
  * is none, and an absent `call_id` or `reply_to`, from one that did not name
@@ -1022,23 +1029,21 @@ function chatEvent(value: Json, sessionId: bigint): ChatEvent {
 }
 
 /**
- * `POST /api/chat/images`: uploads one JPEG or PNG for a message this device
+ * `ImageUpload`: uploads one JPEG or PNG for a message this device
  * sends next; resolves to its ID.
  */
 export function uploadImage(key: string, image: Blob): Promise<string> {
-  return upload("/api/chat/images", key, image, UPLOAD_LIMIT_MS);
+  return upload(RpcMethod.IMAGE_UPLOAD, key, image, UPLOAD_LIMIT_MS);
 }
 
 async function upload(
-  path: string,
+  method: RpcMethod,
   key: string,
   body: Readonly<Record<string, Body>> | Blob,
   limitMs: number,
 ): Promise<string> {
   const uploaded = text(
-    record(await request("POST", path, key, body, MAX_BODY_BYTES, limitMs))[
-      "id"
-    ],
+    record(await request(method, key, body, MAX_BODY_BYTES, limitMs))["id"],
   );
   if (!isUploadId(uploaded)) {
     throw invalid();
@@ -1125,17 +1130,16 @@ export async function loadBotWaits(
   ) {
     throw invalid();
   }
-  const query = new URLSearchParams({
+  const query: Record<string, string> = {
     session_id: String(sessionId),
     limit: String(BOT_WAITS_PAGE),
-  });
-  if (before !== null) query.set("before", before);
+  };
+  if (before !== null) query["before"] = before;
   const fields = record(
     await request(
-      "GET",
-      `/api/bot-waits?${query.toString()}`,
+      RpcMethod.BOT_WAITS_LIST,
       key,
-      undefined,
+      query,
       undefined,
       BOT_WAITS_LIMIT_MS,
       signal,
@@ -1179,19 +1183,19 @@ export async function loadBotReply(
   ) {
     throw invalid();
   }
-  const query = new URLSearchParams({
+  const query = {
     session_id: String(sessionId),
     offset: String(offset),
-  });
+  };
   const fields = record(
     await request(
-      "GET",
-      `/api/bot-waits/${String(jobId)}/reply?${query.toString()}`,
+      RpcMethod.BOT_WAIT_REPLY,
       key,
-      undefined,
+      query,
       undefined,
       BOT_WAITS_LIMIT_MS,
       signal,
+      { target: BigInt(jobId) },
     ),
   );
   const reply = {
@@ -1213,7 +1217,7 @@ export async function loadBotReply(
 }
 
 /**
- * `POST /api/chat/history`: up to `HISTORY_PAGE` logged events of one
+ * `ChatHistory`: up to `HISTORY_PAGE` logged events of one
  * session, oldest first, the closest ones strictly before or after the
  * cursor of `page`; `more` tells whether further events lie that way. A
  * reply off the session, out of order, beyond the cursor, or claiming more
@@ -1237,8 +1241,7 @@ export async function loadHistory(
   }
   const fields = record(
     await request(
-      "POST",
-      "/api/chat/history",
+      RpcMethod.CHAT_HISTORY,
       key,
       before === null
         ? { session_id: sessionId, after }
@@ -1265,7 +1268,7 @@ export async function loadHistory(
 }
 
 /**
- * `POST /api/chat/quotes`: the start of the messages of one session that
+ * `ChatQuotes`: the start of the messages of one session that
  * `cursors` name, without those that no longer show there. One not asked for,
  * or told twice, is refused.
  */
@@ -1287,8 +1290,7 @@ export async function loadQuotes(
   }
   const fields = record(
     await request(
-      "POST",
-      "/api/chat/quotes",
+      RpcMethod.CHAT_QUOTES,
       key,
       { session_id: sessionId, cursors },
       undefined,
@@ -1319,7 +1321,7 @@ export async function loadQuotes(
 }
 
 /**
- * `POST /api/chat/fork`: copies the chat up to the message at `cursor`, or
+ * `ChatFork`: copies the chat up to the message at `cursor`, or
  * all of it for 0; resolves to the new chat's ID.
  */
 export async function forkChat(
@@ -1330,8 +1332,7 @@ export async function forkChat(
   checkCursors([sessionId, 1n], [cursor, 0n]);
   const fields = record(
     await request(
-      "POST",
-      "/api/chat/fork",
+      RpcMethod.CHAT_FORK,
       key,
       { session_id: sessionId, cursor },
       undefined,
@@ -1346,7 +1347,7 @@ export async function forkChat(
 }
 
 /**
- * `POST /api/chat/rewind`: takes back the user message at `cursor` and all
+ * `ChatRewind`: takes back the user message at `cursor` and all
  * after it. The engine refuses it when another device wrote in the chat after
  * `seen`, the newest event known here.
  */
@@ -1359,8 +1360,7 @@ export async function rewindChat(
   checkCursors([sessionId, 1n], [cursor, 1n], [seen, cursor]);
   const fields = record(
     await request(
-      "POST",
-      "/api/chat/rewind",
+      RpcMethod.CHAT_REWIND,
       key,
       { session_id: sessionId, cursor, seen },
       undefined,
@@ -1390,7 +1390,7 @@ export async function rewindChat(
   return { id: int64(fields["id"], cursor + 1n), images, files };
 }
 
-/** `POST /api/chat/rewind/undo`: brings back what rewind `rewound` took. */
+/** `ChatRewindUndo`: brings back what rewind `rewound` took. */
 export async function restoreChat(
   key: string,
   sessionId: bigint,
@@ -1399,8 +1399,7 @@ export async function restoreChat(
   checkCursors([sessionId, 1n], [rewound, 1n]);
   const fields = record(
     await request(
-      "POST",
-      "/api/chat/rewind/undo",
+      RpcMethod.CHAT_REWIND_UNDO,
       key,
       { session_id: sessionId, id: rewound },
       undefined,
@@ -1422,7 +1421,7 @@ function checkCursors(
 }
 
 /**
- * `POST /api/chat/search`: up to `SEARCH_PAGE` messages with every word of
+ * `ChatSearch`: up to `SEARCH_PAGE` messages with every word of
  * `query`, newest first, on from `before` if any. An imported message may
  * have a later cursor than the text that was found. A reply that would not
  * get further is refused.
@@ -1435,8 +1434,7 @@ export async function searchMessages(
 ): Promise<MessagePage> {
   const fields = record(
     await request(
-      "POST",
-      "/api/chat/search",
+      RpcMethod.CHAT_SEARCH,
       key,
       before === null ? { q: query } : { q: query, before },
       undefined,

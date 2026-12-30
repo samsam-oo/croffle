@@ -3,14 +3,22 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import type { BotWaitPage, Engine } from "../connection";
+import { changed } from "../connection/changes";
 import { RequestError } from "../connection/http";
 import type { BotWait } from "./botWaits";
-import {
-  BOT_WAITS_EVENT_MS,
-  BOT_WAITS_REFRESH_MS,
-  useBotWaits,
-} from "./useBotWaits";
+import { BOT_WAITS_EVENT_MS, useBotWaits } from "./useBotWaits";
+
+const QUIET_MS = 30_000;
+
+async function invalidate() {
+  await act(async () => {
+    changed("key", [RpcMethod.BOT_WAITS_LIST]);
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(BOT_WAITS_EVENT_MS);
+  });
+}
 
 function wait(job = 12, fields: Partial<BotWait> = {}): BotWait {
   return {
@@ -132,7 +140,7 @@ describe("useBotWaits", () => {
     ]);
   });
 
-  it("refreshes old open pages without walking terminal history again, then stops polling", async () => {
+  it("revalidates historical pages on resource changes without periodic reads", async () => {
     vi.useFakeTimers();
     const done = wait(30, {
       state: "done",
@@ -170,15 +178,17 @@ describe("useBotWaits", () => {
     const terminal = result.current[0];
     load.mockClear();
     ended = true;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(BOT_WAITS_REFRESH_MS);
-    });
-    expect(load.mock.calls.map((call) => call[1])).toEqual([null, "20:1"]);
+    await invalidate();
+    expect(load.mock.calls.map((call) => call[1])).toEqual([
+      null,
+      "30:1",
+      "20:1",
+    ]);
     expect(result.current[0]).toBe(terminal);
     expect(result.current.at(-1)?.state).toBe("done");
     load.mockClear();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3 * BOT_WAITS_REFRESH_MS);
+      await vi.advanceTimersByTimeAsync(QUIET_MS);
     });
     expect(load).not.toHaveBeenCalled();
   });
@@ -272,9 +282,7 @@ describe("useBotWaits", () => {
     const { result } = mount(engineWith({ botWaits: load }));
     await settle();
     updated = true;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(BOT_WAITS_REFRESH_MS);
-    });
+    await invalidate();
     expect(result.current.map((row) => row.job_id)).toEqual([30, 10]);
     expect(result.current[1]?.phase).toBe("running");
   });
@@ -287,13 +295,11 @@ describe("useBotWaits", () => {
       .mockResolvedValue(page([]));
     const { result } = mount(engineWith({ botWaits: load }));
     await settle();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(BOT_WAITS_REFRESH_MS);
-    });
+    await invalidate();
     expect(result.current).toEqual([]);
     load.mockClear();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(BOT_WAITS_REFRESH_MS);
+      await vi.advanceTimersByTimeAsync(QUIET_MS);
     });
     expect(load).not.toHaveBeenCalled();
   });
@@ -428,13 +434,11 @@ describe("useBotWaits", () => {
       const { result } = mount(engineWith({ botWaits: load }));
       await settle();
       expect(result.current).toContain(original);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(BOT_WAITS_REFRESH_MS);
-      });
+      await invalidate();
       expect(result.current).toEqual([]);
       load.mockClear();
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(BOT_WAITS_REFRESH_MS);
+        await vi.advanceTimersByTimeAsync(QUIET_MS);
       });
       expect(load).not.toHaveBeenCalled();
     },
@@ -468,7 +472,7 @@ describe("useBotWaits", () => {
     expect(result.current.map((row) => row.job_id)).toEqual([13]);
   });
 
-  it("retains a known status on a transient error, retries, and does not poll unsupported engines", async () => {
+  it("retains a known status on a transient error and retries on the next invalidation", async () => {
     vi.useFakeTimers();
     const load = vi
       .fn<NonNullable<Engine["botWaits"]>>()
@@ -483,13 +487,9 @@ describe("useBotWaits", () => {
     const { result, rerender } = mount(source);
     await settle();
     const previous = result.current;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(BOT_WAITS_REFRESH_MS);
-    });
+    await invalidate();
     expect(result.current).toBe(previous);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(BOT_WAITS_REFRESH_MS);
-    });
+    await invalidate();
     expect(result.current[0]?.state).toBe("done");
     const unsupported = vi
       .fn<NonNullable<Engine["botWaits"]>>()
@@ -503,7 +503,7 @@ describe("useBotWaits", () => {
       visible: true,
     });
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3 * BOT_WAITS_REFRESH_MS);
+      await vi.advanceTimersByTimeAsync(QUIET_MS);
     });
     expect(unsupported).toHaveBeenCalledTimes(1);
   });

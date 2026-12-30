@@ -67,16 +67,17 @@ export async function startWeb() {
         allow: [root, join(root, "..", "node_modules", ".pnpm")],
       },
       proxy: {
-        // /api and below, /ws, /rpc, /node, and /healthz, with or without a query;
-        // never /node_modules or Vite's own paths.
-        "^/(?:api|ws|rpc|node|healthz)(?:[/?]|$)": {
-          target: engine,
-          ws: true,
-          changeOrigin: false,
-          xfwd: false,
-          bypass: (request) =>
-            isAllowedHost(request.headers.host) ? undefined : false,
-        },
+        // Bootstrap, peer exchanges and the external OAuth callback stay HTTP.
+        // Typed RPC includes media; retired paired /api and /ws never reach the engine.
+        "^/(?:api/(?:pair|app-versions|people/exchange|federation/exchange|mcp/oauth/callback)(?:[?]|$)|rpc(?:[/?]|$)|node(?:[?]|$)|healthz(?:[?]|$))":
+          {
+            target: engine,
+            ws: true,
+            changeOrigin: false,
+            xfwd: false,
+            bypass: (request) =>
+              isAllowedHost(request.headers.host) ? undefined : false,
+          },
       },
     },
   });

@@ -12,6 +12,7 @@ pub(crate) struct Deletion {
     owner: String,
     control: Tx,
     member: Option<Tx>,
+    accounts: crate::accounts::Accounts,
 }
 
 /// Serialize with grants and admission before the caller takes workspace
@@ -30,6 +31,7 @@ pub(crate) async fn deletion(state: &AppState) -> Result<Deletion, Fault> {
         owner,
         control,
         member,
+        accounts: state.accounts.clone(),
     })
 }
 
@@ -40,6 +42,13 @@ impl Deletion {
 
     pub(crate) async fn commit(mut self, bot: i64) -> Result<(), Fault> {
         people::close_invitations(self.workspace(), bot).await?;
+        let recipients: Vec<String> = sqlx::query_scalar(
+            "SELECT friend_id FROM croffle.bot_shares WHERE owner_id = $1 AND bot_id = $2",
+        )
+        .bind(&self.owner)
+        .bind(bot)
+        .fetch_all(&mut *self.control)
+        .await?;
         revoke(&mut self.control, &self.owner, bot).await?;
         // No distributed transaction: fail closed. Commit revocation first
         // while still holding the member bot lock against a new grant. Finish
@@ -47,12 +56,20 @@ impl Deletion {
         if let Some(member) = self.member {
             tokio::spawn(async move {
                 self.control.commit().await?;
+                for participant in recipients {
+                    self.accounts
+                        .changed(&participant, croffle_proto::v1::RpcMethod::SocialGet);
+                }
                 member.commit().await
             })
             .await
             .map_err(|_| Fault::Unavailable)??;
         } else {
             self.control.commit().await?;
+            for participant in recipients {
+                self.accounts
+                    .changed(&participant, croffle_proto::v1::RpcMethod::SocialGet);
+            }
         }
         Ok(())
     }

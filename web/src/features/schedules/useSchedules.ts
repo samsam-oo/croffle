@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { isWindowHidden, subscribeWindowHidden } from "../../desktop";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import type { ChatEvent } from "../connection";
+import { watch } from "../connection/changes";
 import { getSchedules, type Schedule } from "./api";
-
-/** The end of a run sends no event, so what is shown is read again. */
-const POLL_MS = 15_000;
 
 interface Loaded {
   /** Null until the first load. */
@@ -27,7 +26,7 @@ export interface Schedules extends Loaded {
 
 /**
  * Every schedule of the account: loaded when shown, whenever any device or
- * bot changes one, and every 15 seconds while the page is visible. What is
+ * bot changes one, and on returning to the page. What is
  * shown stays during a load. A load never undoes a newer answer to a change.
  */
 export function useSchedules(
@@ -46,6 +45,19 @@ export function useSchedules(
     failed: false,
     now: Date.now(),
   }));
+
+  // Day labels advance without making a network request.
+  useEffect(() => {
+    const now = Date.now();
+    const tomorrow = new Date(now);
+    tomorrow.setHours(24, 0, 0, 0);
+    const timer = window.setTimeout(() => {
+      setState((current) => ({ ...current, now: Date.now() }));
+    }, tomorrow.getTime() - now);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [state.now]);
 
   const reload = useCallback(() => {
     latest.current += 1;
@@ -78,15 +90,20 @@ export function useSchedules(
       if (!online) setState((current) => ({ ...current, now: Date.now() }));
       else if (!loading.current) void reload();
     };
-    const timer = window.setInterval(look, POLL_MS);
+    const unwatch = online
+      ? watch(engineKey, [RpcMethod.SCHEDULES_GET], () => {
+          if (document.visibilityState === "visible" && !isWindowHidden())
+            void reload();
+        })
+      : undefined;
     document.addEventListener("visibilitychange", look);
     const unsubscribe = subscribeWindowHidden(look);
     return () => {
-      window.clearInterval(timer);
+      unwatch?.();
       document.removeEventListener("visibilitychange", look);
       unsubscribe();
     };
-  }, [reload, online]);
+  }, [engineKey, reload, online]);
 
   const settle = useCallback(
     (change: (schedules: readonly Schedule[]) => readonly Schedule[]) => {

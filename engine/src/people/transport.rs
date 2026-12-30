@@ -406,6 +406,9 @@ async fn publish(
         }
         local::publish(state, &mut tx, &local, publication, quote).await?;
         tx.commit().await?;
+        state
+            .changes
+            .publish(croffle_proto::v1::RpcMethod::PeopleChange);
         return Ok(());
     }
     // The exchange has no field for a quote. Never drop one silently.
@@ -424,6 +427,9 @@ async fn publish(
     if local.me == local.room.host {
         save(&mut tx, &local.room).await?;
         tx.commit().await?;
+        state
+            .changes
+            .publish(croffle_proto::v1::RpcMethod::PeopleChange);
         Ok(())
     } else {
         let message = local.room.messages.pop().ok_or(Fault::Unavailable)?;

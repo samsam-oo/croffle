@@ -348,7 +348,7 @@ async fn reconcile(state: &AppState, local: &Local) -> Result<Option<Message>, F
                         return Err(Fault::Conflict);
                     }
                 } else {
-                    sqlx::query(
+                    let updated = sqlx::query(
                         "UPDATE croffle.people_requests SET confirmation = $3 \
                          WHERE room = $1 AND question_id = $2 AND confirmation IS NULL AND response = $4",
                     )
@@ -358,6 +358,11 @@ async fn reconcile(state: &AppState, local: &Local) -> Result<Option<Message>, F
                     .bind(&sent.response)
                     .execute(&state.pool)
                     .await?;
+                    if updated.rows_affected() != 0 {
+                        state
+                            .changes
+                            .publish(croffle_proto::v1::RpcMethod::PeoplePending);
+                    }
                     continue;
                 }
             }

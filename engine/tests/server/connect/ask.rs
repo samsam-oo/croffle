@@ -8,16 +8,12 @@
 use croffle_engine::events::Events;
 use croffle_engine::node_wire::{Frame, SHELL, decode, encode};
 use croffle_engine::nodes;
-use croffle_engine::socket::PROTOCOL;
+use croffle_proto::MAX_CHAT_TEXT_BYTES;
+use croffle_proto::v1;
 use croffle_proto::v1::envelope::Payload;
-use croffle_proto::v1::{self, Envelope};
-use croffle_proto::{MAX_CHAT_TEXT_BYTES, decode_envelope, encode_envelope};
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use super::*;
@@ -159,37 +155,25 @@ fn ending(log: &[v1::Event]) -> (&str, &str) {
 }
 
 /// The user's croffle app, on the socket every device has.
-struct App(Ws);
+struct App(crate::support::log::Client);
 
 impl App {
     /// Connects the paired device, past everything already in the log.
     async fn open(env: &Env) -> Self {
-        let mut request = format!("ws://{}/ws", env.harness.addr())
-            .into_client_request()
-            .expect("valid client request");
-        request
-            .headers_mut()
-            .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(PROTOCOL));
-        let (ws, _) = connect_async(request).await.expect("upgrade accepted");
         let events = Events::new(env.harness.pool.clone());
-        let mut app = Self(ws);
-        app.send(Payload::Authenticate(v1::Authenticate {
-            key: env.key.clone(),
-            cursor: events.latest().await.expect("latest cursor"),
-        }))
-        .await;
-        app
+        Self(
+            crate::support::log::Client::connect(
+                env.harness.addr(),
+                &env.key,
+                events.latest().await.expect("latest cursor"),
+            )
+            .await
+            .0,
+        )
     }
 
     async fn send(&mut self, payload: Payload) {
-        let envelope = Envelope {
-            payload: Some(payload),
-        };
-        let bytes = encode_envelope(&envelope).expect("valid envelope");
-        self.0
-            .send(Message::Binary(bytes.into()))
-            .await
-            .expect("send to the engine");
+        self.0.send(payload).await;
     }
 
     async fn say(&mut self, session: i64, text: &str) {
@@ -215,17 +199,9 @@ impl App {
     /// The next event of `kind` the app is shown.
     async fn shown(&mut self, kind: &str) -> v1::Event {
         loop {
-            let frame = tokio::time::timeout(WAIT, self.0.next())
-                .await
-                .unwrap_or_else(|_| panic!("no {kind} in time"))
-                .expect("socket open")
-                .expect("valid frame");
-            let Message::Binary(bytes) = frame else {
-                continue;
-            };
-            match decode_envelope(&bytes).expect("valid envelope").payload {
-                Some(Payload::Event(event)) if event.kind == kind => return event,
-                Some(Payload::Error(error)) => panic!("{error:?} instead of {kind}"),
+            match self.0.next().await {
+                Payload::Event(event) if event.kind == kind => return event,
+                Payload::Error(error) => panic!("{error:?} instead of {kind}"),
                 _ => {}
             }
         }

@@ -17,6 +17,7 @@ import {
   type Body,
   type Json,
 } from "../connection/http";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { MODEL, isEffort } from "../connection/protocol";
 import type { ModelOption } from "./models";
 
@@ -338,7 +339,7 @@ function ok(value: Json): void {
 }
 
 export async function getAi(key: string): Promise<AiState> {
-  const fields = record(await request("GET", "/api/ai", key));
+  const fields = record(await request(RpcMethod.AI_GET, key));
   return {
     accounts: list(fields["accounts"] ?? null).map(account),
     bots: list(fields["bots"] ?? null).map(botAi),
@@ -352,9 +353,9 @@ export async function createAccount(
   label: string,
 ): Promise<number> {
   return id(
-    record(await request("POST", "/api/ai/accounts", key, { provider, label }))[
-      "id"
-    ],
+    record(
+      await request(RpcMethod.AI_ACCOUNT_CREATE, key, { provider, label }),
+    )["id"],
   );
 }
 
@@ -365,7 +366,7 @@ export async function renameAccount(
   label: string,
 ): Promise<void> {
   ok(
-    await request("POST", "/api/ai/rename", key, {
+    await request(RpcMethod.AI_ACCOUNT_RENAME, key, {
       account_id: accountId,
       label,
     }),
@@ -377,7 +378,9 @@ export async function removeAccount(
   key: string,
   accountId: number,
 ): Promise<void> {
-  ok(await request("POST", "/api/ai/remove", key, { account_id: accountId }));
+  ok(
+    await request(RpcMethod.AI_ACCOUNT_REMOVE, key, { account_id: accountId }),
+  );
 }
 
 /**
@@ -387,7 +390,7 @@ export async function removeAccount(
  */
 export async function saveBotAi(key: string, choice: BotAi): Promise<void> {
   ok(
-    await request("POST", "/api/ai/settings", key, {
+    await request(RpcMethod.AI_SETTINGS_SET, key, {
       bot_id: choice.botId,
       steps: wireOrder(choice.steps),
     }),
@@ -408,8 +411,7 @@ export async function setDefaultModel(
   choice: { readonly accountId: number; readonly model: string },
 ): Promise<BotAi> {
   const reply = await request(
-    "POST",
-    "/api/ai/settings",
+    RpcMethod.AI_SETTINGS_SET,
     key,
     {
       bot_id: bot.botId,
@@ -442,7 +444,7 @@ function helperModel(value: Json): HelperModel {
 }
 
 export async function getHelperModel(key: string): Promise<HelperModel> {
-  return helperModel(await request("GET", "/api/ai/helper", key));
+  return helperModel(await request(RpcMethod.AI_HELPER_GET, key));
 }
 
 /** Saves the helper model and returns the engine's stored one. */
@@ -451,7 +453,7 @@ export async function saveHelperModel(
   choice: HelperModel,
 ): Promise<HelperModel> {
   return helperModel(
-    await request("POST", "/api/ai/helper", key, {
+    await request(RpcMethod.AI_HELPER_SET, key, {
       account_id: choice.accountId,
       model: choice.model,
     }),
@@ -471,8 +473,7 @@ export async function getModels(
   const entries = list(
     record(
       await request(
-        "POST",
-        "/api/ai/models",
+        RpcMethod.AI_MODELS,
         key,
         options?.refresh
           ? { account_id: accountId, refresh: true }
@@ -509,8 +510,7 @@ export async function signIn(
 ): Promise<Login> {
   return login(
     await request(
-      "POST",
-      "/api/ai/login",
+      RpcMethod.AI_LOGIN,
       key,
       action === "start" && botId !== undefined
         ? { account_id: accountId, action, bot_id: botId }
@@ -536,7 +536,7 @@ export async function submitCode(
   code: string,
 ): Promise<Login> {
   return login(
-    await request("POST", "/api/ai/login", key, {
+    await request(RpcMethod.AI_LOGIN, key, {
       account_id: accountId,
       action: "submit",
       code,
@@ -551,7 +551,7 @@ export async function cancelTurn(
   turn: bigint,
 ): Promise<void> {
   ok(
-    await request("POST", "/api/ai/cancel", key, {
+    await request(RpcMethod.TURN_CANCEL, key, {
       session_id: sessionId,
       turn,
     }),

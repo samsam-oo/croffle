@@ -1,4 +1,29 @@
+import { fromBinary } from "@bufbuild/protobuf";
 import { vi } from "vitest";
+
+import { RpcMediaOpenSchema } from "../generated/croffle/v1/rpc_pb";
+
+/**
+ * A test-only fixture label for a typed media target, not a network URL.
+ * Decoding the actual first frame keeps view-switch tests resource-specific.
+ */
+export function mediaTarget(data: Uint8Array): string {
+  const { stream } = fromBinary(RpcMediaOpenSchema, data);
+  switch (stream.case) {
+    case "screen":
+      return `/api/nodes/${String(stream.value)}/screen`;
+    case "browser": {
+      const { node, bot } = stream.value;
+      return node === 0n
+        ? `/api/browser/${String(bot)}`
+        : `/api/nodes/${String(node)}/browser/${String(bot)}`;
+    }
+    case "screenshots":
+      return `/api/sessions/${String(stream.value)}/screenshots`;
+    default:
+      throw new Error("missing media target");
+  }
+}
 
 /** The first bytes of a PNG, enough for the app to take it as one. */
 export const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
@@ -85,9 +110,8 @@ export function stubScreenshots() {
     "WebSocket",
     new Proxy(WebSocket, {
       construct(target, args: [url: string, protocols?: string | string[]]) {
-        return /^\/api\/sessions\/\d+\/screenshots$/.test(
-          new URL(args[0]).pathname,
-        )
+        return new URL(args[0]).pathname === "/rpc/media" &&
+          args[1] === "croffle.media.v1"
           ? new FakeSocket(...args)
           : new target(...args);
       },

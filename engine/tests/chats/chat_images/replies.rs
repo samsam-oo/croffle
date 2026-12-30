@@ -314,13 +314,18 @@ async fn quotes_start_where_the_app_shows_each_message() {
             400,
         ),
     ] {
-        let request = env
-            .http
-            .post(env.url(QUOTES))
-            .bearer_auth(key)
-            .header(CONTENT_TYPE, "application/json")
-            .body(body.to_string());
-        assert_eq!(Answer::of(request).await.status, status, "{body}");
+        let response = support::request_with_body(
+            env.server.addr(),
+            "POST",
+            QUOTES,
+            &[
+                "Content-Type: application/json",
+                &format!("Authorization: Bearer {key}"),
+            ],
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(response.status, status, "{body}");
     }
     env.finish(&[]).await;
 }

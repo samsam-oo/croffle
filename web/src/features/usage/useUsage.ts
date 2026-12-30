@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { isWindowHidden, subscribeWindowHidden } from "../../desktop";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import type { ChatEvent } from "../connection";
+import { watch } from "../connection/changes";
 import { getUsage, type Usage } from "./api";
 import { dayIn, rangeOf, type Period, type Range } from "./period";
 
-/** Summaries, reviews and titles end without an event. */
-const POLL_MS = 30_000;
 /** A run's record is written just after its reply. */
 const SETTLE_MS = 1_500;
 
@@ -34,7 +34,7 @@ interface State {
 
 /**
  * What was used in `period`, on the days of this device's time zone: read when
- * shown, shortly after a run ends, and every 30 seconds, only while the page is
+ * shown, shortly after a run ends, and on pushed changes while the page is
  * visible. What is shown stays during a load and after one that failed.
  */
 export function useUsage(
@@ -58,8 +58,9 @@ export function useUsage(
   useEffect(() => {
     if (!online) return;
     let request: AbortController | null = null;
-    let poll: number | undefined;
+    let visible = false;
     let soon: number | undefined;
+    let midnight: number | undefined;
 
     const read = () => {
       window.clearTimeout(soon);
@@ -67,6 +68,11 @@ export function useUsage(
       const own = new AbortController();
       request = own;
       const now = Date.now();
+      // A new local day changes the question even when no usage changed.
+      window.clearTimeout(midnight);
+      const nextDay = new Date(now);
+      nextDay.setHours(24, 0, 0, 0);
+      midnight = window.setTimeout(read, nextDay.getTime() - now);
       // It may change while the page is open.
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       const range = rangeOf(period, zone, now);
@@ -100,9 +106,9 @@ export function useUsage(
       );
     };
     const stop = () => {
-      window.clearInterval(poll);
       window.clearTimeout(soon);
-      poll = undefined;
+      window.clearTimeout(midnight);
+      visible = false;
       const open = request;
       request = null;
       open?.abort();
@@ -110,10 +116,8 @@ export function useUsage(
     const look = () => {
       if (document.visibilityState !== "visible" || isWindowHidden()) {
         stop();
-      } else if (poll === undefined) {
-        poll = window.setInterval(() => {
-          if (request === null) read();
-        }, POLL_MS);
+      } else if (!visible) {
+        visible = true;
         read();
       }
     };
@@ -121,17 +125,21 @@ export function useUsage(
     reader.current = {
       read,
       readSoon: () => {
-        if (poll === undefined) return;
+        if (!visible) return;
         window.clearTimeout(soon);
         soon = window.setTimeout(read, SETTLE_MS);
       },
     };
+    const unwatch = watch(engineKey, [RpcMethod.USAGE_GET], () => {
+      if (visible) read();
+    });
     look();
     document.addEventListener("visibilitychange", look);
     const unsubscribe = subscribeWindowHidden(look);
     return () => {
       document.removeEventListener("visibilitychange", look);
       unsubscribe();
+      unwatch();
       reader.current = null;
       stop();
     };

@@ -2,8 +2,12 @@
 
 ## Supported versions
 
-None yet. croffle is pre-alpha and in the design phase; there are no releases.
-Once releases exist, this section will list which versions receive security fixes.
+No released version has a security-support commitment yet. croffle is
+pre-alpha. The owner-directed coordinated **1.0.3** engine/web/native
+transport target (2026-12-31) is not a published-release or security-support
+claim. It explicitly provides **no 1.0.2 compatibility or fallback**; see
+the [upgrade guide](README.md#app-103-coordinated-upgrade).
+Once supported releases exist, this section will list them.
 
 ## Reporting a vulnerability
 

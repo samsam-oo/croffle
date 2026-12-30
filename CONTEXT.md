@@ -4,6 +4,14 @@ This file is the single source for croffle's product scope, decided and open
 items, and shared terms. Decisions themselves live in [docs/adr/](docs/adr/);
 see [docs/README.md](docs/README.md) for the index.
 
+**Transport amendment, 2026-12-31:** the [active RPC inventory](docs/rpc.md)
+replaces endpoint-shaped paired API references in the older feature details
+below. Those names document retired interfaces/domain body shapes, not live
+HTTP routes or HTTP authentication/header instructions. Historical ADRs
+retain their original decisions. The coordinated engine/web/native 1.0.3
+switch has no 1.0.2 fallback; retained bootstrap, peer, external and static
+protocols are listed separately.
+
 ## What croffle is
 
 croffle is an open-source bot platform. It consists of:
@@ -48,19 +56,22 @@ tied to a single bot: one node holds separate sessions for several bots.
   Verification commands and unverified operational scenarios are listed in
   [quality](docs/quality.md#workspace-row-security-and-migration).
 
-- **App RPC foundation, not REST removal yet** (owner-directed 2026-12-31;
-  protocol details drafted in proposed
-  [ADR 0375](docs/adr/0375-typed-rpc-and-rest-retirement.md)): phase 1 adds
-  typed binary protobuf at `/rpc`, with request deadlines, cancellation,
-  a separately usable resumable log subscription and bounded file chunks.
-  Web chat/room read marks and chat-file upload/list/download use it without
-  REST fallback. The main app still uses `/ws` for live events, and every
-  existing REST route remains. Node `/node` RPC and native privileges are
-  unchanged; standalone-node pairing and native Rust HTTP callers remain
-  for phase 2.
-  [The inventory](docs/adr/0375-typed-rpc-and-rest-retirement.md#5-route-inventory-and-concrete-replacement-plan)
-  separates remaining calls from static/OAuth/webhook/health exceptions.
-  Implementation scope is not a claim of passing checks or real-device use.
+- **Coordinated app RPC switch to 1.0.3** (owner-directed 2026-12-31;
+  implementation details proposed in
+  [ADR 0376](docs/adr/0376-coordinated-app-rpc-cutover.md)): the engine,
+  served web client and installed macOS, Windows, iOS and Android apps ship
+  together, with **no 1.0.2 compatibility or fallback**. `/rpc` carries
+  typed binary protobuf domain calls, sends/decisions and the main resumable
+  event log; `/rpc/media` opens bounded screen/browser/screenshot streams.
+  Paired app REST and `/ws` are retired, including native Rust callers.
+  [The active inventory](docs/rpc.md) lists methods and retained protocols:
+  pairing, pre-auth app versions, health, peer exchanges, external
+  OAuth/MCP/webhooks, static documents/assets and outbound `/node`.
+  Reload existing web tabs and [update installed apps together](README.md#app-103-coordinated-upgrade).
+  Existing permissions, revocation, Vault transport checks, native consent,
+  OAuth bindings, encryption and masking remain. No new UI is authorized.
+  Integrated checks and real-device workflows are unverified here; this
+  scope is not evidence of passing tests or a published release.
 
 - **Mentions and multiline answers** (owner-directed 2026-12-31; details
   drafted in proposed
@@ -124,10 +135,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   JSON-escaped text. Cut previews include `/bots read` pointers so recipients
   reread their delivered brief and senders their briefs and finished results,
   without opening another chat's history. Migration `0171`.
-  `GET /api/bot-waits` gives paired apps delegated-job states from one source
+  `BotWaitsList` gives paired apps delegated-job states from one source
   chat, hidden/archived included, with no brief or result and a
   `reply_truncated` flag set when a report preview is cut. Paired read-only
-  `GET /api/bot-waits/{job_id}/reply` pages a delegated completed reply for
+  `BotWaitReply` pages a delegated completed reply for
   the exact source chat only while source and report `ai_started` remain
   visible. Waits bind to `source_turn`, replies to `report_turn` with each
   target's name. Stored handoffs survive reloads; a report starting is not a
@@ -649,9 +660,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [Deletion](docs/security.md#deleting-a-bot) retains records.
 - **Bots are optional** (proposed [0186](docs/adr/0186-explicit-bot-creation.md)).
   New owner and member workspaces start with no bots or private chats.
-  Pairing, `GET /api/bots`, `GET /api/chat/tree` and connecting to `/ws`
+  Pairing, `BotsList`, `ChatTreeGet` and connecting to `/rpc`
   never create one. Friends can message each other without a bot.
-  `POST /api/bots` creates a bot from scratch. **New bot** opens a
+  `BotCreate` creates a bot from scratch. **New bot** opens a
   workspace page, not a dialog (proposed [0256](docs/adr/0256-new-bot-page.md)).
   A separate step on the same page offers
   [import from OpenClaw, Hermes Agent, OpenManus or OpenMausBot](docs/documents.md#import-a-bot)
@@ -2429,7 +2440,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   `{"id"}`; `croffle-engine devices` prints `id kind active` per active
   entry. `client` is a fixed coarse label such as "Chrome on macOS" mapped
   from the `User-Agent` header, which is never stored. Pairing records the
-  admitted client address and label; each authenticated `/ws` device
+  admitted client address and label; each authenticated `/rpc` device
   or `/node` node connection replaces them and the connection time.
   Only the latest values are kept, until the row is deleted; there is
   no history. Rows from before the upgrade show nothing until they
@@ -4388,7 +4399,7 @@ These items are not decided. Do not treat any of them as a requirement.
 
 | Item | State | Notes |
 |---|---|---|
-| App RPC and REST retirement | proposed | Owner-directed 2026-12-31: move communication to RPC, remove REST and provide real-time reliability. [0375](docs/adr/0375-typed-rpc-and-rest-retirement.md) drafts a separate versioned protobuf socket, bounded calls, replay, credited files and a two-phase cutover; only read marks and chat files migrate in phase 1, not the production log or all clients. Open: acceptance of protocol defaults, pre-auth pairing/version bootstrap, peer-engine exchange transition and lifetime upload-receipt growth. |
+| App RPC implementation defaults | proposed | [0376](docs/adr/0376-coordinated-app-rpc-cutover.md) records the owner-directed 2026-12-31 coordinated engine/web/native 1.0.3 switch, with no 1.0.2 compatibility, paired REST or `/ws` fallback. That rollout decision is not open. [Active methods and retained exceptions](docs/rpc.md); [0375](docs/adr/0375-typed-rpc-and-rest-retirement.md) remains the phase 1 history. Wire/limit acceptance, future version negotiation and event/upload-receipt retention remain open; integrated and real-device verification is not claimed. |
 | Vault and secure forms | proposed | Owner direction, 2026-12-28 ([0237](docs/adr/0237-vault-and-secure-forms.md)): work without a running PC, never sync external stores, and allow a secure request with no save control or optional saving by consent. Routes, limits and approval details are draft choices. |
 | Vault lock and browser approvals | proposed | [0238](docs/adr/0238-vault-lock-and-browser-approvals.md): protect a bot's default browser even after a one-time submission, lock per workspace and rotate the Vault key separately from the engine key. See 0242 for the proposed change to item 3. |
 | Vault provider browsing and device approval | proposed | [0240](docs/adr/0240-vault-provider-browsing-and-device-approval.md): let paired users find 1Password fields on demand without importing entries. Replace reusable templates with per-item fields. Remove Vault passkey approval, not the lock, grants or per-use consent. Amends 0237 and 0238. |

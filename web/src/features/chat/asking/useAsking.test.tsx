@@ -460,38 +460,26 @@ describe("a question longer than the view", () => {
 describe("open questions that do not load", () => {
   const RETRY = "Retry loading the question";
 
-  it("say nothing with an engine that has none", async () => {
-    server.down = 404;
-    render(<Chat engine={engineWith(started)} />);
-    await waitFor(() => {
-      expect(server.loads).toBe(1);
-    });
-    // Until the refusal has been taken in, there is nothing to show anyway.
-    await act(async () => {
-      await new Promise((resolve) => {
-        setTimeout(resolve);
-      });
-    });
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  });
+  it.each([404, 503])(
+    "offer a retry after %i only in the chat where a bot asks",
+    async (status) => {
+      const user = userEvent.setup();
+      server.down = status;
+      const view = render(<Chat engine={engineWith(started)} />);
+      await screen.findByRole("button", { name: RETRY });
+      view.rerender(<Chat engine={engineWith(started)} bot={ops} />);
+      expect(
+        screen.queryByRole("button", { name: RETRY }),
+      ).not.toBeInTheDocument();
+      view.rerender(<Chat engine={engineWith(started)} />);
 
-  it("offer a retry only in the chat where a bot asks", async () => {
-    const user = userEvent.setup();
-    server.down = 503;
-    const view = render(<Chat engine={engineWith(started)} />);
-    await screen.findByRole("button", { name: RETRY });
-    view.rerender(<Chat engine={engineWith(started)} bot={ops} />);
-    expect(
-      screen.queryByRole("button", { name: RETRY }),
-    ).not.toBeInTheDocument();
-    view.rerender(<Chat engine={engineWith(started)} />);
-
-    server.down = null;
-    server.requests = [ask(FIRST, "Where to?")];
-    await user.click(screen.getByRole("button", { name: RETRY }));
-    await card("Where to?");
-    expect(
-      screen.queryByRole("button", { name: RETRY }),
-    ).not.toBeInTheDocument();
-  });
+      server.down = null;
+      server.requests = [ask(FIRST, "Where to?")];
+      await user.click(screen.getByRole("button", { name: RETRY }));
+      await card("Where to?");
+      expect(
+        screen.queryByRole("button", { name: RETRY }),
+      ).not.toBeInTheDocument();
+    },
+  );
 });

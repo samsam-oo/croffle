@@ -327,7 +327,11 @@ pub(super) async fn join(
     let accounts = accounts.clone();
     tokio::spawn(async move {
         let _pass = pass;
+        let viewers = crate::rpc::changes::account_viewers(&mut tx, &id).await?;
         tx.commit().await?;
+        for participant in viewers {
+            accounts.changed(&participant, croffle_proto::v1::RpcMethod::AccountsGet);
+        }
         if let Err(fault) = accounts.refresh(&id).await {
             // The device is active. Do not discard its only copy of the key.
             tracing::error!(fault = fault.code(), "member workers failed to start");
@@ -381,7 +385,11 @@ pub(super) async fn manage(
             // workspace with its workers still running.
             let accounts = state.accounts.clone();
             return tokio::spawn(async move {
+                let viewers = crate::rpc::changes::account_viewers(&mut tx.control, &user).await?;
                 tx.commit().await?;
+                for participant in viewers {
+                    accounts.changed(&participant, croffle_proto::v1::RpcMethod::AccountsGet);
+                }
                 accounts.refresh(&user).await
             })
             .await
@@ -422,5 +430,12 @@ pub(super) async fn manage(
         .bind(next)
         .execute(&mut *tx.control)
         .await?;
-    tx.commit().await
+    let viewers = crate::rpc::changes::account_viewers(&mut tx.control, &user).await?;
+    tx.commit().await?;
+    for participant in viewers {
+        state
+            .accounts
+            .changed(&participant, croffle_proto::v1::RpcMethod::AccountsGet);
+    }
+    Ok(())
 }

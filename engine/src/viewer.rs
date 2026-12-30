@@ -1,15 +1,16 @@
-//! Live screen of a node at `GET /api/nodes/{id}/screen`.
+//! Typed media opening at `GET /rpc/media`, followed by the existing bounded
+//! screen, browser, or live-screenshot stream.
 //!
 //! The socket follows the policy of [`crate::socket`]: the handshake must
 //! offer the [`PROTOCOL`] subprotocol, the route guard in [`crate::http`]
 //! has already refused query strings and cross-origin browsers, and the
 //! first frame, sent within [`AUTH_TIMEOUT`], must be a binary
-//! `Authenticate` envelope with an active device key and cursor `0`.
+//! `RpcMediaOpen` with an active device key and a typed stream target.
 //!
 //! The engine then opens a stream to the node through
 //! [`Hub::open`](crate::nodes::Hub::open), which requires the node's
-//! `screen` scope. Until that succeeds the engine speaks `croffle.v1`: a
-//! failure is one `Error` envelope with a [`Fault`] code, then a close
+//! `screen` scope. Until that succeeds a failure is one legacy `Error`
+//! envelope with a [`Fault`] code, then a close
 //! frame. On success it sends the single binary message [`READY`], and from
 //! then on every binary message in either direction is raw RFB bytes of at
 //! most [`MAX_MESSAGE`] bytes, relayed unchanged between the browser and the
@@ -22,14 +23,14 @@
 //! node stream closes when the connection ends. Frame contents are never
 //! logged.
 
-use axum::extract::rejection::PathRejection;
+use axum::extract::State;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
-use axum::extract::{Path, State};
 use axum::response::Response;
 use croffle_proto::v1::envelope::Payload;
+use croffle_proto::v1::rpc_media_open::Stream as MediaStream;
 use croffle_proto::v1::{self, Envelope};
-use croffle_proto::{MAX_ENVELOPE_BYTES, decode_envelope, encode_envelope};
+use croffle_proto::{MAX_MEDIA_BYTES, decode_media, encode_envelope};
 use futures_util::{Sink, SinkExt};
 use tokio::time::{self, MissedTickBehavior};
 
@@ -38,30 +39,30 @@ use crate::auth::Kind;
 use crate::http::{self, AppState};
 use crate::node_wire::{MAX_DATA, SCREEN};
 use crate::nodes::Stream;
-use crate::socket::{AUTH_TIMEOUT, POLL_INTERVAL, PROTOCOL, SEND_TIMEOUT};
+use crate::socket::{AUTH_TIMEOUT, POLL_INTERVAL, SEND_TIMEOUT};
 
-/// Message that marks the switch from `croffle.v1` envelopes to raw RFB.
+/// Required protocol for typed media opening and the selected interactive stream.
+pub const PROTOCOL: &str = "croffle.media.v1";
+
+/// Message that marks successful typed opening and the switch to stream data.
 pub const READY: &[u8] = b"ready";
-/// Largest message in either direction: an `Authenticate` envelope before
+/// Largest message in either direction: a typed opening before
 /// [`READY`], one `rfb` payload after it.
 pub const MAX_MESSAGE: usize = MAX_DATA;
-const _: () = assert!(MAX_ENVELOPE_BYTES <= MAX_MESSAGE);
+const _: () = assert!(MAX_MEDIA_BYTES <= MAX_MESSAGE);
 
 /// Outgoing bytes buffered before sending waits for the browser.
-const MAX_WRITE_BUFFER: usize = 4 * MAX_MESSAGE;
+const MAX_WRITE_BUFFER: usize = 2 * crate::node_wire::MAX_IMAGE;
 
-/// Upgrades `GET /api/nodes/{id}/screen` to a screen stream of node `id`.
-pub async fn upgrade(
-    State(state): State<AppState>,
-    node: Result<Path<i64>, PathRejection>,
+/// Upgrades the shared media endpoint. The first bounded binary message
+/// authenticates the device and selects exactly one typed stream.
+pub(crate) async fn upgrade(
+    State(mut state): State<AppState>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    let (Ok(Path(node)), Ok(upgrade)) = (node, upgrade) else {
+    let Ok(upgrade) = upgrade else {
         return http::fault(Fault::Invalid);
     };
-    if node <= 0 {
-        return http::fault(Fault::Invalid);
-    }
     let upgrade = upgrade.protocols([PROTOCOL]);
     if upgrade.selected_protocol().is_none() {
         return http::fault(Fault::Invalid);
@@ -70,27 +71,46 @@ pub async fn upgrade(
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .max_write_buffer_size(MAX_WRITE_BUFFER)
-        .on_upgrade(move |socket| async move {
-            let mut viewer = Viewer {
-                socket,
-                state,
-                node,
-            };
-            let outcome = match viewer.open().await {
-                Ok((device, stream)) => viewer.relay(device, stream).await,
-                Err(Stop::Close(fault)) => {
-                    refuse(&mut viewer.socket, fault).await;
-                    return;
-                }
+        .on_upgrade(move |mut socket| async move {
+            let (device, stream) = match opening(&mut socket, &mut state).await {
+                Ok(opened) => opened,
+                Err(Stop::Close(fault)) => return refuse(&mut socket, fault).await,
                 Err(Stop::Gone) => return,
             };
-            match outcome {
-                Ok(()) => close(&mut viewer.socket, close_code::NORMAL).await,
-                Err(Stop::Close(fault)) => {
-                    tracing::debug!(fault = fault.code(), "screen stream closed");
-                    close(&mut viewer.socket, code(fault)).await;
+            match stream {
+                MediaStream::Screen(node) => {
+                    let mut viewer = Viewer {
+                        socket,
+                        state,
+                        node,
+                    };
+                    let outcome = match viewer.open().await {
+                        Ok(stream) => viewer.relay(device, stream).await,
+                        Err(Stop::Close(fault)) => {
+                            return refuse(&mut viewer.socket, fault).await;
+                        }
+                        Err(Stop::Gone) => return,
+                    };
+                    match outcome {
+                        Ok(()) => close(&mut viewer.socket, close_code::NORMAL).await,
+                        Err(Stop::Close(fault)) => {
+                            tracing::debug!(fault = fault.code(), "screen stream closed");
+                            close(&mut viewer.socket, code(fault)).await;
+                        }
+                        Err(Stop::Gone) => {}
+                    }
                 }
-                Err(Stop::Gone) => {}
+                MediaStream::Browser(browser) => {
+                    let target = if browser.node == 0 {
+                        crate::nodes::browser::Target::Default
+                    } else {
+                        crate::nodes::browser::Target::Node(browser.node)
+                    };
+                    crate::browser::stream(socket, state, device, target, browser.bot).await;
+                }
+                MediaStream::Screenshots(session) => {
+                    crate::screenshots::stream(socket, state, device, session).await;
+                }
             }
         })
 }
@@ -116,13 +136,11 @@ struct Viewer {
 }
 
 impl Viewer {
-    /// Authenticates the device and opens the node stream; returns the
-    /// device id and the stream once [`READY`] was sent.
-    async fn open(&mut self) -> Result<(i64, Stream), Stop> {
-        let device = authenticate(&mut self.socket, &mut self.state).await?;
+    /// Opens the authenticated device's node stream before [`READY`].
+    async fn open(&mut self) -> Result<Stream, Stop> {
         let stream = self.state.nodes.open(&self.state.pool, self.node).await?;
         send(&mut self.socket, Message::Binary(READY.into())).await?;
-        Ok((device, stream))
+        Ok(stream)
     }
 
     /// Copies RFB bytes both ways until either side ends or a periodic
@@ -147,23 +165,17 @@ impl Viewer {
     }
 }
 
-/// The active device that authenticates as the first message of `socket`;
-/// a node's key is `Forbidden`.
-pub(crate) async fn authenticate(
-    socket: &mut WebSocket,
-    state: &mut AppState,
-) -> Result<i64, Stop> {
-    let key = match time::timeout(AUTH_TIMEOUT, receive(socket)).await {
+/// Authenticates an active device and selects its media stream. A node key
+/// is forbidden; neither the key nor a target is accepted from the URL.
+async fn opening(socket: &mut WebSocket, state: &mut AppState) -> Result<(i64, MediaStream), Stop> {
+    let bytes = match time::timeout(AUTH_TIMEOUT, receive(socket)).await {
         Err(_) => return Err(Fault::Unauthorized.into()),
-        Ok(Ok(bytes)) => match decode_envelope(&bytes) {
-            Ok(Envelope {
-                payload: Some(Payload::Authenticate(auth)),
-            }) if auth.cursor == 0 => auth.key,
-            _ => return Err(Fault::Invalid.into()),
-        },
-        Ok(Err(stop)) => return Err(stop),
+        Ok(result) => result?,
     };
-    Ok(crate::accounts::routing::authenticate(state, &key, Kind::Device).await?)
+    let open = decode_media(&bytes).map_err(|_| Fault::Invalid)?;
+    let stream = open.stream.ok_or(Fault::Invalid)?;
+    let device = crate::accounts::routing::authenticate(state, &open.key, Kind::Device).await?;
+    Ok((device, stream))
 }
 
 /// Next non-empty binary message. Text is `Invalid`; a close, a transport

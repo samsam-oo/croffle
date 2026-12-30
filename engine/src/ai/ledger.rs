@@ -482,12 +482,15 @@ impl Drop for Record {
             for column in counts {
                 insert = insert.bind(column);
             }
-            if let Err(error) = insert.execute(&pool).await {
-                tracing::warn!(
+            match insert.execute(&pool).await {
+                Ok(_) => {
+                    crate::rpc::changes::publish(&pool, croffle_proto::v1::RpcMethod::UsageGet)
+                }
+                Err(error) => tracing::warn!(
                     kind = kind.as_str(),
                     fault = Fault::from(error).code(),
                     "ai usage not recorded"
-                );
+                ),
             }
         });
     }

@@ -3,8 +3,10 @@ import { act, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { setLocale } from "../../i18n";
 import type { Bot, ChatEvent } from "../connection";
+import { changed } from "../connection/changes";
 import type { Sums } from "./api";
 import { UsagePage } from "./UsagePage";
 
@@ -244,6 +246,9 @@ describe("while it is open", () => {
 
     engine.reply = () => new Response(null, { status: 304 });
     await after(30_000);
+    expect(engine.requests).toHaveLength(3);
+    changed(KEY, [RpcMethod.USAGE_GET]);
+    await after(0);
     expect(engine.requests).toHaveLength(4);
     expect(engine.requests[3]?.etag).toBe('"2"');
     expect(total("New input")).toBe("7");
@@ -283,13 +288,14 @@ describe("while it is open", () => {
     expect(total("New input")).toBe("5");
   });
 
-  it("asks for the new day after midnight, without the old tag", async () => {
+  it("asks for the new day at local midnight, without periodic reads or the old tag", async () => {
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    vi.setSystemTime(midnight.getTime() - 1_000);
     engine.reply = tagged(answer(SOME), '"1"');
     await open();
     const to = engine.requests[0]?.query.get("to");
-    // Only the clock jumps, not a day of updates.
-    vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
-    await after(60_000);
+    await after(1_001);
     const last = engine.requests.at(-1);
     expect(last?.query.get("to")).not.toBe(to);
     const first = engine.requests.find(

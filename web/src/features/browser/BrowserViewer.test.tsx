@@ -14,7 +14,9 @@ import {
   EnvelopeSchema,
   ErrorSchema,
 } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMediaOpenSchema } from "../../generated/croffle/v1/rpc_pb";
 import { Input } from "../../ui";
+import { mediaUrl } from "../screen/media";
 import { offerDock } from "../screen/dock";
 import type { Place } from "../screen/useCorner";
 import { ViewerFrame } from "../screen/ViewerFrame";
@@ -34,7 +36,6 @@ import {
   type ZoomStep,
 } from "./input";
 import {
-  browserUrl,
   CONNECT_TIMEOUT_MS,
   MAX_MISSED,
   REPLY_TIMEOUT_MS,
@@ -344,12 +345,16 @@ afterEach(() => {
 describe("connection", () => {
   it("authenticates in the first frame, never in the URL", async () => {
     const { socket } = await open();
-    expect(socket.url).toBe("ws://localhost:3000/api/nodes/4/browser/7");
-    expect(socket.protocols).toBe("croffle.v1");
+    expect(socket.url).toBe("ws://localhost:3000/rpc/media");
+    expect(socket.protocols).toBe("croffle.media.v1");
     const [first] = socket.sent;
     if (!(first instanceof Uint8Array)) throw new Error("no frame");
-    const { payload } = fromBinary(EnvelopeSchema, first);
-    expect(payload.case === "authenticate" && payload.value.key).toBe(KEY);
+    const opening = fromBinary(RpcMediaOpenSchema, first);
+    expect(opening.key).toBe(KEY);
+    expect(opening.stream).toMatchObject({
+      case: "browser",
+      value: { bot: 7n, node: 4n },
+    });
     expect(screen.getByLabelText("Address")).toHaveValue("example.com");
     expect(screen.getByRole("status")).toHaveTextContent("View only");
   });
@@ -357,11 +362,11 @@ describe("connection", () => {
   it("reaches the default browser through no node", () => {
     render(<Host nodeId={null} />);
     const socket = lastSocket();
-    expect(socket.url).toBe("ws://localhost:3000/api/browser/7");
-    expect(socket.protocols).toBe("croffle.v1");
-    expect(
-      browserUrl(null, 7n, "https://engine.example.com:8443/app?x=1#pair=abc"),
-    ).toBe("wss://engine.example.com:8443/api/browser/7");
+    expect(socket.url).toBe("ws://localhost:3000/rpc/media");
+    expect(socket.protocols).toBe("croffle.media.v1");
+    expect(mediaUrl("https://engine.example.com:8443/app?x=1#pair=abc")).toBe(
+      "wss://engine.example.com:8443/rpc/media",
+    );
   });
 
   it("removes a locked page", async () => {
@@ -413,7 +418,7 @@ describe("connection", () => {
       await wait(60_000);
       expect(FakeSocket.instances).toHaveLength(1);
       fireEvent.click(button("Reconnect"));
-      expect(lastSocket().url).toBe("ws://localhost:3000/api/browser/7");
+      expect(lastSocket().url).toBe("ws://localhost:3000/rpc/media");
     },
   );
 
@@ -573,7 +578,18 @@ describe("connection", () => {
     const { socket, view } = await control();
     view.rerender(<Host botId={8} />);
     expect(socket.closed).toBe(true);
-    expect(lastSocket().url).toContain("/browser/8");
+    const next = lastSocket();
+    expect(next.url).toBe("ws://localhost:3000/rpc/media");
+    expect(next.protocols).toBe("croffle.media.v1");
+    act(() => {
+      next.onopen?.(new Event("open"));
+    });
+    const [opening] = next.sent;
+    if (!(opening instanceof Uint8Array)) throw new Error("no media opening");
+    expect(fromBinary(RpcMediaOpenSchema, opening)).toMatchObject({
+      key: KEY,
+      stream: { case: "browser", value: { bot: 8n, node: 4n } },
+    });
     expect(
       screen.queryByRole("button", { name: "Return control to Ada" }),
     ).not.toBeInTheDocument();

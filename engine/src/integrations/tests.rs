@@ -1,4 +1,4 @@
-//! Integrations end to end and offline: Settings over the real HTTP API, the
+//! Integrations end to end and offline: Settings over real typed RPC, the
 //! agent's `/mcp` calls through [`tools::execute`](crate::ai::tools::execute)
 //! under turns stored as the chat stores them, and a loopback
 //! [`composio::Composio`] that records every tool that ran and as whom. A
@@ -34,6 +34,9 @@ use crate::{Fault, ai};
 const CHILD: &str = "CROFFLE_TEST_INTEGRATIONS_CHILD";
 /// Longest run of a child process.
 const CHILD_WAIT: Duration = Duration::from_secs(180);
+
+/// A well-formed device key that has never been paired.
+const UNPAIRED_KEY: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 /// Keys of the mock's projects; never real ones.
 const HOME_KEY: &str = "offline-mock-home-project";
@@ -630,8 +633,7 @@ async fn sign_ins() {
     let second = engine.signed_in(home, None, Some("eve@home.example")).await;
     let ask = async |body: Value| {
         let key = &engine.other.key;
-        let path = "/api/integrations";
-        engine.request(key, "localhost", path, Some(&body)).await
+        engine.request(key, "localhost", Some(&body)).await
     };
     let poll = json!({"op": "poll", "attempt": second.attempt});
     assert_eq!(ask(poll).await, (200, failed));
@@ -939,8 +941,7 @@ async fn looked_up() {
     // On Auto a sign-in the user began on another device goes on there.
     let other = engine.other.key.as_str();
     let start = json!({"op": "start", "profile_id": home, "app": "gmail"});
-    let path = "/api/integrations";
-    let (status, started) = engine.request(other, "localhost", path, Some(&start)).await;
+    let (status, started) = engine.request(other, "localhost", Some(&start)).await;
     assert_eq!(status, 200, "{started}");
     let attempt = started["attempt"].as_str().expect("an attempt");
     let step = async |op: &str| {
@@ -1434,10 +1435,7 @@ async fn keys() {
 
     // A key is taken only from a paired device, and only when the provider
     // accepts it.
-    let path = "/api/integrations";
-    let (status, _) = engine
-        .request("not-a-device", "localhost", path, Some(&add))
-        .await;
+    let (status, _) = engine.request(UNPAIRED_KEY, "localhost", Some(&add)).await;
     assert_eq!(status, 401);
     engine.composio.refuse(HOME_KEY);
     assert_eq!(engine.refused(add.clone()).await, 400);
@@ -1533,7 +1531,7 @@ async fn plain_http() {
     });
     let other_scheme = LAN_ORIGIN.replacen("http:", "https:", 1);
     for (key, origin, expected) in [
-        ("not-a-device", LAN_ORIGIN, 401),
+        (UNPAIRED_KEY, LAN_ORIGIN, 401),
         (key, "http://evil.example.com", 403),
         (key, other_scheme.as_str(), 403),
     ] {

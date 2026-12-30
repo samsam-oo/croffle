@@ -1,3 +1,24 @@
+# Web app
+
+**Coordinated 1.0.3 switch, owner-directed 2026-12-31:** update engine,
+served web assets and installed macOS/Windows/iOS/Android apps together.
+There is **no 1.0.2 compatibility, paired REST or `/ws` fallback**.
+The shared `/rpc` connection carries named protobuf methods, typed
+send/decision/file calls and the main resumable log; `/rpc/media` opens
+bounded screen/browser/screenshot streams. See the
+[active inventory](../docs/rpc.md), proposed
+[ADR 0376](../docs/adr/0376-coordinated-app-rpc-cutover.md) and
+[upgrade guide](../README.md#app-103-coordinated-upgrade). Reload open tabs
+after the matching deployment. Retained pairing, pre-auth versions,
+health, peer exchanges, external OAuth/MCP/webhooks, checked assets and
+`/node` keep their existing protocols.
+
+Older paired endpoint-shaped references below describe retired interfaces
+and domain body shapes, not active URLs or HTTP Bearer/JSON instructions.
+Production adapters select `RpcMethod`, never a path/verb. Development
+preview/test fixtures must not create a production REST fallback or hide
+real transport errors. No integrated or real-device checks are claimed here.
+
 To work on the app against a real engine, run `pnpm dev` from the
 repository root: it starts the database and the engine in Docker and
 this Vite server on the host, on `0.0.0.0:5173` for a trusted LAN (see
@@ -25,7 +46,8 @@ pair the first device. Each link works once: keep it out of chat,
 screenshots and logs. Request friendship separately by exact username.
 Use the [database upgrade](../README.md#upgrade-and-operation)
 first for a pre-existing development volume. If member setup is
-unavailable, check the engine role's `CREATEDB` privilege there.
+unavailable, check runtime-role provisioning and pending offline imports;
+new workspaces no longer need `CREATEDB`.
 A pairing change replaces the
 stored key for that origin; device preferences such as the theme can
 survive it. Never identify a workspace by a bot, device or session number.
@@ -102,17 +124,18 @@ starts off. Switch on **Enable federation** and enter **Public domain**
 (lowercase, no scheme, path or port). The unpinned domain can be edited
 while disabled; first activation pins it permanently. Open **Domain
 access** to edit **Allowed domains** and **Blocked domains**. **Apply
-policy** appears only for unsaved changes. The paired app reads
-`/api/federation` for its own enabled domain; only managers see domain
-lists or can post settings. See
+policy** appears only for unsaved changes. The paired app invokes
+`FederationGet` for its own enabled domain; only managers see domain
+lists or can change settings through `FederationChange`. See
 [deployment and policy](../README.md#hosting-a-shared-room).
 
-`GET` and `POST /api/accounts` cover the current profile, pairing and
-membership; `/api/social` covers contacts, bot sharing and opening or
-adding to a shared chat. The app talks only to its own engine.
+`AccountsGet`/`AccountsChange` cover the current profile and membership;
+`SocialGet`/`SocialChange` cover contacts, bot sharing and opening or
+adding to a shared chat. Pairing remains `POST /api/pair`. The app talks
+only to its own engine.
 [Shared rooms](../README.md#shared-rooms) appear in Chats at
-`/chats/shared/<room ID>` and use `/api/people` for messages and private
-decisions. `local: true` identifies chats with friends, including
+`/chats/shared/<room ID>` and use `PeopleGet`/`PeopleChange` for messages
+and private decisions. `local: true` identifies chats with friends, including
 federated ones; it doesn't mean the audience is on one server.
 **Join room** in the **Add friend** dialog (`/chats/people/join`) is for
 legacy invitations.
@@ -573,10 +596,12 @@ asks for reduced motion. Chat history and reopened chats do not replay the
 arrival of their messages.
 
 Settings → **Usage** (`src/features/usage/`,
-[ADR 0357](../docs/adr/0357-a-usage-page.md), proposed) reads `GET /api/usage`
-for days in the device's time zone: when shown, 1.5 seconds after an
-`assistant`, `ai_failed` or `ai_cancelled` event, and every 30 seconds with
-`If-None-Match`, only while visible. In the design preview, `?usage=empty`,
+[ADR 0357](../docs/adr/0357-a-usage-page.md), proposed) uses `UsageGet`
+for days in the device's time zone. Domain filters are a `RpcValue`
+record of query names to strings, and conditional reads use RPC `etag`,
+not HTTP `If-None-Match`. Resource invalidation and reconnect
+resynchronization refresh live views; the old REST polling contract is
+not an active API. In the design preview, `?usage=empty`,
 `failed` or `stale` shows those states.
 
 Design preview (dev only, fixture data, no engine): open `/#design-preview`

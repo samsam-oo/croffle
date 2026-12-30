@@ -1,6 +1,11 @@
 # 0375 — Typed RPC and retirement of the app REST API
 
 - Status: proposed
+- Phase 2 rollout amended by [0376](0376-coordinated-app-rpc-cutover.md):
+  owner-directed 2026-12-31 coordinated engine/web/native 1.0.3 switch, no
+  1.0.2 compatibility. This record's phase 1 implementation, route snapshot
+  and then-open questions remain historical, not the active inventory.
+  See [current methods and retained protocols](../rpc.md).
 - Date: 2026-12-31
 - Deciders: project owner (protocol details pending review)
 - Owner direction, 2026-12-31: “모든 통신을 rpc 기반으로 변경 (rest api 제거, 실시간 및 안정성 확보)” — move communication to RPC, remove the REST API, and provide real-time updates and reliability.
@@ -491,7 +496,7 @@ migrated web calls have no REST fallback.
 
 This lists the implementation slice, not evidence of passing checks or
 real-device operation. Verification commands and required cases are in
-[quality.md](../quality.md#app-rpc-phase-1); no check result is asserted here.
+[quality.md](../quality.md#app-rpc-coordinated-103-cutover); no check result is asserted here.
 The native Rust and standalone-node bootstrap callers above are inventoried,
 not converted in phase 1. No visual design is changed by this proposal.
 

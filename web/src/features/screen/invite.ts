@@ -5,6 +5,7 @@
  * so it stays out of shell history and the process list.
  */
 import type { PlainKey } from "../../i18n";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   RequestError,
   invalid,
@@ -124,7 +125,7 @@ export function inviteLink(origin: string, token: string): string {
  */
 export async function issueInvite(key: string): Promise<string> {
   const token = text(
-    record(await request("POST", "/api/nodes/pair", key, {}))["token"],
+    record(await request(RpcMethod.NODE_INVITE, key, {}))["token"],
   );
   if (!/^[0-9a-f]{64}$/.test(token)) {
     throw invalid();

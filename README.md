@@ -17,10 +17,20 @@ workspaces offline](#upgrade-and-operation) before starting the new engine.
 Below, “all paired devices” means those of one account, not every user on
 the engine.
 
-The [phase 1 RPC foundation](docs/adr/0375-typed-rpc-and-rest-retirement.md)
-moves web chat/room read marks and chat files to `/rpc`. The main live log
-still uses `/ws`, and REST routes remain; this is not the completed REST
-retirement. Update the engine and web client together.
+**Coordinated 1.0.3 upgrade (owner decision, 2026-12-31):** update the
+engine, served web client and installed macOS, Windows, iOS and Android apps
+together. There is **no 1.0.2 compatibility or fallback**: paired app REST
+and `/ws` are retired in favor of `/rpc` and `/rpc/media`.
+[Upgrade instructions](#app-103-coordinated-upgrade) and the
+[active RPC inventory](docs/rpc.md) list retained bootstrap/external
+protocols and verification limits. This is not a published-release claim.
+
+**Transport reference amendment:** endpoint-shaped paired API examples in
+the feature reference below describe retired interfaces and their domain
+body shapes, not active HTTP routes. Use the inventory's named RPC methods;
+HTTP Bearer/JSON/header instructions for those retired routes no longer
+apply. Pairing and the explicitly retained HTTP protocols are unchanged.
+Earlier ADRs preserve their original transport history.
 
 **Before upgrading:** New and existing bots now default to **Auto** for
 all ten approvals and **Manage Croffle** on. Saved settings still win
@@ -828,8 +838,9 @@ Compose stack above.
   project. It needs no setup; see
   [Browser in `pnpm dev`](#browser-in-pnpm-dev).
 - **Web.** Vite on the host on `0.0.0.0:5173` with hot module
-  replacement. Vite forwards `/api`, `/ws`, `/node`, and `/healthz` to
-  the engine on `127.0.0.1:3000`, so the app talks to the real engine at
+  replacement. Vite forwards `/api`, `/rpc` (including `/rpc/media`),
+  `/node`, and `/healthz` to the engine on `127.0.0.1:3000`, so the app
+  talks to the real engine at
   `http://127.0.0.1:5173` or, from another device on a trusted LAN,
   `http://<LAN_IP>:5173`.
 
@@ -1059,6 +1070,41 @@ data. Suspension blocks access without deleting the account; after
 reinstatement reload the app. Closed shared chats stay closed.
 
 #### Upgrade and operation
+
+##### App 1.0.3 coordinated upgrade
+
+On **2026-12-31**, the owner directed a single engine/web/native switch
+with **no 1.0.2 compatibility**. Update the engine and its built web assets
+together with installed **macOS, Windows, iOS and Android 1.0.3 apps**.
+Native Rust node/device management and MCP OAuth callers must be rebuilt;
+loading a new page in an old shell is not a substitute. Reload open web
+tabs after deploying the matching engine/assets; preserve unsent text
+privately first. Do not rely on an old tab or app continuing through the
+switch. There is no paired REST, `/ws`, hidden HTTP bridge or downgrade
+fallback, and do not retry an uncertain write just because its answer was
+lost.
+
+Keep the existing backup/offline workspace migration procedure below.
+This transport change does not revoke pairings, broaden grants, replace
+OS key storage, change local-node consent or authorize new UI. Review
+the independent [live MCP Login permission amendment](docs/adr/0387-live-mcp-logins-follow-permission.md):
+a granted fresh unambiguous exact-origin live Login does not itself ask;
+MCP tools on Manual and effective Ask items still ask. Saved-item defaults,
+origin/grant/revocation checks and masking stay unchanged.
+
+Pairing `POST /api/pair`, pre-auth `GET /api/app-versions`, health,
+peer exchanges, external OAuth/MCP/webhooks, checked documents/assets and
+outbound `/node` remain their existing protocols. Standalone node
+pairing and `/node` do not require an app-protocol conversion; other
+features' required node/browser upgrades still apply. Keeping version
+discovery is not a promise that an old app can connect, nor a claim that a
+minimum-version guard enforces this coordinated switch.
+
+The [inventory](docs/rpc.md) and proposed
+[ADR 0376](docs/adr/0376-coordinated-app-rpc-cutover.md) describe the contract,
+not a successful deployment or published release. Integrated checks,
+complete native/web workflows, real devices, macOS/Windows, providers and
+public/proxy/adverse-network scenarios remain unverified here.
 
 Use one engine process and a dedicated PostgreSQL cluster. Trust the
 operator and the people you invite: separate workspaces do **not** isolate
@@ -2722,12 +2768,14 @@ It sends a public-revision placeholder; the engine resolves it at execution.
 base64, URL encoding, `Bearer`, `user:pass` and Basic authentication.
 
 **Command grants currently use the paired API, not a new Settings control.**
-Use a trusted API client with your paired device's Bearer key, the normal
-Origin rules, JSON and preferably HTTPS. Never run this setup through a bot
-or put real values in chat, terminal history, scripts or logs.
+Use a trusted client implementing authenticated binary `/rpc` and
+`RpcValue`, preferably over HTTPS/WSS. Vault still requires HTTPS or an
+ingress-admitted local client. Do not send a Bearer HTTP request to a
+retired route. Never run this setup through a bot or put real values in
+chat, terminal history, scripts or logs.
 
-1. `GET /api/vault` for the current `epoch` and saved metadata.
-2. `POST /api/vault` with `op:"save_item"`, that epoch and a complete item.
+1. Invoke `VaultGet` for the current `epoch` and saved metadata.
+2. Invoke `VaultChange` with `op:"save_item"`, that epoch and a complete item.
    This example uses fabricated IDs and a value placeholder; enter the real
    value privately in the trusted client, never send the example as a key:
 
@@ -4986,8 +5034,9 @@ the app. To expose nothing but the exchange, set up your own proxy instead:
    Keep the engine port private. Allow outbound DNS and HTTPS to peers.
 2. At that domain forward **only `POST /api/federation/exchange`** from
    the public internet. Deny other methods and paths, including
-   `/api/federation`, the app, pairing, `/ws` and `/node`. Don't redirect
-   the exchange. Preserve `Host` and the exact request body. Use the
+   paired app access, the app, pairing, `/rpc`, `/rpc/media` and `/node`.
+   Don't redirect the exchange. Preserve `Host` and the exact request body.
+   Use the
    [trusted proxy headers](deploy/caddy/engine-proxy.caddyfile): overwrite
    the proxy key, forwarded client IP and scheme at the TLS terminator.
    Don't log headers or bodies. Keep the app on a separate private route.

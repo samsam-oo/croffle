@@ -226,6 +226,14 @@ async fn apply(
         validate(peer)?;
     }
 
+    let recipients: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT u.id, u.role IN ('owner', 'admin') FROM croffle.users u \
+         WHERE u.provisioned AND NOT u.suspended AND (u.role IN ('owner', 'admin') \
+           OR EXISTS (SELECT FROM croffle.social_links l WHERE l.me = u.id))",
+    )
+    .fetch_all(&mut **tx.control())
+    .await?;
+
     // First activation pins the identity in the same write. From then on only
     // an editor that knows the current name can replace it. Repeating a change
     // whose answer was lost is not a second one.
@@ -262,7 +270,18 @@ async fn apply(
     .bind(&settings.allowed)
     .execute(&mut **tx.control())
     .await?;
-    Ok(tx.commit().await?)
+    tx.commit().await?;
+    for (participant, manager) in recipients {
+        if manager {
+            state
+                .accounts
+                .changed(&participant, croffle_proto::v1::RpcMethod::FederationGet);
+        }
+        state
+            .accounts
+            .changed(&participant, croffle_proto::v1::RpcMethod::SocialGet);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

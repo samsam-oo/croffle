@@ -92,13 +92,13 @@ fn a_record_belongs_to_one_engine_and_is_not_brought_back() {
 #[cfg(unix)]
 mod running {
     use std::fs;
-    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
     use std::net::{Ipv4Addr, TcpListener, TcpStream};
     use std::os::unix::fs::symlink;
     use std::sync::{Mutex as Lock, MutexGuard, PoisonError};
     use std::thread;
     use std::time::Duration;
 
+    use croffle_proto::v1::{RpcMethod, RpcReply};
     use serde_json::{Value, json};
     use tauri::async_runtime::block_on;
     use tokio::time::timeout;
@@ -131,7 +131,7 @@ cat >/dev/null
         bot_ids: Option<Vec<i64>>,
         /// Another device changes the grant just before the next write.
         before_grant: Option<Setup>,
-        /// An older engine rejects the new conditional field.
+        /// The engine rejects a conditional grant; it must not be retried.
         legacy_grants: bool,
         /// Whether the node is linked; it then offers only files.
         online: bool,
@@ -147,18 +147,21 @@ cat >/dev/null
     impl World {
         /// Unlike a real engine, adds the node with the invitation already:
         /// the script cannot redeem it. The token ends in the node's ID.
-        fn answer(&mut self, line: &str, body: &str) -> (u16, Value) {
-            if line.starts_with("POST") {
-                self.changes.push(format!("{line} {body}"));
+        fn answer(&mut self, method: RpcMethod, target: i64, body: &str) -> (u32, Value) {
+            if matches!(
+                method,
+                RpcMethod::LinkedNodeInvite | RpcMethod::NodeSetScopes | RpcMethod::DeviceRevoke
+            ) {
+                self.changes.push(format!("{method:?} {target} {body}"));
             }
-            match line {
-                "GET /api/nodes/linked" => {
+            match method {
+                RpcMethod::LinkedNodeGet => {
                     (200, json!({"device_id": self.device, "node_id": self.node}))
                 }
-                "POST /api/nodes/linked" if self.node.is_some() => {
+                RpcMethod::LinkedNodeInvite if self.node.is_some() => {
                     (409, json!({"error": "conflict"}))
                 }
-                "POST /api/nodes/linked" => {
+                RpcMethod::LinkedNodeInvite => {
                     self.added += 1;
                     let id = 100 + self.added;
                     self.node = Some(id);
@@ -166,14 +169,14 @@ cat >/dev/null
                     self.bot_ids = None;
                     (200, json!({"token": format!("{id:064}")}))
                 }
-                "GET /api/bots" => (
+                RpcMethod::BotsList => (
                     200,
                     json!([
                         {"id": 1, "name": "One", "session_id": 1},
                         {"id": 2, "name": "Two", "session_id": 2},
                     ]),
                 ),
-                "GET /api/nodes" => {
+                RpcMethod::NodesList => {
                     if let Some(origin) = self.breaks.take() {
                         break_store(&origin);
                     }
@@ -188,7 +191,8 @@ cat >/dev/null
                         .collect();
                     (200, json!(nodes))
                 }
-                _ if line.ends_with("/scopes") => {
+                RpcMethod::NodeSetScopes => {
+                    assert_eq!(Some(target), self.node);
                     let body: Value = serde_json::from_str(body).expect("grant");
                     if let Some(other) = self.before_grant.take() {
                         self.scopes = other.scopes;
@@ -211,7 +215,8 @@ cat >/dev/null
                     self.bot_ids = serde_json::from_value(body["bot_ids"].clone()).expect("bots");
                     (200, json!({}))
                 }
-                _ if line.ends_with("/revoke") => {
+                RpcMethod::DeviceRevoke => {
+                    assert_eq!(Some(target), self.node);
                     self.node = None;
                     (200, json!({}))
                 }
@@ -228,43 +233,27 @@ cat >/dev/null
         mock.expect("mock").set_error(error);
     }
 
-    fn serve(mut stream: TcpStream, world: &Lock<World>) {
-        let mut reader = BufReader::new(stream.try_clone().expect("stream"));
-        let mut line = String::new();
-        // Opened by a request that was dropped before it was sent.
-        if !reader.read_line(&mut line).is_ok_and(|read| read > 0) {
-            return;
-        }
-        let mut length = 0;
-        loop {
-            let mut header = String::new();
-            reader.read_line(&mut header).expect("header");
-            let header = header.trim_end().to_ascii_lowercase();
-            if header.is_empty() {
-                break;
-            }
-            if let Some(value) = header.strip_prefix("content-length:") {
-                length = value.trim().parse().expect("length");
-            }
-        }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).expect("body");
-        let body = String::from_utf8(body).expect("text");
-        let request = line.rsplit_once(' ').expect("request").0;
-        let (status, answer) = {
+    fn serve(stream: TcpStream, world: &Lock<World>) {
+        crate::rpc::testing::serve(stream, |request| {
+            assert_eq!(request.key, "ab".repeat(32));
+            assert_eq!(request.meta.scopes, ALL);
+            assert_eq!(request.meta.port, 0);
+            assert!(request.meta.cookie.is_empty());
+            let method = RpcMethod::try_from(request.meta.method).expect("method");
+            let body = String::from_utf8(request.body).expect("JSON domain value");
             let mut world = lock(world);
             if world.offline {
-                return;
+                return None;
             }
-            world.answer(request, &body)
-        };
-        let answer = answer.to_string();
-        // The app may have hung up.
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {status} \r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
-            answer.len()
-        );
+            let (status, body) = world.answer(method, request.meta.target, &body);
+            Some((
+                RpcReply {
+                    status,
+                    ..Default::default()
+                },
+                body.to_string().into_bytes(),
+            ))
+        });
     }
 
     fn lock(world: &Lock<World>) -> MutexGuard<'_, World> {
@@ -854,7 +843,7 @@ cat >/dev/null
         assert_eq!(fixture.start(&shown, setup()), Ok(()));
         fixture.wait("ready");
         assert_eq!(fixture.world().node, Some(102));
-        assert!(fixture.world().changes[changes].starts_with("POST /api/devices/101/revoke"));
+        assert!(fixture.world().changes[changes].starts_with("DeviceRevoke 101 "));
     }
 
     #[test]

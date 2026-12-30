@@ -2,7 +2,7 @@
 # Format: <valid|malformed|noncanonical|invalid> <name> <lowercase hex>
 # Valid entries must encode and decode byte-for-byte. Noncanonical entries
 # may parse but must be rejected by the canonical transport codec. Invalid
-# entries have canonical bytes but break reused Authenticate/Event/Error rules.
+# entries have canonical bytes but break stateless frame or payload rules.
 
 valid authenticate 1a060a0430306666
 valid ready 22020805
@@ -29,6 +29,15 @@ valid files 08059201440a1b0a096e6f7465732e747874120a746578742f706c61696e18042001
 valid download 08061088279a010908ac02100118808003
 valid data 0806a2010e08808003108480031a0400ff0180
 valid max-id-offset 08ffffffff0f10a0fe0a9a011608ffffffffffffffff7f10ffffffff0f18ffffffff0f
+valid subscribe-recent 080110882742021001
+valid subscribed-snapshot 0801520c08ae021207080510ae022001
+valid invoke 0807108827aa01020807
+valid invoke-body 0807108827aa01080808480252020801
+valid invoke-credited 0807108827aa0106080948818003
+valid reply 0807b2010908c801300242020801
+valid send-chat 0808108827ba0106080212026869
+valid decide 0809108827c2010408031001
+valid changed 0801ca01040a02070f
 malformed truncated-payload 1a020a
 malformed invalid-wire-type 2f
 malformed unterminated-varint 0880
@@ -40,7 +49,7 @@ noncanonical duplicate-id 080208026200
 noncanonical duplicate-payload 62003200
 noncanonical padded-id 0882006200
 noncanonical explicit-default 08002a00
-noncanonical unknown-frame-field 2a00a80101
+noncanonical unknown-frame-field 2a00d00101
 noncanonical unknown-nested-field 080732020801
 noncanonical bool-two 08041088276a023002
 noncanonical uint32-overflow 0881808080106200
@@ -51,3 +60,12 @@ invalid event-zero-cursor 08014a081204757365723809
 invalid event-zero-actor 08014a0908ad02120475736572
 invalid event-image-count 08014a1208ad021209617373697374616e7438094801
 invalid error-code 08073a0a0a0842616420436f6465
+invalid authenticate-resume 1a080a04303066661001
+invalid ready-zero-device 2200
+invalid request-zero-id 108827aa01020807
+invalid request-zero-timeout 0807aa01020807
+invalid reply-timeout 08071001b2010308c801
+invalid invoke-unknown-method 0807108827aa0102086c
+invalid invoke-short-inline 0807108827aa010408084802
+invalid reply-short-data 0807b2010508c8013002
+invalid changed-duplicate 0801ca01040a020707

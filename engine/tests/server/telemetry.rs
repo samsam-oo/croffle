@@ -9,8 +9,8 @@ use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
+use crate::support::log::Client as Ws;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -24,19 +24,10 @@ use croffle_engine::events::Events;
 use croffle_engine::http::{AppState, router};
 use croffle_engine::ingress::IngressPolicy;
 use croffle_engine::outbound;
-use croffle_engine::socket::PROTOCOL;
 use croffle_engine::telemetry::{MAX_REPORTS_PER_MINUTE, REPORT_URL, Telemetry};
+use croffle_proto::v1;
 use croffle_proto::v1::envelope::Payload;
-use croffle_proto::v1::{self, Envelope};
-use croffle_proto::{decode_envelope, encode_envelope};
 use futures_util::future::join_all;
-use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 use crate::support::{RawResponse, TestDb, TestServer, request, request_with_body};
 
@@ -48,11 +39,6 @@ const ON: &str = r#"{"enabled":true,"asked":true,"configured":true}"#;
 const OFF: &str = r#"{"enabled":false,"asked":true,"configured":true}"#;
 const SENT: &str = r#"{"sent":true}"#;
 const DROPPED: &str = r#"{"sent":false}"#;
-/// Longest wait for one WebSocket frame.
-const WAIT: Duration = Duration::from_secs(15);
-
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
-
 #[derive(Clone)]
 struct Received {
     reports: Arc<Mutex<Vec<(HeaderMap, Bytes)>>>,
@@ -301,53 +287,16 @@ async fn stored(pool: &PgPool) -> Option<(String, Option<i64>)> {
         .expect("read the telemetry setting")
 }
 
-/// A live `/ws` session before the first telemetry answer.
+/// A live RPC subscription before the first telemetry answer.
 async fn watch(addr: SocketAddr, key: &str) -> Ws {
-    let mut request = format!("ws://{addr}/ws")
-        .into_client_request()
-        .expect("valid client request");
-    request
-        .headers_mut()
-        .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(PROTOCOL));
-    let (mut ws, _) = connect_async(request).await.expect("upgrade accepted");
-    let authenticate = Envelope {
-        payload: Some(Payload::Authenticate(v1::Authenticate {
-            key: key.to_owned(),
-            cursor: 0,
-        })),
-    };
-    ws.send(Message::Binary(
-        encode_envelope(&authenticate)
-            .expect("valid envelope")
-            .into(),
-    ))
-    .await
-    .expect("send the key");
-    match next(&mut ws).await {
-        Payload::Ready(ready) => assert_eq!(ready.cursor, 0),
-        other => panic!("expected Ready without replay: {other:?}"),
-    }
+    let (ws, replay, ready) = Ws::connect(addr, key, 0).await;
+    assert!(replay.is_empty());
+    assert_eq!(ready.cursor, 0);
     ws
 }
 
 async fn next(ws: &mut Ws) -> Payload {
-    loop {
-        let message = tokio::time::timeout(WAIT, ws.next())
-            .await
-            .expect("frame arrives in time")
-            .expect("connection open")
-            .expect("readable frame");
-        match message {
-            Message::Binary(bytes) => {
-                return decode_envelope(&bytes)
-                    .expect("engine sends valid envelopes")
-                    .payload
-                    .expect("payload set");
-            }
-            Message::Ping(_) | Message::Pong(_) => {}
-            other => panic!("expected a binary frame, got {other:?}"),
-        }
-    }
+    ws.next().await
 }
 
 /// The next live event, with its cursor and time cleared.
@@ -551,7 +500,7 @@ async fn every_device_sees_an_answer_live_without_its_value() {
         );
     }
 
-    ws.close(None).await.expect("close handshake");
+    ws.close().await;
     engine.finish().await;
 }
 
@@ -578,7 +527,7 @@ async fn only_the_allowlisted_document_leaves_the_engine() {
             .await
             .assert_json(400, r#"{"error":"invalid"}"#);
     }
-    let plain = request_with_body(
+    let plain = crate::support::raw_request_with_body(
         engine.addr(),
         "POST",
         "/api/telemetry/report",
@@ -586,7 +535,7 @@ async fn only_the_allowlisted_document_leaves_the_engine() {
         OPEN,
     )
     .await;
-    assert_eq!(plain.status, 415, "{plain:?}");
+    assert_eq!(plain.status, 404, "{plain:?}");
     for body in [
         r#"{"enabled":true,"asked":false}"#,
         r#"{"enabled":"yes"}"#,
@@ -698,14 +647,15 @@ async fn routes_need_an_active_device() {
         .await
         .assert_json(code, body(code));
     }
-    let queried = request(
+    // Telemetry has no HTTP endpoint, including the former query-key shape.
+    crate::support::raw_request(
         engine.addr(),
         "GET",
         "/api/telemetry?key=x",
         &[&bearer(&key)],
     )
-    .await;
-    assert_eq!(queried.status, 400, "{queried:?}");
+    .await
+    .assert_json(404, r#"{"error":"not_found"}"#);
 
     status(engine.addr(), &key).await.assert_json(200, UNASKED);
     assert_eq!(collector.calls(), 0);

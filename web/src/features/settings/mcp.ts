@@ -1,14 +1,15 @@
 /**
- * MCP server routes of the engine's JSON API (`/api/mcp`): the registered
+ * MCP server RPC methods of the engine: the registered
  * servers, whether the engine or a paired node calls each one, and which
  * bots may use them. Same request rules as the rest of the app
  * (connection/http.ts). An endpoint URL is never a secret: it carries no
  * user, query, or fragment. Neither is a command a node runs instead, which
  * every paired device can read. A server the engine calls may also be signed in
- * to with OAuth (`/api/mcp/oauth`); the engine keeps those tokens itself and
+ * to with OAuth (McpOauthGet/Change); the engine keeps those tokens itself and
  * no reply ever carries one.
  */
 import type { PlainKey } from "../../i18n";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   RequestError,
   flag,
@@ -91,7 +92,7 @@ interface CommandServer extends Registration {
 
 /**
  * One registered MCP server, reached at a URL or by a command; only its ID
- * never changes. Its optional sign-in (`/api/mcp/oauth`) is separate from the
+ * never changes. Its optional OAuth sign-in is separate from the
  * registration and ends when its target or caller changes.
  */
 export type McpServer = UrlServer | CommandServer;
@@ -299,7 +300,7 @@ export function commandText({ command, args }: StdioCommand): string {
 
 /** `GET /api/mcp`: every registered server, in registration order. */
 export async function getServers(key: string): Promise<McpServer[]> {
-  return servers(await request("GET", "/api/mcp", key));
+  return servers(await request(RpcMethod.MCP_GET, key));
 }
 
 /** How a request says what a server is reached at, and who calls it. */
@@ -325,7 +326,7 @@ export async function addServer(
   nodeId?: number,
 ): Promise<McpServer[]> {
   return servers(
-    await request("POST", "/api/mcp", key, {
+    await request(RpcMethod.MCP_CHANGE, key, {
       op: "add",
       name,
       ...connection(target, nodeId),
@@ -341,7 +342,7 @@ export async function assignServer(
   botIds: Access,
 ): Promise<McpServer[]> {
   return servers(
-    await request("POST", "/api/mcp", key, {
+    await request(RpcMethod.MCP_CHANGE, key, {
       op: "assign",
       id: serverId,
       bot_ids: botIds,
@@ -362,7 +363,7 @@ export async function updateServer(
   nodeId: number | undefined,
 ): Promise<McpServer[]> {
   const updated = servers(
-    await request("POST", "/api/mcp", key, {
+    await request(RpcMethod.MCP_CHANGE, key, {
       op: "update",
       id: server.id,
       name,
@@ -379,7 +380,7 @@ export async function removeServer(
   serverId: string,
 ): Promise<McpServer[]> {
   const left = servers(
-    await request("POST", "/api/mcp", key, { op: "remove", id: serverId }),
+    await request(RpcMethod.MCP_CHANGE, key, { op: "remove", id: serverId }),
   );
   await cancelNativeMcp(serverId);
   return left;
@@ -494,13 +495,13 @@ function done(value: Json): void {
 
 /** `GET /api/mcp/oauth`: every registered server's sign-in. */
 export async function getSignIns(key: string): Promise<OauthState> {
-  return oauthState(await request("GET", "/api/mcp/oauth", key));
+  return oauthState(await request(RpcMethod.MCP_OAUTH_GET, key));
 }
 
 /**
  * Starts signing in to a server; a sign-in already running for it ends.
- * The engine sets this browser's one-time sign-in cookie with the answer
- * (a same-origin request, so the browser keeps it), and the provider's page
+ * The RPC handshake binds this browser's HttpOnly sign-in proof; no cookie
+ * is exposed to this caller. The provider's page
  * must open in this same browser. Empty `clientId` lets the engine register
  * itself with the provider; empty `scope` asks for the provider's default.
  */
@@ -514,7 +515,7 @@ export async function startSignIn(
   if (clientId !== "") body["client_id"] = clientId;
   if (scope !== "") body["scope"] = scope;
   const url = webUrl(
-    record(await request("POST", "/api/mcp/oauth", key, body))["url"],
+    record(await request(RpcMethod.MCP_OAUTH_CHANGE, key, body))["url"],
   );
   return { url: url.href, host: url.host };
 }
@@ -553,7 +554,7 @@ export async function cancelSignIn(
   serverId: string,
 ): Promise<void> {
   const [answer] = await Promise.all([
-    request("POST", "/api/mcp/oauth", key, { op: "cancel", id: serverId }),
+    request(RpcMethod.MCP_OAUTH_CHANGE, key, { op: "cancel", id: serverId }),
     cancelNativeMcp(serverId),
   ]);
   done(answer);
@@ -565,7 +566,7 @@ export async function disconnectSignIn(
   serverId: string,
 ): Promise<void> {
   done(
-    await request("POST", "/api/mcp/oauth", key, {
+    await request(RpcMethod.MCP_OAUTH_CHANGE, key, {
       op: "disconnect",
       id: serverId,
     }),

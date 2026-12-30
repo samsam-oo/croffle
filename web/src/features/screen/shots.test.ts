@@ -2,7 +2,7 @@ import { fromBinary } from "@bufbuild/protobuf";
 import { act, fireEvent, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { EnvelopeSchema } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMediaOpenSchema } from "../../generated/croffle/v1/rpc_pb";
 import { FakeSocket, PNG, stubScreenshots } from "../../test/socket";
 import type { Engine } from "../connection";
 import {
@@ -76,23 +76,20 @@ function show(state: DocumentVisibilityState) {
 beforeEach(stubScreenshots);
 
 describe("useScreenshots", () => {
-  it("authenticates in the first frame and shows each picture under its event", async () => {
-    const chat = open();
+  it("opens an exact int64 chat target and shows each picture under its event", async () => {
+    const sessionId = 9_007_199_254_740_993n;
+    const chat = open({}, sessionId);
     const socket = FakeSocket.latest();
-    expect(socket.url).toBe(
-      `ws://${window.location.host}/api/sessions/11/screenshots`,
-    );
-    expect(socket.protocols).toBe("croffle.v1");
+    expect(socket.url).toBe(`ws://${window.location.host}/rpc/media`);
+    expect(socket.protocols).toBe("croffle.media.v1");
     expect(socket.binaryType).toBe("arraybuffer");
     socket.ready();
     expect(
       socket.sent.map((data) =>
-        typeof data === "string"
-          ? data
-          : fromBinary(EnvelopeSchema, data).payload,
+        typeof data === "string" ? data : fromBinary(RpcMediaOpenSchema, data),
       ),
     ).toMatchObject([
-      { case: "authenticate", value: { key: KEY, cursor: 0n } },
+      { key: KEY, stream: { case: "screenshots", value: sessionId } },
     ]);
 
     socket.picture(21, 1, JPEG);

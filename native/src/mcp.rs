@@ -16,9 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use reqwest::header::{CONTENT_TYPE, COOKIE, HeaderMap, HeaderValue, SET_COOKIE};
-use reqwest::redirect::Policy;
-use reqwest::{Client, Response, StatusCode};
+use croffle_proto::v1::{RpcInvoke, RpcMethod};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -51,9 +49,6 @@ const REFUSALS: [&str; 7] = [
     "not_found",
 ];
 
-/// Names the port of [`Callback`] to the engine, which sends the browser to
-/// no other address of this device.
-const PORT_HEADER: &str = "x-croffle-mcp-port";
 /// Name prefix of the cookie that binds a sign-in to its browser, here to
 /// the app; the server ID follows.
 const COOKIE_PREFIX: &str = "croffle_mcp_oauth_";
@@ -72,7 +67,7 @@ const LIFETIME: Duration = Duration::from_secs(600);
 /// the user approves with it.
 pub struct Request {
     id: String,
-    path: &'static str,
+    method: RpcMethod,
     body: Vec<u8>,
 }
 
@@ -94,14 +89,14 @@ impl Request {
         if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return None;
         }
-        let (path, body) = match (fields.approval_id, fields.client_id, fields.scope) {
+        let (method, body) = match (fields.approval_id, fields.client_id, fields.scope) {
             (Some(approval), None, None) => {
                 let approval = approval
                     .parse::<i64>()
                     .ok()
                     .filter(|number| *number > 0 && number.to_string() == approval)?;
                 let body = json!({"action": "approve", "approval_id": approval, "values": {}});
-                ("/api/manage", body)
+                (RpcMethod::Manage, body)
             }
             (Some(_), _, _) => return None,
             (None, client_id, scope) => {
@@ -111,11 +106,11 @@ impl Request {
                         body[name] = value.into();
                     }
                 }
-                ("/api/mcp/oauth", body)
+                (RpcMethod::McpOauthChange, body)
             }
         };
         let body = body.to_string().into_bytes();
-        (body.len() <= MAX_REQUEST_BYTES).then_some(Self { id, path, body })
+        (body.len() <= MAX_REQUEST_BYTES).then_some(Self { id, method, body })
     }
 
     /// The registered MCP server to sign in to.
@@ -200,7 +195,7 @@ impl SignIn {
         F: Future<Output = bool>,
     {
         let callback = Callback::bind().await.map_err(|_| UNAVAILABLE)?;
-        let engine = Engine::new(&session, key, callback.port()).ok_or(UNAVAILABLE)?;
+        let engine = Engine::new(&session, key, callback.port());
         let redirect_uri = callback.redirect_uri();
         let started = tokio::select! {
             biased;
@@ -232,12 +227,7 @@ impl SignIn {
 }
 
 /// Hands the browser's answer to the engine, once.
-async fn relay(
-    mut callback: Callback,
-    engine: &Engine,
-    state: Zeroizing<String>,
-    cookie: &HeaderValue,
-) {
+async fn relay(mut callback: Callback, engine: &Engine, state: Zeroizing<String>, cookie: &str) {
     let Ok((browser, query)) = timeout(LIFETIME, callback.receive(state)).await else {
         return;
     };
@@ -247,9 +237,7 @@ async fn relay(
 
 /// The engine that a sign-in was started at.
 struct Engine {
-    client: Client,
-    origin: Url,
-    key: Zeroizing<String>,
+    client: crate::rpc::Client,
     port: u16,
 }
 
@@ -258,31 +246,16 @@ struct Started {
     /// The authorization server's page.
     page: Url,
     state: Zeroizing<String>,
-    /// The `Cookie` header of the callback.
-    cookie: HeaderValue,
+    /// The per-flow cookie pair, never exposed to the webview.
+    cookie: Zeroizing<String>,
 }
 
 impl Engine {
-    fn new(session: &Session, key: Zeroizing<String>, port: u16) -> Option<Self> {
-        // The key goes to this origin only: neither through a proxy nor
-        // where a redirect leads.
-        #[cfg(target_os = "android")]
-        let builder = crate::android::http_client();
-        #[cfg(not(target_os = "android"))]
-        let builder = Client::builder();
-        let client = builder
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .timeout(ENGINE_TIMEOUT)
-            .build()
-            .ok()?;
-        Some(Self {
-            client,
-            origin: session.engine().origin.url().clone(),
-            key,
+    fn new(session: &Session, key: Zeroizing<String>, port: u16) -> Self {
+        Self {
+            client: crate::rpc::Client::new(&session.engine().origin, key),
             port,
-        })
+        }
     }
 
     async fn start(&self, request: &Request, redirect_uri: &str) -> Result<Started, &'static str> {
@@ -301,14 +274,10 @@ impl Engine {
             error: &'a str,
         }
 
-        let response = self
-            .post(request.path, None, request.body.clone())
-            .await
-            .ok_or(UNAVAILABLE)?;
-        let status = response.status();
-        let cookie = cookie(response.headers(), &request.id);
-        let body = read(response).await.ok_or(UNAVAILABLE)?;
-        if status != StatusCode::OK {
+        let response = self.call(request.method, None, &request.body).await?;
+        let cookie = cookie(&response.cookie, &request.id);
+        let body = response.body;
+        if response.status != 200 {
             let refusal = serde_json::from_slice::<Refusal<'_>>(&body).ok();
             return Err(refusal
                 .and_then(|refusal| REFUSALS.into_iter().find(|code| *code == refusal.error))
@@ -328,75 +297,55 @@ impl Engine {
 
     /// Hands over the raw `query` of the callback; whether the server is
     /// connected now.
-    async fn finish(&self, cookie: &HeaderValue, query: &str) -> bool {
+    async fn finish(&self, cookie: &str, query: &str) -> bool {
         #[derive(Deserialize)]
         struct Done {
             ok: bool,
         }
 
         let body = json!({"query": query}).to_string().into_bytes();
-        let Some(response) = self.post(callback::PATH, Some(cookie), body).await else {
+        let Ok(response) = self
+            .call(RpcMethod::McpOauthNativeComplete, Some(cookie), &body)
+            .await
+        else {
             return false;
         };
-        response.status() == StatusCode::OK
-            && read(response)
-                .await
-                .is_some_and(|body| serde_json::from_slice::<Done>(&body).is_ok_and(|done| done.ok))
+        response.status == 200
+            && serde_json::from_slice::<Done>(&response.body).is_ok_and(|done| done.ok)
     }
 
-    async fn post(
+    async fn call(
         &self,
-        path: &str,
-        cookie: Option<&HeaderValue>,
-        body: Vec<u8>,
-    ) -> Option<Response> {
-        let mut url = self.origin.clone();
-        url.set_path(path);
-        let mut request = self
-            .client
-            .post(url)
-            .bearer_auth(self.key.as_str())
-            .header(PORT_HEADER, self.port)
-            .header(CONTENT_TYPE, "application/json")
-            .body(body);
-        if let Some(cookie) = cookie {
-            request = request.header(COOKIE, cookie);
-        }
-        // Dropped: the error names the URL.
-        request.send().await.ok()
+        method: RpcMethod,
+        cookie: Option<&str>,
+        body: &[u8],
+    ) -> Result<crate::rpc::Answer, &'static str> {
+        self.client
+            .invoke(
+                RpcInvoke {
+                    method: method as i32,
+                    port: u32::from(self.port),
+                    cookie: cookie.unwrap_or_default().to_owned(),
+                    ..Default::default()
+                },
+                body,
+                MAX_ANSWER_BYTES,
+                ENGINE_TIMEOUT,
+            )
+            .await
     }
 }
 
-/// The body, `None` when it breaks off or is too long.
-async fn read(mut response: Response) -> Option<Zeroizing<Vec<u8>>> {
-    let mut body = Zeroizing::new(Vec::new());
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len() + chunk.len() > MAX_ANSWER_BYTES {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
+/// Accept exactly this server's per-flow cookie. A repeated or malformed
+/// binding fails closed; attributes are never relayed as a cookie pair.
+fn cookie(set: &str, id: &str) -> Option<Zeroizing<String>> {
+    if set.contains(['\r', '\n', ',']) {
+        return None;
     }
-    Some(body)
-}
-
-/// The cookie that the engine set for a sign-in to server `id`, as sent back
-/// to it. `None` unless there is exactly one; an answer about another
-/// server, or to another approval, has none.
-fn cookie(headers: &HeaderMap, id: &str) -> Option<HeaderValue> {
-    let name = format!("{COOKIE_PREFIX}{id}");
-    let mut found = None;
-    for set in headers.get_all(SET_COOKIE) {
-        let pair = set.to_str().ok()?.split(';').next()?;
-        let Some((_, value)) = pair.split_once('=').filter(|(key, _)| *key == name) else {
-            continue;
-        };
-        if !random(value) || found.replace(pair).is_some() {
-            return None;
-        }
-    }
-    let mut cookie = HeaderValue::from_str(found?).ok()?;
-    cookie.set_sensitive(true);
-    Some(cookie)
+    let pair = set.split(';').next()?;
+    let (name, value) = pair.split_once('=')?;
+    (name == format!("{COOKIE_PREFIX}{id}") && random(value))
+        .then(|| Zeroizing::new(pair.to_owned()))
 }
 
 /// Checks the authorization URL that the engine answered with, and returns

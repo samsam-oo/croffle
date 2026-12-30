@@ -4,7 +4,8 @@
 //! server's `401` challenge, protected resource metadata at the resource
 //! path and at the root, authorization server metadata), dynamic
 //! registration of a public client or an explicit client ID, PKCE `S256`,
-//! the RFC 8707 `resource`, the per-flow cookie and one-time state,
+//! the RFC 8707 `resource`, the upgrade-only HttpOnly browser proof,
+//! native per-flow cookie and one-time state,
 //! denial, cancellation, replacement, replay, revoked devices, and server
 //! edits and removal. The native app's flow, whose loopback callback the
 //! app relays as its device, and which never mixes with a browser's. Either
@@ -633,6 +634,8 @@ async fn in_child_at(home: &Path, test: &str, vars: &[(&str, Option<&str>)]) -> 
 struct Api {
     addr: SocketAddr,
     answers: Mutex<Vec<String>>,
+    /// HttpOnly proof received by the browser on the real `/rpc` upgrade.
+    proof: Mutex<Option<String>>,
     /// The browser for the authorization server.
     browser: reqwest::Client,
     base: String,
@@ -669,7 +672,6 @@ fn assert_refused(what: &str, response: &RawResponse, expected: (u16, &str)) {
         "{what}"
     );
     assert_eq!(response.header("set-cookie"), None, "{what}");
-    response.assert_security_headers();
 }
 
 /// An OAuth flow the Settings page or the native app started: the
@@ -702,6 +704,7 @@ impl Api {
         Self {
             addr,
             answers: Mutex::new(Vec::new()),
+            proof: Mutex::new(None),
             browser,
             base: base.to_owned(),
         }
@@ -735,17 +738,72 @@ impl Api {
         headers: &[String],
         body: &str,
     ) -> RawResponse {
-        let mut request = format!(
-            "{method} {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n",
-            body.len()
-        );
-        for header in headers {
-            request.push_str(header);
-            request.push_str("\r\n");
+        let mut headers = headers.to_vec();
+        headers.push(format!("Host: {host}"));
+        let browser = headers.iter().any(|header| {
+            header
+                .split_once(':')
+                .is_some_and(|(name, _)| name.eq_ignore_ascii_case("origin"))
+        });
+        if browser
+            && !headers.iter().any(|header| {
+                header
+                    .split_once(':')
+                    .is_some_and(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+            })
+            && let Some(proof) = self.proof.lock().expect("browser proof").clone()
+        {
+            headers.push(format!("Cookie: {proof}"));
         }
-        request.push_str("\r\n");
-        request.push_str(body);
-        let response = send_raw(self.addr, request.as_bytes()).await;
+        let borrowed: Vec<&str> = headers.iter().map(String::as_str).collect();
+        let response = if let Some(response) =
+            crate::support::domain::fixture(self.addr, method, target, &borrowed, body).await
+        {
+            response
+        } else {
+            let mut request = format!(
+                "{method} {target} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n",
+                body.len()
+            );
+            for header in &headers {
+                request.push_str(header);
+                request.push_str("\r\n");
+            }
+            request.push_str("\r\n");
+            request.push_str(body);
+            send_raw(self.addr, request.as_bytes()).await
+        };
+        if response.is_rpc() {
+            // These belong to the real HTTP upgrade, not RpcReply metadata.
+            for (name, value) in [
+                ("cache-control", "no-store"),
+                ("x-content-type-options", "nosniff"),
+                (
+                    "content-security-policy",
+                    "default-src 'none'; frame-ancestors 'none'",
+                ),
+                ("referrer-policy", "no-referrer"),
+            ] {
+                assert_eq!(response.upgrade_header(name), Some(value), "{response:?}");
+            }
+        } else {
+            // External callbacks, outcome pages and rejected upgrades remain HTTP.
+            response.assert_security_headers();
+        }
+        if browser && let Some(set) = response.upgrade_header("set-cookie") {
+            let pair = set
+                .split(';')
+                .next()
+                .expect("upgrade cookie pair")
+                .to_owned();
+            assert!(pair.starts_with("croffle_rpc_oauth_"), "{set}");
+            assert!(
+                set.contains("HttpOnly") && set.contains("SameSite=Lax"),
+                "{set}"
+            );
+            assert!(set.contains("Path=/"), "{set}");
+            *self.proof.lock().expect("browser proof") = Some(pair);
+        }
         self.answers
             .lock()
             .expect("answers lock")
@@ -762,7 +820,6 @@ impl Api {
     async fn status(&self, key: &str) -> Value {
         let response = self.get_raw(key).await;
         assert_eq!(response.status, 200, "{response:?}");
-        response.assert_security_headers();
         serde_json::from_str(&response.body).expect("JSON status")
     }
 
@@ -817,11 +874,10 @@ impl Api {
         }
         let response = self.post(key, &body).await;
         assert_eq!(response.status, 200, "{response:?}");
-        response.assert_security_headers();
         let answer: Value = serde_json::from_str(&response.body).expect("JSON start");
         let keys: Vec<&String> = answer.as_object().expect("object").keys().collect();
         assert_eq!(keys, ["url"], "{answer}");
-        self.started(id, &response, &answer["url"])
+        self.started(id, &response, &answer["url"], false)
     }
 
     /// Starts a flow for server `id` as the native app of `key`, which
@@ -831,42 +887,63 @@ impl Api {
         let body = json!({ "op": "start", "id": id }).to_string();
         let response = self.send_as(LAN, "POST", OAUTH, &headers, &body).await;
         assert_eq!(response.status, 200, "{response:?}");
-        response.assert_security_headers();
         let answer: Value = serde_json::from_str(&response.body).expect("JSON start");
-        self.started(id, &response, &answer["url"])
+        self.started(id, &response, &answer["url"], true)
     }
 
     /// The flow for server `id` that `response`, the last answer, started
     /// at the authorization URL `url`.
-    fn started(&self, id: &str, response: &RawResponse, url: &Value) -> Flow {
+    fn started(&self, id: &str, response: &RawResponse, url: &Value, native: bool) -> Flow {
         let url = url::Url::parse(url.as_str().expect("url")).expect("auth URL");
-        let set = response.header("set-cookie").expect("flow cookie");
-        let attributes: Vec<String> = set
-            .split(';')
-            .skip(1)
-            .map(|attribute| attribute.trim().to_ascii_lowercase())
-            .collect();
-        for attribute in [
-            "httponly",
-            "samesite=lax",
-            "path=/api/mcp/oauth/callback",
-            "max-age=600",
-        ] {
-            assert!(attributes.contains(&attribute.to_owned()), "{set}");
-        }
-        assert!(!attributes.contains(&"secure".to_owned()), "{set}");
-        let cookie = set
-            .split(';')
-            .next()
-            .expect("cookie pair")
-            .trim()
-            .to_owned();
-        let (name, value) = cookie.split_once('=').expect("name=value");
-        assert_eq!(name, format!("{COOKIE}{id}"), "{set}");
-        assert_eq!(value.len(), 43, "{set}");
+        let cookie = if native {
+            assert_eq!(response.upgrade_header("set-cookie"), None);
+            let set = response.header("set-cookie").expect("native flow cookie");
+            let attributes: Vec<String> = set
+                .split(';')
+                .skip(1)
+                .map(|attribute| attribute.trim().to_ascii_lowercase())
+                .collect();
+            for attribute in [
+                "httponly",
+                "samesite=lax",
+                "path=/api/mcp/oauth/callback",
+                "max-age=600",
+            ] {
+                assert!(attributes.contains(&attribute.to_owned()), "{set}");
+            }
+            assert!(!attributes.contains(&"secure".to_owned()), "{set}");
+            let pair = set
+                .split(';')
+                .next()
+                .expect("cookie pair")
+                .trim()
+                .to_owned();
+            let (name, value) = pair.split_once('=').expect("name=value");
+            assert_eq!(name, format!("{COOKIE}{id}"), "{set}");
+            assert_eq!(value.len(), 43, "{set}");
+            pair
+        } else {
+            assert_eq!(
+                response.header("set-cookie"),
+                None,
+                "no secret in browser RPC reply"
+            );
+            let proof = self
+                .proof
+                .lock()
+                .expect("browser proof")
+                .clone()
+                .expect("upgrade proof");
+            assert!(proof.starts_with("croffle_rpc_oauth_"));
+            assert!(
+                !response.body.contains(&proof),
+                "proof is not script-readable"
+            );
+            proof
+        };
         let flow = Flow { url, cookie };
         let state = flow.state();
-        assert!(!set.contains(&state), "the cookie is not the state");
+        assert!(!flow.cookie.contains(&state), "the cookie is not the state");
         // The authorization URL carries the flow's state to the browser by
         // design, in this answer alone; every other answer must not.
         let mut answers = self.answers.lock().expect("answers lock");
@@ -952,11 +1029,11 @@ impl Api {
             .expect("outcome page")
             .to_owned();
         assert!(location == CONNECTED || location == FAILED, "{location}");
-        if location == CONNECTED {
-            // The completed flow's cookie is cleared.
-            let set = response.header("set-cookie").expect("cleared cookie");
-            assert!(set.to_ascii_lowercase().contains("max-age=0"), "{set}");
-        }
+        assert_eq!(
+            response.header("set-cookie"),
+            None,
+            "other browser flows keep their proof"
+        );
         location
     }
 
@@ -1534,6 +1611,24 @@ async fn only_devices_and_strict_requests(base: &str) {
     let forbidden = r#"{"error":"forbidden"}"#;
     let invalid = r#"{"error":"invalid"}"#;
 
+    // The old paired routes are genuinely absent, and the remaining
+    // external callback has no native HTTP completion or HEAD side effect.
+    for (method, path, status) in [
+        ("GET", OAUTH, 404),
+        ("POST", OAUTH, 404),
+        ("POST", MANAGE, 404),
+        ("POST", CALLBACK, 405),
+        ("HEAD", CALLBACK, 405),
+    ] {
+        let raw = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            api.addr
+        );
+        let response = send_raw(api.addr, raw.as_bytes()).await;
+        assert_eq!(response.status, status, "{response:?}");
+        response.assert_security_headers();
+    }
+
     api.send("GET", OAUTH, &[], "")
         .await
         .assert_json(401, unauthorized);
@@ -1605,6 +1700,21 @@ async fn only_devices_and_strict_requests(base: &str) {
         &[
             "Content-Type: application/json".to_owned(),
             format!("Authorization: Bearer {key}"),
+        ],
+        &json!({ "op": "start", "id": id }).to_string(),
+    )
+    .await
+    .assert_json(403, forbidden);
+    // A caller cannot manufacture the trusted upgrade binding, even with
+    // a syntactically valid cookie. Only a browser-marked upgrade sets it.
+    let forged_name = format!("croffle_rpc_oauth_{}", "A".repeat(43));
+    api.send(
+        "POST",
+        OAUTH,
+        &[
+            format!("Authorization: Bearer {key}"),
+            format!("x-croffle-rpc-oauth-binding: {forged_name}"),
+            format!("Cookie: {forged_name}={}", "B".repeat(43)),
         ],
         &json!({ "op": "start", "id": id }).to_string(),
     )
@@ -1726,7 +1836,10 @@ async fn callback_rules(base: &str) {
     assert_eq!(api.server(key, &locked).await, none);
     assert_eq!(api.connect(&flow).await, failed);
     let first = api.start(key, &locked, None, None).await;
-    let second = api.start(&setup.other.key, &locked, None, None).await;
+    let other_browser = Api::new(api.addr, base);
+    let second = other_browser
+        .start(&setup.other.key, &locked, None, None)
+        .await;
     assert_eq!(
         api.server(key, &locked).await,
         none,
@@ -1791,7 +1904,7 @@ async fn callback_rules(base: &str) {
     );
     assert_eq!(mcp_announcements(setup.pool()).await, before + 1);
 
-    let (hits, secrets) = api.seen().await;
+    let (hits, _) = api.seen().await;
     // Every code went to the token endpoint at most once.
     let codes: Vec<String> = token_requests(&hits)
         .into_iter()
@@ -1799,6 +1912,42 @@ async fn callback_rules(base: &str) {
         .map(|(_, code)| code)
         .collect();
     assert_eq!(codes.len(), 1, "{hits:?}");
+
+    // Two first upgrades may race before either browser has a cookie.
+    // Their independent Set-Cookie names must coexist, and completing one
+    // flow must not clear the proof needed by the other.
+    let alt = register(&setup, "Concurrent", &format!("{base}/alt"), Value::Null).await;
+    let left = Api::new(api.addr, base);
+    let right = Api::new(api.addr, base);
+    let (left_flow, right_flow) = tokio::join!(
+        left.start(key, &locked, None, None),
+        right.start(key, &alt, None, None),
+    );
+    let left_name = left_flow.cookie.split_once('=').expect("left cookie").0;
+    let right_name = right_flow.cookie.split_once('=').expect("right cookie").0;
+    assert_ne!(left_name, right_name);
+    let (left_query, right_query) =
+        tokio::join!(left.approve(&left_flow), right.approve(&right_flow),);
+    assert_eq!(
+        api.callback(&left_query, Some(&right_flow.cookie)).await,
+        failed
+    );
+    let jar = format!("{}; {}", left_flow.cookie, right_flow.cookie);
+    let duplicate = format!("{jar}; {}", left_flow.cookie);
+    assert_eq!(api.callback(&left_query, Some(&duplicate)).await, failed);
+    assert_eq!(api.callback(&left_query, Some(&jar)).await, connected);
+    assert_eq!(api.callback(&right_query, Some(&jar)).await, connected);
+    for browser in [&left, &right, &other_browser] {
+        api.answers.lock().expect("answers").extend(
+            browser
+                .answers
+                .lock()
+                .expect("browser answers")
+                .iter()
+                .cloned(),
+        );
+    }
+    let (_, secrets) = api.seen().await;
     finish_clean(setup, &api, &secrets).await;
 }
 
@@ -1837,8 +1986,8 @@ async fn app_rules(base: &str) {
     let port = |value: &str| format!("{PORT_HEADER}: {value}");
     let app_port = APP_PORT.to_string();
 
-    // A start with anything but one plain unprivileged port, or from a
-    // browser, starts nothing, and the body names no callback.
+    // Typed ports outside the unprivileged u16 range, or a native start
+    // from a browser, start nothing; the body names no callback.
     let hits = api.hits().await;
     let body = json!({ "op": "start", "id": id });
     let device = |extra: &[String]| {
@@ -1849,22 +1998,7 @@ async fn app_rules(base: &str) {
         headers.extend_from_slice(extra);
         headers
     };
-    for value in [
-        "",
-        "0",
-        "80",
-        "1023",
-        "65536",
-        "047321",
-        "+47321",
-        "-1",
-        "0xb8d9",
-        "47321, 47322",
-        "127.0.0.1:47321",
-        "http://127.0.0.1:47321",
-        "47321@evil.example",
-        "evil.example",
-    ] {
+    for value in ["80", "1023", "65536", "4294967295"] {
         // Nor does it fall back to a browser's flow where one could start.
         for host in [LAN, &api.addr.to_string()] {
             let headers = device(&[port(value)]);
@@ -1882,15 +2016,10 @@ async fn app_rules(base: &str) {
         "Sec-Fetch-Site: cross-site".to_owned(),
         "Sec-Fetch-Site: none".to_owned(),
     ];
-    let mut strange = vec![
-        (vec![port(&app_port), port(&app_port)], INVALID),
-        (vec![port(&app_port), port("47322")], INVALID),
-    ];
-    strange.extend(
-        from_page
-            .into_iter()
-            .map(|header| (vec![port(&app_port), header], FORBIDDEN)),
-    );
+    let strange: Vec<_> = from_page
+        .into_iter()
+        .map(|header| (vec![port(&app_port), header], FORBIDDEN))
+        .collect();
     for (extra, refusal) in &strange {
         let response = api
             .send_as(LAN, "POST", OAUTH, &device(extra), &body.to_string())
@@ -1986,32 +2115,22 @@ async fn app_rules(base: &str) {
         .await;
     assert_refused("no port", &response, INVALID);
     headers.push(port(&app_port));
-    let with_query = format!("{CALLBACK}?{query}");
-    for (target, body) in [
-        (CALLBACK, json!({ "query": query, "port": APP_PORT })),
-        (CALLBACK, json!({ "query": [query] })),
-        (CALLBACK, json!([query])),
-        (with_query.as_str(), sent.clone()),
-        (with_query.as_str(), json!({})),
+    for body in [
+        json!({ "query": query, "port": APP_PORT }),
+        json!({ "query": [query] }),
+        json!([query]),
     ] {
         let response = api
-            .send_as(LAN, "POST", target, &headers, &body.to_string())
+            .send_as(LAN, "POST", CALLBACK, &headers, &body.to_string())
             .await;
-        assert_refused("a strange body or target", &response, INVALID);
+        assert_refused("a strange body", &response, INVALID);
     }
-    // Too long as declared, so refused before any of it is read.
-    let long = format!(
-        "POST {CALLBACK} HTTP/1.1\r\nHost: {LAN}\r\nConnection: close\r\n\
-         Content-Length: 1048576\r\n{}\r\n\r\n",
-        headers.join("\r\n")
-    );
-    let response = send_raw(api.addr, long.as_bytes()).await;
-    assert_eq!(response.status, 413, "{response:?}");
-    headers[0] = "Content-Type: text/plain".to_owned();
+    // The domain bound still applies after a credited RPC upload.
+    let long = json!({ "query": "a".repeat(1_048_576) });
     let response = api
-        .send_as(LAN, "POST", CALLBACK, &headers, &sent.to_string())
+        .send_as(LAN, "POST", CALLBACK, &headers, &long.to_string())
         .await;
-    assert_refused("not JSON", &response, (415, "unsupported_media_type"));
+    assert_eq!(response.status, 413, "{response:?}");
     for host in [LAN, &format!("127.0.0.1:{APP_PORT}")] {
         for extra in [
             Vec::new(),
@@ -2184,11 +2303,10 @@ impl<'a> Managed<'a> {
             api.send("POST", MANAGE, &headers, &body).await
         };
         assert_eq!(response.status, 200, "{response:?}");
-        response.assert_security_headers();
         let answer: Value = serde_json::from_str(&response.body).expect("JSON answer");
         let url = &answer["private"]["url"];
         assert_eq!(answer, json!({ "ok": true, "private": { "url": url } }));
-        let flow = api.started(id, &response, url);
+        let flow = api.started(id, &response, url, port.is_some());
         let managed = Self {
             setup,
             api,

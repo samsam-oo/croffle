@@ -1,8 +1,9 @@
 /**
- * `/api/skills`: the account's own and shared skills, and what this
+ * `Skills`: the account's own and shared skills, and what this
  * device may do with any skill, a bot's own included (ADR 0359).
  */
 import type { PlainKey } from "../../i18n";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   RequestError,
   flag,
@@ -58,7 +59,7 @@ async function post(
   body: Readonly<Record<string, Body>>,
 ): Promise<Fields> {
   return record(
-    await request("POST", "/api/skills", key, body, undefined, LIMIT_MS),
+    await request(RpcMethod.SKILLS, key, body, undefined, LIMIT_MS),
   );
 }
 

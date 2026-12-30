@@ -1,4 +1,4 @@
-//! JSON API: pairing over HTTP and the shared bot roster.
+//! HTTP pairing bootstrap and paired domain RPC behavior.
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -13,16 +13,15 @@ use crate::support::{self, Harness, RawResponse};
 const JSON: &str = "Content-Type: application/json";
 
 async fn post(addr: SocketAddr, target: &str, headers: &[&str], body: &str) -> RawResponse {
-    support::request_with_body(addr, "POST", target, headers, body).await
+    let response = support::request_with_body(addr, "POST", target, headers, body).await;
+    if target == "/api/pair" {
+        response.assert_security_headers();
+        assert_eq!(response.header("content-type"), Some("application/json"));
+    }
+    response
 }
 
 fn parse(response: &RawResponse) -> Value {
-    assert_eq!(
-        response.header("content-type"),
-        Some("application/json"),
-        "{response:?}"
-    );
-    response.assert_security_headers();
     serde_json::from_str(&response.body).expect("JSON body")
 }
 
@@ -282,7 +281,7 @@ async fn browsers_may_only_call_from_the_engines_own_origin() {
     let preflight = support::request(
         addr,
         "OPTIONS",
-        "/api/bots",
+        "/api/pair",
         &[
             "Origin: https://attacker.example.com",
             "Access-Control-Request-Method: POST",
@@ -330,46 +329,21 @@ async fn node_routes_are_guarded() {
         .await
         .assert_json(405, not_allowed);
 
+    // App node/media routes, including the installed app's endpoints, are
+    // gone rather than retained as authenticated HTTP compatibility paths.
     for target in [
         "/api/nodes",
         "/api/nodes/1/screen",
         "/api/browser/1",
         "/api/sessions/1/screenshots",
+        "/api/nodes/1/scopes",
     ] {
-        support::request(addr, "GET", &format!("{target}?x=1"), &[])
-            .await
-            .assert_json(400, invalid);
-        support::request(addr, "GET", target, &[cross])
-            .await
-            .assert_json(403, forbidden);
-        support::request(addr, "POST", target, &[])
-            .await
-            .assert_json(405, not_allowed);
+        for method in ["GET", "POST"] {
+            support::raw_request(addr, method, target, &[])
+                .await
+                .assert_json(404, r#"{"error":"not_found"}"#);
+        }
     }
-    support::get(addr, "/api/nodes")
-        .await
-        .assert_json(401, r#"{"error":"unauthorized"}"#);
-
-    let scopes = "/api/nodes/1/scopes";
-    post(addr, scopes, &[JSON, cross], r#"{"scopes":1}"#)
-        .await
-        .assert_json(403, forbidden);
-    post(addr, &format!("{scopes}?x=1"), &[JSON], r#"{"scopes":1}"#)
-        .await
-        .assert_json(400, invalid);
-    let declared = format!(
-        "Content-Length: {}",
-        croffle_engine::http::MAX_NODE_GRANT_BYTES + 1
-    );
-    support::request(addr, "POST", scopes, &[JSON, &declared])
-        .await
-        .assert_json(413, r#"{"error":"payload_too_large"}"#);
-    post(addr, "/api/nodes/1/screen", &[JSON], "{}")
-        .await
-        .assert_json(413, r#"{"error":"payload_too_large"}"#);
-    let response = support::get(addr, scopes).await;
-    response.assert_json(405, not_allowed);
-    assert_eq!(response.header("allow"), Some("POST"));
 
     harness.finish().await;
 }
@@ -394,17 +368,17 @@ async fn bots_need_an_active_device_key() {
         format!("Authorization: Basic {device_key}"),
         format!("Authorization: Bearer  {device_key}"),
     ] {
-        support::request(addr, "GET", "/api/bots", &[&header])
+        support::raw_request(addr, "GET", "/api/bots", &[&header])
             .await
-            .assert_json(401, unauthorized);
+            .assert_json(404, r#"{"error":"not_found"}"#);
     }
     let twice = bearer(&device_key);
-    support::request(addr, "GET", "/api/bots", &[&twice, &twice])
+    support::raw_request(addr, "GET", "/api/bots", &[&twice, &twice])
         .await
-        .assert_json(401, unauthorized);
+        .assert_json(404, r#"{"error":"not_found"}"#);
     support::request(addr, "GET", &format!("/api/bots?key={device_key}"), &[])
         .await
-        .assert_json(400, r#"{"error":"invalid"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
 
     let (_, node_key) = pair(&harness, Kind::Node).await;
     bots(addr, &node_key)
@@ -656,6 +630,33 @@ async fn revoked(addr: SocketAddr, key: &str, id: i64) {
         .assert_json(200, &format!(r#"{{"id":{id}}}"#));
 }
 
+/// Reads on an existing connection must not refresh its device metadata.
+async fn connected_devices(client: &mut support::domain::Client) -> RawResponse {
+    client
+        .invoke(
+            v1::RpcInvoke {
+                method: v1::RpcMethod::DevicesList as i32,
+                ..v1::RpcInvoke::default()
+            },
+            &[],
+        )
+        .await
+}
+
+async fn connected_revoked(client: &mut support::domain::Client, id: i64) {
+    client
+        .invoke(
+            v1::RpcInvoke {
+                method: v1::RpcMethod::DeviceRevoke as i32,
+                target: id,
+                ..v1::RpcInvoke::default()
+            },
+            &croffle_proto::encode_value(b"{}").expect("revocation body"),
+        )
+        .await
+        .assert_json(200, &format!(r#"{{"id":{id}}}"#));
+}
+
 #[tokio::test]
 async fn devices_list_and_revoke_each_other_in_the_app() {
     let harness = Harness::start().await;
@@ -665,8 +666,30 @@ async fn devices_list_and_revoke_each_other_in_the_app() {
     let (second_id, second) = pair(&harness, Kind::Device).await;
     let (node_id, node) = pair(&harness, Kind::Node).await;
 
-    let response = devices(addr, &first).await;
+    // Authenticate both before comparing what they see: opening each app
+    // connection records that device's latest connection.
+    let before = support::database_millis(&harness.pool).await;
+    let mut first_app = support::domain::Client::open(addr, &first, &[])
+        .await
+        .expect("first device authenticated");
+    let mut second_app =
+        support::domain::Client::open(addr, &second, &["Origin: http://localhost"])
+            .await
+            .expect("own-origin device authenticated");
+    let after = support::database_millis(&harness.pool).await;
+    let response = connected_devices(&mut first_app).await;
     assert_eq!(response.status, 200, "{response:?}");
+    let baseline = parse(&response);
+    for device in baseline.as_array().expect("devices").iter().take(2) {
+        let at = device["last_connected_at"]
+            .as_i64()
+            .expect("connection time");
+        assert!((before..=after).contains(&at), "{device}");
+        assert!(device["paired_at"].as_i64().expect("pairing time") <= at);
+        assert_eq!(device["last_ip"], "127.0.0.1", "{device}");
+        assert_eq!(device["client"], Value::Null, "{device}");
+    }
+    assert_eq!(baseline[2]["last_connected_at"], Value::Null);
     assert_eq!(
         identities(&parse(&response)),
         [
@@ -678,34 +701,49 @@ async fn devices_list_and_revoke_each_other_in_the_app() {
     for key in [&first, &second, &node] {
         assert!(!response.body.contains(key.as_str()), "no key material");
     }
-    // From the engine's own origin, as the app calls it.
-    let own = support::request(
-        addr,
-        "GET",
-        "/api/devices",
-        &[&bearer(&second), "Origin: http://localhost"],
-    )
-    .await;
+    // From the engine's own origin, as the app calls it. Calls on these
+    // connections leave every listed detail unchanged.
+    let own = connected_devices(&mut second_app).await;
+    assert_eq!(own.status, 200, "{own:?}");
     assert_eq!(own.body, response.body, "{own:?}");
 
     // A revocation answers only the ID; repeating it succeeds alike.
-    revoked(addr, &first, node_id).await;
-    revoked(addr, &second, node_id).await;
+    connected_revoked(&mut first_app, node_id).await;
+    connected_revoked(&mut second_app, node_id).await;
     bots(addr, &node).await.assert_json(401, unauthorized);
 
-    revoked(addr, &first, second_id).await;
+    connected_revoked(&mut first_app, second_id).await;
     devices(addr, &second).await.assert_json(401, unauthorized);
     revoke(addr, &second, first_id)
         .await
         .assert_json(401, unauthorized);
     // Removed devices and nodes are not listed at all.
-    let listed = listing(addr, &first).await;
+    let remaining = connected_devices(&mut first_app).await;
+    assert_eq!(remaining.status, 200, "{remaining:?}");
+    let listed = parse(&remaining);
     assert_eq!(identities(&listed), [(first_id, "device")]);
-    assert_eq!(listed[0], parse(&response)[0]);
+    assert_eq!(listed[0], baseline[0]);
 
-    // A device may remove itself; its key stops working at once.
-    revoked(addr, &first, first_id).await;
+    // A device may remove itself. Once revoked it receives only an empty
+    // receipt, never the domain data returned to still-authorized callers.
+    let receipt = first_app
+        .invoke(
+            v1::RpcInvoke {
+                method: v1::RpcMethod::DeviceRevoke as i32,
+                target: first_id,
+                ..v1::RpcInvoke::default()
+            },
+            &croffle_proto::encode_value(b"{}").expect("revocation body"),
+        )
+        .await;
+    assert!(receipt.is_rpc(), "{receipt:?}");
+    assert_eq!(receipt.status, 200, "{receipt:?}");
+    assert!(receipt.body.is_empty(), "{receipt:?}");
+    assert!(receipt.bytes.is_empty(), "{receipt:?}");
+    assert!(!receipt.browser, "{receipt:?}");
     devices(addr, &first).await.assert_json(401, unauthorized);
+    first_app.finish().await;
+    second_app.finish().await;
     harness.finish().await;
 }
 
@@ -775,9 +813,22 @@ async fn devices_list_where_and_with_what_they_paired() {
     .await
     .assert_json(403, r#"{"error":"forbidden"}"#);
 
-    let response = devices(addr, &chrome).await;
+    // The app authenticates with its real forwarded upgrade headers.
+    let headers = forwarded_with(lan, Some(CHROME_ON_MACOS));
+    let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+    let connecting = support::database_millis(&harness.pool).await;
+    let mut app = support::domain::Client::open(addr, &chrome, &headers)
+        .await
+        .expect("Chrome authenticated through the proxy");
+    let connected = support::database_millis(&harness.pool).await;
+    let response = connected_devices(&mut app).await;
     assert_eq!(response.status, 200, "{response:?}");
     let listed = parse(&response);
+    let at = listed[0]["last_connected_at"]
+        .as_i64()
+        .expect("authenticated connection time");
+    assert!((connecting..=connected).contains(&at), "{listed}");
+    assert!(paired <= at, "{listed}");
     assert_eq!(
         identities(&listed),
         [
@@ -789,7 +840,8 @@ async fn devices_list_where_and_with_what_they_paired() {
         ]
     );
     // The forwarded client, never the proxy, in canonical form; a coarse
-    // client for recognized browsers on devices only; no connection yet.
+    // client for recognized browsers on devices only. Chrome has connected;
+    // every other device still has only its pairing details.
     let details: Vec<(Value, Value, Value)> = listed
         .as_array()
         .expect("device array")
@@ -810,7 +862,7 @@ async fn devices_list_where_and_with_what_they_paired() {
             (
                 Value::from("198.51.100.23"),
                 Value::from("Chrome on macOS"),
-                Value::Null
+                Value::from(at)
             ),
             (
                 Value::from("2001:db8:0:7::5"),
@@ -835,13 +887,20 @@ async fn devices_list_where_and_with_what_they_paired() {
         assert_eq!(stored, 0, "{raw}");
     }
 
+    // Reading again does not replace the connection's address, client or time.
+    let repeated = connected_devices(&mut app).await;
+    assert_eq!(repeated.status, 200, "{repeated:?}");
+    assert_eq!(parse(&repeated), listed);
+
     // A revocation removes the device with its details; the others stay
-    // as they were.
-    revoked(addr, &chrome, safari_id).await;
-    revoked(addr, &chrome, safari_id).await;
+    // as they were, including every connection timestamp.
+    connected_revoked(&mut app, safari_id).await;
+    connected_revoked(&mut app, safari_id).await;
     let mut remaining = listed.as_array().expect("device array").clone();
     remaining.remove(1);
-    assert_eq!(listing(addr, &chrome).await, Value::Array(remaining));
+    let response = connected_devices(&mut app).await;
+    assert_eq!(response.status, 200, "{response:?}");
+    assert_eq!(parse(&response), Value::Array(remaining));
     let traces: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM croffle.devices d \
          WHERE d.id = $1 OR strpos(d::text, '2001:db8:0:7::5') > 0 \
@@ -855,6 +914,7 @@ async fn devices_list_where_and_with_what_they_paired() {
     devices(addr, &safari)
         .await
         .assert_json(401, r#"{"error":"unauthorized"}"#);
+    app.finish().await;
     owned.finish().await;
 }
 
@@ -865,7 +925,6 @@ async fn device_routes_are_strict_and_refuse_nodes() {
     let invalid = r#"{"error":"invalid"}"#;
     let forbidden = r#"{"error":"forbidden"}"#;
     let unauthorized = r#"{"error":"unauthorized"}"#;
-    let not_allowed = r#"{"error":"method_not_allowed"}"#;
     let (device_id, device) = pair(&harness, Kind::Device).await;
     let (node_id, node) = pair(&harness, Kind::Node).await;
     let target = format!("/api/devices/{device_id}/revoke");
@@ -893,9 +952,9 @@ async fn device_routes_are_strict_and_refuse_nodes() {
     post(addr, &target, &[JSON, &bearer(&device), cross], "{}")
         .await
         .assert_json(403, forbidden);
-    support::request(addr, "GET", &format!("/api/devices?key={device}"), &[])
+    support::raw_request(addr, "GET", &format!("/api/devices?key={device}"), &[])
         .await
-        .assert_json(400, invalid);
+        .assert_json(404, r#"{"error":"not_found"}"#);
     post(
         addr,
         &format!("{target}?x=1"),
@@ -903,17 +962,11 @@ async fn device_routes_are_strict_and_refuse_nodes() {
         "{}",
     )
     .await
-    .assert_json(400, invalid);
+    .assert_json(404, r#"{"error":"not_found"}"#);
 
-    // Only the empty JSON object is a revocation request.
+    // Only the empty object is a revocation request.
     let auth = bearer(&device);
     for (headers, body, status, expected) in [
-        (
-            &[auth.as_str()][..],
-            "{}",
-            415,
-            r#"{"error":"unsupported_media_type"}"#,
-        ),
         (&[JSON, auth.as_str()][..], "", 400, invalid),
         (&[JSON, auth.as_str()][..], "[]", 400, invalid),
         (&[JSON, auth.as_str()][..], "null", 400, invalid),
@@ -924,14 +977,11 @@ async fn device_routes_are_strict_and_refuse_nodes() {
             .await
             .assert_json(status, expected);
     }
-    let declared = format!(
-        "Content-Length: {}",
-        croffle_engine::http::MAX_JSON_BYTES + 1
-    );
-    support::request(addr, "POST", &target, &[JSON, &auth, &declared])
+    let oversized = json!({"padding": "a".repeat(croffle_engine::http::MAX_JSON_BYTES)});
+    post(addr, &target, &[JSON, &auth], &oversized.to_string())
         .await
         .assert_json(413, r#"{"error":"payload_too_large"}"#);
-    for id in ["0", "999999999", "99999999999999999999"] {
+    for id in ["0", "999999999"] {
         post(
             addr,
             &format!("/api/devices/{id}/revoke"),
@@ -941,24 +991,25 @@ async fn device_routes_are_strict_and_refuse_nodes() {
         .await
         .assert_json(400, invalid);
     }
-    // Only decimal IDs take a body at all.
-    for id in ["x", "-1", "%31"] {
-        post(
+    // Paths that cannot identify a typed RPC target remain absent HTTP.
+    for id in ["x", "-1", "%31", "99999999999999999999"] {
+        support::raw_request_with_body(
             addr,
+            "POST",
             &format!("/api/devices/{id}/revoke"),
             &[JSON, &auth],
             "{}",
         )
         .await
-        .assert_json(413, r#"{"error":"payload_too_large"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
     }
 
-    let response = support::get(addr, &target).await;
-    response.assert_json(405, not_allowed);
-    assert_eq!(response.header("allow"), Some("POST"));
-    let response = support::request(addr, "POST", "/api/devices", &[]).await;
-    response.assert_json(405, not_allowed);
-    assert_eq!(response.header("allow"), Some("GET,HEAD"));
+    support::raw_request(addr, "GET", &target, &[])
+        .await
+        .assert_json(404, r#"{"error":"not_found"}"#);
+    support::raw_request(addr, "POST", "/api/devices", &[])
+        .await
+        .assert_json(404, r#"{"error":"not_found"}"#);
 
     // None of the refused requests revoked anything.
     assert_eq!(
@@ -1087,18 +1138,12 @@ async fn node_invites_need_an_active_device_and_are_bounded() {
         "{}",
     )
     .await
-    .assert_json(400, invalid);
+    .assert_json(404, r#"{"error":"not_found"}"#);
 
-    // Only the empty JSON object is an invite request; a kind cannot be
+    // Only the empty object is an invite request; a kind cannot be
     // chosen.
     let auth = bearer(&device);
     for (headers, body, status, expected) in [
-        (
-            &[auth.as_str()][..],
-            "{}",
-            415,
-            r#"{"error":"unsupported_media_type"}"#,
-        ),
         (&[JSON, auth.as_str()][..], "", 400, invalid),
         (&[JSON, auth.as_str()][..], "[]", 400, invalid),
         (&[JSON, auth.as_str()][..], "null", 400, invalid),
@@ -1120,9 +1165,9 @@ async fn node_invites_need_an_active_device_and_are_bounded() {
             .await
             .assert_json(status, expected);
     }
-    let response = support::get(addr, target).await;
-    response.assert_json(405, r#"{"error":"method_not_allowed"}"#);
-    assert_eq!(response.header("allow"), Some("POST"));
+    support::raw_request(addr, "GET", target, &[])
+        .await
+        .assert_json(404, r#"{"error":"not_found"}"#);
     assert!(pairing_tokens(&harness).await.is_empty());
 
     // At most MAX_NODE_INVITES unexpired node tokens exist at once.
@@ -1381,12 +1426,9 @@ async fn linked_node_routes_are_strict_and_need_an_active_device() {
     post(addr, LINKED, &[JSON, &auth, cross], "{}")
         .await
         .assert_json(403, forbidden);
-    support::request(addr, "GET", &format!("{LINKED}?device_id=1"), &[&auth])
+    support::raw_request(addr, "GET", &format!("{LINKED}?device_id=1"), &[&auth])
         .await
-        .assert_json(400, invalid);
-    post(addr, LINKED, &[&auth], "{}")
-        .await
-        .assert_json(415, r#"{"error":"unsupported_media_type"}"#);
+        .assert_json(404, r#"{"error":"not_found"}"#);
     let named = format!(r#"{{"device_id":{device_id}}}"#);
     for body in ["", "[]", "null", "{} {}", named.as_str()] {
         post(addr, LINKED, &[JSON, &auth], body)

@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 prost = { version = "0.14.6", default-features = false, features = ["std", "derive"] }
+serde = "1.0.230"
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 
 [build-dependencies]
 prost-build = "0.14.6"

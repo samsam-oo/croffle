@@ -2,6 +2,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
+import { changed } from "../connection/changes";
 import type { ManageOp } from "./manage";
 import { forgetManageFlows, manageFlow, ManageFlow } from "./manageFlow";
 
@@ -17,6 +19,7 @@ const OTHER_ID = "1e".repeat(16);
 const SIGN_IN_URL = "https://login.example.com/authorize?state=made-up";
 const KEY = "test-key";
 const APPROVAL_ID = 41n;
+const flows: ManageFlow[] = [];
 
 let calls: { path: string; method: string; body: ResponseBody }[];
 /** What `GET /api/mcp` answers. */
@@ -39,6 +42,7 @@ function requestBody(op: ManageOp, action: string): ResponseBody {
 
 function flowFor(op: ManageOp): ManageFlow {
   const flow = new ManageFlow(KEY, APPROVAL_ID, op);
+  flows.push(flow);
   flow.load();
   return flow;
 }
@@ -90,14 +94,10 @@ const statusReads = () =>
     ({ path, method }) => path === "/api/mcp/oauth" && method === "GET",
   );
 
-/**
- * Goes past the next question about a sign-in, and not to the one after it.
- * In parts, so that the answer to the last one is read before.
- */
+/** Delivers the next scoped sign-in invalidation. */
 async function nextStatus() {
-  for (let part = 0; part < 5; part += 1) {
-    await vi.advanceTimersByTimeAsync(500);
-  }
+  changed(KEY, [RpcMethod.MCP_OAUTH_GET]);
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 async function approveFailedFlow(
@@ -173,6 +173,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const flow of flows) flow.discard();
+  flows.length = 0;
+  forgetManageFlows("");
   vi.useRealTimers();
   delete document.documentElement.dataset["croffleMcp"];
   vi.unstubAllGlobals();

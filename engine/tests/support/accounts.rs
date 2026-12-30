@@ -67,7 +67,9 @@ pub async fn repeat_ids(db: &TestDb, ids: &[(&str, i64)]) {
 
 pub fn parsed(response: RawResponse, expected: u16) -> Value {
     assert_eq!(response.status, expected);
-    response.assert_security_headers();
+    if !response.is_rpc() {
+        response.assert_security_headers();
+    }
     serde_json::from_str(&response.body).expect("JSON response")
 }
 

@@ -11,9 +11,16 @@ use std::fmt;
 
 use prost::Message;
 
+mod media;
 mod rpc;
+mod value;
 
-pub use rpc::{MAX_RPC_BYTES, RPC_CHUNK_BYTES, decode_rpc, encode_rpc};
+pub use media::{MAX_MEDIA_BYTES, decode_media, encode_media};
+pub use rpc::{
+    MAX_RPC_ARGUMENT_BYTES, MAX_RPC_BYTES, MAX_RPC_REPLY_BYTES, RPC_CHUNK_BYTES, decode_rpc,
+    encode_rpc,
+};
+pub use value::{MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES, decode_value, encode_value};
 
 /// Generated types for the `croffle.v1` protobuf package.
 pub mod v1 {
@@ -94,7 +101,7 @@ pub const MODEL_PROVIDERS: [&str; 2] = ["codex", "claude"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WireError {
-    /// The input is larger than [`MAX_ENVELOPE_BYTES`]; it was not parsed.
+    /// The input or output exceeds the applicable codec's byte limit.
     TooLarge {
         /// Length of the rejected input in bytes.
         len: usize,
@@ -128,10 +135,9 @@ pub enum WireError {
 impl fmt::Display for WireError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooLarge { len } => write!(
-                f,
-                "envelope of {len} bytes exceeds the limit of {MAX_ENVELOPE_BYTES} bytes"
-            ),
+            Self::TooLarge { len } => {
+                write!(f, "wire payload of {len} bytes exceeds its size limit")
+            }
             Self::Malformed(_) => f.write_str("envelope is not valid protobuf"),
             Self::NonCanonical => f.write_str("envelope is not canonically encoded"),
             Self::MissingPayload => f.write_str("envelope has no known payload"),
@@ -192,62 +198,7 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
         Some(Payload::Hello(_) | Payload::Ping(_)) => Ok(()),
         Some(Payload::ChatMessage(message)) => required_text(&message.text),
         Some(Payload::Authenticate(auth)) => validate_authenticate(auth),
-        Some(Payload::SendChat(send)) => {
-            check(send.session_id > 0, "session_id")?;
-            check(are_upload_ids(&send.image_ids), "image_ids")?;
-            check(
-                are_upload_ids(&send.file_ids)
-                    && send.image_ids.len() + send.file_ids.len() <= MAX_CHAT_ATTACHMENTS,
-                "file_ids",
-            )?;
-            check(send.reply_to >= 0, "reply_to")?;
-            if send.image_ids.is_empty() && send.file_ids.is_empty() {
-                required_text(&send.text)?;
-            } else {
-                bounded_text(&send.text)?;
-            }
-            match &send.model_override {
-                None => Ok(()),
-                Some(choice) => {
-                    check(
-                        MODEL_PROVIDERS.contains(&choice.provider.as_str()),
-                        "provider",
-                    )?;
-                    check(is_model(&choice.model), "model")?;
-                    check(
-                        choice
-                            .effort
-                            .as_deref()
-                            .is_none_or(|effort| effort.is_empty() || is_effort(effort)),
-                        "effort",
-                    )?;
-                    check(
-                        choice
-                            .account_id
-                            .is_none_or(|id| (1..=MAX_ACCOUNT_ID).contains(&id)),
-                        "account_id",
-                    )?;
-                    // A pinned account runs exactly the named model, never
-                    // the saved one of a step it may not belong to.
-                    check(
-                        !choice.use_saved_model
-                            || (choice.model.is_empty()
-                                && choice.account_id.is_none()
-                                && (choice.effort.is_some() || choice.fast.is_some())),
-                        "use_saved_model",
-                    )?;
-                    // Which models offer fast mode only the account's CLI
-                    // knows, so the engine decides when the turn runs; the
-                    // CLI's default model (empty) is never one it names.
-                    check(
-                        choice.fast != Some(true)
-                            || choice.use_saved_model
-                            || !choice.model.is_empty(),
-                        "fast",
-                    )
-                }
-            }
-        }
+        Some(Payload::SendChat(send)) => validate_send_chat(send),
         Some(Payload::Decide(decide)) => check(decide.approval_id > 0, "approval_id"),
         Some(Payload::Event(event)) => validate_event(event),
         Some(Payload::Error(error)) => check(is_name(&error.code), "code"),
@@ -256,6 +207,56 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
             check(ready.cursor >= 0, "cursor")
         }
     }
+}
+
+fn validate_send_chat(send: &v1::SendChat) -> Result<(), WireError> {
+    check(send.session_id > 0, "session_id")?;
+    check(are_upload_ids(&send.image_ids), "image_ids")?;
+    check(
+        are_upload_ids(&send.file_ids)
+            && send.image_ids.len() + send.file_ids.len() <= MAX_CHAT_ATTACHMENTS,
+        "file_ids",
+    )?;
+    check(send.reply_to >= 0, "reply_to")?;
+    if send.image_ids.is_empty() && send.file_ids.is_empty() {
+        required_text(&send.text)?;
+    } else {
+        bounded_text(&send.text)?;
+    }
+    let Some(choice) = &send.model_override else {
+        return Ok(());
+    };
+    check(
+        MODEL_PROVIDERS.contains(&choice.provider.as_str()),
+        "provider",
+    )?;
+    check(is_model(&choice.model), "model")?;
+    check(
+        choice
+            .effort
+            .as_deref()
+            .is_none_or(|effort| effort.is_empty() || is_effort(effort)),
+        "effort",
+    )?;
+    check(
+        choice
+            .account_id
+            .is_none_or(|id| (1..=MAX_ACCOUNT_ID).contains(&id)),
+        "account_id",
+    )?;
+    // A pinned account runs exactly the named model, never a saved model.
+    check(
+        !choice.use_saved_model
+            || (choice.model.is_empty()
+                && choice.account_id.is_none()
+                && (choice.effort.is_some() || choice.fast.is_some())),
+        "use_saved_model",
+    )?;
+    // The engine knows model-specific fast support; the default names none.
+    check(
+        choice.fast != Some(true) || choice.use_saved_model || !choice.model.is_empty(),
+        "fast",
+    )
 }
 
 fn validate_authenticate(auth: &v1::Authenticate) -> Result<(), WireError> {

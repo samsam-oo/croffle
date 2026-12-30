@@ -1,4 +1,5 @@
 import type { PlainKey } from "../../i18n";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   RequestError,
   count,
@@ -39,7 +40,6 @@ import {
 } from "./types";
 import { qualified, validUsername } from "./address";
 
-const PATH = "/api/people";
 const READ_MS = 15_000;
 const MAX_ROOMS = 96; // 32 local, 32 independent, plus the newest 32 closed.
 const MAX_INVITE_MESSAGES = 256;
@@ -341,7 +341,13 @@ export async function load(
   key: string,
   etag: string | null,
 ): Promise<Snapshot<People> | null> {
-  const reply = await requestIfChanged(PATH, key, etag, MAX_BYTES, READ_MS);
+  const reply = await requestIfChanged(
+    RpcMethod.PEOPLE_GET,
+    key,
+    etag,
+    MAX_BYTES,
+    READ_MS,
+  );
   if (reply === null) return null;
   const fields = record(reply.value);
   const viewer = profile(fields["profile"] ?? null);
@@ -427,15 +433,18 @@ function contact(value: Json): Contact {
   };
 }
 
-const ACCOUNTS = "/api/accounts";
-const SOCIAL = "/api/social";
-
 export async function accounts(
   key: string,
   etag: string | null,
 ): Promise<Snapshot<Accounts> | null> {
   // Up to 16 members, each with a 96 KiB avatar, and the caller.
-  const reply = await requestIfChanged(ACCOUNTS, key, etag, 2 << 20, READ_MS);
+  const reply = await requestIfChanged(
+    RpcMethod.ACCOUNTS_GET,
+    key,
+    etag,
+    2 << 20,
+    READ_MS,
+  );
   if (reply === null) return null;
   const fields = record(reply.value);
   return {
@@ -453,7 +462,13 @@ export async function contacts(
   etag: string | null,
 ): Promise<Snapshot<Contact[]> | null> {
   // 15 local and 128 remote contacts, each with a 96 KiB avatar and up to 64 bots.
-  const reply = await requestIfChanged(SOCIAL, key, etag, 32 << 20, READ_MS);
+  const reply = await requestIfChanged(
+    RpcMethod.SOCIAL_GET,
+    key,
+    etag,
+    32 << 20,
+    READ_MS,
+  );
   if (reply === null) return null;
   return {
     etag: reply.etag,
@@ -474,8 +489,7 @@ export async function suggestChat(
 ): Promise<ChatSuggestion | null> {
   const reply = record(
     await request(
-      "POST",
-      SOCIAL,
+      RpcMethod.SOCIAL_CHANGE,
       key,
       {
         op: "suggest",
@@ -501,8 +515,7 @@ export async function roster(key: string, local: Local): Promise<Seat[]> {
     throw invalid();
   const reply = record(
     await request(
-      "POST",
-      SOCIAL,
+      RpcMethod.SOCIAL_CHANGE,
       key,
       { op: "roster", room: room.id },
       undefined,
@@ -545,7 +558,7 @@ export async function changeAccount(
   action: AccountAction,
 ): Promise<{ token?: string }> {
   const reply = record(
-    await request("POST", ACCOUNTS, key, action, undefined, 125_000),
+    await request(RpcMethod.ACCOUNTS_CHANGE, key, action, undefined, 125_000),
   );
   if (action.op !== "invite" && action.op !== "pair") return {};
   const token = text(reply["token"]);
@@ -566,7 +579,7 @@ export async function changeContacts(
   action: SocialAction,
 ): Promise<string | null> {
   const reply = record(
-    await request("POST", SOCIAL, key, action, undefined, 30_000),
+    await request(RpcMethod.SOCIAL_CHANGE, key, action, undefined, 30_000),
   );
   if (action.op !== "chat" && action.op !== "expand") return null;
   const room = identifier(reply["room"]);
@@ -653,7 +666,7 @@ export function inviteOrigin(code: string): string | null {
 
 export async function post(key: string, action: Action): Promise<Result> {
   const data = record(
-    await request("POST", PATH, key, action, undefined, 125_000),
+    await request(RpcMethod.PEOPLE_CHANGE, key, action, undefined, 125_000),
   );
   switch (action.op) {
     case "join":

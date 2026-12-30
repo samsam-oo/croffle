@@ -1,4 +1,4 @@
-//! Screen streams at `GET /api/nodes/{id}/screen`, relayed through a mock
+//! Typed screen streams at `/rpc/media`, relayed through a mock
 //! node connected to `/node` over real loopback TCP.
 
 use std::net::{IpAddr, SocketAddr};
@@ -7,12 +7,12 @@ use std::time::Duration;
 use croffle_engine::auth::{Auth, Credentials, Kind};
 use croffle_engine::node_wire::{self, ALL, FILES, Frame, SCREEN, SHELL};
 use croffle_engine::nodes;
-use croffle_engine::socket::PROTOCOL;
-use croffle_engine::viewer::READY;
+use croffle_engine::viewer::{PROTOCOL, READY};
 use croffle_proto::v1::envelope::Payload;
-use croffle_proto::v1::{self, Envelope};
-use croffle_proto::{decode_envelope, encode_envelope};
+use croffle_proto::v1::{self, RpcMediaOpen, rpc_media_open::Stream as MediaStream};
+use croffle_proto::{decode_envelope, encode_media};
 use futures_util::{SinkExt, StreamExt};
+use prost::Message as _;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -62,14 +62,32 @@ async fn pair(auth: &Auth, kind: Kind, host: u8) -> Credentials {
         .expect("redeem pairing token")
 }
 
-fn authenticate(key: &str, cursor: i64) -> Message {
-    let envelope = Envelope {
-        payload: Some(Payload::Authenticate(v1::Authenticate {
-            key: key.to_owned(),
-            cursor,
-        })),
+fn media_open(key: &str, stream: MediaStream) -> Message {
+    let open = RpcMediaOpen {
+        key: key.to_owned(),
+        stream: Some(stream),
     };
-    Message::Binary(encode_envelope(&envelope).expect("valid envelope").into())
+    Message::Binary(encode_media(&open).expect("valid media opening").into())
+}
+
+/// Deliberately bypasses validation to exercise the server's decoder.
+fn unchecked_open(key: &str, stream: Option<MediaStream>) -> Message {
+    Message::Binary(
+        RpcMediaOpen {
+            key: key.to_owned(),
+            stream,
+        }
+        .encode_to_vec()
+        .into(),
+    )
+}
+
+fn browser_open(key: &str, target: nodes::browser::Target, bot: i64) -> Message {
+    let node = match target {
+        nodes::browser::Target::Default => 0,
+        nodes::browser::Target::Node(node) => node,
+    };
+    media_open(key, MediaStream::Browser(v1::RpcBrowserOpen { bot, node }))
 }
 
 async fn frame(ws: &mut Ws) -> Option<Message> {
@@ -155,11 +173,12 @@ struct Viewer(Ws);
 
 impl Viewer {
     async fn open(addr: SocketAddr, node: i64, key: &str) -> Self {
-        let path = format!("/api/nodes/{node}/screen");
-        let mut ws = handshake(addr, &path, &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)])
+        let mut ws = handshake(addr, "/rpc/media", &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)])
             .await
             .expect("upgrade accepted");
-        ws.send(authenticate(key, 0)).await.expect("send auth");
+        ws.send(media_open(key, MediaStream::Screen(node)))
+            .await
+            .expect("send opening");
         Self(ws)
     }
 
@@ -259,13 +278,12 @@ async fn screen_needs_a_device_and_the_screen_scope() {
     let (mut link, scopes) = MockNode::connect(addr, &node.key).await;
     assert_eq!(scopes, SHELL | FILES);
 
-    let path = format!("/api/nodes/{}/screen", node.id);
-    assert_eq!(handshake(addr, &path, &[]).await.err(), Some(400));
+    assert_eq!(handshake(addr, "/rpc/media", &[]).await.err(), Some(400));
     assert_eq!(
         handshake(
             addr,
-            "/api/nodes/x/screen",
-            &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)]
+            "/rpc/media",
+            &[(SEC_WEBSOCKET_PROTOCOL, "croffle.v1")]
         )
         .await
         .err(),
@@ -292,11 +310,61 @@ async fn screen_needs_a_device_and_the_screen_scope() {
             .await;
     }
 
-    let path = format!("/api/nodes/{}/screen", node.id);
-    let mut ws = handshake(addr, &path, &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)])
+    for stream in [
+        None,
+        Some(MediaStream::Screen(0)),
+        Some(MediaStream::Screen(-1)),
+    ] {
+        let mut ws = handshake(addr, "/rpc/media", &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)])
+            .await
+            .expect("upgrade accepted");
+        ws.send(unchecked_open(&device.key, stream))
+            .await
+            .expect("send");
+        Viewer(ws).refused("invalid", INVALID).await;
+    }
+    // Legacy authentication cannot select a target on the new endpoint.
+    let mut ws = handshake(addr, "/rpc/media", &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)])
         .await
         .expect("upgrade accepted");
-    ws.send(authenticate(&device.key, 1)).await.expect("send");
+    let old = v1::Envelope {
+        payload: Some(Payload::Authenticate(v1::Authenticate {
+            key: device.key.clone(),
+            cursor: 0,
+        })),
+    };
+    ws.send(Message::Binary(
+        croffle_proto::encode_envelope(&old)
+            .expect("legacy frame")
+            .into(),
+    ))
+    .await
+    .expect("send");
+    Viewer(ws).refused("invalid", INVALID).await;
+
+    let valid = encode_media(&RpcMediaOpen {
+        key: device.key.clone(),
+        stream: Some(MediaStream::Screen(node.id)),
+    })
+    .expect("valid opening");
+    // Unknown fields and a repeated stream selector are not canonical.
+    for suffix in [[0x78, 0x01], [0x10, 0x01]] {
+        let mut bytes = valid.clone();
+        bytes.extend(suffix);
+        let mut ws = handshake(addr, "/rpc/media", &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)])
+            .await
+            .expect("upgrade accepted");
+        ws.send(Message::Binary(bytes.into()))
+            .await
+            .expect("send malformed opening");
+        Viewer(ws).refused("invalid", INVALID).await;
+    }
+    let mut ws = handshake(addr, "/rpc/media", &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)])
+        .await
+        .expect("upgrade accepted");
+    ws.send(Message::Text("not a typed opening".into()))
+        .await
+        .expect("send text");
     Viewer(ws).refused("invalid", INVALID).await;
 
     // The node never saw a request for its screen.

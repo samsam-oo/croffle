@@ -1,12 +1,12 @@
-//! Live screenshots at `GET /api/sessions/{id}/screenshots`: only an active
+//! Live screenshots selected by typed opening at `/rpc/media`: only an active
 //! device opens the socket of a chat it may see, and it gets the images of
 //! that chat's own calls, taken while it is connected and still allowed.
 
-use croffle_engine::socket::PROTOCOL;
-use croffle_engine::viewer::READY;
-use croffle_proto::v1::Envelope;
+use croffle_engine::viewer::{PROTOCOL, READY};
 use croffle_proto::v1::envelope::Payload;
-use croffle_proto::{decode_envelope, encode_envelope};
+use croffle_proto::v1::rpc_media_open::Stream as MediaStream;
+use croffle_proto::{decode_envelope, encode_media};
+use prost::Message as _;
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -45,7 +45,7 @@ impl Shots {
     /// Connects to `session` with the device key `key`, up to `ready`: every
     /// later image of the chat arrives.
     pub(super) async fn open(setup: &Setup, session: i64, key: &str) -> Self {
-        let mut shots = Self::authenticate(setup, session, key, 0).await;
+        let mut shots = Self::authenticate(setup, session, key).await;
         assert_eq!(shots.bytes().await, READY);
         shots
     }
@@ -59,16 +59,15 @@ impl Shots {
         (i64::from_be_bytes(*cursor), *source, image.to_vec())
     }
 
-    async fn authenticate(setup: &Setup, session: i64, key: &str, cursor: i64) -> Self {
-        let path = format!("/api/sessions/{session}/screenshots");
-        let mut ws = upgrade(setup, &path, true).await.expect("upgrade accepted");
-        let envelope = Envelope {
-            payload: Some(Payload::Authenticate(v1::Authenticate {
-                key: key.to_owned(),
-                cursor,
-            })),
+    async fn authenticate(setup: &Setup, session: i64, key: &str) -> Self {
+        let mut ws = upgrade(setup, "/rpc/media", true)
+            .await
+            .expect("upgrade accepted");
+        let open = v1::RpcMediaOpen {
+            key: key.to_owned(),
+            stream: Some(MediaStream::Screenshots(session)),
         };
-        let bytes = encode_envelope(&envelope).expect("valid envelope");
+        let bytes = encode_media(&open).expect("valid media opening");
         ws.send(Message::Binary(bytes.into()))
             .await
             .expect("send authentication");
@@ -158,22 +157,29 @@ async fn only_an_active_device_opens_a_chat_it_may_see() {
     .await
     .expect("add a channel's chat");
 
-    let path = format!("/api/sessions/{session}/screenshots");
-    assert_eq!(upgrade(&setup, &path, false).await.err(), Some(400));
-    for id in ["x", "0", "-1"] {
-        let path = format!("/api/sessions/{id}/screenshots");
-        assert_eq!(upgrade(&setup, &path, true).await.err(), Some(400), "{id}");
+    assert_eq!(upgrade(&setup, "/rpc/media", false).await.err(), Some(400));
+    for session in [0, -1] {
+        let mut ws = upgrade(&setup, "/rpc/media", true)
+            .await
+            .expect("upgrade accepted");
+        let open = v1::RpcMediaOpen {
+            key: key.to_owned(),
+            stream: Some(MediaStream::Screenshots(session)),
+        };
+        ws.send(Message::Binary(open.encode_to_vec().into()))
+            .await
+            .expect("send invalid target");
+        Shots(ws).refused("invalid", INVALID).await;
     }
 
     let unknown = "0".repeat(64);
-    for (session, key, cursor, code, close) in [
-        (session, unknown.as_str(), 0, "unauthorized", POLICY),
-        (session, setup.node.key.as_str(), 0, "forbidden", POLICY),
-        (session, key, 1, "invalid", INVALID),
-        (hidden + 1000, key, 0, "invalid", INVALID),
-        (hidden, key, 0, "invalid", INVALID),
+    for (session, key, code, close) in [
+        (session, unknown.as_str(), "unauthorized", POLICY),
+        (session, setup.node.key.as_str(), "forbidden", POLICY),
+        (hidden + 1000, key, "invalid", INVALID),
+        (hidden, key, "invalid", INVALID),
     ] {
-        Shots::authenticate(&setup, session, key, cursor)
+        Shots::authenticate(&setup, session, key)
             .await
             .refused(code, close)
             .await;

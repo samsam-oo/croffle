@@ -1,5 +1,14 @@
 # Channels: Discord, Slack, and webhooks
 
+**App transport amendment, 2026-12-31:** paired channel setup uses
+`ChannelsGet`/`ChannelsChange` over [app RPC](rpc.md). Any older
+paired `/api/...` labels below describe retired interfaces/domain body
+shapes, not live HTTP routes. Engine/web/native 1.0.3 ship together with
+no 1.0.2 fallback. External platform connections, signed incoming
+`/hooks/{id}` and outgoing webhook protocols retain their existing checks;
+they are not app REST to tunnel through RPC. Integrated and real-platform
+verification is not claimed here.
+
 Let people talk to a croffle bot from Discord or Slack, let a bot post
 there on its own, and connect other services through webhooks. You set
 this up in the app under Settings → Connections → Channels, or

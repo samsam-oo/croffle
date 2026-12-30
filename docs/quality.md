@@ -39,65 +39,111 @@ Exceptions (suppressions, skipped tests, relaxed settings) need a written
 reason, a narrow scope, an owner, and a removal condition, and must be
 approved by the project owner.
 
-## App RPC phase 1
+## App RPC coordinated 1.0.3 cutover
 
-The scope and route/caller inventory are in proposed
-[ADR 0375](adr/0375-typed-rpc-and-rest-retirement.md). These are verification
-requirements, not claims that checks have passed. Phase 1 keeps every REST
-handler and the main `/ws` stream; tests must not assert that all app
-communication has already migrated.
+The owner directed the coordinated engine/web/native **1.0.3** switch on
+**2026-12-31**, with **no 1.0.2 compatibility, paired REST or `/ws` fallback**.
+The [active inventory](rpc.md) and proposed
+[ADR 0376](adr/0376-coordinated-app-rpc-cutover.md) define this implementation
+slice. [0375](adr/0375-typed-rpc-and-rest-retirement.md) is phase 1 history,
+not evidence that the combined switch passes. No checks were run for this
+documentation update. The coordinator runs checks after all owned changes
+join; do not run concurrent gates while agents edit.
 
-Focused verification before the coordinator's integration checks:
+Focused commands for the coordinator (requirements, **not executed results**):
 
 ```sh
-# Use the shared Cargo target directory and one Cargo process at a time.
+# Use the actual shared Cargo target; do not create per-worktree targets.
 export CARGO_TARGET_DIR=/path/to/shared/cargo-target
+export CARGO_INCREMENTAL=0
 flock /tmp/croffle-cargo.lock cargo test -p croffle-proto --locked rpc
-# DATABASE_URL must point to an isolated local test database/cluster.
+# DATABASE_URL must select an isolated local test database/cluster.
 flock /tmp/croffle-cargo.lock cargo test -p croffle-engine --test server --locked rpc::
 pnpm --dir web run codegen
 pnpm --dir web exec vitest run src/features/connection/rpc.test.ts
 ```
 
-Set `CARGO_TARGET_DIR` to the actual shared target path for the checkout;
-the example is not a required filesystem layout. Run affected read/file
-caller tests alongside the transport tests, and the existing `/ws`,
-HTTP-file, chat-read and migration regression cases where their shared
-helpers changed. Rust integration tests require `DATABASE_URL`; a command
-without it is not evidence of database behavior. Code generation updates
-ignored generated TypeScript, not a checked-in parallel wire model.
+Also select the affected codec/domain, log, media, OAuth, native,
+web-adapter and integration callers' cases; transport tests alone do not
+prove every method migrated. Generate TypeScript into ignored
+`web/src/generated/`, never commit another hand-maintained wire model.
+Rust database cases without the isolated `DATABASE_URL` are not evidence
+of database behavior. Keep the shared standard and existing assertions'
+security intent; no fake HTTP responses or hidden REST router in test
+helpers. Old URL-keyed fixtures may exist in test/preview-only adapters,
+but must not intercept unmocked RPC tests or production errors.
 
-Review and cover:
+Required edge and consumer-visible regression coverage:
 
-- Required subprotocol, binary/canonical/size rejection, initial auth timeout,
-  node-key refusal, account isolation and revocation; no secrets or payloads
-  in error/log output. `/rpc` must use the ingress/origin/no-query guards;
-  the Vite development proxy must support its WebSocket upgrade too.
-- ID matching/increasing IDs, interleaved calls, per-call and original-total
-  deadlines, best-effort cancel, late replies and stale sockets, call/upload
-  limits, slow consumers and bounded sends. A timeout is not proof of rollback.
-- Replay from 0 and after a cursor, future-cursor conflict, hidden-event
-  filtering/checkpoints, reconnect without lost/duplicate applied events,
-  and cancellation/revocation of a live subscription. The API is separately
-  usable; the app must not open a redundant second production log.
-- Read-mark idempotency and events, chat versus room validation, future
-  position conflict on RPC, unchanged legacy REST clamping and cross-device
-  unread updates.
-- Credited multi-chunk upload at the original/extracted boundary, invalid
-  offsets/sizes/UTF-8/signatures, per-socket and process-wide upload limits,
-  cancellation/disconnect cleanup, transactional lost-reply deduplication,
-  changed inputs conflicting, device-scoped tokens, receipt survival after
-  attachment/expiry and cascade on revoke. Migration `0181` follows a
-  numbering gap: the runner must apply it without dummy migrations.
-- File visibility, range offsets/total lengths, reconstruction of original
-  bytes, inert download behavior, existing native restrictions, caller error
-  handling, no REST fallback and key/engine-switch teardown. Read/file caller
-  tests must exercise the RPC boundary, not merely return a mocked success
-  for an unchanged HTTP request.
+- Both `/rpc` and `/rpc/media`: ingress/trusted-proxy, origin, no query,
+  required subprotocol, binary/canonical/frame-size rejection,
+  authentication deadline, node-key refusal, workspace isolation, account
+  suspension, revocation and no values in logs/errors.
+- Strict increasing/matching IDs, interleaving, zero/out-of-range deadlines,
+  original-total deadlines for safe retries, best-effort cancel, stale
+  sockets/late replies, 16-call and six-partial-upload limits. Saturated
+  retained-invoke/reply byte budgets must fail closed without replay.
+  Slow/disconnected consumers must not create unbounded producers or retain
+  resources indefinitely. Internal writer acknowledgements are not a
+  client-credit protocol for replies.
+- Exact signed/unsigned 64-bit round trips, null/false/zero, field order,
+  duplicate/invalid/missing values, nonfinite real values, depth/size
+  limits, truncated/canonical protobuf and encoded versus domain limits.
+  Domain statuses, structured refusal details and conditional 304/etag
+  behavior must reach web/native callers unchanged.
+- Invoke input at 49,152 bytes, just above it and multi-chunk boundaries;
+  declared-size mismatch, unsolicited chunks, wrong/duplicate offsets,
+  cancellation during assembly and domain completion. Reply reassembly
+  must reject inconsistent repeated metadata, wrong sizes/offsets and
+  truncated data, including empty replies and raw images.
+- Recent snapshot with pending approvals versus full replay from 0,
+  future-cursor conflict, hidden-event filtering/checkpoints, reconnect
+  without lost/duplicate applied events, subscription cancel/revocation.
+  `Ready` capabilities/device ID, `SendChat`, `Decide` and notification
+  receipts retain behavior. No automatic action/invoke replay and no
+  redundant always-on second log. Resource invalidations contain only
+  scoped read-side method IDs; reconnect refreshes watched resources even
+  if a live invalidation was missed.
+- Read marks remain monotone/idempotent with future-position conflict,
+  chat/room validation and cross-device unread updates. There is no
+  retired REST clamping assertion to preserve.
+- Existing file upload signature/UTF-8/original-extracted boundaries,
+  permits, disconnect cleanup and durable device-token lost-reply
+  deduplication; changed inputs conflict, receipts survive consumption or
+  expiry and cascade on revoke. Receipt lifetime growth is still a review
+  item. File/image visibility, exact byte reconstruction, inert downloads,
+  native restrictions and key/engine-switch teardown remain.
+- Native linked-node/bot/device/scopes and MCP start/approval/completion
+  use real RPC. Retain expected-grant comparisons, native local-node
+  consent/navigation/IPC checks and callback port/cookie/state/device
+  binding. Browser OAuth HttpOnly proof stays upgrade-bound and invisible
+  to JavaScript; test missing/mismatched/expired flow binding and
+  reconnect. Vault rejects public plaintext clients using admitted
+  address, not caller-supplied forwarded fields.
+- Bot-wait snapshots and full reply pages traverse real RPC for the exact
+  source/report visibility and UTF-8 offsets; reading never reruns work.
+  Carry `context_compacted` through ordered replay. Cover chosen-bot
+  skills, archive opt-in message snippets, security alerts and auto-organize
+  through their actual UI/domain methods, with no new visual design.
+- Accepted [0387](adr/0387-live-mcp-logins-follow-permission.md): a granted
+  fresh unambiguous exact-HTTPS-origin live 1Password/Dashlane Login
+  creates no approval solely for being live when MCP tools is not Manual.
+  Manual/effective Ask still prompts once; saved defaults, exact origin,
+  freshness, lock/grant/revocation and raw/joined/transformed masking stay.
+  No command-consent UI is part of this change.
+- Explicit raw HTTP requests must demonstrate absence of paired REST,
+  `/ws` and old media routes, not be silently remapped by fixtures.
+  Malformed or obsolete HTTP-only assertions must exercise actual route
+  absence/handshake/codec behavior rather than invented status values.
+  Retained pairing, versions, health, peer exchanges, external OAuth/MCP,
+  webhooks, checked documents/assets and `/node` retain their checks.
+  Confirm the development proxy supports `/rpc` and `/rpc/media`.
 
-No real native app, node, proxy deployment or public network is validated by
-these local cases. Phase 2 adds the remaining callers, push views and route
-retirement verification only after its separate authorization.
+These requirements are not passing evidence. Local checks cannot establish
+installed macOS/Windows/iOS/Android upgrade success, real OS behavior,
+real providers/MCP/AI/push, public/proxy deployments or adverse networks.
+Record actual commands/results and unverified environments separately;
+earlier phase 1 evidence does not verify this coordinated switch.
 
 ## Gate commands
 

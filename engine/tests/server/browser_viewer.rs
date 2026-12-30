@@ -1,5 +1,5 @@
-//! Browser views through a mock node at `GET /api/nodes/{id}/browser/{bot}`
-//! and of the default browser at `GET /api/browser/{bot}`: pictures, who may
+//! Typed browser views through `/rpc/media`, on a mock node and on the
+//! default browser: pictures, who may
 //! act when, release on disconnect, and who may watch. The default browser
 //! needs no node and is listed as none.
 
@@ -115,12 +115,14 @@ impl Setup {
     async fn open(&self, target: Target, bot: i64, key: &str) -> Watcher {
         let mut ws = handshake(
             self.harness.addr(),
-            &route(target, bot),
+            "/rpc/media",
             &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)],
         )
         .await
         .expect("upgrade accepted");
-        ws.send(authenticate(key, 0)).await.expect("send auth");
+        ws.send(browser_open(key, target, bot))
+            .await
+            .expect("send opening");
         Watcher(Viewer(ws))
     }
 
@@ -147,14 +149,6 @@ impl Setup {
         })
         .await
         .expect("control changes in time");
-    }
-}
-
-/// The view of the browser of `bot` at `target`.
-fn route(target: Target, bot: i64) -> String {
-    match target {
-        Target::Default => format!("/api/browser/{bot}"),
-        Target::Node(node) => format!("/api/nodes/{node}/browser/{bot}"),
     }
 }
 
@@ -339,24 +333,17 @@ async fn a_viewer_and_the_agent_never_act_at_once() {
 #[tokio::test]
 async fn the_default_browser_needs_no_node_and_is_listed_as_none() {
     let setup = Setup::start().await;
-    let available = "x-croffle-browser";
     let listed = setup.listed().await;
-    assert_eq!(
-        (listed.body.as_str(), listed.header(available)),
-        ("[]", None)
-    );
+    assert_eq!((listed.body.as_str(), listed.browser), ("[]", false));
     assert!(!setup.hub.default_browser().await);
 
     let service = setup.browser.serve();
     assert!(setup.hub.default_browser().await);
     let listed = setup.listed().await;
-    assert_eq!(
-        (listed.body.as_str(), listed.header(available)),
-        ("[]", Some("1"))
-    );
+    assert_eq!((listed.body.as_str(), listed.browser), ("[]", true));
     // Nobody but a device learns of it.
     let refused = request(setup.harness.addr(), "GET", "/api/nodes", &[]).await;
-    assert_eq!((refused.status, refused.header(available)), (401, None));
+    assert_eq!((refused.status, refused.browser), (401, false));
 
     // The whole session runs without anything paired but the device, and the
     // service is gone after it.
@@ -367,10 +354,7 @@ async fn the_default_browser_needs_no_node_and_is_listed_as_none() {
         .expect("read devices");
     assert_eq!(paired, ["device"]);
     let listed = setup.listed().await;
-    assert_eq!(
-        (listed.body.as_str(), listed.header(available)),
-        ("[]", None)
-    );
+    assert_eq!((listed.body.as_str(), listed.browser), ("[]", false));
     assert_eq!(
         setup
             .agent(Target::Default, json!({ "type": "snapshot" }))
@@ -544,14 +528,18 @@ async fn a_view_needs_a_device_a_bot_and_the_browser_scope() {
     let (node, target, bot) = (paired.id, Target::Node(paired.id), setup.bot);
     // A node that cannot be used is never replaced by the default browser.
     let service = setup.browser.serve();
-    let path = route(target, bot);
-    assert_eq!(handshake(addr, &path, &[]).await.err(), Some(400));
-    for path in [
-        format!("/api/nodes/{node}/browser/0"),
-        format!("/api/nodes/{node}/browser/x"),
-    ] {
-        let refused = handshake(addr, &path, &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)]).await;
-        assert_eq!(refused.err(), Some(400), "{path}");
+    assert_eq!(handshake(addr, "/rpc/media", &[]).await.err(), Some(400));
+    for (node, bot) in [(node, 0), (node, -1), (-1, bot)] {
+        let mut ws = handshake(addr, "/rpc/media", &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)])
+            .await
+            .expect("upgrade accepted");
+        ws.send(unchecked_open(
+            &setup.device.key,
+            Some(MediaStream::Browser(v1::RpcBrowserOpen { node, bot })),
+        ))
+        .await
+        .expect("send invalid target");
+        Viewer(ws).refused("invalid", INVALID).await;
     }
 
     // The node is not linked yet.
@@ -679,13 +667,18 @@ async fn a_view_of_the_default_browser_needs_a_device_a_bot_and_the_service() {
     let setup = Setup::start().await;
     let addr = setup.harness.addr();
     let (target, bot) = (Target::Default, setup.bot);
-    assert_eq!(
-        handshake(addr, &route(target, bot), &[]).await.err(),
-        Some(400)
-    );
-    for path in ["/api/browser/0", "/api/browser/-1", "/api/browser/x"] {
-        let refused = handshake(addr, path, &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)]).await;
-        assert_eq!(refused.err(), Some(400), "{path}");
+    assert_eq!(handshake(addr, "/rpc/media", &[]).await.err(), Some(400));
+    for bot in [0, -1] {
+        let mut ws = handshake(addr, "/rpc/media", &[(SEC_WEBSOCKET_PROTOCOL, PROTOCOL)])
+            .await
+            .expect("upgrade accepted");
+        ws.send(unchecked_open(
+            &setup.device.key,
+            Some(MediaStream::Browser(v1::RpcBrowserOpen { node: 0, bot })),
+        ))
+        .await
+        .expect("send invalid target");
+        Viewer(ws).refused("invalid", INVALID).await;
     }
 
     // A linked node that has the browser does not stand in for the service.

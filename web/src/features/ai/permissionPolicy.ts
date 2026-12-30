@@ -8,6 +8,7 @@
  * Loaded and saved by policyAutosave.ts.
  */
 import { flag, invalid, record, type Json } from "../connection/http";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import type { PolicyRoute } from "./policyAutosave";
 
 /** One bot's permissions, with the engine's field names. */
@@ -26,7 +27,8 @@ function policy(value: Json): PermissionPolicy {
 }
 
 export const PERMISSIONS: PolicyRoute<PermissionPolicy> = {
-  path: "/api/ai/permissions",
+  get: RpcMethod.AI_PERMISSIONS_GET,
+  set: RpcMethod.AI_PERMISSIONS_SET,
   field: "permissions",
   parse: policy,
 };

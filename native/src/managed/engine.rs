@@ -5,13 +5,10 @@
 
 use std::time::Duration;
 
-use reqwest::header::CONTENT_TYPE;
-use reqwest::redirect::Policy;
-use reqwest::{Client, RequestBuilder, Response, StatusCode};
+use croffle_proto::v1::{RpcInvoke, RpcMethod};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use url::Url;
 use zeroize::Zeroizing;
 
 use super::{LIMITED, ORPHAN, Snapshot, UNPAIRED, UNSUPPORTED, present};
@@ -24,10 +21,6 @@ pub(super) const FILES: u32 = 2;
 /// Every scope: commands (1), [`FILES`], screen (4), browser (8), and MCP
 /// servers (16).
 pub(super) const ALL: u32 = 31;
-
-/// Tells the engine which scopes are understood. Without it the engine hides
-/// some, and a new grant would keep them.
-const SCOPES_HEADER: &str = "x-croffle-scopes";
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_ANSWER_BYTES: usize = 1024 * 1024;
@@ -69,31 +62,18 @@ impl Grant {
 
 /// One engine and this device's key there.
 pub(super) struct Engine {
-    client: Client,
-    origin: Url,
-    key: Zeroizing<String>,
+    client: crate::rpc::Client,
 }
 
 impl Engine {
-    pub fn new(origin: &EngineOrigin, key: Zeroizing<String>) -> Result<Self, &'static str> {
-        // The key goes to this origin only: neither through a proxy nor
-        // where a redirect leads.
-        let client = Client::builder()
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .timeout(TIMEOUT)
-            .build()
-            .map_err(|_| UNAVAILABLE)?;
-        Ok(Self {
-            client,
-            origin: origin.url().clone(),
-            key,
-        })
+    pub fn new(origin: &EngineOrigin, key: Zeroizing<String>) -> Self {
+        Self {
+            client: crate::rpc::Client::new(origin, key),
+        }
     }
 
     pub async fn link(&self) -> Result<Link, &'static str> {
-        self.get("/api/nodes/linked").await
+        self.call(RpcMethod::LinkedNodeGet, 0, None).await
     }
 
     /// A pairing token for this device's node, good for one use. It replaces
@@ -104,7 +84,9 @@ impl Engine {
             token: String,
         }
 
-        let Invite { token } = self.post("/api/nodes/linked", &json!({})).await?;
+        let Invite { token } = self
+            .call(RpcMethod::LinkedNodeInvite, 0, Some(&json!({})))
+            .await?;
         let token = Zeroizing::new(token);
         if well_formed(&token) {
             Ok(token)
@@ -114,18 +96,18 @@ impl Engine {
     }
 
     pub async fn bots(&self) -> Result<Vec<Bot>, &'static str> {
-        self.get("/api/bots").await
+        self.call(RpcMethod::BotsList, 0, None).await
     }
 
     /// `None` when `node` is gone.
     pub async fn grant_of(&self, node: i64) -> Result<Option<Grant>, &'static str> {
-        let nodes: Vec<Grant> = self.get("/api/nodes").await?;
+        let nodes: Vec<Grant> = self.call(RpcMethod::NodesList, 0, None).await?;
         Ok(nodes.into_iter().find(|grant| grant.id == node))
     }
 
     /// Lets the listed bots, or every bot, use exactly `scopes` of `node`.
     /// An edit must still match the grant that was shown, atomically with
-    /// the write. An older engine refuses `expected`; never retry without it.
+    /// the write. Never retry a refused edit without `expected`.
     pub async fn grant(
         &self,
         node: i64,
@@ -140,72 +122,54 @@ impl Engine {
                 "bot_ids": shown.bot_ids,
             });
         }
-        let path = format!("/api/nodes/{node}/scopes");
-        self.post::<serde::de::IgnoredAny>(&path, &body).await?;
-        Ok(())
-    }
-
-    pub async fn revoke(&self, node: i64) -> Result<(), &'static str> {
-        let path = format!("/api/devices/{node}/revoke");
-        self.post::<serde::de::IgnoredAny>(&path, &json!({}))
+        self.call::<serde::de::IgnoredAny>(RpcMethod::NodeSetScopes, node, Some(&body))
             .await?;
         Ok(())
     }
 
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, &'static str> {
-        self.send(self.client.get(self.url(path))).await
+    pub async fn revoke(&self, node: i64) -> Result<(), &'static str> {
+        self.call::<serde::de::IgnoredAny>(RpcMethod::DeviceRevoke, node, Some(&json!({})))
+            .await?;
+        Ok(())
     }
 
-    async fn post<T: DeserializeOwned>(
+    async fn call<T: DeserializeOwned>(
         &self,
-        path: &str,
-        body: &serde_json::Value,
+        method: RpcMethod,
+        target: i64,
+        body: Option<&serde_json::Value>,
     ) -> Result<T, &'static str> {
-        let request = self
+        let body = Zeroizing::new(body.map_or_else(Vec::new, |body| body.to_string().into_bytes()));
+        let reply = self
             .client
-            .post(self.url(path))
-            .header(CONTENT_TYPE, "application/json")
-            .body(body.to_string());
-        self.send(request).await
-    }
-
-    async fn send<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, &'static str> {
-        let response = request
-            .bearer_auth(self.key.as_str())
-            .header(SCOPES_HEADER, ALL)
-            .send()
+            .invoke(
+                RpcInvoke {
+                    method: method as i32,
+                    target,
+                    scopes: ALL,
+                    ..Default::default()
+                },
+                &body,
+                MAX_ANSWER_BYTES,
+                TIMEOUT,
+            )
             .await
-            .map_err(|_| UNAVAILABLE)?;
-        match response.status() {
-            StatusCode::OK => {}
-            StatusCode::BAD_REQUEST => return Err(INVALID),
-            StatusCode::UNAUTHORIZED => return Err(UNPAIRED),
-            StatusCode::FORBIDDEN => return Err(FORBIDDEN),
-            StatusCode::CONFLICT => return Err(ORPHAN),
-            StatusCode::TOO_MANY_REQUESTS => return Err(LIMITED),
-            // An engine from before linked nodes.
-            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => return Err(UNSUPPORTED),
+            .map_err(|code| match code {
+                "unauthorized" => UNPAIRED,
+                "conflict" => ORPHAN,
+                "not_found" => UNSUPPORTED,
+                code => code,
+            })?;
+        match reply.status {
+            200 => {}
+            400 => return Err(INVALID),
+            401 => return Err(UNPAIRED),
+            403 => return Err(FORBIDDEN),
+            409 => return Err(ORPHAN),
+            429 => return Err(LIMITED),
+            404 | 405 => return Err(UNSUPPORTED),
             _ => return Err(UNAVAILABLE),
         }
-        let body = read(response).await.ok_or(UNAVAILABLE)?;
-        serde_json::from_slice(&body).map_err(|_| UNAVAILABLE)
+        serde_json::from_slice(&reply.body).map_err(|_| UNAVAILABLE)
     }
-
-    fn url(&self, path: &str) -> Url {
-        let mut url = self.origin.clone();
-        url.set_path(path);
-        url
-    }
-}
-
-/// The body, `None` when it breaks off or is too long.
-async fn read(mut response: Response) -> Option<Zeroizing<Vec<u8>>> {
-    let mut body = Zeroizing::new(Vec::new());
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len() + chunk.len() > MAX_ANSWER_BYTES {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Some(body)
 }

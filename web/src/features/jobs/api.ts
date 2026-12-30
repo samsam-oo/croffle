@@ -1,4 +1,4 @@
-/** `/api/jobs`: the background commands of this account (ADR 0366). */
+/** Typed RPC for the background commands of this account (ADR 0366). */
 import {
   count,
   flag,
@@ -10,9 +10,9 @@ import {
   text,
   type Json,
 } from "../connection/http";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { hasEnded, isJobState, type Job } from "./jobs";
 
-const PATH = "/api/jobs";
 const LIMIT_MS = 15_000;
 /** Stopping waits for the node, for which the engine has its own limit. */
 const STOP_LIMIT_MS = 30_000;
@@ -64,17 +64,10 @@ export async function listJobs(
   sessionId: bigint | null,
   signal: AbortSignal,
 ): Promise<JobList> {
-  const query = sessionId === null ? "" : `?session_id=${String(sessionId)}`;
+  const query =
+    sessionId === null ? undefined : { session_id: String(sessionId) };
   const fields = record(
-    await request(
-      "GET",
-      `${PATH}${query}`,
-      key,
-      undefined,
-      undefined,
-      LIMIT_MS,
-      signal,
-    ),
+    await request(RpcMethod.JOBS_LIST, key, query, undefined, LIMIT_MS, signal),
   );
   return {
     cursor: int64(fields["cursor"]),
@@ -89,13 +82,13 @@ export async function readJob(
 ): Promise<JobLog> {
   const fields = record(
     await request(
-      "GET",
-      `${PATH}/${String(jobId)}`,
+      RpcMethod.JOB_GET,
       key,
       undefined,
       undefined,
       LIMIT_MS,
       signal,
+      { target: BigInt(jobId) },
     ),
   );
   const output = fields["output"] ?? null;
@@ -112,12 +105,13 @@ export async function readJob(
 export async function stopJob(key: string, jobId: number): Promise<Job> {
   return job(
     await request(
-      "POST",
-      `${PATH}/${String(jobId)}/stop`,
+      RpcMethod.JOB_STOP,
       key,
       {},
       undefined,
       STOP_LIMIT_MS,
+      undefined,
+      { target: BigInt(jobId) },
     ),
   );
 }

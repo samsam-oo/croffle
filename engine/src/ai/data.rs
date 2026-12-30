@@ -457,6 +457,7 @@ pub async fn checked(
         Some(false) => {}
     }
     tx.commit().await?;
+    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::AiGet);
     Ok(())
 }
 
@@ -512,6 +513,7 @@ pub async fn login_succeeded(
         _ => false,
     };
     tx.commit().await?;
+    crate::rpc::changes::publish(pool, croffle_proto::v1::RpcMethod::AiGet);
     Ok(switched)
 }
 

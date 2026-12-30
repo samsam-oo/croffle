@@ -1,10 +1,11 @@
 //! What one device has read clears on the account's other devices: marks of
-//! `POST /api/chat/read` and the `chat_read` events they stream.
+//! typed RPC `MarkRead` calls and the `chat_read` events they stream.
 
 use croffle_engine::auth::Kind;
 use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_proto::v1;
+use croffle_proto::v1::rpc_frame::Payload as RpcPayload;
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 
@@ -13,7 +14,6 @@ use crate::support::accounts::{Device, finish, start};
 use crate::support::mcp;
 use crate::support::{self, Harness};
 
-const READ: &str = "/api/chat/read";
 /// The largest number a JavaScript client holds exactly.
 const MAX: i64 = 9_007_199_254_740_991;
 
@@ -57,13 +57,42 @@ async fn marks(pool: &PgPool) -> Vec<(i64, i64, i64, i64, String)> {
     .expect("read events")
 }
 
+/// Fixture notation only: every request is a typed MarkRead, not JSON on wire.
+fn mark(body: &Value) -> RpcPayload {
+    let number = |name: &str| {
+        body.get(name)
+            .map_or(0, |value| value.as_i64().expect("integer fixture"))
+    };
+    RpcPayload::MarkRead(v1::RpcMarkRead {
+        chat: number("chat"),
+        cursor: number("cursor"),
+        room: body
+            .get("room")
+            .map_or("", |value| value.as_str().expect("room fixture"))
+            .to_owned(),
+        count: number("count"),
+    })
+}
+
 async fn seen(device: &Device, body: Value) {
-    assert_eq!(device.post(READ, &body).await, json!({"ok":true}));
+    let response = support::domain::call(device.addr, &device.key, mark(&body))
+        .await
+        .expect("read mark accepted");
+    assert!(matches!(response, RpcPayload::Ok(_)), "{response:?}");
 }
 
 async fn refused(device: &Device, body: Value) {
-    let response = device.write(READ, &body).await;
+    let response = support::domain::call(device.addr, &device.key, mark(&body))
+        .await
+        .expect_err("read mark refused");
     assert_eq!(response.status, 400, "{body}");
+}
+
+async fn future(device: &Device, body: Value) {
+    let response = support::domain::call(device.addr, &device.key, mark(&body))
+        .await
+        .expect_err("future position refused");
+    assert_eq!(response.status, 409, "{body}");
 }
 
 #[tokio::test]
@@ -77,8 +106,8 @@ async fn a_chat_read_on_one_device_is_read_once_on_the_others() {
     let other = chat(&phone, "Other").await;
     let (mut live, ..) = Client::connect(mac.addr, &mac.key, 0).await;
 
-    // Creating a chat leaves nothing to read in it.
-    seen(&phone, json!({"chat":session, "cursor":MAX})).await;
+    // A future cursor cannot cover messages that have not arrived.
+    future(&phone, json!({"chat":session, "cursor":MAX})).await;
     assert!(marks(pool).await.is_empty());
 
     let question = store(pool, &phone, atlas, "user").await;
@@ -102,7 +131,8 @@ async fn a_chat_read_on_one_device_is_read_once_on_the_others() {
     // More than the log holds must not cover what comes later.
     store(pool, &phone, atlas, "assistant").await;
     let end = store(pool, &phone, atlas, "ai_delta").await;
-    seen(&mac, json!({"chat":session, "cursor":MAX})).await;
+    future(&mac, json!({"chat":session, "cursor":MAX})).await;
+    seen(&mac, json!({"chat":session, "cursor":end})).await;
     let frames = live.until(is_kind("chat_read")).await;
     assert_eq!(last_event(&frames).text, format!("chat:{session}:{end}"));
     let later = store(pool, &phone, atlas, "user").await;
@@ -181,12 +211,9 @@ async fn only_a_device_marks_a_chat_it_can_see() {
     let room = "ab".repeat(16);
     for body in [
         json!({}),
-        json!([atlas.0, cursor]),
         json!({"chat":atlas.0}),
         json!({"chat":atlas.0, "cursor":0}),
         json!({"chat":atlas.0, "cursor":-1}),
-        json!({"chat":atlas.0, "cursor":1.5}),
-        json!({"chat":atlas.0, "cursor":cursor.to_string()}),
         json!({"chat":atlas.0, "cursor":MAX + 1}),
         json!({"chat":0, "cursor":cursor}),
         json!({"chat":atlas.0, "cursor":cursor, "count":1}),
@@ -213,11 +240,17 @@ async fn only_a_device_marks_a_chat_it_can_see() {
 
     let body = json!({"chat":atlas.0, "cursor":cursor});
     let (_, node) = mcp::pair(&harness, Kind::Node).await;
-    for (key, status) in [("", 401), (node.as_str(), 403)] {
-        let bearer = format!("Authorization: Bearer {key}");
-        let headers = ["Content-Type: application/json", &bearer];
-        let sent = body.to_string();
-        let response = support::request_with_body(device.addr, "POST", READ, &headers, &sent).await;
+    let unknown = "0".repeat(64);
+    for (key, status) in [
+        ("", 400),
+        ("not-a-key", 400),
+        ("00", 401),
+        (unknown.as_str(), 401),
+        (node.as_str(), 403),
+    ] {
+        let response = support::domain::call(device.addr, key, mark(&body))
+            .await
+            .expect_err("only devices mark reads");
         assert_eq!(response.status, status);
     }
     sqlx::query("UPDATE croffle.session_records SET deleted_at = now() WHERE id = $1")
@@ -225,7 +258,20 @@ async fn only_a_device_marks_a_chat_it_can_see() {
         .execute(pool)
         .await
         .expect("delete the chat");
-    refused(&device, body).await;
+    refused(&device, body.clone()).await;
+    assert!(marks(pool).await.is_empty());
+
+    let revoked = Device::owner(&harness).await;
+    device
+        .post(
+            &format!("/api/devices/{}/revoke", revoked.number),
+            &json!({}),
+        )
+        .await;
+    let response = support::domain::call(device.addr, &revoked.key, mark(&body))
+        .await
+        .expect_err("revoked device cannot mark a read");
+    assert_eq!(response.status, 401);
     assert!(marks(pool).await.is_empty());
     harness.finish().await;
 }
@@ -276,7 +322,8 @@ async fn a_room_is_marked_by_its_messages_and_only_for_its_own_account() {
     seen(&phone, json!({"room":trip, "count":2})).await;
     seen(&phone, json!({"room":trip, "count":2})).await;
     seen(&mac, json!({"room":trip, "count":1})).await;
-    seen(&mac, json!({"room":trip, "count":100})).await;
+    future(&mac, json!({"room":trip, "count":100})).await;
+    seen(&mac, json!({"room":trip, "count":3})).await;
     seen(&phone, json!({"room":trip, "count":3})).await;
     let mut frames = live.until(is_kind("chat_read")).await;
     frames.extend(live.until(is_kind("chat_read")).await);
@@ -298,10 +345,17 @@ async fn a_room_is_marked_by_its_messages_and_only_for_its_own_account() {
     room(pool, &phone.user, &answering, Some(atlas.1), 2).await;
     refused(&phone, json!({"room":answering, "count":1})).await;
 
-    // Another account has its own log: neither ID means anything there.
+    // Another account has its own log. A foreign cursor beyond that log
+    // is a conflict, not a clamp; a position in its own log still grants
+    // no access to the other account's chat or room.
     let cursor = store(pool, &phone, atlas, "assistant").await;
     refused(&bob, json!({"room":trip, "count":3})).await;
-    refused(&bob, json!({"chat":atlas.0, "cursor":cursor})).await;
+    future(&bob, json!({"chat":atlas.0, "cursor":cursor})).await;
+    let bob_chat = chat(&bob, "Bob's chat").await;
+    let bob_pool = pool.workspace(&bob.user);
+    let bob_cursor = store(&bob_pool, &bob, bob_chat, "assistant").await;
+    refused(&bob, json!({"chat":atlas.0, "cursor":bob_cursor})).await;
+    assert!(marks(&bob_pool).await.is_empty());
     assert_eq!(marks(pool).await.len(), 2);
     live.close().await;
     finish(harness).await;

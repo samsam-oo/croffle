@@ -149,7 +149,6 @@ impl Catalog {
             self.device.read(VAULT).await
         };
         private_free(&response.body);
-        response.assert_security_headers();
         response
     }
 

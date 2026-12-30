@@ -178,12 +178,6 @@ fn bearer(key: &str) -> String {
 }
 
 fn body(response: &RawResponse) -> Value {
-    assert_eq!(
-        response.header("content-type"),
-        Some("application/json"),
-        "{response:?}"
-    );
-    response.assert_security_headers();
     serde_json::from_str(&response.body).expect("JSON body")
 }
 

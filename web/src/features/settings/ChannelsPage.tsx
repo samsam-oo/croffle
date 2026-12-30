@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { t } from "../../i18n";
 import {
   Badge,
@@ -20,6 +21,7 @@ import {
   SettingsSection,
 } from "../../ui";
 import type { Bot } from "../connection";
+import { watch } from "../connection/changes";
 import { botLabels } from "../labels";
 import {
   CHANNELS_ID,
@@ -34,9 +36,6 @@ import { ChannelStore } from "./channelStore";
 import { useSettingsDetail } from "./detailRoute";
 import { Announcer } from "./McpPage";
 import { Problem } from "./Problem";
-
-/** How often the state of running connections is read again. */
-export const POLL_MS = 3000;
 
 /** What the address names in place of a channel while one is added. */
 const NEW = "new";
@@ -124,8 +123,7 @@ function ChannelRow({
  * to croffle, as a list, or one of them with everything about it. A channel
  * is added in a dialog and then opened, on the step it still needs if any.
  * The address names the channel and its tab, or the kind being added.
- * Reloads when any device changes a channel (`revision`), and reads the state
- * of running ones every `POLL_MS`.
+ * Reloads when any device changes a channel or its live state changes.
  */
 export function ChannelsPage({
   engineKey,
@@ -167,16 +165,17 @@ export function ChannelsPage({
   }, [store, revision]);
 
   const connections = channels?.connections ?? [];
-  const running = connections.some(({ config }) => config.enabled);
   useEffect(() => {
-    if (!running) return undefined;
-    const timer = setInterval(() => {
+    const load = () => {
       if (document.visibilityState === "visible") store.load();
-    }, POLL_MS);
-    return () => {
-      clearInterval(timer);
     };
-  }, [running, store]);
+    const unsubscribe = watch(engineKey, [RpcMethod.CHANNELS_GET], load);
+    document.addEventListener("visibilitychange", load);
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", load);
+    };
+  }, [engineKey, store]);
 
   const shown = connections.find(({ id }) => id === openId);
   const shownId = shown?.id ?? null;

@@ -1,5 +1,6 @@
 /** Paired-device access to one bot. The device key selects the workspace. */
 import type { PlainKey } from "../../i18n";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import {
   RequestError,
   flag,
@@ -130,8 +131,7 @@ async function post(
   // A full page can contain 50 sets of tags, escaped summaries and link IDs.
   return record(
     await request(
-      "POST",
-      "/api/bots/profile",
+      RpcMethod.BOT_PROFILE,
       key,
       { ...body, bot_id: positive(botId) },
       2 * 1024 * 1024,

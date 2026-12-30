@@ -239,11 +239,6 @@ impl Engine {
 }
 
 fn body(response: &RawResponse) -> Value {
-    assert_eq!(
-        response.header("content-type"),
-        Some("application/json"),
-        "{response:?}"
-    );
     serde_json::from_str(&response.body).expect("JSON body")
 }
 

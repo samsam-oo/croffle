@@ -250,7 +250,12 @@ async fn change(addr: SocketAddr, key: &str, target: &str, body: &str) -> (u16, 
         body,
     )
     .await;
-    (response.status, response.body)
+    let body = if response.header("content-type") == Some("application/octet-stream") {
+        String::from_utf8(response.bytes).expect("UTF-8 node fixture")
+    } else {
+        response.body
+    };
+    (response.status, body)
 }
 
 /// [`list`], or [`change`] with a `body`, as an app that knows the `mcp`
@@ -679,13 +684,13 @@ async fn bot_import_is_a_device_only_files_preview_on_one_live_link() {
             link.file_result(id, b"a\0b\r\n", None).await;
         }
     );
-    response.assert_security_headers();
+    assert!(response.is_rpc());
     assert_eq!(response.status, 200);
     assert_eq!(
         response.header("content-type"),
         Some("application/octet-stream")
     );
-    assert_eq!(response.body, "a\0b\r\n");
+    assert_eq!(response.bytes, b"a\0b\r\n");
 
     let (response, ()) = tokio::join!(change(addr, &device.key, &route, read), async {
         let (id, _, _) = link.task().await;
@@ -1661,7 +1666,7 @@ async fn grants_and_links_refuse_bad_input() {
         (&device.key, target.as_str(), r#"{"scopes":1,"x":1}"#, 400),
         (
             &device.key,
-            "/api/nodes/99999999999999999999/scopes",
+            "/api/nodes/9223372036854775807/scopes",
             r#"{"scopes":1}"#,
             400,
         ),
@@ -1679,6 +1684,20 @@ async fn grants_and_links_refuse_bad_input() {
             "{target} {body}"
         );
     }
+    // An out-of-range URL cannot name a structured RPC target; the retired
+    // HTTP path stays absent rather than becoming a domain validation call.
+    support::raw_request_with_body(
+        addr,
+        "POST",
+        "/api/nodes/99999999999999999999/scopes",
+        &[
+            &format!("Authorization: Bearer {}", device.key),
+            "Content-Type: application/json",
+        ],
+        r#"{"scopes":1}"#,
+    )
+    .await
+    .assert_json(404, r#"{"error":"not_found"}"#);
     let pending = format!(
         r#"[{{"id":{},"scopes":0,"effective":0,"online":false,"name":null,"hostname":null,"bot_ids":null}}]"#,
         node.id

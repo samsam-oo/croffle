@@ -495,6 +495,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
     .fetch_all(state.accounts.control())
     .await?;
     for mut item in deliveries {
+        let mut changed = false;
         let messages = &item.timeline.messages;
         if item.members.is_empty() {
             // The room may have gone on since this member's frozen copy.
@@ -542,6 +543,7 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
         if history || addresses {
             let mut tx = state.pool.begin().await?;
             if upsert.execute(&mut *tx).await?.rows_affected() == 1 {
+                changed = true;
                 // The insert trigger indexes the entire snapshot. Suppress
                 // pre-join mentions but keep posts received since admission.
                 if history {
@@ -557,7 +559,12 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), Fault> {
             }
             tx.commit().await?;
         } else {
-            upsert.execute(&state.pool).await?;
+            changed |= upsert.execute(&state.pool).await?.rows_affected() != 0;
+        }
+        if changed {
+            state
+                .changes
+                .publish(croffle_proto::v1::RpcMethod::PeopleChange);
         }
         sqlx::query(
             "UPDATE croffle.local_members SET delivered = $3 \

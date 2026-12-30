@@ -11,9 +11,11 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { RpcMethod } from "../../generated/croffle/v1/rpc_pb";
 import { answered, ran } from "../../test/schedules";
 import { openOptions, pickOption } from "../../test/select";
 import type { Bot, ChatEvent, ChatRoom, ChatTree } from "../connection";
+import { changed as invalidate } from "../connection/changes";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import { ChatSchedules } from "./ChatSchedules";
 import { HERE, tomorrow, weekdayOf } from "./words";
@@ -369,7 +371,7 @@ describe("staying up to date", () => {
     expect(await row("Edited.")).toBeVisible();
   });
 
-  it("reads again every 15 seconds, but only while it can be seen", async () => {
+  it("refreshes on scoped changes and visibility, without periodic reads", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       openAt(PATH);
@@ -382,6 +384,17 @@ describe("staying up to date", () => {
       fireEvent(document, new Event("visibilitychange"));
       expect(engine.reads).toBe(2);
       await act(() => vi.advanceTimersByTimeAsync(15_000));
+      expect(engine.reads).toBe(2);
+      await act(async () => {
+        invalidate(KEY, [RpcMethod.USAGE_GET]);
+        await Promise.resolve();
+      });
+      expect(engine.reads).toBe(2);
+      await act(async () => {
+        invalidate(KEY, [RpcMethod.SCHEDULES_GET]);
+        invalidate(KEY, [RpcMethod.SCHEDULES_GET]);
+        await Promise.resolve();
+      });
       expect(engine.reads).toBe(3);
     } finally {
       vi.useRealTimers();

@@ -1,5 +1,13 @@
 # AI engines: Codex and Claude Code
 
+**App transport amendment, 2026-12-31:** the coordinated engine/web/native
+1.0.3 switch uses the [named AI RPC methods](rpc.md), not the paired HTTP
+routes named in older API examples below. Those endpoint/body references
+are historical interfaces; their HTTP Bearer/header instructions no longer
+apply. There is no 1.0.2 REST or `/ws` fallback. The provider CLI protocols,
+profile storage and login permissions are unchanged; this amendment is not
+verification of real sign-in or a completed coordinated deployment.
+
 How the engine talks to the Codex CLI and Claude Code, how an operator
 signs accounts in and upgrades an existing stack, and how to check a real
 CLI by hand. The decisions behind this are in

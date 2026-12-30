@@ -1,4 +1,4 @@
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::thread;
@@ -46,16 +46,19 @@ fn page(redirect_uri: &str) -> String {
     url.into()
 }
 
-/// A request as the engine receives it, header names in lower case.
+/// Decoded from a real authenticated binary RPC connection.
 struct Received {
-    line: String,
+    method: RpcMethod,
     headers: HashMap<String, String>,
     body: Value,
+    port: String,
+    cookie: String,
+    key: String,
 }
 
 impl Received {
     fn port(&self) -> &str {
-        &self.headers[PORT_HEADER]
+        &self.port
     }
 
     fn redirect_uri(&self) -> String {
@@ -63,17 +66,33 @@ impl Received {
     }
 }
 
-fn reply(status: &str, headers: &str, body: &str) -> String {
-    format!(
-        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
+struct Reply {
+    status: u32,
+    cookie: String,
+    body: String,
+}
+
+fn reply(status: &str, headers: &str, body: &str) -> Reply {
+    Reply {
+        status: status
+            .split(' ')
+            .next()
+            .expect("status")
+            .parse()
+            .expect("numeric status"),
+        cookie: headers
+            .lines()
+            .filter_map(|line| line.strip_prefix("Set-Cookie: "))
+            .collect::<Vec<_>>()
+            .join(","),
+        body: body.to_owned(),
+    }
 }
 
 /// The answer of an engine that started a sign-in or an approval.
-fn started(received: &Received) -> String {
+fn started(received: &Received) -> Reply {
     let url = page(&received.redirect_uri());
-    let body = if received.line.contains("/api/manage") {
+    let body = if received.method == RpcMethod::Manage {
         json!({"ok": true, "private": {"url": url}})
     } else {
         json!({"url": url})
@@ -87,18 +106,22 @@ fn started(received: &Received) -> String {
 
 /// An engine that starts every sign-in and answers its callback with
 /// `finish`.
-fn working(finish: &'static str) -> impl Fn(&Received) -> String + Send + 'static {
+fn working(finish: Reply) -> impl Fn(&Received) -> Reply + Send + 'static {
     move |received| {
-        if received.line.contains(callback::PATH) {
-            finish.to_owned()
+        if received.method == RpcMethod::McpOauthNativeComplete {
+            Reply {
+                status: finish.status,
+                cookie: finish.cookie.clone(),
+                body: finish.body.clone(),
+            }
         } else {
             started(received)
         }
     }
 }
 
-fn done() -> &'static str {
-    "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
+fn done() -> Reply {
+    reply("200 OK", "", r#"{"ok":true}"#)
 }
 
 /// A loopback engine, a window that shows it, and the sign-ins there.
@@ -110,17 +133,34 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(answer: impl Fn(&Received) -> String + Send + 'static) -> Self {
+    fn new(answer: impl Fn(&Received) -> Reply + Send + 'static) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let address = listener.local_addr().expect("address");
         let (sender, requests) = mpsc::channel();
         thread::spawn(move || {
             for stream in listener.incoming() {
-                let mut stream = stream.expect("accept");
-                let received = receive(&stream);
-                let response = answer(&received);
-                let _ = sender.send(received);
-                let _ = stream.write_all(response.as_bytes());
+                crate::rpc::testing::serve(stream.expect("accept"), |request| {
+                    let received = Received {
+                        method: RpcMethod::try_from(request.meta.method).expect("method"),
+                        headers: request.headers,
+                        body: serde_json::from_slice(&request.body).unwrap_or_default(),
+                        port: request.meta.port.to_string(),
+                        cookie: request.meta.cookie,
+                        key: request.key,
+                    };
+                    let response = answer(&received);
+                    let _ = sender.send(received);
+                    (response.status != 0).then(|| {
+                        (
+                            croffle_proto::v1::RpcReply {
+                                status: response.status,
+                                cookie: response.cookie,
+                                ..Default::default()
+                            },
+                            response.body.into_bytes(),
+                        )
+                    })
+                });
             }
         });
         let shell = Shell::launcher(None, None, None);
@@ -178,38 +218,6 @@ impl Fixture {
     }
 }
 
-fn receive(stream: &TcpStream) -> Received {
-    let mut reader = BufReader::new(stream);
-    let mut lines = Vec::new();
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).expect("request");
-        let line = line.trim_end();
-        if line.is_empty() {
-            break;
-        }
-        lines.push(line.to_owned());
-    }
-    let mut lines = lines.into_iter();
-    let line = lines.next().unwrap_or_default();
-    let headers: HashMap<String, String> = lines
-        .filter_map(|line| {
-            let (name, value) = line.split_once(": ")?;
-            Some((name.to_ascii_lowercase(), value.to_owned()))
-        })
-        .collect();
-    let length = headers
-        .get("content-length")
-        .map_or(0, |length| length.parse().expect("length"));
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).expect("body");
-    Received {
-        line,
-        headers,
-        body: serde_json::from_slice(&body).unwrap_or_default(),
-    }
-}
-
 /// What the browser gets for `request`.
 fn browse(port: u16, request: &str) -> String {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
@@ -252,13 +260,13 @@ fn assert_closes(port: u16) {
 #[test]
 fn requests_take_only_the_documented_fields() {
     let approval = request(json!({"id": ID, "approval_id": "9223372036854775807"}));
-    assert_eq!((approval.id(), approval.path), (ID, "/api/manage"));
+    assert_eq!((approval.id(), approval.method), (ID, RpcMethod::Manage));
     assert_eq!(
         serde_json::from_slice::<Value>(&approval.body).ok(),
         Some(json!({"action": "approve", "approval_id": i64::MAX, "values": {}}))
     );
     let start = request(json!({"id": ID, "client_id": "app", "scope": "a b"}));
-    assert_eq!(start.path, "/api/mcp/oauth");
+    assert_eq!(start.method, RpcMethod::McpOauthChange);
     assert_eq!(
         serde_json::from_slice::<Value>(&start.body).ok(),
         Some(json!({"op": "start", "id": ID, "client_id": "app", "scope": "a b"}))
@@ -324,15 +332,15 @@ fn only_an_https_page_for_this_callback_opens() {
 
 #[test]
 fn the_browsers_answer_reaches_the_engine_once() {
-    for (value, line, body) in [
+    for (value, method, body) in [
         (
             json!({"id": ID, "client_id": "app"}),
-            "POST /api/mcp/oauth HTTP/1.1",
+            RpcMethod::McpOauthChange,
             json!({"op": "start", "id": ID, "client_id": "app"}),
         ),
         (
             json!({"id": ID, "approval_id": "42"}),
-            "POST /api/manage HTTP/1.1",
+            RpcMethod::Manage,
             json!({"action": "approve", "approval_id": 42, "values": {}}),
         ),
     ] {
@@ -340,8 +348,8 @@ fn the_browsers_answer_reaches_the_engine_once() {
         let (result, opened) = fixture.start(value, true);
         assert_eq!(result, Ok(()));
         let start = fixture.received();
-        assert_eq!((&*start.line, &start.body), (line, &body));
-        assert!(!start.headers.contains_key("cookie"));
+        assert_eq!((start.method, &start.body), (method, &body));
+        assert!(start.cookie.is_empty());
         let [opened] = &opened[..] else {
             panic!("one page");
         };
@@ -384,19 +392,17 @@ fn the_browsers_answer_reaches_the_engine_once() {
         assert!(response.starts_with("HTTP/1.1 303 See Other\r\nLocation: /connected\r\n"));
         assert!(!response.contains(&state) && !response.contains("code="));
         let finish = fixture.received();
-        assert_eq!(finish.line, "POST /api/mcp/oauth/callback HTTP/1.1");
+        assert_eq!(finish.method, RpcMethod::McpOauthNativeComplete);
         assert_eq!(
             finish.body,
             json!({"query": format!("code=the%2Fcode&state={state}")})
         );
-        assert_eq!(finish.headers["cookie"], cookie_pair(ID));
+        assert_eq!(finish.cookie, cookie_pair(ID));
         assert_eq!(finish.port(), start.port());
         for request in [&start, &finish] {
-            assert_eq!(
-                request.headers["authorization"],
-                format!("Bearer {}", key())
-            );
-            assert_eq!(request.headers["content-type"], "application/json");
+            assert_eq!(request.key, key());
+            assert!(!request.headers.contains_key("authorization"));
+            assert!(!request.headers.contains_key("cookie"));
             assert!(!request.headers.contains_key("origin"));
             assert!(!request.headers.contains_key("sec-fetch-site"));
         }
@@ -420,10 +426,14 @@ fn the_browsers_answer_reaches_the_engine_once() {
 #[test]
 fn a_sign_in_that_the_engine_does_not_finish_has_failed() {
     for finish in [
-        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 11\r\n\r\n{\"ok\":true}",
-        "HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n{\"ok\":false}",
-        "HTTP/1.1 303 See Other\r\nLocation: /mcp/oauth/connected\r\nContent-Length: 0\r\n\r\n",
-        "",
+        reply("503 Unavailable", "", r#"{"ok":true}"#),
+        reply("200 OK", "", r#"{"ok":false}"#),
+        reply("303 See Other", "", ""),
+        Reply {
+            status: 0,
+            cookie: String::new(),
+            body: String::new(),
+        },
     ] {
         let fixture = Fixture::new(working(finish));
         let port = fixture.waiting();
@@ -439,7 +449,7 @@ fn a_sign_in_that_the_engine_does_not_finish_has_failed() {
 fn nothing_opens_unless_the_engine_started_this_sign_in() {
     let url = |received: &Received| json!({"url": page(&received.redirect_uri())}).to_string();
     let set = |id: &str| format!("Set-Cookie: {}\r\n", cookie_pair(id));
-    type Answer = Box<dyn Fn(&Received) -> String + Send>;
+    type Answer = Box<dyn Fn(&Received) -> Reply + Send>;
     let refused = |status: &'static str, code: &'static str| -> Answer {
         Box::new(move |_| reply(status, "", &json!({"error": code}).to_string()))
     };
@@ -481,8 +491,9 @@ fn nothing_opens_unless_the_engine_started_this_sign_in() {
         ),
         (
             Box::new(move |seen| {
-                let padding = " ".repeat(MAX_ANSWER_BYTES);
-                reply("200 OK", &set(ID), &format!("{}{padding}", url(seen)))
+                let padding = "a".repeat(MAX_ANSWER_BYTES);
+                let body = json!({"url": page(&seen.redirect_uri()), "padding": padding});
+                reply("200 OK", &set(ID), &body.to_string())
             }),
             UNAVAILABLE,
         ),

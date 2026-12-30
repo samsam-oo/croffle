@@ -187,15 +187,40 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
     let me = state.accounts.id().await?;
     let mut writer = directory::writer(state, device).await?;
     let mut receipt = Receipt::Done {};
+    let mut changed = Vec::new();
     match change {
         Change::Request { username } => {
             peer::request(writer.control(), &me, &username).await?;
+            if !username.trim().trim_start_matches('@').contains('@') {
+                let local: Option<String> = sqlx::query_scalar(
+                    "SELECT id FROM croffle.users WHERE username = $1 AND provisioned",
+                )
+                .bind(directory::username(&username)?)
+                .fetch_optional(&mut **writer.control())
+                .await?;
+                changed.extend(local);
+            }
         }
-        Change::Accept { user } => edit(writer.control(), &me, &user, ACCEPT).await?,
-        Change::Reject { user } => edit(writer.control(), &me, &user, REJECT).await?,
-        Change::Remove { user } => edit(writer.control(), &me, &user, REMOVE).await?,
-        Change::Block { user } => edit(writer.control(), &me, &user, BLOCK).await?,
-        Change::Unblock { user } => edit(writer.control(), &me, &user, UNBLOCK).await?,
+        Change::Accept { user } => {
+            edit(writer.control(), &me, &user, ACCEPT).await?;
+            changed.push(user);
+        }
+        Change::Reject { user } => {
+            edit(writer.control(), &me, &user, REJECT).await?;
+            changed.push(user);
+        }
+        Change::Remove { user } => {
+            edit(writer.control(), &me, &user, REMOVE).await?;
+            changed.push(user);
+        }
+        Change::Block { user } => {
+            edit(writer.control(), &me, &user, BLOCK).await?;
+            changed.push(user);
+        }
+        Change::Unblock { user } => {
+            edit(writer.control(), &me, &user, UNBLOCK).await?;
+            changed.push(user);
+        }
         Change::Grant { user, mut bot_ids } => {
             validate_bots(&mut bot_ids)?;
             lock_pair(writer.control(), &me, Some(&user), None).await?;
@@ -209,10 +234,12 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             )
             .await?;
             peer::publish(writer.control(), &me, &user, true).await?;
+            changed.push(user);
         }
         Change::Revoke { user, bot_id } => {
             revoke(writer.control(), &me, &user, bot_id).await?;
             peer::publish(writer.control(), &me, &user, false).await?;
+            changed.push(user);
         }
         Change::Chat {
             members,
@@ -230,6 +257,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             };
             let bots = selected_bots(bot_id, bot_ids)?;
             let members = audience(&me, members, bots.len())?;
+            changed.extend(members.iter().map(|(user, _)| user.clone()));
             let owned = if fresh {
                 owned_bots(&mut writer, &me, &members, &bots).await?
             } else {
@@ -286,6 +314,7 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
             }
             let known = room_roster(known)?;
             let members = room_roster(members)?;
+            changed.extend(known.iter().chain(&members).map(|(user, _)| user.clone()));
             let (_, bots) = members
                 .iter()
                 .find(|(user, _)| user == &me)
@@ -296,6 +325,16 @@ async fn apply(state: &AppState, device: i64, change: Change) -> Result<Receipt,
         }
     }
     writer.commit().await?;
+    changed.sort_unstable();
+    changed.dedup();
+    for participant in changed {
+        state
+            .accounts
+            .changed(&participant, croffle_proto::v1::RpcMethod::SocialGet);
+        state
+            .accounts
+            .changed(&participant, croffle_proto::v1::RpcMethod::PeopleGet);
+    }
     Ok(receipt)
 }
 

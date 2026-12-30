@@ -479,7 +479,7 @@ impl Manager {
         if stored.is_some() {
             self.shared.running(stops, run, State::stored);
         }
-        let engine = Engine::new(&session.engine().origin, key)?;
+        let engine = Engine::new(&session.engine().origin, key);
         let link = engine.link().await?;
         let saved = stored
             .as_ref()
@@ -773,7 +773,7 @@ impl Manager {
         }
 
         let key = device_key(session).await?;
-        let engine = Engine::new(&session.engine().origin, key)?;
+        let engine = Engine::new(&session.engine().origin, key);
         let link = engine.link().await?;
         if shown.is_some_and(|shown| shown.device_id != link.device_id) {
             return Err(FORBIDDEN);
@@ -1025,7 +1025,7 @@ impl Manager {
             return Err(FORBIDDEN);
         }
         let key = device_key(session).await?;
-        let engine = Engine::new(&session.engine().origin, key)?;
+        let engine = Engine::new(&session.engine().origin, key);
         let link = engine.link().await?;
         if link.device_id != shown.device_id {
             return Err(FORBIDDEN);
