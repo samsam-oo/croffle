@@ -17,7 +17,6 @@ import { useChatAi, type AiView } from "../ai/ChatAi";
 import type { ChatModels } from "../ai/ChatAiModel";
 import {
   isPendingId,
-  PRIMARY_TITLE,
   useLive,
   type Bot,
   type ChatRoom,
@@ -25,8 +24,9 @@ import {
   type PendingSend,
 } from "../connection";
 import { BotAvatar } from "../bots/BotAvatar";
+import { useBotMenu } from "../bots/useBotMenu";
 import type { Item as InboxItem } from "../inbox/api";
-import { botLabels, displayLabels } from "../labels";
+import { botLabels, directLabel, displayLabels, ownTitle } from "../labels";
 import { ChatAvatar } from "../roster/ChatAvatar";
 import { archiveIndex } from "../roster/explorer";
 import { useScreenshots, type Shot } from "../screen/shots";
@@ -40,8 +40,15 @@ import {
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { SecretRequest } from "../vault/SecretRequest";
-import { useLocale } from "../../i18n";
-import { Button, cn, useParked } from "../../ui";
+import { t, useLocale } from "../../i18n";
+import {
+  Button,
+  cn,
+  menuTrigger,
+  useParked,
+  useWorkspaceShortcut,
+  type MenuEvent,
+} from "../../ui";
 import { actorName } from "./actors";
 import { settleArchive } from "./archive";
 import { trackPaneSize } from "./paneSize";
@@ -414,6 +421,7 @@ function GroupParticipants({
   readonly participants: readonly Participant[];
   readonly status: ActivityState | null;
 }) {
+  const { open, menu } = useBotMenu();
   return (
     <DetailList
       title="Participants"
@@ -440,8 +448,17 @@ function GroupParticipants({
           }
           name={label}
           badge={index === 0 ? "Lead" : null}
+          onMenu={
+            // One that was deleted has no name.
+            name === ""
+              ? undefined
+              : (event) => {
+                  open(event, id);
+                }
+          }
         />
       ))}
+      {menu}
     </DetailList>
   );
 }
@@ -1026,6 +1043,7 @@ export function Conversation({
   const trigger = useRef<HTMLButtonElement>(null);
   const wide = useWide();
   const profiles = useContext(ProfileContext);
+  const { open: openBotMenu, menu: botMenu } = useBotMenu();
   const [receipts] = useState(() => new Receipts());
   const [leads] = useState(() => new GroupLeads());
   // What each event makes anew goes through these, for the rows' sake.
@@ -1125,7 +1143,11 @@ export function Conversation({
       new Map(
         tree.chats.map((chat) => [
           chat.id,
-          { title: chat.title, open: !hiddenChat(chat) },
+          {
+            title:
+              chat.members.length === 0 ? ownTitle(chat.title) : chat.title,
+            open: !hiddenChat(chat),
+          },
         ]),
       ),
     );
@@ -1440,6 +1462,7 @@ export function Conversation({
     online,
     ai,
     models: group || target !== bot ? undefined : models,
+    visible: visible && !details.open,
   });
   const composer = useRef<ComposerHandle>(null);
   const drop = useChatDrop(composer);
@@ -1464,10 +1487,11 @@ export function Conversation({
   const onQuote = useCallback((text: string) => {
     composer.current?.quote(text);
   }, []);
-  const { open: openMessageActions, overlays } = useMessageActions({
-    urlOf,
-    onQuote,
-  });
+  const {
+    open: openMessageActions,
+    copy: copyMessage,
+    overlays,
+  } = useMessageActions({ urlOf, onQuote });
 
   const { confirmed } = engine;
   const groups = useMemo(() => {
@@ -1516,6 +1540,26 @@ export function Conversation({
   // The replies open at once: one per bot a message went to.
   const replies = openReplies(live);
   const reply = replies.at(-1) ?? null;
+  // The last message of a reply that ended, not one between the steps of an
+  // open turn, even while older messages show.
+  const ended =
+    visible && !details.open
+      ? (history.newer ? live : loaded).findLast(
+          (item): item is Item & { readonly text: string } =>
+            item.type === "import_assistant" ||
+            (item.type === "reply" &&
+              item.text.trim() !== "" &&
+              !replies.some(({ turn }) => turn === item.turn)),
+        )
+      : undefined;
+  useWorkspaceShortcut(
+    "copyReply",
+    ended === undefined
+      ? null
+      : () => {
+          copyMessage(shownMentions(ended.text, participants));
+        },
+  );
   // The chat's own bots can ask for a secret there, a guest cannot.
   const ownReplies = replies.filter(({ botId }) =>
     participants === undefined
@@ -1692,14 +1736,21 @@ export function Conversation({
     opener.focus({ preventScroll: true });
     profiles?.show(bot.id);
   };
+  const onBotMenu = (event: MenuEvent) => {
+    openBotMenu(event, bot.id);
+  };
   const pillStatus = status ? (
     <span className="flex shrink-0 text-xs font-normal text-muted-foreground">
       <StatusLine status={status} />
     </span>
   ) : null;
-  const profileHint = "Open profile for";
-  // The bot's name already stands for the chat it came with.
-  const ownTitle = room === undefined || title === PRIMARY_TITLE ? null : title;
+  // A chat goes by its own title, then its bot, as in the chat list. What the
+  // button does is said before the bot's name alone, but after a title.
+  const { heading, aside } = directLabel(bot.name, room?.title);
+  const profileHint =
+    aside === undefined
+      ? { hint: t("chat.profile.openFor") }
+      : { opens: t("chat.profile.open") };
   const chat = (
     <section
       ref={paneRef}
@@ -1715,7 +1766,13 @@ export function Conversation({
       >
         <h2
           id={headingId}
-          aria-label={group ? title : bot.name}
+          aria-label={
+            group
+              ? title
+              : aside === undefined
+                ? heading
+                : `${heading}, ${aside}`
+          }
           className="
             min-w-0
             max-lg:flex-1
@@ -1725,13 +1782,14 @@ export function Conversation({
           {wide ? (
             participants === undefined ? (
               <HeadingPill
-                hint={profileHint}
+                {...profileHint}
                 popup
                 disabled={!profiles?.online}
                 onClick={showProfile}
+                onMenu={onBotMenu}
                 avatar={headingAvatar}
-                title={bot.name}
-                detail={ownTitle}
+                title={heading}
+                detail={aside}
                 status={pillStatus}
               />
             ) : (
@@ -1753,20 +1811,24 @@ export function Conversation({
               onClick={(event) => {
                 showProfile(event.currentTarget);
               }}
+              {...menuTrigger(onBotMenu)}
               className="
                 -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
                 disabled:opacity-100
+                data-held:select-none
                 sm:gap-3
               "
             >
-              <span className="sr-only">{profileHint}</span>{" "}
+              {profileHint.hint === undefined ? null : (
+                <span className="sr-only">{profileHint.hint}</span>
+              )}{" "}
               <HeadingLines
                 avatar={headingAvatar}
                 title={
                   <span className="flex items-center gap-1">
-                    <span className="truncate text-lg font-semibold">
-                      {bot.name}
-                    </span>
+                    <bdi className="truncate text-lg font-semibold">
+                      {heading}
+                    </bdi>
                     <ChevronDown
                       aria-hidden="true"
                       className="size-4 shrink-0 text-muted-foreground"
@@ -1774,12 +1836,15 @@ export function Conversation({
                   </span>
                 }
                 subtitle={
-                  ownTitle === null ? null : (
-                    <span className="truncate">{ownTitle}</span>
+                  aside === undefined ? null : (
+                    <span className="truncate">{aside}</span>
                   )
                 }
                 status={status}
-              />
+              />{" "}
+              {profileHint.opens === undefined ? null : (
+                <span className="sr-only">{profileHint.opens}</span>
+              )}
             </Button>
           ) : (
             <Button
@@ -1825,6 +1890,7 @@ export function Conversation({
       </ChatHeader>
       {/* The AI's sign-in portals out; it stays out of the header. */}
       {chatAi.dialogs}
+      {botMenu}
       {/* The room between the header and the composer, which keeps its full
           height: on a short view, such as a phone with its keyboard open,
           the log gives way, never the message field. */}

@@ -408,7 +408,8 @@ In Settings → Bots → the bot → General, choose **Open profile**.
 Choose **Edit profile** to change its name, picture, bio,
 role or personality. A bot without a photo is a small drawn pastry. Choose
 its shape, color and personality, and accessories such as glasses, a hat or a bow
-tie. Its face shows when it works, waits for you or is stopped.
+tie. Its face shows when it works, waits for you or is stopped, and it moves in
+the chat list while it is at work.
 In **Memories**, search, browse by topic or follow
 links on the memory map. Open a note to check its history, visit a linked
 conversation when available, or correct the text. **About you** is shared
@@ -1312,8 +1313,11 @@ like tabs, in an order you set and your devices share (proposed
 On wide screens, the list starts with **Search chats** and round buttons
 for **New chat** and **New bot**. **Organize**, **New folder** and
 **Compact Mode** are in **Chat list options** (the three dots) at its foot.
-Each chat goes by its bot's name, followed by the chat's own title if it
-has one. A closed folder shows its title and up to three small faces of the
+A chat with one bot goes by its title, followed by the bot's name; without a
+title of its own it goes by the bot. A one-to-one chat with a person works the
+same, and so do the chat's header, search, Inbox and the browser tab (proposed
+[ADR 0356](docs/adr/0356-titles-first-table-copy-and-last-failure.md)).
+A closed folder shows its title and up to three small faces of the
 bots inside, and is highlighted only while it holds the open chat. An open
 one is a card around its contents (proposed
 [ADR 0326](docs/adr/0326-folder-heads-and-a-line-under-pinned.md)).
@@ -1635,18 +1639,29 @@ quotes `>`, lists, headings, and fenced code, with line breaks kept; web,
 e-mail, phone and [app links](#links-in-the-app) become links, HTML is not interpreted, and images written in Markdown are not
 loaded. The copy button in the top right corner of a code block copies its
 code exactly as written, also over plain HTTP; while a reply is still being
-written, it appears once the block is complete. A fenced code block marked
+written, it appears once the block is complete. A table has the same button. It
+copies the table with its bold text and links for editors, and as tab-separated
+cells for spreadsheets and Slack, which turns them into a table of its own without
+the bold text and links (proposed
+[ADR 0356](docs/adr/0356-titles-first-table-copy-and-last-failure.md); not tried
+with the real Slack). A fenced code block marked
 `mermaid` shows as a diagram, such as a
 flowchart or a sequence, once it is complete: click it to enlarge it, or choose
 **Show code** for its source. One that has an error or is too large stays
 code. Commands,
 approvals, and tool output stay literal. To format a draft, select text,
-open the formatting tools by right-clicking
-in the composer, pressing Shift+F10 or the context-menu key, or tapping
-"Formatting" on a touch screen, and pick Bold, Italic, Strikethrough,
+open the formatting tools with "Format" in its [menu](#right-click-menus), or
+by tapping "Formatting" on a touch screen, and pick Bold, Italic, Strikethrough,
 Inline code, or Quote (hover or focus one for its name and shortcut);
 Escape or a click outside closes them. The
 [shortcuts](#keyboard-shortcuts) work without opening them.
+While you write, the message field already shows that Markdown in place:
+bullets, numbers, checkboxes for `- [ ]`, quotes, headings, links, code, and
+emphasis, with the other marks in gray. Shift+Enter in a list or quote starts
+the next item, and in an empty one ends it; Tab and Shift+Tab move an item
+under the one before it and back out. A draft over 8,000 characters and a
+command such as `/run` show as written (proposed
+[ADR 0354](docs/adr/0354-markdown-while-you-write.md)).
 The message is sent exactly as typed, and the "Copy message" and "Quote
 reply" quick actions (right-click a message, or touch and hold it) keep
 its source Markdown, with hidden characters spelled out. "Copy message
@@ -2317,6 +2332,8 @@ to jump to a setting by name.
   Appearance has the theme and the **Language** of this browser or app:
   System, English or 한국어. So far only the frame of Settings and Appearance
   are in Korean; the rest of the app is still in English.
+- **Shortcuts** lists the [keyboard shortcuts](#keyboard-shortcuts) and changes
+  them.
 - **AI Accounts** is where you sign in to your AI providers.
 - **Integrations** has MCP servers, Apps, and App provider on one page.
 - **[Vault](#vault-and-secure-forms)** has items, providers,
@@ -2410,37 +2427,99 @@ see and change all schedules. This is proposed
 ([ADR 0330](docs/adr/0330-a-page-to-manage-schedules.md)) and has not been tried
 with a real AI CLI.
 
+#### Right-click menus
+
+Right-click anywhere, or press Shift+F10 or the context-menu key, for a menu
+that fits the place (proposed
+[ADR 0355](docs/adr/0355-a-menu-on-every-right-click-and-shortcuts-to-change.md)):
+a chat, a message, selected text, a link, a picture, a code block or table, a
+text field, or an empty place. On a touch screen, touch and hold a chat, a
+message, a link or a picture.
+
+- "Paste" needs the browser's permission to read the clipboard. Without it, as
+  over plain HTTP and in most app windows, a note names the keys to press.
+- Passwords and other secret fields offer no "Copy" or "Cut".
+- In a browser, Shift+right-click shows the browser's own menu, for example
+  for its spell check. The apps never show theirs.
+- While you control a bot's computer or browser, the right click goes there.
+- The app window cannot save pictures; use a browser for that.
+
+#### Usage
+
+Settings → **Usage** shows how many tokens your bots used today, in the last 7
+or 30 days, or since the engine began to record it: new input, writes to and reads
+from the provider's cache, output, and the number of runs, with bars by day and
+tables by bot, model and kind. Everything croffle runs counts, also chat titles,
+reviews, and the summaries the AI makes when a chat gets long. A deleted bot keeps
+its name here. The page updates while it is open.
+
+**The cost is an estimate**, at the providers' list prices on the date shown. It is
+not what you are charged: a subscription has no price per token, and fees such as
+those for web searches and generated images are not included. A model without a
+known price is named and left out. "Unknown" means that the AI CLI reported no
+number, not that it used nothing.
+
+This is proposed ([ADR 0357](docs/adr/0357-a-usage-page.md)), and the numbers have
+not been compared with a real account.
+
 #### Keyboard shortcuts
+
+**Settings → Shortcuts** lists them and changes them for this browser or app:
+press the keys you want, clear them, or go back to the usual ones, which are:
 
 | Action | Mac | Other systems |
 |---|---|---|
-| Open Settings | ⌘, | Ctrl+, |
-| Search chats | ⌘K | Ctrl+K |
 | New chat | ⌘N or ⇧⌘O | Ctrl+N or Ctrl+Shift+O |
 | Next or previous bot, in the message of a new chat | Tab or ⇧Tab | Tab or Shift+Tab |
+| Move a list item in or out, in a message | Tab or ⇧Tab | Tab or Shift+Tab |
+| Search chats and messages | ⌘K | Ctrl+K |
+| Open or close Inbox | ⇧⌘A | Ctrl+Shift+A |
+| Open Settings | ⌘, | Ctrl+, |
 | Search settings, inside Settings | ⌘F or Ctrl+F | Ctrl+F or ⌘F |
+| Show the shortcuts | ⌘/ | Ctrl+/ |
+| Previous or next chat in the list | ⌥↑ or ⌥↓ | Alt+↑ or Alt+↓ |
+| Next unread chat | ⌥⇧↓ | Alt+Shift+↓ |
+| First to ninth chat in the list | ⌃1 to ⌃9 | Alt+1 to Alt+9 |
+| Pin or unpin the open chat | ⇧⌘L | Ctrl+Shift+L |
+| Archive the open chat | ⇧⌘H | Ctrl+Shift+H |
+| Compact chat list on or off | ⇧⌘S | Ctrl+Shift+S |
+| Stop the reply, or all replies in a group chat | ⌘. or Esc | Ctrl+. or Esc |
+| Choose a model | ⇧⌘M | Ctrl+Shift+M |
+| Show or hide the screen | ⇧⌘D | Ctrl+Shift+D |
+| Copy the last reply | ⇧⌘C | Ctrl+Shift+C |
 | Bold | ⌘B | Ctrl+B |
 | Italic | ⌘I | Ctrl+I |
 | Strikethrough | ⇧⌘X | Ctrl+Shift+X |
 | Inline code | ⇧⌘E | Ctrl+Shift+E |
 | Quote | ⇧⌘9 | Ctrl+Shift+9 |
-| Stop the reply, or all replies in a group chat | Esc | Esc |
-| Go to the message field | Delete (⌫) | Backspace |
+
+These always stay the same: Esc stops the reply, Tab or Shift+Tab chooses the
+next or previous bot in the message of a new chat, and Backspace (Delete, ⌫)
+goes to the message field.
 
 You need not remember them: hover or focus "Settings", "New chat", or a
 formatting tool to see its shortcut. The empty "Search chats" and
 "Search settings" fields show theirs inside, on wide screens "Search chats"
 only while you point at it, and neither on a touch screen.
 
-- The first three also work while you type a message or search chats, and
-  a draft is kept. They do nothing while a dialog, a menu, or Settings is
-  open, or while you type in another field. "New chat" also needs its
-  button to be available.
+- All but the formatting ones and the search in Settings also work while you
+  type a message or search chats, and a draft is kept. They do nothing while a
+  dialog, a menu, or Settings is open, or while you type in another field, or
+  when their action is not possible.
 - The five formatting shortcuts work only in the message field.
+- Alt+↑ or Alt+↓ (⌥ on a Mac) moves a chat in the list instead while its row has
+  the keyboard focus. After you click a chat, the message field has it.
+- A combination does one thing. If another action has it, Settings says which
+  and moves it only if you choose "Replace". It refuses keys that write or
+  edit text and those your browser or system keeps, and warns about keys that
+  your browser also uses.
+- The changes stay on this device. An older app forgets them when you close it.
+- On a phone the page is there only once you used a keyboard.
 - Tab changes the bot only in a new private chat to a single bot, and only
-  if you have others. To leave the message field by keyboard there, press
-  Esc and then Tab (proposed
-  [ADR 0298](docs/adr/0298-tab-changes-the-bot-of-a-new-chat.md)).
+  if you have others. In a list it moves the item instead, in every chat. To
+  leave the message field by keyboard there, press Esc and then Tab (proposed
+  [ADR 0298](docs/adr/0298-tab-changes-the-bot-of-a-new-chat.md) and
+  [ADR 0354](docs/adr/0354-markdown-while-you-write.md)).
 - Esc stops the reply in the open chat from the message field, from the
   messages, or with nothing focused. If suggestions, a menu, or a dialog is
   open, it closes that first.
@@ -2452,8 +2531,8 @@ only while you point at it, and neither on a touch screen.
   Shift+Esc to end control first.
 - In a browser, ⌘N or Ctrl+N may open a new browser window instead; use
   ⇧⌘O or Ctrl+Shift+O there.
-- Your browser or system may keep other combinations for itself too; use
-  the button instead.
+- Your browser or system may keep other combinations for itself too; choose
+  others in Settings, or use the button.
 
 #### Page addresses
 
@@ -2485,6 +2564,7 @@ pages you opened. Each address starts with your engine's own, for example
 | `/chats/new?bots=7,3` | A new chat with bots 7 and 3 chosen, 1 to 64 of them, each once; the first is the lead. |
 | `/chats` | The chat list, on a phone. |
 | `/settings/general` | General, the first Settings page. |
+| `/settings/usage` | [Usage](#usage) of the AI by day, bot, model and kind. |
 | `/settings/vault` | [Vault](#vault-and-secure-forms) for this workspace. |
 | `/settings/schedules` | [Schedules](#schedules) of all bots; `/settings/schedules/bots/2` shows only those of bot number 2. |
 | `/settings/schedules/7` | Schedule number 7; `/settings/schedules/7/edit` opens its form and `/settings/schedules/new` an empty one. |
@@ -3299,11 +3379,12 @@ If the app cannot use its files, for example because their permissions were
 changed, it says so and does not store the key anywhere else.
 
 **Settings that stay in the apps.** The theme, Compact Mode, the width of the
-chat list and the language are kept when you close the app, for each server
-separately. This needs a current app and a current engine. An older iPhone or
-Linux app starts in the system's theme each time, and after its update you
-choose once more. An app from before the language setting starts in the
-system's language each time, except on Android. "Disconnect" keeps them.
+chat list, the language and changed shortcuts are kept when you close the app,
+for each server separately. This needs a current app and a current engine. An
+older iPhone or Linux app starts in the system's theme each time, and after its
+update you choose once more. An app from before the language setting starts in
+the system's language each time, and one from before the shortcuts with the
+usual ones, except on Android. "Disconnect" keeps them.
 Nothing else of the page is stored, and no chat.
 
 ### Inbox
@@ -3311,7 +3392,8 @@ Nothing else of the page is stored, and no chat.
 Choose **Inbox** on the bottom bar or the bell beside Friends on wide
 screens to see what needs you, even with
 [notifications](#notifications-optional) off. Each row shows who wrote, in
-which chat, and how many messages are unread. **Unread only**, beside the
+which chat, and how many messages are unread; for a one-to-one chat with a title,
+the title comes first. **Unread only**, beside the
 **Inbox** title, works with any of these views:
 
 - **All** includes activity you've read and notices when a bot sends a
@@ -3323,7 +3405,7 @@ which chat, and how many messages are unread. **Unread only**, beside the
 - **Requests** includes approvals, friend requests and [shared bot
   offers and private requests](#questions-and-private-requests).
 
-On a wide screen, Inbox takes the place of the chat list. Choose an item to
+On a wide screen, Inbox slides over the chat list from the left. Choose an item to
 open its chat beside it and write there right away; Inbox stays, so you can go
 on to the next one. The arrow beside the title, the bell or the search shortcut
 bring the chat list back as you left it. A reload and the browser's Back and

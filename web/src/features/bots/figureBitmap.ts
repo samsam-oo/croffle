@@ -1,5 +1,11 @@
 import { useCallback, useSyncExternalStore } from "react";
 
+import type { Detail } from "./body";
+import { faceParts } from "./face";
+import { drawFigure, placedAbout } from "./figure";
+import { flatPastry, framed } from "./flat";
+import type { Mood } from "./mood";
+
 /**
  * Bitmaps of the drawn avatars. WebKit draws an SVG image anew each time
  * something around it repaints, as a chat does for every line of a reply, so
@@ -75,6 +81,76 @@ function watchDisplay(): Display {
   };
   watchRatio();
   return now;
+}
+
+/** The square of a figure's grid that its sheet shows, and its pixels. */
+export const SHEET = { from: -8, across: 80 };
+const SHEET_PIXELS = 160;
+
+/** What a live figure shows in a mood while its face holds still. */
+export interface Sheet {
+  readonly ground: string;
+  readonly open: string;
+  /** With its eyes shut. */
+  readonly shut: string;
+}
+
+const sheets = new Map<string, Promise<Sheet>>();
+let drawing: Promise<unknown> = Promise.resolve();
+
+/**
+ * The bitmaps of a live figure. As elements it is a hundred shapes, clips and
+ * blurs, which count anew in every frame that a page with many of them draws.
+ * Rejects where there can be none.
+ */
+export function sheetOf(
+  words: string,
+  detail: Detail,
+  mood: Mood,
+): Promise<Sheet> {
+  const key = `${detail} ${mood} ${words}`;
+  let sheet = sheets.get(key);
+  if (!sheet) {
+    sheet = drawing.then(() => drawSheet(words, detail, mood));
+    // One after another, so that many hold up no frame for long.
+    drawing = sheet.catch(() => undefined);
+    sheets.set(key, sheet);
+  }
+  return sheet;
+}
+
+async function drawSheet(
+  words: string,
+  detail: Detail,
+  mood: Mood,
+): Promise<Sheet> {
+  const figure = drawFigure("p", words, detail);
+  if (!figure) throw new Error("no such figure");
+  const { from, across } = SHEET;
+  const box = `width="${String(across)}" height="${String(across)}" viewBox="${[from, from, across, across].join(" ")}"`;
+  const draw = async (inside: string) => {
+    const bitmap = await rasterize(
+      `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" ${box}>${inside}</svg>`)}`,
+      SHEET_PIXELS,
+    );
+    if (bitmap === "") throw new Error("no bitmaps here");
+    return bitmap;
+  };
+  const pose = figure.pose(mood);
+  const pastry = (blink: number) =>
+    draw(
+      flatPastry(
+        "p",
+        figure,
+        faceParts(figure.room, pose, blink),
+        placedAbout(figure.head(mood), figure.middle),
+      ),
+    );
+  return {
+    ground: await draw(framed(figure, figure.ground)),
+    open: await pastry(0),
+    shut: await pastry(1),
+  };
 }
 
 async function rasterize(svg: string, across: number): Promise<string> {

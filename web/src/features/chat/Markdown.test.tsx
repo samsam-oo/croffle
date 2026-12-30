@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { ContextMenu } from "../../ui";
 import { Markdown } from "./Markdown";
 
 /** One of each kind of block, as written, by name. */
@@ -158,6 +159,21 @@ describe("the copy button of a code block", () => {
     await user.click(screen.getByRole("button", { name: "Copy code" }));
     await expect(navigator.clipboard.readText()).resolves.toBe(CODE);
     expect(screen.getByRole("status")).toHaveTextContent("Copied.");
+  });
+
+  it("copies the same from the menu of a right click on the code", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <>
+        <Markdown text={QUOTED} />
+        <ContextMenu />
+      </>,
+    );
+    const code = container.querySelector("pre");
+    if (code === null) throw new Error("no code block");
+    await user.pointer({ keys: "[MouseRight]", target: code });
+    await user.click(screen.getByRole("menuitem", { name: "Copy code" }));
+    await expect(navigator.clipboard.readText()).resolves.toBe(CODE);
   });
 
   it("goes back to a copy button after a moment", async () => {
@@ -343,7 +359,9 @@ describe("Markdown with a leading mention", () => {
     expect(marks).toHaveLength(1);
     expect(marks[0]?.textContent).toBe(label);
     expect(container.querySelector("strong")).toBeNull();
-    expect(container.textContent).toBe(shown);
+    // Beside a table is its copy button.
+    const written = container.querySelector("table") ?? container;
+    expect(written.textContent).toBe(shown);
   });
 
   it("keeps the rest of the message as Markdown", () => {
@@ -358,6 +376,19 @@ describe("Markdown with a leading mention", () => {
     );
     expect(container.querySelector("strong")).toHaveTextContent(/^hi$/u);
     expect(container.textContent).toBe("@Bo hi at a@example.com");
+  });
+
+  it("shows it before an address after an open bracket", () => {
+    const { container } = render(
+      <Markdown
+        text="@#12 [see www.example.com"
+        mentions={[{ start: 0, end: 4, label: "@Bo" }]}
+      />,
+    );
+    expect(container.querySelector(".mention-highlight")?.textContent).toBe(
+      "@Bo",
+    );
+    expect(container.textContent).toBe("@Bo [see www.example.com");
   });
 
   it("highlights each of several leading mentions by its label, also across lines", () => {

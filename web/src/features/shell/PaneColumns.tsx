@@ -6,10 +6,11 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 
 import { t } from "../../i18n";
-import { cn } from "../../ui";
+import { cn, glide } from "../../ui";
 import { useLocalAction } from "../chat/manageLocal";
 import { offerDock, useDock } from "../screen/dock";
 import {
@@ -24,7 +25,10 @@ import {
 
 declare module "react" {
   interface CSSProperties {
-    /** The bot list's width in CSS px, read by `workspace-columns`. */
+    /**
+     * The bot list's width in CSS px, also while the Inbox has its place. Read
+     * by `workspace-columns` and `rail-list`.
+     */
     "--workspace-roster"?: number | undefined;
     /** The width of the screen's column beside the chat, as above. */
     "--workspace-screen"?: number | undefined;
@@ -206,7 +210,8 @@ function Divider({ className, ...props }: ComponentProps<"div">) {
  * and reset to the default with a double click. A chosen width is saved on
  * this device; while the window has no room for it, the pane is narrower
  * without forgetting it. The Inbox in the bot list's place shares the width,
- * but is never narrower than its messages need.
+ * but is never narrower than its messages need. When that moves the
+ * conversation, it is laid out once and glides there with the Inbox.
  *
  * Until a width is chosen for the bot list, the default in tokens.css applies
  * untouched. The panes come in as children, so a drag re-renders the grid
@@ -215,6 +220,8 @@ function Divider({ className, ...props }: ComponentProps<"div">) {
 export function PaneColumns({
   wide,
   inbox = false,
+  slides = false,
+  conversation,
   rosterId,
   children,
 }: {
@@ -222,6 +229,9 @@ export function PaneColumns({
   readonly wide: boolean;
   /** Whether the Inbox has the bot list's place. */
   readonly inbox?: boolean;
+  /** Whether the Inbox slides to and from that place. */
+  readonly slides?: boolean;
+  readonly conversation?: RefObject<HTMLElement | null>;
   readonly rosterId: string;
   readonly children: ReactNode;
 }) {
@@ -283,6 +293,12 @@ export function PaneColumns({
       ? null
       : rosterBox(chosen, measured.width, measured.rem, inbox, docked);
 
+  // Its own also under the Inbox, which the style sheet gives what it needs.
+  const list =
+    chosen !== undefined && measured !== null
+      ? rosterBox(chosen, measured.width, measured.rem, false, docked).width
+      : undefined;
+
   const offered = beside?.width ?? null;
   useLayoutEffect(() => {
     offerDock(offered);
@@ -292,6 +308,34 @@ export function PaneColumns({
       offerDock(null);
     },
     [],
+  );
+
+  const railWidth = box?.width;
+  /** What the screen's column takes at the other side of the conversation. */
+  const screenWidth = docked ? beside.width : 0;
+  const shown = useRef({ inbox, railWidth, screenWidth });
+  const gliding = useRef<Animation | null>(null);
+  useLayoutEffect(() => {
+    const before = shown.current;
+    shown.current = { inbox, railWidth, screenWidth };
+    if (before.inbox === inbox) return;
+    const pane = conversation?.current ?? null;
+    // Half of what the columns beside it give or take: the messages stand in
+    // the middle of the pane, so they leave from where they were.
+    const by =
+      ((railWidth ?? 0) -
+        (before.railWidth ?? railWidth ?? 0) -
+        (screenWidth - before.screenWidth)) /
+      2;
+    if (slides && pane !== null && by !== 0) {
+      gliding.current = glide(pane, by, gliding.current);
+    } else gliding.current?.cancel();
+  }, [conversation, inbox, railWidth, screenWidth, slides]);
+  useLayoutEffect(
+    () => () => {
+      gliding.current?.cancel();
+    },
+    [wide],
   );
 
   /** Saves `width`, or without one the default. */
@@ -313,15 +357,15 @@ export function PaneColumns({
   return (
     <div
       ref={grid}
+      data-inbox={wide && inbox ? "" : undefined}
       style={{
-        "--workspace-roster":
-          chosen === undefined && !inbox && !docked ? undefined : box?.width,
+        "--workspace-roster": list,
         "--workspace-screen": docked ? beside.width : undefined,
       }}
       className="
         grid min-h-0 flex-1 grid-cols-1
         max-lg:grid-rows-1
-        lg:workspace-columns
+        lg:workspace-columns lg:bg-sidebar
       "
     >
       {children}

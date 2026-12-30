@@ -3,15 +3,18 @@
 //!
 //! The engine names each command with [`new_key`] before it asks for it, so
 //! that a command whose answer got lost can still be found and stopped. A
-//! node that does not know a key never started it, forgot it an hour after
-//! its end, or was restarted since, which ends every command.
+//! node that does not know a key never started it, forgot it a day after its
+//! end (an older one an hour), or was restarted since, which ends every
+//! command.
 //!
 //! Starting one passes the same checks as a `/run`. Reading one needs a link
 //! with [`SHELL`]; the caller checks the bot's grant. [`Hub::stop_command`]
 //! needs neither, so access that was withdrawn cannot keep one alive.
 //!
 //! A node from before these tools answers that it knows no such tool, which
-//! is told apart as [`NotStarted::Unsupported`].
+//! is told apart as [`NotStarted::Unsupported`]. One that has them but knows
+//! no time limit from the engine refuses a start with one; it is then asked
+//! without, and kills the command after [`OLD_HOURS`].
 
 use std::time::Duration;
 
@@ -26,6 +29,8 @@ use crate::node_wire::SHELL;
 /// Time a node has to answer about a command it runs. Short, since it
 /// answers from memory and a pass goes on to the next command.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Hours a node that takes no time limit lets a command run.
+pub(crate) const OLD_HOURS: u32 = 1;
 /// The node's fixed error for a key it does not know.
 const UNKNOWN: &str = "no such command";
 /// Its fixed error for one command too many.
@@ -42,7 +47,7 @@ pub(crate) enum State {
     Signaled(Option<i32>),
     /// Killed because the engine asked for it, or the node lost the scope.
     Stopped,
-    /// Killed at the node's time limit.
+    /// Killed at its time limit.
     TimedOut,
 }
 
@@ -53,6 +58,15 @@ pub(crate) struct Report {
     pub(crate) output: String,
     /// Whether older output is left out.
     pub(crate) cut: bool,
+}
+
+/// A command to start.
+pub(crate) struct Start<'a> {
+    /// Its name, from [`new_key`].
+    pub(crate) key: &'a str,
+    pub(crate) command: &'a str,
+    /// Hours after which the node kills it.
+    pub(crate) hours: u32,
 }
 
 /// Why a command did not start.
@@ -118,35 +132,49 @@ impl Hub {
         self.table().links.contains_key(&node)
     }
 
-    /// Starts `command` as `key` on `node` for `bot` and the active
-    /// `device`, with the checks of [`Hub::execute`].
+    /// Starts a command on `node` for `bot` and the active `device`, with the
+    /// checks of [`Hub::execute`]. Answers the hours it really has, which are
+    /// [`OLD_HOURS`] on an older node.
     pub(crate) async fn start_command(
         &self,
         pool: &PgPool,
         device: i64,
         bot: i64,
         node: i64,
-        key: &str,
-        command: &str,
-    ) -> Result<(), NotStarted> {
-        let params = json!({
-            "name": "shell_start", "arguments": {"id": key, "command": command},
+        start: Start<'_>,
+    ) -> Result<u32, NotStarted> {
+        let Start {
+            key,
+            command,
+            mut hours,
+        } = start;
+        let mut arguments = json!({
+            "id": key, "command": command, "seconds": u64::from(hours) * 60 * 60,
         });
-        let (sent, _) = self
-            .call(pool, device, bot, Some(node), SHELL, params)
-            .await
-            .map_err(NotStarted::Unsent)?;
-        let answer = async {
-            let (id, text) = sent.answer(TASK_TIMEOUT).await?.plain()?;
-            tool_text(id, &text)
-        };
-        match answer.await {
-            Ok((_, false)) => Ok(()),
-            Ok((text, true)) if text == LIMITED => Err(NotStarted::Limited),
-            Ok((text, true)) => Err(NotStarted::Refused(text)),
-            // The request itself is well-formed: only its tool is unknown.
-            Err(Fault::Invalid) => Err(NotStarted::Unsupported),
-            Err(_) => Err(NotStarted::Unanswered),
+        loop {
+            let params = json!({"name": "shell_start", "arguments": arguments});
+            let (sent, _) = self
+                .call(pool, device, bot, Some(node), SHELL, params)
+                .await
+                .map_err(NotStarted::Unsent)?;
+            let answer = async {
+                let (id, text) = sent.answer(TASK_TIMEOUT).await?.plain()?;
+                tool_text(id, &text)
+            };
+            return match answer.await {
+                Ok((_, false)) => Ok(hours),
+                Ok((text, true)) if text == LIMITED => Err(NotStarted::Limited),
+                Ok((text, true)) => Err(NotStarted::Refused(text)),
+                // The request itself is well-formed: the node does not know
+                // its `seconds`, or else the tool. It started nothing.
+                Err(Fault::Invalid) if arguments.get("seconds").is_some() => {
+                    arguments = json!({"id": key, "command": command});
+                    hours = OLD_HOURS;
+                    continue;
+                }
+                Err(Fault::Invalid) => Err(NotStarted::Unsupported),
+                Err(_) => Err(NotStarted::Unanswered),
+            };
         }
     }
 

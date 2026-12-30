@@ -32,7 +32,7 @@ import type {
   TreeChange,
 } from "../connection";
 import { RequestError } from "../connection/http";
-import { useThreads } from "../people/threads";
+import { useThreads, type SharedThread } from "../people/threads";
 import type { Contact, Local } from "../people/types";
 import { roomKey } from "./explorer";
 import { Roster } from "./Roster";
@@ -88,7 +88,10 @@ const weekendId = "abcdef0123456789abcdef0123456789";
 const clubId = "fedcba9876543210fedcba9876543210";
 
 function sharedRooms(
-  threads = [thread(weekendId, "Weekend"), thread(clubId, "Club")],
+  threads: readonly SharedThread[] = [
+    thread(weekendId, "Weekend"),
+    thread(clubId, "Club"),
+  ],
 ) {
   return {
     threads,
@@ -161,7 +164,7 @@ function show(
   shown: ChatTree = tree,
   known: readonly Bot[] = bots,
   logged: readonly ChatEvent[] = [],
-  asking: ReadonlySet<number> = new Set(),
+  asking: ReadonlyMap<number, ReadonlySet<number>> = new Map(),
   extra: Pick<
     ComponentProps<typeof Roster>,
     "shared" | "navigationBar" | "optionsBar"
@@ -244,9 +247,9 @@ function bar() {
 
 const row = (name: RegExp | string) => screen.getByRole("button", { name });
 /** Of both bots in `tree`, of Scout alone in `nested`. */
-const standup = () => row(/^(?:Standup,|Scout,\s*Standup)/u);
-const notes = () => row(/^Scout,\s*Notes/u);
-const trip = () => row(/^(?:Ada|Scout),\s*Trip/u);
+const standup = () => row(/^Standup,/u);
+const notes = () => row(/^Notes,\s*Scout/u);
+const trip = () => row(/^Trip,\s*(?:Ada|Scout)/u);
 const work = () => row("Work");
 
 /** The row keys of a list, those of its folders' chats included. */
@@ -266,7 +269,7 @@ async function menuOf(user: UserEvent, title: string) {
 describe("a question that waits", () => {
   it("shows on its chat, and on the folder that hides it", async () => {
     const user = userEvent.setup();
-    show(undefined, tree, bots, [], new Set([40]));
+    show(undefined, tree, bots, [], new Map([[40, new Set([1])]]));
     expect(notes()).toHaveAccessibleName(/Needs your answer/u);
     expect(trip()).not.toHaveAccessibleName(/Needs your answer/u);
 
@@ -281,9 +284,9 @@ describe("Roster", () => {
 
     expect(keysOf("Pinned chats")).toEqual(["c:31", "c:20"]);
     expect(keysOf("Open chats")).toEqual(["c:30", "f:5", "c:40", "c:41"]);
-    // A group goes by its title, a direct chat by its bot.
+    // A group and a direct chat go by their titles, then their bots.
     expect(standup()).toHaveAccessibleName(/^Standup,\s*Scout, Ada$/u);
-    expect(trip()).toHaveAccessibleName(/^Ada,\s*Trip$/u);
+    expect(trip()).toHaveAccessibleName(/^Trip,\s*Ada$/u);
     expect(trip()).toHaveAttribute("aria-current", "true");
     expect(work()).not.toHaveTextContent(/\d/u);
     expect(work()).not.toHaveAccessibleDescription();
@@ -317,6 +320,30 @@ describe("Roster", () => {
     expect(await screen.findByText("Archived Ada")).toBeInTheDocument();
   });
 
+  it("goes through shared rooms with the chats, and to one with unread messages", async () => {
+    const user = userEvent.setup();
+    const shared = sharedRooms([
+      thread(weekendId, "Weekend"),
+      { ...thread(clubId, "Club"), unread: 2 },
+    ]);
+    // Pinned, then Work with Projects (Notes, Club) and Standup, Trip, Weekend.
+    const { onSelect } = show(undefined, nestedRooms, bots, [], undefined, {
+      shared,
+    });
+    expect(keysOf("Open chats").slice(-2)).toEqual(["c:41", "room:5"]);
+    await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
+    expect(shared.open).toHaveBeenLastCalledWith(weekendId, true);
+
+    await user.click(work());
+    await user.keyboard("{Alt>}{Shift>}{ArrowDown}{/Shift}{/Alt}");
+    expect(shared.open).toHaveBeenLastCalledWith(clubId, true);
+    // By number, past the closed folder.
+    await user.keyboard("{Alt>}13{/Alt}");
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(20, true);
+    expect(shared.open).toHaveBeenLastCalledWith(weekendId, true);
+    expect(shared.open).toHaveBeenCalledTimes(3);
+  });
+
   it("opens a chat from its row and asks for a draft from New chat, creating nothing", async () => {
     const user = userEvent.setup();
     const changeTree = vi.fn<ChangeTree>();
@@ -346,7 +373,7 @@ describe("Roster", () => {
   });
 
   it("shows a newly polled room while waiting for its place, refreshing only once", () => {
-    const { update, refresh } = show(undefined, nested, bots, [], new Set(), {
+    const { update, refresh } = show(undefined, nested, bots, [], new Map(), {
       shared: sharedRooms([thread(weekendId, "Weekend")]),
     });
     expect(keysOf("Pinned chats")).toEqual(["c:20"]);
@@ -396,7 +423,7 @@ describe("Roster", () => {
         archived: folder.id === 5,
       })),
     };
-    const { update, refresh } = show(undefined, archived, bots, [], new Set(), {
+    const { update, refresh } = show(undefined, archived, bots, [], new Map(), {
       shared: sharedRooms(),
     });
     expect(keysOf("Open chats")).toEqual(["c:41", roomKey(5)]);
@@ -416,7 +443,7 @@ describe("Roster", () => {
 
   it("counts a nested room once on each collapsed folder, not a loose room", async () => {
     const user = userEvent.setup();
-    show(undefined, nestedRooms, bots, [], new Set(), {
+    show(undefined, nestedRooms, bots, [], new Map(), {
       shared: sharedRooms([
         { ...thread(weekendId, "Weekend"), unread: 8 },
         { ...thread(clubId, "Club"), unread: 3 },
@@ -432,7 +459,13 @@ describe("Roster", () => {
 
   it("navigates nested folders and reveals the whole path to an opened chat", async () => {
     const user = userEvent.setup();
-    const { update } = show(undefined, nested, bots, [], new Set([40]));
+    const { update } = show(
+      undefined,
+      nested,
+      bots,
+      [],
+      new Map([[40, new Set([1])]]),
+    );
     notes().focus();
     await user.keyboard("{ArrowLeft}");
     expect(row("Projects")).toHaveFocus();
@@ -457,7 +490,7 @@ describe("Roster", () => {
 
     await user.click(work());
     expect(work()).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: /^Scout,/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Notes,/u })).toBeNull();
     await user.keyboard("{ArrowRight}{ArrowDown}");
     expect(notes()).toHaveFocus();
     await user.keyboard("{ArrowLeft}");
@@ -530,7 +563,7 @@ describe("Roster", () => {
       pending: [],
     };
     const { result } = renderHook(() => useThreads(people, friends, null));
-    show(undefined, { chats: [], folders: [] }, [], [], new Set(), {
+    show(undefined, { chats: [], folders: [] }, [], [], new Map(), {
       shared: {
         threads: result.current,
         selected: null,
@@ -551,6 +584,21 @@ describe("Roster", () => {
     );
     expect(row("Weekend")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Visitors" })).toBeNull();
+  });
+
+  it("says whom a titled shared chat is with, on one line and on two", async () => {
+    const user = userEvent.setup();
+    show(undefined, { chats: [], folders: [] }, [], [], new Map(), {
+      shared: sharedRooms([{ ...thread(weekendId, "Weekend"), aside: "Kai" }]),
+    });
+    expect(row(/^Weekend,/u)).toHaveAccessibleName(/^Weekend,\s*Kai$/u);
+    await user.click(row("Chat list options"));
+    await user.click(screen.getByRole("switch", { name: "Compact Mode" }));
+    onTestFinished(() => {
+      localStorage.clear();
+    });
+    expect(row(/^Weekend,/u)).toHaveAccessibleName(/^Weekend,\s*Kai$/u);
+    expect(row(/^Weekend,/u)).toHaveAccessibleDescription("No messages yet");
   });
 
   it("pins from the row's actions, which offer no move", async () => {
@@ -1348,7 +1396,7 @@ describe("Roster long press", () => {
     wait(1);
     // Felt and seen at once, before the finger moves.
     expect(haptic).toHaveBeenCalledExactlyOnceWith("lift");
-    expect(lifted()).toHaveTextContent(/^Ada/u);
+    expect(lifted()).toHaveTextContent(/^Trip/u);
     expect(liftedAt()).toBe("10px");
     // Its place in the list stays.
     expect(trip()).toHaveAttribute("data-source", "true");
@@ -1662,7 +1710,7 @@ describe("Roster moves", () => {
     layOut();
     mouseAt("pointerDown", trip(), 70);
     mouseAt("pointerMove", work(), 22);
-    expect(lifted()).toHaveTextContent(/^Ada/u);
+    expect(lifted()).toHaveTextContent(/^Trip/u);
     expect(trip()).toHaveAttribute("data-source", "true");
     expect(edges()).toEqual(["before"]);
     expect(work()).not.toHaveAttribute("data-drop");
@@ -1765,7 +1813,7 @@ describe("Roster moves", () => {
   it("navigates and reorders a filed room and pastes another into its folder", async () => {
     const user = userEvent.setup();
     const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
-    show(changeTree, nestedRooms, bots, [], new Set(), {
+    show(changeTree, nestedRooms, bots, [], new Map(), {
       shared: sharedRooms(),
     });
 
@@ -1856,7 +1904,7 @@ describe("Roster moves", () => {
           sharedTree,
           bots,
           [],
-          new Set(),
+          new Map(),
           { shared },
         );
         expect(keysOf("Open chats")).toEqual(["f:5", roomKey(5), roomKey(30)]);
@@ -1887,7 +1935,7 @@ describe("Roster moves", () => {
 
     it("files a room when dropped on the empty folder placeholder", () => {
       const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
-      show(changeTree, sharedTree, bots, [], new Set(), {
+      show(changeTree, sharedTree, bots, [], new Map(), {
         shared: sharedRooms(),
       });
       const drag = lift(row("Weekend"), 10);
@@ -1908,7 +1956,7 @@ describe("Roster moves", () => {
     ] as const)("files a room on the center of %s", (name, folderId) => {
       const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
       const shared = sharedRooms();
-      show(changeTree, nestedRooms, bots, [], new Set(), { shared });
+      show(changeTree, nestedRooms, bots, [], new Map(), { shared });
       const drag = lift(row("Weekend"), 10);
       drag.over(row(name));
       expect(row(name)).toHaveAttribute("data-drop", "true");
@@ -1929,7 +1977,7 @@ describe("Roster moves", () => {
       "moves a room across levels to land %s another room",
       (edge, offset, source, target, from, to, folderId) => {
         const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
-        show(changeTree, nestedRooms, bots, [], new Set(), {
+        show(changeTree, nestedRooms, bots, [], new Map(), {
           shared: sharedRooms(),
         });
         expect(keysOf("Open chats")).toEqual([
@@ -1960,11 +2008,11 @@ describe("Roster moves", () => {
 
     it("does not pull a shared room out of its folder onto a pin", () => {
       const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
-      show(changeTree, nestedRooms, bots, [], new Set(), {
+      show(changeTree, nestedRooms, bots, [], new Map(), {
         shared: sharedRooms(),
       });
       const drag = lift(row("Club"));
-      drag.over(row(/^Scout,\s*Pinned/u));
+      drag.over(row(/^Pinned,\s*Scout/u));
       expect(edges()).toEqual([]);
       drag.drop();
       expect(changeTree).not.toHaveBeenCalled();
@@ -2008,7 +2056,7 @@ describe("Roster moves", () => {
           },
           bots,
           [],
-          new Set(),
+          new Map(),
           { shared: sharedRooms() },
         );
         const drag = lift(source(), 10);

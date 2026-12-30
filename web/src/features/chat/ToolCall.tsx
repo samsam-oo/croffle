@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { Fragment, memo, useRef, useState, type ReactNode } from "react";
 
-import { useLocale } from "../../i18n";
+import { t, useLocale } from "../../i18n";
 import { cn } from "../../ui";
 import type { Shot } from "../screen/shots";
 import { Arrival } from "./Arrival";
@@ -559,11 +559,11 @@ function ToolList({ tools, clipped, shots, arrives }: GroupProps) {
 }
 
 /**
- * What a group says of its calls that are not plainly done, in this order:
- * what went wrong comes first.
+ * What a group says of its calls that are neither plainly done nor failed, in
+ * this order: what went wrong comes first. A failure is told apart from these,
+ * as only that of the last call counts.
  */
 const NOTES: readonly (readonly [State, (count: number) => string])[] = [
-  ["failed", (count) => `${String(count)} failed`],
   ["stopped", (count) => `${String(count)} stopped`],
   ["interrupted", () => "reply failed"],
   ["unknown", (count) => `${String(count)} without a result`],
@@ -581,27 +581,49 @@ const NOTES: readonly (readonly [State, (count: number) => string])[] = [
 
 /**
  * Consecutive tool calls of one bot, also a single one, under one quiet line:
- * how many there are, and any that failed, still run, or have no known
- * outcome. Closed at first, it opens to each call in order as its own line.
+ * how many there are, and any that still run, were cut short, or have no known
+ * outcome. It looks failed only when its last call did, in the order they were
+ * made, and none still runs: the bot got past an earlier failure, which shows
+ * on that call's own line. Closed at first, it opens to each call in order.
  * It stays as the user left it while calls are added, until the chat is left
  * (see `foldToolCalls` in Conversation). As its line changes, the number and
  * the line's end glide along, and a call that comes in sight fades in.
  * The screenshot the AI got from a call is inside that call.
  */
 export function ToolCallGroup(props: GroupProps) {
+  useLocale();
   const { tools, clipped } = props;
   const counts = new Map<State, number>();
+  let last: State = "done";
+  let latest = -1n;
   for (const tool of tools) {
     const state = stateOf(tool, toolKind(tool.action), clipped.has(tool.key));
     counts.set(state, (counts.get(state) ?? 0) + 1);
+    // The key is the cursor of the call. A quiet step joins the group only as
+    // its failure is logged, so it can stand after calls made later.
+    const cursor = BigInt(tool.key);
+    if (cursor > latest) {
+      latest = cursor;
+      last = state;
+    }
   }
-  const state: State = counts.has("running")
-    ? "running"
-    : (NOTES.find(([noted]) => counts.has(noted))?.[0] ?? "done");
+  let state: State;
+  if (counts.has("running")) {
+    state = "running";
+  } else if (last === "failed") {
+    state = "failed";
+  } else {
+    state = NOTES.find(([noted]) => counts.has(noted))?.[0] ?? "done";
+  }
   const notes = NOTES.flatMap(([noted, say]) => {
     const count = counts.get(noted);
     return count === undefined ? [] : [`· ${say(count)}`];
   });
+  if (state === "failed") {
+    const failure =
+      tools.length === 1 ? t("chat.tools.failed") : t("chat.tools.lastFailed");
+    notes.unshift(`· ${failure}`);
+  }
   const noun = tools.length === 1 ? "tool call" : "tool calls";
   const title = [`${String(tools.length)} ${noun}`, ...notes].join(" ");
   const lead = tools[0]?.key;

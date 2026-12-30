@@ -140,9 +140,10 @@ name. The bot itself can neither see nor change them
 The face shows what the bot is doing in a chat, for example that it works,
 waits for you or was stopped. Its personality is how it shows that, and does not
 change how the bot answers. The picture moves in the chat header, beside the
-reply being written and in the profile, unless your system asks for less motion.
-A photo shows none of this
-([ADR 0328](adr/0328-bots-show-how-they-feel.md), proposed).
+reply being written and in the profile, and in the chat list while the bot is at
+work in that chat, unless your system asks for less motion. A photo shows none of
+this ([ADR 0328](adr/0328-bots-show-how-they-feel.md) and
+[ADR 0352](adr/0352-motion-that-carries-on.md), proposed).
 
 ### Check or correct a memory
 
@@ -1817,7 +1818,7 @@ longer than the 10 seconds of `/run`.
 
 | `op` | Fields | Answer |
 |---|---|---|
-| `start` | optional `node`, `command` | `{"id","state":"running"}` at once, in manual mode after the approval a `/run` of it needs |
+| `start` | optional `node`, `command`, optional `hours` (1 to 168, default 24) | `{"id","state":"running","hours"}` at once, in manual mode after the approval a `/run` of it needs |
 | `list` | none | `{"jobs":[…]}`, the bot's newest 20 of this chat |
 | `read` | `id` | the state and at most 12 KiB of the latest output |
 | `stop` | `id` | kills the command and answers its state |
@@ -1827,8 +1828,11 @@ longer than the 10 seconds of `/run`.
   the node program was restarted or the node removed, so nobody knows how it
   ended.
 - **Limits.** At most 4 run at a time per bot (`limited`) and 8 per node,
-  each for up to 60 minutes. `start` is `forbidden` in chats of channels and
-  connected apps, and all of `/job` to a [guest](security.md#guest-bots),
+  each for up to its `hours`, after which the node kills it
+  ([ADR 0353](adr/0353-background-commands-for-days.md), proposed). A node
+  whose croffle is older kills it after an hour: the answer then has
+  `"hours":1` and a `note` that says so. `start` is `forbidden` in chats of
+  channels and connected apps, and all of `/job` to a [guest](security.md#guest-bots),
   which has no chat there to hear the end in. A node without `shell_start` answers a text that starts
   with `error: `, and nothing runs.
 - **The end.** When a command ends and the bot has not read that, its chat
@@ -2175,6 +2179,37 @@ such a bot never runs.
 - A schedule sends no channel message or alert of its own. A reminder
   stays in the chat; a finished reply to a scheduled prompt can still
   [notify you](../README.md#notifications-optional) like any other reply.
+
+#### `GET /api/usage`
+
+What the page Settings > Usage shows
+([ADR 0357](adr/0357-a-usage-page.md), proposed): sums of the
+[usage records](ai-engines.md#token-use) of the account, for an active paired
+device (a node key gets `403`). The query has
+
+- `zone`, required: an IANA time zone, in which days begin and end;
+- `from` and `to`: the first and last day, `YYYY-MM-DD`, each optional. A run
+  counts on the day it started;
+- `by`: any of `day`, `bot`, `model` and `kind`, separated by commas.
+
+Anything else is `400`. The answer is
+`{"prices_as_of","total":R,"unpriced":[…],"days"?,"bots"?,"models"?,"kinds"?}`,
+each list only if `by` asks for it. R is
+`{"runs","incomplete","input","cache_write","cache_read","output","reasoning","cost","unpriced"}`:
+
+- `incomplete` counts the runs that did not report everything;
+- a token count is `null` if no run reported it. `input` leaves the cache out,
+  and `output` includes `reasoning`;
+- `cost` is an estimate in US dollars at list price, `null` if nothing has a
+  price. `unpriced` tells that some tokens have none and are missing from it. The
+  list `unpriced` beside `total` names their models, `""` being unknown.
+
+An entry of a list is R with `day`; with `id`, `name` and `deleted` of the bot,
+`id` and `name` being `null` for croffle's own runs; with `provider` and `model`;
+or with `kind`, one of [those of a run](ai-engines.md#token-use) or `side`: the
+calls beside the conversation of all runs, with `runs` 0. Days without runs are
+left out. `If-None-Match` with the answer's `ETag` gives `304` until there is a new
+record, a bot has another name or the prices have changed.
 
 #### `GET /api/schedules`
 

@@ -13,7 +13,7 @@ import {
 import type { Bot, Engine } from "../connection";
 import { isWindowHidden, subscribeWindowHidden } from "../../desktop";
 import { particle, type PlainKey, t } from "../../i18n";
-import { Button, cn } from "../../ui";
+import { Button, cn, useShortcuts, useWorkspaceShortcut } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { BrowserViewer } from "../browser/BrowserViewer";
 import { InactiveBrowser } from "../browser/InactiveBrowser";
@@ -714,6 +714,22 @@ function ChatScreen({
     viewing?.attempt,
   ].join(":");
 
+  /** What the Screen button does. */
+  const press = () => {
+    if (viewing !== null) {
+      togglePin();
+    } else if (choosing) {
+      close();
+    } else {
+      focus.current = "wanted";
+      // A bot already at work on a screen makes that the one offered.
+      const used = inUse();
+      choose(used === null ? null : sourceOf(used));
+    }
+  };
+  const shortcuts = useShortcuts();
+  useWorkspaceShortcut("screen", away ? null : press);
+
   // The focus follows what the user does: to "Open" on standby, else to
   // the picture, and back to the button once closed. What took it along as it
   // went away gives it to the same. A window that opens by itself takes none.
@@ -1063,18 +1079,8 @@ function ChatScreen({
         aria-pressed={pinned}
         aria-expanded={open !== "none"}
         aria-controls={open === "none" ? undefined : frameId}
-        onClick={() => {
-          if (viewing !== null) {
-            togglePin();
-          } else if (choosing) {
-            close();
-          } else {
-            focus.current = "wanted";
-            // A bot already at work on a screen makes that the one offered.
-            const used = inUse();
-            choose(used === null ? null : sourceOf(used));
-          }
-        }}
+        aria-keyshortcuts={shortcuts.aria("screen")}
+        onClick={press}
         className="
           screen-trigger
           max-lg:-mr-2

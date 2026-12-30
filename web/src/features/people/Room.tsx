@@ -9,6 +9,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 
 import { Button, cn, Input, useParked } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { useBotMenu } from "../bots/useBotMenu";
 import {
   ChatDetails,
   DetailList,
@@ -45,6 +46,8 @@ interface MemberProfiles {
   readonly me: PeopleApi["accounts"]["me"] | undefined;
   readonly members: readonly Member[];
   readonly bots: readonly RoomParticipant[];
+  /** The bots of this workspace, which have a menu here. */
+  readonly own: readonly Bot[];
 }
 
 function Members({
@@ -53,9 +56,11 @@ function Members({
   me,
   members,
   bots,
+  own,
   action,
 }: Pick<Controls, "local"> & MemberProfiles & { readonly action?: ReactNode }) {
   const { room } = local;
+  const { open: openMenu, menu } = useBotMenu();
   const self = members.find(({ id }) => id === local.me);
   function person(member: Member) {
     const mine = member.id === local.me;
@@ -136,6 +141,13 @@ function Members({
           key={key}
           avatar={<BotAvatar name={name} botId={botId} size="lg" />}
           name={label}
+          onMenu={
+            botId !== undefined && own.some(({ id }) => id === botId)
+              ? (event) => {
+                  openMenu(event, botId);
+                }
+              : undefined
+          }
           subtitle={
             room.direct ? null : (
               <>
@@ -151,6 +163,7 @@ function Members({
       {!room.direct && self ? person(self) : null}
       {!room.direct &&
         members.map((member) => (member === self ? null : person(member)))}
+      {menu}
     </DetailList>
   );
 }
@@ -303,6 +316,7 @@ export function Room({
   useParked(pane, details.open);
   const title = useRef<HTMLButtonElement>(null);
   const titleId = useId();
+  const asideId = useId();
   const reviewId = useId();
   const controls = { local, busy, submit };
   const members = activeMembers(room.members);
@@ -321,6 +335,7 @@ export function Room({
     me: me?.id === local.me ? me : undefined,
     members,
     bots: participants,
+    own: available,
   };
   const bots = participants.length;
   const counts = room.direct ? bots > 1 : people > 2 || bots > 0;
@@ -340,6 +355,19 @@ export function Room({
       <PlainText text={thread.title} strict />
     </bdi>
   );
+  // A one-to-one chat with a title says whom it is with, not how many.
+  const aside =
+    thread.aside === undefined ? null : (
+      <bdi id={asideId}>
+        <PlainText text={thread.aside} strict />
+      </bdi>
+    );
+  const detail = aside ?? (room.status !== "open" && counts ? summary : null);
+  const subtitle = detail && (
+    <span className="truncate text-xs font-normal text-muted-foreground">
+      {detail}
+    </span>
+  );
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col chat-container">
@@ -350,7 +378,7 @@ export function Room({
       >
         <ChatHeader navigation={navigation} actions={notifications}>
           <h2
-            aria-labelledby={titleId}
+            aria-labelledby={aside ? `${titleId} ${asideId}` : titleId}
             className="
               min-w-0
               max-lg:flex-1
@@ -366,14 +394,17 @@ export function Room({
                     <PlainText text={thread.title} strict />
                   </span>
                 }
-                detail={room.status !== "open" && counts ? summary : null}
+                detail={detail}
                 opens="Chat details"
                 onClick={room.status === "open" ? undefined : details.show}
               />
             ) : room.status === "open" ? (
               <span className="flex min-h-10 items-center gap-2">
                 <ThreadAvatar thread={thread} large />
-                {name}
+                <span className="flex min-w-0 flex-col">
+                  {name}
+                  {subtitle}
+                </span>
               </span>
             ) : (
               <Button
@@ -395,15 +426,7 @@ export function Room({
                       className="size-4 shrink-0 text-muted-foreground"
                     />
                   </span>{" "}
-                  {counts ? (
-                    <span
-                      className="
-                        truncate text-xs font-normal text-muted-foreground
-                      "
-                    >
-                      {summary}
-                    </span>
-                  ) : null}
+                  {subtitle}
                 </span>{" "}
                 <span className="sr-only">Chat details</span>
               </Button>

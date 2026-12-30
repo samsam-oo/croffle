@@ -130,9 +130,9 @@ describe("screenBox", () => {
   it("has no room where the bot list and the chat need it", () => {
     expect(box(1103)).toBeNull();
     expect(box(1104)?.width).toBe(456);
-    // The Inbox needs more, and is never narrower than that.
-    expect(box(1175, {}, true)).toBeNull();
-    expect(box(1176, {}, true)?.width).toBe(456);
+    // Opening the Inbox, which needs more, takes no place away.
+    expect(box(1103, {}, true)).toBeNull();
+    expect(box(1104, {}, true)?.width).toBe(384);
   });
 
   it("has a widened bot list give way, but not one narrower than usual", () => {

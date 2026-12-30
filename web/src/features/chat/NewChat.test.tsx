@@ -121,6 +121,7 @@ function setup(
         drafts={drafts}
         ai={{ state: null, reload: vi.fn(), applyBot: vi.fn() }}
         models={{ get: vi.fn(), set: vi.fn() }}
+        visible
         people={{ ...people, contacts }}
         navigation={null}
         autoFocus={false}

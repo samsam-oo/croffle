@@ -350,6 +350,20 @@
   }
 }
 
+/* The same for the Inbox, which comes in from the left. */
+@utility inbox-over {
+  &:is([data-edge-back="in"], [data-edge-back="out"])::before {
+    content: "";
+    position: absolute;
+    inset: 0 -100% 0 100%;
+    z-index: 60;
+  }
+
+  &[data-edge-back="out"]::before {
+    inset: 0;
+  }
+}
+
 @layer utilities {
   /* A shortcut may have put Settings above a full-height chat. Its tabs
    * belong to the Settings list, not the conversation being uncovered. */
@@ -795,7 +809,7 @@
  * Never under a touch target (2.75rem); the field scrolls beyond. Beside a
  * mouse one line is as tall as the buttons, in the size of the messages.
  * Bound to the element, so it outweighs the field's own `max-h-24` in any
- * order. The mention backdrop under the field takes the same text from it.
+ * order. The backdrop under the field takes the same text from it.
  */
 @utility composer-field {
   &:is(textarea) {
@@ -808,7 +822,7 @@
   }
 
   @media (width >= 64rem) and (pointer: fine) {
-    &:is(textarea, [data-slot="mention-backdrop"]) {
+    &:is(textarea, [data-slot="draft-backdrop"]) {
       min-height: 2rem;
       padding-block: 0.375rem;
       font-size: var(--text-sm);
@@ -1256,13 +1270,135 @@
 }
 
 /*
- * The layer under the message field that holds its mention's tint
- * (MentionBackdrop). While the field shows a scrollbar (`data-overflow`),
- * the layer keeps the same room free, so its text wraps as the field's.
+ * The layer that draws the message field's Markdown and its mentions' tint
+ * (DraftBackdrop), under the field. While the field shows a scrollbar (`data-overflow`),
+ * the layer keeps the same room free, so its text wraps as the field's. While
+ * it draws the text (`data-drawn`), the field's own ink is transparent; its
+ * caret, selection and spelling marks still show. The layer is then over the
+ * field, as some input methods fill the box of what they compose. Letters then stand apart
+ * from their neighbors in both, as a mark between two of them ends kerning
+ * and ligatures in some browsers. Where the two wrap differently
+ * (`data-adrift`), and with forced colors, which choose the ink themselves,
+ * only the mentions show here.
  */
-@utility mention-backdrop {
+@utility draft-backdrop {
   &[data-overflow] {
     scrollbar-gutter: stable;
+  }
+
+  &[data-drawn],
+  &[data-drawn] ~ textarea {
+    font-kerning: none;
+    font-variant-ligatures: none;
+    /* iOS wraps white space in a field its own way. */
+    line-break: auto;
+  }
+
+  &[data-drawn] {
+    z-index: 1;
+  }
+
+  @media (forced-colors: none) {
+    &[data-drawn]:not([data-adrift]) ~ textarea {
+      -webkit-text-fill-color: transparent;
+    }
+  }
+
+  &[data-adrift] {
+    visibility: hidden;
+
+    & .mention-highlight {
+      visibility: visible;
+      color: transparent;
+    }
+  }
+
+  @media (forced-colors: active) {
+    visibility: hidden;
+
+    & .mention-highlight {
+      visibility: visible;
+      color: transparent;
+    }
+  }
+}
+
+/* Bold as wide as the text it is: a thin line around each letter. */
+@utility draft-strong {
+  -webkit-text-stroke: 0.045em currentColor;
+}
+
+/*
+ * What stands in for a mark of a draft, over the width of the mark, which is
+ * transparent: a list's bullet, a task's box, and a nested quote's bar.
+ */
+@utility draft-bullet {
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0 -0.125rem;
+    /* A gradient stays round between two pixels, where a box does not. */
+    background-image: radial-gradient(
+      circle closest-side,
+      var(--muted-foreground) 0.17em,
+      transparent calc(0.17em + 0.5px)
+    );
+  }
+}
+
+@utility draft-box {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  max-width: none;
+  transform: translate(-50%, -50%);
+}
+
+@utility draft-bar {
+  &::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0.125rem;
+    width: 0.125rem;
+    background-color: color-mix(in oklab, var(--foreground) 30%, transparent);
+  }
+}
+
+/* A line of a quote: a bar in the field's own padding, on each row of it. */
+@utility draft-quote {
+  margin-left: -0.25rem;
+  border-left: 0.125rem solid
+    color-mix(in oklab, var(--foreground) 30%, transparent);
+  padding-left: 0.125rem;
+}
+
+/* Inline code in a draft: a tint around the text that takes no room. */
+@utility draft-code {
+  border-radius: 0.0625rem;
+  background-color: color-mix(in oklab, currentColor 10%, transparent);
+  box-shadow: 0 0 0 0.0938rem color-mix(in oklab, currentColor 10%, transparent);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* The lines of a code block in a draft are one tinted box. */
+@utility draft-code-block {
+  margin-inline: -0.25rem;
+  background-color: color-mix(in oklab, currentColor 7%, transparent);
+  padding-inline: 0.25rem;
+
+  :not([data-code]) + &,
+  &:first-child {
+    border-top-left-radius: var(--radius-sm);
+    border-top-right-radius: var(--radius-sm);
+  }
+
+  &:last-child,
+  &:has(+ :not([data-code])) {
+    border-bottom-right-radius: var(--radius-sm);
+    border-bottom-left-radius: var(--radius-sm);
   }
 }
 
@@ -1793,16 +1929,22 @@
  * PaneColumns sets its width as unitless CSS px in `--workspace-roster`, and
  * while a screen is docked that of its column in `--workspace-screen` (the
  * inline style allowlist). Unset, the `-px` length is invalid and the default
- * applies, for the screen no column.
+ * applies, for the screen no column. The Inbox in the rail (`data-inbox`)
+ * needs more, as `INBOX_MIN_REM` in paneWidths.ts.
  */
 @utility workspace-columns {
   --workspace-roster-px: calc(var(--workspace-roster) * 1px);
   --workspace-screen-px: calc(var(--workspace-screen) * 1px);
+  --rail-least: 0px;
   grid-template-columns:
-    var(--workspace-roster-px, 17.5rem)
+    max(var(--workspace-roster-px, 17.5rem), var(--rail-least))
     minmax(0, 1fr)
     var(--workspace-screen-px, 0px);
   grid-template-rows: minmax(0, 1fr);
+
+  &[data-inbox] {
+    --rail-least: 22rem;
+  }
 
   /* Above the rail's first row: a gap, or on a wide Mac window a strip beside
    * the window buttons and what remains of the gap. */
@@ -1819,6 +1961,17 @@
   @media (pointer: coarse) {
     --search-top: calc(var(--rail-strip) + var(--rail-gap) + 0.125rem);
   }
+}
+
+/* The chat list keeps its own width under a wider Inbox, so that neither the
+ * Inbox coming nor its going lays it out again. */
+@utility rail-list {
+  width: var(--workspace-roster-px, 17.5rem);
+}
+
+/* And the Inbox its own, while the column already has the list's. */
+@utility rail-inbox {
+  min-width: 22rem;
 }
 
 @utility rail-strip {
@@ -2315,6 +2468,32 @@
       }
     }
   }
+}
+
+/* The bars of Settings > Usage, and the first column of its tables. */
+@utility usage-plot {
+  height: 9rem;
+}
+
+@utility usage-name {
+  min-width: 8rem;
+}
+
+/*
+ * Such a table, scrolling sideways: a shadow on the right edge tells that there
+ * is more, until its end moves a cover over it.
+ */
+@utility usage-scroll {
+  overflow-x: auto;
+  background:
+    linear-gradient(to left, var(--surface-raised) 50%, transparent) right /
+      2rem 100% no-repeat local,
+    linear-gradient(
+        to left,
+        color-mix(in oklab, var(--foreground) 16%, transparent),
+        transparent
+      )
+      right / 1rem 100% no-repeat;
 }
 
 /* The Settings title bar and page toolbar, as tall as a row. */
@@ -2949,6 +3128,9 @@
    */
   [data-slot="quick-actions"],
   [data-slot="viewer-options"] {
+    /* Undo a popover's own `inset: 0`. */
+    right: auto;
+    bottom: auto;
     max-height: calc(var(--viewport-height) - 1rem);
   }
 
@@ -2956,6 +3138,14 @@
   [data-slot="viewer-options"] {
     right: auto;
     bottom: auto;
+  }
+
+  /*
+   * A long press opens the quick actions, not what iOS has for a link or a
+   * picture.
+   */
+  [data-held] {
+    -webkit-touch-callout: none;
   }
 
   /*

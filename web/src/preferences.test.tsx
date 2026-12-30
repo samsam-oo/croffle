@@ -179,6 +179,7 @@ afterEach(() => {
   html.removeAttribute("data-croffle-preferences");
   html.removeAttribute("data-croffle-system-theme");
   html.removeAttribute("data-croffle-language");
+  html.removeAttribute("data-croffle-shortcuts");
   html.removeAttribute("data-croffle-windows");
   html.removeAttribute("data-croffle-theme");
   html.removeAttribute("style");
@@ -632,6 +633,77 @@ describe("the language", () => {
     await openPage();
     await screen.findByRole("combobox", { name: "언어" });
   });
+});
+
+describe("the keyboard shortcuts", () => {
+  /** Those of the page that is open: each one loads its modules anew. */
+  function onPage() {
+    return import("./ui");
+  }
+
+  async function inboxLabel() {
+    return (await onPage()).shortcutLabel("inbox");
+  }
+
+  async function changeInbox() {
+    const { changeShortcuts } = await onPage();
+    changeShortcuts({ inbox: [{ key: "J", code: "KeyJ", mod: true }] });
+    await settle();
+  }
+
+  const CHANGED = { inbox: ["Mod+KeyJ"] };
+
+  it("come back in an app that keeps them", async () => {
+    html.dataset["croffleShortcuts"] = "true";
+    kept = CHOSEN;
+    await openPage();
+    expect(await inboxLabel()).toBe("Ctrl+Shift+A");
+    await changeInbox();
+    expect(kept).toEqual({ ...CHOSEN, shortcuts: CHANGED });
+
+    await restart();
+    expect(await inboxLabel()).toBe("Ctrl+J");
+    toggle("Compact");
+    await settle();
+    expect(kept).toEqual({ ...CHOSEN, compact: true, shortcuts: CHANGED });
+
+    (await onPage()).resetShortcuts();
+    await settle();
+    await restart();
+    expect(await inboxLabel()).toBe("Ctrl+Shift+A");
+  });
+
+  it("are never sent to an app that would refuse them", async () => {
+    kept = CHOSEN;
+    await openPage();
+    await changeInbox();
+    toggle("Compact");
+    await settle();
+    expect(saves()).toEqual([{ ...CHOSEN, compact: true }]);
+
+    // As on Android, whose webview keeps its storage.
+    await openPage();
+    expect(await inboxLabel()).toBe("Ctrl+J");
+  });
+
+  it("stay in a browser's own storage", async () => {
+    withoutApp();
+    await openPage();
+    await changeInbox();
+    await openPage();
+    expect(await inboxLabel()).toBe("Ctrl+J");
+    expect(invoked).not.toHaveBeenCalled();
+  });
+
+  it.each(["{", "null", '["Mod+KeyJ"]', '{"inbox":"Mod+KeyJ"}'])(
+    "are the usual ones if storage has %s",
+    async (damaged) => {
+      withoutApp();
+      localStorage.setItem("croffle.shortcuts", damaged);
+      await openPage();
+      expect(await inboxLabel()).toBe("Ctrl+Shift+A");
+    },
+  );
 });
 
 it("leaves browsers and older apps with their own storage", async () => {

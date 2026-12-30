@@ -913,13 +913,20 @@ function chatList(page) {
 
 /**
  * The rows of the chat list, or only those of the chats with the first bot
- * that are titled `title`: the bot's name comes first.
+ * whose title starts with `title`: the bot's name follows it.
  */
 function chatRows(page, title) {
   const rows = chatList(page).locator("[data-tree-row]");
   return title === undefined
     ? rows
-    : rows.filter({ has: page.locator(`[title^="${LEAD}, ${title}"]`) });
+    : rows.filter({
+        has: page.locator(`[title^="${title}"][title*=", ${LEAD}"]`),
+      });
+}
+
+/** The name of a chat with `bot` alone: the bot, after a title of its own. */
+function chatName(bot) {
+  return new RegExp(`^(?:.+, )?${bot}$`, "u");
 }
 
 /** The row of the open chat in the chat list. */
@@ -2650,7 +2657,7 @@ async function checkScreenNav(
   const chat = await visible(conversation(page));
   const label = (await chat.getAttribute("aria-label")) ?? "";
   const bot = label.replace(/^Conversation with /, "");
-  const header = page.getByRole("region", { name: bot, exact: true });
+  const header = page.getByRole("region", { name: chatName(bot) });
   const toChats = header.getByRole("button", {
     name: "Back to chats",
     exact: true,
@@ -5157,10 +5164,10 @@ async function checkMissingTool(page, aiHome, shots) {
 async function assertNoHeaderAi(page, bot, stage) {
   check(bot !== "", `${stage}: no bot to check the chat header of`);
   const header = page
-    .getByRole("region", { name: bot, exact: true })
+    .getByRole("region", { name: chatName(bot) })
     .locator("header")
     .filter({
-      has: page.getByRole("heading", { level: 2, name: bot, exact: true }),
+      has: page.getByRole("heading", { level: 2, name: chatName(bot) }),
     });
   await countIs(`${stage}: the chat header`, header, 1);
   check(
@@ -7130,8 +7137,7 @@ async function assertShellInPlace(page, chat, bot, stage) {
     }),
     "the chat header": page.getByRole("heading", {
       level: 2,
-      name: bot,
-      exact: true,
+      name: chatName(bot),
     }),
     "the message field": page.getByRole("textbox", { name: "Message" }),
     "the app controls": appControls(page),

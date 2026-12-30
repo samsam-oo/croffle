@@ -890,8 +890,10 @@ behavior, cache reuse, latency and charges are unverified.
 The engine keeps one row in `croffle.ai_usage` for every CLI run that was
 handed its prompt or reported usage: each account tried in a turn, reviews,
 helper runs and compactions too
-([ADR 0314](adr/0314-token-use-of-every-ai-run.md), proposed). There is no
-view in the app and no API; read it with SQL.
+([ADR 0314](adr/0314-token-use-of-every-ai-run.md), proposed). Settings →
+[Usage](../README.md#usage) shows sums of them
+([ADR 0357](adr/0357-a-usage-page.md), proposed), from
+[`GET /api/usage`](documents.md#get-apiusage). For other questions use SQL.
 
 | Column | Meaning |
 | --- | --- |
@@ -907,12 +909,29 @@ view in the app and no API; read it with SQL.
 | `reasoning_tokens` | Reasoning alone |
 | `context_tokens`, `window_tokens` | Context after the last call, and the window |
 | `tool_calls` | `croffle` calls and web operations |
+| `complete` | Whether the counts have every call of the run. False for a run stopped before it reported, or whose session log could not be read; empty for runs from before migration `0160` |
 
 Counts are sums over the run's calls. An empty count was not reported; it is
-never 0 or an estimate. Not included, because the CLI doesn't report them per
-run, are Claude Code's side calls: the summary of a compaction during a turn
-and the model that reads web pages. The rows hold no text, commands or
-credentials, and they are not deleted automatically.
+never 0 or an estimate. The rows hold no text, commands or credentials, and
+they are not deleted automatically.
+
+The calls a CLI makes beside the conversation are in the counts, but not in
+`calls`: the summary of a compaction during a turn, and in Claude Code the
+model that reads and searches the web. The CLI's stream doesn't show them, so
+once the run is over the engine reads from the session's log in the profile:
+
+- Claude Code: the last `cost-state` before the run. What the last
+  `modelUsage` of the run has more than that is the run's own use.
+- Codex: each `token_usage_record` the run added, once per response.
+
+It takes only counts, model names and response IDs from there.
+
+`croffle.ai_usage_parts` splits each run's counts by what they cost, and they
+add up to the run's: `side` for calls beside the conversation, `model` without
+release date and context size, `fast`, and `long` for calls whose prompt is long
+enough to cost more. `cache_write_1h_tokens` is the part of `cache_write_tokens`
+kept for an hour. The prices are in `engine/src/usage/prices.rs`, with their date
+and sources. When you update them, change `AS_OF` too.
 
 Tokens by day, bot, kind and model over the last two weeks:
 
@@ -1916,7 +1935,9 @@ number; the list of the calls,
 memory steps included, stays closed until the user opens it
 ([0073](adr/0073-grouped-tool-steps.md),
 [0096](adr/0096-tool-calls-always-counted-and-listed.md), and
-[0108](adr/0108-tool-call-lists-closed-until-opened.md), proposed);
+[0108](adr/0108-tool-call-lists-closed-until-opened.md), proposed), and
+the line looks failed only if the last of them failed
+([0356](adr/0356-titles-first-table-copy-and-last-failure.md), proposed);
 turns from before
 the change are split at the visible `ai_delta` text instead
 ([0048](adr/0048-replies-split-at-tool-calls-and-compact-tool-steps.md),

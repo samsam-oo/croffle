@@ -1040,6 +1040,7 @@ export function ViewerFrame({
         data-slot="viewer-window"
         data-corner={small ? corner : undefined}
         data-over-trigger={covers ? "" : undefined}
+        data-remote-keys={controlled ? "" : undefined}
         data-control={controlled ? "" : undefined}
         style={{
           "--screen-preview-width": small ? width : undefined,

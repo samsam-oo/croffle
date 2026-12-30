@@ -22,6 +22,7 @@ import {
 } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
+import { setLocale } from "../../i18n";
 import { PNG } from "../../test/socket";
 import { Input } from "../../ui";
 import type {
@@ -31,7 +32,7 @@ import type {
   Engine,
   PendingSend,
 } from "../connection";
-import { navigate } from "../shell/navigation";
+import { navigate, ProfileContext } from "../shell/navigation";
 import { Conversation } from "./Conversation";
 
 /** Tells whose avatar it is, however it looks. */
@@ -168,6 +169,11 @@ function runLine(): HTMLElement {
     throw new Error("the log does not hold exactly one run of tool calls");
   }
   return line;
+}
+
+/** Whether the line of the one run looks failed, whatever it reads. */
+function looksFailed(): boolean {
+  return runLine().querySelector(".text-destructive") !== null;
 }
 
 /** The steps actually on the page, in order, including any in a closed run. */
@@ -552,6 +558,29 @@ describe("Conversation", () => {
     );
   });
 
+  it("copies the last reply that ended, not one still being written", async () => {
+    const user = userEvent.setup();
+    const show = growing([event("user", { text: "hi" })]);
+    await user.click(screen.getByRole("textbox", { name: "Message" }));
+    const copy = () => user.keyboard("{Control>}{Shift>}C{/Shift}{/Control}");
+    await navigator.clipboard.writeText("before");
+    await copy();
+    await expect(navigator.clipboard.readText()).resolves.toBe("before");
+
+    show(
+      event("assistant", { text: "First **answer**" }),
+      event("user", { text: "and now?" }),
+      event("ai_started"),
+      event("ai_delta", { text: "Let me look." }),
+      event("ai_tool", { text: "/read notes.txt" }),
+    );
+    await copy();
+    await expect(navigator.clipboard.readText()).resolves.toBe(
+      "First **answer**",
+    );
+    expect(await screen.findByText("Copied.")).toBeVisible();
+  });
+
   it("formats a streaming reply as it grows and once it is stored", async () => {
     const streamed = [
       event("user", { text: "tell me" }),
@@ -801,6 +830,12 @@ describe("Conversation", () => {
     ).toBeInTheDocument();
 
     await pickFromKeyboard(user, message, "Copy message");
+    await expect(navigator.clipboard.readText()).resolves.toBe(spelled);
+
+    // The same by the shortcut.
+    await navigator.clipboard.writeText("");
+    await user.click(screen.getByRole("textbox", { name: "Message" }));
+    await user.keyboard("{Control>}{Shift>}C{/Shift}{/Control}");
     await expect(navigator.clipboard.readText()).resolves.toBe(spelled);
 
     await user.pointer({
@@ -1101,7 +1136,7 @@ describe("Conversation", () => {
   });
 
   it("asks to run a command in the background as that exact command", () => {
-    const ask = (command: string, more = "") => {
+    const ask = (command: string, more = "", hours?: number) => {
       const { unmount } = render(
         <Conversation
           engine={engineWith({
@@ -1109,7 +1144,7 @@ describe("Conversation", () => {
               event("ai_started"),
               event("approval_requested", {
                 approvalId: 3n,
-                text: `/job ${JSON.stringify({ op: "start", node: 7, command })}${more}`,
+                text: `/job ${JSON.stringify({ op: "start", node: 7, command, hours })}${more}`,
               }),
             ],
           })}
@@ -1125,6 +1160,14 @@ describe("Conversation", () => {
     expect(plain).toContain("Run command in the background on an unknown node");
     expect(plain).toContain('make "all"');
     expect(plain).not.toContain("/job");
+    for (const [hours, limit] of [
+      [1, "on an unknown node for up to 1 hour"],
+      [168, "on an unknown node for up to 168 hours"],
+    ] as const) {
+      const limited = ask("make", "", hours);
+      expect(limited).toContain(limit);
+      expect(limited).not.toContain("/job");
+    }
     expect(ask("rm a\u0007b")).toContain("U+0007");
     // Whatever does not read as the engine writes it shows as it is.
     expect(ask("make", " ")).toContain(
@@ -1656,7 +1699,7 @@ describe("Conversation", () => {
     );
   });
 
-  it("opens on a press that selects a word, but leaves text selected before to the browser", async () => {
+  it("offers to copy text selected before a right click, not the word the click selects", async () => {
     const user = userEvent.setup();
     render(
       <Conversation
@@ -1686,10 +1729,10 @@ describe("Conversation", () => {
       },
       { capture: true, once: true },
     );
+    const items = () =>
+      screen.getAllByRole("menuitem").map((item) => item.textContent);
     await user.pointer({ keys: "[MouseRight]", target: first });
-    expect(
-      screen.getByRole("menu", { name: "Quick actions" }),
-    ).toBeInTheDocument();
+    expect(items()[0]).toBe("Copy message");
     await user.keyboard("{Escape}");
 
     await user.keyboard("{Control>}");
@@ -1698,15 +1741,16 @@ describe("Conversation", () => {
     fireEvent.contextMenu(second);
     await user.pointer({ keys: "[/MouseLeft]", target: second });
     await user.keyboard("{/Control}");
-    expect(
-      screen.getByRole("menu", { name: "Quick actions" }),
-    ).toBeInTheDocument();
+    expect(items()[0]).toBe("Copy message");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
 
     select(first);
-    await user.pointer({ keys: "[MouseRight]", target: first });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    fireEvent.pointerDown(first, { button: 2 });
+    fireEvent.contextMenu(first, { button: 2 });
+    expect(items().slice(0, 2)).toEqual(["Copy", "Copy message"]);
+    await user.click(screen.getByRole("menuitem", { name: "Copy" }));
+    await expect(navigator.clipboard.readText()).resolves.toBe("first answer");
   });
 
   it("quotes a long message in full and leaves it to the size limit", async () => {
@@ -1871,7 +1915,7 @@ describe("Conversation", () => {
     });
     render(<Conversation engine={engine} bot={bot} />);
 
-    expect(runTexts()).toEqual(["3 tool calls · 1 failed"]);
+    expect(runTexts()).toEqual(["3 tool calls"]);
     await openRuns(user);
     expect(shownCalls()).toHaveLength(3);
     const sent = toolCall("Sent to Slack room");
@@ -1893,7 +1937,16 @@ describe("Conversation", () => {
     expect(log()).not.toHaveTextContent("node");
   });
 
-  it("names the profile action with its visible title and status, but the chat by its bot alone", () => {
+  it.each([
+    ["wide", true],
+    ["narrow", false],
+  ])("names a titled chat by its title, then its bot (%s)", (_, wide) => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      matches: wide,
+      media,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     const room: ChatRoom = {
       id: 10,
       botId: 1,
@@ -1909,20 +1962,35 @@ describe("Conversation", () => {
     );
 
     const profile = screen.getByRole("button", {
-      name: "Open profile for Scout Release notes",
+      name: "Release notes Scout Open profile",
     });
     expect(within(profile).getByText("Release notes")).toBeVisible();
     const engine = engineWith({ events: [event("user"), event("ai_started")] });
     rerender(<Conversation engine={engine} bot={bot} room={room} />);
     expect(profile).toHaveAccessibleName(
-      "Open profile for Scout Release notes Replying",
+      "Release notes Scout Replying Open profile",
     );
-    expect(screen.getByRole("region", { name: "Scout" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Scout" })).toBeInTheDocument();
+    const name = "Release notes, Scout";
+    expect(screen.getByRole("region", { name })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name })).toBeInTheDocument();
     expect(log()).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Mention a participant" }),
     ).toBeNull();
+
+    // Without a title of its own the bot stands for the chat.
+    rerender(
+      <Conversation
+        engine={engine}
+        bot={bot}
+        room={{ ...room, title: "General" }}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Open profile for Scout Replying" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Scout" })).toBeInTheDocument();
+    expect(screen.queryByText("General")).toBeNull();
   });
 
   it("dates the first message of each new day and starts a new group there", () => {
@@ -2394,7 +2462,8 @@ describe("Stopping a reply with Escape", () => {
 
   it("closes the formatting tools first", async () => {
     const { engine, field, user } = replying();
-    await user.pointer({ keys: "[MouseRight]", target: field });
+    field.focus();
+    await user.click(screen.getByRole("button", { name: "Formatting" }));
     expect(
       screen.getByRole("toolbar", { name: "Formatting" }),
     ).toBeInTheDocument();
@@ -2729,14 +2798,139 @@ describe("Conversation with tool calls in a row", () => {
       "Building the project…",
       "Reading file… notes.txt",
     ]);
+    // The last one failed, but the line tells of progress until all ended.
     show(event("error", { text: "unavailable", callId: notes.cursor }));
-    expect(runTexts()).toEqual(["2 tool calls · 1 failed · Running…"]);
+    expect(runTexts()).toEqual(["2 tool calls · Running…"]);
+    expect(runLine()).toHaveAttribute("title", "2 tool calls · Running…");
+    expect(looksFailed()).toBe(false);
     show(event("result", { text: "Command succeeded", callId: build.cursor }));
-    expect(runTexts()).toEqual(["2 tool calls · 1 failed"]);
+    expect(runTexts()).toEqual(["2 tool calls · last one failed"]);
+    expect(looksFailed()).toBe(true);
     expect(shownCalls()).toEqual([
       "Built the project",
       "Couldn't read file notes.txt",
     ]);
+  });
+
+  it("looks failed only while the last call is one that failed", async () => {
+    const user = userEvent.setup();
+    const show = growing([
+      event("ai_started"),
+      event("ai_tool", { text: "/schedule create" }),
+      event("error", { text: "limited" }),
+    ]);
+    expect(runTexts()).toEqual(["1 tool call · failed"]);
+    expect(runLine()).toHaveAttribute("title", "1 tool call · failed");
+    expect(looksFailed()).toBe(true);
+
+    show(...ran("/schedule list"));
+    expect(runTexts()).toEqual(["2 tool calls"]);
+    expect(runLine()).toHaveAttribute("title", "2 tool calls");
+    expect(looksFailed()).toBe(false);
+
+    show(
+      event("ai_tool", { text: "/task list" }),
+      event("error", { text: "limited" }),
+    );
+    const line = "3 tool calls · last one failed";
+    expect(runTexts()).toEqual([line]);
+    expect(runLine()).toHaveAttribute("title", line);
+    expect(looksFailed()).toBe(true);
+
+    await openRuns(user);
+    expect(shownCalls()).toEqual([
+      "Couldn't create schedule",
+      "Listed schedules",
+      "Couldn't list tasks",
+    ]);
+  });
+
+  it("goes by the last call made, not the last one to fail", async () => {
+    const user = userEvent.setup();
+    const build = event("ai_tool", { text: "/shell build" });
+    const notes = event("ai_tool", { text: "/read notes.txt" });
+    render(
+      <Conversation
+        engine={engineWith({
+          events: [
+            event("ai_started"),
+            build,
+            notes,
+            event("result", { text: "milk", callId: notes.cursor }),
+            event("result", { text: "Command failed", callId: build.cursor }),
+          ],
+        })}
+        bot={bot}
+      />,
+    );
+    expect(runTexts()).toEqual(["2 tool calls"]);
+    expect(looksFailed()).toBe(false);
+    await openRuns(user);
+    expect(shownCalls()).toEqual(["Build failed", "Read file notes.txt"]);
+  });
+
+  it("does not look failed when stopped after a failure", () => {
+    const show = growing([
+      event("ai_started"),
+      event("ai_tool", { text: "/schedule create" }),
+      event("error", { text: "limited" }),
+      event("ai_tool", { text: "/task list" }),
+    ]);
+    show(event("ai_cancelled"));
+    expect(runTexts()).toEqual(["2 tool calls · 1 stopped"]);
+    expect(looksFailed()).toBe(false);
+  });
+
+  it("looks failed after a refused call, but not after a denied approval", () => {
+    const show = growing([
+      event("ai_started"),
+      ...ran("/schedule list"),
+      event("approval_requested", { text: "/run sudo ls", approvalId: 5n }),
+    ]);
+    show(event("approval_denied", { approvalId: 5n }));
+    expect(runTexts()).toEqual(["1 tool call"]);
+    expect(looksFailed()).toBe(false);
+
+    show(
+      event("ai_tool", { text: "/read notes.txt" }),
+      event("error", { text: "forbidden" }),
+    );
+    expect(runTexts()).toEqual(["1 tool call", "1 tool call · failed"]);
+  });
+
+  it("goes by the call made last, also after an earlier quiet one fails late", () => {
+    const started = event("ai_started");
+    const quiet = event("ai_tool", { text: "/room call 2" });
+    const last = event("ai_tool", { text: "/schedule now" });
+    const show = growing([
+      started,
+      quiet,
+      last,
+      event("result", { text: "ok", callId: last.cursor }),
+    ]);
+    show(event("error", { text: "limited", callId: quiet.cursor }));
+    expect(runTexts()).toEqual(["2 tool calls"]);
+    expect(looksFailed()).toBe(false);
+  });
+
+  it("words the failure anew when the language changes", async () => {
+    onTestFinished(() => act(() => setLocale("en")));
+    render(
+      <Conversation
+        engine={engineWith({
+          events: [
+            event("ai_started"),
+            event("ai_tool", { text: "/schedule create" }),
+            event("error", { text: "limited" }),
+          ],
+        })}
+        bot={bot}
+      />,
+    );
+    const line = within(log()).getByTitle(/· failed$/u);
+    await act(() => setLocale("ko"));
+    expect(line).toHaveTextContent(/· 실패$/u);
+    expect(line).toHaveAttribute("title", line.textContent);
   });
 
   it("stays as the user left it, open or closed again, while more arrive", async () => {
@@ -2877,7 +3071,7 @@ describe("Conversation with tool calls in a row", () => {
     });
   });
 
-  it("counts failed looks and pages, and never shows the calls behind them", async () => {
+  it("names failed looks and pages once opened, and never shows the calls behind them", async () => {
     const user = userEvent.setup();
     const engine = engineWith({
       events: [
@@ -2900,7 +3094,7 @@ describe("Conversation with tool calls in a row", () => {
     });
     render(<Conversation engine={engine} bot={bot} />);
     // The file that only holds such words did not fail to be read.
-    expect(runLine()).toHaveTextContent(/^5 tool calls · 2 failed$/u);
+    expect(runLine()).toHaveTextContent(/^5 tool calls$/u);
     await openRuns(user);
     expect(shownCalls()).toEqual([
       "Checked the screen",
@@ -2923,25 +3117,25 @@ describe("Conversation with tool calls in a row", () => {
     [
       "still runs",
       () => [],
-      "7 tool calls · 3 failed · 1 with unknown outcome · Running…",
+      "7 tool calls · 1 with unknown outcome · Running…",
       "Running a command…",
     ],
     [
       "was stopped",
       () => [event("ai_cancelled")],
-      "7 tool calls · 3 failed · 1 stopped · 1 with unknown outcome",
+      "7 tool calls · 1 stopped · 1 with unknown outcome",
       "Run a command · stopped",
     ],
     [
       "was cut off by a failure",
       () => [event("ai_failed", { text: "unavailable" })],
-      "7 tool calls · 3 failed · reply failed · 1 with unknown outcome",
+      "7 tool calls · reply failed · 1 with unknown outcome",
       "Run a command · reply failed",
     ],
     [
       "has no result",
       () => [event("assistant", { text: "All done." })],
-      "7 tool calls · 3 failed · 1 without a result · 1 with unknown outcome",
+      "7 tool calls · 1 without a result · 1 with unknown outcome",
       "Run a command · no result",
     ],
   ])(
@@ -3080,7 +3274,7 @@ describe("Conversation with tool calls in a row", () => {
       ],
     });
     render(<Conversation engine={engine} bot={bot} />);
-    expect(runTexts()).toEqual(["3 tool calls · 1 failed"]);
+    expect(runTexts()).toEqual(["3 tool calls"]);
     await openRuns(user);
     expect(shownCalls()).toEqual([
       "Ran a command Install the web dependencies",
@@ -3222,7 +3416,7 @@ describe("Conversation with tool calls in a row", () => {
     expect(document.body.outerHTML).not.toMatch(PRIVATE);
   });
 
-  it("says on the closed line that a call failed or still runs", async () => {
+  it("leaves an earlier failure to the opened list, also while a call runs", async () => {
     const user = userEvent.setup();
     const events = [
       event("user", { text: "Plan my day" }),
@@ -3236,9 +3430,8 @@ describe("Conversation with tool calls in a row", () => {
     const { rerender } = render(<Conversation engine={engine} bot={bot} />);
     expect(shownCalls()).toEqual([]);
     expect(runLine()).toBeVisible();
-    expect(runLine()).toHaveTextContent(/3 tool calls/iu);
-    expect(runLine()).toHaveTextContent(/1 failed/iu);
-    expect(runLine()).toHaveTextContent(/running/iu);
+    expect(runTexts()).toEqual(["3 tool calls · Running…"]);
+    expect(looksFailed()).toBe(false);
 
     rerender(
       <Conversation
@@ -3254,8 +3447,8 @@ describe("Conversation with tool calls in a row", () => {
       />,
     );
     expect(shownCalls()).toEqual([]);
-    expect(runLine()).toHaveTextContent(/1 failed/iu);
-    expect(runLine()).not.toHaveTextContent(/running/iu);
+    expect(runTexts()).toEqual(["3 tool calls"]);
+    expect(looksFailed()).toBe(false);
 
     await openRuns(user);
     expect(shownCalls()).toEqual([
@@ -3369,7 +3562,7 @@ describe("Conversation with tool calls in a row", () => {
     expect(avatars()).toEqual([null, "Scout", null, "Scout", null]);
   });
 
-  it("lists what each call was about and counts a failed MCP tool", async () => {
+  it("lists what each call was about and tells that an MCP tool failed last", async () => {
     const user = userEvent.setup();
     const at = december(22, 9);
     const engine = engineWith({
@@ -3397,7 +3590,7 @@ describe("Conversation with tool calls in a row", () => {
       ],
     });
     render(<Conversation engine={engine} bot={bot} />);
-    expect(runTexts()).toEqual(["4 tool calls · 1 failed"]);
+    expect(runTexts()).toEqual(["4 tool calls · last one failed"]);
     await openRuns(user);
     expect(shownCalls()).toEqual([
       "Read memory Your profile",
@@ -3578,7 +3771,7 @@ describe("Conversation left with its tool calls open", () => {
         await waitFor(() => {
           expect(shownCalls()).toEqual([]);
         });
-        expect(runTexts()).toEqual(["3 tool calls · 1 failed · Running…"]);
+        expect(runTexts()).toEqual(["3 tool calls · Running…"]);
         expect(runLine()).toBeVisible();
         expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
           "half a thought",
@@ -3600,7 +3793,7 @@ describe("Conversation left with its tool calls open", () => {
       await waitFor(() => {
         expect(shownCalls()).toEqual([]);
       });
-      expect(runTexts()).toEqual(["4 tool calls · 1 failed"]);
+      expect(runTexts()).toEqual(["4 tool calls"]);
       await user.hover(runLine());
       expect(shownCalls()).toEqual([]);
 
@@ -3784,6 +3977,46 @@ describe("Conversation in a group", () => {
     expect(groupLog()).toBe(messages);
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
       "@Ada check",
+    );
+  });
+
+  it("opens the menu of a bot at its name in the header and in the details", async () => {
+    const user = userEvent.setup();
+    const profiles = {
+      active: null,
+      online: true,
+      show: vi.fn(),
+      close: vi.fn(),
+    };
+    const { rerender } = render(
+      <ProfileContext value={profiles}>
+        <Conversation engine={groupEngine()} bot={bot} />
+      </ProfileContext>,
+    );
+    screen.getByRole("button", { name: /^Open profile for/u }).focus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    await user.click(screen.getByRole("menuitem", { name: "Open profile" }));
+    expect(profiles.show).toHaveBeenCalledExactlyOnceWith(1);
+
+    rerender(
+      <ProfileContext value={profiles}>
+        <Conversation
+          key="group"
+          engine={groupEngine()}
+          bot={lead}
+          room={room}
+        />
+      </ProfileContext>,
+    );
+    await user.click(screen.getByRole("button", { name: /Chat details$/u }));
+    const people = screen.getByRole("list", { name: "Participants" });
+    await user.pointer({
+      keys: "[MouseRight]",
+      target: within(people).getByText("Ada"),
+    });
+    await user.click(screen.getByRole("menuitem", { name: "New chat" }));
+    expect(window.location.pathname + window.location.search).toBe(
+      "/chats/new?bots=2",
     );
   });
 
@@ -4920,13 +5153,27 @@ describe("Long press on a message", () => {
     expect(menu()).toBeInTheDocument();
   });
 
-  it("leaves links and text selected before to the browser", () => {
+  it("offers what a link does before what its message does", () => {
     show();
     const link = within(log()).getByRole("link", { name: "a link" });
     touch("touchStart", link, [120, 90]);
-    wait(1000);
-    expect(fireEvent.contextMenu(link)).toBe(true);
-    expect(touch("touchEnd", link)).toBe(true);
+    wait(400);
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual([
+      "Open link",
+      "Copy link address",
+      "Copy message",
+      "Copy message link",
+      "Select text",
+      "Quote reply",
+    ]);
+    // Lifting the finger does not follow the link.
+    expect(touch("touchEnd", link)).toBe(false);
+  });
+
+  it("leaves text selected before to the browser", () => {
+    show();
 
     const target = within(log()).getByText("a question");
     document.getSelection()?.selectAllChildren(target);
@@ -4988,11 +5235,7 @@ describe("Long press on a message", () => {
     touch("touchStart", target, [120, 90]);
     wait(400);
     expect(menu()).toBeInTheDocument();
-    expect(
-      fireEvent.contextMenu(
-        within(log()).getByRole("link", { name: "a link" }),
-      ),
-    ).toBe(true);
+    expect(fireEvent.contextMenu(log())).toBe(true);
 
     // The chat closes under the finger, which still must not click.
     unmount();
@@ -5040,7 +5283,7 @@ describe("Long press on a message", () => {
     expect(field).toHaveFocus();
   });
 
-  it("copies the message link on plain HTTP", async () => {
+  it("copies a message and its link on plain HTTP", async () => {
     withoutClipboard();
     const selected = withCopyCommand(() => true);
     show();
@@ -5049,16 +5292,15 @@ describe("Long press on a message", () => {
     touch("touchStart", target, [120, 90]);
     wait(400);
     touch("touchEnd", target);
-    expect(
-      screen.queryByRole("menuitem", { name: "Copy message" }),
-    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy message" }));
+    fireEvent.contextMenu(target);
     fireEvent.click(
       screen.getByRole("menuitem", { name: "Copy message link" }),
     );
 
-    expect(selected).toEqual([linkTo(10n, question.cursor)]);
+    expect(selected).toEqual(["a question", linkTo(10n, question.cursor)]);
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(screen.getByText("Copied.")).toBeInTheDocument();
+    expect(screen.getAllByText("Copied.")).toHaveLength(2);
     expect(menu()).toBeNull();
   });
 });

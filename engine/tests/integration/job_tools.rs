@@ -49,11 +49,12 @@ impl Setup {
         let task = self.spawn(self.turn, &start(command));
         let (id, arguments) = asked(&mut self.link, "shell_start").await;
         assert_eq!(arguments["command"], command);
+        assert_eq!(arguments["seconds"], 24 * 60 * 60);
         let key = arguments["id"].as_str().expect("key").to_owned();
         self.link.answer(id, r#"{"state":"running"}"#, false).await;
         let answer = parsed(finished(task).await);
         let job = answer["id"].as_i64().expect("ID");
-        assert_eq!(answer, json!({"id": job, "state": "running"}));
+        assert_eq!(answer, json!({"id": job, "state": "running", "hours": 24}));
         (job, key)
     }
 
@@ -85,6 +86,21 @@ impl Setup {
         .fetch_optional(self.pool())
         .await
         .expect("read job")
+    }
+
+    /// Refuses the call `id` as a node does that does not know the tool or
+    /// one of its arguments.
+    async fn refuse(&mut self, id: u64, message: &str) {
+        let refusal = json!({"jsonrpc": "2.0", "id": id,
+            "error": {"code": -32602, "message": message}});
+        self.link
+            .send(Frame {
+                kind: "result".to_owned(),
+                id,
+                text: refusal.to_string(),
+                ..Frame::default()
+            })
+            .await;
     }
 
     fn read(&self, id: i64) -> JoinHandle<Result<String, Fault>> {
@@ -185,8 +201,9 @@ async fn a_risky_command_waits_for_the_approval_of_exactly_that_command() {
 
     let command = "rm -rf \"build dir\"\nmake";
     let action = start(command);
-    let shown =
-        format!(r#"/job {{"op":"start","node":{node},"command":"rm -rf \"build dir\"\nmake"}}"#);
+    let shown = format!(
+        r#"/job {{"op":"start","node":{node},"command":"rm -rf \"build dir\"\nmake","hours":24}}"#
+    );
     let denied = setup.spawn(setup.turn, &action);
     let first = setup.pending(setup.turn, 0).await;
     assert_eq!(setup.chat.decide(other, first, false).await, Ok(None));
@@ -227,18 +244,10 @@ async fn a_start_that_fails_says_so_and_never_runs_in_the_foreground() {
 
     // A node from before background commands knows no such tool.
     let task = setup.spawn(setup.turn, &start("make"));
-    let (id, _) = asked(&mut setup.link, "shell_start").await;
-    let unknown = json!({"jsonrpc": "2.0", "id": id,
-        "error": {"code": -32602, "message": "unknown tool"}});
-    setup
-        .link
-        .send(Frame {
-            kind: "result".to_owned(),
-            id,
-            text: unknown.to_string(),
-            ..Frame::default()
-        })
-        .await;
+    for _ in 0..2 {
+        let (id, _) = asked(&mut setup.link, "shell_start").await;
+        setup.refuse(id, "unknown tool").await;
+    }
     let text = finished(task).await.expect("a tool error");
     assert!(
         text.starts_with("error: ") && text.contains("too old"),
@@ -284,6 +293,14 @@ async fn a_start_that_fails_says_so_and_never_runs_in_the_foreground() {
             request(&json!({"op": "start", "command": "ls", "wait": true})),
             Fault::Invalid,
         ),
+        (
+            request(&json!({"op": "start", "command": "ls", "hours": 0})),
+            Fault::Invalid,
+        ),
+        (
+            request(&json!({"op": "start", "command": "ls", "hours": 169})),
+            Fault::Invalid,
+        ),
         (request(&json!({"op": "read", "id": 1})), Fault::Invalid),
         (request(&json!({"op": "poll", "id": 1})), Fault::Invalid),
         ("/job".to_owned(), Fault::Invalid),
@@ -300,6 +317,44 @@ async fn a_start_that_fails_says_so_and_never_runs_in_the_foreground() {
     assert_eq!(setup.execute(&start("ls")).await, Err(Fault::Forbidden));
     // Nothing of all this reached the node.
     setup.probe().await;
+    setup.harness.finish().await;
+}
+
+#[tokio::test]
+async fn a_time_limit_reaches_the_node_and_an_older_one_keeps_its_hour() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    let long = request(&json!({"op": "start", "command": "make", "hours": 168}));
+    let task = setup.spawn(setup.turn, &long);
+    let (id, arguments) = asked(&mut setup.link, "shell_start").await;
+    assert_eq!(arguments["seconds"], 7 * 24 * 60 * 60);
+    setup.link.answer(id, r#"{"state":"running"}"#, false).await;
+    let answer = parsed(finished(task).await);
+    assert_eq!(
+        answer,
+        json!({"id": answer["id"], "state": "running", "hours": 168})
+    );
+
+    // A node that knows no `seconds` refuses them before it starts anything.
+    let hour = request(&json!({"op": "start", "command": "make", "hours": 1}));
+    for (action, told) in [(long, true), (hour, false)] {
+        let task = setup.spawn(setup.turn, &action);
+        let (id, first) = asked(&mut setup.link, "shell_start").await;
+        setup.refuse(id, "unknown argument").await;
+        let (id, second) = asked(&mut setup.link, "shell_start").await;
+        assert_eq!(second, json!({"id": first["id"], "command": "make"}));
+        setup.link.answer(id, r#"{"state":"running"}"#, false).await;
+        let answer = parsed(finished(task).await);
+        assert_eq!(answer["hours"], 1, "{answer}");
+        let note = answer["note"].as_str().unwrap_or_default();
+        assert_eq!(note.contains("after 1 hour"), told, "{answer}");
+    }
+    let running: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM croffle.background_commands WHERE state = 'running'",
+    )
+    .fetch_one(setup.pool())
+    .await
+    .expect("count");
+    assert_eq!(running, 3);
     setup.harness.finish().await;
 }
 

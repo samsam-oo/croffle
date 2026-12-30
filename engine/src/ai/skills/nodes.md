@@ -45,11 +45,13 @@ take longer, such as a build, a test suite, an install, or a download:
 /job {"op":"stop","id":7}
 ```
 
-`start` answers an `id` at once and the command goes on, for up to 60 minutes,
-also after your turn ended. Do other work meanwhile, or tell the user what you
-started and end your turn. When the command ends, this chat takes a turn by
-itself with the outcome and the end of the output, so never poll it in a loop,
-sleep, or set a reminder for it. `read` once when you need the output so far;
+`start` answers an `id` at once and the command goes on, also after your turn
+ended. It is killed after 24 hours, or after the `hours` you give `start`, 1 to
+168: `{"op":"start","command":"…","hours":72}`. The `hours` in the answer are
+what it really has: a node with an older croffle allows only 1. Do other work
+meanwhile, or tell the user what you started and end your turn. When the
+command ends, this chat takes a turn by itself with the outcome and the end of
+the output, so never poll it in a loop, sleep, or set a reminder for it. `read` once when you need the output so far;
 after you read how it ended, no turn follows. A node without the tool
 `shell_start` cannot do this until croffle is updated there. Never work around
 the time limit of `/run` with `nohup` or `&`: what a command leaves behind is

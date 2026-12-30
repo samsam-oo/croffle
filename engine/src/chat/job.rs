@@ -5,9 +5,9 @@
 //! The node runs the command ([`crate::nodes::commands`]); the row here
 //! names it with a random key and belongs to the chat, the bot, and the turn
 //! that started it, and to the device it runs for. So a command outlives its
-//! turn, a restart of the engine, and a lost link. It ends by itself, at the
-//! node's limit of 60 minutes, by [`stop`], or with the node program. A bot
-//! has at most [`MAX_RUNNING`] that run and are not being stopped; the node
+//! turn, a restart of the engine, and a lost link. It ends by itself, at its
+//! time limit, which the node keeps, by [`stop`], or with the node program.
+//! A bot has at most [`MAX_RUNNING`] that run and are not being stopped; the node
 //! has a limit of its own.
 //!
 //! The row is stored as `starting` before the node is asked. A start that
@@ -91,6 +91,8 @@ pub(crate) struct Request<'a> {
     pub(crate) device: i64,
     pub(crate) node: i64,
     pub(crate) command: &'a str,
+    /// Hours after which the node kills it.
+    pub(crate) hours: u32,
 }
 
 /// A stored command that the node was not asked for yet.
@@ -135,26 +137,30 @@ pub(crate) async fn insert(
     Ok(Begun { id, key })
 }
 
-/// Asks the node to run the command stored as `begun`. One that did not
+/// Asks the node to run the command stored as `begun` and answers the hours
+/// it may run there, less than asked for on an older node. One that did not
 /// start is forgotten, or stopped when the node did not say so.
 pub(crate) async fn begin(
     pool: &PgPool,
     nodes: &Hub,
     begun: &Begun,
     request: &Request<'_>,
-) -> Result<(), NotStarted> {
+) -> Result<u32, NotStarted> {
     let started = nodes
         .start_command(
             pool,
             request.device,
             request.bot,
             request.node,
-            &begun.key,
-            request.command,
+            commands::Start {
+                key: &begun.key,
+                command: request.command,
+                hours: request.hours,
+            },
         )
         .await;
     let change = match &started {
-        Ok(()) => {
+        Ok(_) => {
             "UPDATE croffle.background_commands SET state = 'running' \
              WHERE id = $1 AND state = 'starting'"
         }
@@ -688,7 +694,7 @@ pub(crate) async fn claim(
     let why = match (state.as_str(), reason.as_deref(), status, signal) {
         (_, _, Some(status), _) => format!(" with exit status {status}"),
         (_, _, _, Some(signal)) => format!(", ended by signal {signal}"),
-        ("stopped", Some("time_limit"), ..) => " at the limit of 60 minutes".to_owned(),
+        ("stopped", Some("time_limit"), ..) => " at its time limit".to_owned(),
         ("stopped", Some("request"), ..) => " as you asked".to_owned(),
         ("stopped", ..) => " because access to its node was withdrawn".to_owned(),
         ("lost", ..) => ": its node was restarted or removed, so nobody knows how it ended. Check \

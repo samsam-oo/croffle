@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import type { Engine } from "../connection";
-import { displayLabels } from "../labels";
+import { directLabel, displayLabels, type ChatLabel } from "../labels";
 import { oneLine } from "../roster/summary";
 import { searchKey } from "../roster/TreeDialogModel";
 import { handle } from "./address";
@@ -13,11 +13,16 @@ import {
   type Contact,
   type Local,
   type People,
+  type Timeline,
 } from "./types";
 
 export interface SharedThread {
   id: string;
   title: string;
+  /** Whom it is with, where a one-to-one chat goes by a title of its own. */
+  aside?: string | undefined;
+  /** With one other person, or with the bots of one friend. */
+  oneToOne?: boolean;
   avatar: string;
   peers?: readonly (Pick<Contact, "id" | "name" | "avatar"> & {
     username?: string | undefined;
@@ -32,6 +37,25 @@ export interface SharedThread {
   closed?: boolean;
   pending: boolean;
   unread: number;
+}
+
+/**
+ * The title someone gave a room. The engine titles any other by its members,
+ * "Jo, Kai", and leaves that as it was when they are renamed or leave. So a
+ * title that lists the name of anyone who is or was in it isn't one.
+ */
+function givenTitle(
+  { title, members }: Timeline,
+  friends: ReadonlyMap<string, Contact> | undefined,
+): string | null {
+  const list = `, ${title}, `;
+  const listed = (name: string | undefined) =>
+    name !== undefined && list.includes(`, ${name}, `);
+  return members.some(
+    ({ id, name }) => listed(name) || listed(friends?.get(id)?.name),
+  )
+    ? null
+    : oneLine(title);
 }
 
 /** A legacy invitation host can name any ID. Only Friends chats claim contacts. */
@@ -74,9 +98,27 @@ function thread(
     peer?.username && repeated.has(peer.name)
       ? `${oneLine(peer.name)} · ${peer.username}`
       : peer && oneLine(peer.name);
-  const title =
-    !group && peerLabel ? peerLabel : oneLine(room.title || names.join(", "));
-  const directOwner = room.direct ? (peerLabel ?? names[0]) : undefined;
+  const botNames = oneLine(bots.join(", "));
+  const direct = room.direct === true;
+  const oneToOne = direct || (others.length === 1 && !group);
+  let label: ChatLabel;
+  if (direct) label = { heading: botNames };
+  else if (oneToOne) {
+    const name = peerLabel ?? oneLine(names.join(", "));
+    label = directLabel(
+      bots.length === 0 ? name : `${name} · ${botNames}`,
+      givenTitle(room, local.local ? friends : undefined),
+    );
+  } else {
+    const title = oneLine(room.title || names.join(", "));
+    label = {
+      heading:
+        !local.local || bots.length === 0 || group
+          ? title
+          : `${title} · ${botNames}`,
+    };
+  }
+  const directOwner = direct ? (peerLabel ?? names[0]) : undefined;
   const message = room.messages.at(-1);
   const author = room.members.find(({ id }) => id === message?.author);
   const speaker = message?.via_bot
@@ -94,20 +136,26 @@ function thread(
       : oneLine(speaker ? `${speaker}: ${message.text}` : message.text);
   return {
     id: room.id,
-    title: room.direct
-      ? oneLine(bots.join(", "))
-      : !local.local || bots.length === 0 || group
-        ? title
-        : `${title} · ${oneLine(bots.join(", "))}`,
+    title: label.heading,
+    aside: label.aside,
+    oneToOne,
     directOwner,
-    avatar: room.direct ? "" : (peer?.avatar ?? ""),
-    peers: room.direct ? [] : peers,
+    avatar: direct ? "" : (peer?.avatar ?? ""),
+    peers: direct ? [] : peers,
     ...(authors && { authors }),
     bots,
     botIds: participants.map(({ botId }) => botId),
     summary: preview,
     search: searchKey(
-      [title, ...names, ...handles, ...bots, preview].join("\n"),
+      [
+        label.heading,
+        label.aside,
+        directOwner,
+        ...names,
+        ...handles,
+        ...bots,
+        preview,
+      ].join("\n"),
     ),
   };
 }

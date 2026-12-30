@@ -1,6 +1,7 @@
 import type { Detail } from "./body";
-import { face, faceParts } from "./face";
+import { faceParts } from "./face";
 import { drawFigure, FADED, placedAbout } from "./figure";
+import { flatPastry, framed } from "./flat";
 import glazes from "./glazes.json";
 import { chosen, type Slot } from "./look";
 import { text } from "./material";
@@ -15,7 +16,7 @@ import { TEMPERS } from "./temperaments";
  * hundred of them and a chat one per turn, which as elements would be ten
  * times all the rest; as an image, the browser keeps one for all its places.
  * An image cannot read the page's tokens, so its colors are in glazes.json.
- * The one or two that move are elements instead (LiveFigure.tsx).
+ * Those that move are elements of their own (LiveFigure.tsx).
  */
 
 /**
@@ -78,16 +79,6 @@ export function figureWords(name: string, look = ""): string {
 function draw(words: string, detail: Detail, mood: Mood): string {
   const figure = drawFigure("p", words, detail);
   if (!figure) return "";
-  const { frame, seat, room, glaze, covered, feet, middle } = figure;
-  const layer = (inside: string) =>
-    inside && `<g transform="${frame}">${inside}</g>`;
-  const features = face(
-    "p",
-    glaze,
-    detail,
-    covered,
-    faceParts(room, figure.pose(mood)),
-  );
   const faded = mood === "offline";
   const { saturate, contrast, opacity } = FADED;
   const level = text`type="linear" slope="${contrast}" intercept="${(1 - contrast) / 2}"`;
@@ -98,14 +89,14 @@ function draw(words: string, detail: Detail, mood: Mood): string {
         `<feComponentTransfer><feFuncR ${level}/><feFuncG ${level}/><feFuncB ${level}/></feComponentTransfer></filter>` +
         text`<g filter="url(#faded)" opacity="${opacity}">`
       : "") +
-    layer(figure.ground) +
-    `<g transform="${placedAbout(figure.stance(mood), feet)}">` +
-    layer(figure.body) +
-    `<g transform="${placedAbout(figure.head(mood), middle)}">` +
-    layer(`${figure.lenses}<g transform="${seat}">${features}</g>`) +
-    layer(figure.eyewear) +
-    "</g>" +
-    layer(figure.hat) +
+    framed(figure, figure.ground) +
+    `<g transform="${placedAbout(figure.stance(mood), figure.feet)}">` +
+    flatPastry(
+      "p",
+      figure,
+      faceParts(figure.room, figure.pose(mood)),
+      placedAbout(figure.head(mood), figure.middle),
+    ) +
     "</g>" +
     (faded ? "</g>" : "") +
     "</svg>"

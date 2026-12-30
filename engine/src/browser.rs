@@ -72,6 +72,11 @@
 //! bot's next look at its browser, which is at 100 again. An engine from
 //! before `zoom` answers `invalid`, an older service or node `unavailable`.
 //!
+//! `{"type":"pointer","x":3,"y":4}` is a left click at a pixel of the picture,
+//! and with `"button":"right"` a right one, for a page with a menu of its own.
+//! Any other button is `invalid`. An older engine, service or node refuses the
+//! field as it does `zoom`.
+//!
 //! A request that fails answers `{"type":"error","code":"…"}` with a
 //! [`Fault`] code and changes neither the connection nor who has control:
 //! `invalid` for a malformed one, `conflict` without control or when

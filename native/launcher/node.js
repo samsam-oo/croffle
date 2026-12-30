@@ -71,4 +71,7 @@ async function start() {
 document.addEventListener("dragover", (event) => event.preventDefault());
 document.addEventListener("drop", (event) => event.preventDefault());
 
+// No menu of the webview's own, such as Reload; there is no text to edit.
+document.addEventListener("contextmenu", (event) => event.preventDefault());
+
 start().catch(() => fail("Couldn’t open this request"));

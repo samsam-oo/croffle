@@ -30,6 +30,15 @@ for (const link of document.querySelectorAll(".boot a")) {
   });
 }
 
+// The app's window never shows its own menu, also on the static screens and if
+// the app fails to start; once running, that opens its own first. A finger's
+// long press still selects text.
+if ("isTauri" in window) {
+  window.addEventListener("contextmenu", (event) => {
+    if (event.pointerType !== "touch") event.preventDefault();
+  });
+}
+
 // Keep React and the app in a separate download even in production. The
 // saved theme can then reach both static screens if that download fails.
 void prepareTheme();

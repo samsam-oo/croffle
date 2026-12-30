@@ -9,7 +9,7 @@
 //! | Tool         | Arguments                 | Scope           |
 //! |--------------|---------------------------|-----------------|
 //! | `shell`      | `{command}`               | [`SHELL`]       |
-//! | `shell_start` | `{id, command}`          | [`SHELL`]       |
+//! | `shell_start` | `{id, command, seconds?}` | [`SHELL`]       |
 //! | `shell_poll` | `{id, tail}`              | [`SHELL`]       |
 //! | `shell_stop` | `{id}`                    | none            |
 //! | `read_file`  | `{path}`                  | [`FILES`]       |
@@ -24,7 +24,8 @@
 //! | `browser`    | `{bot_id, action}`        | [`BROWSER`]     |
 //!
 //! `shell_start` runs a command in the background under an `id` the engine
-//! made up, 32 random lowercase hex digits. `shell_poll` answers the JSON
+//! made up, 32 random lowercase hex digits, and kills it after `seconds`, at
+//! most [`MAX_RUN`], or [`DEFAULT_RUN`] without them. `shell_poll` answers the JSON
 //! `{"state","code"?,"signal"?,"output","cut"}`: `state` is `running`,
 //! `exited` (with `code`), `signaled` (with `signal` where known),
 //! `stopped`, or `timed_out`, `output` the latest at most `tail` bytes, at
@@ -62,6 +63,8 @@ mod computer;
 mod cua;
 mod driver;
 
+use std::time::Duration;
+
 use serde_json::{Map, Value, json};
 
 pub use cua::{Computer, DRIVER_ENV, NOT_MACOS};
@@ -76,6 +79,11 @@ use cua::{Driver, Reply};
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Appended to text cut at [`MAX_TOOL_TEXT`].
 const TRUNCATED: &str = "\n[truncated]";
+/// Seconds a background command may run when the engine names no limit: what
+/// an engine from before `seconds` tells its bots.
+const DEFAULT_RUN: u64 = 60 * 60;
+/// Most seconds an engine can give a background command: 7 days.
+const MAX_RUN: u64 = 7 * 24 * 60 * 60;
 const NOT_CONFIGURED: &str = "computer use is not configured on this node";
 const NO_BROWSER: &str = "the browser is not configured";
 
@@ -418,8 +426,15 @@ fn tools(scopes: u32, computer_configured: bool, browser_configured: bool) -> Ve
         let id = json!({"type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Name of the background command, random and used once"});
         tools.push(json!({
             "name": "shell_start",
-            "description": "Start a shell command in the background in the node's root directory (60 min limit, 8 at a time). Not a sandbox.",
-            "inputSchema": object(json!({"id": id, "command": text("Shell command")}), &["id", "command"]),
+            "description": "Start a shell command in the background in the node's root directory (8 at a time). Not a sandbox.",
+            "inputSchema": object(
+                json!({
+                    "id": id,
+                    "command": text("Shell command"),
+                    "seconds": {"type": "integer", "minimum": 1, "maximum": MAX_RUN, "default": DEFAULT_RUN, "description": "Time after which it is killed"},
+                }),
+                &["id", "command"],
+            ),
         }));
         tools.push(json!({
             "name": "shell_poll",
@@ -611,8 +626,8 @@ async fn call(
             Ok(Answer::tool(crate::ops::run(root, command).await))
         }
         "shell_start" => {
-            let [id, command] = strings(arguments, ["id", "command"])?;
-            let started = crate::ops::start(root, id, command).await;
+            let (id, command, limit) = start_arguments(arguments)?;
+            let started = crate::ops::start(root, id, command, limit).await;
             Ok(Answer::tool(
                 started.map(|()| ended(State::Running).to_string()),
             ))
@@ -790,6 +805,32 @@ fn browser_arguments(arguments: &Map<String, Value>) -> Result<(i64, &Value), Fa
         .get("action")
         .ok_or(Fault::Params("missing argument"))?;
     Ok((bot_id, action))
+}
+
+/// The arguments of `shell_start`: `id`, `command`, and optionally `seconds`.
+fn start_arguments(arguments: &Map<String, Value>) -> Result<(&str, &str, Duration), Fault> {
+    let known = |key: &String| matches!(key.as_str(), "id" | "command" | "seconds");
+    if !arguments.keys().all(known) {
+        return Err(Fault::Params("unknown argument"));
+    }
+    let string = |name| {
+        arguments
+            .get(name)
+            .and_then(Value::as_str)
+            .ok_or(Fault::Params("id and command must be strings"))
+    };
+    let seconds = match arguments.get("seconds") {
+        None => DEFAULT_RUN,
+        Some(seconds) => seconds
+            .as_u64()
+            .filter(|seconds| (1..=MAX_RUN).contains(seconds))
+            .ok_or(Fault::Params("seconds must be 1 to 604800"))?,
+    };
+    Ok((
+        string("id")?,
+        string("command")?,
+        Duration::from_secs(seconds),
+    ))
 }
 
 /// The arguments of `shell_poll`: `id` and `tail`.
@@ -1379,6 +1420,49 @@ mod tests {
         ] {
             let request = tools_call("shell_poll", arguments);
             assert_eq!(ask(SHELL, request, None).await["error"]["code"], -32602);
+        }
+    }
+
+    /// Hours pass at once on a paused clock.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_command_runs_for_as_long_as_the_engine_says() {
+        const MINUTE: Duration = Duration::from_secs(60);
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Root::new(dir.path());
+        let id = |n: usize| format!("{n:032x}");
+        for seconds in [json!(0), json!(604_801), json!("60"), Value::Null] {
+            let start = json!({"id": id(0), "command": "sleep 60", "seconds": seconds});
+            let request = tools_call("shell_start", start);
+            assert_eq!(ask(SHELL, request, None).await["error"]["code"], -32602);
+        }
+        // From an engine that knows no limit, for a day, and for 7 days.
+        for (n, seconds) in [None, Some(86_400), Some(604_800)].into_iter().enumerate() {
+            let mut start = json!({"id": id(n), "command": "sleep 60"});
+            if let Some(seconds) = seconds {
+                start["seconds"] = json!(seconds);
+            }
+            let started = tool_text(&root, SHELL, "shell_start", start).await;
+            assert_eq!(started, (r#"{"state":"running"}"#.to_owned(), false));
+        }
+
+        tokio::time::pause();
+        // The time of the last one begins once its task first runs.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for (passed, n, state) in [
+            (59 * MINUTE, 0, "running"),
+            (MINUTE, 0, "timed_out"),
+            (22 * 60 * MINUTE, 1, "running"),
+            (60 * MINUTE, 1, "timed_out"),
+            (143 * 60 * MINUTE, 2, "running"),
+            (60 * MINUTE, 2, "timed_out"),
+        ] {
+            tokio::time::advance(passed).await;
+            // More than a killed command gets to end.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let poll = json!({"id": id(n), "tail": 0});
+            let (text, _) = tool_text(&root, SHELL, "shell_poll", poll).await;
+            assert_eq!(parse(&text)["state"], state, "{n} after {passed:?}");
         }
     }
 

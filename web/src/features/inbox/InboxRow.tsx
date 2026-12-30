@@ -4,7 +4,9 @@ import {
   CircleAlert,
   Clock,
   LockKeyhole,
+  MailOpen,
   MessageCircleQuestionMark,
+  MessageSquare,
   MessagesSquare,
   ShieldAlert,
   UserPlus,
@@ -12,15 +14,22 @@ import {
 } from "lucide-react";
 import { memo, useId, useRef, useState, type ReactNode } from "react";
 
-import { useLocale } from "../../i18n";
-import { Badge, Button, cn } from "../../ui";
+import { t, useLocale } from "../../i18n";
+import {
+  Badge,
+  Button,
+  cn,
+  menuTrigger,
+  type MenuEvent,
+  type QuickAction,
+} from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { ActionDetails, actionWords } from "../chat/ApprovalCard";
 import type { AskingView } from "../chat/asking/useAsking";
 import { manageOp, manageText } from "../chat/manage";
 import { PlainText } from "../chat/PlainText";
 import { useDecision } from "../chat/useDecision";
-import { PRIMARY_TITLE, type Engine } from "../connection";
+import type { Engine } from "../connection";
 import { ProfileAvatar } from "../people/ProfileAvatar";
 import type { PeopleApi } from "../people/types";
 import { chatTime } from "../roster/chatTime";
@@ -98,7 +107,7 @@ export function RowLayout({
   readonly before?: ReactNode;
   readonly name: string;
   readonly strong?: boolean;
-  /** Where it was, muted after the name. */
+  /** What tells more about it, muted after the name. */
   readonly beside?: string | null;
   readonly end?: ReactNode;
   readonly mark?: ReactNode;
@@ -159,6 +168,8 @@ const Summary = memo(function Summary({
   day,
   labelId,
   name,
+  heading,
+  aside,
   avatar,
   line,
   whole,
@@ -166,14 +177,17 @@ const Summary = memo(function Summary({
   readonly item: Item;
   readonly day: number;
   readonly labelId: string;
+  /** Whom the avatar shows. */
   readonly name: string;
+  readonly heading: string;
+  readonly aside: string | undefined;
   /** Of a person, as their own profile has it. */
   readonly avatar: string;
   readonly line: string;
   readonly whole: boolean;
 }) {
   useLocale();
-  const { kind, at, pending, read, unread, sender, session, chat } = item;
+  const { kind, at, pending, read, unread, sender } = item;
   const type = kinds[kind];
   const time = chatTime(at, day);
   const id = sender?.id ?? null;
@@ -219,10 +233,9 @@ const Summary = memo(function Summary({
           {type === undefined ? null : `${type.label}. `}
         </span>
       }
-      name={name}
+      name={heading}
       strong={!read}
-      // A chat still called "General" goes by its bot, as in the chat list.
-      beside={session !== null && chat === PRIMARY_TITLE ? null : chat}
+      beside={aside ?? null}
       end={
         time === null ? null : (
           <time
@@ -420,10 +433,13 @@ export function InboxRow({
   item,
   day,
   name,
+  heading,
+  aside,
   avatar,
   chosen,
   answered,
   onOpen,
+  onMenu,
   state,
   engine,
   asking,
@@ -434,12 +450,20 @@ export function InboxRow({
   readonly day: number;
   /** Who it is from, or what the engine calls it. */
   readonly name: string;
+  /** What the row says first, then dimmed; see `itemLabel`. */
+  readonly heading: string;
+  readonly aside: string | undefined;
   readonly avatar: string;
   /** Its chat is open beside the list because of it. */
   readonly chosen: boolean;
   /** Its answers stand somewhere else on the screen, or it takes none now. */
   readonly answered: boolean;
   readonly onOpen: (item: Item) => void;
+  /** Opens the quick actions of the list. */
+  readonly onMenu: (
+    event: MenuEvent,
+    actions: () => readonly QuickAction[],
+  ) => void;
 }) {
   const labelId = useId();
   const { kind, pending, target } = item;
@@ -455,6 +479,39 @@ export function InboxRow({
     if (words !== null) line = `${words.label} ${words.where}`;
   }
 
+  const online = engine.status === "online";
+  const actions = (): readonly QuickAction[] => [
+    {
+      label: t("menu.open"),
+      icon: MessageSquare,
+      onSelect: () => {
+        onOpen(item);
+      },
+    },
+    ...(online && !item.read
+      ? [
+          {
+            label: t("inbox.markRead"),
+            icon: MailOpen,
+            onSelect: () => {
+              state.markRead([item.id]);
+            },
+          },
+        ]
+      : []),
+    ...(online && kind === "failure" && pending
+      ? [
+          {
+            label: t("inbox.markResolved"),
+            icon: Check,
+            onSelect: () => {
+              state.resolve(item.id);
+            },
+          },
+        ]
+      : []),
+  ];
+
   let answers: ReactNode = null;
   if (kind === "failure" && pending) {
     // Its chat offers nothing like it, so this stays beside it.
@@ -463,7 +520,7 @@ export function InboxRow({
         size="sm"
         variant="outline"
         aria-describedby={labelId}
-        disabled={engine.status !== "online"}
+        disabled={!online}
         className="
           rounded-lg
           max-lg:text-base
@@ -473,7 +530,7 @@ export function InboxRow({
         }}
       >
         <Check aria-hidden="true" className="size-4" />
-        Mark resolved
+        {t("inbox.markResolved")}
       </Button>
     );
   } else if (answered) {
@@ -488,7 +545,7 @@ export function InboxRow({
         item={item}
         state={state}
         submit={asking.submit}
-        online={engine.status === "online"}
+        online={online}
       />
     );
   } else if (action !== null && managed === null && target !== null) {
@@ -529,16 +586,22 @@ export function InboxRow({
           font-normal whitespace-normal text-foreground
           hover:bg-transparent
           active:bg-transparent
+          data-held:select-none
         "
         onClick={() => {
           onOpen(item);
         }}
+        {...menuTrigger((event) => {
+          onMenu(event, actions);
+        })}
       >
         <Summary
           item={item}
           day={day}
           labelId={labelId}
           name={name}
+          heading={heading}
+          aside={aside}
           avatar={avatar}
           line={line}
           whole={question !== null}

@@ -452,6 +452,7 @@ function PanelClose({
         variant="ghost"
         size="icon"
         aria-label={label}
+        data-dialog-close=""
         disabled={disabled}
         // Larger on touch, so further out: the icon stays level with the
         // title and in line with the content's edge.
@@ -885,6 +886,7 @@ function ImageDialogPanel({
               variant="ghost"
               size="icon"
               aria-label="Close"
+              data-dialog-close=""
               className={cn(FLOATING)}
             >
               <XIcon aria-hidden="true" className="size-5" />

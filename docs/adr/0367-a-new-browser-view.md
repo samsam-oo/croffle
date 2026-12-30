@@ -44,8 +44,8 @@ the screenshots and the pixels the bot clicks, in every tab.
      what happens, enlarge, close. It moves, resizes and pins as before.
    - *Beside the chat:* the large view on a desktop. A third column with a divider
      like the bot list's (drag, arrows, Home, End, double click). The chat keeps at
-     least 23rem and the view 28rem; a widened bot list gives way, down to its
-     default. The chat stays in use.
+     least 23rem and the view 28rem, or 23.5rem beside the Inbox; a widened bot
+     list gives way, down to its default. The chat stays in use.
    - *Over the page:* where that room is missing, or by the enlarge button.
    - *Phone:* the whole screen, with every control at the bottom.
 
@@ -111,6 +111,9 @@ the screenshots and the pixels the bot clicks, in every tab.
   have been locked.
 - While a background tab is watched, Chromium takes screenshots of it. Its page
   can notice that it is painted.
+- A dialog in a background tab is not announced to whoever looks at that tab.
+  Taking control there switches to it, which fails in agent-browser after about
+  13 seconds while the dialog is open, also without a viewer.
 - **What to update.** The app comes with the engine. The browser service image
   and nodes that offer a browser need the update for looking at other tabs, tab
   pictures, and closing a background tab.

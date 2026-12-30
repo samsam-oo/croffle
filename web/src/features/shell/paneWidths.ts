@@ -25,6 +25,8 @@ const INBOX_MIN_REM = 22;
 
 /** The column of the screen: its window and the 0.5rem right of that. */
 const SCREEN_MIN_REM = 28.5;
+/** Beside the Inbox, so that opening that never takes the place away. */
+const SCREEN_MIN_INBOX_REM = 24;
 /** Its default, which leaves the conversation a little more than it needs. */
 const SCREEN_SHARE = 0.55;
 const CHAT_BESIDE_REM = 24.5;
@@ -95,7 +97,7 @@ export function rosterBox(
  * bot list its own: the width chosen for it, or 55% of the workspace, as far
  * as the bot list (`roster`, its chosen width) and the conversation leave it.
  * Null without room for it: the bot list gives way to it, but only down to
- * its default.
+ * its default. Beside the Inbox it may be narrower, as that needs more.
  */
 export function screenBox(
   preferred: number | undefined,
@@ -106,7 +108,7 @@ export function screenBox(
 ): PaneBox | null {
   const kept = Math.min(roster ?? Infinity, ROSTER_DEFAULT_REM * rem);
   const least = rosterBox(kept, width, rem, inbox).width;
-  const min = Math.ceil(SCREEN_MIN_REM * rem);
+  const min = Math.ceil((inbox ? SCREEN_MIN_INBOX_REM : SCREEN_MIN_REM) * rem);
   if (Math.floor(width) - least - Math.ceil(CHAT_MIN_REM * rem) < min) {
     return null;
   }

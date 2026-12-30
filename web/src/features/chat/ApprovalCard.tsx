@@ -61,12 +61,17 @@ export function actionWords(
   const job = parseJobStart(text);
   const action = job ?? parseCall(text);
   if (action) {
+    const hours = job?.hours ?? null;
+    const limit =
+      hours === null
+        ? ""
+        : ` for up to ${String(hours)} ${hours === 1 ? "hour" : "hours"}`;
     return {
       label:
         job === null
           ? actionLabels[action.verb]
           : "Run command in the background",
-      where: placeOf(action, nodes),
+      where: `${placeOf(action, nodes)}${limit}`,
     };
   }
   const write = parseConnectionWrite(text);

@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
+import type { ChatRoom } from "../connection";
 import type { Item } from "./api";
 import { CriticalCard } from "./CriticalCard";
 
@@ -26,6 +27,34 @@ function item(kind: Item["kind"], at: number): Item {
   };
 }
 
+it("names a direct chat as the chat list does, and a group as the engine does", () => {
+  const chat: ChatRoom = {
+    id: 10,
+    botId: 1,
+    members: [],
+    title: "Release",
+    folderId: null,
+    pinned: false,
+    archived: false,
+    activity: 1,
+  };
+  const view = (changes: Partial<ChatRoom>) => (
+    <CriticalCard
+      items={[item("approval", 20)]}
+      bots={[{ id: 1, name: "Ada", sessionId: 9n }]}
+      tree={{ chats: [{ ...chat, ...changes }], folders: [] }}
+      onOpen={vi.fn()}
+    />
+  );
+  const { rerender } = render(view({}));
+  const card = screen.getByRole("button");
+  expect(card).toHaveAccessibleName("Approval waiting Release · Ada");
+  rerender(view({ title: "General" }));
+  expect(card).toHaveAccessibleName("Approval waiting Ada");
+  rerender(view({ members: [1, 2] }));
+  expect(card).toHaveAccessibleName("Approval waiting Ada · Release");
+});
+
 it("opens only the newest unread decision without previewing its body", async () => {
   const user = userEvent.setup();
   const onOpen = vi.fn();
@@ -37,6 +66,8 @@ it("opens only the newest unread decision without previewing its body", async ()
         item("question", 10),
         approval,
       ]}
+      bots={[]}
+      tree={undefined}
       onOpen={onOpen}
     />,
   );
@@ -61,7 +92,12 @@ it("falls back to read decisions until resolved, never to other pending activity
     item("scheduled", 90),
   ];
   const view = (items: Item[]) => (
-    <CriticalCard items={[...activity, ...items]} onOpen={onOpen} />
+    <CriticalCard
+      items={[...activity, ...items]}
+      bots={[]}
+      tree={undefined}
+      onOpen={onOpen}
+    />
   );
   const { rerender } = render(view([approval, question]));
   expect(screen.getByRole("button")).toHaveAccessibleName(/^Question waiting/);

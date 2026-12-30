@@ -21,9 +21,8 @@ import {
   Button,
   matchesShortcut,
   place,
-  shortcutAria,
-  shortcutLabel,
   Tooltip,
+  useShortcuts,
   type Anchor,
 } from "../../ui";
 import type { Format } from "./format";
@@ -83,6 +82,7 @@ export function FormatTools({
   readonly onFormat: (format: Format) => void;
   readonly onClose: () => void;
 }) {
+  const shortcuts = useShortcuts();
   const [active, setActive] = useState(0);
   const toolbar = useRef<HTMLDivElement>(null);
   const tools = useRef<(HTMLButtonElement | null)[]>([]);
@@ -184,7 +184,7 @@ export function FormatTools({
           <Tooltip
             key={tool.format}
             label={tool.label}
-            shortcut={shortcutLabel(tool.format)}
+            shortcut={shortcuts.label(tool.format)}
             align={tool.align}
             className="static py-1"
           >
@@ -196,7 +196,7 @@ export function FormatTools({
                 {...trigger}
                 size="icon"
                 variant="ghost"
-                aria-keyshortcuts={shortcutAria(tool.format)}
+                aria-keyshortcuts={shortcuts.aria(tool.format)}
                 tabIndex={index === active ? 0 : -1}
                 onMouseDown={(event) => {
                   // Keep focus, and with it the selection, in the field.

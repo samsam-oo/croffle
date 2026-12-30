@@ -56,12 +56,7 @@ import { ChatNotifications } from "../inbox/preferences";
 import { useInbox } from "../inbox/useInbox";
 import type { PairingOffer } from "../pairing/usePairingOffer";
 import { pendingForBot } from "../people/Inbox";
-import {
-  openThread,
-  PeoplePane,
-  PrivateRequests,
-  usePeople,
-} from "../people/People";
+import { PeoplePane, PrivateRequests, usePeople } from "../people/People";
 import type { SharedThread } from "../people/threads";
 import { isDirectReview, type PeopleApi } from "../people/types";
 import { BotProfile } from "../profile/BotProfile";
@@ -144,8 +139,60 @@ interface Arrival {
   readonly page: string | null;
   readonly surface: Surface;
   readonly wide: boolean;
+  /** The Inbox stands in the chat list's place, on a wide screen. */
+  readonly inboxRail: boolean;
   /** On a narrow one, into or out of a detail. Tabs are peers. */
   readonly slide: PaneSlide | null;
+  /** The Inbox, over the chat list or another tab from the left, or off it. */
+  readonly sweep: PaneSlide | null;
+  /** That tab is Friends, which has to stay under the Inbox meanwhile. */
+  readonly overFriends: boolean;
+}
+
+/** How the page and the Inbox move from `last` to `next`. */
+function arrive(
+  last: Arrival,
+  next: Pick<Arrival, "page" | "surface" | "wide" | "inboxRail">,
+  /** The page is in its place already; see `usePageShown`. */
+  pageShown: boolean,
+): Arrival {
+  const { surface, wide, inboxRail } = next;
+  const from = last.surface;
+  const still = { ...next, slide: null, sweep: null, overFriends: false };
+  if (wide !== last.wide) return still;
+  if (wide) {
+    if (inboxRail === last.inboxRail) return { ...still, sweep: last.sweep };
+    return {
+      ...still,
+      sweep: pageShown ? null : paneSlide(!inboxRail, "left"),
+    };
+  }
+  // Another page in the same pane doesn't stop the pane.
+  if (surface === from) {
+    const { slide, sweep, overFriends } = last;
+    return { ...next, slide, sweep, overFriends };
+  }
+  // Settings lies over the other tabs, which stay as they are.
+  if (surface === "settings" || from === "settings") return still;
+  if (surface === "chat" || from === "chat") {
+    // A contact is no step of the browser's.
+    if (pageShown && last.page !== next.page) return still;
+    return {
+      ...next,
+      slide: paneSlide(from === "chat"),
+      // On its way out it goes on. One coming in moves aside with the chat.
+      sweep: last.sweep?.leaves === true ? last.sweep : null,
+      overFriends: last.sweep !== null && last.overFriends,
+    };
+  }
+  if (pageShown) return still;
+  if (surface !== "inbox" && from !== "inbox")
+    return { ...still, sweep: last.sweep };
+  return {
+    ...still,
+    sweep: paneSlide(from === "inbox", "left"),
+    overFriends: from === "friends",
+  };
 }
 
 /**
@@ -772,9 +819,11 @@ function useWorkspaceProblem(
  * for the paired engine. The chat header's Browser and Screen are mounted
  * only while that chat shows, so no live view runs out of sight or outlives
  * its chat. On phones only the pane coming in from a detail or list moves;
- * on desktop a chat takes another's place at once. In the iOS app a swipe
- * from the left edge moves the chat off the list, like its back button. The
- * shortcut to search the chats shows the list there first.
+ * on desktop a chat takes another's place at once. The Inbox alone comes in
+ * from the left, over the chat list or the tab before it, and goes back
+ * there. In the iOS app a swipe from the left edge moves the chat off the
+ * list, like its back button. The shortcut to search the chats shows the
+ * list there first.
  * New chat takes the chat's place, and stands there by itself while there is
  * no chat to show; the chat it creates opens unless the user went elsewhere
  * meanwhile. Started from a group chat, it is to all of that chat's bots. A
@@ -860,7 +909,9 @@ export function Workspace({
   const searching = useRef(false);
   const workspace = useRef<HTMLDivElement>(null);
   const chatPane = useRef<HTMLElement>(null);
-  const rootPane = useRef<HTMLDivElement>(null);
+  const friendsPane = useRef<HTMLDivElement>(null);
+  /** In the rail of a wide screen, a tab of its own on a narrow one. */
+  const inboxPane = useRef<HTMLDivElement>(null);
   const tabs = useRef<HTMLDivElement>(null);
   const chatBack = useRef<HTMLButtonElement>(null);
   const composerTarget = useRef<string | null>(null);
@@ -880,7 +931,8 @@ export function Workspace({
   const [inboxView, setInboxView] = useState(ALL_ACTIVITY);
   const inboxList = useRef<HTMLElement>(null);
   const inboxPlace = useRef(0);
-  // The chat or shared room that was open last, to go back to from the Inbox.
+  // The chat or shared room that was open last, to go back to from the Inbox;
+  // on a narrow screen also the list.
   const lastChat = useRef<string | null>(null);
   const profiles = useProfileNavigation(bots, status === "online");
   const profileBot = profiles.active;
@@ -957,10 +1009,15 @@ export function Workspace({
   const models = useChatModels(engine.key, ai.state);
   // One list of open questions, for the chat shown and the chat list.
   const asking = useAsking(engine);
-  const askingChats = useMemo(
-    () => new Set(asking.requests.map(({ session_id: id }) => Number(id))),
-    [asking.requests],
-  );
+  /** The bots with an open question, by chat. */
+  const askingChats = useMemo(() => {
+    const asks = new Map<number, Set<number>>();
+    for (const { session_id, bot_id } of asking.requests) {
+      const chat = Number(session_id);
+      asks.set(chat, (asks.get(chat) ?? new Set()).add(Number(bot_id)));
+    }
+    return asks;
+  }, [asking.requests]);
   // Whether the new chat is the page open, for its request's end.
   const drafting = useRef(false);
   const newChat = useNewChat({
@@ -1080,6 +1137,8 @@ export function Workspace({
   const focusView = surfaceOf(route, settingsTab, shown);
   const chatPaneRoot = inInbox || (friends && !contactDetail);
   const rootActive = !wide && chatPaneRoot;
+  const inboxActive = rootActive && inInbox;
+  const friendsActive = rootActive && !inInbox;
   const bar =
     !wide &&
     (settingsTab
@@ -1093,37 +1152,33 @@ export function Workspace({
     page,
     surface,
     wide,
+    inboxRail,
     slide: null,
+    sweep: null,
+    overFriends: false,
   });
   // Decided before anything below that holds on to the page before it.
   let arrival = settledArrival;
   if (
     arrival.page !== page ||
     arrival.wide !== wide ||
-    arrival.surface !== surface
+    arrival.surface !== surface ||
+    arrival.inboxRail !== inboxRail
   ) {
-    let slide: PaneSlide | null = null;
-    if (!wide && !arrival.wide) {
-      const from = arrival.surface;
-      // Another page in the same pane doesn't stop the pane.
-      if (surface === from) slide = arrival.slide;
-      else if (
-        // A contact is no step of the browser's.
-        (!pageShown || arrival.page === page) &&
-        (surface === "chat" || from === "chat") &&
-        surface !== "settings" &&
-        from !== "settings"
-      ) {
-        slide = paneSlide(from === "chat");
-      }
-    }
-    arrival = { page, surface, wide, slide };
+    arrival = arrive(arrival, { page, surface, wide, inboxRail }, pageShown);
     setArrival(arrival);
   }
   const entering = arrival.slide?.leaves === false;
   const leaving = arrival.slide?.leaves === true;
   const sliding = arrival.slide !== null;
-  const activePane = rootActive ? rootPane : chatPane;
+  const sweeping = arrival.sweep !== null;
+  /** The Inbox is closed, but still to be seen on its way out. */
+  const inboxLeaving = arrival.sweep?.leaves === true;
+  const activePane = inboxActive
+    ? inboxPane
+    : friendsActive
+      ? friendsPane
+      : chatPane;
   useLayoutEffect(() => {
     if (!inInbox || wide) return;
     const pane = activePane.current;
@@ -1143,7 +1198,7 @@ export function Workspace({
     const before = contactOpen.current;
     contactOpen.current = !wide && contactDetail;
     if (before && !wide && friends && !contactDetail) {
-      rootPane.current?.querySelector("h2")?.focus({ preventScroll: true });
+      friendsPane.current?.querySelector("h2")?.focus({ preventScroll: true });
     }
   }, [wide, friends, contactDetail]);
   // Behind the list of a narrow screen the chat stays mounted, only hidden.
@@ -1420,28 +1475,48 @@ export function Workspace({
           : null,
     entering,
   );
+  const friendsShown =
+    rootTab === "friends" || (arrival.overFriends && (sliding || sweeping));
   const railCovered = !wide && focusView !== "list";
   const railHidden = railCovered || inboxRail;
   /** The chat pane is off to the side, under no other. */
   const chatAside = !wide && (shown !== "chat" || rootActive);
   const chatCovered = chatAside || settingsTab;
   useParked(rail, railHidden);
-  useParked(rootPane, rootTab !== null && (!rootActive || settingsTab));
+  useParked(friendsPane, friendsShown && (!friendsActive || settingsTab));
+  useParked(inboxPane, rootTab === "inbox" && (!inboxActive || settingsTab));
   useParked(chatPane, chatCovered);
   // A detail covers the bar, one of the tabs does not.
   const beneath = () =>
     (rootActive && !leaving
       ? [rail.current]
-      : [rail.current, tabs.current, rootPane.current]
+      : [
+          rail.current,
+          tabs.current,
+          friendsPane.current,
+          inboxLeaving ? null : inboxPane.current,
+        ]
     ).filter((pane) => pane !== null);
   usePaneSlide(chatPane, beneath, arrival.slide, () => {
     setArrival((current) =>
       current.slide === null ? current : { ...current, slide: null },
     );
   });
+  // After the chat's, which takes over an Inbox it comes to lie on.
+  usePaneSlide(
+    inboxPane,
+    () => [rail.current, friendsPane.current].filter((pane) => pane !== null),
+    arrival.sweep,
+    () => {
+      setArrival((current) =>
+        current.sweep === null ? current : { ...current, sweep: null },
+      );
+    },
+  );
   useEdgeBack(
     activePane,
-    !wide && chatVisible && exposed,
+    // The Inbox comes from the side a swipe back would pull it away from.
+    !wide && chatVisible && exposed && !(inboxActive && sweeping),
     () => {
       flushSync(() => {
         goBack();
@@ -1456,7 +1531,10 @@ export function Workspace({
           page: next.chat,
           surface: nextSurface,
           wide,
+          inboxRail,
           slide: null,
+          sweep: null,
+          overFriends: false,
         });
       });
     },
@@ -1484,8 +1562,14 @@ export function Workspace({
   }, [profileOpen]);
 
   useLayoutEffect(() => {
-    if (routeId !== null || people.room !== null) lastChat.current = route;
-  }, [routeId, people.room, route]);
+    if (
+      routeId !== null ||
+      people.room !== null ||
+      (!wide && route === "list")
+    ) {
+      lastChat.current = route;
+    }
+  }, [routeId, people.room, route, wide]);
   // The chat its item opened stays open. The Inbox alone gives way to the
   // one before it.
   const closeInbox = () => {
@@ -1572,6 +1656,21 @@ export function Workspace({
       navigate("workspace", "new");
     }
   };
+  const openInbox = () => {
+    newBot.forget();
+    navigate("workspace", "inbox");
+  };
+  useWorkspaceShortcut(
+    "inbox",
+    inboxRail || (inInbox && !settingsTab)
+      ? () => {
+          // Back to writing, not to a row: Alt with an arrow would move that.
+          if (inInbox) composerTarget.current = lastChat.current;
+          else writableField(chatPane.current)?.focus({ preventScroll: true });
+          closeInbox();
+        }
+      : openInbox,
+  );
   const forgetBot = useEffectEvent(newBot.forget);
   useLayoutEffect(() => {
     if (!creatingBot) return;
@@ -1609,8 +1708,8 @@ export function Workspace({
     botTrigger.current = null;
     const target = typeof id === "number" ? String(id) : `shared/${id}`;
     composerTarget.current = focusComposer && target !== page ? target : null;
-    if (typeof id === "number") navigate("chat", target);
-    else openThread(id);
+    // Also from the Settings tab, by a shortcut.
+    navigate("workspace", target);
   };
   const openMessage = (id: number, message: bigint) => {
     newBot.forget();
@@ -1855,10 +1954,7 @@ export function Workspace({
       active={
         inboxRail || (inInbox && !settingsTab) || (underChat && revealInbox)
       }
-      onOpen={() => {
-        newBot.forget();
-        navigate("workspace", "inbox");
-      }}
+      onOpen={openInbox}
       onClose={closeInbox}
     />
   );
@@ -1871,6 +1967,7 @@ export function Workspace({
         engine={engine}
         asking={asking}
         people={people.api}
+        threads={people.threads}
         view={inboxView}
         onView={setInboxView}
         listRef={inboxList}
@@ -2015,7 +2112,13 @@ export function Workspace({
         </div>
       ) : null}
       <ConnectionStatus status={status} />
-      <PaneColumns wide={wide} inbox={inboxRail} rosterId={rosterId}>
+      <PaneColumns
+        wide={wide}
+        inbox={inboxRail}
+        slides={sweeping}
+        conversation={chatPane}
+        rosterId={rosterId}
+      >
         {/* On phones the rail and footer are separate grid rows. The footer
             stays put when either pane scrolls or slides over the other. */}
         <div
@@ -2042,13 +2145,14 @@ export function Workspace({
               // Takes the focus when it shows again without an open chat's row.
               tabIndex={-1}
               className={cn(
-                inboxRail && "invisible",
+                inboxRail && !sweeping && "invisible",
                 `
                   col-start-1 row-start-1 flex min-h-0 min-w-0 flex-1 flex-col
                   focus-visible:outline-none
                   max-lg:isolate max-lg:overflow-x-hidden max-lg:overflow-y-auto
                   max-lg:edge-top max-lg:edge-right max-lg:edge-left
                   max-lg:bg-sidebar max-lg:pane-layer
+                  lg:rail-list
                 `,
                 railCovered &&
                   rootTab === null &&
@@ -2068,6 +2172,8 @@ export function Workspace({
                 critical={
                   <CriticalCard
                     items={inbox.items}
+                    bots={bots}
+                    tree={engine.tree}
                     onOpen={(item) => {
                       openInboxItem(item, "chats");
                     }}
@@ -2146,13 +2252,27 @@ export function Workspace({
                 }
               />
             </div>
-            {inboxRail ? (
+            {/* It slides inside a box that ends where the rail does, over the
+                list with its search. It keeps its own width there while the
+                column already has the list's. */}
+            {wide && (inboxRail || inboxLeaving) ? (
               <div
                 className="
-                  col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
+                  pointer-events-none z-overlay col-start-1 row-start-1 grid
+                  min-h-0 min-w-0 grid-cols-1 grid-rows-1 overflow-clip
                 "
               >
-                {inboxContent}
+                <div
+                  ref={inboxPane}
+                  aria-hidden={inboxLeaving || undefined}
+                  className="
+                    pointer-events-auto inbox-over flex min-h-0 rail-inbox
+                    flex-col bg-sidebar
+                    data-edge-back:shadow-md
+                  "
+                >
+                  <Hold still={inboxLeaving}>{inboxContent}</Hold>
+                </div>
               </div>
             ) : null}
           </div>
@@ -2214,7 +2334,7 @@ export function Workspace({
                   <ClosedChats value={closedThreads}>
                     {/* Settings is closed during a slide, and would be the
                         largest part of what the tap has to render. */}
-                    <Hold still={sliding}>
+                    <Hold still={sliding || (sweeping && settings === null)}>
                       {controls(
                         peoplePane || inInbox || creatingBot
                           ? undefined
@@ -2232,11 +2352,11 @@ export function Workspace({
             </div>
           </div>
         </div>
-        {rootTab !== null ? (
+        {friendsShown ? (
           <div
-            ref={rootPane}
-            role={rootActive ? "main" : undefined}
-            aria-hidden={!rootActive || settingsTab || undefined}
+            ref={friendsPane}
+            role={friendsActive ? "main" : undefined}
+            aria-hidden={!friendsActive || settingsTab || undefined}
             tabIndex={-1}
             className="
               isolate col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
@@ -2245,18 +2365,32 @@ export function Workspace({
               data-edge-back:shadow-md
             "
           >
-            <Hold still={entering}>
-              {rootTab === "inbox" ? (
-                <PaneContent key="inbox">{inboxContent}</PaneContent>
-              ) : (
-                <PaneContent key="friends">
-                  <PeoplePane
-                    people={{ ...people, contactPage: "home" }}
-                    engine={engine}
-                    navigation={null}
-                  />
-                </PaneContent>
-              )}
+            <Hold still={entering || rootTab !== "friends"}>
+              <PaneContent>
+                <PeoplePane
+                  people={{ ...people, contactPage: "home" }}
+                  engine={engine}
+                  navigation={null}
+                />
+              </PaneContent>
+            </Hold>
+          </div>
+        ) : null}
+        {!wide && (rootTab === "inbox" || inboxLeaving) ? (
+          <div
+            ref={inboxPane}
+            role={inboxActive ? "main" : undefined}
+            aria-hidden={!inboxActive || settingsTab || undefined}
+            tabIndex={-1}
+            className="
+              inbox-over isolate col-start-1 row-start-1 flex min-h-0 min-w-0
+              flex-col edge-top edge-right edge-left bg-sidebar pane-layer
+              focus:outline-none
+              data-edge-back:shadow-md
+            "
+          >
+            <Hold still={entering || inboxLeaving}>
+              <PaneContent>{inboxContent}</PaneContent>
             </Hold>
           </div>
         ) : null}
@@ -2333,6 +2467,7 @@ export function Workspace({
                     models={models}
                     navigation={back}
                     wide={wide}
+                    visible={chatOpen}
                     autoFocus={asked > 0}
                     onChoose={(next, mode) => {
                       newBot.forget();

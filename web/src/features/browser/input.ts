@@ -5,7 +5,13 @@
 
 /** One change the user makes in the browser while in control. */
 export type BrowserAction =
-  | { readonly type: "pointer"; readonly x: number; readonly y: number }
+  | {
+      readonly type: "pointer";
+      readonly x: number;
+      readonly y: number;
+      /** Left out for the left one. */
+      readonly button?: "right";
+    }
   | { readonly type: "scroll"; readonly delta: number }
   | { readonly type: "type"; readonly text: string }
   | { readonly type: "press"; readonly key: string }

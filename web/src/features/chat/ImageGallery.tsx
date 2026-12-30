@@ -105,6 +105,7 @@ export function ImageGallery({
                 <img
                   src={image}
                   alt=""
+                  data-picture=""
                   className={cn(
                     "object-cover",
                     alone

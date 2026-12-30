@@ -3,13 +3,8 @@ import { useId, type ReactNode, type Ref } from "react";
 
 import { Badge, Button } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
-import {
-  PRIMARY_TITLE,
-  type Bot,
-  type ChatRoom,
-  type ChatTree,
-} from "../connection";
-import { botLabels } from "../labels";
+import type { Bot, ChatRoom, ChatTree } from "../connection";
+import { botLabels, directLabel, labelText } from "../labels";
 import { PROVIDERS } from "../settings/channels";
 import type { Schedule } from "./api";
 import { briefTime, firstLine, ruleWords } from "./words";
@@ -60,8 +55,7 @@ export function homeName(schedule: Schedule, places: Places): string {
     return places.tree === undefined ? "Existing chat" : "Unknown chat";
   }
   if (chat.members.length > 0) return chat.title;
-  const name = botName(places, chat.botId);
-  return chat.title === PRIMARY_TITLE ? name : `${name} · ${chat.title}`;
+  return labelText(directLabel(botName(places, chat.botId), chat.title));
 }
 
 /** Its bot and where it runs, without naming the bot twice. */
@@ -69,7 +63,11 @@ function whereText(schedule: Schedule, places: Places): string {
   const bot = botName(places, schedule.bot_id);
   if (schedule.new_chat) return `${bot} · New chat each time`;
   const home = homeName(schedule, places);
-  return home === bot || home.startsWith(`${bot} · `)
+  // Only its own direct chat already names it. A channel or a group may be
+  // called like the bot.
+  const chat =
+    schedule.channel === null ? chatOf(places, schedule.session_id) : undefined;
+  return chat?.members.length === 0 && chat.botId === schedule.bot_id
     ? home
     : `${bot} · ${home}`;
 }

@@ -301,7 +301,7 @@ export function RoomField({
                 <Button
                   variant="secondary"
                   size="sm"
-                  className="absolute top-0 left-0 max-w-full"
+                  className="absolute top-0 left-0 z-sticky max-w-full"
                   aria-expanded={open}
                   onClick={chooseSender}
                 >

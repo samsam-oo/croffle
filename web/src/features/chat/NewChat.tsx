@@ -52,6 +52,8 @@ interface BotDraft {
   readonly ai: AiView;
   readonly models: ChatModels;
   readonly autoFocus: boolean;
+  /** Whether it is in sight, not behind the list of a narrow screen. */
+  readonly visible: boolean;
 }
 
 /**
@@ -68,6 +70,7 @@ function Draft({
   ai,
   models,
   autoFocus,
+  visible,
   navigation,
   wide,
   busy,
@@ -107,6 +110,7 @@ function Draft({
     online: engine.status === "online",
     ai,
     models: to.length > 1 || other !== undefined ? undefined : models,
+    visible,
   });
 
   // The bot Tab changed it to last, for the status below.

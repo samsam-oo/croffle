@@ -4,6 +4,7 @@ import type { Bot, ChatFolder, ChatRoom, ChatTree } from "../connection";
 import type { SharedThread } from "../people/threads";
 import {
   archiveIndex,
+  chatLabel,
   explore,
   folderFaces,
   isUnusedPrimary,
@@ -42,6 +43,28 @@ function folder(id: number, extra: Partial<ChatFolder> = {}): ChatFolder {
 
 const view = (tree: ChatTree, states = new Map<number, ChatState>()) =>
   explore(tree, bots, states);
+
+describe("chatLabel", () => {
+  it("puts a title of its own before the bot, and only the default title away", () => {
+    const label = (extra: Partial<ChatRoom>) =>
+      chatLabel(chat(1, extra), names);
+
+    expect(label({ title: "Plans" })).toEqual({
+      heading: "Plans",
+      aside: "Research",
+    });
+    expect(label({ title: "New chat" })).toEqual({
+      heading: "New chat",
+      aside: "Research",
+    });
+    expect(label({ title: "General" })).toEqual({ heading: "Research" });
+    // A group goes by its title, whatever that is.
+    expect(label({ title: "General", members: [1, 2] })).toEqual({
+      heading: "General",
+      aside: "Research, Inbox",
+    });
+  });
+});
 
 describe("archiveIndex", () => {
   it("hides archived items and the chats in an archived folder", () => {

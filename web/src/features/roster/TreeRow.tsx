@@ -26,7 +26,7 @@ import { chatTime, useToday } from "./chatTime";
 import type { Busy, ChatState, RowKey } from "./explorer";
 import { FolderEnd, FolderHead } from "./FolderHead";
 import { Depth, nestedRows } from "./nesting";
-import type { ChatSummary } from "./summary";
+import type { Latest } from "./summary";
 import type { Mark, TreeDragProps } from "./useTreeDrag";
 
 /** A state a chat row shows; idle shows nothing. */
@@ -166,11 +166,11 @@ export type QuickEvent =
 
 /**
  * One row of the list as a button: its icon, what it is called, and what it
- * is doing. Its accessible name starts with the `heading`, a bot's name in a
- * direct chat; `aside` follows, shown dimmed. With `details` a chat's row has
- * a second line with its latest message, and on a narrow screen the time of
- * it. The unread count, the time, and the message are read as the row's
- * description.
+ * is doing. Its accessible name starts with the `title`; `aside` follows,
+ * shown dimmed, such as the bot of a chat with a title of its own. With
+ * `details` a chat's row has a second line with its latest message, and on a
+ * narrow screen the time of it. The unread count, the time, and the message
+ * are read as the row's description.
  *
  * An open folder is a card a step off the rail, and one in it a second step
  * (`nest-card-*`), so what follows it never reads as its content. Closed, it
@@ -191,7 +191,6 @@ export function TreeRow({
   rowKey,
   parentKey,
   title,
-  heading = title,
   aside,
   state,
   icon,
@@ -219,10 +218,8 @@ export function TreeRow({
   readonly rowKey: RowKey;
   /** The folder the row lies in, if any. */
   readonly parentKey?: RowKey | undefined;
-  /** What names it alone, for its actions. */
+  /** Its first words, which also name its actions. */
   readonly title: string;
-  /** Its first words, by default the title. */
-  readonly heading?: string | undefined;
   /** What stands dimmed after them. */
   readonly aside?: string | undefined;
   readonly state?: ChatState | undefined;
@@ -238,7 +235,7 @@ export function TreeRow({
   readonly selectedRef?: Ref<HTMLButtonElement> | undefined;
   readonly description?: string | undefined;
   /** What the second line shows, and the time; absent for a one-line row. */
-  readonly details?: ChatSummary | undefined;
+  readonly details?: Latest | undefined;
   /** How many messages came unseen. */
   readonly unread?: number | undefined;
   readonly busy?: Busy | undefined;
@@ -281,7 +278,7 @@ export function TreeRow({
   ]
     .filter((part) => part !== null && part !== undefined)
     .join(". ");
-  const tooltip = [heading, aside, time]
+  const tooltip = [title, aside, time]
     .filter((part) => part !== null && part !== undefined)
     .join(", ");
   const shown = state === undefined || state === "idle" ? null : state;
@@ -414,9 +411,9 @@ export function TreeRow({
             <>
               {icon}
               <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                {/* The heading wins the room: the aside gives way first. */}
+                {/* The title wins the room: the aside gives way first. */}
                 <span title={tooltip} className="max-w-full shrink-0 truncate">
-                  {heading}
+                  {title}
                 </span>
                 {aside === undefined ? null : (
                   <span
@@ -460,7 +457,7 @@ export function TreeRow({
                     title={tooltip}
                     className="min-w-0 truncate font-semibold"
                   >
-                    {heading}
+                    {title}
                   </span>
                   {aside === undefined ? null : (
                     <span

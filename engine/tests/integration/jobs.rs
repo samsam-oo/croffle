@@ -142,7 +142,7 @@ async fn each_outcome_has_its_fixed_text() {
             "stopped",
             Some("time_limit"),
             "was stopped",
-            " at the limit of 60 minutes (node",
+            " at its time limit (node",
         ),
         ("lost", None, "was lost", ": its node was restarted"),
     ] {

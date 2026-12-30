@@ -1453,6 +1453,11 @@ describe("choosing in the menu of a live browser", () => {
     act(() => {
       first.answer({ type: "ok" });
     });
+    // Nor does a shortcut of croffle act, wherever the focus is in the window.
+    await user.keyboard("{Control>}{Shift>}D{/Shift}{/Control}");
+    button("Close screen").focus();
+    await user.keyboard("{Control>}{Shift>}D{/Shift}{/Control}");
+    expect(trigger()).toEqual({ pinned: true, open: true });
     expect(
       screen.queryByRole("button", { name: /^Screen options/ }),
     ).not.toBeInTheDocument();

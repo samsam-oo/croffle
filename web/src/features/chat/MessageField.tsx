@@ -1,10 +1,17 @@
 import { ArrowUp, LoaderCircle, Square, Type } from "lucide-react";
-import type { MouseEvent, ReactNode, Ref, TextareaHTMLAttributes } from "react";
+import {
+  useEffect,
+  type MouseEvent,
+  type ReactNode,
+  type Ref,
+  type TextareaHTMLAttributes,
+} from "react";
 
-import { Button, cn, Textarea } from "../../ui";
+import { Button, cn, Textarea, useShortcuts } from "../../ui";
+import { DraftBackdrop } from "./DraftBackdrop";
+import { onLineBreak } from "./fieldEdit";
 import { FormatTools } from "./FormatTools";
 import type { Participant } from "./mention";
-import { MentionBackdrop } from "./MentionBackdrop";
 import type { MessageFieldView } from "./useMessageField";
 
 /** On a phone, a button of the field sits level with its last line. */
@@ -67,15 +74,17 @@ export function FieldBox({
 
 /**
  * The text field of a message, which grows with its text, and its formatting
- * tools (see useMessageField). Its leading mentions of `participants` show
- * highlighted. The highlight lies under the field's own text, which stays a
- * native field for typing and input methods.
+ * tools (see useMessageField). Its Markdown shows as such while it is written,
+ * its marks included, and its leading mentions of `participants` show
+ * highlighted. Both lie under the field, which stays a native one for typing
+ * and input methods.
  */
 export function FieldInput<T>({
   field: { input, inputProps, tools },
   text,
   mentions = text,
   participants,
+  literal = false,
   large = false,
   className,
   children,
@@ -86,6 +95,8 @@ export function FieldInput<T>({
   /** The part of the text whose mentions count: all of it. */
   readonly mentions?: string;
   readonly participants?: readonly Participant[] | undefined;
+  /** Shown as written, as the message will be. */
+  readonly literal?: boolean;
   /** Room for a first message. */
   readonly large?: boolean;
   /** Of the box around the field, for its place among the buttons. */
@@ -93,15 +104,24 @@ export function FieldInput<T>({
   /** Over the field. */
   readonly children?: ReactNode;
 }) {
+  // React's own onBeforeInput does not tell what the input is.
+  useEffect(() => {
+    const field = input.current;
+    field?.addEventListener("beforeinput", onLineBreak);
+    return () => {
+      field?.removeEventListener("beforeinput", onLineBreak);
+    };
+  }, [input]);
   return (
     <div className={cn("relative min-w-0 flex-1", className)}>
-      {participants === undefined ? null : (
-        <MentionBackdrop
-          text={mentions}
-          participants={participants}
-          field={input}
-        />
-      )}
+      <DraftBackdrop
+        text={text}
+        mentions={mentions}
+        participants={participants}
+        literal={literal}
+        large={large}
+        field={input}
+      />
       <Textarea
         ref={input}
         className={cn(
@@ -175,6 +195,8 @@ export function SendButton({
   readonly disabled: boolean;
   readonly onClick?: ((event: MouseEvent) => void) | undefined;
 }) {
+  const shortcuts = useShortcuts();
+  const stopKeys = shortcuts.label("stop");
   return (
     // Level with the last line. One element for all it shows, so it keeps its
     // place, and a keyboard's focus, as it changes. A press keeps focus, and
@@ -184,6 +206,12 @@ export function SendButton({
       type={shows === "stop" ? "button" : "submit"}
       size="icon"
       aria-label={label}
+      title={
+        shows === "stop" && stopKeys !== undefined
+          ? `${label} (${stopKeys})`
+          : undefined
+      }
+      aria-keyshortcuts={shows === "stop" ? shortcuts.aria("stop") : undefined}
       disabled={disabled}
       onMouseDown={(event) => {
         event.preventDefault();

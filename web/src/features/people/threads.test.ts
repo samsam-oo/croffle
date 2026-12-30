@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { useThreads } from "./threads";
-import type { Local, Message, People } from "./types";
+import type { Contact, Local, Message, People } from "./types";
 
 afterEach(() => {
   cleanup();
@@ -46,6 +46,100 @@ function snapshot(count: number): People {
     ],
   };
 }
+
+/** The user, Jo, and others, who may have left. */
+function friendsRoom(
+  id: string,
+  title: string,
+  others: readonly (readonly [name: string, left?: boolean])[],
+  { local = true, bot = null as string | null } = {},
+): Local {
+  return {
+    local,
+    me: "me",
+    bot_id: null,
+    revision: 1,
+    room: {
+      id,
+      title,
+      host: "me",
+      status: "active",
+      members: [
+        { id: "me", name: "Jo", bot, allow_bots: false },
+        ...others.map(([name, left = false]) => ({
+          id: name.toLowerCase(),
+          name,
+          bot: null,
+          allow_bots: false,
+          ...(left ? { left_after: 0 } : {}),
+        })),
+      ],
+      messages: [],
+    },
+  };
+}
+
+/** What the list calls each room, by its title, then whom it is with. */
+function labelsOf(rooms: Local[], contacts: Contact[] | null = null) {
+  const people = { profile: { id: "me", name: "Jo" }, rooms, pending: [] };
+  const { result } = renderHook(() => useThreads(people, contacts, null));
+  return result.current.map(({ title, aside }) => [title, aside]);
+}
+
+it("calls a one-to-one chat by its own title, then by whom it is with", () => {
+  expect(
+    labelsOf([
+      friendsRoom("a", "Trip", [["Kai"]]),
+      friendsRoom("b", "Lunch", [["Kai"]], { bot: "Scout" }),
+      friendsRoom("c", "Visit", [["Kai"]], { local: false }),
+      friendsRoom("d", "Weekend", [["Kai"], ["Ben"]]),
+    ]),
+  ).toEqual([
+    ["Trip", "Kai"],
+    ["Lunch", "Kai · Scout"],
+    ["Visit", "Kai"],
+    ["Weekend", undefined],
+  ]);
+});
+
+it("takes the names the engine titles a room by for no title", () => {
+  const kai: Contact = {
+    id: "kai",
+    name: "Kai Renamed",
+    username: "kai_here",
+    avatar: "",
+    status: "",
+    relation: "friend",
+    bots: [],
+    sharing: [],
+  };
+  expect(
+    labelsOf(
+      [
+        friendsRoom("a", "Jo, Kai", [["Kai"]]),
+        // The user was called something else then.
+        friendsRoom("b", "Joanna, Kai", [["Kai"]]),
+        friendsRoom("c", "Joanna, Kai Renamed", [["Kai"]]),
+        // A group that everyone but one left.
+        friendsRoom("d", "Joanna, Ben", [["Kai"], ["Ben", true]]),
+      ],
+      [kai],
+    ),
+  ).toEqual(
+    [1, 2, 3, 4].map((at) => [`Kai Renamed (${String(at)})`, undefined]),
+  );
+});
+
+it("finds a titled chat by its title and by the friend's name", () => {
+  const people = {
+    profile: { id: "me", name: "Jo" },
+    rooms: [friendsRoom("a", "Trip", [["Kai"]])],
+    pending: [],
+  };
+  const { result } = renderHook(() => useThreads(people, null, null));
+  expect(result.current[0]?.search).toContain("trip");
+  expect(result.current[0]?.search).toContain("kai");
+});
 
 it("clears a room up to what another device read, also ahead of the poll", () => {
   const { result, rerender } = renderHook(

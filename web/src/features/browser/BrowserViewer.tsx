@@ -10,7 +10,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { particle, t } from "../../i18n";
-import { Button, cn, Textarea } from "../../ui";
+import { apple, Button, cn, Textarea } from "../../ui";
 import { useLocalAction } from "../chat/manageLocal";
 import type { Bot } from "../connection";
 import { MonitorFrame, ViewerNotice } from "../screen/Monitor";
@@ -72,6 +72,8 @@ interface Press {
   readonly startX: number;
   readonly startY: number;
   readonly touch: boolean;
+  /** A right click, or a click with Control on a Mac. */
+  readonly secondary: boolean;
   /** It began on the start screen, so it is not meant for any page. */
   readonly blank: boolean;
   /** Where a touch last scrolled to. */
@@ -561,7 +563,11 @@ export function BrowserViewer({
     );
     if (point !== null) {
       commit();
-      actOnPage({ type: "pointer", ...point });
+      actOnPage(
+        started.secondary
+          ? { type: "pointer", ...point, button: "right" }
+          : { type: "pointer", ...point },
+      );
     }
     // On touch this would raise the keyboard on every tap.
     if (!started.touch) {
@@ -826,7 +832,14 @@ export function BrowserViewer({
                   return;
                 }
               }
-              if (!held || !event.isPrimary || event.button !== 0) {
+              const secondary =
+                event.button === 2 ||
+                (event.button === 0 && event.ctrlKey && apple());
+              if (
+                !held ||
+                !event.isPrimary ||
+                (event.button !== 0 && !secondary)
+              ) {
                 return;
               }
               event.currentTarget.setPointerCapture(event.pointerId);
@@ -835,6 +848,7 @@ export function BrowserViewer({
                 startX: event.clientX,
                 startY: event.clientY,
                 touch,
+                secondary,
                 blank,
                 y: event.clientY,
                 moved: false,
@@ -860,6 +874,12 @@ export function BrowserViewer({
             onPointerCancel={(event) => {
               picture.cancel(event);
               press.current = null;
+            }}
+            onContextMenu={(event) => {
+              // Also of a long touch. The page may have a menu of its own.
+              if (held) {
+                event.preventDefault();
+              }
             }}
           />
         </div>
@@ -938,6 +958,10 @@ export function BrowserViewer({
                 event.preventDefault();
                 actOnPage({ type: "press", key }, event.repeat);
               }
+            }}
+            onContextMenu={(event) => {
+              // By key; the node knows none for a page's own menu.
+              event.preventDefault();
             }}
             onInput={() => {
               if (!composing.current) {

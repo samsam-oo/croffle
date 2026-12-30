@@ -9,7 +9,7 @@ interface Spot {
   readonly sy?: number;
   readonly o?: number;
 }
-type Key = readonly [at: number, spot: Spot, easing?: string | undefined];
+type Key = readonly [at: number, spot: Spot, curve?: Curve | undefined];
 export interface Loop {
   readonly keys: readonly Key[];
   readonly time: number;
@@ -19,13 +19,38 @@ export type Moves = Readonly<
   Partial<Record<"rig" | "squash" | "drift" | "gaze", Loop>>
 >;
 
-const EASE = "cubic-bezier(.45,0,.55,1)";
+/** How one key turns into the next: for the browser, and to work it out here. */
+interface Curve {
+  readonly css: string;
+  readonly at: (time: number) => number;
+}
+
+/** The `cubic-bezier()` of CSS. */
+function curve(x1: number, y1: number, x2: number, y2: number): Curve {
+  const on = (a: number, b: number, t: number) =>
+    ((1 - 3 * b + 3 * a) * t + 3 * b - 6 * a) * t * t + 3 * a * t;
+  return {
+    css: `cubic-bezier(${[x1, y1, x2, y2].join()})`,
+    at(time) {
+      let [least, most] = [0, 1];
+      // Halved to a 4000th, far below what shows.
+      for (let step = 0; step < 12; step++) {
+        const half = (least + most) / 2;
+        if (on(x1, x2, half) < time) least = half;
+        else most = half;
+      }
+      return on(y1, y2, (least + most) / 2);
+    },
+  };
+}
+
+const EASE = curve(0.45, 0, 0.55, 1);
 /**
  * Leaving the ground slows down to the top, falling speeds up from it: a
  * thrown thing's curves.
  */
-const UP = "cubic-bezier(.33,.67,.67,1)";
-const DOWN = "cubic-bezier(.33,0,.67,.33)";
+const UP = curve(0.33, 0.67, 0.67, 1);
+const DOWN = curve(0.33, 0, 0.67, 0.33);
 
 export const breathe = (sx: number, sy: number, time: number): Loop => ({
   keys: [
@@ -222,48 +247,108 @@ export const MOVES: Readonly<Record<Mood, Moves>> = {
   offline: {},
 };
 
-/**
- * The keyframes of a loop. `amp` is how far it goes, `unit` what an offset is
- * counted in, `turn` how much of its turning is left.
- */
-export function frames(
-  { keys }: Loop,
-  amp: number,
-  unit: "%" | "px",
-  turn: number,
-): Keyframe[] {
-  const by = (value: number) => String(Math.round(value * amp * 1000) / 1000);
-  const scale = (value: number) =>
-    String(Math.round((1 + (value - 1) * amp) * 1000) / 1000);
-  return keys.map(
-    ([offset, { x = 0, y = 0, r = 0, sx = 1, sy = 1, o = 1 }, easing]) => ({
-      offset,
-      easing: easing ?? EASE,
-      opacity: 1 + (o - 1) * Math.min(1, amp),
-      transform: `translate(${by(x)}${unit},${by(y)}${unit}) rotate(${by(r * turn)}deg) scale(${scale(sx)},${scale(sy)})`,
-    }),
+/** Where a part is, with nothing left out. */
+export type Place = Required<Spot>;
+
+export const REST: Place = { x: 0, y: 0, r: 0, sx: 1, sy: 1, o: 1 };
+
+/** How far a loop goes, and how much of its turning is left. */
+export interface Measure {
+  readonly amp: number;
+  readonly turn: number;
+}
+
+function measured(
+  { x = 0, y = 0, r = 0, sx = 1, sy = 1, o = 1 }: Spot,
+  { amp, turn }: Measure,
+): Place {
+  return {
+    x: x * amp,
+    y: y * amp,
+    r: r * amp * turn,
+    sx: 1 + (sx - 1) * amp,
+    sy: 1 + (sy - 1) * amp,
+    o: 1 + (o - 1) * Math.min(1, amp),
+  };
+}
+
+/** `by` of the way from one place to another. */
+export function placeBetween(from: Place, to: Place, by: number): Place {
+  const part = (key: keyof Place) => from[key] + (to[key] - from[key]) * by;
+  return {
+    x: part("x"),
+    y: part("y"),
+    r: part("r"),
+    sx: part("sx"),
+    sy: part("sy"),
+    o: part("o"),
+  };
+}
+
+/** Where a loop is at `at`, from 0 to 1, of its time. */
+export function placeIn({ keys }: Loop, at: number, measure: Measure): Place {
+  const next = keys.findIndex(([offset]) => offset > at);
+  const [start, from, by = EASE] = keys[next < 0 ? 0 : next - 1] ?? [0, {}];
+  const [end, to] = keys[Math.max(0, next)] ?? [1, {}];
+  if (from === to || end <= start) return measured(from, measure);
+  return placeBetween(
+    measured(from, measure),
+    measured(to, measure),
+    by.at((at - start) / (end - start)),
   );
 }
+
+const short = (value: number) => String(Math.round(value * 1000) / 1000);
+
+/** A place as a transform, with `unit` what an offset is counted in. */
+export const transformOf = (
+  { x, y, r, sx, sy }: Place,
+  unit: "%" | "px" = "%",
+): string =>
+  `translate(${short(x)}${unit},${short(y)}${unit}) rotate(${short(r)}deg) scale(${short(sx)},${short(sy)})`;
+
+/**
+ * Far less than shows. Each time a layer comes to stand exactly as it is
+ * painted, or no longer does, Chrome sorts all layers of the page anew.
+ */
+const OFF = 0.001;
+
+/** The same as the two halves that one element can play apart. */
+export const moveOf = ({ x, y, r }: Place) => ({
+  translate: `${short(x + OFF)}% ${short(y + OFF)}%`,
+  rotate: `${short(r + OFF)}deg`,
+});
+export const scaleOf = ({ sx, sy }: Place) => ({
+  scale: `${short(sx + OFF)} ${short(sy + OFF)}`,
+});
+
+/** The keyframes of a loop, each place as `style` has it. */
+export const frames = (
+  { keys }: Loop,
+  measure: Measure,
+  style: (place: Place) => Keyframe,
+): Keyframe[] =>
+  keys.map(([offset, spot, { css } = EASE]) => ({
+    offset,
+    easing: css,
+    ...style(measured(spot, measure)),
+  }));
 
 /** The shadow shrinks and pales as the figure rises. */
 export const under = (loop: Loop): Loop => ({
   ...loop,
-  keys: loop.keys.map(([at, { y = 0 }, easing]) => {
+  keys: loop.keys.map(([at, { y = 0 }, by]) => {
     const size = 1 + y * 0.022;
-    return [
-      at,
-      { sx: size, sy: size, o: Math.max(0.25, 1 + y * 0.036) },
-      easing,
-    ];
+    return [at, { sx: size, sy: size, o: Math.max(0.25, 1 + y * 0.036) }, by];
   }),
 });
 
 /** A hat follows a moment later, and hangs in the air a little longer. */
 export const after = (loop: Loop): Loop => ({
   ...loop,
-  keys: loop.keys.map(([at, { y = 0, r = 0 }, easing]) => [
+  keys: loop.keys.map(([at, { y = 0, r = 0 }, by]) => [
     at === 0 || at === 1 ? at : Math.min(0.99, at + 45 / loop.time),
     { y: y * 0.07, r: r * 0.2 },
-    easing,
+    by,
   ]),
 });

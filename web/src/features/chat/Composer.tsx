@@ -18,7 +18,14 @@ import {
 import type { Bot, Engine, ModelOverride, PendingSend } from "../connection";
 import { haptic } from "../../ios";
 import { useWide } from "../shell/useWide";
-import { Button, cn, Input, modalOpen, useQuickActions } from "../../ui";
+import {
+  Button,
+  cn,
+  Input,
+  modalOpen,
+  useQuickActions,
+  useWorkspaceShortcut,
+} from "../../ui";
 import { attachmentsOf } from "./attachments";
 import { AttachmentStrip } from "./AttachmentStrip";
 import { ChatContext, type ContextHandle } from "./ChatContext";
@@ -403,10 +410,8 @@ export function Composer({
   const local =
     contextAccounts !== undefined && isLocalCommand(trimmed) ? trimmed : null;
   // A node command runs once, by one bot: the lead when it names none.
-  const command =
-    (several || hasAttachments) &&
-    (local !== null ||
-      parseAction(unmentioned(message, participants)) !== null);
+  const action = parseAction(unmentioned(message, participants)) !== null;
+  const command = (several || hasAttachments) && (local !== null || action);
   const sharedCommand = several && command;
   const attachedCommand = hasAttachments && command;
   const refused =
@@ -651,6 +656,7 @@ export function Composer({
       }
     });
   };
+  useWorkspaceShortcut("stop", visible && canStop ? stop : null);
   const onEscape = useEffectEvent((event: globalThis.KeyboardEvent) => {
     const { target } = event;
     if (
@@ -841,6 +847,7 @@ export function Composer({
             field={field}
             text={handed ? "" : text}
             participants={participants}
+            literal={action}
             large={large}
             aria-label="Message"
             aria-describedby={hintId}

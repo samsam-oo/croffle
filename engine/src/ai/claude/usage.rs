@@ -1,6 +1,6 @@
 //! Context is the last main-thread API call, not the sum of the calls in a
 //! CLI turn (`result.usage`), much less the session's billing (`modelUsage`).
-//! Module [`spend`](super::spend) adds up the calls.
+//! Module [`spend`](super::spend) works out what the run used from those.
 
 use serde_json::Value;
 

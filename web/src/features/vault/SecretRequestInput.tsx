@@ -118,6 +118,8 @@ export function SecretValueInput({
     spellCheck: false,
     "data-1p-ignore": true,
     "data-lpignore": "true",
+    // The menu never copies from it, also while its value shows.
+    "data-secret": masked ? "" : undefined,
     maxLength,
     ref: attach,
   };

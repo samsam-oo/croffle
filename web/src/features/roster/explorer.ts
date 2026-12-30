@@ -8,6 +8,7 @@ import type {
   TreeChange,
 } from "../connection";
 import { canMoveFolder, PRIMARY_TITLE } from "../connection/tree";
+import { directLabel, type ChatLabel } from "../labels";
 import type { SharedThread } from "../people/threads";
 import { searchKey } from "./TreeDialogModel";
 
@@ -41,35 +42,26 @@ export function recipients(chat: ChatRoom, names: ReadonlyMap<number, string>) {
   return { botIds, names: botIds.map((id) => names.get(id) ?? "Unknown bot") };
 }
 
-/** How a list shows a chat: `heading` first, then `aside`, dimmed. */
-export interface ChatLabel {
-  readonly heading: string;
-  readonly aside?: string;
-}
-
 /**
- * A chat with one bot goes by the bot, and its own title follows only where
- * it says more than the default. A group goes by its title, then its bots.
+ * Every chat goes by its title, then its bots. Only a chat with one bot that
+ * still has the default title goes by the bot alone.
  */
 export function chatLabel(
   chat: ChatRoom,
   names: ReadonlyMap<number, string>,
 ): ChatLabel {
   const bots = recipients(chat, names).names.join(", ");
-  if (chat.members.length > 0) return { heading: chat.title, aside: bots };
-  return chat.title === PRIMARY_TITLE
-    ? { heading: bots }
-    : { heading: bots, aside: chat.title };
+  return chat.members.length > 0
+    ? { heading: chat.title, aside: bots }
+    : directLabel(bots, chat.title);
 }
 
-/** The chat's own title, or its bot where that is still the default. */
+/** What a chat is called where only one name fits. */
 export function chatTitle(
   chat: ChatRoom,
   names: ReadonlyMap<number, string>,
 ): string {
-  return chat.members.length === 0 && chat.title === PRIMARY_TITLE
-    ? (names.get(chat.botId) ?? "Unknown bot")
-    : chat.title;
+  return chatLabel(chat, names).heading;
 }
 
 /**
@@ -355,6 +347,23 @@ export function folderFaces(
     if (found.size === FACES) break;
   }
   return Array.from(found.values());
+}
+
+/**
+ * The chats and shared rooms among `items`, in the order their rows show,
+ * those of a folder in its place, without what is in the `closed` folders.
+ */
+export function* chatsAmong(
+  explorer: Explorer,
+  items: readonly ChatRoot[],
+  closed: ReadonlySet<number>,
+): Iterable<ChatRoot> {
+  for (const item of items) {
+    if (item.kind !== "folder") yield item;
+    else if (!closed.has(item.id)) {
+      yield* chatsAmong(explorer, explorer.items(item.id), closed);
+    }
+  }
 }
 
 /** Whether `a` and `b` show the same items in the same places. */

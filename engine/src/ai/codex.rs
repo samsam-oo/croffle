@@ -122,6 +122,7 @@ use crate::nodes::Image;
 mod spend;
 
 use spend::Spend;
+pub(super) use spend::{Rollout, settle};
 
 /// Name of the dynamic tool.
 const TOOL: &str = "croffle";
@@ -333,11 +334,14 @@ impl<'t, 'a> Rpc<'t, 'a> {
         }
     }
 
-    /// Notes the model Codex says the thread runs, for the usage record.
+    /// Notes the model Codex says the thread runs, and the thread's file, for
+    /// the usage record.
     fn model(&self, reply: &Value) {
         if let Some(name) = reply["model"].as_str() {
             self.turn.meter.bill.model(name);
         }
+        let rollout = Rollout::note(&reply["thread"], self.turn.resume.is_some());
+        self.turn.meter.bill.rollout(rollout);
     }
 
     /// The reply and the turn notifications can race. Require both, and
@@ -380,6 +384,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
                     .as_str()
                     .filter(|id| !id.is_empty())
                     .map(str::to_owned);
+                self.turn.meter.bill.turn(running.as_deref());
                 continue;
             }
             let Some(active) = running.as_deref() else {
@@ -578,6 +583,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
                         .as_str()
                         .filter(|running| !running.is_empty())
                         .map(str::to_owned);
+                    turn.meter.bill.turn(steer.running.as_deref());
                 }
                 continue;
             };

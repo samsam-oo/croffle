@@ -925,6 +925,43 @@ describe("input", () => {
     ]);
   });
 
+  it("right-clicks the page instead of opening a menu here", async () => {
+    const { socket, actions } = await control();
+    const press = { pointerId: 1, isPrimary: true, clientX: 100, clientY: 200 };
+    const right = { type: "pointer", x: 200, y: 400, button: "right" };
+    fireEvent.pointerDown(surface(), { ...press, button: 2 });
+    expect(fireEvent.contextMenu(surface())).toBe(false);
+    expect(actions()).toEqual([]);
+    fireEvent.pointerUp(surface(), { ...press, button: 2 });
+    expect(actions()).toEqual([right]);
+    await reply(socket, { type: "ok" });
+
+    // Control makes it one only on a Mac.
+    const withControl = { ...press, button: 0, ctrlKey: true };
+    fireEvent.pointerDown(surface(), withControl);
+    fireEvent.pointerUp(surface(), withControl);
+    await reply(socket, { type: "ok" });
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+    fireEvent.pointerDown(surface(), withControl);
+    fireEvent.pointerUp(surface(), withControl);
+    expect(actions().slice(1)).toEqual([
+      { type: "pointer", x: 200, y: 400 },
+      right,
+    ]);
+
+    // The menu key opens it on what has the focus.
+    expect(fireEvent.contextMenu(field())).toBe(false);
+  });
+
+  it("leaves a right click to the app while only viewing", async () => {
+    const { socket } = await open();
+    const press = { pointerId: 1, isPrimary: true, button: 2 };
+    fireEvent.pointerDown(surface(), press);
+    expect(fireEvent.contextMenu(surface())).toBe(true);
+    fireEvent.pointerUp(surface(), press);
+    expect(socket.requests()).toEqual([]);
+  });
+
   it("types composed text once, before the click that ended it", async () => {
     const { socket, actions } = await control();
     fireEvent.compositionStart(field());

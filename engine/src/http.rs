@@ -30,7 +30,7 @@
 //! [`crate::telemetry`]), `GET`/`POST /api/notifications`, `/api/notifications/web`,
 //! `GET /api/notifications/binding` and `POST /api/notifications/preview`
 //! (see [`crate::notifications`]), `GET`/`POST /api/inbox` and
-//! `/api/inbox/alerts`, `GET /api/ai`,
+//! `/api/inbox/alerts`, `GET /api/usage` (see `usage/api.rs`), `GET /api/ai`,
 //! `POST /api/ai/accounts`, `POST /api/ai/rename`, `POST /api/ai/settings`,
 //! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/approvals`,
 //! `GET`/`POST /api/ai/learning`, `GET`/`POST /api/ai/dreams`,
@@ -93,8 +93,9 @@
 //! [`MAX_ACCOUNTS_BYTES`] and [`MAX_SOCIAL_BYTES`], `/mcp` and `/api/connect`, bounded by
 //! [`MAX_CONNECT_BYTES`], and `/oauth/register` and `/oauth/token`, bounded
 //! by [`MAX_OAUTH_BYTES`]. Routes take no query string (credentials never
-//! travel in URLs), with two exceptions that OAuth requires and that are
-//! never logged: the OAuth redirect target, whose one-time `state` and
+//! travel in URLs), except `GET /api/usage`, whose query names a time zone, a
+//! period, and lists, and two that OAuth requires. No query is ever logged.
+//! The two of OAuth are the redirect target, whose one-time `state` and
 //! authorization code arrive in its query, and `/oauth/authorize`, whose
 //! query holds an outside app's sign-in request. A page of the web UI takes
 //! none either, except the bots of a new chat (see [`crate::web`]), and
@@ -153,7 +154,8 @@ use crate::telemetry::Telemetry;
 use crate::web::{self, WebAssets};
 use crate::{
     Fault, api, browser, chat, connect, db, documents, federation, files, images, inbox,
-    integrations, mcp, nodes, notifications, people, screenshots, socket, telemetry, vault, viewer,
+    integrations, mcp, nodes, notifications, people, screenshots, socket, telemetry, usage, vault,
+    viewer,
 };
 
 /// Longest accepted request target (path plus query), in bytes.
@@ -829,6 +831,13 @@ pub fn router(state: AppState) -> Router {
         .route("/ws", get(socket::upgrade).fallback(method_not_allowed))
         .merge(connect::routes())
         .route_layer(middleware::from_fn(guard));
+    // Takes a query, which `guard` refuses.
+    let queried = Router::new()
+        .route(
+            "/api/usage",
+            get(account(usage::api::get)).fallback(method_not_allowed),
+        )
+        .route_layer(middleware::from_fn(origin_guard));
     let machines = Router::new()
         .route("/node", get(nodes::upgrade).fallback(method_not_allowed))
         .route(
@@ -866,6 +875,7 @@ pub fn router(state: AppState) -> Router {
         // Takes a query; the handler checks the origin.
         .route(connect::AUTHORIZE_PATH, connect::authorize())
         .merge(guarded)
+        .merge(queried)
         .merge(machines);
     if let Some(web) = state.web.clone() {
         for route in web::PAGE_ROUTES {
@@ -887,12 +897,17 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Checks shared by the API and socket routes: no query string, and a
-/// browser `Origin`, when present, equal to the engine's own origin.
+/// Checks shared by the API and socket routes: no query string, and
+/// [`origin_guard`].
 async fn guard(request: Request, next: Next) -> Response {
     if request.uri().query().is_some() {
         return fault(Fault::Invalid);
     }
+    origin_guard(request, next).await
+}
+
+/// A browser `Origin`, when present, must equal the engine's own origin.
+async fn origin_guard(request: Request, next: Next) -> Response {
     let same = request
         .extensions()
         .get::<ClientAddr>()
@@ -1664,6 +1679,7 @@ mod tests {
             "/mcp/oauth/failed",
             "/api/notifications/binding",
             "/api/people/pending",
+            "/api/usage",
         ] {
             assert!(!accepts_body(&req(Method::GET, path, Some("1"))), "{path}");
             assert!(!accepts_body(&req(Method::POST, path, Some("1"))), "{path}");

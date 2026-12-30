@@ -160,10 +160,13 @@ export function parseCall(text: string): Action | null {
 
 /**
  * The command an `approval_requested` text asks to run in the background, as
- * a node action; null when it is something else. The text must read exactly
- * as the engine writes it, so that nothing in it goes unshown.
+ * a node action with its time limit in hours, null in a request from before
+ * those; null when it is something else. The text must read exactly as the
+ * engine writes it, so that nothing in it goes unshown.
  */
-export function parseJobStart(text: string): Action | null {
+export function parseJobStart(
+  text: string,
+): (Action & { readonly hours: number | null }) | null {
   const [, json] = /^\/job (\{.*\})$/su.exec(text) ?? [];
   if (json === undefined) {
     return null;
@@ -182,10 +185,18 @@ export function parseJobStart(text: string): Action | null {
     return null;
   }
   const { node, command } = value;
+  const hours = "hours" in value ? value.hours : undefined;
   return Number.isSafeInteger(node) &&
     typeof command === "string" &&
-    JSON.stringify({ op: "start", node, command }) === json
-    ? { verb: "run", node: String(node), target: command, contents: null }
+    (hours === undefined || typeof hours === "number") &&
+    JSON.stringify({ op: "start", node, command, hours }) === json
+    ? {
+        verb: "run",
+        node: String(node),
+        target: command,
+        contents: null,
+        hours: hours ?? null,
+      }
     : null;
 }
 

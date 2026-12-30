@@ -15,18 +15,22 @@ import {
   DialogTitle,
   Input,
 } from "../../ui";
-import { copyText } from "./copyText";
+import { copyText } from "../../copyText";
+import { useT, type PlainKey } from "../../i18n";
 
 /**
- * Copies links to messages. Call `copyLink` right from a click or key press,
- * which browsers ask for, and render `feedback` once: it says "Copied.", or,
- * where the browser does not copy, shows the link selected in a dialog.
+ * Copies messages and links to them. Call `copyLink` or `copyMessage` right
+ * from a click or key press, which browsers ask for, and render `feedback`
+ * once: it says "Copied.", or, where the browser does not copy, so for a
+ * message and shows a link selected in a dialog.
  */
 export function useMessageLink(): {
   copyLink: (url: string) => void;
+  copyMessage: (text: string) => void;
   feedback: ReactNode;
 } {
-  const [notice, setNotice] = useState("");
+  const t = useT();
+  const [notice, setNotice] = useState<PlainKey | null>(null);
   /** The link the browser did not copy, while its dialog is open. */
   const [refused, setRefused] = useState<string | null>(null);
   /** What had the focus when the dialog opened. */
@@ -34,11 +38,11 @@ export function useMessageLink(): {
   const fieldId = useId();
 
   useEffect(() => {
-    if (notice === "") {
+    if (notice === null) {
       return;
     }
     const timer = setTimeout(() => {
-      setNotice("");
+      setNotice(null);
     }, 2000);
     return () => {
       clearTimeout(timer);
@@ -48,12 +52,18 @@ export function useMessageLink(): {
   const copyLink = useCallback((url: string) => {
     void copyText(url).then((copied) => {
       if (copied) {
-        setNotice("Copied.");
+        setNotice("menu.copied");
       } else {
         opener.current = document.activeElement;
-        setNotice("");
+        setNotice(null);
         setRefused(url);
       }
+    });
+  }, []);
+
+  const copyMessage = useCallback((text: string) => {
+    void copyText(text).then((copied) => {
+      setNotice(copied ? "menu.copied" : "menu.copyFailed");
     });
   }, []);
 
@@ -113,14 +123,14 @@ export function useMessageLink(): {
             justify-center
           "
         >
-          {notice === "" ? null : (
+          {notice === null ? null : (
             <p
               className="
                 animate-rise-in rounded-full bg-primary px-4 py-2 text-sm
                 font-medium text-primary-foreground shadow-md
               "
             >
-              {notice}
+              {t(notice)}
             </p>
           )}
         </div>,
@@ -129,5 +139,5 @@ export function useMessageLink(): {
     </>
   );
 
-  return { copyLink, feedback };
+  return { copyLink, copyMessage, feedback };
 }

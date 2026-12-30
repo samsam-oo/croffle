@@ -3,6 +3,7 @@ import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight } from "lucide-react";
 import { cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot } from "../connection";
+import { ownTitle } from "../labels";
 import { chatHref, navigate } from "../shell/navigation";
 import { Arrival } from "./Arrival";
 import { Disclosure } from "./Disclosure";
@@ -13,7 +14,8 @@ import type { Notice } from "./timeline";
 
 /** What the app's own list says of a chat. */
 export interface Place {
-  readonly title: string;
+  /** Null for a chat with one bot that has no title of its own. */
+  readonly title: string | null;
   /** It can be opened: neither it nor a folder around it is archived. */
   readonly open: boolean;
 }
@@ -30,7 +32,7 @@ interface Names {
 function partyOf(notice: Notice, { labels, places }: Names) {
   const place = places?.get(notice.chatId);
   const bot = labels.get(notice.botId) ?? notice.botName;
-  const title = place?.title ?? notice.chatTitle;
+  const title = place === undefined ? ownTitle(notice.chatTitle) : place.title;
   return {
     title: title ?? `Chat with ${bot}`,
     // Between chats of the same bot, the title alone.
