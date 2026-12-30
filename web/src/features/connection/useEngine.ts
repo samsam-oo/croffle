@@ -23,6 +23,9 @@ function forPairing(client: EngineClient, key: string): Actions {
       if (current()) client.disconnect();
     },
     send: (...args) => current() && client.send(...args),
+    holdSend: (...args) => {
+      if (current()) client.holdSend(...args);
+    },
     retrySend: (id) =>
       current() ? client.retrySend(id) : Promise.resolve(false),
     discardSend: (id) => {
@@ -55,6 +58,11 @@ function forPairing(client: EngineClient, key: string): Actions {
     uploadImage: (image) => (current() ? client.uploadImage(image) : stale()),
     uploadFile: (file) => (current() ? client.uploadFile(file) : stale()),
     quotes: (...args) => (current() ? client.quotes(...args) : stale()),
+    branches: {
+      fork: (...args) => (current() ? client.fork(...args) : stale()),
+      rewind: (...args) => (current() ? client.rewind(...args) : stale()),
+      restore: (...args) => (current() ? client.restore(...args) : stale()),
+    },
     markRead: (mark) => {
       if (current()) client.markRead(mark);
     },
@@ -78,7 +86,7 @@ export function useEngine(): Engine {
 
   const { key } = snapshot;
   const actions = useMemo(() => {
-    const { uploadImage, uploadFile, quotes, ...base } = forPairing(
+    const { uploadImage, uploadFile, quotes, branches, ...base } = forPairing(
       client,
       key,
     );
@@ -86,11 +94,18 @@ export function useEngine(): Engine {
       subscribe: client.subscribe,
       events: () => client.getSnapshot().events,
     };
-    return { base: { ...base, live }, uploadImage, uploadFile, quotes };
+    return {
+      base: { ...base, live },
+      uploadImage,
+      uploadFile,
+      quotes,
+      branches,
+    };
   }, [client, key]);
 
   return useMemo(() => {
-    const { tree, chatImages, chatFiles, chatReplies, ...rest } = snapshot;
+    const { tree, chatImages, chatFiles, chatReplies, chatBranches, ...rest } =
+      snapshot;
     return {
       ...rest,
       ...actions.base,
@@ -98,6 +113,7 @@ export function useEngine(): Engine {
       ...(chatImages ? { uploadImage: actions.uploadImage } : {}),
       ...(chatFiles ? { uploadFile: actions.uploadFile } : {}),
       ...(chatReplies ? { quotes: actions.quotes } : {}),
+      branches: chatBranches ? actions.branches : null,
     };
   }, [snapshot, actions]);
 }

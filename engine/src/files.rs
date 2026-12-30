@@ -27,7 +27,8 @@
 //! `croffle.chat_files` holds both the uploads that wait and the files of
 //! events, with the rules of pictures ([`crate::images`]): [`attach`] moves a
 //! row to its event, an expired upload goes with the next upload of any
-//! device, and revoking a device deletes only what it never sent.
+//! device, revoking a device deletes only what it never sent, and a copy of
+//! an event shows the files of the original.
 //!
 //! The model gets [`block`] before the user's text, and reads what is not in
 //! it with the `croffle` action `/files`. Names and text are data of
@@ -48,6 +49,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::ai::compact::json_line;
 use crate::http::{self, AppState};
+use crate::images::original;
 use crate::{Fault, api, images};
 
 /// Largest text of a file, in bytes of UTF-8.
@@ -237,6 +239,70 @@ async fn stage(pool: &PgPool, device: i64, file: &File) -> Result<String, Fault>
     Ok(id)
 }
 
+/// A file of an event as a new upload, for the message field it goes back to.
+#[derive(Serialize)]
+pub(crate) struct Restaged {
+    id: String,
+    name: String,
+    r#type: String,
+    /// Size of the original.
+    bytes: i32,
+    truncated: bool,
+}
+
+/// Copies the files of the event at `cursor` to new uploads of `device`, in
+/// order, as [`images::restage`] does pictures.
+pub(crate) async fn restage(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    cursor: i64,
+) -> Result<Vec<Restaged>, Fault> {
+    let files: Vec<(i16, String, String, i32, bool)> = sqlx::query_as(concat!(
+        "SELECT f.position, f.name, f.type, octet_length(f.data), f.truncated \
+         FROM croffle.event_records e JOIN croffle.chat_files f ON f.event_cursor = ",
+        original!("e"),
+        " WHERE e.cursor = $1 ORDER BY f.position",
+    ))
+    .bind(cursor)
+    .fetch_all(&mut **tx)
+    .await?;
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut restaged = Vec::with_capacity(files.len());
+    let (mut ids, mut positions) = (Vec::new(), Vec::new());
+    for (position, name, r#type, bytes, truncated) in files {
+        let id = images::upload_id()?;
+        ids.push(id.clone());
+        positions.push(position);
+        restaged.push(Restaged {
+            id,
+            name,
+            r#type,
+            bytes,
+            truncated,
+        });
+    }
+    sqlx::query(concat!(
+        "INSERT INTO croffle.chat_files \
+             (upload_id, device_id, expires_at, name, type, data, extracted, truncated) \
+         SELECT w.id, $1, now() + make_interval(mins => $3), f.name, f.type, f.data, \
+                f.extracted, f.truncated \
+         FROM unnest($4::text[], $5::smallint[]) AS w (id, position) \
+         JOIN croffle.event_records e ON e.cursor = $2 \
+         JOIN croffle.chat_files f ON f.position = w.position AND f.event_cursor = ",
+        original!("e"),
+    ))
+    .bind(device)
+    .bind(cursor)
+    .bind(LIFETIME_MINUTES)
+    .bind(&ids)
+    .bind(&positions)
+    .execute(&mut **tx)
+    .await?;
+    Ok(restaged)
+}
+
 /// Moves the uploads `ids` of `device` to its `user` event at `cursor`, in
 /// that order, each for good. An ID that is unknown, expired, already used,
 /// repeated, or of another device is `Invalid`; the caller then rolls `tx`
@@ -295,13 +361,14 @@ pub(crate) async fn list(
         let Ok(Path(cursor)) = place else {
             return Err(Fault::Invalid);
         };
-        let files: Vec<Listed> = sqlx::query_as(
+        let files: Vec<Listed> = sqlx::query_as(concat!(
             "SELECT f.name, f.type, octet_length(f.data) AS bytes, f.truncated \
-             FROM croffle.chat_files f \
-             JOIN croffle.events e ON e.cursor = f.event_cursor \
+             FROM croffle.events e \
              JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
-             WHERE f.event_cursor = $1 ORDER BY f.position",
-        )
+             JOIN croffle.chat_files f ON f.event_cursor = ",
+            original!("e"),
+            " WHERE e.cursor = $1 ORDER BY f.position",
+        ))
         .bind(cursor)
         .fetch_all(&state.pool)
         .await?;
@@ -327,12 +394,13 @@ pub(crate) async fn read(
         let Ok(Path((cursor, index))) = place else {
             return Err(Fault::Invalid);
         };
-        let data: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT f.data FROM croffle.chat_files f \
-             JOIN croffle.events e ON e.cursor = f.event_cursor \
+        let data: Option<Vec<u8>> = sqlx::query_scalar(concat!(
+            "SELECT f.data FROM croffle.events e \
              JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
-             WHERE f.event_cursor = $1 AND f.position = $2",
-        )
+             JOIN croffle.chat_files f ON f.event_cursor = ",
+            original!("e"),
+            " WHERE e.cursor = $1 AND f.position = $2",
+        ))
         .bind(cursor)
         .bind(index)
         .fetch_optional(&state.pool)
@@ -378,12 +446,14 @@ const CLOSE: &str = "</croffle-files>\n\n";
 /// before the text of the message: every file, and its text when that of all
 /// of them is at most [`MAX_INLINE`]. Nothing in a file can end the block.
 pub(crate) async fn block(pool: &PgPool, cursor: i64) -> Result<Arc<str>, Fault> {
-    let files: Vec<Shown> = sqlx::query_as(
-        "SELECT position, name, type, text_bytes, truncated, \
-             CASE WHEN sum(text_bytes) OVER () <= $2 \
-                 THEN coalesce(extracted, convert_from(data, 'UTF8')) END AS text \
-         FROM croffle.chat_files WHERE event_cursor = $1 ORDER BY position",
-    )
+    let files: Vec<Shown> = sqlx::query_as(concat!(
+        "SELECT f.position, f.name, f.type, f.text_bytes, f.truncated, \
+             CASE WHEN sum(f.text_bytes) OVER () <= $2 \
+                 THEN coalesce(f.extracted, convert_from(f.data, 'UTF8')) END AS text \
+         FROM croffle.events e JOIN croffle.chat_files f ON f.event_cursor = ",
+        original!("e"),
+        " WHERE e.cursor = $1 ORDER BY f.position",
+    ))
     .bind(cursor)
     .bind(MAX_INLINE)
     .fetch_all(pool)

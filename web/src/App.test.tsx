@@ -5953,8 +5953,9 @@ describe("the slide between panes on a phone", () => {
       within(explorer()).getByRole("button", { name: /^Launch crew/ }),
     );
     slides.finish();
-    const trigger = screen.getByRole("button", { name: /Chat details/u });
+    const trigger = screen.getByRole("button", { name: /Chat actions/u });
     await user.click(trigger);
+    await user.click(screen.getByRole("menuitem", { name: "Chat details" }));
     const page = screen.getByRole("region", { name: "Chat details" });
     expect(slides.of(page)?.from).toBe("translate3d(100%, 0px, 0px)");
     slides.finish();

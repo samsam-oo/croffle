@@ -1,4 +1,5 @@
 import {
+  useContext,
   useRef,
   useState,
   type FocusEvent,
@@ -10,6 +11,7 @@ import {
 import { cn } from "../../ui";
 import { Arrival } from "./Arrival";
 import { Lane } from "./Lane";
+import { DimContext, LogItem } from "./LogItem";
 import { MessageFoot, type MessageBar } from "./MessageFoot";
 import { useSwipeReply } from "./useSwipeReply";
 
@@ -68,7 +70,10 @@ export function MessageRow({
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [menu, setMenu] = useState(false);
-  const pointed = barOf !== undefined && (hovered || focused || menu);
+  // Not on one that is about to go.
+  const dim = useContext(DimContext);
+  const pointed =
+    barOf !== undefined && dim !== "gone" && (hovered || focused || menu);
   const body = useRef<HTMLDivElement>(null);
   const sign = useSwipeReply(body, onSwipe);
   const pointing =
@@ -146,11 +151,11 @@ export function MessageRow({
     </>
   );
   return label === undefined ? (
-    <li ref={ref} {...pointing} className={cn(sides, space)}>
+    <LogItem ref={ref} {...pointing} className={cn(sides, space)}>
       {content}
-    </li>
+    </LogItem>
   ) : (
-    <li ref={ref} {...pointing} className={cn(space)}>
+    <LogItem ref={ref} {...pointing} className={cn(space)}>
       <article
         aria-label={label}
         tabIndex={sought ? -1 : undefined}
@@ -164,7 +169,7 @@ export function MessageRow({
       >
         {content}
       </article>
-    </li>
+    </LogItem>
   );
 }
 

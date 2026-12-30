@@ -60,6 +60,7 @@ valid ready-chat-account 4a07080510ac021801
 valid ready-chat-images 4a09080510ac0218012001
 valid ready-chat-files 4a0b080510ac02180120012801
 valid ready-chat-replies 4a0d080510ac021801200128013001
+valid ready-chat-branches 4a0f080510ac0218012001280130013801
 malformed truncated 0a0208
 malformed invalid-utf8 1a030a01ff
 noncanonical send-chat-reordered 2a051201610801

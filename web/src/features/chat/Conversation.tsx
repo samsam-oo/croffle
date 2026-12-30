@@ -75,12 +75,23 @@ import { ChatHeader, HeadingPill, LogEdges } from "./ChatHeader";
 import { Composer, type ComposerHandle } from "./Composer";
 import { DropOverlay } from "./DropOverlay";
 import { DayDivider } from "./DayDivider";
+import {
+  forksOf,
+  isFresh,
+  openFork,
+  settleFork,
+  sourceOf,
+  type ForkLink,
+  type ForkSource,
+} from "./fork";
+import { attachmentsOf } from "./attachments";
 import { answering, ChatGuests } from "./guests";
 import { ChatSchedules } from "../schedules/ChatSchedules";
 import { dayBreaks, dayKey } from "./days";
 import { JobNote } from "./JobNote";
 import { Kept, KeptList } from "./kept";
 import { Lane } from "./Lane";
+import { DimContext, LogItem } from "./LogItem";
 import { messageAt, whileMarked } from "./linked";
 import {
   addresseesOf,
@@ -97,6 +108,7 @@ import {
   LogFoot,
   MessageLog,
 } from "./MessageLog";
+import { MessageEditor } from "./MessageEditor";
 import { FieldDock } from "./MessageField";
 import { MessageTime, type MessageBar } from "./MessageFoot";
 import { MessageRow, Sender } from "./MessageRow";
@@ -117,6 +129,14 @@ import { Seen } from "./seen";
 import { NotSent, Sending, SendProblem } from "./SendState";
 import { sentEvents } from "./sentEvents";
 import {
+  ForkCount,
+  ForkDivider,
+  GoneDivider,
+  RewindConfirm,
+  RewoundNotice,
+} from "./TakeBackParts";
+import { lastRewind, takenBack } from "./takenBack";
+import {
   activityOf,
   openReplies,
   Timeline,
@@ -127,13 +147,19 @@ import {
 import { ToolCallGroup } from "./ToolCall";
 import { handoffText, providerNames } from "./text";
 import { useChatHistory } from "./useChatHistory";
+import { useChatMenu } from "./useChatMenu";
 import { useChatDrop } from "./useFileDrop";
 import { useLatestRows } from "./useLatestRows";
 import { useLogPages } from "./useLogPages";
 import { askKey, useMessageLog } from "./useMessageLog";
-import { useMessageActions, type MessageTarget } from "./useMessageActions";
+import {
+  useMessageActions,
+  type Branching,
+  type MessageTarget,
+} from "./useMessageActions";
 import { useMoods } from "./useMoods";
 import { useQuotes } from "./useQuotes";
+import { useTakeBack } from "./useTakeBack";
 import { UserMessage } from "./UserMessage";
 
 /**
@@ -157,6 +183,10 @@ const NONE_CLIPPED: ReadonlySet<string> = new Set();
 const NO_SHOTS: ReadonlyMap<string, Shot> = new Map();
 const NO_FACES: ReadonlyMap<string, Face> = new Map();
 const NONE_SENT: readonly PendingSend[] = [];
+const NO_FORKS: ReadonlyMap<string, readonly ForkLink[]> = new Map();
+/** Stands for the end of what a fork has from its source among the keys. */
+const FORKED = "forked";
+const GOES = "goes";
 
 /** The message a link asked for, or none, as this chat last opened it. */
 interface Visit {
@@ -554,7 +584,8 @@ interface LogProps {
   readonly onOpenQuote: (cursor: bigint) => void;
 }
 
-interface EntryProps extends LogProps, Omit<RowView, "key" | "day"> {
+interface EntryProps
+  extends LogProps, Omit<RowView, "key" | "day" | "dim" | "forked" | "goes"> {
   /** What an approval needs besides; null for any other item. */
   readonly approving: ApprovalEngine | null;
   /** The ways out for a message that was not sent; null for any other item. */
@@ -566,6 +597,10 @@ interface EntryProps extends LogProps, Omit<RowView, "key" | "day"> {
   readonly shots: ReadonlyMap<string, Shot>;
   /** The message a link just opened. */
   readonly linked: boolean;
+  /** Its MessageEditor, while it is edited in its place. */
+  readonly editor: ReactNode | undefined;
+  /** It is edited in the message field. */
+  readonly outlined: boolean;
 }
 
 /** One row of the log. */
@@ -598,6 +633,9 @@ const Entry = memo(function Entry({
   clipped,
   shots,
   linked,
+  editor,
+  outlined,
+  forks,
   onQuickActions,
   barOf,
   onReply,
@@ -632,6 +670,7 @@ const Entry = memo(function Entry({
   const openActions = (event: MessageMenuEvent, text: string) => {
     onQuickActions(event, targetOf(text));
   };
+  const branches = forks === undefined ? null : <ForkCount forks={forks} />;
   const swipe = (text: string) =>
     onReply === undefined || pending !== undefined
       ? undefined
@@ -722,8 +761,12 @@ const Entry = memo(function Entry({
               <Sending since={pending.sentAtMs} />
             ) : null
           }
+          editor={editor}
+          outlined={outlined}
           note={
-            failed === null || (pending?.problem ?? null) === null ? null : (
+            failed === null || (pending?.problem ?? null) === null ? (
+              branches
+            ) : (
               <SendProblem text={pending?.problem ?? ""} />
             )
           }
@@ -751,6 +794,7 @@ const Entry = memo(function Entry({
           live={cutoff !== null && BigInt(item.key) > cutoff}
           arriving={arriving}
           linked={linked}
+          note={branches}
           onQuickActions={openActions}
           barOf={() => barOf(targetOf(item.text))}
           onSwipe={swipe(item.text)}
@@ -774,6 +818,7 @@ const Entry = memo(function Entry({
           state={
             last && time !== 0 ? <MessageTime time={time} mine={false} /> : null
           }
+          note={branches}
           barOf={() => barOf(targetOf(caption ? item.text : ""))}
           onSwipe={swipe(item.text)}
         >
@@ -816,7 +861,7 @@ const Entry = memo(function Entry({
       const by = speaker(item.botId);
       const named = group || by !== bot;
       return (
-        <li
+        <LogItem
           data-slot="tool-calls"
           className={cn(
             // The group's line and the calls in it need a phone's full width.
@@ -870,12 +915,12 @@ const Entry = memo(function Entry({
               arrives={arrives}
             />
           </Arrival>
-        </li>
+        </LogItem>
       );
     }
     case "approval":
       return approving === null ? null : (
-        <li
+        <LogItem
           className="
             mt-4 flex gap-2
             sm:gap-3 sm:pr-12
@@ -892,11 +937,11 @@ const Entry = memo(function Entry({
               shot={shots.get(item.key)}
             />
           </Arrival>
-        </li>
+        </LogItem>
       );
     case "ask":
       return (
-        <li
+        <LogItem
           className="
             mt-4 flex gap-2 pr-8
             sm:gap-3 sm:pr-24
@@ -914,12 +959,12 @@ const Entry = memo(function Entry({
               actor={actorName(item.actorId, engine)}
             />
           </Arrival>
-        </li>
+        </LogItem>
       );
     case "outcome":
       // A result follows the command that asked for it, so it sits close.
       return (
-        <li
+        <LogItem
           className="
             mt-2 flex gap-2 pr-8
             sm:gap-3 sm:pr-24
@@ -933,7 +978,7 @@ const Entry = memo(function Entry({
           >
             <Outcome outcome={item} actor={actorName(item.actorId, engine)} />
           </Arrival>
-        </li>
+        </LogItem>
       );
     case "automation":
       return (
@@ -975,7 +1020,7 @@ const Entry = memo(function Entry({
       );
     case "note":
       return (
-        <li
+        <LogItem
           className="
             mt-4 px-4 text-center text-xs wrap-break-word text-muted-foreground
             sm:max-lg:mt-6
@@ -988,13 +1033,13 @@ const Entry = memo(function Entry({
               <PlainText text={item.text} />
             </>
           )}
-        </li>
+        </LogItem>
       );
   }
 });
 
 /**
- * Some rows of the log with their dates. An event of the chat renders only the
+ * Some rows of the log with their dates and what else parts them. An event of the chat renders only the
  * rows it changes, and what it costs does not grow with the log.
  */
 const Entries = memo(function Entries({
@@ -1006,7 +1051,11 @@ const Entries = memo(function Entries({
   faces,
   linkedKey,
   lastSent,
-}: Pick<EntryProps, "approving" | "resending" | "shots"> & {
+  source,
+  going,
+  editedKey,
+  editor,
+}: Pick<EntryProps, "approving" | "resending" | "shots" | "editor"> & {
   readonly rows: readonly RowView[];
   readonly shared: LogProps;
   /** What the avatars that are not still and idle show, by row key. */
@@ -1015,35 +1064,49 @@ const Entries = memo(function Entries({
   readonly linkedKey: string | null;
   /** Stands for `arrivals` among the messages that wait for their events. */
   readonly lastSent: bigint;
+  /** Where the chat was forked from. */
+  readonly source: ForkSource | null;
+  /** How many messages are about to go; null when not known. */
+  readonly going: number | null;
+  /** The key of the message being edited, in `editor` or elsewhere. */
+  readonly editedKey: string | null;
 }) {
   useLocale();
-  return rows.map(({ key, day, ...row }) => {
+  return rows.map(({ key, day, dim, forked, goes, ...row }) => {
     const { item, pending } = row;
     return (
       <FaceContext key={key} value={faces.get(key) ?? RESTING}>
-        {day === undefined ? null : <DayDivider time={day} />}
-        <Entry
-          {...shared}
-          {...row}
-          approving={item.type === "approval" ? approving : null}
-          resending={pending?.state === "failed" ? resending : null}
-          arrivals={
-            // None for what was there before: a chat that only comes into
-            // sight, or leaves it, then renders no row again.
-            shared.arrivals === null ||
-            (pending === undefined &&
-              BigInt((row.tools.at(-1) ?? row.notices.at(-1) ?? item).key) <=
-                shared.arrivals)
-              ? null
-              : pending === undefined
-                ? shared.arrivals
-                : lastSent
-          }
-          shots={
-            item.type === "tool" || item.type === "approval" ? shots : NO_SHOTS
-          }
-          linked={item.key === linkedKey}
-        />
+        {forked && source !== null ? <ForkDivider source={source} /> : null}
+        {goes ? <GoneDivider count={going} /> : null}
+        <DimContext value={dim}>
+          {day === undefined ? null : <DayDivider time={day} />}
+          <Entry
+            {...shared}
+            {...row}
+            approving={item.type === "approval" ? approving : null}
+            resending={pending?.state === "failed" ? resending : null}
+            arrivals={
+              // None for what was there before: a chat that only comes into
+              // sight, or leaves it, then renders no row again.
+              shared.arrivals === null ||
+              (pending === undefined &&
+                BigInt((row.tools.at(-1) ?? row.notices.at(-1) ?? item).key) <=
+                  shared.arrivals)
+                ? null
+                : pending === undefined
+                  ? shared.arrivals
+                  : lastSent
+            }
+            shots={
+              item.type === "tool" || item.type === "approval"
+                ? shots
+                : NO_SHOTS
+            }
+            linked={item.key === linkedKey}
+            editor={item.key === editedKey ? editor : undefined}
+            outlined={item.key === editedKey}
+          />
+        </DimContext>
       </FaceContext>
     );
   });
@@ -1149,6 +1212,8 @@ export function Conversation({
     clipped: new Kept<ReadonlySet<string>>(),
     breaks: new Kept<ReadonlyMap<string, number>>(),
     keys: new Kept<readonly string[]>(),
+    source: new Kept<ForkSource | null>(),
+    forks: new Kept<ReadonlyMap<string, readonly ForkLink[]>>(),
     groups: new RowGroups(),
     faces: new Kept<ReadonlyMap<string, Face>>(),
   }));
@@ -1275,7 +1340,13 @@ export function Conversation({
   }
   const cutoff = stretch.online ? stretch.cutoff : null;
   const linkCursor = useMessageCursor(bot.sessionId);
-  const history = useChatHistory(engine, bot.sessionId, histories, linkCursor);
+  const history = useChatHistory(
+    engine,
+    bot.sessionId,
+    histories,
+    linkCursor,
+    room?.fork?.end,
+  );
   // Entries arrive in sight only while the latest ones show; those that came
   // in meanwhile are just there once they do.
   const watching = online && visible && !details.open && !history.newer;
@@ -1341,7 +1412,8 @@ export function Conversation({
   }, [kept, logged, history.events, sent, deviceId, bot, mentionable]);
   // What the draft answers. An engine that takes no answers shows none.
   const [ownDrafts] = useState(() => new Map<bigint, string>());
-  const answers = repliesOf(drafts ?? ownDrafts);
+  const texts = drafts ?? ownDrafts;
+  const answers = repliesOf(texts);
   const chosen = useSyncExternalStore(answers.subscribe, () =>
     answers.get(bot.sessionId),
   );
@@ -1360,10 +1432,121 @@ export function Conversation({
     events: history.events,
     draft: replyTo,
     visible,
+    revision: history.revision,
     nameOf,
     participants,
     mentionable,
   });
+  // The message about to be edited or taken back, which closes once it shows
+  // no longer; not while it is only not loaded.
+  const composer = useRef<ComposerHandle>(null);
+  const settling = engine.tail === null || history.loading !== null;
+  const gone = (cursor: bigint) => {
+    const { events, older, newer } = history;
+    const [first] = events;
+    const last = events.at(-1);
+    return (
+      !settling &&
+      (!older || (first !== undefined && first.cursor <= cursor)) &&
+      (!newer || (last !== undefined && last.cursor >= cursor)) &&
+      !items.some(({ key: entry }) => entry === cursor.toString())
+    );
+  };
+  const { open: taking, actions: takeBacks } = useTakeBack({
+    engine,
+    sessionId: bot.sessionId,
+    drafts: texts,
+    composer,
+    participants: mentionable,
+    gone,
+  });
+  const branches = room?.connected === true ? null : (engine.branches ?? null);
+  const takenKey = taking === null ? null : taking.cursor.toString();
+  const editing = taking?.kind === "edit";
+  const takenMessage = items.find(
+    (item) => item.type === "user" && item.key === takenKey,
+  );
+  const going = useMemo(
+    () =>
+      takenKey === null ? null : takenBack(history.events, BigInt(takenKey)),
+    [history.events, takenKey],
+  );
+  const goes = useCallback(
+    (entry: string) =>
+      going !== null && !(editing && entry === takenKey) && going.has(entry),
+    [going, editing, takenKey],
+  );
+  // How many: known only once all up to the latest are loaded.
+  const goingCount =
+    going === null || history.newer ? null : going.count - (editing ? 1 : 0);
+  const rewound = useMemo(
+    () =>
+      branches === null ||
+      taking !== null ||
+      sent.some(({ state }) => state === "sending")
+        ? null
+        : lastRewind(
+            history.newer ? engine.events : history.events,
+            bot.sessionId,
+          ),
+    [
+      branches,
+      taking,
+      sent,
+      history.newer,
+      history.events,
+      engine.events,
+      bot.sessionId,
+    ],
+  );
+  const attachments = attachmentsOf(texts);
+  const uploading = useSyncExternalStore(
+    attachments.subscribe,
+    () => attachments.get(bot.sessionId).sending,
+  );
+  // Where the chat comes from, and the chats that come from its messages.
+  const origin = useMemo(
+    () => kept.source.of(sourceOf(room, tree, bots)),
+    [kept, room, tree, bots],
+  );
+  const forks = useMemo(() => {
+    const found = new Map<string, ForkLink[]>();
+    for (const { cursor, ...link } of forksOf(
+      Number(bot.sessionId),
+      tree,
+      bots,
+    )) {
+      const message = messageAt(items, history.events, cursor);
+      if (message === null) continue;
+      // A reply is copied whole: below the last of its words.
+      const { key: at } =
+        message.type === "reply"
+          ? (items.findLast(
+              (item) =>
+                item.type === "reply" &&
+                item.turn === message.turn &&
+                item.botId === message.botId &&
+                item.text.trim() !== "",
+            ) ?? message)
+          : message;
+      found.set(at, [...(found.get(at) ?? []), link]);
+    }
+    return found.size === 0 ? NO_FORKS : kept.forks.of(found);
+  }, [kept, bot.sessionId, tree, bots, items, history.events]);
+  // The first entry of its own that a forked chat has; FORKED while there is
+  // none. Not known while what is before it is not loaded.
+  const copied = origin?.end ?? null;
+  const ownStart = useMemo(() => {
+    if (copied === null || items.length === 0) return null;
+    const at = items.findIndex(({ key: entry }) => BigInt(entry) > copied);
+    return at === -1
+      ? history.newer
+        ? null
+        : FORKED
+      : at === 0 && history.older
+        ? null
+        : (items[at]?.key ?? null);
+  }, [copied, items, history.newer, history.older]);
   // Each opening of a link goes to its message and marks it once, updated
   // during render like the stretch above.
   const [visit, setVisit] = useState<Visit>(() => ({
@@ -1427,9 +1610,16 @@ export function Conversation({
     () => kept.breaks.of(dayBreaks(items, dated, whole)),
     [kept, items, dated, whole],
   );
+  const parts = useMemo(
+    () =>
+      ownStart === null
+        ? breaks
+        : new Set<string>([...breaks.keys(), ownStart]),
+    [breaks, ownStart],
+  );
   const loadedRows = useMemo(
-    () => rowsOf(items, breaks, leads),
-    [items, breaks, leads],
+    () => rowsOf(items, parts, leads),
+    [items, parts, leads],
   );
   // The latest first, so the pane never waits for a long log; not where a
   // link goes, which may be anywhere in it.
@@ -1522,16 +1712,23 @@ export function Conversation({
   // One key per child of the list, its dates included, for the anchors. A
   // group goes by its first call here: one that grows upward is no anchor,
   // so the entries below it stay put. Hidden questions, at the end, have none.
+  const goneFrom = useMemo(
+    () => rows.find(({ item }) => goes(item.key))?.item.key ?? null,
+    [rows, goes],
+  );
   const keys = useMemo(
     () =>
       kept.keys.of([
         ...rows.flatMap(({ item: { key } }) => [
+          ...(key === ownStart ? [FORKED] : []),
+          ...(key === goneFrom ? [GOES] : []),
           ...(breaks.has(key) ? [dayKey(key)] : []),
           key,
         ]),
+        ...(ownStart === FORKED ? [FORKED] : []),
         ...(asksShown ? asks.map(({ request_id: id }) => askKey(id)) : []),
       ]),
-    [kept, rows, breaks, asks, asksShown],
+    [kept, rows, breaks, ownStart, goneFrom, asks, asksShown],
   );
   // The session whose first message is on its way: it waits for that instead
   // of saying it is empty, until something shows or the message may be lost.
@@ -1587,7 +1784,6 @@ export function Conversation({
     models: group || target !== bot ? undefined : models,
     visible: visible && !details.open,
   });
-  const composer = useRef<ComposerHandle>(null);
   const drop = useChatDrop(composer);
   // The log as shown, for what a row asks of it only once it is pressed.
   const pressed = useRef({ items, events: history.events });
@@ -1617,7 +1813,58 @@ export function Conversation({
     },
     [names],
   );
-  const onReply = takesReplies ? answer : undefined;
+  const onReply = takesReplies && taking === null ? answer : undefined;
+  const forking = useRef(false);
+  // While one message is about to be taken back, no other can be, and what is
+  // to go is not to be forked.
+  const branching = useMemo<Branching | undefined>(() => {
+    if (branches === null || takenKey !== null) return undefined;
+    const messageOf = (entry: string) =>
+      names(entry)
+        ? pressed.current.items.find((item) => item.key === entry)
+        : undefined;
+    const start = (kind: "edit" | "rewind", entry: string) => {
+      const message = messageOf(entry);
+      if (message?.type === "user") takeBacks.start(kind, message);
+    };
+    return {
+      forks: (entry) => {
+        const item = messageOf(entry);
+        // A reply still being written cannot be copied, nor any part of it.
+        return (
+          item !== undefined &&
+          !openReplies(pressed.current.items).some(
+            ({ botId, turn }) =>
+              "botId" in item &&
+              item.botId === botId &&
+              item.type !== "user" &&
+              (item.type === "reply"
+                ? item.turn === turn
+                : BigInt(item.key) > turn),
+          )
+        );
+      },
+      onFork: async (entry) => {
+        if (forking.current) return;
+        forking.current = true;
+        try {
+          openFork(await branches.fork(bot.sessionId, BigInt(entry)));
+        } finally {
+          forking.current = false;
+        }
+      },
+      takes: (entry) => {
+        const item = messageOf(entry);
+        return item?.type === "user" && !item.command;
+      },
+      onEdit: (entry) => {
+        start("edit", entry);
+      },
+      onRewind: (entry) => {
+        start("rewind", entry);
+      },
+    };
+  }, [branches, takenKey, names, takeBacks, bot.sessionId]);
   const {
     open: openMessageActions,
     barOf,
@@ -1627,6 +1874,7 @@ export function Conversation({
     urlOf,
     answers: names,
     onReply,
+    branching,
   });
   const onOpenQuote = useCallback(
     (cursor: bigint) => {
@@ -1658,7 +1906,7 @@ export function Conversation({
       if (item === undefined) continue;
       if (
         next === undefined ||
-        breaks.has(next.key) ||
+        parts.has(next.key) ||
         !sameAuthor(item, next, chat)
       ) {
         followed = false;
@@ -1679,11 +1927,14 @@ export function Conversation({
           tools,
           notices,
           day,
-          // A new day starts a new group.
-          start: day !== undefined || !sameAuthor(item, before, chat),
+          // A new day starts a new group, and so does whatever else parts it.
+          start:
+            parts.has(item.key) ||
+            item.key === goneFrom ||
+            !sameAuthor(item, before, chat),
           end:
             after === undefined ||
-            breaks.has(after.key) ||
+            parts.has(after.key) ||
             !sameAuthor(item, after, chat),
           last: closing.has(item.key),
           // A plain reminder only notifies, as most notices do; the others
@@ -1696,10 +1947,35 @@ export function Conversation({
             item.type === "user"
               ? quotes.get(item.replyTo.toString())
               : undefined,
+          dim: goes(item.key)
+            ? "gone"
+            : copied !== null && BigInt(item.key) <= copied
+              ? "copied"
+              : null,
+          forked: item.key === ownStart,
+          goes: item.key === goneFrom,
+          forks: forks.get(item.key),
         };
       }),
     );
-  }, [kept, rows, items, breaks, confirmed, sent, quotes, group, speaker, bot]);
+  }, [
+    kept,
+    rows,
+    items,
+    breaks,
+    parts,
+    confirmed,
+    sent,
+    quotes,
+    group,
+    speaker,
+    bot,
+    goes,
+    goneFrom,
+    copied,
+    ownStart,
+    forks,
+  ]);
   // Older messages, shown without the latest ones, are none of a turn now.
   const faces = useMemo(
     () => kept.faces.of(history.newer ? NO_FACES : facesOf(groups, turns)),
@@ -1909,6 +2185,73 @@ export function Conversation({
       </Button>
     ) : null;
 
+  const [fresh] = useState(() => isFresh(bot.sessionId));
+  useEffect(() => {
+    settleFork(bot.sessionId);
+  }, [bot.sessionId]);
+  // Nothing is left of what had the focus; the log keeps the keyboard's place.
+  const cancelTaking = () => {
+    takeBacks.cancel();
+    focusLog();
+  };
+  const editor =
+    editing && takenMessage?.type === "user" ? (
+      <MessageEditor
+        edit={taking}
+        chat={bot.sessionId}
+        inline={wide}
+        below={goingCount}
+        attachments={takenMessage.images + takenMessage.files > 0}
+        online={online}
+        participants={mentionable}
+        quote={
+          takenMessage.replyTo === 0n || !wide ? undefined : (
+            <ReplyQuote
+              quoted={
+                quotes.get(takenMessage.replyTo.toString()) ?? {
+                  state: "loading",
+                }
+              }
+            />
+          )
+        }
+        footer={
+          wide || models === undefined || ai === undefined ? null : (
+            <div className="relative -mt-1 flex min-h-12 min-w-0 items-center">
+              {chatAi.model}
+            </div>
+          )
+        }
+        visible={visible && !details.open}
+        onRecipient={address}
+        onText={takeBacks.write}
+        onCancel={cancelTaking}
+        onSend={(message, toGuest) => {
+          takeBacks.resend(
+            takenMessage,
+            message,
+            toGuest ? undefined : chatAi.override,
+          );
+        }}
+      />
+    ) : null;
+  const confirmation =
+    taking?.kind === "rewind" && takenMessage?.type === "user" ? (
+      <RewindConfirm
+        rewind={taking}
+        count={goingCount}
+        bot={group ? null : bot.name}
+        sheet={!wide}
+        blocked={uploading || !online}
+        visible={visible && !details.open}
+        onCancel={cancelTaking}
+        onConfirm={() => {
+          takeBacks.rewind(takenMessage);
+        }}
+      />
+    ) : null;
+  // The field is not there while something else is in its place.
+  const replaced = wide ? confirmation !== null : editor !== null;
   const showProfile = (opener: HTMLButtonElement) => {
     opener.focus({ preventScroll: true });
     profiles?.show(bot.id);
@@ -1928,6 +2271,23 @@ export function Conversation({
     aside === undefined
       ? { hint: t("chat.profile.openFor") }
       : { opens: t("chat.profile.open") };
+  const chatMenu = useChatMenu({
+    engine,
+    room,
+    name: bot.name,
+    onAbout:
+      participants !== undefined
+        ? details.show
+        : profiles?.online === true
+          ? () => {
+              profiles.show(bot.id);
+            }
+          : undefined,
+    onFork: openFork,
+  });
+  const pressHint =
+    chatMenu.open === undefined ? profileHint : { opens: t("chat.menu.open") };
+  const aboutOff = chatMenu.open === undefined && !profiles?.online;
   const chat = (
     <section
       ref={paneRef}
@@ -1959,9 +2319,10 @@ export function Conversation({
           {wide ? (
             participants === undefined ? (
               <HeadingPill
-                {...profileHint}
+                {...pressHint}
                 popup
-                disabled={!profiles?.online}
+                menu={chatMenu.open}
+                disabled={aboutOff}
                 onClick={showProfile}
                 onMenu={onBotMenu}
                 avatar={headingAvatar}
@@ -1972,7 +2333,12 @@ export function Conversation({
             ) : (
               <HeadingPill
                 ref={trigger}
-                opens="Chat details"
+                opens={
+                  chatMenu.open === undefined
+                    ? "Chat details"
+                    : t("chat.menu.open")
+                }
+                menu={chatMenu.open}
                 onClick={details.show}
                 avatar={headingAvatar}
                 title={title}
@@ -1983,11 +2349,14 @@ export function Conversation({
           ) : participants === undefined ? (
             <Button
               variant="ghost"
-              aria-haspopup="dialog"
-              disabled={!profiles?.online}
-              onClick={(event) => {
-                showProfile(event.currentTarget);
-              }}
+              aria-haspopup={chatMenu.open === undefined ? "dialog" : "menu"}
+              disabled={aboutOff}
+              onClick={
+                chatMenu.open ??
+                ((event) => {
+                  showProfile(event.currentTarget);
+                })
+              }
               {...menuTrigger(onBotMenu)}
               className="
                 -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
@@ -1996,8 +2365,8 @@ export function Conversation({
                 sm:gap-3
               "
             >
-              {profileHint.hint === undefined ? null : (
-                <span className="sr-only">{profileHint.hint}</span>
+              {pressHint.hint === undefined ? null : (
+                <span className="sr-only">{pressHint.hint}</span>
               )}{" "}
               <HeadingLines
                 avatar={headingAvatar}
@@ -2019,15 +2388,16 @@ export function Conversation({
                 }
                 status={status}
               />{" "}
-              {profileHint.opens === undefined ? null : (
-                <span className="sr-only">{profileHint.opens}</span>
+              {pressHint.opens === undefined ? null : (
+                <span className="sr-only">{pressHint.opens}</span>
               )}
             </Button>
           ) : (
             <Button
               variant="ghost"
               ref={trigger}
-              onClick={details.show}
+              aria-haspopup={chatMenu.open === undefined ? undefined : "menu"}
+              onClick={chatMenu.open ?? details.show}
               className="
                 -mx-1 max-w-full gap-2 rounded-xl px-1 text-left text-foreground
                 cut-background
@@ -2060,7 +2430,11 @@ export function Conversation({
                 }
                 status={status}
               />{" "}
-              <span className="sr-only">Chat details</span>
+              <span className="sr-only">
+                {chatMenu.open === undefined
+                  ? "Chat details"
+                  : t("chat.menu.open")}
+              </span>
             </Button>
           )}
         </h2>
@@ -2068,6 +2442,7 @@ export function Conversation({
       {/* The AI's sign-in portals out; it stays out of the header. */}
       {chatAi.dialogs}
       {botMenu}
+      {chatMenu.overlays}
       {/* The room between the header and the composer, which keeps its full
           height: on a short view, such as a phone with its keyboard open,
           the log gives way, never the message field. */}
@@ -2130,8 +2505,29 @@ export function Conversation({
                 faces={own.some(({ key }) => faces.has(key)) ? faces : NO_FACES}
                 linkedKey={linkedKey}
                 lastSent={watch.lastSent}
+                source={own.some(({ forked }) => forked) ? origin : null}
+                going={
+                  own.some((row) => row.goes) && goingCount !== 0
+                    ? goingCount
+                    : null
+                }
+                editedKey={
+                  editing && own.some(({ item }) => item.key === takenKey)
+                    ? takenKey
+                    : null
+                }
+                editor={
+                  editing &&
+                  wide &&
+                  own.some(({ item }) => item.key === takenKey)
+                    ? editor
+                    : undefined
+                }
               />
             ))}
+            {ownStart === FORKED && origin !== null ? (
+              <ForkDivider source={origin} />
+            ) : null}
             {asks.map((request) => (
               <AskEntry
                 key={askKey(request.request_id)}
@@ -2341,40 +2737,54 @@ export function Conversation({
           nameOf={nameOf}
           visible={visible && !details.open}
         />
-        <Composer
-          key={prefills}
-          ref={composer}
-          engine={engine}
-          bot={bot}
-          name={group ? title : bot.name}
-          participants={mentionable}
-          drafts={drafts}
-          replyTo={replyTo}
-          quoted={quotes.get(replyTo.toString())}
-          onReply={setReply}
-          turn={reply?.turn ?? 0n}
-          replies={replies.length}
-          model={wide ? null : chatAi.model}
-          modelRow={!wide && models !== undefined && ai !== undefined}
-          contextAccounts={
-            !group &&
-            room !== undefined &&
-            !room.archived &&
-            ai !== undefined &&
-            visible &&
-            online
-              ? accounts === undefined
-                ? null
-                : accountLabels
-              : undefined
-          }
-          override={chatAi.override}
-          onRecipient={address}
-          autoFocus={compose}
-          unsent={unsent}
-          visible={visible && !details.open}
-          log={log.scroller}
+        <RewoundNotice
+          rewind={rewound}
+          online={online}
+          onUndo={async (id) => {
+            const problem = await takeBacks.undo(id);
+            if (problem === null) focusLog();
+            return problem;
+          }}
         />
+        {wide ? null : editor}
+        {confirmation}
+        <div className={cn(replaced ? "hidden" : "contents")}>
+          <Composer
+            key={prefills}
+            ref={composer}
+            engine={engine}
+            bot={bot}
+            name={group ? title : bot.name}
+            participants={mentionable}
+            drafts={texts}
+            replyTo={replyTo}
+            quoted={quotes.get(replyTo.toString())}
+            onReply={setReply}
+            turn={reply?.turn ?? 0n}
+            replies={replies.length}
+            model={wide || replaced ? null : chatAi.model}
+            modelRow={!wide && models !== undefined && ai !== undefined}
+            contextAccounts={
+              !group &&
+              room !== undefined &&
+              !room.archived &&
+              ai !== undefined &&
+              visible &&
+              online
+                ? accounts === undefined
+                  ? null
+                  : accountLabels
+                : undefined
+            }
+            override={chatAi.override}
+            onRecipient={editor === null ? address : undefined}
+            autoFocus={compose || (fresh && wide)}
+            unsent={unsent}
+            held={editing ? t("chat.edit.held") : undefined}
+            visible={visible && !details.open && taking === null}
+            log={log.scroller}
+          />
+        </div>
       </FieldDock>
       {drop.over ? <DropOverlay /> : null}
       {overlays}

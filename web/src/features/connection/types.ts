@@ -46,6 +46,26 @@ export interface ChatRoom {
   readonly archived: boolean;
   readonly activity: number;
   readonly lastMessage?: LastMessage | undefined;
+  /** Absent for a chat that is no fork. */
+  readonly fork?: ChatFork | undefined;
+  /**
+   * The chat of a connected app, which can neither be forked nor have
+   * messages taken back. Absent: it is not.
+   */
+  readonly connected?: true | undefined;
+}
+
+/**
+ * Where a forked chat comes from. What was copied is in its `history` alone,
+ * never in `Engine.events`.
+ */
+export interface ChatFork {
+  /** `tree` may no longer have it. */
+  readonly chatId: number;
+  /** Names the message of chat `chatId` after which it goes its own way. */
+  readonly cursor: bigint;
+  /** The last copied event in the fork itself. */
+  readonly end: bigint;
 }
 
 /**
@@ -326,14 +346,51 @@ export interface ChatFile {
 
 /**
  * What goes with a message: the IDs `uploadImage` and `uploadFile` answered,
- * in order, each for one message only, and the same images and files as this
- * page has them, to show and to send again.
+ * or `Branches.rewind` gave back, in order, each for one message only, and
+ * the same images and files as this page has them, to show and to send again.
  */
 export interface Attachments {
   readonly imageIds: readonly string[];
   readonly images: readonly SentImage[];
   readonly fileIds: readonly string[];
   readonly files: readonly SentFile[];
+}
+
+/**
+ * What `Branches.rewind` took back. The images and files of the message at
+ * its cursor wait under these IDs for a few minutes, like uploads of this
+ * device, to go with one more message.
+ */
+export interface Rewound {
+  /** The cursor of its `chat_rewound` event, for `Branches.restore`. */
+  readonly id: bigint;
+  readonly images: readonly { readonly id: string }[];
+  readonly files: readonly (ChatFile & { readonly id: string })[];
+}
+
+/**
+ * Copying chats and taking messages back. Each rejects as `history` does;
+ * with code `conflict` also when a reply is in the way or another device was
+ * quicker.
+ */
+export interface Branches {
+  /**
+   * Copies the chat up to the message at `cursor`, as links name it, or all
+   * of it for 0; resolves to the new chat's ID once `tree` holds it, or could
+   * not be read.
+   */
+  readonly fork: (sessionId: bigint, cursor: bigint) => Promise<bigint>;
+  /**
+   * Takes back the `user` message at `cursor` and all after it, stopping a
+   * reply that runs, which may take seconds. Resolves once `events` tell of
+   * it, unless the connection is lost or slow.
+   */
+  readonly rewind: (sessionId: bigint, cursor: bigint) => Promise<Rewound>;
+  /**
+   * Brings back what rewind `id` took, until something is said in the chat.
+   * Resolves as `rewind` does.
+   */
+  readonly restore: (sessionId: bigint, id: bigint) => Promise<void>;
 }
 
 /**
@@ -428,6 +485,10 @@ export interface Engine {
   /**
    * The newest `ai_delta` pieces may be missing, and are there with whatever
    * else comes next: `live` has them.
+   *
+   * A `chat_rewound` or `chat_restored` event is the first one held of its
+   * chat, but for approvals still pending from before: what came earlier may
+   * not show any more, or show again, and comes from `history`.
    */
   events: readonly Event[];
   /**
@@ -479,6 +540,11 @@ export interface Engine {
     replyTo?: bigint,
   ) => boolean;
   /**
+   * Puts a message that `send` refused in `pending` as failed, so that it is
+   * not lost where its text can go nowhere else. Takes what `send` does.
+   */
+  holdSend?: (...message: Parameters<Engine["send"]>) => void;
+  /**
    * The messages sent from this page that wait for their event, or failed,
    * oldest first. One leaves as `events` get its event, never sooner or
    * later, so it shows exactly once. Absent (fixtures): none.
@@ -516,6 +582,11 @@ export interface Engine {
     sessionId: bigint,
     cursors: readonly bigint[],
   ) => Promise<readonly Quote[]>;
+  /**
+   * Null while the engine, as last connected, knows no forks and takes no
+   * message back. Absent (fixtures): as null.
+   */
+  readonly branches?: Branches | null;
   decide: (approvalId: bigint, approve: boolean) => void;
   /**
    * Asks the engine to stop the AI turn that `ai_started` event `turn`

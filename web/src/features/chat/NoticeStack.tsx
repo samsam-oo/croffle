@@ -8,6 +8,7 @@ import { chatHref, navigate } from "../shell/navigation";
 import { Arrival } from "./Arrival";
 import { Disclosure } from "./Disclosure";
 import { Lane } from "./Lane";
+import { LogItem } from "./LogItem";
 import { PlainText } from "./PlainText";
 import { reveal } from "./text";
 import type { Notice } from "./timeline";
@@ -182,7 +183,7 @@ export function NoticeStack({
     .map((segment) => (segment.hidden ? segment.code : segment.text))
     .join("");
   return (
-    <li
+    <LogItem
       data-slot="notices"
       className={cn(
         `
@@ -274,6 +275,6 @@ export function NoticeStack({
           )}
         </Disclosure>
       </Arrival>
-    </li>
+    </LogItem>
   );
 }

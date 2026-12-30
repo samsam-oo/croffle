@@ -48,7 +48,7 @@ pub(super) struct Question {
     pub(super) mode: Quick,
 }
 
-/// The eligible event at `$1`. Skip display text for keyless Apple push
+/// The eligible event at `$1`, never a copy. Skip display text for keyless Apple push
 /// (`$2` false). As in `DUE`, match the start, trigger and any
 /// gallery by turn, not by adjacency: group members can answer in parallel.
 /// The first question is always visible (conditions can only refer to an
@@ -94,7 +94,7 @@ const SOURCE: &str = "\
             AND i.cursor > t.cursor AND i.cursor < e.cursor AND i.kind = 'assistant_images' \
         ORDER BY i.cursor DESC LIMIT 1 \
     ) i ON true \
-    WHERE e.cursor = $1 AND CASE e.kind \
+    WHERE e.cursor = $1 AND e.origin = 0 AND CASE e.kind \
         WHEN 'approval_requested' THEN e.bot_id > 0 AND a.id IS NOT NULL \
             AND (a.ai_turn IS NULL OR (a.ai_turn = s.ai_turn OR a.ai_turn = ANY (s.parallel_turns)) \
                 AND NOT s.cancel_requested AND s.lease_expires > now()) \

@@ -142,9 +142,10 @@ struct Schedule {
 
 /// The runs `r` that `$which` selects, each as one JSON object
 /// `{"id","at_ms","session_id","cursor","outcome","fault"?,"manual"}`. A
-/// turn's end is the first ending of its bot after it (`events_endings`). A
-/// turn that has none and no longer runs was cut off; the next one in its
-/// chat, or a restart, records that as a failure.
+/// turn's end is the first ending of its bot after it (`events_endings`), also
+/// once both were taken back: the schedule ran all the same, and the end of
+/// another turn is not its own. A turn that has none and no longer runs was
+/// cut off; the next one in its chat, or a restart, records that as a failure.
 macro_rules! runs {
     ($which:literal) => {
         concat!(
@@ -153,9 +154,9 @@ macro_rules! runs {
                  r.session_id, r.cursor, r.manual, o.outcome, \
                  CASE WHEN o.outcome = 'failed' THEN coalesce(e.text, 'unavailable') END AS fault \
              FROM croffle.schedule_runs r \
-             LEFT JOIN croffle.events t ON t.cursor = r.turn \
+             LEFT JOIN croffle.event_records t ON t.cursor = r.turn \
              LEFT JOIN LATERAL ( \
-                 SELECT n.kind, n.text FROM croffle.events n \
+                 SELECT n.kind, n.text FROM croffle.event_records n \
                  WHERE n.session_id = t.session_id AND n.bot_id = t.bot_id \
                    AND n.cursor > t.cursor \
                    AND n.kind IN ('assistant', 'ai_failed', 'ai_cancelled') \

@@ -54,6 +54,7 @@ import {
   POLL_MS,
   PUBLISH_MS,
   RETRY_BASE_MS,
+  TAKEN_BACK_MS,
   type Snapshot,
 } from "./client";
 import { READ_DELAY_MS } from "./reads";
@@ -196,6 +197,7 @@ function ready(
   chatImages = false,
   chatFiles = false,
   chatReplies = false,
+  chatBranches = false,
 ): Payload {
   return {
     case: "ready",
@@ -206,6 +208,7 @@ function ready(
       chatImages,
       chatFiles,
       chatReplies,
+      chatBranches,
     }),
   };
 }
@@ -2170,6 +2173,162 @@ describe("pending messages", () => {
     engine.disconnect();
     expect(state().pending).toEqual([]);
     expect(state().confirmed.size).toBe(0);
+  });
+});
+
+describe("messages taken back", () => {
+  const cursors = (state: () => Snapshot) =>
+    state().events.map(({ cursor }) => Number(cursor));
+  const rewound = (cursor: bigint, text: string) =>
+    event(cursor, "chat_rewound", { text });
+
+  it("drops what it held of that chat alone, but an approval that still waits", async () => {
+    const { state, socket } = await online([
+      event(1n, "approval_requested", { approvalId: 1n }),
+      event(2n, "approval_requested", { approvalId: 2n }),
+      event(3n, "approval_approved", { approvalId: 2n }),
+      event(4n, "user"),
+      event(5n, "user", { sessionId: 2n }),
+      event(6n, "ai_started", { text: "4" }),
+      event(7n, "approval_requested", { approvalId: 3n }),
+      event(8n, "ai_cancelled"),
+    ]);
+    route(
+      "GET",
+      "/api/chat/tree",
+      200,
+      treeReply([
+        chatRow(1, {
+          last_message: {
+            cursor: 1,
+            kind: "user",
+            bot_id: 1,
+            actor_id: 1,
+            created_at_ms: 0,
+            text: "What is left",
+          },
+        }),
+      ]),
+    );
+    socket.receive(rewound(9n, "4:2"));
+    expect(cursors(state)).toEqual([1, 5, 9]);
+    await settle();
+    expect(state().tree?.chats[0]?.lastMessage?.text).toBe("What is left");
+
+    socket.receive(event(10n, "user", { text: "again" }));
+    socket.receive(event(11n, "chat_restored", { text: "9" }));
+    expect(cursors(state)).toEqual([1, 5, 11]);
+  });
+
+  it("takes a message back with what it knows of the log, and waits for the log to tell", async () => {
+    const { engine, state, socket } = await online([
+      event(4n, "user"),
+      event(6n, "user", { sessionId: 2n }),
+    ]);
+    const image = "a".repeat(32);
+    const file = {
+      id: "b".repeat(32),
+      name: "plan.csv",
+      type: "csv",
+      bytes: 12,
+      truncated: false,
+    };
+    const answer = (reply: unknown) => {
+      route("POST", "/api/chat/rewind", 200, JSON.stringify(reply));
+    };
+    const reply = { id: 9, images: [{ id: image }], files: [file] };
+    answer(reply);
+    const done = vi.fn();
+    const rewinding = engine.rewind(1n, 4n).then((result) => {
+      done();
+      return result;
+    });
+    await settle();
+    expect(calls.at(-1)?.body).toBe('{"session_id":1,"cursor":4,"seen":6}');
+    expect(done).not.toHaveBeenCalled();
+    socket.receive(rewound(9n, "4:1"));
+    await expect(rewinding).resolves.toEqual({
+      id: 9n,
+      images: [{ id: image }],
+      files: [file],
+    });
+    expect(cursors(state)).toEqual([6, 9]);
+
+    for (const wrong of [
+      { ...reply, id: 4 },
+      { ...reply, images: [{ id: "short" }] },
+      { ...reply, images: [{ id: file.id }] },
+      { ...reply, files: [{ ...file, type: "exe" }] },
+    ]) {
+      answer(wrong);
+      await expect(engine.rewind(1n, 4n)).rejects.toMatchObject({
+        code: "invalid",
+      });
+    }
+    route("POST", "/api/chat/rewind", 409, '{"error":"conflict"}');
+    await expect(engine.rewind(1n, 4n)).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(state().error).toBeNull();
+  });
+
+  it("does not leave a message sending that was taken back before it was heard of", async () => {
+    const { engine, state, socket } = await online([event(1n, "user")]);
+    engine.send(1n, "lost");
+    engine.send(2n, "elsewhere");
+    socket.receive(rewound(5n, "1:2"));
+    engine.send(1n, "after");
+    socket.receive(event(6n, "user", { actorId: 2n, text: "after" }));
+    await vi.advanceTimersByTimeAsync(TAKEN_BACK_MS);
+    expect(state().pending.map(({ text, state: now }) => [text, now])).toEqual([
+      ["lost", "failed"],
+      ["elsewhere", "sending"],
+    ]);
+  });
+
+  it("opens a fork once the tree holds it, and tells where it comes from", async () => {
+    const { engine, state } = await online([event(4n, "user")]);
+    route("POST", "/api/chat/fork", 200, '{"id":8}');
+    route(
+      "GET",
+      "/api/chat/tree",
+      200,
+      treeReply([
+        chatRow(1, { connected: true }),
+        chatRow(8, { fork: { chat_id: 1, cursor: 4, end: 12 } }),
+      ]),
+    );
+    const forking = engine.fork(1n, 0n);
+    await settle();
+    await expect(forking).resolves.toBe(8n);
+    expect(state().tree?.chats).toMatchObject([
+      { id: 1, connected: true },
+      { id: 8, fork: { chatId: 1, cursor: 4n, end: 12n } },
+    ]);
+
+    route("GET", "/api/chat/tree", 200, treeReply([chatRow(1, { fork: 1 })]));
+    await expect(loadTree(KEY)).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("offers it only for an engine that knows it", async () => {
+    vi.mocked(loadKey).mockResolvedValue(KEY);
+    const { result } = renderHook(useEngine);
+    await act(settle);
+    const socket = latest();
+    act(() => {
+      socket.open();
+      socket.receive(ready(2n, 0n));
+    });
+    expect(result.current.branches).toBeNull();
+    act(() => {
+      socket.end();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(RETRY_BASE_MS));
+    act(() => {
+      latest().open();
+      latest().receive(ready(2n, 0n, false, false, false, false, true));
+    });
+    expect(result.current.branches).not.toBeNull();
   });
 });
 

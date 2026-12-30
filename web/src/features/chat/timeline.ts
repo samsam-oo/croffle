@@ -1115,14 +1115,17 @@ function readLog(
 
   const take = (event: ChatEvent) => {
     // "bot" and "session" events are roster bookkeeping, "ai_screen" tells
-    // the floating screen what to show, and "channel" messages stay on their
-    // platform; none is conversation here.
+    // the floating screen what to show, "channel" messages stay on their
+    // platform, and "chat_rewound" and "chat_restored" tell of messages that
+    // show no longer or again; none is conversation here.
     if (
       event.sessionId !== sessionId ||
       event.kind === "bot" ||
       event.kind === "session" ||
       event.kind === "ai_screen" ||
-      event.kind === "channel"
+      event.kind === "channel" ||
+      event.kind === "chat_rewound" ||
+      event.kind === "chat_restored"
     ) {
       return;
     }

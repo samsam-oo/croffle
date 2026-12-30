@@ -61,10 +61,11 @@ enum Publication {
 
 // A non-null $3 is the explicit request's own lease. Idle work must see
 // an idle session and the bot's consent both before spending and at CAS.
+// Neither touches a provider session that is `stale!`.
 macro_rules! eligible {
     () => {
         concat!(
-            "SELECT s.id, s.bot_id FROM croffle.sessions s WHERE ",
+            "SELECT s.id, s.bot_id, s.rewound FROM croffle.sessions s WHERE ",
             direct_chat!(),
             " AND s.ai_turn IS NULL \
               AND (($3::bigint IS NOT NULL AND s.lease = $3 AND s.lease_expires > now()) \
@@ -150,7 +151,9 @@ impl Work {
              FROM croffle.ai_sessions a JOIN eligible e ON e.id = a.session_id \
              WHERE account_id = $2 AND pending IS NULL AND last_turn IS NOT NULL \
                AND compact_turn IS DISTINCT FROM last_turn \
-               AND ($4::bigint IS NULL OR (last_turn = $4 AND used_tokens IS NOT NULL))"
+               AND ($4::bigint IS NULL OR (last_turn = $4 AND used_tokens IS NOT NULL)) \
+               AND NOT ",
+            stale!("e"),
         ))
         .bind(self.session)
         .bind(self.account)
@@ -287,7 +290,8 @@ impl Work {
                  summary = coalesce($9, summary), through_turn = coalesce($10, through_turn) \
              FROM eligible e WHERE a.session_id = e.id AND account_id = $2 \
                AND last_turn = $4 AND remote = $5 AND pending IS NULL \
-               AND compact_turn IS DISTINCT FROM last_turn"
+               AND compact_turn IS DISTINCT FROM last_turn AND NOT ",
+            stale!("e"),
         ))
         .bind(self.session)
         .bind(self.account)

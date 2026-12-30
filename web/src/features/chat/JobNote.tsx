@@ -5,6 +5,7 @@ import { endText } from "../jobs/JobTime";
 import { useJob } from "../jobs/useJobs";
 import { Arrival } from "./Arrival";
 import { Lane } from "./Lane";
+import { LogItem } from "./LogItem";
 import { exactTime } from "./messageTime";
 import { PlainText } from "./PlainText";
 import type { JobEnd } from "./timeline";
@@ -33,7 +34,7 @@ export function JobNote({
   const known = useJob(job)?.name;
   const shown = name ?? known ?? t("jobs.unnamed", { id: String(job) });
   return (
-    <li
+    <LogItem
       data-slot="job"
       className="
         mt-6 flex gap-2
@@ -88,6 +89,6 @@ export function JobNote({
           className="min-w-4 flex-1 border-t border-border"
         />
       </Arrival>
-    </li>
+    </LogItem>
   );
 }

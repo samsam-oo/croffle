@@ -51,11 +51,13 @@ export type QuickAction = {
 export interface QuickActionsOptions {
   /** A line over the actions, such as when the message was sent. */
   readonly heading?: string | undefined;
+  /** Room between a menu button and the menu under it, in px; else none. */
+  readonly gap?: number | undefined;
   /** Called once the menu that opened is closed, whichever way. */
   readonly onClose?: (() => void) | undefined;
 }
 
-interface Session extends QuickActionsOptions {
+interface Session extends Omit<QuickActionsOptions, "gap"> {
   readonly actions: readonly QuickAction[];
   /** Gets the focus back from the menu. */
   readonly trigger: HTMLElement;
@@ -595,7 +597,7 @@ export function useQuickActions(): {
     (
       event: MenuEvent,
       getActions: (beside: boolean) => readonly QuickAction[],
-      { heading, onClose }: QuickActionsOptions = {},
+      { heading, gap = 0, onClose }: QuickActionsOptions = {},
     ) => {
       const trigger = event.currentTarget;
       const { nativeEvent } = event;
@@ -651,9 +653,10 @@ export function useQuickActions(): {
       }
       let opened = false;
       if (event.type === "click") {
+        const { left, right, top, bottom } = trigger.getBoundingClientRect();
         // A click from Enter or Space has no pointer position (detail 0).
         opened = offer(
-          trigger.getBoundingClientRect(),
+          { left, right, top: top - gap, bottom: bottom + gap },
           event.detail === 0 ? "keyboard" : "pointer",
         );
       } else if (fieldAt(target) !== null) {

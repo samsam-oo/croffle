@@ -25,6 +25,7 @@ import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import { haptic } from "../../ios";
 import type {
   Bot,
+  Branches,
   ChatEvent,
   ChatRoom,
   ChatTree,
@@ -169,6 +170,7 @@ function show(
     ComponentProps<typeof Roster>,
     "shared" | "navigationBar" | "optionsBar"
   > = {},
+  branches: Branches | null = null,
 ) {
   const onSelect = vi.fn();
   const onNewChat = vi.fn();
@@ -201,6 +203,7 @@ function show(
       refresh,
       tree: now,
       changeTree,
+      branches,
     };
     return (
       <Roster
@@ -275,6 +278,89 @@ describe("a question that waits", () => {
 
     await user.click(work());
     expect(row(/^Work/u)).toHaveAccessibleName(/Needs your answer/u);
+  });
+});
+
+describe("forks", () => {
+  const forked: ChatTree = {
+    ...tree,
+    chats: [
+      ...tree.chats.map((each) =>
+        each.id === 31 ? { ...each, connected: true as const } : each,
+      ),
+      chat(50, "Trip by train", {
+        botId: 2,
+        fork: { chatId: 41, cursor: 1n, end: 2n },
+      }),
+    ],
+    order: [{ kind: "chat", id: 50 }, ...(tree.order ?? [])],
+  };
+
+  it("stand under their source, also as it moves, and say what they are", async () => {
+    const user = userEvent.setup();
+    const changeTree = vi.fn<ChangeTree>(() => Promise.resolve(1));
+    show(changeTree, forked);
+    expect(keysOf("Open chats")).toEqual([
+      "c:30",
+      "f:5",
+      "c:40",
+      "c:41",
+      "c:50",
+    ]);
+    expect(row(/^Trip by train/u)).toHaveAccessibleName(
+      /^Trip by train,\s*Fork,\s*Ada$/u,
+    );
+    // Its own place is under its source, whose next neighbor is the folder.
+    row(/^Trip by train/u).focus();
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(changeTree).not.toHaveBeenCalled();
+    trip().focus();
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(changeTree).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 41, target_kind: "folder", target_id: 5 }),
+    );
+  });
+
+  it("are made from a row's menu and open, but not of a connected app's chat", async () => {
+    const user = userEvent.setup();
+    const fork = vi.fn<Branches["fork"]>(() => Promise.resolve(60n));
+    const { onSelect } = show(
+      undefined,
+      forked,
+      bots,
+      [],
+      new Map(),
+      {},
+      { fork, rewind: vi.fn(), restore: vi.fn() },
+    );
+    const items = (menu: Awaited<ReturnType<typeof menuOf>>) =>
+      menu.getAllByRole("menuitem").map(({ textContent }) => textContent);
+    expect(items(await menuOf(user, "Launch plan"))).toEqual([
+      "Open chat",
+      "Rename",
+      "Unpin",
+      "Archive",
+    ]);
+    await user.keyboard("{Escape}");
+    const menu = await menuOf(user, "Trip");
+    expect(items(menu)).toEqual([
+      "Open chat",
+      "Rename",
+      "Fork this chat",
+      "Pin",
+      "Archive",
+    ]);
+    await user.click(menu.getByRole("menuitem", { name: "Fork this chat" }));
+    expect(fork).toHaveBeenCalledExactlyOnceWith(41n, 0n);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(60, false);
+
+    fork.mockRejectedValueOnce(new RequestError(429, "limited"));
+    await user.click(
+      (await menuOf(user, "Trip")).getByRole("menuitem", {
+        name: "Fork this chat",
+      }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Too many/u);
   });
 });
 

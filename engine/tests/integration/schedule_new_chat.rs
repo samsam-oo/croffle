@@ -302,7 +302,7 @@ async fn a_failed_start_leaves_no_chat_and_loses_nothing() {
     sqlx::raw_sql(
         "CREATE FUNCTION croffle.refuse() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'refused'; END $$; \
-         CREATE TRIGGER refuse BEFORE INSERT ON croffle.events FOR EACH ROW \
+         CREATE TRIGGER refuse BEFORE INSERT ON croffle.event_records FOR EACH ROW \
              WHEN (NEW.kind = 'ai_started') EXECUTE FUNCTION croffle.refuse();",
     )
     .execute(&env.pool)
@@ -316,7 +316,7 @@ async fn a_failed_start_leaves_no_chat_and_loses_nothing() {
         (due, before),
         "nothing changed"
     );
-    sqlx::query("DROP TRIGGER refuse ON croffle.events")
+    sqlx::query("DROP TRIGGER refuse ON croffle.event_records")
         .execute(&env.pool)
         .await
         .expect("allow turns");

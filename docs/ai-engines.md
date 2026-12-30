@@ -211,6 +211,16 @@ the sign-in prompt is unverified until the
   the ID under which [`/history`](documents.md#agent-tool-history) reads the
   rest. It also comes after a fallback, in a message that steers a running
   reply, and for every bot that answers. Not tried with a real CLI.
+- **Edited, taken back and forked chats.** After the user edits a message or
+  takes messages back
+  ([ADR 0365](adr/0365-edit-and-take-back-messages.md), proposed), the CLI
+  session that saw them is not resumed. The next turn starts a new one with the
+  messages that are left, as after a lost session: up to about 48 KiB, newest
+  first. That writes the prompt cache anew. If the user undoes it before the
+  next turn, the old session goes on. A forked chat
+  ([ADR 0364](adr/0364-fork-a-chat.md), proposed) starts the same way with the
+  copied messages, and its original keeps its session. Neither CLI's own way to
+  fork or go back is used. Not tried with a real CLI.
 - **Image generation.** Codex can create and edit images itself. This is on
   in every turn of a chat or channel, whatever started it (proposed
   [ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md) and

@@ -80,13 +80,13 @@ macro_rules! reply {
 /// SQL table of at most one row (`cursor`, `actor_id`, `created_at_ms`): the
 /// newest `reply!` of the bot `$bot`, the one an idle review must name. While
 /// the boolean `$memory` holds, Discord answers that the connection's rules
-/// kept from MEMORY do not count.
+/// kept from MEMORY do not count. Neither do copies in a forked chat.
 macro_rules! newest {
     ($bot:literal, $memory:literal) => {
         concat!(
             "(SELECT r.* FROM (\
                  (SELECT e.cursor, e.actor_id, e.created_at_ms FROM croffle.events e \
-                  WHERE e.kind = 'assistant' AND e.bot_id = ",
+                  WHERE e.kind = 'assistant' AND e.origin = 0 AND e.bot_id = ",
             $bot,
             " AND ",
             direct!("e"),

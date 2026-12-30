@@ -125,6 +125,7 @@ function history(change: Partial<chatHistory.ChatHistoryWindow>) {
     loadOlder: vi.fn(),
     loadNewer: vi.fn(),
     jumpToLatest: vi.fn(),
+    revision: 0n,
     ...fake.current,
     ...change,
   };

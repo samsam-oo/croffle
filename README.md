@@ -1694,6 +1694,24 @@ the original, however old. The bot is told which message you mean and gets the
 start of it, so that text goes to its AI vendor again. In a group a reply still
 goes to the bots you mention, or to the lead.
 
+**Edit a message** you sent to a bot (proposed
+[ADR 0365](docs/adr/0365-edit-and-take-back-messages.md)) with "Edit". What came
+after it is dimmed, and goes when you send the new text; the bot answers again.
+**Go back to before a message** with "Go back to here", under "More" or in its
+menu. After you confirm, it and everything after it go, and its text is back in
+the message field. "Undo" brings them back until something new is said. A reply
+that still runs is stopped first. Only the conversation goes back: files the bot
+changed and messages it sent stay as they are, and what you took back is hidden,
+[not deleted](docs/security.md#forked-chats-and-messages-taken-back).
+
+**Fork a chat** (proposed [ADR 0364](docs/adr/0364-fork-a-chat.md)) to try
+another direction. "Fork from here" on a message copies the chat up to it, and
+"Fork this chat", in the menu under the chat's name, all of it. The new chat
+stands below the original in the list. The copied part is dimmed, and the line
+after it leads back. The bot goes on from the copied messages; of a long chat it
+gets the latest part and can look up the rest. Chats of connected apps and
+friends' rooms have neither.
+
 **When a message was sent** stands small under the last one in a row (proposed
 [ADR 0363](docs/adr/0363-when-messages-were-sent.md)). Point at it for the date
 and seconds; on a touch screen they are at the top of the message's menu.

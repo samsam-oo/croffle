@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { MAX_TITLE_CHARS } from "../connection";
 import { RequestError } from "../connection/http";
 
@@ -56,6 +57,25 @@ export function organizeProblem(error: unknown): string {
     }
   }
   return changeProblem(error);
+}
+
+/** A short reason why a chat was not forked. */
+export function forkProblem(error: unknown): string {
+  if (error instanceof RequestError) {
+    switch (error.status) {
+      case 400:
+      case 404:
+        return t("roster.fork.refused");
+      case 401:
+      case 403:
+        return t("roster.fork.denied");
+      case 409:
+        return t("roster.fork.busy");
+      case 429:
+        return t("roster.fork.limited");
+    }
+  }
+  return t("roster.fork.failed");
 }
 
 /** A short reason why an Organize was not undone. */

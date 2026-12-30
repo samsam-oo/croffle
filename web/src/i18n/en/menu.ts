@@ -32,6 +32,7 @@ export default {
   "menu.copyMessageLink": "Copy message link",
   "menu.openChat": "Open chat",
   "menu.rename": "Rename",
+  "menu.forkChat": "Fork this chat",
   "menu.pin": "Pin",
   "menu.unpin": "Unpin",
   "menu.archive": "Archive",

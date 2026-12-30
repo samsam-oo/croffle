@@ -123,6 +123,27 @@ describe("JobStore", () => {
     expect(known(store)).toEqual(["1 stopping"]);
   });
 
+  it("follows commands on when messages are taken back", async () => {
+    const store = new JobStore("key");
+    store.connect();
+    await answer(ALL, 10, listed(1), listed(3));
+    store.take([told(11, 2, "running")], 0);
+    // The chat's events went, with those never taken here: 1 ended, 4 began.
+    const rewound = create(EventSchema, {
+      cursor: 14n,
+      kind: "chat_rewound",
+      sessionId: CHAT,
+      text: "9:2",
+    });
+    store.take([rewound], 0);
+    expect(known(store)).toEqual(["1 running", "2 running", "3 running"]);
+    // One answer from before that is not the last word.
+    await answer(ALL, 13, listed(1), listed(2), listed(3));
+    await answer(ALL, 14, listed(2), listed(3), listed(4));
+    expect(known(store)).toEqual(["2 running", "3 running", "4 running"]);
+    expect(asked).toEqual([]);
+  });
+
   it("asks once more for a command whose event has no name", async () => {
     const store = new JobStore("key");
     store.open(CHAT);

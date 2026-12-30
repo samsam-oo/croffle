@@ -38,8 +38,12 @@
 //!   of `/api/people`, excluding closed rooms and private worker copies.
 //!   A room at the root omits `folder_id`; `rooms` is absent when empty.
 //!   `activity` is the cursor of the chat's newest
-//!   event other than its creation, notices, and channel messages, or 0, so
-//!   an unused primary chat has 0.
+//!   event other than its creation, notices, channel messages, and taking
+//!   messages back, or 0, so an unused primary chat has 0. `connected`, only
+//!   there when true, marks the chat of a connected app, and `fork`
+//!   `{"chat_id":n,"cursor":n,"end":n}` a forked chat (module `fork`): the
+//!   chat it was copied from, the message there after which it goes its own
+//!   way, and the last copied event in it.
 //!   `last_message` is the newest message of the user or a bot, its `text`
 //!   the start of it on one line, at most 120 characters, of a reply that
 //!   steps split the start of its last message (module `latest`);
@@ -97,6 +101,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use croffle_proto::v1;
 use serde::{Deserialize, Deserializer, Serialize};
+use sqlx::types::Json;
 use sqlx::{PgExecutor, Postgres, Transaction};
 
 use crate::ai::catalog::invisible;
@@ -115,7 +120,7 @@ macro_rules! activity {
     () => {
         "coalesce((SELECT max(e.cursor) FROM croffle.events e WHERE e.session_id = s.id \
          AND e.kind NOT IN ('bot', 'session', 'chat_tree', 'channel', \
-             'notice', 'notice_sent', 'job_state')), 0)"
+             'notice', 'notice_sent', 'job_state', 'chat_rewound', 'chat_restored')), 0)"
     };
 }
 pub(crate) use activity;
@@ -167,7 +172,11 @@ const CHATS: &str = concat!(
     displayed_title!(),
     " AS title, s.folder_id, s.pinned, s.archived, ",
     activity!(),
-    " AS activity FROM croffle.sessions s WHERE NOT s.channel_only ORDER BY s.id",
+    " AS activity, s.connected_app OR EXISTS ( \
+            SELECT 1 FROM croffle.connect_grants g WHERE g.session_id = s.id) AS connected, \
+         CASE WHEN s.fork_of IS NOT NULL THEN jsonb_build_object( \
+             'chat_id', s.fork_of, 'cursor', s.fork_at, 'end', s.fork_end) END AS fork \
+     FROM croffle.sessions s WHERE NOT s.channel_only ORDER BY s.id",
 );
 
 const FOLDERS: &str = "SELECT id, title, archived, parent_id FROM croffle.chat_folders ORDER BY id";
@@ -233,9 +242,23 @@ struct Chat {
     pinned: bool,
     archived: bool,
     activity: i64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fork: Option<Json<Fork>>,
     #[sqlx(skip)]
     #[serde(skip_serializing_if = "Option::is_none")]
     last_message: Option<latest::Message>,
+}
+
+/// Where a forked chat comes from.
+#[derive(Serialize, Deserialize)]
+struct Fork {
+    chat_id: i64,
+    /// The message there after which it goes its own way.
+    cursor: i64,
+    /// The last event copied into it.
+    end: i64,
 }
 
 /// An ID is unique only within its kind.
@@ -621,6 +644,43 @@ pub(super) async fn scheduled_chat(
             .await?;
     }
     events::append_in(tx, device, notice()).await?;
+    Ok(chat)
+}
+
+/// Opens the chat for a fork of chat `source`, with the same bots, notes and
+/// title, right after it in the order and in the same folder, or at the root
+/// when that one or a folder around it is archived. A primary chat goes by its
+/// bot's name, so its fork is named by its first message. The caller holds
+/// [`lock`], stores the `chat_tree` event, commits and notifies.
+pub(super) async fn forked_chat(
+    tx: &mut Transaction<'_, Postgres>,
+    source: i64,
+) -> Result<i64, Fault> {
+    let (bot, members, folder, title): (i64, Vec<i64>, Option<i64>, String) = sqlx::query_as(
+        "SELECT s.bot_id, s.members, CASE WHEN NOT EXISTS ( \
+             SELECT 1 FROM croffle.archived_chat_folders f WHERE f.id = s.folder_id \
+         ) THEN s.folder_id END, CASE WHEN s.is_primary THEN $2 ELSE s.title END \
+         FROM croffle.sessions s WHERE s.id = $1",
+    )
+    .bind(source)
+    .bind(NEW_CHAT)
+    .fetch_one(&mut **tx)
+    .await?;
+    let chat = create_chat(tx, bot, &members, &title, folder).await?;
+    sqlx::query(
+        "UPDATE croffle.sessions f SET notes = s.notes, notes_version = s.notes_version \
+         FROM croffle.sessions s WHERE f.id = $1 AND s.id = $2",
+    )
+    .bind(chat)
+    .bind(source)
+    .execute(&mut **tx)
+    .await?;
+    // So that it is found there wherever it does not stand under its source.
+    let [fork, source] = [chat, source].map(|id| Entry {
+        kind: Item::Chat,
+        id,
+    });
+    reorder(tx, fork, source, true).await?;
     Ok(chat)
 }
 

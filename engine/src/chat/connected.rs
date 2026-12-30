@@ -163,7 +163,7 @@ async fn answer(
             (output, None)
         }
         // A connection's messages never steer.
-        Answered::Steered => return Err(Fault::Invalid),
+        Answered::Steered | Answered::Withdrawn => return Err(Fault::Invalid),
     };
     Ok(ConnectedReply {
         id,

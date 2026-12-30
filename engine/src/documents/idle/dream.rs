@@ -14,7 +14,7 @@ use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::time::{self, Instant, MissedTickBehavior};
 
-use super::{Actor, CLAIM, MAX_ATTEMPTS, RETRY, authorize, consolidate, newest, topics};
+use super::{Actor, CLAIM, MAX_ATTEMPTS, RETRY, authorize, consolidate, newest, shown, topics};
 use crate::Fault;
 use crate::ai::Ai;
 use crate::ai::ledger::Kind;
@@ -259,7 +259,8 @@ fn fit(
 }
 
 /// Authorization locks the bot's direct sessions. Recheck leases and also
-/// chats other than the newest: any one could now have private chat notes.
+/// chats other than the newest: any one could now have private chat notes, or
+/// have had a turn taken back.
 async fn check(
     pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
@@ -282,7 +283,8 @@ async fn check(
     .bind(sessions)
     .fetch_one(&mut **tx)
     .await?;
-    if blocked {
+    let sources: Vec<_> = turns.iter().map(|t| t.source).collect();
+    if blocked || !shown(&mut **tx, &sources).await? {
         Err(Fault::Conflict)
     } else {
         Ok(())

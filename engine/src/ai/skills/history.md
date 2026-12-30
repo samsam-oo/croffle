@@ -4,6 +4,11 @@
 matching words, not meaning: every user message, even when its reply
 failed, and only finished replies.
 
+The user can take messages back. What is not here any more was taken back:
+don't bring it up again, but files changed and messages sent back then stay as
+they are. A forked chat starts with copies of the other chat's messages, under
+ids of their own.
+
 - `{"op":"search","q":"<words>"}` finds messages holding every word
   (case-insensitive, so Korean stems match), newest first, as `results` with
   `id`, `role`, and `snippet`. For older results, search again with the

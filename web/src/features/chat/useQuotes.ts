@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { useT } from "../../i18n";
 import type { ChatEvent, Engine } from "../connection";
@@ -26,6 +32,7 @@ export function useQuotes({
   events,
   draft,
   visible,
+  revision,
   nameOf,
   participants,
   mentionable,
@@ -37,6 +44,8 @@ export function useQuotes({
   /** The cursor of the message the draft answers, or 0. */
   readonly draft: bigint;
   readonly visible: boolean;
+  /** Changes when messages were taken back, or came back. */
+  readonly revision: bigint;
   readonly nameOf: (botId: bigint) => string;
   /** Whom the bots' messages can mention. */
   readonly participants: readonly Participant[] | undefined;
@@ -50,6 +59,19 @@ export function useQuotes({
     setHeld({ scope, quotes: new Quotes() });
   }
   const { quotes } = held;
+  // What was known then may show no longer.
+  const told = useRef({ quotes, sessionId, revision });
+  useEffect(() => {
+    const last = told.current;
+    told.current = { quotes, sessionId, revision };
+    if (
+      last.quotes === quotes &&
+      last.sessionId === sessionId &&
+      last.revision !== revision
+    ) {
+      quotes.forget(sessionId);
+    }
+  }, [quotes, sessionId, revision]);
   const known = useSyncExternalStore(quotes.subscribe, () =>
     quotes.of(sessionId),
   );

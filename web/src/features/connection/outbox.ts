@@ -130,9 +130,9 @@ export class Outbox {
     imageCount: number,
     files: readonly SentFile[],
     replyTo: bigint,
-  ): void {
+  ): Outgoing {
     this.#lastId += 1n;
-    this.#sends.push({
+    const sent: Outgoing = {
       id: this.#lastId,
       sessionId,
       // As its event brings it back, without what UTF-8 cannot carry.
@@ -147,8 +147,10 @@ export class Outbox {
       problem: null,
       live: true,
       cursor: null,
-    });
+    };
+    this.#sends.push(sent);
     this.#shown = null;
+    return sent;
   }
 
   /** Takes a failed message up again; null when there is none. */
@@ -299,6 +301,46 @@ export class Outbox {
         this.fail(sent, problem);
       }
     }
+  }
+
+  /**
+   * Messages of a chat were taken back at `cursor`. Those stored before can
+   * no longer fail. Returns the ones still on their way: one the engine
+   * stored and took back before this device read of it gets no event any
+   * more, which nothing tells apart from one it has yet to store.
+   */
+  rewound(sessionId: bigint, cursor: bigint): readonly Outgoing[] {
+    this.#finish(
+      (sent) =>
+        sent.sessionId === sessionId &&
+        sent.cursor !== null &&
+        sent.cursor < cursor,
+    );
+    return this.#sends.filter(
+      (sent) =>
+        sent.sessionId === sessionId &&
+        sent.state === "sending" &&
+        sent.cursor === null,
+    );
+  }
+
+  /**
+   * Gives up on those of `sends` that are still on their way since; whether
+   * there was one. A late event still finds its message (`store`).
+   */
+  expire(
+    sends: readonly { readonly sent: Outgoing; readonly sentAtMs: number }[],
+    problem: string,
+  ): boolean {
+    const lost = sends.filter(
+      ({ sent, sentAtMs }) =>
+        sent.state === "sending" &&
+        sent.cursor === null &&
+        sent.sentAtMs === sentAtMs &&
+        this.#sends.includes(sent),
+    );
+    for (const { sent } of lost) this.fail(sent, problem);
+    return lost.length > 0;
   }
 
   /** The log starts over: the cursors known so far mean nothing in it. */

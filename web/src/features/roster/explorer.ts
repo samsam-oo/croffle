@@ -165,8 +165,19 @@ export interface Explorer {
   readonly rooms: ReadonlyMap<number, SharedThread>;
   /** What an item shown here is called, else null. */
   readonly titleOf: (item: ChatRoot) => string | null;
-  /** The items of a section in the shared order. */
+  /**
+   * The items of a section in the shared order, but for forks (`headOf`),
+   * which follow their source.
+   */
   readonly items: (section: Section) => readonly ChatRoot[];
+  /** Those of `items` that have a place of their own: all but such forks. */
+  readonly places: (section: Section) => readonly ChatRoot[];
+  /**
+   * The item that `item` stands under and moves with: for a fork in the same
+   * section as its source, the first of that family. `item` itself for all
+   * others.
+   */
+  readonly headOf: (item: ChatRoot) => ChatRoot;
   /** Where an item shows; null when it does not. */
   readonly sectionOf: (item: ChatRoot) => Section | null;
   /** Checks depth and cycles against the full tree, including hidden children. */
@@ -179,7 +190,9 @@ const NONE: readonly ChatRoot[] = [];
 
 /**
  * Archived items and untouched primary chats are left out. Items follow the
- * tree's order; those it misses come first, newest first.
+ * tree's order; those it misses come first, newest first. A fork whose source
+ * shows in the same section stands right under it, the newest first, and its
+ * own forks under that one, wherever the order has them.
  */
 export function explore(
   tree: ChatTree,
@@ -267,6 +280,45 @@ export function explore(
       busy.set(id, state);
     }
   }
+  // A source is always older, so no family leads back to itself.
+  const forks = new Map<number, ChatRoom[]>();
+  const heads = new Map<number, ChatRoot>();
+  const forked = Array.from(chats.values())
+    .filter(({ fork }) => fork !== undefined)
+    .sort((a, b) => a.id - b.id);
+  for (const chat of forked) {
+    const from = chat.fork?.chatId;
+    if (from === undefined || from >= chat.id) continue;
+    const source: ChatRoot = { kind: "chat", id: from };
+    const section = sectionOf(source);
+    if (
+      section === null ||
+      section !== sectionOf({ kind: "chat", id: chat.id })
+    ) {
+      continue;
+    }
+    heads.set(chat.id, heads.get(from) ?? source);
+    const siblings = forks.get(from);
+    if (siblings === undefined) forks.set(from, [chat]);
+    else siblings.unshift(chat);
+  }
+  let grouped: Map<Section, readonly ChatRoot[]> | undefined;
+  if (heads.size > 0) {
+    const family = (item: ChatRoot): readonly ChatRoot[] => [
+      item,
+      ...(item.kind === "chat" ? (forks.get(item.id) ?? []) : []).flatMap(
+        ({ id }) => family({ kind: "chat", id }),
+      ),
+    ];
+    grouped = new Map();
+    for (const [section, items] of sections) {
+      const own = items.filter(
+        ({ kind, id }) => kind !== "chat" || !heads.has(id),
+      );
+      sections.set(section, own);
+      grouped.set(section, own.flatMap(family));
+    }
+  }
   const names = new Map(bots.map((bot) => [bot.id, bot.name]));
   return {
     folders,
@@ -278,7 +330,10 @@ export function explore(
       const chat = chats.get(id);
       return chat === undefined ? null : chatTitle(chat, names);
     },
-    items: (section) => sections.get(section) ?? NONE,
+    items: (section) => (grouped ?? sections).get(section) ?? NONE,
+    places: (section) => sections.get(section) ?? NONE,
+    headOf: (item) =>
+      (item.kind === "chat" ? heads.get(item.id) : undefined) ?? item,
     sectionOf,
     canMoveFolder: (id, parentId) => canMoveFolder(tree.folders, id, parentId),
     busy,
@@ -403,23 +458,59 @@ export interface Landing {
 }
 
 /**
+ * The place that `after` or before `item` stands for: nothing comes between a
+ * chat and its forks, so beside one of those is below all of them, as below
+ * their source is.
+ */
+function besideFamily(
+  explorer: Explorer,
+  item: ChatRoot,
+  after: boolean,
+): { readonly head: ChatRoot; readonly after: boolean } {
+  const head = explorer.headOf(item);
+  return { head, after: after || !sameItem(head, item) };
+}
+
+/** The row at whose end or start an item dropped beside `item` lands. */
+export function landingRow(
+  explorer: Explorer,
+  item: ChatRoot,
+  after: boolean,
+): { readonly item: ChatRoot; readonly after: boolean } {
+  const { head, after: below } = besideFamily(explorer, item, after);
+  const section = explorer.sectionOf(item);
+  if (!below || section === null) return { item, after };
+  const last = explorer
+    .items(section)
+    .findLast((each) => sameItem(explorer.headOf(each), head));
+  return { item: last ?? item, after: true };
+}
+
+/**
  * The changes that land `item` as asked, to apply one after another: it is
  * pinned or unpinned and changes folder as its new section needs, then
  * takes its place there. Empty when it is there already or may not go
- * there. Only chats may be pinned. The engine checks again.
+ * there, as a fork under its source, whose place it shares. Only chats may be
+ * pinned. The engine checks again.
  */
 export function landingChanges(
   explorer: Explorer,
   item: ChatRoot,
-  { section, beside, after }: Landing,
+  landing: Landing,
 ): readonly TreeChange[] {
+  const { section } = landing;
+  const { head: beside, after } =
+    landing.beside === null
+      ? { head: null, after: landing.after }
+      : besideFamily(explorer, landing.beside, landing.after);
   const from = explorer.sectionOf(item);
   if (
     from === null ||
     (item.kind !== "chat" && section === "pinned") ||
     (typeof section === "number" && !explorer.folders.has(section)) ||
     (beside !== null &&
-      (sameItem(beside, item) || explorer.sectionOf(beside) !== section))
+      (sameItem(beside, item) || explorer.sectionOf(beside) !== section)) ||
+    (from === section && !sameItem(explorer.headOf(item), item))
   ) {
     return [];
   }
@@ -455,7 +546,7 @@ export function landingChanges(
   }
   if (beside !== null) {
     if (from === section) {
-      const items = explorer.items(section);
+      const items = explorer.places(section);
       const at = items.findIndex((each) => sameItem(each, item));
       const neighbor = items[at + (after ? -1 : 1)];
       if (neighbor !== undefined && sameItem(neighbor, beside)) return [];

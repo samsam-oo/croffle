@@ -306,15 +306,17 @@ impl Shelf {
             .collect::<BTreeSet<i64>>()
             .into_iter()
             .collect();
+        // A note stays one of the review's when its source was taken back,
+        // but nothing new may cite that.
         let rows: Vec<(i64, bool, Option<String>)> = sqlx::query_as(concat!(
-            "SELECT e.cursor, ",
+            "SELECT s.event_cursor, coalesce(",
             reply!("e"),
-            ", dt.sender FROM ( \
+            ", false), dt.sender FROM ( \
                  SELECT event_cursor FROM croffle.document_sources \
                  WHERE document_id = $1 AND event_cursor = ANY($2) \
                  UNION SELECT unnest($3::bigint[])) s \
-             JOIN croffle.events e ON e.cursor = s.event_cursor \
-             LEFT JOIN croffle.discord_turns dt ON dt.reply_cursor = e.cursor",
+             LEFT JOIN croffle.events e ON e.cursor = s.event_cursor \
+             LEFT JOIN croffle.discord_turns dt ON dt.reply_cursor = s.event_cursor",
         ))
         .bind(id)
         .bind(&cited)

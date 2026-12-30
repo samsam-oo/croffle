@@ -41,6 +41,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use crate::fakes::{Fakes, TOKEN_A, TOKEN_B, tag};
 use crate::support::{self, TestDb, TestServer};
 
+mod branches;
 mod files;
 mod replies;
 

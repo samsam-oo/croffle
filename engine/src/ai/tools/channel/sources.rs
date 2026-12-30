@@ -7,7 +7,7 @@ use url::Url;
 
 use super::super::{Context, Focus, images};
 use crate::channels::platform::{File, MAX_BYTES};
-use crate::images::Picture;
+use crate::images::{Picture, original};
 use crate::mcp::transport;
 use crate::{Fault, guard, risk};
 
@@ -333,7 +333,7 @@ async fn download_with_client(client: &reqwest::Client, url: Url) -> Result<Vec<
 }
 
 async fn chat_image(context: &Context<'_>, event: i64, index: usize) -> Result<Vec<u8>, Fault> {
-    let row: Option<(i64, Vec<u8>)> = sqlx::query_as(
+    let row: Option<(i64, Vec<u8>)> = sqlx::query_as(concat!(
         "WITH turn_input AS (\
              SELECT CASE WHEN t.text ~ '^[0-9]+$' THEN t.text::bigint ELSE (\
                  SELECT max(u.cursor) FROM croffle.events u \
@@ -342,7 +342,7 @@ async fn chat_image(context: &Context<'_>, event: i64, index: usize) -> Result<V
              FROM croffle.events t WHERE t.cursor = $3 AND t.session_id = $2 \
                AND t.bot_id = $1 AND t.kind = 'ai_started'\
          ), allowed_event AS (\
-             SELECT e.cursor FROM croffle.events e, turn_input u \
+             SELECT e.cursor, e.origin FROM croffle.events e, turn_input u \
              WHERE e.session_id = $2 AND e.bot_id = $1 AND e.image_count > 0 AND (\
                  (e.kind = 'user' AND (($4 = 0 AND e.cursor = u.cursor) OR \
                  ($4 <> 0 AND e.cursor <= u.cursor AND e.cursor = $4))) OR \
@@ -353,8 +353,10 @@ async fn chat_image(context: &Context<'_>, event: i64, index: usize) -> Result<V
                  ))\
              )\
          ) SELECT i.position::bigint, i.data FROM croffle.chat_images i \
-           JOIN allowed_event e ON e.cursor = i.event_cursor WHERE i.position = $5 AND ($4 = 0 OR e.cursor = $4)",
-    )
+           JOIN allowed_event e ON i.event_cursor = ",
+        original!("e"),
+        " WHERE i.position = $5 AND ($4 = 0 OR e.cursor = $4)",
+    ))
     .bind(context.bot)
     .bind(context.session)
     .bind(context.turn)

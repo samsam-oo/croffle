@@ -506,6 +506,7 @@ async fn malformed_frames_end_the_connection() {
                 chat_images: true,
                 chat_files: true,
                 chat_replies: true,
+                chat_branches: true,
             }))
             .into(),
         ),

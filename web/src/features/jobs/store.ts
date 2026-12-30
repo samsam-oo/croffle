@@ -49,6 +49,12 @@ export class JobStore {
   #taken = 0n;
   /** Newest answer about what runs in all chats. */
   #listed = -1n;
+  /**
+   * When a chat last lost its older events (`chat_rewound`). What they told of
+   * commands, which go on, may never have come here: only an answer from
+   * later does.
+   */
+  #rewritten = -1n;
   /** Ends with the connection. */
   #connection: AbortController | null = null;
   /** Whether that connection answered what runs. */
@@ -112,6 +118,7 @@ export class JobStore {
       this.#log = log;
       this.#taken = 0n;
       this.#listed = -1n;
+      this.#rewritten = -1n;
       this.#jobs.clear();
       this.#chats.clear();
       this.#sought.clear();
@@ -119,7 +126,15 @@ export class JobStore {
     const from =
       events.findLastIndex(({ cursor }) => cursor <= this.#taken) + 1;
     for (const event of events.slice(from)) {
-      if (event.kind === "job_state") this.#hear(event);
+      if (event.kind === "job_state") {
+        this.#hear(event);
+      } else if (
+        (event.kind === "chat_rewound" || event.kind === "chat_restored") &&
+        event.cursor > this.#listed
+      ) {
+        this.#rewritten = event.cursor;
+        this.#load(null);
+      }
     }
     this.#taken = events.at(-1)?.cursor ?? this.#taken;
     this.#seekNames();
@@ -258,6 +273,7 @@ export class JobStore {
       }
       this.#listed = cursor;
       this.#ready = true;
+      if (cursor < this.#rewritten) this.#load(null);
     } else {
       this.#loaded.add(list);
     }

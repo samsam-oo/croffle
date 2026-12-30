@@ -675,18 +675,21 @@ async function inGroup(page, title, stage) {
 async function listsBoth(region) {
   return visible(
     region.getByRole("button", {
-      name: new RegExp(`${escaped(BOTH)}.* Chat details$`, "u"),
+      name: new RegExp(`${escaped(BOTH)}.* Chat actions$`, "u"),
     }),
   );
 }
 
 /**
- * Opens Chat details with the heading `opener` of the chat `title` with both
- * bots, which lists them, the lead first and marked, and goes back to the
+ * Opens Chat details from the menu of the heading `opener` of the chat `title`
+ * with both bots, which lists them, the lead first and marked, and goes back to the
  * chat, with the focus on `opener`.
  */
 async function checkDetails(page, opener, title, stage, { fits, axe }) {
   await opener.click();
+  await page
+    .getByRole("menuitem", { name: "Chat details", exact: true })
+    .click();
   const details = await visible(
     page.getByRole("region", { name: "Chat details", exact: true }),
   );
@@ -1875,7 +1878,7 @@ export async function checkChatExplorer(page, kit) {
   const participants = page
     .getByRole("region", { name: groupTitle, exact: true })
     .getByRole("button", {
-      name: `${groupTitle} 2 bots Chat details`,
+      name: `${groupTitle} 2 bots Chat actions`,
       exact: true,
     });
   await checkDetails(

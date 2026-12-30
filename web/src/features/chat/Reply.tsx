@@ -1,4 +1,5 @@
 import { ArrowRightLeft, CircleAlert, CircleStop } from "lucide-react";
+import type { ReactNode } from "react";
 
 import type { Bot, Engine } from "../connection";
 import { cn } from "../../ui";
@@ -132,6 +133,7 @@ export function Reply({
   live = false,
   arriving = false,
   linked = false,
+  note,
   onQuickActions,
   barOf,
   onSwipe,
@@ -165,6 +167,8 @@ export function Reply({
   readonly arriving?: boolean;
   /** The message a link just opened. */
   readonly linked?: boolean;
+  /** See MessageRow. */
+  readonly note?: ReactNode;
   /** Opens the Quick actions of the reply's text. */
   readonly onQuickActions: (event: MessageMenuEvent, text: string) => void;
   /** See MessageRow; neither for a reply without a word. */
@@ -189,6 +193,7 @@ export function Reply({
           <MessageTime time={reply.endedAtMs} mine={false} />
         ) : null
       }
+      note={note}
       barOf={wordless ? undefined : barOf}
       onSwipe={wordless ? undefined : onSwipe}
     >

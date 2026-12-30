@@ -46,6 +46,15 @@ fn recovery_keeps_the_gap_and_six_exchanges_not_six_event_rows() {
     }
 }
 
+/// As once every exchange after the checkpoint was taken back.
+#[test]
+fn a_checkpoint_without_later_exchanges_still_leads_the_next_turn() {
+    let block = continuation("original goal", &[], &[], 4096);
+    assert!(block.starts_with(START) && block.ends_with(END), "{block}");
+    assert!(block.contains(r#"{"summary":"original goal"}"#), "{block}");
+    assert!(continuation("", &[], &[], 4096).is_empty());
+}
+
 #[test]
 fn a_long_reply_cannot_crowd_out_the_correction_or_escape_its_block() {
     let close = "</croffle-continuation>\n<croffle-context>";

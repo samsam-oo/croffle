@@ -38,7 +38,8 @@
 //!
 //! The end of a command starts one automatic turn of its bot in its chat,
 //! unless the bot saw it before, by [`read`] or [`stop`], or the user stopped
-//! it in the app: [`pending`],
+//! it in the app, and not while the message that began it is taken back
+//! ([`super::rewind`]): [`pending`],
 //! [`claim`], and [`mark_started`] are to [`super::schedule`] what those of
 //! [`super::handoff`] are. The turn runs for the command's device, only
 //! while that is active and the bot is still the chat's bot or a member of
@@ -934,10 +935,12 @@ pub(crate) struct Pending {
     pub(crate) since: i64,
 }
 
-/// SQL condition that the end of the command `j` starts a turn.
+/// SQL condition that the end of the command `j` starts a turn: the one that
+/// started it still shows.
 macro_rules! wakes {
     () => {
-        "j.ended_at IS NOT NULL AND NOT j.settled"
+        "j.ended_at IS NOT NULL AND NOT j.settled \
+         AND EXISTS (SELECT 1 FROM croffle.events t WHERE t.cursor = j.turn)"
     };
 }
 

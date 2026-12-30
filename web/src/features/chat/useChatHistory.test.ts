@@ -1814,4 +1814,99 @@ describe("useChatHistory", () => {
       },
     );
   });
+
+  it("loads the chat again after messages were taken back, showing the rest meanwhile", async () => {
+    const log = Array.from({ length: 6 }, (_, index) => event(index + 1));
+    const { history, pending } = deferred();
+    const { result, rerender } = mount(
+      engineWith({ events: log, tail: 0n, history }),
+    );
+    expect(cursors(result.current.events)).toEqual([1, 2, 3, 4, 5, 6]);
+
+    const rewound = create(EventSchema, {
+      ...event(7, "chat_rewound"),
+      text: "4:3",
+    });
+    rerender({
+      engine: engineWith({ events: [rewound], tail: 0n, history }),
+      sessionId: OWN,
+    });
+    expect(cursors(result.current.events)).toEqual([1, 2, 3, 7]);
+    expect(result.current.loading).toBeNull();
+    expect(pending.map(({ page }) => page)).toEqual([{ before: 7n }]);
+
+    // The engine kept the end of a reply that was running then.
+    pending[0]?.resolve({
+      events: [event(1), event(2), event(3), event(5)],
+      more: false,
+    });
+    await settle();
+    expect(cursors(result.current.events)).toEqual([1, 2, 3, 5, 7]);
+    expect(result.current.older).toBe(false);
+  });
+
+  it("keeps the older pages a reader loaded as messages after them are taken back", async () => {
+    const log = Array.from({ length: 200 }, (_, index) => event(index + 1));
+    const history = serve(log.slice(0, 190));
+    const tail = { events: log.slice(150), tail: 151n, history };
+    const { result, rerender } = mount(engineWith(tail));
+    for (let page = 0; page < 2; page += 1) {
+      act(() => {
+        result.current.loadOlder();
+      });
+      await settle();
+    }
+    expect(cursors(result.current.events)[0]).toBe(71);
+
+    const rewound = create(EventSchema, {
+      ...event(201, "chat_rewound"),
+      text: "191:10",
+    });
+    rerender({
+      engine: engineWith({ ...tail, events: [rewound] }),
+      sessionId: OWN,
+    });
+    await settle();
+    expect(cursors(result.current.events)).toEqual([
+      ...cursors(log.slice(70, 190)),
+      201,
+    ]);
+    expect(result.current.newer).toBe(false);
+  });
+
+  it("does not show again what was taken back while the chat was closed", async () => {
+    const log = Array.from({ length: 6 }, (_, index) => event(index + 1));
+    const history = serve(log.slice(0, 3));
+    const histories = new ChatHistories();
+    const first = mount(
+      engineWith({ events: log, tail: 0n, history }),
+      OWN,
+      histories,
+    );
+    first.unmount();
+    const rewound = create(EventSchema, {
+      ...event(7, "chat_rewound"),
+      text: "4:3",
+    });
+    const { result } = mount(
+      engineWith({ events: [rewound], tail: 0n, history }),
+      OWN,
+      histories,
+    );
+    await settle();
+    expect(cursors(result.current.events)).toEqual([1, 2, 3, 7]);
+  });
+
+  it("gets what a fork was copied with from its history, though the live log reaches back before it", async () => {
+    const copied = [event(50), event(51)];
+    const live = [event(3, "user", OTHER), event(60)];
+    const history = serve([...copied, event(60)]);
+    const engine = engineWith({ events: live, tail: 0n, history });
+    const { result } = renderHook(() =>
+      useChatHistory(engine, OWN, undefined, null, 51n),
+    );
+    await settle();
+    expect(cursors(result.current.events)).toEqual([50, 51, 60]);
+    expect(history).toHaveBeenCalledWith(OWN, { before: 52n });
+  });
 });

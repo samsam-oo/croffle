@@ -385,6 +385,20 @@ const expected: Record<string, Envelope> = {
       },
     },
   }),
+  "ready-chat-branches": create(EnvelopeSchema, {
+    payload: {
+      case: "ready",
+      value: {
+        deviceId: 5n,
+        cursor: 300n,
+        chatAccountOverride: true,
+        chatImages: true,
+        chatFiles: true,
+        chatReplies: true,
+        chatBranches: true,
+      },
+    },
+  }),
 };
 
 function expectedFor(name: string): Envelope {

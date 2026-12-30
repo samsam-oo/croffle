@@ -246,15 +246,25 @@ async fn stored_events_cannot_be_changed_or_removed() {
     let events = Events::new(pool.clone());
     let stored = events.append(actor, user("keep")).await.expect("append");
 
+    // Under both names: the table, and the view of what shows in it.
     for (statement, refused) in [
         ("UPDATE croffle.events SET text = 'changed'", "42501"),
         ("UPDATE croffle.events SET created_at_ms = 0", "42501"),
+        ("UPDATE croffle.events SET origin = 0", "42501"),
         ("DELETE FROM croffle.events", "42501"),
         ("DELETE FROM croffle.events WHERE false", "42501"),
+        ("UPDATE croffle.event_records SET text = 'changed'", "42501"),
+        (
+            "UPDATE croffle.event_records SET created_at_ms = 0",
+            "42501",
+        ),
+        ("UPDATE croffle.event_records SET origin = 0", "42501"),
+        ("DELETE FROM croffle.event_records", "42501"),
+        ("DELETE FROM croffle.event_records WHERE false", "42501"),
         // Referenced by channel_messages.event_cursor, so a plain TRUNCATE
         // fails on the foreign key first; CASCADE reaches the trigger.
-        ("TRUNCATE croffle.events", "0A000"),
-        ("TRUNCATE croffle.events CASCADE", "42501"),
+        ("TRUNCATE croffle.event_records", "0A000"),
+        ("TRUNCATE croffle.event_records CASCADE", "42501"),
     ] {
         assert_eq!(
             sqlstate(sqlx::query(statement).execute(&pool).await).as_deref(),

@@ -1,5 +1,6 @@
 //! Project only chat outcomes and cards, not the stream of work that made
-//! them. Cursor IDs keep a read or a dismissal tied to one occurrence.
+//! them. Cursor IDs keep a read or a dismissal tied to one occurrence. A copy
+//! (`origin`) is never an occurrence of its own.
 
 use futures_util::TryStreamExt as _;
 use sqlx::Row as _;
@@ -46,6 +47,7 @@ const STAMP: &str = concat!(
         CROSS JOIN LATERAL ( \
             SELECT e.created_at_ms FROM croffle.events e WHERE e.kind = k.kind \
                 AND e.kind IN ('assistant','reminder','ai_failed','approval_requested','ask_requested') \
+                AND e.origin = 0 \
                 AND (k.kind IN ('approval_requested','ask_requested') OR e.session_id <> ALL ( \
                     ARRAY (SELECT session_id FROM croffle.people_sessions))) \
                 AND e.created_at_ms >= ",
@@ -115,7 +117,7 @@ const FAILURES: &str = concat!(
     scheduled!(),
     " AS scheduled FROM croffle.events e ",
     turn!(),
-    " WHERE e.session_id = s.id AND e.kind = 'ai_failed' AND ",
+    " WHERE e.session_id = s.id AND e.kind = 'ai_failed' AND e.origin = 0 AND ",
     personal!(),
     " ORDER BY e.cursor DESC LIMIT 1 \
     ) f JOIN croffle.bots b ON b.id = f.bot_id \
@@ -159,7 +161,9 @@ pub(crate) async fn failures(state: &AppState) -> Result<Vec<Item>, Fault> {
 // span several parts and start after a tool or a steering message. Feed
 // only the markers, canonical text and image captions to the same formatter
 // as push, never deltas, prompts, tool results or approval actions.
-// Cleanup keeps a read for as long as its reply is in the window.
+// Cleanup keeps a read for as long as its reply is in the window. Whoever took
+// messages back was in that chat: the replies left before count as seen, also
+// when the one with the read went.
 const REPLIES: &str = concat!(
     "WITH endings AS ( \
         SELECT e.cursor, e.bot_id, e.session_id, e.created_at_ms, t.cursor AS turn, \
@@ -167,7 +171,7 @@ const REPLIES: &str = concat!(
     scheduled!(),
     " AS scheduled FROM croffle.events e ",
     turn!(),
-    " WHERE e.kind IN ('assistant', 'reminder') AND e.created_at_ms >= ",
+    " WHERE e.kind IN ('assistant', 'reminder') AND e.origin = 0 AND e.created_at_ms >= ",
     cutoff!(),
     " AND (e.kind = 'reminder' OR (",
     personal!(),
@@ -175,9 +179,10 @@ const REPLIES: &str = concat!(
     visible_reply!(),
     ")) \
     ), marked AS ( \
-        SELECT n.*, max(n.cursor) FILTER (WHERE v.id IS NOT NULL) \
-            OVER (PARTITION BY n.session_id, n.scheduled) AS seen \
-        FROM endings n LEFT JOIN croffle.inbox_reads v \
+        SELECT n.*, greatest(max(n.cursor) FILTER (WHERE v.id IS NOT NULL) \
+            OVER (PARTITION BY n.session_id, n.scheduled), s.rewound) AS seen \
+        FROM endings n JOIN croffle.sessions s ON s.id = n.session_id \
+        LEFT JOIN croffle.inbox_reads v \
             ON v.id = CASE WHEN n.scheduled THEN 'scheduled:' ELSE 'reply:' END || n.cursor \
     ), latest AS ( \
         SELECT DISTINCT ON (session_id, scheduled) *, count(*) OVER thread AS total, \
@@ -231,6 +236,7 @@ async fn replies(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
         let mut entry = item(&row, kind, body, false)?;
         entry.count = row.try_get("total")?;
         entry.unread = row.try_get("unread")?;
+        entry.read = entry.unread == 0;
         items.push(entry);
     }
     Ok(())
@@ -245,11 +251,13 @@ async fn replies(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
 const REQUESTS: &str = concat!(
     "WITH approvals AS ( \
         SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, e.approval_id, e.text \
-        FROM croffle.events e WHERE e.kind = 'approval_requested' AND e.created_at_ms >= ",
+        FROM croffle.events e WHERE e.kind = 'approval_requested' AND e.origin = 0 \
+        AND e.created_at_ms >= ",
     cutoff!(),
     " UNION ALL SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, e.approval_id, e.text \
         FROM croffle.approvals a JOIN croffle.events e ON e.approval_id = a.id \
-        WHERE a.state = 'pending' AND e.kind = 'approval_requested' AND e.created_at_ms < ",
+        WHERE a.state = 'pending' AND e.kind = 'approval_requested' AND e.origin = 0 \
+        AND e.created_at_ms < ",
     cutoff!(),
     " ), cards AS ( \
         SELECT e.cursor, e.created_at_ms, e.session_id, e.bot_id, \
@@ -270,7 +278,7 @@ const REQUESTS: &str = concat!(
         FROM croffle.events e JOIN croffle.asking q ON q.request_id = e.text \
             AND q.session_id = e.session_id AND q.bot_id = e.bot_id \
         JOIN croffle.sessions s ON s.id = q.session_id \
-        WHERE e.kind = 'ask_requested' AND e.created_at_ms >= ",
+        WHERE e.kind = 'ask_requested' AND e.origin = 0 AND e.created_at_ms >= ",
     cutoff!(),
     " AND ((q.status = 'answered' AND NOT s.channel_only) \
             OR (q.status = 'pending' AND q.expires_at > now() AND ",

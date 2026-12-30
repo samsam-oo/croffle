@@ -5,8 +5,9 @@
 //! private chats are ever searched, wherever the turn runs.
 //!
 //! From imports every message counts, from live chats what the user wrote
-//! and the finished replies of turns the user started. Neither a fault nor
-//! a slow lookup may cost the reply more than a missing excerpt.
+//! and the finished replies of turns the user started, each once: not again
+//! as a copy in a forked chat. Neither a fault nor a slow lookup may cost the
+//! reply more than a missing excerpt.
 
 use std::time::Duration;
 
@@ -76,7 +77,7 @@ WITH ranked AS (
             FROM unnest($3::text[]) pattern OFFSET 0
         ) positions
     ) r
-    WHERE e.bot_id = $1 AND i.id <> $2 AND i.notes_version = 0 AND "#,
+    WHERE e.bot_id = $1 AND e.origin = 0 AND i.id <> $2 AND i.notes_version = 0 AND "#,
     private_chat!(direct "i"),
     r#"
       AND (e.kind IN ('import_user', 'import_assistant', 'import_user_part', 'import_assistant_part')

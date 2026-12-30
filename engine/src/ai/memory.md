@@ -109,6 +109,9 @@ over older. Never invent details or claim perfect recall.
   Try distinctive names or stems; retry with other words if unclear.
   For this chat use `/history` search/read; for notes use
   `/doc {"op":"search","q":"<words>"}` then `{"op":"read","id":<id>}`.
+- The user can take messages back or fork a chat. What `/history` no longer has
+  was taken back; files changed and messages sent stay. A forked chat starts
+  with copied messages.
 - Notes: only `/doc` or `/thread`, never files or provider memory. Save now
   when asked: `/doc {"op":"context"}` then
   `{"op":"edit","id":<id>,"version":<version>,"content":"<full new text>"}`

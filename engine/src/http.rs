@@ -26,7 +26,9 @@
 //! `POST /api/chat/context/settings` (see `ai/compact/api.rs`),
 //! `POST /api/chat/read` (see `chat/read.rs`),
 //! `POST /api/chat/search` (see `chat/search.rs`),
-//! `POST /api/chat/quotes` (see `chat/quote.rs`),
+//! `POST /api/chat/quotes` (see `chat/quote.rs`), `POST /api/chat/rewind` and
+//! `POST /api/chat/rewind/undo` (see `chat/rewind.rs`), `POST /api/chat/fork`
+//! (see `chat/fork.rs`),
 //! `GET`/`POST /api/telemetry` and `POST /api/telemetry/report` (see
 //! [`crate::telemetry`]), `GET`/`POST /api/notifications`, `/api/notifications/web`,
 //! `GET /api/notifications/binding` and `POST /api/notifications/preview`
@@ -255,6 +257,9 @@ pub const PEOPLE_TIMEOUT: Duration = people::AI_TIMEOUT.saturating_add(Duration:
 /// Upper bound for `POST /api/chat/tree`: Organize waits for one helper run
 /// ([`Ai::assist`]) besides its own work.
 pub const TREE_TIMEOUT: Duration = ai::assist::DEADLINE.saturating_add(REQUEST_TIMEOUT);
+/// Upper bound for `POST /api/chat/rewind`, which waits for a running reply to
+/// stop, and `POST /api/chat/fork`, which may copy a long chat.
+pub const BRANCH_TIMEOUT: Duration = chat::rewind::STOP_WAIT.saturating_add(REQUEST_TIMEOUT);
 /// Upper bound for `POST /api/manage`, which runs one approved request
 /// within its own route's bound, at most [`TREE_TIMEOUT`], besides its own
 /// work.
@@ -329,6 +334,9 @@ const JSON_ROUTES: &[&str] = &[
     "/api/chat/read",
     "/api/chat/search",
     "/api/chat/quotes",
+    "/api/chat/rewind",
+    "/api/chat/rewind/undo",
+    "/api/chat/fork",
     "/api/connect/consent",
 ];
 
@@ -660,6 +668,18 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/chat/quotes",
             post(account(chat::quote::post)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/rewind",
+            post(account(chat::rewind::post)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/rewind/undo",
+            post(account(chat::rewind::undo)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/fork",
+            post(account(chat::fork::post)).fallback(method_not_allowed),
         )
         .route(
             "/api/chat/images",
@@ -1182,6 +1202,10 @@ fn time_limit(request: &Request) -> Duration {
         PEOPLE_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/chat/tree" {
         TREE_TIMEOUT
+    } else if request.method() == Method::POST
+        && matches!(path, "/api/chat/rewind" | "/api/chat/fork")
+    {
+        BRANCH_TIMEOUT
     } else if request.method() == Method::POST && path == "/api/manage" {
         MANAGE_TIMEOUT
     } else if request.method() == Method::POST && path == connect::MCP_PATH {
@@ -1697,6 +1721,9 @@ mod tests {
             ("/api/chat/read", MAX_JSON_BYTES),
             ("/api/chat/search", MAX_JSON_BYTES),
             ("/api/chat/quotes", MAX_JSON_BYTES),
+            ("/api/chat/rewind", MAX_JSON_BYTES),
+            ("/api/chat/rewind/undo", MAX_JSON_BYTES),
+            ("/api/chat/fork", MAX_JSON_BYTES),
             ("/api/chat/images", images::MAX_BYTES),
             ("/api/chat/files", files::MAX_BODY),
             ("/mcp", MAX_CONNECT_BYTES),

@@ -4,6 +4,7 @@ import {
   CircleCheck,
   Cog,
   Ellipsis,
+  GitFork,
   LoaderCircle,
   MessageCircleQuestionMark,
   ShieldAlert,
@@ -106,6 +107,67 @@ function UnreadBadge({ count }: { readonly count: number }) {
 }
 
 /**
+ * What a row is called, on one line. The title wins the room: an aside with
+ * too little left for a few letters wraps out of sight.
+ */
+function RowName({
+  title,
+  tooltip,
+  aside,
+  fork,
+  strong = false,
+}: {
+  readonly title: string;
+  readonly tooltip: string;
+  readonly aside: string | undefined;
+  /** Marks the title as that of a forked chat. */
+  readonly fork: boolean;
+  readonly strong?: boolean;
+}) {
+  return (
+    <span
+      className={cn(
+        `
+          flex h-5 min-w-0 flex-1 flex-wrap content-start items-baseline gap-2
+          overflow-hidden
+          max-lg:h-6
+        `,
+        strong && "lg:roster-name",
+      )}
+    >
+      <span
+        title={tooltip}
+        className={cn("max-w-full truncate", strong && "font-semibold")}
+      >
+        {fork ? (
+          <GitFork
+            aria-hidden="true"
+            className="
+              mr-1 inline size-4 align-text-bottom text-muted-foreground
+            "
+          />
+        ) : null}
+        {title}
+        {fork ? (
+          <span className="sr-only">, {t("roster.fork.label")}</span>
+        ) : null}
+      </span>
+      {aside === undefined ? null : (
+        <span
+          className="
+            min-w-8 flex-1 truncate text-xs font-normal text-muted-foreground
+            max-lg:text-base
+          "
+        >
+          <span className="sr-only">, </span>
+          {aside}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
  * The copy of a lifted row: its icon, title, and `detail` line on a small
  * card just above the pointer or finger. Hits pass through it and readers
  * skip it for the row itself.
@@ -178,6 +240,9 @@ export type QuickEvent =
  * message, and gives way to it while the bot replies. The ring for them is on
  * the avatar, and at the head of a folder that is closed over them.
  *
+ * A forked chat has an icon before its title, and is indented where it stands
+ * `under` its source.
+ *
  * An open folder is a card a step off the rail, and one in it a second step
  * (`nest-card-*`), so what follows it never reads as its content. Closed, it
  * is only its head, without a fill at rest, like a chat's row; opening it adds
@@ -198,6 +263,8 @@ export function TreeRow({
   parentKey,
   title,
   aside,
+  fork = false,
+  under = false,
   state,
   icon,
   compact = false,
@@ -229,6 +296,10 @@ export function TreeRow({
   readonly title: string;
   /** What stands dimmed after them. */
   readonly aside?: string | undefined;
+  /** Whether the chat is a copy of another one. */
+  readonly fork?: boolean | undefined;
+  /** Whether that one is the row above, or its family. */
+  readonly under?: boolean | undefined;
   readonly state?: ChatState | undefined;
   /** An avatar, or the faces of a closed folder. */
   readonly icon: ReactNode;
@@ -310,6 +381,7 @@ export function TreeRow({
       data-folder={nest}
       className={cn(
         "relative roster-item flex flex-col",
+        under && "nest-fork",
         nest === "card" && (depth === 0 ? "nest-card-1" : "nest-card-2"),
         // Outside a card's inset, the last child shares its bottom edge with
         // its parent. Only the outermost folder at that edge owns the gap.
@@ -422,24 +494,12 @@ export function TreeRow({
           ) : details === undefined ? (
             <>
               {icon}
-              <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                {/* The title wins the room: the aside gives way first. */}
-                <span title={tooltip} className="max-w-full shrink-0 truncate">
-                  {title}
-                </span>
-                {aside === undefined ? null : (
-                  <span
-                    className="
-                      min-w-0 flex-1 truncate text-xs font-normal
-                      text-muted-foreground
-                      max-lg:text-base
-                    "
-                  >
-                    <span className="sr-only">, </span>
-                    {aside}
-                  </span>
-                )}
-              </span>
+              <RowName
+                title={title}
+                tooltip={tooltip}
+                aside={aside}
+                fork={fork}
+              />
               {status}
             </>
           ) : (
@@ -465,24 +525,13 @@ export function TreeRow({
                     lg:roster-name
                   "
                 >
-                  <span
-                    title={tooltip}
-                    className="min-w-0 truncate font-semibold"
-                  >
-                    {title}
-                  </span>
-                  {aside === undefined ? null : (
-                    <span
-                      className="
-                        min-w-0 flex-1 truncate text-xs font-normal
-                        text-muted-foreground
-                        max-lg:text-base
-                      "
-                    >
-                      <span className="sr-only">, </span>
-                      {aside}
-                    </span>
-                  )}
+                  <RowName
+                    title={title}
+                    tooltip={tooltip}
+                    aside={aside}
+                    fork={fork}
+                    strong
+                  />
                   {time === null ? null : (
                     <time
                       aria-hidden="true"

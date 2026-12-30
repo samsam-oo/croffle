@@ -1,7 +1,8 @@
 //! Device-only context controls for direct chats, a connected app's included.
 //! A pin selects one AI account in this workspace, never a workspace or a
 //! fallback. Without a pin, show the account of the most recently saved turn. Neither the provider
-//! session ID nor any part of the conversation is returned.
+//! session ID nor any part of the conversation is returned. A `stale!` one
+//! shows nothing and is not compacted.
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -100,10 +101,11 @@ async fn snapshot(state: &AppState, selection: Selection, start: bool) -> Result
          LEFT JOIN LATERAL ( \
              SELECT account_id, used_tokens, window_tokens, compact_count, compact_kind, \
                     compact_at, before_tokens, pending, compact_turn, last_turn \
-             FROM croffle.ai_sessions \
+             FROM croffle.ai_sessions a \
              WHERE session_id = s.id AND last_turn IS NOT NULL \
-               AND ($2::bigint IS NULL OR account_id = $2) \
-             ORDER BY updated_at DESC, last_turn DESC LIMIT 1 \
+               AND ($2::bigint IS NULL OR account_id = $2) AND NOT ",
+        stale!("s"),
+        " ORDER BY updated_at DESC, last_turn DESC LIMIT 1 \
          ) a ON true \
          WHERE ",
         direct_chat!(),

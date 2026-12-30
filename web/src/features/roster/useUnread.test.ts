@@ -132,6 +132,20 @@ describe("useUnread", () => {
     expect(unread.counts()).toEqual({ [OTHER]: 1 });
   });
 
+  it("counts no message that was taken back, but the next one", () => {
+    const unread = follow();
+    unread.arrive(event(1, "assistant"), event(2, "assistant", { room: 30 }));
+    unread.engine({
+      events: [
+        event(2, "assistant", { room: 30 }),
+        event(3, "chat_rewound", { text: "1:1" }),
+      ],
+    });
+    expect(unread.counts()).toEqual({ 30: 1 });
+    unread.arrive(event(4, "assistant"));
+    expect(unread.counts()).toEqual({ [OTHER]: 1, 30: 1 });
+  });
+
   it("counts the reply a notice started, not the notice", () => {
     const unread = follow();
     unread.arrive(event(1, "notice"), event(2, "notice_sent", { room: 30 }));

@@ -1756,7 +1756,11 @@ pub async fn assert_not_saved(pool: &PgPool, models: &[&str]) {
 /// and settings tables must exist so the scan is never vacuous.
 pub async fn assert_no_secret(pool: &PgPool, logs: &[String], needles: &[&str]) {
     let tables = tables(pool).await;
-    for required in ["croffle.ai_accounts", "croffle.settings", "croffle.events"] {
+    for required in [
+        "croffle.ai_accounts",
+        "croffle.settings",
+        "croffle.event_records",
+    ] {
         assert!(tables.iter().any(|t| t == required), "{required} scanned");
     }
     let forms: Vec<(String, String)> = needles

@@ -1,8 +1,18 @@
-import { Copy, Link2, Pencil, Reply, TextSelect, Trash2 } from "lucide-react";
+import {
+  Copy,
+  GitFork,
+  Link2,
+  Pencil,
+  Reply,
+  TextSelect,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import { useCallback, type ReactNode } from "react";
 
 import { useT } from "../../i18n";
 import { useQuickActions, type QuickAction } from "../../ui";
+import { forkProblem } from "../roster/TreeDialogModel";
 import type { MessageAction, MessageBar } from "./MessageFoot";
 import type { MessageMenuEvent } from "./MessageText";
 import { exactTime } from "./messageTime";
@@ -33,6 +43,17 @@ function copyOf(shown: string): string {
     .join("");
 }
 
+/** What else a chat with bots can do with the messages whose keys it `takes`. */
+export interface Branching {
+  readonly forks: (key: string) => boolean;
+  /** Copies the chat up to the message into a new one. */
+  readonly onFork: (key: string) => Promise<void>;
+  /** Whether it is one of the user's, to edit and to go back to. */
+  readonly takes: (key: string) => boolean;
+  readonly onEdit: (key: string) => void;
+  readonly onRewind: (key: string) => void;
+}
+
 function entryOf({ label, icon, run }: MessageAction): QuickAction {
   return { label, icon, onSelect: run };
 }
@@ -48,6 +69,7 @@ export function useMessageActions<T extends MessageTarget>({
   urlOf,
   answers,
   onReply,
+  branching,
 }: {
   /** The link to the message with that key; null, or left out, for none. */
   readonly urlOf?: (key: string) => string | null;
@@ -55,6 +77,8 @@ export function useMessageActions<T extends MessageTarget>({
   readonly answers?: (key: string) => boolean;
   /** Answers it; undefined while nothing can be answered. */
   readonly onReply?: ((target: T) => void) | undefined;
+  /** Left out where the chat can neither be forked nor go back. */
+  readonly branching?: Branching | undefined;
 }): {
   readonly open: (event: MessageMenuEvent, target: T) => void;
   readonly barOf: (target: T) => MessageBar;
@@ -63,7 +87,7 @@ export function useMessageActions<T extends MessageTarget>({
 } {
   const t = useT();
   const { open: openActions, menu } = useQuickActions();
-  const { copyLink, copyMessage, feedback } = useMessageLink();
+  const { copyLink, copyMessage, tell, feedback } = useMessageLink();
   const copy = useCallback(
     (shown: string) => {
       copyMessage(copyOf(shown));
@@ -152,6 +176,48 @@ export function useMessageActions<T extends MessageTarget>({
                 },
               },
             ]),
+        ...(branching === undefined ||
+        key === undefined ||
+        !branching.forks(key)
+          ? []
+          : [
+              {
+                id: "fork",
+                label: t("chat.message.fork"),
+                hint: t("chat.message.forkHint"),
+                icon: GitFork,
+                bar: true,
+                run: () => {
+                  branching.onFork(key).catch((error: unknown) => {
+                    tell(() => forkProblem(error));
+                  });
+                },
+              },
+            ]),
+        ...(branching === undefined ||
+        key === undefined ||
+        !branching.takes(key)
+          ? []
+          : [
+              {
+                id: "edit",
+                label: t("chat.message.edit"),
+                hint: t("chat.message.editHint"),
+                icon: Pencil,
+                bar: true,
+                run: () => {
+                  branching.onEdit(key);
+                },
+              },
+              {
+                id: "rewind",
+                label: t("chat.message.rewind"),
+                icon: Undo2,
+                run: () => {
+                  branching.onRewind(key);
+                },
+              },
+            ]),
         ...(unsent === undefined
           ? []
           : [
@@ -165,7 +231,7 @@ export function useMessageActions<T extends MessageTarget>({
             ]),
       ];
     },
-    [t, urlOf, answers, onReply, copy, copyLink],
+    [t, urlOf, answers, onReply, branching, copy, copyLink, tell],
   );
   const open = useCallback(
     (event: MessageMenuEvent, target: T) => {

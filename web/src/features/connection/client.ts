@@ -26,6 +26,7 @@ import type {
   PendingSend,
   Quote,
   ReadMark,
+  Rewound,
   SentFile,
   TreeChange,
 } from "./types";
@@ -33,6 +34,7 @@ import type {
 import { inAndroidApp } from "../../android";
 import { cancelPushChoice } from "../../browserPush";
 import { inDesktopApp } from "../../desktop";
+import { t } from "../../i18n";
 import { haptic, inIosApp } from "../../ios";
 import { notifyLive } from "../../liveNotifications";
 import { canChangeServer } from "../../server";
@@ -86,6 +88,13 @@ export const PING_AFTER_MS = 25_000;
 export const DEAD_AFTER_MS = 60_000;
 /** Time between updates in an ordinary burst of live events. */
 export const PUBLISH_MS = 50;
+/** Longest wait for the events of a change this device just made. */
+export const FOLLOW_MS = 3000;
+/**
+ * Time for a message on its way to be logged after others of its chat were
+ * taken back; the engine may have taken it back with them.
+ */
+export const TAKEN_BACK_MS = 10_000;
 /** Consecutive tool steps can arrive too far apart for the ordinary window. */
 const TOOL_PUBLISH_MS = 200;
 /** Events kept in memory; older ones are dropped first. */
@@ -123,6 +132,14 @@ const PIECES: Readonly<Record<string, true>> = {
   ai_fallback: true,
 };
 /**
+ * Event kinds after which older events of their chat may not show any more,
+ * or show again.
+ */
+const REWRITES: Readonly<Record<string, true>> = {
+  chat_rewound: true,
+  chat_restored: true,
+};
+/**
  * Event kinds after which the chat tree is reloaded. They tell of the tree
  * itself, so they never count as activity of the chat they name.
  */
@@ -130,7 +147,10 @@ const TREE_CHANGES: Readonly<Record<string, true>> = {
   bot: true,
   session: true,
   chat_tree: true,
+  ...REWRITES,
 };
+/** The first message a `chat_rewound` text says was taken back. */
+const FIRST_REWOUND = /^[1-9][0-9]{0,18}(?=:)/;
 /**
  * Names the AI turn `event` belongs to: a session runs at most one turn per
  * bot at a time, and a group session one per answering bot at once.
@@ -234,6 +254,8 @@ export interface Snapshot {
   chatFiles: boolean;
   /** Whether a message can answer another one. */
   chatReplies: boolean;
+  /** Whether chats can be forked and messages taken back. */
+  chatBranches: boolean;
   /** Null until the first tree loads after pairing. */
   tree: ChatTree | null;
   roomReads: ReadonlyMap<string, number>;
@@ -368,6 +390,11 @@ export class EngineClient {
    * it once its event is no longer in `#events`.
    */
   readonly #messages = new Map<number, LastMessage>();
+  /** Changes made here that wait until `#published` tells of them. */
+  readonly #followers = new Set<{
+    readonly told: (event: Event) => boolean;
+    readonly done: () => void;
+  }>();
   /** Tree reloads waiting for a reply to their request or a newer one. */
   #treeWaiters: { request: number; done: (read: boolean) => void }[] = [];
   #events: Event[] = [];
@@ -426,6 +453,8 @@ export class EngineClient {
   #chatFiles = false;
   /** Whether it announced that a message can answer another one. */
   #chatReplies = false;
+  /** Whether it announced forks and taking messages back. */
+  #chatBranches = false;
   /** Connection attempts that failed since the last `Ready`. */
   #failures = 0;
   /** The log is stale (engine `conflict` on resume); replay from zero. */
@@ -558,6 +587,30 @@ export class EngineClient {
     );
     this.#emit();
     return true;
+  };
+
+  readonly holdSend = (
+    sessionId: bigint,
+    text: string,
+    modelOverride?: ModelOverride,
+    attached: Attachments = NOTHING_ATTACHED,
+    replyTo = 0n,
+  ): void => {
+    const { imageIds, images, files } = attached;
+    const sent = this.#outbox.add(
+      sessionId,
+      text,
+      modelOverride,
+      images,
+      imageIds.length,
+      files,
+      replyTo,
+    );
+    this.#outbox.fail(
+      sent,
+      this.#ready ? MESSAGES.invalid : MESSAGES.notConnected,
+    );
+    this.#emit();
   };
 
   /** Hands a message to the connection, unless it cannot take it. */
@@ -1152,6 +1205,88 @@ export class EngineClient {
     throw new api.RequestError(0, "stale");
   };
 
+  readonly fork = async (
+    sessionId: bigint,
+    cursor: bigint,
+  ): Promise<bigint> => {
+    const key = this.#key;
+    const forked = await this.#branch((key) =>
+      api.forkChat(key, sessionId, cursor),
+    );
+    // A failed read is repeated by the poll; the chat shows then.
+    await this.#reloadTree();
+    if (key !== this.#key) {
+      throw new api.RequestError(0, "stale");
+    }
+    return forked;
+  };
+
+  readonly rewind = async (
+    sessionId: bigint,
+    cursor: bigint,
+  ): Promise<Rewound> => {
+    const rewound = await this.#branch((key) =>
+      api.rewindChat(key, sessionId, cursor, this.#cursor),
+    );
+    await this.#follow(
+      (event) => event.sessionId === sessionId && event.cursor >= rewound.id,
+    );
+    return rewound;
+  };
+
+  readonly restore = async (sessionId: bigint, id: bigint): Promise<void> => {
+    await this.#branch((key) => api.restoreChat(key, sessionId, id));
+    await this.#follow(
+      ({ kind, text }) => kind === "chat_restored" && text === String(id),
+    );
+  };
+
+  /** Runs one request on `Branches`, which rejects as `history` does. */
+  async #branch<T>(run: (key: string) => Promise<T>): Promise<T> {
+    const key = this.#key;
+    const log = this.#log;
+    const fresh = () => key !== "" && key === this.#key && log === this.#log;
+    if (!fresh()) {
+      throw new api.RequestError(0, "stale");
+    }
+    try {
+      const result = await run(key);
+      if (fresh()) {
+        return result;
+      }
+    } catch (error) {
+      if (fresh()) {
+        if (error instanceof api.RequestError && error.status === 401) {
+          this.#forget(MESSAGES.unauthorized);
+        }
+        throw error;
+      }
+    }
+    throw new api.RequestError(0, "stale");
+  }
+
+  /**
+   * Resolves once an event published is `told` to be the one waited for, the
+   * connection is lost, or `FOLLOW_MS` passed.
+   */
+  #follow(told: (event: Event) => boolean): Promise<void> {
+    if (!this.#ready || this.#published.some(told)) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const follower = {
+        told,
+        done: () => {
+          window.clearTimeout(timer);
+          this.#followers.delete(follower);
+          resolve();
+        },
+      };
+      const timer = window.setTimeout(follower.done, FOLLOW_MS);
+      this.#followers.add(follower);
+    });
+  }
+
   readonly searchMessages = async (
     query: string,
     before: bigint | null,
@@ -1211,6 +1346,7 @@ export class EngineClient {
       chatImages: this.#chatImages,
       chatFiles: this.#chatFiles,
       chatReplies: this.#chatReplies,
+      chatBranches: this.#chatBranches,
       roomReads: this.#roomReads,
     };
   }
@@ -1274,6 +1410,11 @@ export class EngineClient {
     }
     for (const cursor of alerts) {
       notifyLive(cursor);
+    }
+    for (const { told, done } of this.#followers) {
+      if (!this.#ready || (publishing && this.#published.some(told))) {
+        done();
+      }
     }
   }
 
@@ -1662,6 +1803,7 @@ export class EngineClient {
     this.#chatImages = false;
     this.#chatFiles = false;
     this.#chatReplies = false;
+    this.#chatBranches = false;
     this.#bots = [];
     this.#botsRead = false;
     this.#nodes = [];
@@ -1873,6 +2015,7 @@ export class EngineClient {
         this.#chatImages = payload.value.chatImages;
         this.#chatFiles = payload.value.chatFiles;
         this.#chatReplies = payload.value.chatReplies;
+        this.#chatBranches = payload.value.chatBranches;
         this.#failures = 0;
         this.#error = null;
         this.#deviceId = payload.value.deviceId;
@@ -1957,6 +2100,10 @@ export class EngineClient {
       this.#activity.set(room, Number(event.cursor));
     }
     const notification = this.#trackTurn(event);
+    const rewrites = REWRITES[event.kind] === true;
+    if (rewrites) {
+      this.#rewrite(event);
+    }
     if (event.kind === "assistant") {
       // Pieces stay only as the record of a stopped or failed reply, and
       // other bots' turns running alongside keep all of theirs.
@@ -1986,7 +2133,58 @@ export class EngineClient {
       }
       this.#unpublished = true;
       this.#unsettled ||= event.kind !== "ai_delta";
-      this.#emitEvents(event);
+      if (rewrites) {
+        this.#emit();
+      } else {
+        this.#emitEvents(event);
+      }
+    }
+  }
+
+  /**
+   * Drops the events of the chat `event` is about, which `history` now tells
+   * otherwise, and what was made of them. The engine stopped its replies
+   * first. An approval asked for before the first message taken back still
+   * waits for its decision, which only a live event takes.
+   */
+  #rewrite({ kind, sessionId, cursor, text }: Event): void {
+    const first =
+      kind === "chat_rewound"
+        ? BigInt(FIRST_REWOUND.exec(text)?.[0] ?? 0)
+        : cursor;
+    const pending = new Map<bigint, Event>();
+    for (const event of this.#events) {
+      if (event.sessionId !== sessionId) continue;
+      if (event.kind === "approval_requested" && event.cursor < first) {
+        pending.set(event.approvalId, event);
+      } else if (
+        event.kind === "approval_approved" ||
+        event.kind === "approval_denied"
+      ) {
+        pending.delete(event.approvalId);
+      }
+    }
+    this.#events = this.#events.filter(
+      (event) =>
+        event.sessionId !== sessionId ||
+        pending.get(event.approvalId) === event,
+    );
+    const session = `${String(sessionId)}:`;
+    for (const key of this.#open.keys()) {
+      if (key.startsWith(session)) this.#open.delete(key);
+    }
+    const room = Number(sessionId);
+    this.#activity.delete(room);
+    this.#messages.delete(room);
+    const waiting = this.#outbox
+      .rewound(sessionId, cursor)
+      .map((sent) => ({ sent, sentAtMs: sent.sentAtMs }));
+    if (waiting.length > 0) {
+      window.setTimeout(() => {
+        if (this.#outbox.expire(waiting, t("connection.takenBack"))) {
+          this.#emit();
+        }
+      }, TAKEN_BACK_MS);
     }
   }
 

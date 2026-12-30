@@ -32,6 +32,20 @@ export function isGuest(target: MentionTarget): boolean {
 }
 
 /**
+ * How `target` is listed to mention: everyone as `@all`, and a participant
+ * by its label, with "(lead)" for the `lead` of a group.
+ */
+export function participantLabel(
+  target: MentionTarget,
+  lead: number | null,
+): string {
+  if (target === "all") {
+    return "Everyone (@all)";
+  }
+  return target.id === lead ? `${target.label} (lead)` : target.label;
+}
+
+/**
  * Whether `participants` are those of a one-to-one chat. There `@all` is
  * text, and so is all from the first leading `@` on that names no one.
  */
