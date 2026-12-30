@@ -32,7 +32,7 @@ export interface ArchiveCursor {
 }
 
 export interface ArchiveQuery {
-  /** Two to 256 characters, at most eight words. Omit for every title. */
+  /** Two to 256 characters, at most eight words, without control characters. */
   readonly q?: string;
   /** Message contents are never searched without this explicit choice. */
   readonly search_messages?: boolean;
@@ -198,7 +198,12 @@ function bodyOf(query: ArchiveQuery): Record<string, Body> {
     const q = query.q.trim();
     if (q.length > 512) throw invalid();
     const length = Array.from(q).length;
-    if (length < 2 || length > 256 || q.split(/\s+/u).length > 8)
+    if (
+      length < 2 ||
+      length > 256 ||
+      q.split(/\s+/u).length > 8 ||
+      /\p{Cc}/u.test(q)
+    )
       throw invalid();
     body["q"] = q;
   }
@@ -222,7 +227,7 @@ function bodyOf(query: ArchiveQuery): Record<string, Body> {
   for (const prefix of ["created", "archived"] as const) {
     const from = query[`${prefix}_from_ms`];
     const to = query[`${prefix}_to_ms`];
-    if (from !== undefined && to !== undefined && from > to) throw invalid();
+    if (from !== undefined && to !== undefined && from >= to) throw invalid();
   }
   if (query.archived_by_folder !== undefined) {
     if (typeof query.archived_by_folder !== "boolean") throw invalid();

@@ -168,10 +168,14 @@ function ArchiveBrowser({
   const backRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const { open: openMenu, menu } = useQuickActions();
-  const term = query.trim().normalize("NFKC").toLocaleLowerCase();
-  const termLength = Array.from(term).length;
+  const messageQuery = query.trim();
+  const term = messageQuery.normalize("NFKC").toLocaleLowerCase();
+  const termLength = Array.from(messageQuery).length;
   const validBodyQuery =
-    termLength >= 2 && termLength <= 256 && term.split(/\s+/u).length <= 8;
+    termLength >= 2 &&
+    termLength <= 256 &&
+    messageQuery.split(/\s+/u).length <= 8 &&
+    !/\p{Cc}/u.test(messageQuery);
 
   useEffect(() => {
     mounted.current = true;
@@ -209,7 +213,7 @@ function ArchiveBrowser({
     const timer = window.setTimeout(() => {
       void loadArchive(
         engineKey,
-        { q: term, search_messages: true },
+        { q: messageQuery, search_messages: true },
         archiveCount,
         () => active,
       ).then(
@@ -218,7 +222,7 @@ function ArchiveBrowser({
             setSearchSnapshot({
               engineKey,
               scope,
-              query: term,
+              query: messageQuery,
               chats,
               failed: false,
             });
@@ -228,7 +232,7 @@ function ArchiveBrowser({
             setSearchSnapshot({
               engineKey,
               scope,
-              query: term,
+              query: messageQuery,
               chats: [],
               failed: true,
             });
@@ -244,7 +248,7 @@ function ArchiveBrowser({
     scope,
     archiveCount,
     body,
-    term,
+    messageQuery,
     validBodyQuery,
     online,
     retry,
@@ -260,7 +264,7 @@ function ArchiveBrowser({
     validBodyQuery &&
     searchSnapshot?.engineKey === engineKey &&
     searchSnapshot.scope === scope &&
-    searchSnapshot.query === term
+    searchSnapshot.query === messageQuery
       ? searchSnapshot
       : undefined;
   const bodyTerm = body && validBodyQuery ? term : undefined;

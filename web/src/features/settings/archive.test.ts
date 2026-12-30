@@ -98,7 +98,12 @@ describe("archived chat client", () => {
   });
 
   it("preserves the continuation object, including unknown-date ordering", async () => {
-    const next = { ...NEXT, sort: "archived_asc" as const, unknown: true };
+    const next = {
+      ...NEXT,
+      title: `첫줄\n둘째줄\t${"🧇".repeat(110)}`,
+      sort: "archived_asc" as const,
+      unknown: true,
+    };
     response = { chats: [stored()], next };
     const page = await archivedChats(KEY, { sort: "archived_asc", limit: 1 });
     expect(page.next).toEqual(next);
@@ -185,6 +190,9 @@ describe("archived chat client", () => {
     { q: "a" },
     { q: "a".repeat(257) },
     { q: "one two three four five six seven eight nine" },
+    { q: "two\nlines" },
+    { q: "two\twords" },
+    { q: "two\u007fwords" },
     { bot_id: 0 },
     { bot_id: 1.5 },
     { folder_id: -1 },
@@ -195,6 +203,8 @@ describe("archived chat client", () => {
     { created_to_ms: 8_640_000_000_000_001 },
     { archived_from_ms: AT, archived_to_ms: AT - 1 },
     { created_from_ms: AT, created_to_ms: AT - 1 },
+    { archived_from_ms: AT, archived_to_ms: AT },
+    { created_from_ms: AT, created_to_ms: AT },
     { kind: "shared" },
     { sort: "invalid" },
     { search_messages: "true" },

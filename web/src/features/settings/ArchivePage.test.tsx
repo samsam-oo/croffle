@@ -223,8 +223,13 @@ it("opts into body search, clears snippets immediately on opt-out and ignores st
   await user.click(
     screen.getByRole("checkbox", { name: "Include message contents" }),
   );
-  await user.type(screen.getByRole("searchbox"), "receipts");
+  await user.type(screen.getByRole("searchbox"), "Ｒeceipts");
   await waitFor(() => {
+    expect(api).toHaveBeenCalledWith("key", {
+      q: "Ｒeceipts",
+      search_messages: true,
+      limit: 100,
+    });
     expect(finish).toBeDefined();
   });
   await act(async () => {
@@ -264,7 +269,7 @@ it("opts into body search, clears snippets immediately on opt-out and ignores st
   });
   const stale = finish;
   await user.clear(screen.getByRole("searchbox"));
-  await user.type(screen.getByRole("searchbox"), "unrelated");
+  await user.type(screen.getByRole("searchbox"), "Receipts");
   await act(async () => {
     stale?.({
       chats: [
