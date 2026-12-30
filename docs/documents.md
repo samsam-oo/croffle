@@ -140,9 +140,10 @@ name. The bot itself can neither see nor change them
 The face shows what the bot is doing in a chat, for example that it works,
 waits for you or was stopped. Its personality is how it shows that, and does not
 change how the bot answers. The picture moves in the chat header, beside the
-reply being written and in the profile, unless your system asks for less motion.
-A photo shows none of this
-([ADR 0328](adr/0328-bots-show-how-they-feel.md), proposed).
+reply being written and in the profile, and in the chat list while the bot is at
+work in that chat, unless your system asks for less motion. A photo shows none of
+this ([ADR 0328](adr/0328-bots-show-how-they-feel.md) and
+[ADR 0352](adr/0352-motion-that-carries-on.md), proposed).
 
 ### Check or correct a memory
 

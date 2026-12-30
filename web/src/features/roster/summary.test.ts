@@ -45,8 +45,14 @@ function event(cursor: number, kind: string, text = "", botId = 2n): Event {
   });
 }
 
-const summary = (events: readonly Event[], among = bots, chat = room) =>
-  summarize(events, [chat], among, { deviceId: DEVICE }).get(chat.id);
+/** What the row says in words; the moods have tests of their own. */
+const summary = (events: readonly Event[], among = bots, chat = room) => {
+  const made = summarize(events, [chat], among, { deviceId: DEVICE });
+  const shown = made.get(chat.id);
+  if (shown === undefined) return undefined;
+  const { state, preview, createdAtMs } = shown;
+  return { state, preview, createdAtMs };
+};
 
 describe("summarize again as the log grows", () => {
   it("reads only the chat an event is of, and every chat for other names", () => {

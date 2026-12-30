@@ -26,7 +26,7 @@ import { chatTime, useToday } from "./chatTime";
 import type { Busy, ChatState, RowKey } from "./explorer";
 import { FolderEnd, FolderHead } from "./FolderHead";
 import { Depth, nestedRows } from "./nesting";
-import type { ChatSummary } from "./summary";
+import type { Latest } from "./summary";
 import type { Mark, TreeDragProps } from "./useTreeDrag";
 
 /** A state a chat row shows; idle shows nothing. */
@@ -235,7 +235,7 @@ export function TreeRow({
   readonly selectedRef?: Ref<HTMLButtonElement> | undefined;
   readonly description?: string | undefined;
   /** What the second line shows, and the time; absent for a one-line row. */
-  readonly details?: ChatSummary | undefined;
+  readonly details?: Latest | undefined;
   /** How many messages came unseen. */
   readonly unread?: number | undefined;
   readonly busy?: Busy | undefined;

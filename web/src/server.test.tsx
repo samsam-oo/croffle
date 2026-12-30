@@ -363,7 +363,7 @@ describe("an app whose server setup takes the pairing link", () => {
     expect(BASE.pair).toHaveBeenCalledExactlyOnceWith(LINK);
     expectNoForm();
     show({ ...UNPAIRED, status: "pairing" });
-    expect(screen.getByRole("status")).toHaveTextContent("Opening link…");
+    expect(screen.getByText("Opening link…")).toHaveRole("status");
     expectNoForm();
     show({ status: "online" });
     expect(screen.getByRole("navigation", { name: "Chats" })).toBeVisible();

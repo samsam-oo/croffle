@@ -28,8 +28,8 @@ export function ChatAvatar({
   readonly mood?: Mood;
   /** By bot ID, so that of a group only the ones it is about show it. */
   readonly moods?: ReadonlyMap<number, Mood>;
-  /** Moves, as in the header of the open chat; a list holds still. */
-  readonly alive?: boolean;
+  /** Whether they move, or by bot ID which of them do. */
+  readonly alive?: boolean | ReadonlySet<number>;
 }) {
   const [first = "", second] = names;
   const size = large && second === undefined ? "md" : "sm";
@@ -39,7 +39,9 @@ export function ChatAvatar({
       botId={id}
       size={size}
       mood={(id === undefined ? undefined : moods.get(id)) ?? mood}
-      alive={alive}
+      alive={
+        typeof alive === "boolean" ? alive : id !== undefined && alive.has(id)
+      }
     />
   );
   return (

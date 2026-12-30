@@ -42,10 +42,10 @@ const busyStates: Readonly<Record<Exclude<Activity, "idle">, ChatState>> = {
 export interface ChatSummary {
   readonly state: ChatState;
   /**
-   * What the bot of a direct chat shows where that is not `state`: it was
-   * stopped, or `state` is of a guest.
+   * What the log says of each of its bots, by ID; see `moodsIn`. The same map
+   * while it reads the same, whatever else here changes.
    */
-  readonly mood?: Mood;
+  readonly moods: ReadonlyMap<number, Mood>;
   /** One line about the chat's latest message, or null before there is one. */
   readonly preview: string | null;
   /**
@@ -55,7 +55,7 @@ export interface ChatSummary {
   readonly createdAtMs: number;
 }
 
-type Latest = Pick<ChatSummary, "preview" | "createdAtMs">;
+export type Latest = Pick<ChatSummary, "preview" | "createdAtMs">;
 
 const NOTHING: Latest = { preview: null, createdAtMs: 0 };
 
@@ -150,27 +150,59 @@ function commandLabel(
     : null;
 }
 
+/** What the avatar of a chat's row shows, as `ChatAvatar` takes it. */
+export interface RowFaces {
+  /** Of a bot that `moods` says nothing of. */
+  readonly mood: Mood;
+  readonly moods: ReadonlyMap<number, Mood>;
+  /** The bots whose picture moves. */
+  readonly alive: ReadonlySet<number>;
+}
+
+export const NO_MOODS: ReadonlyMap<number, Mood> = new Map();
+const NO_BOTS: ReadonlySet<number> = new Set();
+const RESTING: RowFaces = { mood: "idle", moods: NO_MOODS, alive: NO_BOTS };
+const OFFLINE: RowFaces = { ...RESTING, mood: "offline" };
+
 /**
- * What the avatar of a chat's row shows: the state of a direct chat's bot. The
- * bots of a group stay idle, as the row does not tell which one it is about.
+ * Each bot of a chat by its own mood. Only one at work moves, and for a moment
+ * one that just finished (`settled`). What waits for a person can wait for
+ * days, so it holds still, as does how a reply failed or was stopped.
  */
-export function rowMood(
-  { members }: Pick<ChatRoom, "members">,
-  state: ChatState | undefined,
-  own: Mood | undefined,
+export function rowFaces(
+  /** What the log says of them; see `moodsIn`. */
+  log: ReadonlyMap<number, Mood>,
+  /** The bots with an open question, which the log may no longer show. */
+  asking: ReadonlySet<number> | undefined,
+  settled: ReadonlySet<number>,
   offline: boolean,
-): Mood {
+): RowFaces {
   if (offline) {
-    return "offline";
+    return OFFLINE;
   }
-  if (members.length > 0) {
-    return "idle";
+  if (log.size === 0 && asking === undefined) {
+    return RESTING;
   }
-  // A question comes from the list of those, not the log. One of a guest at
-  // work is not the bot's own.
-  return state === "asking" && own !== "idle"
-    ? state
-    : (own ?? state ?? "idle");
+  const moods = new Map(log);
+  // As the state beside it, which names the approval first.
+  for (const id of asking ?? NO_BOTS) {
+    if (moods.get(id) !== "waiting") {
+      moods.set(id, "asking");
+    }
+  }
+  const alive = new Set<number>();
+  for (const [id, mood] of moods) {
+    if (
+      mood === "thinking" ||
+      mood === "working" ||
+      (mood === "done" && settled.has(id))
+    ) {
+      alive.add(id);
+    } else if (mood === "done") {
+      moods.delete(id);
+    }
+  }
+  return { mood: "idle", moods, alive };
 }
 
 function stateOf(items: readonly Item[]): ChatState {
@@ -447,11 +479,16 @@ function sameSource(a: Source, b: Source): boolean {
   );
 }
 
-interface Made {
-  readonly source: Source;
+/** What stays with a chat from one of its summaries to the next. */
+interface Memory {
   readonly timeline: Timeline;
-  readonly summary: ChatSummary;
+  readonly moods: Kept<ReadonlyMap<number, Mood>>;
   readonly kept: Kept<ChatSummary>;
+}
+
+interface Made extends Memory {
+  readonly source: Source;
+  readonly summary: ChatSummary;
 }
 
 /**
@@ -465,7 +502,7 @@ export class Summaries {
 
   of(
     sources: ReadonlyMap<number, Source>,
-    make: (id: number, source: Source, timeline: Timeline) => ChatSummary,
+    make: (id: number, source: Source, memory: Memory) => ChatSummary,
   ): ReadonlyMap<number, ChatSummary> {
     const made = new Map<number, Made>();
     const shown = new Map<number, ChatSummary>();
@@ -474,12 +511,13 @@ export class Summaries {
       const last = this.#made.get(id);
       let next = last;
       if (next === undefined || !sameSource(next.source, source)) {
-        const { timeline, kept } = last ?? {
+        const { timeline, moods, kept }: Memory = last ?? {
           timeline: new Timeline(),
-          kept: new Kept<ChatSummary>(),
+          moods: new Kept(),
+          kept: new Kept(),
         };
-        const summary = kept.of(make(id, source, timeline));
-        next = { source, timeline, summary, kept };
+        const summary = kept.of(make(id, source, { timeline, moods, kept }));
+        next = { source, timeline, moods, summary, kept };
       }
       made.set(id, next);
       shown.set(id, next.summary);
@@ -531,22 +569,19 @@ export function summarize(
   );
   return last.of(
     sources,
-    (id, { events: own, botId, members, lastMessage }, timeline) => {
+    (id, { events: own, botId, members, lastMessage }, { timeline, moods }) => {
       const participants = participantsOf(botId, members, bots);
       const items = timeline.of(own, BigInt(id), participants);
       const speakers: Speakers = { who, participants };
       const { preview, createdAtMs } =
         latestOf(own, items, lastMessage, speakers) ??
         listed(lastMessage, speakers);
-      const state = stateOf(items);
-      const summary = { state, preview, createdAtMs };
-      if (members.length > 0) {
-        return summary;
-      }
-      const last = moodsIn(items, own, botId).get(botId) ?? "idle";
-      // A reply that ended leaves the chat idle, and so the bot.
-      const mood = last === "done" && state !== "done" ? "idle" : last;
-      return mood === state ? summary : { ...summary, mood };
+      return {
+        state: stateOf(items),
+        moods: moods.of(moodsIn(items, own, members.length > 0 ? null : botId)),
+        preview,
+        createdAtMs,
+      };
     },
   );
 }

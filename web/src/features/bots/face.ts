@@ -1,8 +1,8 @@
 import type { Detail, Glaze } from "./body";
 import { fade, mix, text } from "./material";
 import {
+  closed,
   EYE_SIZE,
-  eyeBetween,
   openness,
   type Eye,
   type Pose,
@@ -46,16 +46,6 @@ function outline({ w, up, down, arc, full }: Eye): string {
   }
   return `M${over.join("L")}L${under.join("L")}Z`;
 }
-
-/** What a blink closes to. */
-const shut = (eye: Eye): Eye => ({
-  w: Math.max(eye.w, 2) * 1.08,
-  up: 0.6,
-  down: 0.6,
-  arc: -0.55,
-  full: 0.42,
-  tilt: eye.tilt * 0.4,
-});
 
 /** Each lip in two halves, so that `cat` can lift the middle between them. */
 function lips({ mw: w, ma, mt, mb, smirk, cat }: Rest): string {
@@ -121,9 +111,12 @@ export function faceParts(
     [1, 1, right],
   ] as const) {
     const n = String(index);
-    const by = only === undefined || only === index ? blink : 0;
-    let eye =
-      by > 0 && openness(own) > 0 ? eyeBetween(own, shut(own), by) : own;
+    // A line has nothing to close; an eye on its way to one closes less.
+    const by =
+      only === undefined || only === index
+        ? blink * Math.min(1, openness(own) * 8)
+        : 0;
+    let eye = by > 0 ? closed(own, by) : own;
     if (low) {
       // At 20px eyes are larger and lines heavier, or neither would show.
       const size = rims === undefined ? 1.42 / EYE_SIZE : 1;

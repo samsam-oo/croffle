@@ -15,7 +15,8 @@ const NO_MOODS: ReadonlyMap<number, Mood> = new Map();
 
 /** One chat as last rendered. */
 interface Seen {
-  readonly chat: bigint;
+  /** Its session. */
+  readonly chat: bigint | number;
   /** What its log says of its bots; see `moodsIn`. */
   readonly log: ReadonlyMap<number, Mood>;
   readonly offline: boolean;
@@ -43,6 +44,39 @@ function settling(
       settled.add(id);
     }
   }
+  return settled;
+}
+
+/**
+ * The bots of a chat whose turn ended a moment ago, and only if this page saw
+ * it run. `log` stays the same map while it reads the same.
+ */
+export function useSettled({ chat, log, offline }: Seen): ReadonlySet<number> {
+  const [kept] = useState(() => new Kept<ReadonlySet<number>>());
+  const [seen, setSeen] = useState(() => ({
+    chat,
+    log,
+    offline,
+    settled: NO_BOTS,
+  }));
+  if (seen.chat !== chat || seen.log !== log || seen.offline !== offline) {
+    const now = { chat, log, offline };
+    setSeen({ ...now, settled: kept.of(settling(seen, now)) });
+  }
+  const { settled } = seen;
+  useEffect(() => {
+    if (settled.size === 0) {
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      setSeen((now) =>
+        now.settled === settled ? { ...now, settled: NO_BOTS } : now,
+      );
+    }, SETTLED_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [settled]);
   return settled;
 }
 
@@ -80,38 +114,12 @@ export function useMoods({
   /** The engine is out of reach, also while the page tries again. */
   readonly offline: boolean;
 }): ChatMoods {
-  const [kept] = useState(() => ({
-    log: new Kept<ReadonlyMap<number, Mood>>(),
-    settled: new Kept<ReadonlySet<number>>(),
-  }));
+  const [kept] = useState(() => new Kept<ReadonlyMap<number, Mood>>());
   const log = useMemo(
-    () => kept.log.of(moodsIn(items, events, own)),
+    () => kept.of(moodsIn(items, events, own)),
     [kept, items, events, own],
   );
-  const [seen, setSeen] = useState(() => ({
-    chat,
-    log,
-    offline,
-    settled: NO_BOTS,
-  }));
-  if (seen.chat !== chat || seen.log !== log || seen.offline !== offline) {
-    const now = { chat, log, offline };
-    setSeen({ ...now, settled: kept.settled.of(settling(seen, now)) });
-  }
-  const { settled } = seen;
-  useEffect(() => {
-    if (settled.size === 0) {
-      return undefined;
-    }
-    const timer = setTimeout(() => {
-      setSeen((now) =>
-        now.settled === settled ? { ...now, settled: NO_BOTS } : now,
-      );
-    }, SETTLED_MS);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [settled]);
+  const settled = useSettled({ chat, log, offline });
 
   return useMemo(() => {
     const moods = new Map(log);

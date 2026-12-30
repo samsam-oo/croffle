@@ -408,7 +408,8 @@ In Settings → Bots → the bot → General, choose **Open profile**.
 Choose **Edit profile** to change its name, picture, bio,
 role or personality. A bot without a photo is a small drawn pastry. Choose
 its shape, color and personality, and accessories such as glasses, a hat or a bow
-tie. Its face shows when it works, waits for you or is stopped.
+tie. Its face shows when it works, waits for you or is stopped, and it moves in
+the chat list while it is at work.
 In **Memories**, search, browse by topic or follow
 links on the memory map. Open a note to check its history, visit a linked
 conversation when available, or correct the text. **About you** is shared
@@ -3393,7 +3394,7 @@ the title comes first. **Unread only**, beside the
 - **Requests** includes approvals, friend requests and [shared bot
   offers and private requests](#questions-and-private-requests).
 
-On a wide screen, Inbox takes the place of the chat list. Choose an item to
+On a wide screen, Inbox slides over the chat list from the left. Choose an item to
 open its chat beside it and write there right away; Inbox stays, so you can go
 on to the next one. The arrow beside the title, the bell or the search shortcut
 bring the chat list back as you left it. A reload and the browser's Back and

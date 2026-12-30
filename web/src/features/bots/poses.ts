@@ -227,9 +227,21 @@ function between<T extends { readonly [K in keyof T]: number }>(
 export const eyeBetween = (from: Eye, to: Eye, by: number): Eye =>
   between(from, to, by);
 
-/** A face on its way to another expression. */
-export const poseBetween = (from: Pose, to: Pose, by: number): Pose => ({
-  left: between(from.left, to.left, by),
-  right: between(from.right, to.right, by),
-  rest: between(from.rest, to.rest, by),
-});
+/** All but the eyes on its way to another expression. */
+export const restBetween = (from: Rest, to: Rest, by: number): Rest =>
+  between(from, to, by);
+
+/** An eye closed `by` so much, as in a blink. */
+export const closed = (eye: Eye, by: number): Eye =>
+  eyeBetween(
+    eye,
+    {
+      w: Math.max(eye.w, 2) * 1.08,
+      up: 0.6,
+      down: 0.6,
+      arc: -0.55,
+      full: 0.42,
+      tilt: eye.tilt * 0.4,
+    },
+    by,
+  );

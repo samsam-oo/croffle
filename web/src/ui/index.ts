@@ -43,6 +43,7 @@ export {
   MOVING,
   browserMoved,
   driftBeneath,
+  glide,
   paneSlide,
   useHeld,
   usePaneSlide,
