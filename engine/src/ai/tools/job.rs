@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use super::{Allowed, Context, Focus, parse};
 use crate::auth::Auth;
+use crate::chat::chain;
 use crate::chat::job::{self, Request};
 use crate::node_wire::SHELL;
 use crate::nodes::commands::NotStarted;
@@ -42,7 +43,8 @@ in list also with command and started_seconds_ago. state is starting, running, s
 succeeded, failed, stopped (reason request, access, or time_limit), or lost: the node was \
 restarted or removed, so nobody knows how it ended. \
 A command runs in the node user's home folder without input, up to its time limit, and ends \
-with the croffle program there. At most 4 of yours run at a time (limited), and 8 on a node. It \
+with the croffle program there. At most 4 of yours run at a time, and 8 on a node. Commands count toward the \
+24 items that turns may start without the user; beyond either is limited. It \
 goes on when your turn ends or is stopped. When it ends and you have not read that yet, this chat \
 takes one automatic turn with its outcome: say what you started, end your turn, and do not poll. \
 In a conversation on Discord or Slack nobody sees that turn's reply, so post the outcome there with \
@@ -83,7 +85,8 @@ struct Job {
 
 /// Runs one `/job` request and logs it. Faults: `Invalid` for a malformed
 /// request or an ID that is no command of the turn's bot in its chat,
-/// `Limited` for one command too many, `Forbidden` for a denied approval, a
+/// `Limited` for one command too many at a time or for the chain of its turn
+/// ([`chain`]), `Forbidden` for a denied approval, a
 /// missing grant, or a chat that may start none, and what
 /// [`Hub::execute`](crate::nodes::Hub::execute) answers for a node that
 /// cannot be reached. A node's own refusal is a text with `error: `.
@@ -172,6 +175,7 @@ async fn start(
             return Err(fault);
         }
     };
+    chain::check_command(&mut *context.pool.acquire().await?, context.turn).await?;
     let gated = request
         .gated(context.pool, context.bot, context.approval_mode)
         .await?;
@@ -253,6 +257,7 @@ async fn run(
             .await?;
         super::running(&mut *tx, context).await?;
         super::schedule::lock_devices(&mut tx, &[context.device, allowed.device]).await?;
+        chain::extend_command(&mut tx, context.turn).await?;
         let begun = job::insert(&mut tx, &request).await?;
         tx.commit().await?;
         Ok(begun)

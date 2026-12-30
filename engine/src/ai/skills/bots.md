@@ -86,8 +86,8 @@ the group guidance says; it takes no JSON and no brief.
   levels and 24 jobs in all, and never back to a bot it came from. Say what you
   delegated and end the reply. This chat then gets a turn with the results;
   its reply is what the assigning bot receives.
-- Bot work, waking notices and schedules that turns start without the user go on
-  for at most 4 steps and 24 items after the user's last message or a repeating
+- Bot work, waking notices, schedules and background commands that turns start
+  without the user go on for at most 4 steps and 24 items after the user's last message or a repeating
   schedule's run. On `limited` finish the work yourself, or say what is left.
 - As a guest in a chat you are no part of, you can delegate too: the results come
   back to you there. Only `/schedule` `create` and `upgrade` are for its own bots.

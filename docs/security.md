@@ -55,7 +55,8 @@ a mention as a [guest](#guest-bots).
 
   Use a bot of its own, with few grants, for what strangers can reach.
 - **Engine limits, against runaway work and cost, not against misuse.** What
-  turns start without you ends after 4 steps and 24 items, counted from your
+  turns start without you, background commands included, ends after 4 steps and 24
+  items, counted from your
   last message or each run of a repeating schedule. At most 4 automatic turns
   run at once, one ends after the same command failed 20 times, and turns that
   bots or webhooks start are capped at 60 per connection and hour, those of
@@ -575,8 +576,10 @@ handoffs" nor "Channel messages" controls it.
   check-back, bot work, its report, a waking notice, the end of a command)
   knows its depth and root: the turn of a person, or each run of a repeating
   schedule. From depth 4 on it starts nothing more, and all automatic turns of
-  one root start at most 24 schedules, bot jobs and waking notices together
-  (`limited`). A command's end keeps the depth of the turn that started it.
+  one root start at most 24 schedules, bot jobs, waking notices and background
+  commands together (`limited`). A command's end keeps the depth of the turn that
+  started it, and commands start at any depth, so only the 24 end a loop of
+  commands and the turns at their ends.
   Ending or cancelling something makes no room for more. This bounds runaway
   work, not one bad action, and **a repeating schedule begins anew at every
   run**. Turns that bots, webhooks and friends start count as such a root of
