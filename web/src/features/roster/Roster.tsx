@@ -30,6 +30,7 @@ import { createPortal } from "react-dom";
 import { Kept } from "../chat/kept";
 import { useLocalAction } from "../chat/manageLocal";
 import { namesOf, type Recipients } from "../chat/recipients";
+import { useSettled } from "../chat/useMoods";
 import {
   NEW_CHAT_TITLE,
   type ChatFolder,
@@ -84,8 +85,9 @@ import {
   type Section,
 } from "./explorer";
 import {
+  NO_MOODS,
   plainPreview,
-  rowMood,
+  rowFaces,
   summarize,
   Summaries,
   type ChatSummary,
@@ -126,7 +128,10 @@ function runDown(strip: HTMLElement | null, duration: number) {
   return strip.animate({ transform: ["scaleX(1)", "scaleX(0)"] }, { duration });
 }
 
-const NO_CHATS: ReadonlySet<number> = new Set();
+/** The bots whose question waits for an answer, by chat. */
+type Asking = ReadonlyMap<number, ReadonlySet<number>>;
+
+const NO_ASKING: Asking = new Map();
 
 const NO_THREADS: readonly SharedThread[] = [];
 
@@ -267,8 +272,7 @@ interface RosterProps {
   /** The chat whose messages are on screen, by default the open one. */
   readonly readingId?: number | null | undefined;
   readonly appBadge?: boolean | undefined;
-  /** The chats where a bot's question waits for an answer. */
-  readonly asking?: ReadonlySet<number> | undefined;
+  readonly asking?: Asking | undefined;
   /** Receives the open chat's row, to return focus to it. */
   readonly selectedRef: Ref<HTMLButtonElement>;
   /** Receives the search field, for the shortcut that focuses it. */
@@ -322,6 +326,7 @@ interface ListProps extends Omit<
   readonly unread: ReadonlyMap<number, number>;
   readonly summaries: ReadonlyMap<number, ChatSummary>;
   readonly states: ReadonlyMap<number, ChatState>;
+  readonly asking: Asking;
 }
 
 /** What the caller scrolls along with the list, new with each event. */
@@ -377,7 +382,7 @@ export function Roster({
   selectedId,
   shared,
   readingId = selectedId,
-  asking = NO_CHATS,
+  asking: asks = NO_ASKING,
   drafts,
   unsent,
   onSelect,
@@ -397,7 +402,9 @@ export function Roster({
   const [last] = useState(() => ({
     summaries: new Summaries(),
     states: new Kept<ReadonlyMap<number, ChatState>>(),
+    asking: new Kept<Asking>(),
   }));
+  const asking = useMemo(() => last.asking.of(asks), [asks, last]);
   const summaries = useMemo(
     () => summarize(events, tree.chats, bots, { deviceId }, last.summaries),
     [events, tree.chats, bots, deviceId, last],
@@ -500,6 +507,7 @@ export function Roster({
         unread={unread}
         summaries={summaries}
         states={states}
+        asking={asking}
       />
     </SlotsContext>
   );
@@ -537,6 +545,7 @@ const ChatRow = memo(function ChatRow({
   offline,
   summary,
   state,
+  asking,
   unread,
   current,
   mark,
@@ -555,6 +564,7 @@ const ChatRow = memo(function ChatRow({
   readonly offline: boolean;
   readonly summary: ChatSummary | undefined;
   readonly state: ChatState | undefined;
+  readonly asking: ReadonlySet<number> | undefined;
   readonly unread: number | undefined;
   readonly current: boolean;
   readonly mark: Mark | undefined;
@@ -566,6 +576,8 @@ const ChatRow = memo(function ChatRow({
   const item: ChatRoot = { kind: "chat", id: chat.id };
   const key: RowKey = section === null ? `r:${String(chat.id)}` : itemKey(item);
   const label = chatLabel(chat, names);
+  const log = summary?.moods ?? NO_MOODS;
+  const settled = useSettled({ chat: chat.id, log, offline });
   return (
     <TreeRow
       rowKey={key}
@@ -579,7 +591,7 @@ const ChatRow = memo(function ChatRow({
         <ChatAvatar
           {...recipients(chat, names)}
           large={!compact}
-          mood={rowMood(chat, state, summary?.mood, offline)}
+          {...rowFaces(log, asking, settled, offline)}
         />
       }
       current={current}
@@ -640,6 +652,7 @@ const RosterList = memo(function RosterList({
   unread,
   summaries,
   states,
+  asking,
   appBadge,
   selectedRef,
   searchRef,
@@ -1113,6 +1126,7 @@ const RosterList = memo(function RosterList({
         offline={engine.status === "offline"}
         summary={summaries.get(chat.id)}
         state={states.get(chat.id)}
+        asking={asking.get(chat.id)}
         unread={unread.get(chat.id)}
         current={chat.id === selectedId}
         mark={listed && drag.over?.key === key ? drag.over.mark : undefined}
@@ -1150,11 +1164,7 @@ const RosterList = memo(function RosterList({
             ? `${summary}. In ${folder.title}`
             : summary
         }
-        details={
-          compact
-            ? undefined
-            : { state: "idle", preview: summary, createdAtMs: 0 }
-        }
+        details={compact ? undefined : { preview: summary, createdAtMs: 0 }}
         icon={<ThreadAvatar thread={thread} large={!compact} />}
         {...(item === undefined ? {} : dragOf(item))}
         onActivate={(mouseClick) => {

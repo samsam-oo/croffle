@@ -5,7 +5,9 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
+import { glide } from "../../ui";
 import { useLocalAction } from "../chat/manageLocal";
 import {
   loadRosterWidth,
@@ -16,7 +18,10 @@ import {
 
 declare module "react" {
   interface CSSProperties {
-    /** The bot list's width in CSS px, read by `workspace-columns`. */
+    /**
+     * The bot list's width in CSS px, also while the Inbox has its place. Read
+     * by `workspace-columns` and `rail-list`.
+     */
     "--workspace-roster"?: number | undefined;
   }
 }
@@ -47,7 +52,8 @@ function within(box: PaneBox, width: number): number {
  * reset to the default with a double click. A chosen width is
  * saved on this device; while the window has no room for it, the bot list is
  * narrower without forgetting it. The Inbox in its place shares the width,
- * but is never narrower than its messages need.
+ * but is never narrower than its messages need. When that moves the
+ * conversation, it is laid out once and glides there with the Inbox.
  *
  * Until a width is chosen, the default in tokens.css applies
  * untouched. The panes come in as children, so a drag re-renders the grid
@@ -56,6 +62,8 @@ function within(box: PaneBox, width: number): number {
 export function PaneColumns({
   wide,
   inbox = false,
+  slides = false,
+  conversation,
   rosterId,
   children,
 }: {
@@ -63,6 +71,9 @@ export function PaneColumns({
   readonly wide: boolean;
   /** Whether the Inbox has the bot list's place. */
   readonly inbox?: boolean;
+  /** Whether the Inbox slides to and from that place. */
+  readonly slides?: boolean;
+  readonly conversation?: RefObject<HTMLElement | null>;
   readonly rosterId: string;
   readonly children: ReactNode;
 }) {
@@ -113,6 +124,32 @@ export function PaneColumns({
     wide && room !== null && room.width > 0
       ? rosterBox(chosen, room.width, room.rem, inbox)
       : null;
+  const list =
+    chosen !== undefined && room !== null && box !== null
+      ? rosterBox(chosen, room.width, room.rem).width
+      : undefined;
+
+  const railWidth = box?.width;
+  const shown = useRef({ inbox, railWidth });
+  const gliding = useRef<Animation | null>(null);
+  useLayoutEffect(() => {
+    const before = shown.current;
+    shown.current = { inbox, railWidth };
+    if (before.inbox === inbox) return;
+    const pane = conversation?.current ?? null;
+    // Half of what the column gives or takes: the messages stand in the
+    // middle of the pane, so they leave from where they were.
+    const by = ((railWidth ?? 0) - (before.railWidth ?? railWidth ?? 0)) / 2;
+    if (slides && pane !== null && by !== 0) {
+      gliding.current = glide(pane, by, gliding.current);
+    } else gliding.current?.cancel();
+  }, [conversation, inbox, railWidth, slides]);
+  useLayoutEffect(
+    () => () => {
+      gliding.current?.cancel();
+    },
+    [wide],
+  );
 
   /** Saves `width`, or without one the default. */
   const save = (width: number | undefined) => {
@@ -200,14 +237,12 @@ export function PaneColumns({
   return (
     <div
       ref={grid}
-      style={{
-        "--workspace-roster":
-          chosen === undefined && !inbox ? undefined : box?.width,
-      }}
+      data-inbox={wide && inbox ? "" : undefined}
+      style={{ "--workspace-roster": list }}
       className="
         grid min-h-0 flex-1 grid-cols-1
         max-lg:grid-rows-1
-        lg:workspace-columns
+        lg:workspace-columns lg:bg-sidebar
       "
     >
       {children}

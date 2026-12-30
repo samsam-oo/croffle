@@ -1,6 +1,7 @@
 import {
   useEffectEvent,
   useLayoutEffect,
+  useRef,
   useState,
   type RefObject,
 } from "react";
@@ -37,19 +38,30 @@ export function browserMoved(event: PopStateEvent): boolean {
   return !("hasUAVisualTransition" in event) || event.hasUAVisualTransition;
 }
 
+/**
+ * The side a pane comes in from and leaves to. A detail moves over from the
+ * right and pushes what it covers aside. What comes from the left, the Inbox,
+ * is no step further in: what it covers stays in place.
+ */
+export type PaneSide = "left" | "right";
+
 /** One step from a pane to the next. A new object is a new step. */
 export interface PaneSlide {
   /** Back: the upper pane leaves, instead of arriving. */
   readonly leaves: boolean;
+  readonly side: PaneSide;
 }
 
 /** The step to show, or null where a change of panes is immediate. */
-export function paneSlide(leaves: boolean): PaneSlide | null {
+export function paneSlide(
+  leaves: boolean,
+  side: PaneSide = "right",
+): PaneSlide | null {
   return "animate" in Element.prototype &&
     // Out of sight an animation would not end until the page shows again.
     document.visibilityState === "visible" &&
     !window.matchMedia(REDUCED_MOTION).matches
-    ? { leaves }
+    ? { leaves, side }
     : null;
 }
 
@@ -173,25 +185,44 @@ export function takeSlide(surface: HTMLElement): number | null {
   return left;
 }
 
+/** How far off its place `pane` shows, as a part of its width. */
+function partOff(pane: HTMLElement): number | null {
+  const { left, width } = pane.getBoundingClientRect();
+  return width > 0 ? left / width : null;
+}
+
 /**
  * Slides `surface` over the panes `beneath`, or off them, from wherever a
  * slide before it had come. Both hold their last position until `clearSlide`,
- * so that `end` can first render what follows.
+ * so that `end` can first render what follows. A pane beneath that is itself
+ * still sliding in goes on from where it is.
  */
 export function startSlide(
   surface: HTMLElement,
   beneath: readonly HTMLElement[],
   leaves: boolean,
   end: () => void,
+  side: PaneSide = "right",
 ): void {
   const before = running.get(surface);
+  const sign = side === "left" ? -1 : 1;
   // Percentages need no layout, and hold when the screen turns meanwhile.
   let from = leaves ? 0 : 1;
   if (before !== undefined) {
-    const { left, width } = surface.getBoundingClientRect();
-    if (width > 0) from = Math.min(1, Math.max(0, left / width));
-    release(surface, before);
+    const off = partOff(surface);
+    if (off !== null) from = Math.min(1, Math.max(0, off * sign));
   }
+  const drifts =
+    side === "left"
+      ? []
+      : beneath.map((pane) => ({
+          pane,
+          from:
+            (running.has(pane) ? partOff(pane) : null) ?? (from - 1) * DRIFT,
+        }));
+  // Only now that all is measured: this puts the panes back in place.
+  if (before !== undefined) release(surface, before);
+  for (const { pane } of drifts) clearSlide(pane);
   const to = leaves ? 1 : 0;
   const timing: KeyframeAnimationOptions = {
     duration: Math.max(SLIDE_MIN_MS, SLIDE_MS * Math.sqrt(Math.abs(to - from))),
@@ -200,13 +231,16 @@ export function startSlide(
   };
   const at = (part: number) => `translate3d(${String(part * 100)}%, 0px, 0px)`;
   surface.setAttribute(MOVING, leaves ? "out" : "in");
-  const move = surface.animate({ transform: [at(from), at(to)] }, timing);
+  const move = surface.animate(
+    { transform: [at(from * sign), at(to * sign)] },
+    timing,
+  );
   const current: Running = {
     moves: [
       move,
-      ...beneath.map((pane) =>
-        pane.animate(
-          { transform: [at((from - 1) * DRIFT), at((to - 1) * DRIFT)] },
+      ...drifts.map((drift) =>
+        drift.pane.animate(
+          { transform: [at(drift.from), at((to - 1) * DRIFT)] },
           timing,
         ),
       ),
@@ -218,6 +252,28 @@ export function startSlide(
   move.onfinish = () => {
     if (running.get(surface) === current) end();
   };
+}
+
+/**
+ * Lets `pane`, which a new layout just put `by` px further to the right, get
+ * there along with a slide beside it. `before` is what this returned for the
+ * change before, which may still run.
+ */
+export function glide(
+  pane: HTMLElement,
+  by: number,
+  before: Animation | null,
+): Animation {
+  let from = -by;
+  if (before !== null) {
+    const { left } = pane.getBoundingClientRect();
+    before.cancel();
+    from += left - pane.getBoundingClientRect().left;
+  }
+  return pane.animate(
+    { transform: [px(from), px(0)] },
+    { duration: SLIDE_MS, easing: EASING },
+  );
 }
 
 /**
@@ -244,23 +300,34 @@ export function usePaneSlide(
   slide: PaneSlide | null,
   onEnd: () => void,
 ): void {
-  const start = useEffectEvent((element: HTMLElement, leaves: boolean) => {
-    startSlide(element, beneath(), leaves, () => {
-      onEnd();
-    });
-  });
+  const start = useEffectEvent(
+    (element: HTMLElement, { leaves, side }: PaneSlide) => {
+      startSlide(
+        element,
+        beneath(),
+        leaves,
+        () => {
+          onEnd();
+        },
+        side,
+      );
+    },
+  );
+  // Another layout may have put the pane in another element meanwhile.
+  const moved = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const element = surface.current;
-    if (element === null) return;
-    if (slide === null) clearSlide(element);
-    else start(element, slide.leaves);
+    if (moved.current !== null && (slide === null || moved.current !== element))
+      clearSlide(moved.current);
+    moved.current = element;
+    if (element !== null && slide !== null) start(element, slide);
   }, [surface, slide]);
-  useLayoutEffect(() => {
-    const element = surface.current;
-    return () => {
-      if (element !== null) clearSlide(element);
-    };
-  }, [surface]);
+  useLayoutEffect(
+    () => () => {
+      if (moved.current !== null) clearSlide(moved.current);
+    },
+    [],
+  );
 }
 
 /**

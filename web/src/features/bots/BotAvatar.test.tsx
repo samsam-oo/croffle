@@ -9,28 +9,29 @@ const PHOTO = "/9j/AAAA";
 
 /** What a browser has and jsdom does not. `see` says whether it is in view. */
 function stubBrowser(reduced: boolean) {
-  const observing = new Set<object>();
+  const observing = new Map<object, Set<Element>>();
   const listening = new Set<unknown>();
   const running = new Set<object>();
-  type Report = (changes: { isIntersecting: boolean }[]) => void;
+  type Report = (
+    changes: { target: Element; isIntersecting: boolean }[],
+  ) => void;
   const views = new Map<object, Report>();
-  class Sizes {
-    observe() {
-      observing.add(this);
+  class Views {
+    constructor(report: Report) {
+      views.set(this, report);
+    }
+    observe(target: Element) {
+      observing.set(this, (observing.get(this) ?? new Set()).add(target));
+    }
+    unobserve(target: Element) {
+      observing.get(this)?.delete(target);
     }
     disconnect() {
       observing.delete(this);
       views.delete(this);
     }
   }
-  class Views extends Sizes {
-    constructor(report: Report) {
-      super();
-      views.set(this, report);
-    }
-  }
   vi.stubGlobal("IntersectionObserver", Views);
-  vi.stubGlobal("ResizeObserver", Sizes);
   vi.stubGlobal("matchMedia", (media: string) => ({
     matches: reduced && media.includes("reduced-motion"),
     addEventListener: (_: string, listener: unknown) => {
@@ -65,7 +66,10 @@ function stubBrowser(reduced: boolean) {
     running,
     see(isIntersecting: boolean) {
       act(() => {
-        for (const report of views.values()) report([{ isIntersecting }]);
+        for (const [view, report] of views) {
+          const targets = [...(observing.get(view) ?? [])];
+          report(targets.map((target) => ({ target, isIntersecting })));
+        }
       });
     },
   };
@@ -187,4 +191,131 @@ it("changes its face at once and stays still under reduced motion", () => {
   expect(mouth(container)).not.toBe(idle);
   expect(browser.running.size).toBe(0);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+function pass(ms: number) {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
+
+const still = (container: HTMLElement) =>
+  container.querySelector("img:not(.invisible)")?.getAttribute("src");
+
+it("comes to rest as the still picture before that takes its place", () => {
+  vi.useFakeTimers();
+  const browser = stubBrowser(false);
+  const { container, rerender } = render(
+    <BotAvatar name="Scout" look="lively" mood="working" alive />,
+  );
+  browser.see(true);
+  const working = mouth(container);
+  rerender(<BotAvatar name="Scout" look="lively" mood="done" />);
+  // Still itself, and on its way.
+  expect(mouth(container)).toBe(working);
+  expect(still(container)).toBeUndefined();
+  pass(200);
+  expect(mouth(container)).not.toBe(working);
+  expect(still(container)).toBeUndefined();
+  pass(1500);
+  expect(still(container)).toBe(botFigure("Scout", "medium", "lively", "done"));
+  expect(container.querySelector("[data-figure]")).toBeNull();
+  expect(browser.running.size).toBe(0);
+  expect(browser.observing.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("comes alive from what its still picture shows", () => {
+  vi.useFakeTimers();
+  const browser = stubBrowser(false);
+  const { container, rerender } = render(
+    <BotAvatar name="Scout" look="lively" mood="blocked" />,
+  );
+  const blocked = mouth(
+    render(<BotAvatar name="Scout" look="lively" mood="blocked" alive />)
+      .container,
+  );
+  rerender(<BotAvatar name="Scout" look="lively" mood="working" alive />);
+  expect(mouth(container)).toBe(blocked);
+  browser.see(true);
+  expect(mouth(container)).toBe(blocked);
+  pass(1500);
+  expect(mouth(container)).not.toBe(blocked);
+});
+
+it("moves to another mood while it holds still, if anyone can see it", () => {
+  vi.useFakeTimers();
+  const browser = stubBrowser(false);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(10, 10, 32, 32),
+  );
+  const { container, rerender } = render(
+    <BotAvatar name="Scout" mood="idle" />,
+  );
+  const change = (mood: "blocked" | "idle") => {
+    rerender(<BotAvatar name="Scout" mood={mood} />);
+    return container.querySelector("[data-figure]");
+  };
+  expect(change("blocked")).not.toBeNull();
+  browser.see(true);
+  pass(1500);
+  expect(still(container)).toBe(
+    botFigure("Scout", "medium", undefined, "blocked"),
+  );
+  expect(container.querySelector("[data-figure]")).toBeNull();
+  // Under another pane.
+  document.body.dataset["parked"] = "";
+  expect(change("idle")).toBeNull();
+  delete document.body.dataset["parked"];
+  expect(still(container)).toBe(
+    botFigure("Scout", "medium", undefined, "idle"),
+  );
+});
+
+it("holds still under another pane, and goes on when that has gone", async () => {
+  const browser = stubBrowser(false);
+  render(<BotAvatar name="Scout" mood="working" alive />);
+  browser.see(true);
+  expect(browser.running.size).toBeGreaterThan(0);
+  document.body.dataset["parked"] = "";
+  await Promise.resolve();
+  expect(browser.running.size).toBe(0);
+  delete document.body.dataset["parked"];
+  await Promise.resolve();
+  expect(browser.running.size).toBeGreaterThan(0);
+});
+
+it("stands still in a crowded list while that scrolls, but not in a chat that follows a reply", () => {
+  vi.useFakeTimers();
+  const browser = stubBrowser(false);
+  const pane = (label: string, names: readonly string[]) => (
+    <div aria-label={label}>
+      {names.map((name) => (
+        <BotAvatar key={name} name={name} mood="working" alive />
+      ))}
+    </div>
+  );
+  const { getByLabelText } = render(
+    <>
+      {pane("list", ["Ada", "Bo", "Cy", "Di", "Ed", "Flo", "Gus", "Hal"])}
+      {pane("chat", ["Scout"])}
+    </>,
+  );
+  browser.see(true);
+  pass(1500);
+  const all = browser.running.size;
+  const [list, chat] = [getByLabelText("list"), getByLabelText("chat")];
+  list.dispatchEvent(new Event("scroll"));
+  const others = browser.running.size;
+  expect(others).toBeGreaterThan(0);
+  expect(others).toBeLessThan(all / 4);
+  chat.dispatchEvent(new Event("scroll"));
+  expect(browser.running.size).toBe(others);
+  // For as long as it goes on.
+  pass(100);
+  list.dispatchEvent(new Event("scroll"));
+  pass(100);
+  expect(browser.running.size).toBe(others);
+  pass(100);
+  expect(browser.running.size).toBe(all);
 });

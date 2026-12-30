@@ -357,6 +357,20 @@
   }
 }
 
+/* The same for the Inbox, which comes in from the left. */
+@utility inbox-over {
+  &:is([data-edge-back="in"], [data-edge-back="out"])::before {
+    content: "";
+    position: absolute;
+    inset: 0 -100% 0 100%;
+    z-index: 60;
+  }
+
+  &[data-edge-back="out"]::before {
+    inset: 0;
+  }
+}
+
 @layer utilities {
   /* A shortcut may have put Settings above a full-height chat. Its tabs
    * belong to the Settings list, not the conversation being uncovered. */
@@ -1798,14 +1812,20 @@
  * Desktop workspace: roster rail and the conversation. Once the user resizes
  * the rail, PaneColumns sets its width as unitless CSS px in
  * `--workspace-roster` (the inline style allowlist). Unset, the `-px` length
- * is invalid and the default applies.
+ * is invalid and the default applies. The Inbox in the rail (`data-inbox`)
+ * needs more, as `INBOX_MIN_REM` in paneWidths.ts.
  */
 @utility workspace-columns {
   --workspace-roster-px: calc(var(--workspace-roster) * 1px);
+  --rail-least: 0px;
   grid-template-columns:
-    var(--workspace-roster-px, 17.5rem)
+    max(var(--workspace-roster-px, 17.5rem), var(--rail-least))
     minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
+
+  &[data-inbox] {
+    --rail-least: 22rem;
+  }
 
   /* Above the rail's first row: a gap, or on a wide Mac window a strip beside
    * the window buttons and what remains of the gap. */
@@ -1822,6 +1842,17 @@
   @media (pointer: coarse) {
     --search-top: calc(var(--rail-strip) + var(--rail-gap) + 0.125rem);
   }
+}
+
+/* The chat list keeps its own width under a wider Inbox, so that neither the
+ * Inbox coming nor its going lays it out again. */
+@utility rail-list {
+  width: var(--workspace-roster-px, 17.5rem);
+}
+
+/* And the Inbox its own, while the column already has the list's. */
+@utility rail-inbox {
+  min-width: 22rem;
 }
 
 @utility rail-strip {
