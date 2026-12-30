@@ -21,7 +21,7 @@
 //!
 //! Its target (`target!`) and its source with that bot (`source!`) have to be
 //! eligible when a notice is sent and again when a model is about to get it.
-//! One that no longer is gets `dropped`; so do the unread ones of chats that are archived or deleted
+//! One that no longer is gets `dropped`; so do the unread ones of chats that are archived, hidden or deleted
 //! ([`drop_ineligible`]), so that they do not come back with the chat.
 
 use std::borrow::Cow;
@@ -63,14 +63,15 @@ writes. If there is no such block, the notice was withdrawn: say \
 only that nothing needs doing.";
 
 /// The IDs of the chats that may get notices: direct, private to the user and
-/// not archived, as for recall, never with notes kept for that chat only, and
+/// not archived, as for recall, nor hidden, where nobody would see what came of
+/// it, never with notes kept for that chat only, and
 /// of a bot whose chats may be recalled.
 macro_rules! target {
     () => {
         concat!(
             "SELECT s.id FROM croffle.sessions s WHERE ",
             private_chat!(scope),
-            " AND s.notes_version = 0 AND NOT EXISTS (\
+            " AND NOT s.hidden AND s.notes_version = 0 AND NOT EXISTS (\
                  SELECT 1 FROM croffle.chat_context_settings p \
                  WHERE p.bot_id = s.bot_id AND NOT p.recall)"
         )

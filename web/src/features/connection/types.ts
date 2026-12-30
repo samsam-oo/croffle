@@ -44,6 +44,11 @@ export interface ChatRoom {
   readonly folderId: number | null;
   readonly pinned: boolean;
   readonly archived: boolean;
+  /**
+   * Usable but not in the chat list, its unread counts or its alerts; never
+   * together with `archived`. Absent when it is not, as from older engines.
+   */
+  readonly hidden?: boolean;
   readonly activity: number;
   readonly lastMessage?: LastMessage | undefined;
 }
@@ -88,9 +93,11 @@ export interface ChatTree {
  * has the same bots. `reorder` puts item `kind` `id` just before or `after`
  * item `target_kind` `target_id` and leaves its folder alone, which `move`
  * changes; `folder_id` null means outside every folder. Shared rooms
- * only participate in `move` and `reorder`. `organize` files loose bot
- * chats by topic, puts folders first among siblings and answers the ID that
- * `undo_organize` takes back, or 0 when it changed nothing.
+ * only participate in `move` and `reorder`. `hide` takes a private chat out
+ * of the list or back; shown again, it leaves an archived folder. `organize`
+ * files loose bot chats by topic, puts folders first among siblings and
+ * answers the ID that `undo_organize` takes back, or 0 when it changed
+ * nothing.
  */
 export type TreeChange =
   | {
@@ -128,6 +135,7 @@ export type TreeChange =
       readonly id: number;
       readonly archived: boolean;
     }
+  | { readonly op: "hide"; readonly id: number; readonly hidden: boolean }
   | { readonly op: "organize" }
   | { readonly op: "undo_organize"; readonly id: number };
 

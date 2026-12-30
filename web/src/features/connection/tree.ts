@@ -278,6 +278,13 @@ export function checkChange(change: TreeChange): TreeChange | null {
             id: change.id,
             archived: change.archived,
           };
+    case "hide":
+      // As with pins, its ID always names a chat.
+      return "kind" in change ||
+        !isId(change.id) ||
+        typeof change.hidden !== "boolean"
+        ? null
+        : { op: "hide", id: change.id, hidden: change.hidden };
     case "organize":
       return { op: "organize" };
     case "undo_organize":

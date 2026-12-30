@@ -45,6 +45,15 @@ import { usage } from "./usage";
  * The model names are synthetic: real ones only ever come from the CLI.
  */
 
+/** Whether chats of apps and bots start hidden, until the frame reloads. */
+let hideByDefault = false;
+function hiddenChats(body: BodyInit | null | undefined): unknown {
+  if (typeof body === "string") {
+    hideByDefault = (JSON.parse(body) as { by_default: boolean }).by_default;
+  }
+  return { by_default: hideByDefault };
+}
+
 /** Ideas last a day. */
 const IDEAS_END = Date.now() + 20 * 60 * 60_000;
 
@@ -1452,7 +1461,9 @@ export function installFixtureApi(): void {
                                 : method === "POST" &&
                                     url.pathname === "/api/manage"
                                   ? manage(init?.body)
-                                  : inbox(method, url.pathname, init);
+                                  : url.pathname === "/api/chat/hidden"
+                                    ? hiddenChats(init?.body)
+                                    : inbox(method, url.pathname, init);
     return Promise.resolve(
       found === undefined
         ? refusal(503, "unavailable")

@@ -12,11 +12,11 @@ use crate::chat::tree::{self, Entry, Item};
 
 /// For ordering, omit what the explorer hides (including untouched primary
 /// chats) and the separate pinned list. For undo ($1), check parents even
-/// of items now pinned or archived: neither changes their placement.
+/// of items now pinned, archived or hidden: none changes their placement.
 const PARENTS: &str = concat!(
     "WITH hidden AS (SELECT id FROM croffle.archived_chat_folders) \
      SELECT 0 AS kind, s.id, s.folder_id FROM croffle.sessions s \
-     WHERE NOT s.channel_only AND ($1 OR (NOT s.archived AND NOT s.pinned \
+     WHERE NOT s.channel_only AND ($1 OR (NOT s.archived AND NOT s.hidden AND NOT s.pinned \
          AND NOT EXISTS (SELECT 1 FROM hidden WHERE id = s.folder_id) \
          AND (NOT s.is_primary OR s.folder_id IS NOT NULL OR s.title <> 'General' OR ",
     tree::activity!(),

@@ -3307,6 +3307,9 @@ permission, not repeated prompts. The AI cannot enable notifications.
   gateway sees the push token, alert kind and timing. [Web Push](#web-push)
   bypasses it, including over HTTPS through [Dokploy ingress](#dokploy-ingress).
 
+- **Hidden chats** ([ADR 0360](adr/0360-hidden-chats.md), proposed) raise no
+  alert for a reply, also with **Always**. Their approvals, questions and
+  failures alert as usual, failed work between bots included.
 - **Delivery preferences.** Paired `GET`/`POST /api/inbox/alerts` reads
   or changes this device's categories and up to 4096 chat or room
   overrides. Each override applies to all categories. Read marks shared
@@ -4154,7 +4157,8 @@ without the user asking. What users see is in
   ([ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed), so
   **text from outside can come into your private chats**, as data. Neither may be
   archived (its folder neither) or a chat with chat-only notes, now or ever
-  (`notes_version = 0`).
+  (`notes_version = 0`). The target must not be [hidden](#chat-explorer-and-group-chats)
+  either, where nobody would see what the notice led to; a hidden chat can send.
 - **Groups send, never receive.** A notice into a group would show private
   facts of a direct chat to the other members and their AI providers. The
   source bot is the member that sends, not the lead: its recall switch, its
@@ -4193,7 +4197,7 @@ without the user asking. What users see is in
   every note must quote the user's own words. That the note follows from the
   quote is only asked of the model.
 - **Revocation.** Revoking the device a notice was sent under, archiving
-  either chat, deleting either bot, or the sender leaving the group it sent
+  either chat, hiding the target, deleting either bot, or the sender leaving the group it sent
   from drops what is still unread.
 
 Whether real models treat notices as data is unverified.
@@ -5088,6 +5092,26 @@ Group chats).
   ([ADR 0295](adr/0295-schedules-bring-archived-chats-back.md), proposed),
   so the chat may be recalled and get notices again; cancel its schedules
   to keep it archived.
+- **Hidden chats** ([ADR 0360](adr/0360-hidden-chats.md), proposed). Hiding keeps
+  a private chat out of the list, the unread counts, the Inbox's replies and the
+  alerts for them. **It is neither secrecy nor access control.** The chat tree
+  names every hidden chat to all devices of the account, Settings lists them,
+  search finds what was said there, and the event log stays complete.
+  - *A bot or an app can start its work hidden*: a connected app with `hidden` in
+    `ask`, without a card, and a bot with `hidden` in `/bots`, which with "Bot
+    handoffs" on Manual its card says. Text a bot reads can steer it to do so.
+    What the bot may do doesn't change, and what it did there can be read under
+    Settings → Hidden chats. A chat you have shown again is never hidden by a
+    later request of either kind.
+  - *What needs you is never held back.* A waiting approval or question and every
+    failed turn, one of work between bots too, are in the Inbox and alert as for
+    any chat. The engine decides this, not the app. Actions on Auto ask nobody,
+    hidden or not: look into the chat, or set the bot to Manual, if you want to
+    follow them.
+  - *Bots and `/manage`.* A bot that may [change croffle](#the-ai-managing-croffle)
+    can hide or show one chat, as it can archive one, under "Croffle settings".
+    It cannot change the default for all chats of apps and bots: no operation
+    exists, only a paired device's own request.
 - **What the helper model sees.** The opening message of every new chat
   goes to the helper's account as well as to the chat's own bot. Organize
   ([ADR 0155](adr/0155-organize-with-bounded-chat-context.md) and
@@ -6997,7 +7021,10 @@ or setting with it.
 - **The chat is visible, but not marked.** It is in Chats, titled "MCP ·"
   and the name the app gave itself. Its messages look like messages of the
   approving device, and every active device can read them. Someone who
-  archives the chat no longer sees it there, while the app can go on.
+  archives the chat no longer sees it there, while the app can go on. An app can
+  ask for its new chat to start [hidden](#chat-explorer-and-group-chats)
+  ([ADR 0360](adr/0360-hidden-chats.md), proposed): it is then under Settings →
+  Hidden chats, and its approvals, questions and failures still reach you.
 - **The bot is chosen by you, once.** It comes only from the consent
   screen of a paired device and is stored with the connection. No URL,
   registration, tool argument, or refresh can name or change it. Browsers

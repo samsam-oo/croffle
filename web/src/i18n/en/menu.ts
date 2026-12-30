@@ -35,4 +35,6 @@ export default {
   "menu.pin": "Pin",
   "menu.unpin": "Unpin",
   "menu.archive": "Archive",
+  "menu.hide": "Hide",
+  "menu.showInList": "Show in chat list",
 } as const satisfies Area<"menu">;

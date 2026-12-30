@@ -156,6 +156,21 @@ export async function setTelemetry(
   );
 }
 
+/**
+ * Whether chats that connected apps start, and work bots give each other, are
+ * hidden from the chat list unless they ask otherwise. With `hide` it stores
+ * that choice first.
+ */
+export async function hiddenByDefault(
+  key: string,
+  hide?: boolean,
+): Promise<boolean> {
+  const value = await (hide === undefined
+    ? request("GET", "/api/chat/hidden", key)
+    : request("POST", "/api/chat/hidden", key, { by_default: hide }));
+  return flag(value["by_default"]);
+}
+
 /** Sends one fixed report kind and nothing else; the reply is not needed. */
 export async function report(key: string, kind: ReportKind): Promise<void> {
   await request("POST", "/api/telemetry/report", key, { kind });

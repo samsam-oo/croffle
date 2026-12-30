@@ -198,6 +198,45 @@ async fn a_chat_leaves_an_archived_folder_alone() {
     env.finish().await;
 }
 
+/// A schedule runs in a hidden chat, also in an archived folder, without
+/// bringing it back. Hidden and archived exclude each other, and shown again
+/// the chat leaves the archived folder, or it would still be out of sight.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_in_a_hidden_chat_leaves_it_hidden_until_it_is_shown() {
+    let mut env = Env::start().await;
+    let folder = folder_in(&env, "Bots", None).await;
+    env.session = chat_in(&env, "Watch", &[], Some(folder)).await;
+    let chat = env.session;
+    let marks = async || -> (bool, bool, Option<i64>) {
+        let tree = tree(&env).await;
+        let chat = item(&tree, "chats", chat);
+        (
+            chat["hidden"] == true,
+            chat["archived"] == true,
+            chat["folder_id"].as_i64(),
+        )
+    };
+    let hide = |hidden: bool| json!({"op": "hide", "id": chat, "hidden": hidden});
+    archive(&env, "chat", chat).await;
+    change(&env, hide(true)).await;
+    assert_eq!(marks().await, (true, false, Some(folder)));
+    archive(&env, "folder", folder).await;
+
+    env.add("prompt", "Check the build", -1, "once", None).await;
+    let before = env.latest().await;
+    assert_eq!(env.pass().await, 1);
+    assert_eq!(kinds(&env.after(before).await)[0], "scheduled");
+    assert!(changes(&env, before).await.is_empty());
+    assert_eq!(marks().await, (true, false, Some(folder)));
+
+    change(&env, hide(false)).await;
+    assert_eq!(marks().await, (false, false, None));
+    change(&env, hide(true)).await;
+    archive(&env, "chat", chat).await;
+    assert_eq!(marks().await, (false, true, None));
+    env.finish().await;
+}
+
 /// A schedule that is not due, cancelled, waiting for a busy chat, without
 /// a bot to answer it, or without its approving device brings nothing back.
 /// Neither does one in a chat that only holds a channel's conversation,

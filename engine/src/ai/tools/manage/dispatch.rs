@@ -263,6 +263,7 @@ impl Op {
                     "reorder",
                     "pin",
                     "archive",
+                    "hide",
                     "organize",
                     "undo_organize",
                 ],

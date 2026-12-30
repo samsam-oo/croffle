@@ -62,7 +62,7 @@ import type { SharedThread } from "../people/threads";
 import { isDirectReview, type PeopleApi } from "../people/types";
 import { BotProfile } from "../profile/BotProfile";
 import { archiveIndex, chatTitle, isUnusedPrimary } from "../roster/explorer";
-import { Roster } from "../roster/Roster";
+import { Roster, type Relisted } from "../roster/Roster";
 import { chatPageLabel } from "../roster/WorkspaceHistory";
 import { useLeftViews } from "../screen/leftViews";
 import { BROWSER, openTo, SCREEN } from "../screen/scopes";
@@ -510,7 +510,7 @@ function archiveExplanation(
     return null;
   }
   const archive = archiveIndex(tree.folders);
-  if (!archive.hiddenChat(chat)) return null;
+  if (!archive.archivedChat(chat)) return null;
   if (archive.hiddenFolder(chat.folderId)) {
     return chat.archived
       ? "This chat and its folder are archived. Restore the folder first."
@@ -564,20 +564,22 @@ export interface ActiveRoom {
 /**
  * The chat shown from `tree` (see `shownTree`): never one archived or under
  * an archived folder, nor one whose bot is unknown. A bot's own unused chat
- * can be opened explicitly, but is never a default. The selected
- * chat while it is among them, else the one with the latest activity; null
- * while the tree loads or when there is none.
+ * can be opened explicitly, but is never a default; so can a hidden chat,
+ * unless it is the one `left`. The selected chat while it is among them, else
+ * the one with the latest activity; null while the tree loads or when there
+ * is none.
  */
 function pickRoom(
   tree: ChatTree | null,
   editable: boolean,
   bots: readonly Bot[],
   selectedId: number | null,
+  left: number | null = null,
 ): ActiveRoom | null {
   if (tree === null) {
     return null;
   }
-  const { hiddenChat } = archiveIndex(tree.folders);
+  const { archivedChat } = archiveIndex(tree.folders);
   const byId = new Map(bots.map((bot) => [bot.id, bot]));
   let best: ActiveRoom | null = null;
   for (const chat of tree.chats) {
@@ -585,7 +587,8 @@ function pickRoom(
     if (
       bot === undefined ||
       chat.members.some((id) => !byId.has(id)) ||
-      hiddenChat(chat) ||
+      archivedChat(chat) ||
+      (chat.hidden && (chat.id !== selectedId || chat.id === left)) ||
       (editable && chat.id !== selectedId && isUnusedPrimary(chat, bots))
     ) {
       continue;
@@ -642,7 +645,8 @@ export interface OpenChat {
  * The chat the address opens, or the one that stands in for it; see
  * `pickRoom`. The list and the new chat keep the chat shown before them, and
  * so its row, its bot, and its place whatever happens in other chats. That
- * memory is this device key's only.
+ * memory is this device key's only. A chat that gets hidden while it is open
+ * is left like one that gets archived; opened again, it shows.
  */
 export function useOpenChat(
   engine: Pick<Engine, "key" | "bots" | "tree" | "changeTree">,
@@ -654,10 +658,14 @@ export function useOpenChat(
     readonly key: string;
     readonly id: number | null;
     readonly members: Recipients | null;
-  }>({ key, id: null, members: null });
+    /** The chat list has it. */
+    readonly listed: boolean;
+    /** The chat that got hidden while open, as long as the address names it. */
+    readonly left: number | null;
+  }>({ key, id: null, members: null, listed: false, left: null });
+  const routeId = parseRouteId(route);
   const selectedId =
-    parseRouteId(route) ??
-    (route === null || last.key !== key ? null : last.id);
+    routeId ?? (route === null || last.key !== key ? null : last.id);
   const tree = useMemo(
     () => shownTree(engine.tree, editable, bots),
     [engine.tree, editable, bots],
@@ -672,21 +680,35 @@ export function useOpenChat(
       present(last.members, bots) !== last.members,
     [key, last, bots, selectedId],
   );
+  const hiding =
+    last.key === key &&
+    last.id === selectedId &&
+    last.listed &&
+    tree?.chats.find((chat) => chat.id === selectedId)?.hidden === true;
+  const left =
+    hiding || (last.key === key && last.left !== null && last.left === routeId)
+      ? selectedId
+      : null;
   const active = useMemo(
-    () => (deleted ? null : pickRoom(tree, editable, bots, selectedId)),
-    [tree, editable, bots, selectedId, deleted],
+    () => (deleted ? null : pickRoom(tree, editable, bots, selectedId, left)),
+    [tree, editable, bots, selectedId, left, deleted],
   );
-  const id = active?.room.id ?? selectedId;
+  const id = active?.room.id ?? (left === null ? selectedId : null);
+  const listed = active !== null && active.room.hidden !== true;
+  const named = left === routeId ? left : null;
   if (
     last.key !== key ||
     last.id !== id ||
-    (active !== null && last.members === null)
+    last.left !== named ||
+    (active !== null && (last.members === null || last.listed !== listed))
   ) {
     setLast({
       key,
       id,
       members:
         active === null ? null : leadFirst(active.bot.id, active.room.members),
+      listed,
+      left: named,
     });
   }
   return { tree, active, deleted };
@@ -869,6 +891,8 @@ export function Workspace({
     membersNotice: ReactNode,
   ) => ReactNode;
 }) {
+  // The chat that its own page hid from the list or showed there again.
+  const [relisted, setRelisted] = useState<Relisted>();
   // The chat just created from here, which opens ready to write in.
   const [created, setCreated] = useState<number | null>(null);
   // How often the new chat was asked for, each time putting the focus in its
@@ -2035,6 +2059,9 @@ export function Workspace({
               unsent === active.room.id && drafts.texts.has(chatBot.sessionId)
             }
             visible={chatOpen}
+            onListed={(hidden) => {
+              setRelisted({ id: active.room.id, hidden });
+            }}
             navigation={back}
             // A screen floats outside the chat, even if its header is inert.
             actions={
@@ -2207,6 +2234,7 @@ export function Workspace({
                       : null,
                 }}
                 unsent={unsentDrafts}
+                relisted={relisted}
                 onSelect={openChat}
                 onSelectMessage={openMessage}
                 onNewChat={startNew}

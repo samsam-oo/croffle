@@ -102,6 +102,9 @@ const OPERATIONS = {
       move: "Move a chat",
       pin: "Pin or unpin a chat",
       archive: "Archive or restore a chat or folder",
+      get hide() {
+        return t("chat.manage.hide");
+      },
       organize: "Sort chats into folders",
       undo_organize: "Undo sorting chats into folders",
     },

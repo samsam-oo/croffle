@@ -3027,6 +3027,7 @@ const SETTINGS_SECTIONS = [
   "Members",
   "Federation",
   "Archived chats",
+  "Hidden chats",
 ];
 /** Below this width Settings shows its section list and one page in turn. */
 const SETTINGS_SPLIT_WIDTH = 768;

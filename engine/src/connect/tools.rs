@@ -110,7 +110,8 @@ const TOOLS: &[Tool] = &[
                       documents, skills, and tools, and may carry out what you ask, such as \
                       running commands, changing files, or remembering something, under its \
                       owner's approval settings. Ask only for what you want done. The owner sees \
-                      the chat. To have another of the owner's bots answer here instead, start \
+                      the chat, or finds it among the hidden ones when it was started with hidden \
+                      set, or by the owner's own choice. To have another of the owner's bots answer here instead, start \
                       the text with @ and its exact name; with several, the answer holds each \
                       reply under its bot's name. A reply can take many minutes; if you stop waiting, the bot \
                       still finishes, so do not send the same request again. Returns the \
@@ -189,9 +190,21 @@ impl Tool {
         });
         let (properties, required) = match self.op {
             Op::GetProfile => (json!({}), json!([])),
-            Op::SendMessage | Op::Ask | Op::SubmitInformation | Op::RequestTask => {
+            Op::SendMessage | Op::SubmitInformation | Op::RequestTask => {
                 (json!({"text": text}), json!(["text"]))
             }
+            Op::Ask => (
+                json!({"text": text, "hidden": {
+                    "type": "boolean",
+                    "description": "Only for the first message, which starts the chat: true keeps \
+                                    the chat out of the owner's chat list, for work the owner need \
+                                    not follow, and false shows it there. Without it the owner's \
+                                    setting decides. It hides nothing from the owner, who can open, \
+                                    search, and show the chat, and still gets its approvals, \
+                                    questions, and failures.",
+                }}),
+                json!(["text"]),
+            ),
             Op::GetInbox => (
                 json!({"after": {
                     "type": "integer",
@@ -236,6 +249,13 @@ struct NoArgs {}
 #[serde(deny_unknown_fields)]
 struct TextArgs {
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskArgs {
+    text: String,
+    hidden: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -521,9 +541,14 @@ async fn search(
 
 /// Sends `text` to the grant's own chat and waits for the bot's reply, or
 /// for the approval a typed command needs. Once sent, the message is
-/// answered like any other even when this future is dropped.
-async fn ask(state: &AppState, grant: &Grant, TextArgs { text }: TextArgs) -> Result<Value, Fault> {
-    let (device, session) = tree::connected_session(state, grant.id, grant.bot).await?;
+/// answered like any other even when this future is dropped. `hidden` only
+/// counts for the message that starts the chat.
+async fn ask(
+    state: &AppState,
+    grant: &Grant,
+    AskArgs { text, hidden }: AskArgs,
+) -> Result<Value, Fault> {
+    let (device, session) = tree::connected_session(state, grant.id, grant.bot, hidden).await?;
     let reply = chat::connected(state, grant.id, device, grant.bot, session, &text).await?;
     let mut result = json!({"id": reply.id, "session_id": session});
     // Moved, not copied: an answer can be megabytes long.

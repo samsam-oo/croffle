@@ -23,6 +23,7 @@ import {
   type Ref,
 } from "react";
 
+import { t } from "../../i18n";
 import { Badge, Button, cn, composes, Input, useShortcuts } from "../../ui";
 import { useFloatingList } from "../ai/floatingList";
 import { ThreadAvatar } from "../people/ThreadAvatar";
@@ -44,6 +45,8 @@ export type SearchPlace = {
   readonly detail?: string;
   readonly unread: number;
   readonly draft: boolean;
+  /** A chat that is not in the chat list. */
+  readonly hidden?: boolean;
   readonly open: (mouseClick?: boolean) => void;
 } & (
   | { readonly kind: "chat" | "group" | "draft" | "page" }
@@ -184,6 +187,7 @@ function optionLabel(option: Option): string | undefined {
   if (option.kind === "more" || option.kind === "older") return option.title;
   let label = option.title;
   if (option.detail) label += ` ${option.detail}`;
+  if (option.hidden) label += ` ${t("chat.hidden")}`;
   if (option.draft) label += " Draft";
   if (option.unread > 0) label += ` ${String(option.unread)} unread`;
   return label;
@@ -233,6 +237,11 @@ function Result({
       {place?.detail ? (
         <span className="max-w-1/2 truncate text-sm text-muted-foreground">
           {place.detail}
+        </span>
+      ) : null}
+      {place?.hidden ? (
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {t("chat.hidden")}
         </span>
       ) : null}
       {place?.draft ? (

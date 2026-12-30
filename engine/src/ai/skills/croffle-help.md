@@ -65,6 +65,10 @@ selecting the bot's name at the top of its direct chat.
   `ai`, `models`, `set_ai`, `helper`.
 - **Pictures**: "Image generation" on the bot page > General sets which Codex
   accounts make them. `image_accounts`, `set_image_accounts`. Guide `images`.
+- **Hidden chats**: Settings > Hidden chats lists chats that go on out of the chat
+  list, also those of apps and between bots, and brings them back. Only the user
+  can change "Hide chats of apps and bots" there. Their approvals, questions and
+  failures still reach the user. `chats` marks them `hidden`; `chat` `hide`.
 - **Bot import**: **New bot** > **Import a bot**. Only the user can do it. It
   makes a copy as a new bot.
 

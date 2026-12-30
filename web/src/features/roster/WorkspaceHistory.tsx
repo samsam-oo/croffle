@@ -2,6 +2,7 @@ import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useMemo, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { useT, type PlainKey, type t as Translate } from "../../i18n";
 import { Button } from "../../ui";
 import type { ChatRoom } from "../connection";
 import type { SharedThread } from "../people/threads";
@@ -15,18 +16,19 @@ interface Labels {
   readonly names: ReadonlyMap<number, string>;
 }
 
-const SETTINGS: Readonly<Record<string, string>> = {
-  general: "General",
-  shortcuts: "Shortcuts",
-  "ai-accounts": "AI Accounts",
-  integrations: "Integrations",
-  server: "Server",
-  nodes: "Nodes",
-  devices: "Devices",
-  federation: "Federation",
-  channels: "Channels",
-  members: "Members",
-  "archived-chats": "Archived chats",
+const SETTINGS: Readonly<Record<string, PlainKey>> = {
+  general: "settings.page.general",
+  shortcuts: "settings.page.shortcuts",
+  "ai-accounts": "settings.page.aiAccounts",
+  integrations: "settings.page.integrations",
+  server: "settings.page.server",
+  nodes: "settings.page.nodes",
+  devices: "settings.page.devices",
+  federation: "settings.page.federation",
+  channels: "settings.page.channels",
+  members: "settings.page.members",
+  "archived-chats": "settings.page.archived",
+  "hidden-chats": "settings.page.hidden",
 };
 
 /** Resolve names from the current workspace. Never display paths or previews. */
@@ -41,6 +43,7 @@ function pageLabel(
     readonly profileId: number | null;
   },
   { chats, threads, names }: Labels,
+  t: typeof Translate,
 ): string {
   if (profileId !== null) {
     const name = names.get(profileId);
@@ -53,8 +56,12 @@ function pageLabel(
       const name = id === null ? undefined : names.get(id);
       return `Settings · ${name ?? "Bots"}`;
     }
-    const title = SETTINGS[section];
-    return typeof title === "string" ? `Settings · ${title}` : "Settings";
+    const title = Object.hasOwn(SETTINGS, section)
+      ? SETTINGS[section]
+      : undefined;
+    return title === undefined
+      ? t("settings.title")
+      : `${t("settings.title")} · ${t(title)}`;
   }
   return chatPageLabel(chat, threads, chats, names);
 }
@@ -115,6 +122,7 @@ export function WorkspaceHistory({
     readonly bar: HTMLDivElement | null | undefined;
     readonly children: ReactNode;
   }) {
+  const t = useT();
   const { back, forward, recent: visits } = useWorkspaceHistory();
   // Direct bot reviews use a shared route but have no chat to revisit.
   const recent = useMemo(
@@ -134,7 +142,7 @@ export function WorkspaceHistory({
     for (const page of recent) {
       const chat =
         page.settings === null && page.profileId === null ? page.chat : null;
-      // Don't offer a chat that disappeared or was archived after the visit.
+      // Don't offer a chat that left the chat list after the visit.
       if (chat !== null) {
         const id = parseRouteId(chat.split("/", 1)[0] ?? null);
         if (id !== null && !chats.has(id)) continue;
@@ -142,14 +150,14 @@ export function WorkspaceHistory({
       items.push({
         key: chat === null ? `page:${page.key}` : `chat:${chat}`,
         kind: "page",
-        title: pageLabel(page, { chats, threads, names }),
+        title: pageLabel(page, { chats, threads, names }, t),
         unread: 0,
         draft: false,
         open: page.go,
       });
     }
     return items;
-  }, [bar, recent, chats, threads, names]);
+  }, [bar, recent, chats, threads, names, t]);
 
   if (bar === undefined) return children;
   return (

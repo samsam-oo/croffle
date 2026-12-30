@@ -35,4 +35,6 @@ export default {
   "menu.pin": "고정",
   "menu.unpin": "고정 해제",
   "menu.archive": "보관",
+  "menu.hide": "숨기기",
+  "menu.showInList": "채팅 목록에 표시",
 } satisfies Area<"menu">;

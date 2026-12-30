@@ -59,12 +59,13 @@
 //! A finished reply is an `assistant` event, in direct and group chats, that
 //! devices can see and that is nonblank or ends a turn in which its bot
 //! showed images (`assistant_images`). Parts of a reply, cancelled ones,
-//! channel conversations, replies to another bot or to a notice from another
-//! chat, and work one bot delegated to
+//! channel conversations, replies in hidden chats (`chat/hidden.rs`), replies
+//! to another bot or to a notice from another chat, and work one bot delegated to
 //! another, whose outcome the delegating bot reports, send nothing.
 //!
-//! Questions and approvals are sent for any session and turn, channels and
-//! delegated work included, since only a device can answer or decide them.
+//! Questions and approvals are sent for any session and turn, channels, hidden
+//! chats and delegated work included, since only a device can answer or decide
+//! them.
 //! A question is an `ask_requested` event, whose text names its row
 //! in `croffle.asking`, for as long as that row is `pending` and before its
 //! deadline: one that was answered on any device, cancelled, or expired
@@ -200,7 +201,8 @@ const DUE: &str = "\
     FROM croffle.notifications n \
     CROSS JOIN croffle.events e \
     JOIN croffle.sessions s ON s.id = e.session_id \
-        AND (e.kind IN ('approval_requested', 'ask_requested') OR NOT s.channel_only) \
+        AND (e.kind IN ('approval_requested', 'ask_requested') \
+            OR NOT (s.channel_only OR s.hidden)) \
     WHERE n.scope = CASE WHEN n.web_push THEN $4::text ELSE $3::text END \
         AND e.cursor >= $1 AND (e.cursor, n.device_id, n.web_push) > ($1, $6, $7) \
         AND e.cursor <= $2 AND e.created_at_ms >= n.enabled_at_ms \

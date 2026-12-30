@@ -182,8 +182,12 @@ How they work:
   `{"op":"move","kind":"chat","id":n,"folder_id":n|null}`,
   `{"op":"reorder","kind":k,"id":n,"target_kind":k,"target_id":n,"after":true|false}`,
   `{"op":"pin","id":n,"pinned":true|false}`,
-  `{"op":"archive","kind":k,"id":n,"archived":true|false}`, `{"op":"organize"}`,
-  and `{"op":"undo_organize","id":n}` with the ID `organize` answered.
+  `{"op":"archive","kind":k,"id":n,"archived":true|false}`,
+  `{"op":"hide","id":n,"hidden":true|false}`, `{"op":"organize"}`,
+  and `{"op":"undo_organize","id":n}` with the ID `organize` answered. A hidden
+  chat goes on without being in the chat list, unread counts or alerts for
+  replies; the user finds it under Settings > Hidden chats. Hide one only when the
+  user asks for that chat.
 - `history` `{"session_id":n,"before":n}` (or `after`) reads events of a chat
   next to a `cursor`: for the newest, `before` one more than its `activity` in
   `chats`. `cancel_turn` `{"session_id":n,"turn":n}` stops the
@@ -231,7 +235,7 @@ How they work:
     `{"op":"open_settings","page"?:"…","id"?:…,"view"?:"…"}`, and
     `{"op":"close_settings"}`. Pages: `general`, `shortcuts`, `ai-accounts`,
     `integrations`, `bot-settings`, `nodes`, `devices`, `channels`,
-    `archived-chats`.
+    `archived-chats`, `hidden-chats`.
     `appearance`, `privacy`, `notifications`, and `helper-model` open sections
     of General. Use `mcp` for MCP servers under Integrations. `id` opens one
     entry (`"new"` to add an AI account, MCP server, or channel), and `view`

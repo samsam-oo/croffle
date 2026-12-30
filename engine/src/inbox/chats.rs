@@ -105,6 +105,8 @@ macro_rules! visible_reply {
 // One failed task per chat, not one per attempt. A successful subsequent
 // reply by that same bot clears the need to intervene; a recurring schedule
 // must not silently clear the failure of a personal request (or vice versa).
+// Work between bots shows its failures where it is seen, in its chat or in the
+// report on it, but nobody looks into a hidden chat: there every failure counts.
 const FAILURES: &str = concat!(
     "SELECT f.cursor, f.created_at_ms, f.text AS reason, ok.cursor IS NULL AS pending, \
         s.id AS session, f.bot_id, b.name AS bot, ",
@@ -115,17 +117,17 @@ const FAILURES: &str = concat!(
     scheduled!(),
     " AS scheduled FROM croffle.events e ",
     turn!(),
-    " WHERE e.session_id = s.id AND e.kind = 'ai_failed' AND ",
+    " WHERE e.session_id = s.id AND e.kind = 'ai_failed' AND (s.hidden OR ",
     personal!(),
-    " ORDER BY e.cursor DESC LIMIT 1 \
+    ") ORDER BY e.cursor DESC LIMIT 1 \
     ) f JOIN croffle.bots b ON b.id = f.bot_id \
     LEFT JOIN LATERAL ( \
         SELECT e.cursor FROM croffle.events e ",
     turn!(),
     " WHERE e.session_id = s.id AND e.bot_id = f.bot_id AND e.cursor > f.cursor \
-        AND e.kind = 'assistant' AND ",
+        AND e.kind = 'assistant' AND (s.hidden OR ",
     personal!(),
-    " AND ",
+    ") AND ",
     visible_reply!(),
     " AND f.scheduled = ",
     scheduled!(),
@@ -159,7 +161,8 @@ pub(crate) async fn failures(state: &AppState) -> Result<Vec<Item>, Fault> {
 // span several parts and start after a tool or a steering message. Feed
 // only the markers, canonical text and image captions to the same formatter
 // as push, never deltas, prompts, tool results or approval actions.
-// Cleanup keeps a read for as long as its reply is in the window.
+// Cleanup keeps a read for as long as its reply is in the window. Replies of
+// hidden chats stay out; what a hidden chat needs of the user does not.
 const REPLIES: &str = concat!(
     "WITH endings AS ( \
         SELECT e.cursor, e.bot_id, e.session_id, e.created_at_ms, t.cursor AS turn, \
@@ -190,7 +193,8 @@ const REPLIES: &str = concat!(
     tree::displayed_title!(),
     " END AS title, p.kind, CASE WHEN p.kind IN ('ai_boundary', 'ai_steered', \
             'assistant_part', 'assistant', 'assistant_images', 'reminder') THEN p.text ELSE '' END AS fragment \
-    FROM latest r JOIN croffle.sessions s ON s.id = r.session_id AND NOT s.channel_only \
+    FROM latest r JOIN croffle.sessions s ON s.id = r.session_id \
+        AND NOT s.channel_only AND NOT s.hidden \
     JOIN croffle.bots b ON b.id = r.bot_id \
     JOIN croffle.events p ON p.session_id = r.session_id AND p.bot_id = r.bot_id \
         AND p.cursor > coalesce(r.turn, r.cursor - 1) AND p.cursor <= r.cursor \

@@ -2208,7 +2208,8 @@ new chat".
   of the prompt and the local time the run was due, such as
   "Sum up the news · 01-04 09:00". Afterwards it is a chat like any other:
   write in it, rename, move or archive it.
-- **The home chat** gets no event and stays archived if it was. It may be busy.
+- **The home chat** gets no event and stays archived if it was. It may be busy. If
+  it is hidden, the chat of each run is hidden too.
 - **What the bot sees.** The prompt, a note that the chat was opened for this
   run, and its usual memory, but no message of the home chat. So the text has
   to say everything the run needs.
@@ -2411,6 +2412,7 @@ such a bot never runs.
   a `chat_tree` event; from an archived folder it moves to the top level and
   the folder stays archived. An occurrence that doesn't run changes nothing
   ([ADR 0295](adr/0295-schedules-bring-archived-chats-back.md), proposed).
+  A [hidden chat](../README.md#hidden-chats) stays hidden whatever runs in it.
 - **Revocation.** Revoking the approving device deletes it and, by
   foreign key, its schedules.
 - A schedule sends no channel message or alert of its own. A reminder
@@ -2569,8 +2571,8 @@ permissions and approvals.
 | `op` | Fields | Answer |
 |---|---|---|
 | `list` | none | `{"bots":[{"id","name"}]}`, every other bot by ID |
-| `send` | `target`, `text` | a receipt; one-way, no report |
-| `delegate` | `jobs`: 1 to 4 `{"target","text"}` | a receipt; one report turn here once all jobs ended |
+| `send` | `target`, `text`, optional `hidden` | a receipt; one-way, no report |
+| `delegate` | `jobs`: 1 to 4 `{"target","text"}`, optional `hidden` | a receipt; one report turn here once all jobs ended |
 | `status` | `id` | the handoff with every job's state and result |
 | `cancel` | `id` | `{"id","cancelled":true}` |
 
@@ -2596,6 +2598,14 @@ permissions and approvals.
   and the report it starts, and revoking it deletes the handoff and all
   its jobs; turns already running then fail at their own revocation
   check.
+- **Hidden work** ([ADR 0360](adr/0360-hidden-chats.md), proposed). With
+  `hidden` `true` each target works in a
+  [hidden chat](../README.md#hidden-chats) it keeps for the source bot, titled
+  "Bot ·" and that bot's name, instead of its primary chat; `false` always means
+  the primary one. Without the field the work is hidden when the source chat is,
+  or when "Hide chats of apps and bots" is on. The approval says so. Once the
+  user has shown that chat, later hidden work goes on there and stays visible.
+  A failure in it reaches the Inbox, also of a `send`.
 - **Receipt.** `{"id","mode":"send"|"delegate","state":"open","jobs":
   [{"target","name","state":"pending"}]}`.
 - **Status** answers `{"id","mode","state","report_turn","jobs"}` with
@@ -2643,7 +2653,8 @@ follow-up queue.
 - A `send` appends a `bot_message` event (`Message from bot <name>
   (#<id>):` and the brief) and a `delegate` job an `assignment` event
   (`Assigned by bot <name> (#<id>); the result goes back to its chat.`
-  and the brief) in the target bot's primary chat, then `ai_started`
+  and the brief) in the target bot's primary chat, or its chat for hidden work,
+  then `ai_started`
   whose text is that event's cursor; there is no `user` event. The
   model reads that text after a note that it comes from another bot
   and passed this engine's approval rules (a device's approval in
@@ -2704,8 +2715,8 @@ without being asked. For work or a question to another bot there is
   providers would see private facts of a direct chat.
 - **Which are out.** Archived chats, also through their folder, and chats that
   ever had [notes of their own](#agent-tool-thread) neither send nor get any.
-  Channel-only chats and chats of [connected apps](security.md#connected-apps),
-  or with a grant for one, get none.
+  Hidden chats, channel-only chats and chats of
+  [connected apps](security.md#connected-apps), or with a grant for one, get none.
   [Recall](#recall-notes-and-other-chats) must be on for the bot that sends and
   for the target's bot. Otherwise a send is `forbidden`. An unknown chat, or
   the chat itself, is `invalid`.
@@ -2732,7 +2743,7 @@ without being asked. For work or a question to another bot there is
   chat is free. The notice appears together with that turn.
 - **Dropped.** The engine checks both chats again before the AI gets the text.
   If one no longer qualifies, the AI never gets it. The same goes for a notice
-  still unread when either chat is archived, either bot is deleted, the sender
+  still unread when either chat is archived or the target is hidden, either bot is deleted, the sender
   has left the group it sent from, or the device it was sent under is revoked.
   A notice that the chat already shows stays there.
 - **What the AI gets.** One `<croffle-notices>` block that calls the notices
@@ -4056,7 +4067,7 @@ are `invalid`, and so is a request that contains a credential.
 | `devices` | none | `GET /api/devices` |
 | `revoke_device` (`id`) | none | `POST /api/devices/{id}/revoke`, for nodes too |
 | `chats` | none | `GET /api/chat/tree` |
-| `chat` | one change: `op` `chat`, `folder`, `rename`, `move`, `reorder`, `pin`, `archive`, `organize`, `undo_organize` | `POST /api/chat/tree` |
+| `chat` | one change: `op` `chat`, `folder`, `rename`, `move`, `reorder`, `pin`, `archive`, `hide`, `organize`, `undo_organize` | `POST /api/chat/tree` |
 | `history` | `session_id` and `before` or `after` | `POST /api/chat/history` |
 | `cancel_turn` | `session_id`, `turn` | `POST /api/ai/cancel` |
 | `schedules` | `session_id`, `op` `list` or `cancel` | [`POST /api/schedules`](#post-apischedules) |

@@ -1326,6 +1326,18 @@ like tabs, in an order you set and your devices share (proposed
   chat comes back each time one does. From an archived folder it moves to the
   top level; the folder's other chats stay hidden. To keep the chat archived,
   pause or delete them first under [Schedules](#schedules).
+- <a id="hidden-chats"></a>**Hide** (proposed
+  [ADR 0360](docs/adr/0360-hidden-chats.md)) is for a private chat that should go
+  on without you, such as one of a connected app or between bots. Choose it in the
+  menu of the chat's row or heading, or in a group's details. The chat leaves the list and
+  the unread counts, and its replies no longer alert you or show in the Inbox.
+  Approvals, questions and failures there still reach you.
+  Hiding is no secret: **Settings → Other → Hidden chats** lists these chats,
+  search finds them, and you can open and read them. **Show**, or a message you
+  write there, brings a chat back. Unlike archived chats they stay hidden when a
+  schedule runs. **Hide chats of apps and bots** on that page keeps new chats of
+  connected apps and work between your bots out of the list from the start. It is
+  off by default, and an app or bot can also ask for it itself.
 
 On wide screens, the list starts with **Search chats** and round buttons
 for **New chat** and **New bot**. **Organize**, **New folder** and
@@ -2381,7 +2393,7 @@ to jump to a setting by name.
 - **Connections** includes Nodes, Devices, Channels and Server where available.
 - **Administration** has [Members](#local-accounts) and
   [Federation](#hosting-a-shared-room) for the owner and admins only.
-- **Other** has Archived chats.
+- **Other** has Archived chats and [Hidden chats](#hidden-chats).
 
 Choose a bot under **Bots** to open its four tabs:
 
@@ -4639,7 +4651,8 @@ replaces the old; disconnect the one you no longer use.
   opens a chat under Chats titled "MCP ·" and the app's name, and later
   ones continue it. You can read along there, write in it yourself (your
   message waits until the running reply has ended), stop a reply, and
-  answer approval cards.
+  answer approval cards. The app may ask for the chat to start
+  [hidden](#hidden-chats).
 - **App inbox** holds messages, information, and task requests waiting for
   you, and questions from before the upgrade with their answers; press
   "Refresh" to see new ones. Nothing here runs by itself: do a task
