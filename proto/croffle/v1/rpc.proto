@@ -1,0 +1,119 @@
+// Typed app RPC foundation (proposed ADR 0375). Separate from /ws and /node.
+// Binary canonical protobuf over /rpc, subprotocol croffle.rpc.v1.
+syntax = "proto3";
+
+package croffle.v1;
+
+import "croffle/v1/envelope.proto";
+
+// At most 65536 encoded bytes including all framing fields. Exactly one
+// payload is required. Connection auth/ready/ping/terminal errors use id 0.
+// New calls use strictly increasing nonzero ids; chunks and cancellation
+// reference the original call. New calls set timeout_ms to 1..180000; all
+// other frames leave it zero. Those stateful rules belong to the transport.
+message RpcFrame {
+  uint32 id = 1;
+  uint32 timeout_ms = 2;
+  oneof payload {
+    // First frame; cursor must be zero (resume belongs to subscribe).
+    Authenticate authenticate = 3;
+    RpcReady ready = 4;
+    Ping ping = 5;
+    RpcCancel cancel = 6;
+    Error error = 7;
+    RpcSubscribe subscribe = 8;
+    Event event = 9;
+    RpcSubscribed subscribed = 10;
+    RpcMarkRead mark_read = 11;
+    RpcOk ok = 12;
+    RpcUpload upload = 13;
+    RpcChunk chunk = 14;
+    RpcCredit credit = 15;
+    RpcUploaded uploaded = 16;
+    RpcListFiles list_files = 17;
+    RpcFiles files = 18;
+    RpcDownload download = 19;
+    RpcData data = 20;
+  }
+}
+
+message RpcReady {
+  int64 device_id = 1;
+}
+
+// Best-effort silent cancellation; late answers are ignored.
+message RpcCancel {}
+message RpcOk {}
+
+message RpcSubscribe {
+  // Resume strictly after this cursor; zero starts at the beginning.
+  int64 after = 1;
+}
+
+message RpcSubscribed {
+  // Replay has passed this log position, including hidden events.
+  int64 through = 1;
+}
+
+// Exactly one valid pair: chat/cursor or room/count; unused pair is default.
+message RpcMarkRead {
+  int64 chat = 1;
+  int64 cursor = 2;
+  string room = 3;
+  int64 count = 4;
+}
+
+message RpcUpload {
+  // Random 16-byte retry token, deduplicated durably per device + inputs.
+  bytes token = 1;
+  string name = 2;
+  string kind = 3;
+  uint32 size = 4;
+  uint32 text_size = 5;
+  bool truncated = 6;
+}
+
+message RpcChunk {
+  // Original bytes followed by extracted UTF-8 text. Send exactly
+  // min(49152, remaining) bytes, only after credit for this offset.
+  uint32 offset = 1;
+  bytes data = 2;
+}
+
+message RpcCredit {
+  // First credit is zero. Final chunk yields RpcUploaded, not more credit.
+  uint32 offset = 1;
+}
+
+message RpcUploaded {
+  string id = 1;
+}
+
+message RpcListFiles {
+  int64 cursor = 1;
+}
+
+message RpcFile {
+  string name = 1;
+  string kind = 2;
+  uint32 size = 3;
+  bool truncated = 4;
+}
+
+message RpcFiles {
+  repeated RpcFile files = 1;
+}
+
+message RpcDownload {
+  int64 cursor = 1;
+  uint32 index = 2;
+  uint32 offset = 3;
+}
+
+message RpcData {
+  uint32 offset = 1;
+  // Total original file length, not this range's length.
+  uint32 size = 2;
+  // Exactly min(49152, remaining) bytes from the requested offset.
+  bytes data = 3;
+}

@@ -1,15 +1,19 @@
 //! croffle wire protocol: generated protobuf types and a validated codec.
 //!
-//! Untrusted bytes must go through [`decode_envelope`], which bounds the input
-//! size before parsing, accepts only the canonical encoding, and validates the
-//! decoded message before returning it.
-//! Outgoing messages go through [`encode_envelope`], which applies the same
-//! rules so that a peer never receives a frame it would reject.
+//! Untrusted app bytes go through [`decode_envelope`] for the live log or
+//! [`decode_rpc`] for typed RPC. Both bound the input before parsing and accept
+//! only canonical protobuf with a validated payload. [`encode_envelope`] and
+//! [`encode_rpc`] apply the same wire rules to outgoing messages. RPC request
+//! semantics and connection state are validated by the transport and handlers.
 
 use std::error::Error;
 use std::fmt;
 
 use prost::Message;
+
+mod rpc;
+
+pub use rpc::{MAX_RPC_BYTES, RPC_CHUNK_BYTES, decode_rpc, encode_rpc};
 
 /// Generated types for the `croffle.v1` protobuf package.
 pub mod v1 {
@@ -187,10 +191,7 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
         }
         Some(Payload::Hello(_) | Payload::Ping(_)) => Ok(()),
         Some(Payload::ChatMessage(message)) => required_text(&message.text),
-        Some(Payload::Authenticate(auth)) => {
-            check(is_key(&auth.key), "key")?;
-            check(auth.cursor >= 0, "cursor")
-        }
+        Some(Payload::Authenticate(auth)) => validate_authenticate(auth),
         Some(Payload::SendChat(send)) => {
             check(send.session_id > 0, "session_id")?;
             check(are_upload_ids(&send.image_ids), "image_ids")?;
@@ -248,49 +249,54 @@ pub fn validate(envelope: &Envelope) -> Result<(), WireError> {
             }
         }
         Some(Payload::Decide(decide)) => check(decide.approval_id > 0, "approval_id"),
-        Some(Payload::Event(event)) => {
-            check(event.cursor > 0, "cursor")?;
-            check(is_name(&event.kind), "kind")?;
-            check(event.bot_id >= 0, "bot_id")?;
-            check(event.session_id >= 0, "session_id")?;
-            check(event.approval_id >= 0, "approval_id")?;
-            check(event.actor_id > 0, "actor_id")?;
-            check(
-                (0..=MAX_CREATED_AT_MS).contains(&event.created_at_ms),
-                "created_at_ms",
-            )?;
-            let images = event.image_count as usize;
-            check(
-                match event.kind.as_str() {
-                    "user" | "import_user" | "import_assistant" => images <= MAX_CHAT_IMAGES,
-                    ASSISTANT_IMAGES => (1..=MAX_CHAT_IMAGES).contains(&images),
-                    _ => images == 0,
-                },
-                "image_count",
-            )?;
-            // `images` is at most MAX_CHAT_IMAGES here.
-            check(
-                match event.kind.as_str() {
-                    "user" => {
-                        event.file_count as usize <= MAX_CHAT_ATTACHMENTS.saturating_sub(images)
-                    }
-                    _ => event.file_count == 0,
-                },
-                "file_count",
-            )?;
-            check(event.call_id >= 0, "call_id")?;
-            check(
-                event.reply_to == 0 || (event.reply_to > 0 && event.kind == "user"),
-                "reply_to",
-            )?;
-            bounded_text(&event.text)
-        }
+        Some(Payload::Event(event)) => validate_event(event),
         Some(Payload::Error(error)) => check(is_name(&error.code), "code"),
         Some(Payload::Ready(ready)) => {
             check(ready.device_id > 0, "device_id")?;
             check(ready.cursor >= 0, "cursor")
         }
     }
+}
+
+fn validate_authenticate(auth: &v1::Authenticate) -> Result<(), WireError> {
+    check(is_key(&auth.key), "key")?;
+    check(auth.cursor >= 0, "cursor")
+}
+
+fn validate_event(event: &v1::Event) -> Result<(), WireError> {
+    check(event.cursor > 0, "cursor")?;
+    check(is_name(&event.kind), "kind")?;
+    check(event.bot_id >= 0, "bot_id")?;
+    check(event.session_id >= 0, "session_id")?;
+    check(event.approval_id >= 0, "approval_id")?;
+    check(event.actor_id > 0, "actor_id")?;
+    check(
+        (0..=MAX_CREATED_AT_MS).contains(&event.created_at_ms),
+        "created_at_ms",
+    )?;
+    let images = event.image_count as usize;
+    check(
+        match event.kind.as_str() {
+            "user" | "import_user" | "import_assistant" => images <= MAX_CHAT_IMAGES,
+            ASSISTANT_IMAGES => (1..=MAX_CHAT_IMAGES).contains(&images),
+            _ => images == 0,
+        },
+        "image_count",
+    )?;
+    // `images` is at most MAX_CHAT_IMAGES here.
+    check(
+        match event.kind.as_str() {
+            "user" => event.file_count as usize <= MAX_CHAT_ATTACHMENTS.saturating_sub(images),
+            _ => event.file_count == 0,
+        },
+        "file_count",
+    )?;
+    check(event.call_id >= 0, "call_id")?;
+    check(
+        event.reply_to == 0 || (event.reply_to > 0 && event.kind == "user"),
+        "reply_to",
+    )?;
+    bounded_text(&event.text)
 }
 
 fn check(valid: bool, field: &'static str) -> Result<(), WireError> {
