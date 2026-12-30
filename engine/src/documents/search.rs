@@ -1,4 +1,6 @@
-//! Ranked discovery over one bot's documents (`op: "search"`).
+//! Ranked discovery over one bot's documents (`op: "search"`). Shared skills
+//! are found for no bot, not even the one they came from: `/skill list` has
+//! them.
 //!
 //! Every filter (status, tags, metadata, dates, links, phrase) applies in
 //! SQL before ranking and paging, so totals and pages are consistent.
@@ -224,7 +226,7 @@ base AS MATERIALIZED (
     SELECT d.id, d.title, d.summary, d.version, d.status, d.tags, d.aliases,
            d.metadata, d.updated_at, d.content, lower(d.content) AS body
     FROM croffle.documents d
-    WHERE d.bot_id = $1
+    WHERE d.bot_id = $1 AND NOT d.shared
       AND (NOT $18 OR ("#,
             dream_topic!(),
             r#"))

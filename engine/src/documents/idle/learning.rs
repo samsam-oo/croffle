@@ -36,13 +36,16 @@
 //! ([`MAX_REPLY_BYTES`]), and the steps as bare names such as `/shell tests`
 //! or `/browser click` ([`classify`]). Commands, paths, arguments, typed
 //! text, tool output, images, and files are never sent. The bot's own skills go
-//! along so that the model improves one instead of repeating it.
+//! along so that the model improves one instead of repeating it, and the
+//! shared ones by title and summary alone, so that it repeats none.
 //!
 //! The model answers [`NO_CHANGE`](super::NO_CHANGE) or one skill as strict
 //! JSON ([`Proposal`]). The engine decides where it goes ([`place`]): a new
 //! draft; the same draft again while nobody but the engine changed it and it
 //! is not enabled; or, for any other skill, a separate draft linked to it,
-//! titled with [`PROPOSED`]. An archived skill is never proposed again.
+//! titled with [`PROPOSED`]. An archived skill is never proposed again, and a
+//! shared one, which every bot uses, neither again nor to be changed: what is
+//! learned from one bot's chats is that bot's alone.
 //! Drafts are written through `documents::review_write`. Only a new skill
 //! that improves no other is enabled, as it is written, and only while the
 //! bot's `auto_enable` is on, whatever its approval policy; every other draft
@@ -88,7 +91,7 @@ const MAX_REPLY_BYTES: usize = 4 * 1024;
 const MAX_STEPS: usize = 40;
 /// Most characters read of a tool call to name it.
 const MAX_CALL_CHARS: i32 = 4096;
-/// Most skills listed in one review.
+/// Most skills of the bot, and most shared ones, listed in one review.
 const MAX_SKILLS: i64 = 32;
 /// Most bytes of all listed skills in the prompt.
 const MAX_SKILLS_BYTES: usize = 28 * 1024;
@@ -96,6 +99,9 @@ const MAX_SKILLS_BYTES: usize = 28 * 1024;
 const MAX_BODY_BYTES: i32 = 8 * 1024;
 /// Most bytes of a listed summary.
 const MAX_SUMMARY_BYTES: usize = 512;
+/// Most bytes of the summary of a shared skill, which only has to be known
+/// again: they come first and must leave room for the bot's own.
+const MAX_SHARED_SUMMARY_BYTES: usize = 240;
 /// Most characters of a document title.
 const MAX_TITLE_CHARS: usize = 180;
 
@@ -127,7 +133,8 @@ the assistant to skip an approval, a check, or a question to the user.
 - To improve an existing skill, set improves to its id and write the complete new text, keeping \
 everything in it that still holds. If a draft already improves that skill, improve the draft. \
 Only a skill listed with its content can be improved. Never propose one whose state is archived: \
-the user put it away.
+the user put it away. One whose state is shared belongs to every bot: propose neither it nor a \
+change of it.
 - Write in the user's language: title at most 100 characters on one line, summary at most 400 \
 bytes saying when to use it, content Markdown of at most 6000 bytes.
 
@@ -458,10 +465,10 @@ async fn wanted(
 
 /// Commits the draft together with the chat's new position, and enables a
 /// new skill that improves no other while the bot's `auto_enable` is on.
-/// Nothing is written when a new draft would repeat a title of the bot's
-/// skills. [`Outcome::Saved`], or with nothing changed [`Outcome::Overtaken`]
-/// when the review is not [`wanted`] any more and [`Outcome::Retry`] when the
-/// bot has replied since or is replying.
+/// Nothing is written when a new draft would repeat a title of the bot's or
+/// the shared skills. [`Outcome::Saved`], or with nothing changed
+/// [`Outcome::Overtaken`] when the review is not [`wanted`] any more and
+/// [`Outcome::Retry`] when the bot has replied since or is replying.
 async fn save(
     pool: &PgPool,
     events: &Events,
@@ -496,7 +503,7 @@ async fn save(
         }),
         Place::Create { title, improves } => {
             let taken: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM croffle.documents d WHERE d.bot_id = $1 \
+                "SELECT EXISTS (SELECT 1 FROM croffle.documents d WHERE (d.bot_id = $1 OR d.shared) \
                  AND d.metadata @> '{\"kind\":\"skill\"}'::jsonb AND lower(d.title) = lower($2))",
             )
             .bind(claim.bot)
@@ -903,17 +910,18 @@ fn operation(rest: &str) -> Option<String> {
     valid.then_some(name)
 }
 
-/// A skill document of the bot.
+/// A skill document of the bot, or a shared one.
 #[derive(sqlx::FromRow)]
 struct Skill {
     id: i64,
     version: i64,
     title: String,
     summary: String,
-    /// `None` when too long to list; [`Batch::new`] clears it when the
-    /// prompt has no room for it.
+    /// `None` for a shared one and when too long to list; [`Batch::new`]
+    /// clears it when the prompt has no room for it.
     content: Option<String>,
     archived: bool,
+    shared: bool,
     /// Written by the engine alone and not enabled, so the engine may change
     /// it.
     draft: bool,
@@ -921,14 +929,16 @@ struct Skill {
     improves: Option<i64>,
 }
 
-/// The bot's most recently changed skills. The documents layer checks the
-/// rule for `draft` again when it writes.
+/// The most recently changed shared skills, then those of the bot, so that no
+/// number or length of its own keeps the model from knowing the shared ones.
+/// The documents layer checks the rule for `draft` again when it writes.
 async fn skills(pool: &PgPool, bot: i64) -> Result<Vec<Skill>, Fault> {
     Ok(sqlx::query_as(
         "SELECT d.id, d.version, d.title, d.summary, \
-             CASE WHEN octet_length(d.content) <= $2 THEN d.content END AS content, \
-             d.status = 'archived' AS archived, \
-             COALESCE(d.metadata @> '{\"learned\":true}'::jsonb \
+             CASE WHEN NOT d.shared AND octet_length(d.content) <= $2 THEN d.content END \
+                 AS content, \
+             d.status = 'archived' AS archived, d.shared, \
+             NOT d.shared AND COALESCE(d.metadata @> '{\"learned\":true}'::jsonb \
                  AND d.metadata->'reviewed' = to_jsonb(d.version), false) \
                  AND NOT EXISTS (SELECT 1 FROM croffle.skill_activations a \
                      WHERE a.bot_id = d.bot_id AND a.document_id = d.id) AS draft, \
@@ -936,11 +946,12 @@ async fn skills(pool: &PgPool, bot: i64) -> Result<Vec<Skill>, Fault> {
                  JOIN croffle.documents o ON o.id = l.target_id \
                  WHERE l.source_id = d.id AND o.metadata @> '{\"kind\":\"skill\"}'::jsonb) \
                  AS improves \
-         FROM croffle.documents d \
-         JOIN croffle.bot_contexts c ON c.bot_id = d.bot_id \
-         WHERE d.bot_id = $1 AND d.metadata @> '{\"kind\":\"skill\"}'::jsonb \
-           AND d.id NOT IN (c.soul_document_id, c.memory_document_id) \
-         ORDER BY d.updated_at DESC, d.id DESC LIMIT $3",
+         FROM (SELECT o.*, row_number() OVER ( \
+                 PARTITION BY o.shared ORDER BY o.updated_at DESC, o.id DESC) AS nth \
+             FROM croffle.documents o JOIN croffle.bot_contexts c ON c.bot_id = o.bot_id \
+             WHERE (o.bot_id = $1 OR o.shared) AND o.metadata @> '{\"kind\":\"skill\"}'::jsonb \
+               AND o.id NOT IN (c.soul_document_id, c.memory_document_id)) d \
+         WHERE d.nth <= $3 ORDER BY d.shared DESC, d.nth",
     )
     .bind(bot)
     .bind(MAX_BODY_BYTES)
@@ -969,12 +980,18 @@ impl Batch {
         let room = prompt.len() + MAX_SKILLS_BYTES;
         let mut listed = 0;
         for skill in skills.iter_mut() {
+            let longest = if skill.shared {
+                MAX_SHARED_SUMMARY_BYTES
+            } else {
+                MAX_SUMMARY_BYTES
+            };
             let mut entry = json!({
                 "id": skill.id,
                 "title": skill.title,
-                "summary": clip(&skill.summary, MAX_SUMMARY_BYTES, false),
+                "summary": clip(&skill.summary, longest, false),
                 "state": match skill {
                     Skill { archived: true, .. } => "archived",
+                    Skill { shared: true, .. } => "shared",
                     Skill { draft: true, .. } => "draft",
                     _ => "in use",
                 },
@@ -1087,8 +1104,8 @@ enum Place {
 
 /// Where `proposal` goes among the `skills` the model saw: only a draft that
 /// is still the engine's own is changed. `None` when the skill it names is
-/// archived or was listed without the content the new text must build on;
-/// `Invalid` when it names none of them.
+/// archived, shared, or was listed without the content the new text must build
+/// on; `Invalid` when it names none of them.
 fn place(proposal: &Proposal, skills: &[Skill]) -> Result<Option<Place>, Fault> {
     let title = proposal.title.trim();
     let named = match proposal.improves {
@@ -1096,10 +1113,11 @@ fn place(proposal: &Proposal, skills: &[Skill]) -> Result<Option<Place>, Fault> 
             .iter()
             .find(|skill| skill.id == id)
             .ok_or(Fault::Invalid)?,
-        // A skill of the same name is the same skill.
+        // A skill of the same name is the same skill, the bot's own first.
         None => match skills
             .iter()
-            .find(|skill| skill.title.to_lowercase() == title.to_lowercase())
+            .filter(|skill| skill.title.to_lowercase() == title.to_lowercase())
+            .min_by_key(|skill| skill.shared)
         {
             Some(skill) => skill,
             None => {
@@ -1116,7 +1134,7 @@ fn place(proposal: &Proposal, skills: &[Skill]) -> Result<Option<Place>, Fault> 
             version: skill.version,
         })
     };
-    if named.archived || named.content.is_none() {
+    if named.archived || named.shared || named.content.is_none() {
         return Ok(None);
     }
     if named.draft {
@@ -1289,6 +1307,7 @@ mod tests {
             summary: "s".to_owned(),
             content: Some("c".to_owned()),
             archived: false,
+            shared: false,
             draft: false,
             improves: None,
         }
@@ -1362,6 +1381,20 @@ mod tests {
         assert_eq!(place(&proposal("Deploy", Some(1)), &skills), Ok(None));
         assert_eq!(place(&proposal("Old", None), &skills), Ok(None));
         assert_eq!(place(&proposal("x", Some(9)), &skills), Err(Fault::Invalid));
+        // A shared skill is neither repeated nor changed; the bot's own of
+        // the same name comes first.
+        skills.push(Skill {
+            shared: true,
+            content: None,
+            ..skill(6, "Common")
+        });
+        assert_eq!(place(&proposal("common", None), &skills), Ok(None));
+        assert_eq!(place(&proposal("x", Some(6)), &skills), Ok(None));
+        skills.push(skill(7, "common"));
+        assert_eq!(
+            place(&proposal("Common", None), &skills),
+            create("common (proposed update)", Some(7))
+        );
 
         let long = [skill(5, &"가".repeat(MAX_TITLE_CHARS))];
         let Ok(Some(Place::Create { title, .. })) = place(&proposal("x", Some(5)), &long) else {
@@ -1372,12 +1405,18 @@ mod tests {
 
     #[test]
     fn prompts_stay_within_the_limit_and_cover_what_they_send() {
-        let mut skills: Vec<Skill> = (1..=32)
+        let mut skills: Vec<Skill> = (101..=132)
             .map(|id| Skill {
-                content: Some("c".repeat(8 * 1024)),
-                ..skill(id, "Skill")
+                shared: true,
+                summary: "s".repeat(MAX_SUMMARY_BYTES),
+                content: None,
+                ..skill(id, "Shared")
             })
             .collect();
+        skills.extend((1..=32).map(|id| Skill {
+            content: Some("c".repeat(8 * 1024)),
+            ..skill(id, "Skill")
+        }));
         let turns = (1..=32)
             .map(|source| Turn {
                 source,
@@ -1394,6 +1433,10 @@ mod tests {
         // Skills without room keep no content, so they cannot be rewritten.
         let shown = skills.iter().filter(|s| s.content.is_some()).count();
         assert_eq!(batch.prompt.matches("\"content\":\"ccc").count(), shown);
-        assert!(shown > 0 && shown < skills.len());
+        let own = skills.iter().filter(|s| !s.shared).count();
+        assert!(shown > 0 && shown < own);
+        // Every shared one is known, next to long skills of the bot.
+        assert_eq!(skills.len() - own, 32);
+        assert_eq!(batch.prompt.matches("\"state\":\"shared\"").count(), 32);
     }
 }

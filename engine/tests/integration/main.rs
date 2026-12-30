@@ -47,6 +47,7 @@ mod profile_library;
 mod recall_quality;
 mod schedules;
 mod settings;
+mod skills;
 mod socket;
 mod support;
 mod telemetry;

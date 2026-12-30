@@ -91,9 +91,10 @@ function ProfileSheet(props: Props) {
     const learning = `bot.${String(bot.id)}.learning`;
     return engine.events.findLast(
       (event) =>
-        (event.botId === target &&
-          (event.kind === "document_changed" ||
-            event.kind === "bot_profile_changed")) ||
+        (event.kind === "document_changed" &&
+          // A skill of every bot names none.
+          (event.botId === target || event.botId === 0n)) ||
+        (event.kind === "bot_profile_changed" && event.botId === target) ||
         (event.kind === "settings_changed" && event.text === learning),
     )?.cursor;
   }, [engine.events, bot.id]);
@@ -434,7 +435,7 @@ function ProfileHome({
   readonly tab: Tab;
   readonly setTab: (tab: Tab) => void;
 }) {
-  const { engine, bot, profile, onOpen, onNewChat } = browse;
+  const { engine, bot, profile, onNewChat } = browse;
   const base = useId();
   const [opened, setOpened] = useState<ReadonlySet<Tab>>(
     () => new Set<Tab>(["about"]),
@@ -492,7 +493,7 @@ function ProfileHome({
           {opened.has("memories") && <MemoryBrowser {...browse} />}
         </ChannelPanel>
         <ChannelPanel base={base} id="skills" active={tab === "skills"}>
-          <Skills page={skills} onOpen={onOpen} />
+          <Skills browse={browse} page={skills} />
         </ChannelPanel>
         <ChannelPanel base={base} id="activity" active={tab === "activity"}>
           {opened.has("activity") && <ActivityList {...browse} />}

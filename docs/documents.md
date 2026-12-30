@@ -36,6 +36,8 @@
   for `/job` in [ADR 0303](adr/0303-background-commands.md),
   for resumed and nested `/bots` work in
   [ADR 0304](adr/0304-resumed-and-nested-delegation.md),
+  for [shared skills](#shared-skills) and skills made in the app in
+  [ADR 0359](adr/0359-shared-skills.md),
   for `/secrets` in [ADR 0237](adr/0237-vault-and-secure-forms.md),
   [ADR 0238](adr/0238-vault-lock-and-browser-approvals.md),
   [ADR 0240](adr/0240-vault-provider-browsing-and-device-approval.md),
@@ -81,7 +83,9 @@ profile, shared by its bots in direct chats (and, where turned on, in
 [bot profile](#bot-profile) lets you read and correct these notes.
 For general document operations, devices use `POST /api/documents` and
 the agent uses `/doc`. Tasks and skills are documents too, managed by
-the agent with `/task` and `/skill`. The agent's `/thread`,
+the agent with `/task` and `/skill`. You can also
+[manage skills in the app](#manage-skills), and
+[share one with every bot](#shared-skills). The agent's `/thread`,
 `/history`, `/files`, `/nodes`, `/schedule`, `/bots`, `/notify`, `/room call`, and
 [`/manage`](#agent-tool-manage), with which the AI sets up croffle itself,
 are described here as well, and so is what the engine keeps
@@ -96,8 +100,9 @@ before sending your first message. In Settings → Bots → the bot →
 General, find Profile and choose **Open profile**.
 
 **Delete bot** in General is permanent. It removes all the bot's private
-chats, including archived chats and whole private groups, not the shared
-USER profile. See [scope and retention](security.md#deleting-a-bot).
+chats, including archived chats and whole private groups, and its own skills,
+not the shared USER profile or its [shared skills](#shared-skills). See
+[scope and retention](security.md#deleting-a-bot).
 
 All three open the same profile, not a copy for that chat. Go back to
 return to where you started, choose **New chat** to open a draft with
@@ -114,8 +119,10 @@ context in a reply; see [security limits](security.md#shared-rooms).
   **Memory map** follows explicit links in either direction. Explore a
   neighbour to see its connections or open the selected document to read
   it. A shared tag or a mention in the text does not create a link.
-- **Skills** shows procedures and whether each is enabled. Reading one
-  does not enable it. See [Checking learned skills](#checking-learned-skills).
+- **Skills** shows this bot's procedures and those of
+  [all bots](#shared-skills), and whether each is enabled. Reading one
+  does not enable it. You can [make and change them](#manage-skills) here.
+  See [Checking learned skills](#checking-learned-skills).
 - **Activity** shows revisions of visible memories and skills, including
   edits by hand. It is not a log of model decisions or of Dream runs.
 
@@ -173,6 +180,36 @@ to forget something, changes notes, not the messages they came from. With
 messages in another private chat. To prevent that, turn recall off for the
 bot.
 
+### Manage skills
+
+You can make and change [skills](#agent-tool-skill) in the app, without asking a
+bot (proposed [ADR 0359](adr/0359-shared-skills.md)):
+
+- **In a bot's profile, under Skills:** the skills of this bot and those of all
+  bots, marked **All bots**.
+- **Under Settings → Skills:** only the [shared](#shared-skills) ones, whichever
+  bot they came from.
+
+**New skill** asks for a title, when to use the skill, and the steps. In a profile
+you choose **This bot only** or **All bots**. Open a skill to turn it on or off,
+edit or delete it, or to change
+[whether all bots have it](#promote-or-demote-a-skill).
+
+- **What you do here needs no card,** even with the bot's "Skills" approval on
+  Manual: it is your own decision. Read a text before you turn it on.
+- **Every edit turns a skill off,** unless you save it turned on. Then exactly the
+  text you saved is on.
+- **Long skills.** One with a summary over 512 bytes or steps over 8 KiB, such as
+  a long [import](#imported-skills), can be read here, but not turned on or shared
+  until it is shorter.
+- **Delete** archives the skill. Its versions stay in the database, and
+  [Skill Learning](#skill-learning) does not propose it again. A shared skill goes
+  for every bot.
+- **Changed meanwhile?** If a bot or another device was faster, nothing is
+  overwritten. Look at the current version first.
+
+A bot can do the same with [`/skill`](#agent-tool-skill) when you ask it.
+
 ## Where things belong
 
 What something is about decides where it goes, not how long it should
@@ -204,7 +241,7 @@ A document belongs to exactly one bot and has:
 | Field | Meaning |
 |---|---|
 | `id` | Numeric ID, unique in this workspace. |
-| `bot_id` | The owning bot; never changes. `null` only for [USER](#user). |
+| `bot_id` | The owning bot. It changes only when a [shared skill](#shared-skills) is demoted to another bot. `null` only for [USER](#user). |
 | `role` | `"soul"`, `"memory"`, `"user"`, or `null` (answers only; set by the engine). |
 | `title` | 1 to 180 characters. |
 | `summary` | Short text, at most 2 KiB, empty by default. MEMORY allows 512 bytes. SOUL accepts up to 512 bytes or up to 160 Unicode characters for the bio. |
@@ -475,7 +512,7 @@ go to the AI provider with every message. It asks by name:
 | `task` | The to-do list, with [`/task`](#agent-tool-task) |
 | `schedule` | Reminders and routines, with [`/schedule`](#agent-tool-schedule) |
 | `bots` | Messages and work for your bots with [`/bots`](#agent-tool-bots), telling another chat a fact with [`/notify`](#agent-tool-notify), asking a friend's bot with [`/friends`](#agent-tool-friends), and [`/room call`](#agent-tool-room) in a group chat |
-| `skill` | Drafting, changing, and enabling a bot's own [skills](#agent-tool-skill) |
+| `skill` | Drafting, changing, and enabling [skills](#agent-tool-skill), and [sharing](#shared-skills) them with every bot |
 | `nodes` | Finding a node, with [`/nodes`](#agent-tool-nodes), and running commands or reading and writing files on it, with `/run`, `/read`, `/write`, and, for long commands, [`/job`](#agent-tool-job) |
 | `computer` | Seeing and controlling a node's screen, with `/computer` |
 | `browser` | Web pages with `/browser`, also with a [script](#agent-tool-browser-script), and secure forms with [`/secrets`](#agent-tool-secrets) |
@@ -524,7 +561,7 @@ proposed). Ask in plain words:
   `verify-project` the bot runs one real workflow of the project on your
   [node](#agent-tool-nodes), cleans up, and saves the steps that worked as a
   [skill](#agent-tool-skill), marking what it did not run. A new skill of this
-  kind starts disabled: ask the bot to enable it.
+  kind starts disabled: turn it on [in the app](#manage-skills) or ask the bot to.
 
 Both only guide the model. Neither knows your setup, and having read one
 proves nothing: go by what the bot says it checked and what the steps in the
@@ -755,11 +792,11 @@ and merge it with any edits you want to keep:
   and **Save changes**. Don't use **About you**; that's shared by all bots.
 
 Each field holds up to 64 KiB. **About you** still holds up to 8 KiB.
-Skills are read-only in the profile.
-To recreate a missing note or skill, you can ask the bot in
+To recreate a missing skill, choose
+[**New skill**](#manage-skills) under **Skills** and paste the reviewed text, up to
+8 KiB. To recreate a missing note, you can ask the bot in
 a private chat to save the reviewed text, then check the result in
-**Memories** or **Skills**. That sends the text to the AI provider. A
-skill saved this way starts disabled.
+**Memories**. That sends the text to the AI provider.
 
 ### Review and continue
 
@@ -796,17 +833,22 @@ can follow it from its first reply, and its title and summary go to the AI
 provider with every message. Leave out what you don't want. A skill grants
 no permission, but on Auto the actions it leads to don't ask either.
 Changing a skill turns it off until it is enabled again. To turn one off,
-ask the bot. Skills you imported before this version stay as they are.
+open it [in the app](#manage-skills) or ask the bot. Skills you imported before
+this version stay as they are.
+
+Imported skills belong to the new bot alone. One that is on takes the place of a
+[shared skill](#shared-skills) of the same name for this bot.
 
 A message [lists at most 32 active skills](#active-skill-index). If you
 import more, the bot finds the others only by looking up its skills.
 
 A skill summary can be up to 512 bytes. You can import a body over 8,192
 bytes, but **that skill starts off**, and the review says so. You can
-read it in **Skills**. To use it, ask the bot to [read the full skill and shorten it](#agent-tool-skill)
-to at most 8,192 bytes, then [review the result](#checking-learned-skills)
-before asking it to enable that version. This sends the skill to the
-AI provider. You can also shorten it yourself during import review.
+read it in **Skills**. To use it, shorten it to at most 8,192 bytes during import
+review or later [in the app](#manage-skills). You can also ask the bot to
+[read the full skill and shorten it](#agent-tool-skill), which sends the skill to
+the AI provider. Then [review the result](#checking-learned-skills) before you
+turn that version on.
 
 Each selected conversation starts as a separate **archived** private
 chat, not the empty draft for the new bot. To read or continue one,
@@ -1042,7 +1084,7 @@ the one exception to document ownership, not to workspace scope.
 | `photo` | none | `{"photo":…,"look":…}` only, for your bot's avatar throughout your workspace |
 | `save` | `name`, `bio`, `photo`, `soul` (body text), `version` (from `soul.version`), optional `look` | Updated profile |
 | `list` | `section` (`memories` or `skills`), `q`, `offset`, `limit`, optional `linked_to` for memories | Page of entries |
-| `activity` | `offset`, `limit` | Page of `{id,title,version,updated_at}` for visible memories and skills, newest change first |
+| `activity` | `offset`, `limit` | Page of `{id,title,version,updated_at}` for visible memories and skills, newest change first; a [shared skill](#shared-skills) only for its original bot |
 | `read` | `id`, optional `version` | Document at that version, current by default |
 | `history` | `id`, `offset`, `limit` | Page of `{version,updated_at}`, newest first **including** the current version |
 | `sources` | `id` | `{"items":[…]}` of available source messages |
@@ -1075,21 +1117,29 @@ drawn picture.
 512 characters and 16 distinct search words. No embeddings are needed.
 `memories` includes non-archived knowledge (including `superseded`) and
 nonempty MEMORY, not skills, tasks, internal archives, USER or SOUL.
-`skills` lists non-archived skill documents. `linked_to` finds neighbours
+`skills` lists the bot's non-archived skills and all
+[shared](#shared-skills) ones. `linked_to` finds neighbours
 in **either** direction, unlike the directional document search filters.
 
 An entry has `id`, `title`, `summary`, `snippet`, `tags`, `updated_at`,
 `version`, `status`, `role` (`memory` or `null`), `links` (visible memory
-neighbours in either direction) and `enabled` (false for non-skills).
+neighbours in either direction), `enabled` (false for non-skills), `shared`
+(whether it is a skill of every bot) and `overridden` (whether an own skill of
+this bot takes the place of that shared one). `enabled` is the skill's own state,
+also while it is overridden.
 A profile document has the [document fields](#documents) `id`, `title`,
 `content`, `summary`, `tags`, `version`, `role`, `created_at`, `updated_at`,
 `status`, `links` and `backlinks` (the last can be absent on an older
 version), plus `skill` (boolean) and `related` (visible linked memories
-and skills as `{id,title}`). Link lists are filtered. No arbitrary
+and skills as `{id,title}`). Only a skill also has `shared`, `enabled` (true only
+for the current version) and `bot_id`, its owning or original bot, `null` once
+that bot is deleted. Link lists are filtered. No arbitrary
 metadata, actor details or source events are in that response.
 
 **Access by ID.** The browser can also open USER and an empty MEMORY.
-Skills are read-only. SOUL is part of `get` and `save`, not a target
+`read`, `history` and `sources` take a shared skill through any bot. `edit` and
+`forget` refuse skills, which the [Skills API](#skills-api) changes.
+SOUL is part of `get` and `save`, not a target
 for the other operations. `edit` replaces only the body (up to 8 KiB for
 USER, 64 KiB for MEMORY and ordinary documents). `save`, `edit` and
 `forget` require the current version; a stale write gets `409` `conflict`.
@@ -1101,6 +1151,53 @@ cursor as 64-bit integers. The time is in Unix milliseconds (0 if
 unknown); other timestamps above are ISO strings. No archived chat or
 folder, group, channel post or chat with private notes is offered here.
 These filters do not change the [stored sources](#documents).
+
+## Skills API
+
+`POST /api/skills` is what [the app](#manage-skills) uses to manage skills
+(proposed [ADR 0359](adr/0359-shared-skills.md)). It takes one JSON object of at
+most 64 KiB with `op` and the fields below. Use the same active device key and
+origin rules as the [documents API](#http-api). The key selects the workspace.
+Unknown fields are refused.
+
+| `op` | Other fields | Answer |
+|---|---|---|
+| `list` | `offset` (0–10000), `limit` (1–50) | `{"total":n,"items":[Skill]}`: every non-archived **shared** skill by title, then ID |
+| `read` | `id`, optional `version` | the Skill with `content` and `current_version` |
+| `history` | `id`, `offset`, `limit` | `{"total":n,"items":[{"version","updated_at"}]}`, newest first **including** the current version |
+| `create` | `title`, `summary`, `content`, `shared`, `enabled`, `bot_id` | the Skill |
+| `update` | `id`, `version`, `enabled`, at least one of `title`, `summary`, `content` | the Skill |
+| `enable`, `disable`, `promote` | `id`, `version` | the Skill |
+| `demote` | `id`, `version`, optional `bot_id` | the Skill |
+| `delete` | `id`, `version` | `{}` after archiving |
+
+A Skill looks like this. `bot_id` is its owning or original bot, `null` once that
+bot is deleted:
+
+```json
+{"id":41,"version":3,"title":"Release notes","summary":"When a version is published","enabled":true,"shared":true,"bot_id":3,"updated_at":"2026-12-30T09:00:00.000Z"}
+```
+
+- **Which skills.** `list` names the shared ones; those of one bot are in its
+  [profile](#bot-profile-api). Every other operation takes the ID of any
+  non-archived skill of the account.
+- **`create`.** `shared` and `enabled` are required. So is `bot_id`, unless the
+  skill is shared: then the default bot counts as the original one, or else the
+  first.
+- **`update`.** `enabled` says whether exactly the saved text is on afterwards.
+  Leaving a skill on does not happen by itself, since every edit turns it off.
+- **`read` of an earlier version** has that version's title, summary, content and
+  time, and `enabled` false.
+- **`demote`** without `bot_id` goes to the original bot. If that one is deleted,
+  `bot_id` is required.
+- **Approval.** The request is the approval, whatever the bot's "Skills"
+  [approval](security.md#approval-mode) says. The stored activation names the
+  device.
+
+Errors are `400` `invalid`, `401` `unauthorized`, `409` `conflict` for a stale
+`version` or a [name already taken](#same-names), and `429` `limited` for a text
+too long to turn on or share, on `create` and `update` also while `enabled` is
+false.
 
 ## HTTP API
 
@@ -1164,16 +1261,21 @@ cannot be archived or renamed; documents cannot be deleted (archive
 them). USER is read, edited, and listed with `history` by its ID through
 any existing bot; its `edit` takes only `content`, and any other field,
 a `link` of it, or `links` or `sources` naming it answer `invalid`. A
-USER version written in another bot's turn shows no turn. Every
+USER version written in another bot's turn shows no turn. A
+[shared skill](#shared-skills) is reached by its ID through any existing bot in
+the same way; its `links`, `sources` and `metadata` cannot be changed, and only its
+original bot is told its sources. Every
 successful write appends a `document_changed` event whose text is only
-the document ID, under the bot it was written through.
+the document ID, under the bot it was written through, or for a shared skill
+under bot 0, which stands for every bot.
 
 ## Agent tool `/doc`
 
 During a chat turn the agent sends the same object without `bot_id` as
 the action of its `croffle` tool: `/doc {"op":"search","q":"release"}`.
 The engine uses the bot of the running turn; the agent cannot name
-another bot. The action is at most 128 KiB.
+another bot. Beside the bot's own documents it reaches USER and every
+[shared skill](#shared-skills) by ID. The action is at most 128 KiB.
 
 In a device-initiated private direct chat, the agent may also set
 `bot_name` on an `edit` of its own SOUL, for example
@@ -1262,7 +1364,8 @@ All fields are optional:
 | `limit`, `offset` | 10 by default, at most 50. |
 | `mode` | `hybrid` (default), `keyword`, or `semantic`. |
 
-Search covers only the bot's own documents; USER is never a result.
+Search covers only the bot's own documents. USER is never a result, nor is a
+[shared skill](#shared-skills), not even for its original bot.
 Every filter applies before ranking and paging. The answer is
 `{"results","total","limit","offset","mode","semantic"}`; each result has
 `id`, `title`, `summary`, `version`, `status`, `tags`, `aliases`,
@@ -1396,7 +1499,8 @@ are not commands a user types. [`/room call`](#agent-tool-room), for
 group chats, takes bot IDs instead of JSON and has its own rules, and so
 does [`/manage`](#agent-tool-manage). Common rules:
 
-- The turn's bot is the only scope; `bot_id` and `session_id` are
+- The turn's bot is the only scope, apart from
+  [shared skills](#shared-skills); `bot_id` and `session_id` are
   `invalid`, as are unknown fields, duplicate keys, an unknown `op`,
   and values out of range. JSON `null` counts as an omitted field.
 - Every call first checks that the turn is still running (`conflict`)
@@ -1404,8 +1508,8 @@ does [`/manage`](#agent-tool-manage). Common rules:
   most 32 KiB; paged lists carry `next` (the `offset`, or for `/history`
   search the `before`, to continue with; `null` at the end), and long
   text is paged by byte offsets instead of growing the answer.
-- Except, in manual mode, for a risky `/job start`, `/skill enable`,
-  `/schedule create` and
+- Except, in manual mode, for a risky `/job start`, `/skill enable`, `promote`
+  and shared `create`, `/schedule create` and
   `upgrade`, `/bots send` and `delegate`, `/mcp call`, and `/mcp tools` of
   a server entered as a command, which log
   their approval instead, and for `/notify send`, which has
@@ -1633,27 +1737,33 @@ of documents, tasks and briefs.
 
 A skill is a document of the bot, other than SOUL and MEMORY and not
 archived, whose `metadata` has `kind` `skill`: a title, a summary, and
-a body with a procedure. Any other document answers `invalid` and is
+a body with a procedure. It belongs to this bot, or is
+[shared](#shared-skills) with every bot. Any other document answers `invalid` and is
 never listed. A skill answer is
-`{id,version,title,summary,enabled,approved_version}`; `read` adds the
+`{id,version,title,summary,enabled,approved_version}`, for a shared skill also
+`"shared":true`, and `"overridden":true` while an own skill of this bot
+[takes its place](#same-names); `read` adds the
 paged `content` and `updated_at`.
 
 | `op` | Fields | Answer |
 |---|---|---|
-| `create` | `title` (one line, 1 to 180 characters, trimmed), `summary` (not blank, at most 512 bytes), `content` (not blank, at most 8 KiB) | the skill, disabled |
-| `list` | optional `enabled`, `limit` (1 to 50, 20 by default), `offset` | `{"skills":[…],"next"}` by ID |
+| `create` | `title` (one line, 1 to 180 characters, trimmed), `summary` (not blank, at most 512 bytes), `content` (not blank, at most 8 KiB), optional `shared` | the skill, disabled; with `"shared":true` shared and enabled, after the approval like `enable` |
+| `list` | optional `enabled`, `limit` (1 to 50, 20 by default), `offset` | `{"skills":[…],"next"}`, the bot's own by ID, then the shared ones by ID; with `"enabled":true` without overridden ones |
 | `read` | `id` or the `name` of a [built-in guide](#built-in-guides), optional `content_offset` | the skill or the guide, its body paged like `/doc` |
-| `update` | `id`, `version`, at least one of `title`, `summary`, `content` | the skill |
+| `update` | `id`, `version`, at least one of `title`, `summary`, `content` | the skill, disabled if it was changed |
 | `enable` | `id`, `version` | the skill, at once in auto mode or after the user's approval in manual mode |
 | `disable` | `id`, `version` | the skill, `enabled` `false` |
+| `promote` | `id`, `version` | the skill, shared, on or off as before; at once in auto mode or after the approval in manual mode |
+| `demote` | `id`, `version`, optional `bot` (an ID from [`/bots list`](#agent-tool-bots)) | the skill, of that bot alone; the original bot by default |
 
 - **Drafts.** The agent creates and changes skills freely; a disabled
   skill, an old version, or a draft is never an instruction.
   [Skill Learning](#skill-learning) adds skills too, which may
   [become active by themselves](#when-a-learned-skill-becomes-active), and
   the skills the user selects in a [bot import](#imported-skills) start
-  enabled. One the agent creates or the user saves from a
-  [Dream idea](#ideas) stays disabled until enabled.
+  enabled. One the agent creates for its bot alone or the user saves from a
+  [Dream idea](#ideas) stays disabled until enabled. The user can also
+  [make and enable skills in the app](#manage-skills).
 - **Long imports.** `read` pages through the entire body, even when it
   exceeds 8 KiB. `update` can change just the title or summary without
   replacing the body. A supplied replacement body must fit the same
@@ -1680,6 +1790,16 @@ paged `content` and `updated_at`.
   version <v> enabled` with the approval ID, or an `error` with the
   fault code. A skill that is already enabled at that version needs no
   new approval.
+- **Sharing asks like `enable`.** `promote` and a `create` with `"shared":true`
+  have the same limits, checks and approval. The approval text shows the exact
+  title, summary and body and says that it applies to every bot, and so does that
+  of `enable` for a shared skill. One approval is enough for a shared `create`: the
+  skill is then shared and enabled. A denial creates and shares nothing. An
+  approval for one bot does not count if the skill was shared meanwhile
+  (`conflict`).
+- **No approval** for `update`, `disable` and `demote`, also of a shared skill.
+  They bring no text to a bot that did not have it, but `update` and `disable`
+  turn a shared skill off for every bot.
 - **Changes disable.** A binding counts only while the document's
   version equals the approved one: any edit through `/skill`, `/doc`, or
   `POST /api/documents` deactivates it at once (`enabled` `false`,
@@ -1688,23 +1808,74 @@ paged `content` and `updated_at`.
 - **Disable** needs no approval; it removes the binding (`approved_version`
   `null`). A version still has to be the current one.
 
+#### Shared skills
+
+A shared skill is one skill that every bot of your account uses, such as how you
+want release notes written (proposed [ADR 0359](adr/0359-shared-skills.md)). Make
+one for all bots from the start, or share a bot's skill later:
+[in the app](#manage-skills), or by asking a bot, for example "Let all my bots use
+this skill."
+
+| Who | Gets it |
+|---|---|
+| Your bots | All of them, bots you make or [import](#imported-skills) later too |
+| A bot's other places: groups, schedules, Discord and Slack, connected apps | Wherever the bot has its own skills |
+| Friends | Answers of a bot you share, made with it. Their own bots don't get it |
+| Other accounts on the same engine | Nothing |
+| The [notes search](security.md#connected-apps) of connected apps | Nothing, as with a bot's own skills |
+
+- **One text and one switch.** Editing it turns it off for every bot until it is
+  turned on again. You cannot turn it off for one bot; use
+  [another skill of the same name](#same-names) there, or demote it.
+- **Deleting a bot** takes its own skills with it. The shared ones that came from
+  it stay for your other bots.
+- **A bot can change it too.** Any of your bots can edit or turn off a shared skill
+  for all of them, without a card. **History** keeps the earlier text. The risks
+  are in [security.md](security.md#shared-skills).
+- **It counts in the list.** A message names at most
+  [32 active skills](#active-skill-index), the bot's own first.
+
+##### Promote or demote a skill
+
+- **Use for all bots** (`promote`) shares a bot's skill. It stays on or off as it
+  was. Its links to the bot's notes are removed; the text and the versions stay.
+- **Use for one bot only** (`demote`) gives a shared skill to one bot, by default
+  the one it came from. All others stop using it. If that bot is deleted, choose
+  another.
+
+##### Same names
+
+Upper and lower case don't matter.
+
+- **A bot's own skill wins** over a shared one of the same name while it is turned
+  on. The profile marks the shared one. A draft that is off changes nothing. When
+  the own skill is turned off or deleted, the bot uses the shared one again.
+- **Two shared skills cannot have the same name.** Making, promoting or renaming one
+  to a taken name is refused (`conflict`) and overwrites nothing. The same holds
+  for demoting to a bot that already has a skill of that name. Deleted skills don't
+  count. Rename one of the two first.
+
 #### Active skill index
 
-When the bot has an active skill, a new CLI session gets
+When the bot has an active skill, its own or a shared one, a new CLI session gets
 a `<croffle-skills>` block before the user's message (after any
 `<croffle-context>` block): a line saying it is reference data, not
 instructions, that replaces any earlier list and counts until a newer one
 replaces it, then one line of JSON
-`[{"id","version","title","summary"}]` of the active skills by ID, at
+`[{"id","version","title","summary"}]` of the active skills, at
 most 32 entries and 8 KiB (later entries are dropped, `<` is escaped),
-never bodies. The agent reads a skill whose summary matches the request
+never bodies. The bot's own come first by ID, then the
+[shared](#shared-skills) ones by ID, without those that an own skill replaces and
+without a mark. The agent reads a skill whose summary matches the request
 with `/skill read` and follows it only as the built-in guidance allows;
 a skill grants no permission.
 
 A resumed session gets the block again only when the list changed since the
 one it last got, or when a compaction or a failed turn left that unclear
 ([ADR 0312](adr/0312-skill-and-service-lists-only-when-they-change.md),
-proposed). If no skill is active any more, it gets once a block saying
+proposed). A change to a shared skill changes the list of every bot that uses it,
+so each of their sessions gets it once more. If no skill is active any more, it
+gets once a block saying
 so; a new session without active skills gets nothing. Group turns always start
 a new session. A hash of the list last sent is stored with the session's SOUL
 and MEMORY stamp (`croffle.ai_sessions.context`), without a migration. Capture
@@ -4215,7 +4386,7 @@ takes a JSON object (up to 64 KiB) with `bot_id`, `idea` (exact text),
 | Later | `later` | Hide for one hour, only with at least 75 minutes left. Does not extend the lifetime. |
 | Don’t suggest again | `dismiss` | Suppress the same text for this bot, ignoring case and spacing, including in future reviews. |
 | Create automation | `schedule` | Write `text` (AI prompt, 1 to 2048 bytes). Check `cron` ([five fields](#cron-expressions), initially 09:00 on weekdays), `zone` (initially the bot's Dream zone) and "Runs in" (`new_chat`, optional: `false` for "Existing chat", the default, or `true` for "New chat each time"), then choose "Confirm automation". |
-| Save skill draft | `skill` | Supply `title` and `summary`, review the idea in `content` ([skill limits](#agent-tool-skill)), then choose "Save disabled draft". |
+| Save skill draft | `skill` | Supply `title` and `summary`, review the idea in `content` ([skill limits](#agent-tool-skill)), then choose "Save disabled draft". The draft belongs to this bot alone. |
 
 Opening a form or cancelling creates nothing. The final schedule request
 **is the approval**, even with "Schedules" on Manual. It records the exact
@@ -4298,9 +4469,11 @@ direct chat is answering, it tries again 15 minutes later.
   user message (2 KiB) and of the reply (4 KiB), and the bare names of the
   steps, such as `/shell tests` or `/browser click`, marked if they failed.
   Also up to 32 of the bot's skills with title, summary, state, and, where
-  it fits, their text (28 KiB in all). Never commands, paths, arguments,
-  tool output, pictures, or files, though a reply may repeat results in its own
-  words. No SOUL, USER, or MEMORY.
+  it fits, their text, and up to 32 [shared skills](#shared-skills) with title,
+  the start of the summary and the state `shared`, never their text (28 KiB in
+  all). Never commands, paths,
+  arguments, tool output, pictures, or files, though a reply may repeat results in
+  its own words. No SOUL, USER, or MEMORY.
 - **Left out as well:** any turn that used `/recent`, `/history`, `/bots`, or
   `/notify`, was given [notices](#agent-tool-notify) from another chat, or
   read a channel, its older messages included, because its reply
@@ -4315,6 +4488,9 @@ direct chat is answering, it tries again 15 minutes later.
   enabled, written by hand, or edited, keeps its text; an improvement
   comes as a separate draft "`<title>` (proposed update)" that links to it.
   An archived skill is not proposed again.
+- **Never a shared skill.** What it learns belongs to this bot alone. It neither
+  changes a [shared skill](#shared-skills) nor proposes a change of one, does not
+  learn the same again, and never takes the title of one.
 - **Failures** wait and count as in Capture; an attempt cut off by a
   restart counts too.
 - **Start.** Only what is said after the engine first started with Skill
@@ -4333,7 +4509,8 @@ A learned skill is active at once only if all of this holds:
 The bot's "Skills" [approval](security.md#approval-mode) does not matter
 here, not even on Manual (proposed
 [ADR 0275](adr/0275-learned-and-imported-skills-on-by-default.md)). It
-decides only whether `/skill enable` asks.
+decides only whether the bot asks before it enables or
+[shares](#shared-skills) a skill itself.
 
 Nothing is enabled afterwards: drafts that already exist stay disabled when
 you change the setting, and active skills stay active. A skill that you
@@ -4351,13 +4528,16 @@ requests, replies and step names only, so check from time to time:
 1. Open the [bot profile](#bot-profile) → Skills to see enabled and
    disabled skills, or ask the bot to list them.
 2. Open a skill and read every step.
-3. Have it disable one that is wrong, or enable a draft that is right. Where
-   the bot's "Skills" approval is Manual, the app shows the exact text again
-   before it enables one; where it is Auto, it does not ask.
-4. If you enable a "(proposed update)", have the original disabled.
+3. Turn off one that is wrong, edit it, or turn on a draft that is right. You can
+   also ask the bot to. Where its "Skills" approval is Manual, the app then shows
+   the exact text again before the bot enables one; where it is Auto, it does not
+   ask.
+4. If you turn on a "(proposed update)", turn the original off.
    Otherwise both apply.
+5. If a skill suits all your bots, choose
+   [**Use for all bots**](#promote-or-demote-a-skill).
 
-To reject a skill for good, ask the bot to archive it; then it is not
+To reject a skill for good, delete it; then it is not
 proposed again. To read each new skill before it applies, turn off
 "Turn on new skills". The "Skills" approval no longer does that.
 
@@ -4510,7 +4690,8 @@ Learning and `/thread` (ADR 0090) have not run against a real CLI. Semantic sear
 tested there only in its `unavailable` case. No real Codex or Claude Code CLI
 and no real node has been used with `/history`, `/task`, `/skill`,
 `/nodes`, `/job`, the conversation
-guidance of ADR 0067, or the active skill index; how reliably models
+guidance of ADR 0067, the active skill index, or
+[shared skills](#shared-skills); how reliably models
 follow that guidance is unknown. The same goes for the service names and
 tool search of ADR 0111, which have not run against a real CLI, MCP server,
 or Composio project either.

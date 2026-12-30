@@ -186,13 +186,15 @@ describe("memory detail", () => {
     ]);
   });
 
-  it("does not offer memory changes for a skill with no special document role", async () => {
+  it("only shows a skill of an engine without shared ones", async () => {
     const skill = { ...note, skill: true, content: "Check delivery dates." };
     open(skill, () => reply(skill));
     expect(await screen.findByText(skill.content)).toBeVisible();
+    expect(screen.getByText("Skill · Read only")).toBeVisible();
     expect(
-      screen.queryByRole("button", { name: /Edit|Forget/ }),
+      screen.queryByRole("button", { name: /Edit|Forget|Delete|Use for/ }),
     ).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
   });
 
   it("shows the full disabled skill and how to shorten it before enabling", async () => {

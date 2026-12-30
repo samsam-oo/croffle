@@ -37,9 +37,10 @@
 //! A write runs in one transaction with the store's change and, unless it
 //! is an edit or link that left the version unchanged, one
 //! `document_changed` event naming the bot (for USER, the bot it was
-//! written through) and, as its only text, the document's decimal ID;
-//! subscribers are woken after commit. No document
-//! field, query, or answer reaches the event log or the logs.
+//! written through; for a shared skill 0, since it changed for every bot)
+//! and, as its only text, the document's decimal ID; subscribers are woken
+//! after commit. No document field, query, or answer reaches the event log
+//! or the logs.
 
 /// SQL condition that the event aliased `$event` may feed the memory of its
 /// bot: it is in a direct chat of that bot, where any other bot is a guest,
@@ -121,7 +122,7 @@ pub(crate) mod profile;
 pub(crate) mod search;
 mod store;
 
-pub(crate) use store::MAX_CONTENT_BYTES;
+pub(crate) use store::{MAX_CONTENT_BYTES, share as share_skill};
 
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -298,6 +299,20 @@ pub(crate) async fn draft_skill(
     write_device_document(tx, bot, device, request).await
 }
 
+/// Runs a `create` or `edit` of a skill by `actor`, as `bot` reaches it, and
+/// answers its ID. The caller has checked the text and authorized `actor` in
+/// `tx`, and announces the change last ([`changed`]), since it may enable or
+/// share the skill in the same `tx`.
+pub(crate) async fn write_skill(
+    tx: &mut Transaction<'_, Postgres>,
+    bot: i64,
+    actor: Actor,
+    request: Value,
+) -> Result<i64, Fault> {
+    let document = store::write(tx, bot, actor, request).await?;
+    document["id"].as_i64().ok_or(Fault::Unavailable)
+}
+
 /// The caller has checked the text and locked the device and bot.
 async fn write_device_document(
     tx: &mut Transaction<'_, Postgres>,
@@ -350,13 +365,8 @@ async fn announce(
     if expected == Some(version) {
         return Ok(false);
     }
-    let event = v1::Event {
-        kind: EVENT_KIND.to_owned(),
-        bot_id: bot,
-        text: id.to_string(),
-        ..v1::Event::default()
-    };
-    events::append_in(tx, actor.device(), event).await?;
+    let reached = if document["shared"] == true { 0 } else { bot };
+    changed(tx, actor.device(), reached, id).await?;
     if document["role"] == "soul" {
         events::append_in(
             tx,
@@ -370,6 +380,24 @@ async fn announce(
         .await?;
     }
     Ok(true)
+}
+
+/// Appends the `document_changed` event of document `id` for `bot`, or for
+/// every bot when that is 0. Takes the event log's lock, so call it last.
+pub(crate) async fn changed(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    bot: i64,
+    id: i64,
+) -> Result<(), Fault> {
+    let event = v1::Event {
+        kind: EVENT_KIND.to_owned(),
+        bot_id: bot,
+        text: id.to_string(),
+        ..v1::Event::default()
+    };
+    events::append_in(tx, device, event).await?;
+    Ok(())
 }
 
 /// `POST /api/documents`: [`execute`] for the calling device, with the

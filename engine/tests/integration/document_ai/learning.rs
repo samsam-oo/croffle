@@ -677,6 +677,56 @@ async fn only_untouched_drafts_change_in_place() {
     env.finish().await;
 }
 
+/// The model sees a shared skill of another bot without its text, and what
+/// it proposes neither repeats nor changes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_skill_is_neither_repeated_nor_changed() {
+    let env = Env::start("codex").await;
+    let (bravo, _) = env.bot("Bravo", "codex").await;
+    initialize(&env).await;
+    configure(&env, env.bot, true, STEPS, true).await;
+    let shared = json!({
+        "op": "create", "title": "Release", "summary": "How we ship", "content": "shared-marker",
+        "shared": true, "enabled": true, "bot_id": bravo,
+    });
+    let shared = env.post("/api/skills", &shared).await;
+    assert_eq!(shared.status, 200, "{shared:?}");
+    let shared: Value = serde_json::from_str(&shared.body).expect("JSON skill");
+    // Newer, more, and longer ones of the bot's own do not push it out.
+    sqlx::query(
+        "INSERT INTO croffle.documents (bot_id, title, summary, metadata, content) \
+         SELECT $1, 'Own ' || n, 's', '{\"kind\":\"skill\"}', repeat('c', 8000) \
+         FROM generate_series(1, 40) AS n",
+    )
+    .bind(env.bot)
+    .execute(&env.pool)
+    .await
+    .expect("the bot's own skills");
+    let before = skills(&env).await;
+    for improves in [None, Some(&shared["id"])] {
+        let source = work(&env, "Release it").await;
+        let mut proposed = proposal("release", "other text", source);
+        if let Some(id) = improves {
+            proposed["improves"] = id.clone();
+        }
+        env.fakes.review(&proposed.to_string());
+        assert_eq!(learn(&env).await, 1);
+        assert_eq!(skills(&env).await, before);
+    }
+    let review = &env.reviews("codex")[0];
+    let listed = review
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["id"] == shared["id"])
+        .expect("the shared skill");
+    assert_eq!(
+        (&listed["state"], &listed["summary"]),
+        (&json!("shared"), &json!("How we ship"))
+    );
+    assert!(!review.contains("shared-marker"), "{review}");
+    env.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_users_own_direct_work_is_reviewed() {
     let env = Env::start("codex").await;

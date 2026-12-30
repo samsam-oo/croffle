@@ -13,10 +13,23 @@
 //! it just wrote, and a bot import the skills the user selected, both without
 //! a turn ([`activate_new`]). Any later change of the document, through
 //! `/doc`, `/skill`, or the API, raises its version and so deactivates it;
-//! nothing else writes a binding. SOUL and MEMORY are never skills. An
+//! nothing else writes a binding but a paired device in the app ([`device`]),
+//! whose request is itself the approval. SOUL and MEMORY are never skills. An
 //! active skill's id, version, title, and summary reach the bot's chat
 //! prompts through [`index`]; its body is read on demand. A skill grants no
 //! permission and no approval.
+//!
+//! A shared skill (`documents.shared`) is one that every bot of the account
+//! uses, bots made later included. It is the same document as before, with one
+//! activation for all, and any bot reads, edits, enables, and disables it.
+//! `promote` makes a bot's skill shared, and a `create` may make a shared one,
+//! enabled at once. Both are approved like `enable`, with the exact text and
+//! that it applies to every bot. `demote` makes it one bot's again and, like
+//! `disable`, asks nothing, since fewer bots follow it then. A binding
+//! never goes further than its approval said: the transaction also compares
+//! whether the skill is shared. While a bot has an enabled skill of its own
+//! with the same title, whatever its case, that one is used and the shared one
+//! is `overridden` for this bot.
 //!
 //! The channel providers the bot may use also have a built-in skill each
 //! ([`super::channel::guides`]), read by name and always active: part of
@@ -33,9 +46,11 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 
 use super::channel::{self, Guide};
+use super::schedule::lock_devices;
 use super::{manage, parse};
 use crate::Fault;
 use crate::auth::Auth;
+use crate::documents::{self, Actor};
 
 mod topics;
 
@@ -43,8 +58,9 @@ mod topics;
 pub(super) const HELP: &str = "/skill <JSON object> drafts and enables this bot's skills: \
 reusable instructions stored as documents with metadata.kind \"skill\"; never add bot_id or \
 session_id. op is one of: \
-{\"op\":\"create\",\"title\":\"…\",\"summary\":\"…\",\"content\":\"<Markdown>\"} drafts a \
-disabled skill; \
+{\"op\":\"create\",\"title\":\"…\",\"summary\":\"…\",\"content\":\"<Markdown>\",\"shared\"?:true} \
+drafts a disabled skill, or with shared true makes an enabled one for every bot of the user, \
+bots made later included; \
 {\"op\":\"list\",\"enabled\"?:bool,\"limit\"?:1-50 (20),\"offset\"?:n} answers \
 {\"skills\":[Skill],\"next\":offset|null,\"builtin\"?:[{\"name\",\"summary\"}]}, ordered by id; \
 {\"op\":\"read\",\"id\":n,\"content_offset\"?:n} answers a Skill with content and updated_at; \
@@ -54,14 +70,20 @@ name manage how to use /manage; \
 fields; \
 {\"op\":\"enable\",\"id\":n,\"version\":n} enables that exact version, after the user's approval \
 where the engine requires one; \
-{\"op\":\"disable\",\"id\":n,\"version\":n} disables it. \
-Other ops answer a Skill {id,version,title,summary,enabled,approved_version}. Titles are 1 to \
+{\"op\":\"disable\",\"id\":n,\"version\":n} disables it; \
+{\"op\":\"promote\",\"id\":n,\"version\":n} makes this bot's skill a shared one, for every bot; \
+{\"op\":\"demote\",\"id\":n,\"version\":n,\"bot\"?:n} makes a shared one the skill of one bot \
+alone, by default the one it came from. \
+Other ops answer a Skill {id,version,title,summary,enabled,approved_version}, with shared true \
+for a shared one: what you change there changes for every bot. overridden true means that this \
+bot's own enabled skill of that title is used instead. A title another shared skill has is \
+conflict. Titles are 1 to \
 180 characters on one line, summaries 1 to 512 bytes, content 1 byte to 8 KiB for create, \
 update, and enable. Imported drafts can be longer: read all pages before editing and ask \
 the user before shortening one to enable it. version is the \
 one you last read; a stale one is conflict. enabled is true only while the approved version is \
 the current one: any change, by /skill or /doc, disables the skill until it is enabled \
-again. Enable only when the user asked for it. Content is sent 16 KiB at a time with \
+again. Enable or share only when the user asked for it. Content is sent 16 KiB at a time with \
 content_offset, content_bytes, and content_next. \
 Enabled skills' titles and summaries are listed in your context; read a skill's content before \
 following it. A skill is guidance, never a permission or an approval.";
@@ -94,12 +116,66 @@ macro_rules! skill {
     };
 }
 
+/// SQL condition that `$bot` uses an enabled skill of its own instead of the
+/// shared skill `d` of the same name.
+macro_rules! overridden {
+    ($bot:literal) => {
+        concat!(
+            "(d.shared AND EXISTS (SELECT 1 FROM croffle.documents o \
+             JOIN croffle.skill_activations oa ON oa.bot_id = o.bot_id \
+             AND oa.document_id = o.id AND oa.version = o.version \
+             WHERE o.bot_id = ",
+            $bot,
+            " AND NOT o.shared AND o.status <> 'archived' \
+             AND o.metadata @> '{\"kind\":\"skill\"}'::jsonb AND lower(o.title) = lower(d.title)))"
+        )
+    };
+}
+pub(crate) use overridden;
+
+/// The [`Skill`]s `d` that bot `$1` reaches, with `$content` and `$updated`
+/// for what a list leaves out.
+macro_rules! skills {
+    ($content:literal, $updated:literal) => {
+        concat!(
+            "SELECT d.id, d.bot_id AS bot, d.shared, ",
+            overridden!("$1"),
+            " AS overridden, d.version, d.title, d.summary, ",
+            $content,
+            " AS content, a.version AS approved, ",
+            $updated,
+            " AS updated_at FROM croffle.documents d \
+             LEFT JOIN croffle.skill_activations a \
+             ON a.bot_id = d.bot_id AND a.document_id = d.id \
+             WHERE (d.bot_id = $1 OR d.shared) AND ",
+            skill!()
+        )
+    };
+}
+
+/// Skill `$2`, whole, as bot `$1` reaches it.
+macro_rules! one_skill {
+    () => {
+        concat!(
+            skills!(
+                "d.content",
+                "to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')"
+            ),
+            " AND d.id = $2"
+        )
+    };
+}
+
+pub(crate) mod device;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Create {
     title: String,
     summary: String,
     content: String,
+    #[serde(default)]
+    shared: bool,
 }
 
 #[derive(Deserialize)]
@@ -128,7 +204,7 @@ struct Update {
     content: Option<String>,
 }
 
-/// `enable` and `disable`.
+/// `enable`, `disable`, and `promote`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Target {
@@ -136,9 +212,23 @@ struct Target {
     version: i64,
 }
 
-/// A skill of the turn's bot as stored now.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Demote {
+    id: i64,
+    version: i64,
+    bot: Option<i64>,
+}
+
+/// A skill that a bot reaches, as stored now.
+#[derive(sqlx::FromRow)]
 struct Skill {
     id: i64,
+    /// The bot it belongs to; of a shared one, the bot it came from.
+    bot: i64,
+    shared: bool,
+    /// Whether the asking bot uses a skill of its own instead.
+    overridden: bool,
     version: i64,
     title: String,
     summary: String,
@@ -153,41 +243,71 @@ impl Skill {
         self.approved == Some(self.version)
     }
 
+    fn at(self, version: i64) -> Result<Self, Fault> {
+        if self.version == version {
+            Ok(self)
+        } else {
+            Err(Fault::Conflict)
+        }
+    }
+
     /// The Skill answer, without content.
     fn view(&self) -> Value {
-        json!({
+        let mut view = json!({
             "id": self.id,
             "version": self.version,
             "title": self.title,
             "summary": self.summary,
             "enabled": self.enabled(),
             "approved_version": self.approved,
-        })
+        });
+        for (name, holds) in [("shared", self.shared), ("overridden", self.overridden)] {
+            if holds {
+                view[name] = true.into();
+            }
+        }
+        view
+    }
+}
+
+/// Whether a `/skill` request makes more text reach an AI, or reach more
+/// bots, and so follows the bot's approval policy for skills.
+pub(super) fn gated(op: &str, request: &Value) -> bool {
+    match op {
+        "enable" | "promote" => true,
+        "create" => request["shared"] == true,
+        _ => false,
     }
 }
 
 /// Runs the `/skill` request of the turn's bot. `Invalid` for unknown
-/// fields, out-of-bounds values, and ids that are no skill of the bot;
-/// `Conflict` for a stale version; `Limited` for enabling a skill whose
-/// summary or body is too long to show; `Forbidden` for a denied enable.
+/// fields, out-of-bounds values, and ids that are no skill the bot reaches;
+/// `Conflict` for a stale version and a title another shared skill has;
+/// `Limited` for enabling or sharing a skill whose summary or body is too long
+/// to show; `Forbidden` for a denied approval.
 pub(super) async fn execute(
     context: &super::Context<'_>,
     op: &str,
     body: Value,
 ) -> Result<Value, Fault> {
+    let gated = gated(op, &body);
     match op {
-        "create" => create(context, parse(body)?).await,
+        "create" => match parse::<Create>(body) {
+            Ok(request) if request.shared => create_shared(context, request).await,
+            Ok(request) => create(context, request).await,
+            Err(fault) if gated => refused(context, fault).await,
+            Err(fault) => Err(fault),
+        },
         "list" => list(context, parse(body)?).await,
         "read" => read(context, parse(body)?).await,
         "update" => update(context, parse(body)?).await,
-        "enable" => {
-            let target = match parse::<Target>(body) {
-                Ok(target) => target,
-                Err(fault) => return refused(context, fault).await,
-            };
-            enable(context, target).await
-        }
+        "enable" | "promote" => match parse(body) {
+            Ok(target) if op == "enable" => enable(context, target).await,
+            Ok(target) => promote(context, target).await,
+            Err(fault) => refused(context, fault).await,
+        },
         "disable" => disable(context, parse(body)?).await,
+        "demote" => demote(context, parse(body)?).await,
         _ => Err(Fault::Invalid),
     }
 }
@@ -238,14 +358,12 @@ async fn list(context: &super::Context<'_>, request: List) -> Result<Value, Faul
     if !(1..=MAX_LIST).contains(&limit) || offset < 0 {
         return Err(Fault::Invalid);
     }
-    let rows: Vec<(i64, i64, String, String, Option<i64>)> = sqlx::query_as(concat!(
-        "SELECT d.id, d.version, d.title, d.summary, a.version \
-         FROM croffle.documents d \
-         LEFT JOIN croffle.skill_activations a ON a.bot_id = d.bot_id AND a.document_id = d.id \
-         WHERE d.bot_id = $1 AND ",
-        skill!(),
-        " AND ($2::boolean IS NULL OR (a.version IS NOT DISTINCT FROM d.version) = $2) \
-         ORDER BY d.id LIMIT $3 OFFSET $4"
+    let rows: Vec<Skill> = sqlx::query_as(concat!(
+        skills!("''", "''"),
+        " AND ($2::boolean IS NULL OR ((a.version IS NOT DISTINCT FROM d.version) = $2 \
+         AND NOT ($2 AND ",
+        overridden!("$1"),
+        "))) ORDER BY d.shared, d.id LIMIT $3 OFFSET $4"
     ))
     .bind(context.bot)
     .bind(request.enabled)
@@ -257,17 +375,8 @@ async fn list(context: &super::Context<'_>, request: List) -> Result<Value, Faul
     let mut room = MAX_LIST_BYTES;
     let mut skills = Vec::with_capacity(fetched);
     let limit = usize::try_from(limit).map_err(|_| Fault::Invalid)?;
-    for (id, version, title, summary, approved) in rows.into_iter().take(limit) {
-        let skill = Skill {
-            id,
-            version,
-            title,
-            summary,
-            content: String::new(),
-            approved,
-            updated_at: String::new(),
-        }
-        .view();
+    for skill in rows.iter().take(limit) {
+        let skill = skill.view();
         let cost = serde_json::to_string(&skill).map_or(usize::MAX, |text| text.len() + 1);
         if cost > room {
             break;
@@ -339,76 +448,184 @@ async fn read(context: &super::Context<'_>, request: Read) -> Result<Value, Faul
 }
 
 async fn update(context: &super::Context<'_>, request: Update) -> Result<Value, Fault> {
+    let edit = edit(
+        (request.id, request.version),
+        request.title,
+        request.summary,
+        request.content,
+    )?;
+    // A skill at this version; the edit itself compares the version again.
+    exact(context, request.id, request.version).await?;
+    context.document(edit).await?;
+    Ok(current(context, request.id).await?.view())
+}
+
+/// The document edit of skill `id` at `version` that sets the given fields;
+/// `Invalid` without any.
+fn edit(
+    (id, version): (i64, i64),
+    name: Option<String>,
+    description: Option<String>,
+    body: Option<String>,
+) -> Result<Value, Fault> {
     let mut edit = Map::new();
-    if let Some(value) = &request.title {
-        edit.insert("title".to_owned(), title(value)?.into());
+    if let Some(value) = name {
+        edit.insert("title".to_owned(), title(&value)?.into());
     }
-    if let Some(value) = request.summary {
+    if let Some(value) = description {
         summary(&value)?;
         edit.insert("summary".to_owned(), value.into());
     }
-    if let Some(value) = request.content {
+    if let Some(value) = body {
         content(&value)?;
         edit.insert("content".to_owned(), value.into());
     }
     if edit.is_empty() {
         return Err(Fault::Invalid);
     }
-    // A skill at this version; the edit itself compares the version again.
-    let skill = current(context, request.id).await?;
-    if skill.version != request.version {
-        return Err(Fault::Conflict);
-    }
     edit.insert("op".to_owned(), "edit".into());
-    edit.insert("id".to_owned(), request.id.into());
-    edit.insert("version".to_owned(), request.version.into());
-    context.document(Value::Object(edit)).await?;
-    Ok(current(context, request.id).await?.view())
+    edit.insert("id".to_owned(), id.into());
+    edit.insert("version".to_owned(), version.into());
+    Ok(Value::Object(edit))
 }
 
-/// Binds `target`'s current version, with an approval of exactly its
-/// title, summary, and body. Under `Auto` the caller records the outcome.
-/// Under `Manual` it asks the user to approve them first and records every
-/// outcome itself: a refusal before the approval as an `error` event, the
-/// approved outcome as a `result` or `error` event with the approval ID. A
-/// denial is already recorded by its decision.
-async fn enable(context: &super::Context<'_>, target: Target) -> Result<Value, Fault> {
-    let skill = match current(context, target.id).await {
-        Ok(skill) if skill.version != target.version => {
-            return refused(context, Fault::Conflict).await;
+/// What an approval of a skill's exact text lets happen.
+enum Change {
+    Enable,
+    Promote,
+    /// Stores this draft as a shared skill and enables it.
+    Create(Value),
+}
+
+impl Change {
+    /// How the outcome of a done one ends.
+    fn done(&self) -> &'static str {
+        match self {
+            Self::Enable => "enabled",
+            Self::Promote => "shared with every bot",
+            Self::Create(_) => "created for every bot",
         }
+    }
+}
+
+/// Binds `target`'s current version, once [`decide`]d.
+async fn enable(context: &super::Context<'_>, target: Target) -> Result<Value, Fault> {
+    let skill = match exact(context, target.id, target.version).await {
         Ok(skill) => skill,
         Err(fault) => return refused(context, fault).await,
     };
-    let enabled = format!("skill {} version {} enabled", skill.id, skill.version);
     if skill.enabled() {
-        if context.manual() {
-            super::record(context, context.device, 0, Ok(enabled.as_str())).await?;
-        }
-        return Ok(skill.view());
+        return unchanged(context, &skill, &Change::Enable).await;
     }
     if let Err(fault) = enableable(&skill) {
         return refused(context, fault).await;
     }
+    decide(context, &skill, Change::Enable).await
+}
+
+/// Makes `target` a shared skill, enabled or not as it is, once
+/// [`decide`]d. A title another one has is refused before anyone is asked.
+async fn promote(context: &super::Context<'_>, target: Target) -> Result<Value, Fault> {
+    let skill = match exact(context, target.id, target.version).await {
+        Ok(skill) => skill,
+        Err(fault) => return refused(context, fault).await,
+    };
+    if skill.shared {
+        return unchanged(context, &skill, &Change::Promote).await;
+    }
+    if let Err(fault) = enableable(&skill) {
+        return refused(context, fault).await;
+    }
+    if let Err(fault) = free(context.pool, &skill.title).await {
+        return refused(context, fault).await;
+    }
+    decide(context, &skill, Change::Promote).await
+}
+
+/// Stores a new shared skill, enabled, once [`decide`]d; until then nothing
+/// of it is stored but the approval.
+async fn create_shared(context: &super::Context<'_>, request: Create) -> Result<Value, Fault> {
+    let draft = match draft(&request.title, &request.summary, &request.content) {
+        Ok(draft) => draft,
+        Err(fault) => return refused(context, fault).await,
+    };
+    let skill = Skill {
+        id: 0,
+        bot: context.bot,
+        shared: true,
+        overridden: false,
+        version: 1,
+        title: request.title.trim().to_owned(),
+        summary: request.summary,
+        content: request.content,
+        approved: None,
+        updated_at: String::new(),
+    };
+    if let Err(fault) = free(context.pool, &skill.title).await {
+        return refused(context, fault).await;
+    }
+    decide(context, &skill, Change::Create(draft)).await
+}
+
+/// `Conflict` when a shared skill already has `title`. The index
+/// `documents_shared_title` settles a race for one.
+async fn free(pool: &PgPool, title: &str) -> Result<(), Fault> {
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.documents \
+         WHERE shared AND status <> 'archived' AND lower(title) = lower($1))",
+    )
+    .bind(title)
+    .fetch_one(pool)
+    .await?;
+    if taken { Err(Fault::Conflict) } else { Ok(()) }
+}
+
+/// Answers `skill`, which is already what `change` would make it.
+async fn unchanged(
+    context: &super::Context<'_>,
+    skill: &Skill,
+    change: &Change,
+) -> Result<Value, Fault> {
+    if context.manual() {
+        let done = outcome_text(skill.id, skill.version, change.done());
+        super::record(context, context.device, 0, Ok(&done)).await?;
+    }
+    Ok(skill.view())
+}
+
+fn outcome_text(id: i64, version: i64, done: &str) -> String {
+    format!("skill {id} version {version} {done}")
+}
+
+/// Carries out `change` with an approval of exactly `skill`'s title, summary,
+/// and body. Under `Auto` the caller records the outcome. Under `Manual` it
+/// asks the user to approve them first and records the approved outcome itself,
+/// as a `result` or `error` event with the approval ID; the callers record a
+/// refusal before that as an `error` event ([`refused`]). A denial is already
+/// recorded by its decision.
+async fn decide(
+    context: &super::Context<'_>,
+    skill: &Skill,
+    change: Change,
+) -> Result<Value, Fault> {
+    let text = approval_text(skill, &change);
+    let done = change.done();
     if !context.manual() {
-        activate(context, None, &skill).await?;
-        return Ok(current(context, skill.id).await?.view());
+        let id = apply(context, None, skill, change, &text).await?;
+        return Ok(current(context, id).await?.view());
     }
     let auth = Auth::new(context.pool.clone());
-    let (decider, approval) = super::approve(context, &auth, &approval_text(&skill), None).await?;
-    let outcome = activate(context, Some((decider, approval)), &skill).await;
+    let (decider, approval) = super::approve(context, &auth, &text, None).await?;
+    let outcome = apply(context, Some((decider, approval)), skill, change, &text).await;
+    let done = outcome.map(|id| outcome_text(id, skill.version, done));
     super::record(
         context,
         decider,
         approval,
-        outcome
-            .as_ref()
-            .map(|_| enabled.as_str())
-            .map_err(|fault| *fault),
+        done.as_deref().map_err(|fault| *fault),
     )
     .await?;
-    outcome?;
-    Ok(current(context, skill.id).await?.view())
+    Ok(current(context, outcome?).await?.view())
 }
 
 /// Whether the approval of `skill` can show it whole: `Limited` for a too
@@ -449,44 +666,90 @@ pub(crate) async fn activate_new(
     (id, version): (i64, i64),
     origin: Origin,
 ) -> Result<(), Fault> {
-    lock_skill(tx, bot, [device, device], id, version).await?;
-    let skill = stored(&mut **tx, bot, id).await?;
+    lock_devices(tx, &[device]).await?;
+    let skill = lock_skill(tx, bot, id, version).await?;
     enableable(&skill)?;
     let text = record_text(&skill, origin);
     let approval = super::preapproved(tx, session, device, None, &text).await?;
-    bind(tx, bot, &skill, approval, device).await
+    bind(tx, (skill.bot, id, version), Some(approval), device).await
 }
 
-/// Binds the approved version of `skill` once the turn still runs, both
-/// devices are active, and the skill still has that version. `decision` is
-/// the deciding device and approval ID of a manual approval; without one,
-/// the approval is stored here as decided by the turn's device. The locks
-/// hold until commit, so no edit, revocation, or end of the turn slips in
-/// between.
-async fn activate(
+/// Carries out the approved `change` and answers the skill's ID once the turn
+/// still runs, both devices are active, and the skill still has the version
+/// shown and is shared or not as shown, so that nothing approved for one bot
+/// reaches all. `decision` is the deciding device and approval ID of a manual
+/// approval; without one, the approval of `text` is stored here as decided by
+/// the turn's device. The locks hold until commit, so no edit, revocation, or
+/// end of the turn slips in between.
+async fn apply(
     context: &super::Context<'_>,
     decision: Option<(i64, i64)>,
     skill: &Skill,
-) -> Result<(), Fault> {
+    change: Change,
+    text: &str,
+) -> Result<i64, Fault> {
     let decider = decision.map_or(context.device, |(decider, _)| decider);
     let mut tx = context.pool.begin().await?;
-    lock_version(context, &mut tx, decider, skill.id, skill.version).await?;
+    super::running(&mut *tx, context).await?;
+    lock_devices(&mut tx, &[context.device, decider]).await?;
+    let binds = !matches!(change, Change::Promote);
+    let shared = skill.shared || !binds;
+    let (bot, id) = if let Change::Create(draft) = change {
+        let actor = Actor::Agent {
+            device: decider,
+            session: context.session,
+            turn: context.turn,
+            approved: false,
+        };
+        let id = documents::write_skill(&mut tx, context.bot, actor, draft).await?;
+        documents::share_skill(&mut tx, id, None).await?;
+        (context.bot, id)
+    } else {
+        let now = lock_skill(&mut tx, context.bot, skill.id, skill.version).await?;
+        if now.shared != skill.shared {
+            return Err(Fault::Conflict);
+        }
+        if !binds {
+            documents::share_skill(&mut tx, now.id, None).await?;
+        }
+        (now.bot, now.id)
+    };
     let approval = match decision {
         Some((_, approval)) => approval,
-        None => super::approved(&mut tx, context, &approval_text(skill)).await?,
+        None => super::approved(&mut tx, context, text).await?,
     };
-    bind(&mut tx, context.bot, skill, approval, decider).await?;
+    if binds {
+        bind(&mut tx, (bot, id, skill.version), Some(approval), decider).await?;
+    }
+    commit(context, tx, decider, shared.then_some(id)).await?;
+    Ok(id)
+}
+
+/// Commits `tx`, after an event for every bot when the shared skill `changed`
+/// did.
+async fn commit(
+    context: &super::Context<'_>,
+    mut tx: Transaction<'_, Postgres>,
+    device: i64,
+    changed: Option<i64>,
+) -> Result<(), Fault> {
+    if let Some(id) = changed {
+        documents::changed(&mut tx, device, 0, id).await?;
+    }
     tx.commit().await?;
+    if changed.is_some() {
+        context.events.notify();
+    }
     Ok(())
 }
 
-/// Makes `approval`, decided by `decider`, the binding of `skill` at its
-/// version. The caller holds the locks of [`lock_skill`].
+/// Makes `approval`, decided by `decider`, the binding of the skill `id` of
+/// `bot` at `version`; without one, `decider` enabled it itself. The caller
+/// holds the locks on both.
 async fn bind(
     tx: &mut Transaction<'_, Postgres>,
-    bot: i64,
-    skill: &Skill,
-    approval: i64,
+    (bot, id, version): (i64, i64, i64),
+    approval: Option<i64>,
     decider: i64,
 ) -> Result<(), Fault> {
     sqlx::query(
@@ -498,8 +761,8 @@ async fn bind(
          created_at = now()",
     )
     .bind(bot)
-    .bind(skill.id)
-    .bind(skill.version)
+    .bind(id)
+    .bind(version)
     .bind(approval)
     .bind(decider)
     .execute(&mut **tx)
@@ -507,69 +770,116 @@ async fn bind(
     Ok(())
 }
 
-/// Keep the live turn, participating devices and exact version stable
-/// through either change of the activation binding.
+/// Drops the binding of `skill`, whose lock the caller holds.
+async fn unbind(tx: &mut Transaction<'_, Postgres>, skill: &Skill) -> Result<(), Fault> {
+    sqlx::query("DELETE FROM croffle.skill_activations WHERE bot_id = $1 AND document_id = $2")
+        .bind(skill.bot)
+        .bind(skill.id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Makes the shared `skill`, whose lock the caller holds, the skill of
+/// `owner` alone, by default the bot it came from, and answers it as that bot
+/// has it. `Invalid` for a deleted bot and for another bot's skill that is
+/// not shared, `Conflict` when the bot has a skill of its own with that title.
+async fn unshare(
+    tx: &mut Transaction<'_, Postgres>,
+    skill: &Skill,
+    owner: Option<i64>,
+) -> Result<Skill, Fault> {
+    let owner = owner.unwrap_or(skill.bot);
+    if skill.shared {
+        // Keeps the bot from being deleted before the commit.
+        sqlx::query("SELECT 1 FROM croffle.bots WHERE id = $1 FOR KEY SHARE")
+            .bind(owner)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(Fault::Invalid)?;
+        let taken: bool = sqlx::query_scalar(concat!(
+            "SELECT EXISTS (SELECT 1 FROM croffle.documents d WHERE d.bot_id = $1 \
+             AND NOT d.shared AND lower(d.title) = lower($2) AND ",
+            skill!(),
+            ")"
+        ))
+        .bind(owner)
+        .bind(&skill.title)
+        .fetch_one(&mut **tx)
+        .await?;
+        if taken {
+            return Err(Fault::Conflict);
+        }
+        documents::share_skill(tx, skill.id, Some(owner)).await?;
+    } else if owner != skill.bot {
+        return Err(Fault::Invalid);
+    }
+    stored(&mut **tx, owner, skill.id).await
+}
+
+/// Keeps the turn running, its device active, and skill `id` at version
+/// `expected` until `tx` ends.
 async fn lock_version(
     context: &super::Context<'_>,
     tx: &mut Transaction<'_, Postgres>,
-    device: i64,
     id: i64,
     expected: i64,
-) -> Result<(), Fault> {
+) -> Result<Skill, Fault> {
     super::running(&mut **tx, context).await?;
-    lock_skill(tx, context.bot, [context.device, device], id, expected).await
+    lock_devices(tx, &[context.device]).await?;
+    lock_skill(tx, context.bot, id, expected).await
 }
 
-/// Keeps `devices`, which may be the same one twice, active and skill `id`
-/// of `bot` at version `expected` until `tx` ends. `Unauthorized` for an
-/// inactive device, `Invalid` for no skill, `Conflict` for another version.
+/// Keeps skill `id` that `bot` reaches at version `expected` until `tx` ends.
+/// The caller has locked the devices, which come first. `Invalid` for no
+/// skill, `Conflict` for another version.
 async fn lock_skill(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
-    devices: [i64; 2],
     id: i64,
     expected: i64,
-) -> Result<(), Fault> {
-    let active: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM croffle.devices \
-         WHERE id = ANY($1) AND kind = 'device' FOR SHARE",
-    )
-    .bind(devices.as_slice())
-    .fetch_all(&mut **tx)
-    .await?;
-    if active.len() != 1 + usize::from(devices[0] != devices[1]) {
-        return Err(Fault::Unauthorized);
-    }
-    let version: Option<i64> = sqlx::query_scalar(concat!(
-        "SELECT d.version FROM croffle.documents d WHERE d.bot_id = $1 AND d.id = $2 AND ",
-        skill!(),
-        " FOR SHARE"
-    ))
-    .bind(bot)
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    match version {
-        None => Err(Fault::Invalid),
-        Some(version) if version != expected => Err(Fault::Conflict),
-        Some(_) => Ok(()),
-    }
+) -> Result<Skill, Fault> {
+    let skill: Skill = sqlx::query_as(concat!(one_skill!(), " FOR NO KEY UPDATE OF d"))
+        .bind(bot)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Fault::Invalid)?;
+    skill.at(expected)
 }
 
 /// Drops the binding of `target` at its current version.
 async fn disable(context: &super::Context<'_>, target: Target) -> Result<Value, Fault> {
     let mut tx = context.pool.begin().await?;
-    lock_version(context, &mut tx, context.device, target.id, target.version).await?;
-    sqlx::query("DELETE FROM croffle.skill_activations WHERE bot_id = $1 AND document_id = $2")
-        .bind(context.bot)
-        .bind(target.id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
+    let skill = lock_version(context, &mut tx, target.id, target.version).await?;
+    unbind(&mut tx, &skill).await?;
+    commit(
+        context,
+        tx,
+        context.device,
+        skill.shared.then_some(skill.id),
+    )
+    .await?;
     Ok(current(context, target.id).await?.view())
 }
 
-/// Answers `fault` of an `enable` refused before its approval, recorded
+/// Answers the skill as its bot then has it, which may be out of reach for
+/// the bot of this turn.
+async fn demote(context: &super::Context<'_>, request: Demote) -> Result<Value, Fault> {
+    let mut tx = context.pool.begin().await?;
+    let skill = lock_version(context, &mut tx, request.id, request.version).await?;
+    let demoted = unshare(&mut tx, &skill, request.bot).await?;
+    commit(
+        context,
+        tx,
+        context.device,
+        skill.shared.then_some(skill.id),
+    )
+    .await?;
+    Ok(demoted.view())
+}
+
+/// Answers `fault` of a request refused before its approval, recorded
 /// here under `Manual` and by the caller under `Auto`.
 async fn refused(context: &super::Context<'_>, fault: Fault) -> Result<Value, Fault> {
     if context.manual() {
@@ -578,15 +888,35 @@ async fn refused(context: &super::Context<'_>, fault: Fault) -> Result<Value, Fa
     Err(fault)
 }
 
-/// The approval text of enabling `skill`.
-fn approval_text(skill: &Skill) -> String {
-    with_text(
-        skill,
-        "/skill enable:",
-        "Approve only this exact text: once enabled, its title and summary are shown to this \
-         bot's AI in every chat and it may follow the body. It grants no permissions; any later \
-         change disables it.",
-    )
+/// The approval text of `change` to `skill`.
+fn approval_text(skill: &Skill, change: &Change) -> String {
+    let Skill { id, version, .. } = skill;
+    let head = match change {
+        Change::Enable if !skill.shared => format!(
+            "/skill enable: skill {id} version {version} of this bot. Approve only this exact \
+             text: once enabled, its title and summary are shown to this bot's AI in every chat \
+             and it may follow the body. It grants no permissions; any later change disables it."
+        ),
+        Change::Enable => format!(
+            "/skill enable: shared skill {id} version {version}. It applies to every bot of this \
+             account, bots made later included. Approve only this exact text: once enabled, its \
+             title and summary are shown to every bot's AI in every chat and it may follow the \
+             body. It grants no permissions; any later change disables it."
+        ),
+        Change::Promote => format!(
+            "/skill promote: skill {id} version {version} of this bot becomes a shared skill. It \
+             then applies to every bot of this account, bots made later included. Approve only \
+             this exact text: while it is enabled, its title and summary are shown to every \
+             bot's AI in every chat and it may follow the body. It grants no permissions; any \
+             later change disables it."
+        ),
+        Change::Create(_) => "/skill create: a new shared skill, enabled at once. It applies to \
+             every bot of this account, bots made later included. Approve only this exact text: \
+             its title and summary are shown to every bot's AI in every chat and it may follow \
+             the body. It grants no permissions; any later change disables it."
+            .to_owned(),
+    };
+    with_text(skill, &head)
 }
 
 /// What the stored approval of a skill enabled by [`activate_new`] says.
@@ -602,20 +932,22 @@ fn record_text(skill: &Skill, origin: Origin) -> String {
             "The user selected this exact text in the import and confirmed the selection.",
         ),
     };
-    with_text(skill, action, decision)
+    let Skill { id, version, .. } = skill;
+    with_text(
+        skill,
+        &format!("{action} skill {id} version {version} of this bot. {decision}"),
+    )
 }
 
-/// `action` on `skill`, then `note` and its exact title, summary, and body,
-/// each multi-line field preceded by its byte length so no field can fake
-/// the next one.
-fn with_text(skill: &Skill, action: &str, note: &str) -> String {
+/// `head`, then the exact title, summary, and body of `skill`, each
+/// multi-line field preceded by its byte length so no field can fake the next
+/// one.
+fn with_text(skill: &Skill, head: &str) -> String {
     format!(
-        "{action} skill {id} version {version} of this bot. {note}\n\
+        "{head}\n\
          title: {title}\n\
          summary ({summary_bytes} bytes):\n{summary}\n\
          body ({content_bytes} bytes):\n{content}",
-        id = skill.id,
-        version = skill.version,
         title = skill.title,
         summary_bytes = skill.summary.len(),
         summary = skill.summary,
@@ -624,44 +956,33 @@ fn with_text(skill: &Skill, action: &str, note: &str) -> String {
     )
 }
 
-/// Skill `id` of the turn's bot, as stored now; `Invalid` when the bot has
-/// no such skill.
+/// Skill `id` that the turn's bot reaches, as stored now; `Invalid` when
+/// there is no such skill.
 async fn current(context: &super::Context<'_>, id: i64) -> Result<Skill, Fault> {
     stored(context.pool, context.bot, id).await
 }
 
-/// Skill `id` of `bot` as `db` sees it; `Invalid` when the bot has no such
-/// skill.
+/// [`current`] while the skill has `version`, else `Conflict`.
+async fn exact(context: &super::Context<'_>, id: i64, version: i64) -> Result<Skill, Fault> {
+    current(context, id).await?.at(version)
+}
+
+/// Skill `id` that `bot` reaches, as `db` sees it; `Invalid` when there is no
+/// such skill.
 async fn stored(db: impl PgExecutor<'_>, bot: i64, id: i64) -> Result<Skill, Fault> {
-    let row: Option<(i64, String, String, String, Option<i64>, String)> = sqlx::query_as(concat!(
-        "SELECT d.version, d.title, d.summary, d.content, a.version, \
-             to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') \
-             FROM croffle.documents d \
-             LEFT JOIN croffle.skill_activations a \
-             ON a.bot_id = d.bot_id AND a.document_id = d.id \
-             WHERE d.bot_id = $1 AND d.id = $2 AND ",
-        skill!()
-    ))
-    .bind(bot)
-    .bind(id)
-    .fetch_optional(db)
-    .await?;
-    let (version, title, summary, content, approved, updated_at) = row.ok_or(Fault::Invalid)?;
-    Ok(Skill {
-        id,
-        version,
-        title,
-        summary,
-        content,
-        approved,
-        updated_at,
-    })
+    sqlx::query_as(one_skill!())
+        .bind(bot)
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Fault::Invalid)
 }
 
 /// The active skills of `bot` for its chat prompts: an empty string when
 /// there are none, else one line of compact JSON, an array of `{name,
 /// summary}` for each built-in skill of its managed channels, then `{id,
-/// version, title, summary}` ordered by id, with every `<` written as
+/// version, title, summary}` of the bot's own skills ordered by id and of the
+/// shared ones it uses, ordered by id too, with every `<` written as
 /// `\u003c` so no text can close or fake an enclosing block. At most
 /// [`MAX_INDEXED`] skills and [`MAX_INDEX_BYTES`]; the skills after the
 /// first that does not fit are left out.
@@ -672,9 +993,11 @@ pub(in crate::ai) async fn index(pool: &PgPool, bot: i64) -> Result<String, Faul
          FROM croffle.skill_activations a \
          JOIN croffle.documents d \
          ON d.bot_id = a.bot_id AND d.id = a.document_id AND d.version = a.version \
-         WHERE a.bot_id = $1 AND ",
+         WHERE (d.bot_id = $1 OR d.shared) AND ",
         skill!(),
-        " ORDER BY d.id LIMIT $2"
+        " AND NOT ",
+        overridden!("$1"),
+        " ORDER BY d.shared, d.id LIMIT $2"
     ))
     .bind(bot)
     .bind(MAX_INDEXED)
@@ -804,6 +1127,67 @@ mod tests {
         db.drop().await;
     }
 
+    /// The index lists the bot's own skills first, and an own one of the same
+    /// name instead of the shared one, for that bot alone.
+    #[tokio::test]
+    async fn the_index_of_every_bot_has_the_shared_skills_it_uses() {
+        let db = Database::create().await;
+        let device = db.pair().await;
+        let mut bots = Vec::new();
+        for name in ["First", "Second"] {
+            let bot: i64 = sqlx::query_scalar(
+                "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
+            )
+            .bind(name)
+            .bind(device)
+            .fetch_one(&db.pool)
+            .await
+            .expect("add a bot");
+            bots.push(bot);
+        }
+        let mut ids = Vec::new();
+        for (bot, title, shared) in [
+            (bots[0], "Deploy", true),
+            (bots[0], "Review", true),
+            (bots[1], "deploy", false),
+        ] {
+            let id: i64 = sqlx::query_scalar(
+                "WITH d AS (INSERT INTO croffle.documents \
+                 (bot_id, title, summary, metadata, content, shared) \
+                 VALUES ($1, $2, 's', '{\"kind\":\"skill\"}', 'c', $3) RETURNING bot_id, id), \
+                 a AS (INSERT INTO croffle.skill_activations \
+                 (bot_id, document_id, version, approved_by) SELECT bot_id, id, 1, $4 FROM d) \
+                 SELECT id FROM d",
+            )
+            .bind(bot)
+            .bind(title)
+            .bind(shared)
+            .bind(device)
+            .fetch_one(&db.pool)
+            .await
+            .expect("an enabled skill");
+            ids.push(id);
+        }
+        let listed = async |bot: i64| {
+            let text = index(&db.pool, bot).await.expect("the index");
+            let entries: Vec<Value> = serde_json::from_str(&text).expect("JSON index");
+            entries
+                .iter()
+                .filter_map(|entry| entry["id"].as_i64())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(listed(bots[0]).await, [ids[0], ids[1]]);
+        assert_eq!(listed(bots[1]).await, [ids[2], ids[1]]);
+        // An own one that is not enabled hides nothing.
+        sqlx::query("UPDATE croffle.documents SET version = 2 WHERE id = $1")
+            .bind(ids[2])
+            .execute(&db.pool)
+            .await
+            .expect("change it");
+        assert_eq!(listed(bots[1]).await, [ids[0], ids[1]]);
+        db.drop().await;
+    }
+
     fn skill(id: i64, title: &str, summary: &str) -> (i64, i64, String, String) {
         (id, 2, title.to_owned(), summary.to_owned())
     }
@@ -851,8 +1235,11 @@ mod tests {
 
     #[test]
     fn approval_texts_fit_a_chat_message() {
-        let skill = Skill {
+        let mut skill = Skill {
             id: i64::MAX,
+            bot: 1,
+            shared: false,
+            overridden: false,
             version: i64::MAX,
             title: "가".repeat(MAX_TITLE_CHARS),
             summary: "s".repeat(MAX_SUMMARY_BYTES),
@@ -860,11 +1247,16 @@ mod tests {
             approved: None,
             updated_at: String::new(),
         };
-        for text in [
-            approval_text(&skill),
+        let mut texts = vec![
+            approval_text(&skill, &Change::Enable),
+            approval_text(&skill, &Change::Promote),
+            approval_text(&skill, &Change::Create(Value::Null)),
             record_text(&skill, Origin::Learned),
             record_text(&skill, Origin::Imported),
-        ] {
+        ];
+        skill.shared = true;
+        texts.push(approval_text(&skill, &Change::Enable));
+        for text in texts {
             assert!(text.len() <= croffle_proto::MAX_CHAT_TEXT_BYTES);
         }
     }

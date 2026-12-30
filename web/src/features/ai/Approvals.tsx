@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import {
   SettingsGroup,
   SettingsRow,
@@ -18,19 +19,19 @@ import { shownPolicy } from "./policyAutosave";
 import { PolicyNotices, PolicyStatus, type PolicyTexts } from "./PolicyNotices";
 import type { PolicySettings } from "./usePolicies";
 
-/** What each kind of action covers. */
-const DESCRIPTIONS: Readonly<Record<ApprovalKind, string>> = {
-  commands: "Risky commands and file access on nodes.",
-  mcp: "Server and app tool calls.",
-  mcp_setup: "Add or assign servers, rename app accounts.",
-  computer: "Node input, signed-in browsing and web access.",
-  channels: "Risky posts, uploads, edits, deletions and platform API calls.",
-  soul: "Edit or link SOUL.",
-  skills: "Enable skills.",
-  schedules: "Create or upgrade schedules.",
-  bots: "Message or delegate to another bot.",
-  manage: "Change bots, models, nodes, channels and other settings.",
-};
+/** What each kind of action covers; `skills` is in the app's language. */
+const DESCRIPTIONS: Readonly<Record<Exclude<ApprovalKind, "skills">, string>> =
+  {
+    commands: "Risky commands and file access on nodes.",
+    mcp: "Server and app tool calls.",
+    mcp_setup: "Add or assign servers, rename app accounts.",
+    computer: "Node input, signed-in browsing and web access.",
+    channels: "Risky posts, uploads, edits, deletions and platform API calls.",
+    soul: "Edit or link SOUL.",
+    schedules: "Create or upgrade schedules.",
+    bots: "Message or delegate to another bot.",
+    manage: "Change bots, models, nodes, channels and other settings.",
+  };
 
 const MODE_OPTIONS: readonly {
   readonly value: ApprovalMode;
@@ -107,7 +108,9 @@ export function Approvals({
             <SettingsRow
               key={kind}
               label={APPROVAL_LABELS[kind]}
-              description={DESCRIPTIONS[kind]}
+              description={
+                kind === "skills" ? t("skills.approvals") : DESCRIPTIONS[kind]
+              }
               control={
                 <SettingsSelect
                   aria-label={APPROVAL_LABELS[kind]}

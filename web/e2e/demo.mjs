@@ -3020,6 +3020,7 @@ const SETTINGS_SECTIONS = [
   "Integrations",
   "Vault",
   "Schedules",
+  "Skills",
   "Nodes",
   "Devices",
   "Channels",
@@ -3397,14 +3398,14 @@ async function openSettings(page) {
         // The arrow keys walk directly into the next group.
         const children = bots.getByRole("button");
         const count = await children.count();
-        await entry("Schedules").focus();
+        await entry("Skills").focus();
         for (let moves = 0; moves < count && !(await focused(child));) {
           await page.keyboard.press("ArrowDown");
           moves += 1;
           if (moves === 1) {
             check(
               await focused(children.first()),
-              "ArrowDown from Schedules does not reach the first bot",
+              "ArrowDown from Skills does not reach the first bot",
             );
           }
         }

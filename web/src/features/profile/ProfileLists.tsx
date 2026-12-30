@@ -1,9 +1,11 @@
-import { ChevronRight, FileClock, Puzzle } from "lucide-react";
-import { useCallback, useState, type ReactNode } from "react";
+import { ChevronRight, FileClock, Plus, Puzzle } from "lucide-react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 
-import { Badge, Button } from "../../ui";
+import { t } from "../../i18n";
+import { Badge, Button, DialogExit } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { Problem } from "../settings/Problem";
+import { SkillForm } from "../skills/SkillForm";
 import {
   listActivity,
   listEntries,
@@ -12,6 +14,7 @@ import {
   type Entry,
   type Page,
 } from "./api";
+import { Pager } from "./DocumentParts";
 import { useProfileRead } from "./useProfileRead";
 
 const PAGE = 20;
@@ -65,38 +68,13 @@ function Rows<T>({
         error === null && <p role="status">Loading…</p>
       ) : (
         <>
-          {data.total > PAGE || data.offset > 0 ? (
-            <div className="flex items-center justify-between gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={data.offset === 0}
-                onClick={() => {
-                  setOffset(Math.max(0, data.offset - PAGE));
-                }}
-              >
-                Previous
-              </Button>
-              <span
-                role="status"
-                className="text-xs text-muted-foreground tabular-nums"
-              >
-                {data.items.length > 0
-                  ? `${String(data.offset + 1)}–${String(data.offset + data.items.length)} of ${data.total.toLocaleString()}`
-                  : "No more items"}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={data.offset + PAGE >= data.total}
-                onClick={() => {
-                  setOffset(data.offset + PAGE);
-                }}
-              >
-                Next
-              </Button>
-            </div>
-          ) : null}
+          <Pager
+            offset={data.offset}
+            count={data.items.length}
+            total={data.total}
+            size={PAGE}
+            onOffset={setOffset}
+          />
           {data.total === 0 ? (
             <p className="py-4 text-sm text-muted-foreground">{empty}</p>
           ) : (
@@ -118,49 +96,106 @@ export function useSkills(props: BrowseProps) {
 }
 
 export function Skills({
+  browse,
   page,
-  onOpen,
 }: {
+  readonly browse: BrowseProps;
   readonly page: PageState<Entry>;
-  readonly onOpen: BrowseProps["onOpen"];
 }) {
+  const { engine, bot, onChanged, onOpen } = browse;
+  const online = engine.status === "online";
+  const add = useRef<HTMLButtonElement>(null);
+  const [creating, setCreating] = useState(false);
+  // An engine that knows no shared skills cannot make one here either.
+  const known = page.data?.items.every(({ shared }) => shared !== undefined);
   return (
-    <Rows<Entry> page={page} empty="No skills yet.">
-      {(entry) => (
-        <li key={entry.id}>
+    <>
+      {known === true && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {online ? null : (
+            <p role="status" className="text-sm text-muted-foreground">
+              {t("skills.offline")}
+            </p>
+          )}
           <Button
-            variant="ghost"
-            className="
-              w-full justify-start gap-3 rounded-xl px-2 py-3 text-left
-              whitespace-normal text-foreground
-            "
+            ref={add}
+            size="sm"
+            disabled={!online}
             onClick={() => {
-              onOpen(entry.id);
+              setCreating(true);
             }}
           >
-            <Puzzle
-              aria-hidden="true"
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-            <span className="min-w-0 flex-1 wrap-anywhere">
-              <bdi className="block text-base">
-                <PlainText text={entry.title} />
-              </bdi>
-              <span className="line-clamp-2 font-normal text-muted-foreground">
-                <PlainText text={entry.summary || entry.snippet} />
-              </span>
-            </span>
-            <Badge variant={entry.enabled ? "success" : "secondary"}>
-              {entry.enabled ? "Enabled" : "Disabled"}
-            </Badge>
-            <ChevronRight
-              aria-hidden="true"
-              className="size-4 shrink-0 text-muted-foreground"
-            />
+            <Plus aria-hidden="true" className="size-4" />
+            {t("skills.new")}
           </Button>
-        </li>
+        </div>
       )}
-    </Rows>
+      <Rows<Entry> page={page} empty={t("skills.empty")}>
+        {(entry) => (
+          <li key={entry.id}>
+            <Button
+              variant="ghost"
+              className="
+                w-full justify-start gap-3 rounded-xl px-2 py-3 text-left
+                whitespace-normal text-foreground
+              "
+              onClick={() => {
+                onOpen(entry.id);
+              }}
+            >
+              <Puzzle
+                aria-hidden="true"
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+              <span className="min-w-0 flex-1 wrap-anywhere">
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <bdi className="text-base">
+                    <PlainText text={entry.title} />
+                  </bdi>
+                  {entry.shared === true && (
+                    <Badge variant="outline">{t("skills.allBots")}</Badge>
+                  )}
+                </span>
+                <span className="line-clamp-2 font-normal text-muted-foreground">
+                  <PlainText text={entry.summary || entry.snippet} />
+                </span>
+                {entry.overridden === true && (
+                  <span className="block font-normal text-warning">
+                    {t("skills.overridden")}
+                  </span>
+                )}
+              </span>
+              <Badge variant={entry.enabled ? "success" : "secondary"}>
+                {t(entry.enabled ? "skills.enabled" : "skills.disabled")}
+              </Badge>
+              <ChevronRight
+                aria-hidden="true"
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+            </Button>
+          </li>
+        )}
+      </Rows>
+      <DialogExit>
+        {creating ? (
+          <SkillForm
+            engineKey={engine.key}
+            online={online}
+            skill={null}
+            botId={bot.id}
+            returnFocus={add}
+            onSaved={() => {
+              setCreating(false);
+              onChanged();
+            }}
+            onStale={onChanged}
+            onClose={() => {
+              setCreating(false);
+            }}
+          />
+        ) : null}
+      </DialogExit>
+    </>
   );
 }
 
