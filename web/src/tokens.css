@@ -1549,6 +1549,34 @@
     drop-shadow(0 calc(-1 * var(--gap)) 0 var(--cut, var(--sidebar)));
 }
 
+/* The ring of a chat's running commands on the lower right of its avatar,
+ * inside a disc of the tone behind both (`cut-fill`). On a phone it is 16px
+ * there, before the 1.5 that a row with two lines enlarges its avatar by. */
+@utility avatar-ring {
+  right: -0.1875rem;
+  bottom: -0.1875rem;
+  width: 1rem;
+  height: 1rem;
+  padding: 0.125rem;
+
+  @media (width < 64rem) {
+    right: calc(-0.25rem / 1.5);
+    bottom: calc(-0.25rem / 1.5);
+    width: calc(1.25rem / 1.5);
+    height: calc(1.25rem / 1.5);
+    padding: calc(0.125rem / 1.5);
+  }
+}
+
+/* The same on the small avatar of a row with one line. */
+@utility avatar-ring-small {
+  right: -0.125rem;
+  bottom: -0.125rem;
+  width: 0.8125rem;
+  height: 0.8125rem;
+  padding: 0.09375rem;
+}
+
 /* Small faces that barely overlap stay whole with a finer line. */
 @utility cut-fine {
   --cut-width: 1px;

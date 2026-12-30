@@ -21,7 +21,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { t } from "../../i18n";
 import { Badge, Button, cn, type QuickAction } from "../../ui";
+import { JobIcon } from "../jobs/JobIcon";
 import { chatTime, useToday } from "./chatTime";
 import type { Busy, ChatState, RowKey } from "./explorer";
 import { FolderEnd, FolderHead } from "./FolderHead";
@@ -169,8 +171,12 @@ export type QuickEvent =
  * is doing. Its accessible name starts with the `title`; `aside` follows,
  * shown dimmed, such as the bot of a chat with a title of its own. With
  * `details` a chat's row has a second line with its latest message, and on a
- * narrow screen the time of it. The unread count, the time, and the message
- * are read as the row's description.
+ * narrow screen the time of it. The unread count, how many background
+ * commands run, the time, and the message are read as the row's description.
+ *
+ * Those commands go on while the bot rests, so their number stands before the
+ * message, and gives way to it while the bot replies. The ring for them is on
+ * the avatar, and at the head of a folder that is closed over them.
  *
  * An open folder is a card a step off the rail, and one in it a second step
  * (`nest-card-*`), so what follows it never reads as its content. Closed, it
@@ -202,6 +208,7 @@ export function TreeRow({
   description,
   details,
   unread = 0,
+  jobs = 0,
   busy,
   mark,
   source = false,
@@ -238,6 +245,8 @@ export function TreeRow({
   readonly details?: Latest | undefined;
   /** How many messages came unseen. */
   readonly unread?: number | undefined;
+  /** How many background commands run in it, or in a closed folder. */
+  readonly jobs?: number | undefined;
   readonly busy?: Busy | undefined;
   /** Where a dragged item would land on this row. */
   readonly mark?: Mark | undefined;
@@ -270,8 +279,10 @@ export function TreeRow({
   /** Open, a card, down to one in another; a third box would add nothing. */
   const nest = !folder || depth >= 2 ? undefined : expanded ? "card" : "closed";
   const childRows = nestedRows(depth + 1);
+  const running = jobs > 0 ? t("jobs.running", { count: jobs }) : null;
   const described = [
     unread > 0 ? `${String(unread)} unread` : null,
+    running,
     time,
     holdsCurrent ? "Holds the open chat" : null,
     description,
@@ -291,6 +302,7 @@ export function TreeRow({
       ) : busy === undefined ? null : (
         <BusyDot busy={busy} />
       )}
+      {folder && jobs > 0 ? <JobIcon state="running" /> : null}
     </>
   );
   return (
@@ -499,6 +511,16 @@ export function TreeRow({
                       max-lg:text-base
                     "
                   >
+                    {running === null ||
+                    state === "thinking" ||
+                    state === "working" ? null : (
+                      <>
+                        <span className="font-medium text-working">
+                          {running}
+                        </span>
+                        {" · "}
+                      </>
+                    )}
                     {details.preview ?? "No messages yet"}
                   </span>
                   {status}

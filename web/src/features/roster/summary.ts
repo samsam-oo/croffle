@@ -210,8 +210,11 @@ function stateOf(items: readonly Item[]): ChatState {
   if (activity !== "idle") {
     return busyStates[activity];
   }
-  // A notice from another chat changes nothing about how this one stands.
-  const last = items.findLast((item) => item.type !== "notice");
+  // A notice from another chat or the end of a background command changes
+  // nothing about how this one stands.
+  const last = items.findLast(
+    (item) => item.type !== "notice" && item.type !== "job",
+  );
   const outcome =
     last?.type === "outcome"
       ? last
@@ -225,7 +228,7 @@ function stateOf(items: readonly Item[]): ChatState {
     if (
       item?.type === "user" ||
       item?.type === "automation" ||
-      (item?.type === "notice" && item.woke)
+      ((item?.type === "notice" || item?.type === "job") && item.woke)
     ) {
       break;
     }

@@ -3,7 +3,7 @@
 
 use sqlx::{Postgres, Transaction};
 
-use super::handoff;
+use super::{handoff, job};
 use crate::{Fault, channels, events, integrations, mcp, settings};
 
 /// Take the same locks, in order, as learning, automatic MCP setup and
@@ -23,12 +23,13 @@ pub(super) async fn lock(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result
 /// The caller holds the bot and every affected session for update, with
 /// no running or queued turns. Never silently decide an outstanding request
 /// or transfer a channel (even a disabled one) to a different bot. Whether
-/// schedules went with the chats, which the caller announces.
+/// schedules went with the chats, and the commands that are being stopped in
+/// chats that stay, both of which the caller announces.
 pub(super) async fn retire(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
     sessions: &[i64],
-) -> Result<bool, Fault> {
+) -> Result<(bool, Vec<i64>), Fault> {
     let blocked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.channel_connections \
                         WHERE config->'owner' = to_jsonb($1::bigint)) \
@@ -70,17 +71,7 @@ pub(super) async fn retire(
         .rows_affected();
     handoff::retire(tx, bot, sessions).await?;
 
-    // The next pass of `super::job` stops these on their nodes, which needs
-    // neither the chat nor the grant that go away here.
-    sqlx::query(
-        "UPDATE croffle.background_commands SET settled = true, output = NULL, \
-             reason = CASE WHEN ended_at IS NULL THEN coalesce(reason, 'access') ELSE reason END \
-         WHERE session_id = ANY($1) OR bot_id = $2",
-    )
-    .bind(sessions)
-    .bind(bot)
-    .execute(&mut **tx)
-    .await?;
+    let stopping = job::retire(tx, bot, sessions).await?;
 
     // Unredeemed authorization codes have no grant to cascade from.
     for statement in [
@@ -89,7 +80,7 @@ pub(super) async fn retire(
     ] {
         sqlx::query(statement).bind(bot).execute(&mut **tx).await?;
     }
-    Ok(schedules > 0)
+    Ok((schedules > 0, stopping))
 }
 
 /// Remove only explicit assignments. Empty still means none; never turn it

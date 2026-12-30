@@ -16,6 +16,9 @@
 - Amended in part by [0353](0353-background-commands-for-days.md) (proposed):
   a command may run for 24 hours, or up to 7 days when the bot asks for it,
   and the node remembers its end for a day.
+- Amended in part by [0366](0366-background-commands-in-the-app.md)
+  (proposed): item 7, the event log also holds the name and the states of a
+  command, and the open question about a list with a Stop.
 
 ## Context
 

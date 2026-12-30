@@ -1,12 +1,16 @@
 import { create } from "@bufbuild/protobuf";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { createRef, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import type { BotAvatar } from "../bots/BotAvatar";
 import { SETTLED_MS } from "../chat/useMoods";
-import type { Bot, ChatEvent, ChatRoom, Engine } from "../connection";
+import type { Bot, ChatEvent, ChatRoom, ChatTree, Engine } from "../connection";
+import type { JobIcon } from "../jobs/JobIcon";
+import type { JobState } from "../jobs/jobs";
+import { JobStore } from "../jobs/store";
+import { JobsContext } from "../jobs/useJobs";
 import { Roster } from "./Roster";
 
 const drawn = vi.fn();
@@ -20,6 +24,12 @@ vi.mock(import("../bots/BotAvatar"), () => ({
       />
     );
   },
+}));
+
+vi.mock(import("../jobs/JobIcon"), () => ({
+  JobIcon: ({ state }: ComponentProps<typeof JobIcon>) => (
+    <span data-ring={state} />
+  ),
 }));
 
 const bots: readonly Bot[] = [
@@ -62,6 +72,8 @@ function event(
 
 const user = (botId = 1n) => event("user", "Hello", botId);
 const started = (botId = 1n) => event("ai_started", "", botId);
+const job = (id: number, state: JobState = "running") =>
+  event("job_state", JSON.stringify({ id, state, started: 1, ended: 2 }));
 
 interface Shown {
   readonly status?: Engine["status"];
@@ -69,9 +81,15 @@ interface Shown {
   readonly events?: readonly ChatEvent[];
 }
 
-/** Shows a list with `room`, whose log then grows. */
-function open(room: ChatRoom, before: readonly ChatEvent[] = []) {
+/** Shows a list with `room`, or all of `tree`, whose log then grows. */
+function open(
+  room: ChatRoom,
+  before: readonly ChatEvent[] = [],
+  tree: ChatTree = { chats: [room], folders: [], order: [] },
+) {
   let events = before;
+  const store = new JobStore("");
+  store.take(events, 0);
   let shown: Shown = {};
   const engine = {
     error: null,
@@ -95,27 +113,31 @@ function open(room: ChatRoom, before: readonly ChatEvent[] = []) {
     selectedRef: createRef<HTMLButtonElement>(),
     searchRef: createRef<HTMLInputElement>(),
   };
-  const act = {
+  const actions = {
     onSelect: vi.fn(),
     onSelectMessage: vi.fn(),
     onNewChat: vi.fn(),
     onCreateBot: vi.fn(),
   };
-  const tree = { chats: [room], folders: [], order: [] };
   const view = () => (
-    <Roster
-      engine={{ ...engine, status: shown.status ?? "online", events, tree }}
-      tree={tree}
-      selectedId={null}
-      asking={shown.asking}
-      {...refs}
-      {...act}
-    />
+    <JobsContext value={store}>
+      <Roster
+        engine={{ ...engine, status: shown.status ?? "online", events, tree }}
+        tree={tree}
+        selectedId={null}
+        asking={shown.asking}
+        {...refs}
+        {...actions}
+      />
+    </JobsContext>
   );
   const { rerender } = render(view());
   return {
     log: (...more: readonly ChatEvent[]) => {
       events = [...events, ...more];
+      act(() => {
+        store.take(events, 0);
+      });
       rerender(view());
     },
     show: (next: Shown) => {
@@ -133,6 +155,8 @@ const pictures = () =>
       .querySelectorAll<HTMLElement>("[data-avatar]"),
   );
 const avatars = () => pictures().map((each) => each.dataset["avatar"]);
+const row = (name: RegExp) => screen.getByRole("button", { name });
+const rings = (of: HTMLElement) => of.querySelectorAll("[data-ring]").length;
 
 const wait = (ms: number) => {
   act(() => {
@@ -256,6 +280,81 @@ describe("the avatar of a direct chat's row", () => {
     log(event("ai_delta", "More"));
     log(event("ai_delta", "And more"));
     expect(drawn).not.toHaveBeenCalled();
+  });
+});
+
+describe("background commands", () => {
+  it("show their number and ring while the bot rests", () => {
+    const { log } = open(direct, [user(), started(), event("assistant", "Hi")]);
+    const plans = row(/^Plans/u);
+    expect(rings(plans)).toBe(0);
+    log(job(7), job(8));
+    expect(avatars()).toEqual(["Scout idle"]);
+    expect(rings(plans)).toBe(1);
+    expect(plans).toHaveTextContent("2 tasks running · Hi");
+    expect(plans).toHaveAccessibleDescription(/2 tasks running\./u);
+    log(job(7, "succeeded"), job(8, "stopping"));
+    expect(plans).toHaveTextContent("1 task running · Hi");
+    log(job(8, "stopped"));
+    expect(rings(plans)).toBe(0);
+    expect(plans).not.toHaveTextContent(/running/u);
+    expect(plans).not.toHaveAccessibleDescription(/running/u);
+  });
+
+  it("leave the line to a reply, not the ring", () => {
+    const { log } = open(crew, [user(2n), job(7)]);
+    const group = row(/^Crew/u);
+    expect(group).toHaveTextContent("1 task running · ");
+    expect(avatars()).toEqual(["Scout idle", "Ada idle"]);
+    log(started(2n), event("ai_delta", "Let me see", 2n));
+    expect(avatars()).toEqual(["Scout idle", "Ada thinking alive"]);
+    expect(group).toHaveAccessibleName(/Replying/u);
+    expect(group).toHaveTextContent("Ada: Let me see");
+    expect(group).not.toHaveTextContent(/running/u);
+    expect(group).toHaveAccessibleDescription(/1 task running\./u);
+    expect(rings(group)).toBe(1);
+  });
+
+  it("change nothing about how the last action ended", () => {
+    const { log } = open(direct, [
+      event("user", "/run ls"),
+      event("result", "notes.md"),
+    ]);
+    expect(row(/^Plans/u)).toHaveAccessibleName(/Done/u);
+    log(job(7), job(7, "succeeded"));
+    expect(row(/^Plans/u)).toHaveAccessibleName(/Done/u);
+  });
+
+  it("show on every closed folder over them, and on none that is open", () => {
+    const filed = { ...direct, folderId: 6 };
+    open(filed, [job(7), job(8)], {
+      chats: [filed],
+      folders: [
+        { id: 5, title: "Work", archived: false },
+        { id: 6, title: "Projects", archived: false, parentId: 5 },
+      ],
+      order: [],
+    });
+    const work = row(/^Work/u);
+    expect(rings(work)).toBe(0);
+    expect(work).not.toHaveAccessibleDescription();
+    fireEvent.click(row(/^Projects/u));
+    expect(rings(row(/^Projects/u))).toBe(1);
+    expect(rings(work)).toBe(0);
+    fireEvent.click(work);
+    expect(rings(work)).toBe(1);
+    expect(work).toHaveAccessibleDescription("2 tasks running");
+  });
+
+  it("draw only the row of their chat again", () => {
+    const { log } = open(direct, [], {
+      chats: [direct, { ...chat(11), title: "Notes" }],
+      folders: [],
+      order: [],
+    });
+    drawn.mockClear();
+    log(job(7));
+    expect(drawn).toHaveBeenCalledOnce();
   });
 });
 

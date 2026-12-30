@@ -1,4 +1,11 @@
 import type { ChatEvent } from "../connection";
+import {
+  hasEnded,
+  parseJobDone,
+  parseJobState,
+  tookMs,
+  type JobState,
+} from "../jobs/jobs";
 import { parseResolved, type Resolved } from "./asking/resolved";
 import { Kept, KeptList } from "./kept";
 import {
@@ -100,8 +107,30 @@ export interface Notice extends NoticeText {
   readonly replyFailed: boolean;
 }
 
+/** How a background command ended, a line of its own where it did. */
+export interface JobEnd {
+  readonly type: "job";
+  readonly key: string;
+  /** The ID of the command. */
+  readonly job: number;
+  /** The bot that started it. */
+  readonly botId: bigint;
+  readonly state: JobState;
+  /** What the bot called it; null where the log does not say. */
+  readonly name: string | null;
+  /** How long it ran, in ms; null where the log does not say. */
+  readonly tookMs: number | null;
+  /** When it ended, in Unix ms, or 0 if unknown. */
+  readonly createdAtMs: number;
+  /** It started a reply. */
+  readonly woke: boolean;
+  /** That reply failed. */
+  readonly replyFailed: boolean;
+}
+
 export type Item =
   | Notice
+  | JobEnd
   | {
       /** A message from the source transcript, not a command or an AI turn. */
       readonly type: "import_user" | "import_assistant";
@@ -175,8 +204,7 @@ export type Item =
         | "scheduled"
         | "assignment"
         | "bot_message"
-        | "report"
-        | "job_done";
+        | "report";
       readonly text: string;
       /** Reveal the trigger when its automatic reply failed. */
       readonly replyFailed: boolean;
@@ -402,6 +430,10 @@ interface Reader {
  * turn, while earlier words, tool calls, and other messages stay in place.
  * One logged before the turn started, while it still waited in line, moves
  * down to that place, as do the messages waiting behind it.
+ *
+ * A background command shows only its end, where that was logged, and cuts
+ * no reply being written there. The `job_done` that starts a reply because of
+ * it comes later and shows nothing more, except without that end.
  */
 function readLog(
   sessionId: bigint,
@@ -422,6 +454,10 @@ function readLog(
   const approvals = new Map<bigint, number>();
   // The automatic trigger of the latest batch of turns, or -1.
   let trigger = -1;
+  // Where the end of each background command shows, by its ID, and by the
+  // cursor of the `job_done` that a turn it starts names.
+  const jobs = new Map<number, number>();
+  const jobCauses = new Map<string, number>();
   // The kind of the session's previous event: the turns of one batch start
   // together, their `ai_started` events next to each other.
   let previous = "";
@@ -1044,6 +1080,38 @@ function readLog(
     clocks.delete(botId);
   };
   const failed: Partial<Reply> = { state: "failed", code: "" };
+  /** Shows the end of command `job`, once; returns where. */
+  const showJob = (
+    job: number,
+    line: Pick<JobEnd, "key" | "botId" | "state" | "name" | "tookMs">,
+  ): number => {
+    const known = jobs.get(job);
+    if (known !== undefined) {
+      return known;
+    }
+    items.push({
+      type: "job",
+      job,
+      ...line,
+      createdAtMs: now,
+      woke: false,
+      replyFailed: false,
+    });
+    jobs.set(job, items.length - 1);
+    return items.length - 1;
+  };
+  /**
+   * Where the cause of a turn is that names the event `key`, or -1. It is
+   * right before the turn, but for the end of a command of another bot.
+   */
+  const causeAt = (key: string): number => {
+    const job = jobCauses.get(key);
+    if (job !== undefined) {
+      return job;
+    }
+    const at = items.findLastIndex((item) => item?.type !== "job");
+    return key !== "" && items[at]?.key === key ? at : -1;
+  };
 
   const take = (event: ChatEvent) => {
     // "bot" and "session" events are roster bookkeeping, "ai_screen" tells
@@ -1060,6 +1128,16 @@ function readLog(
     }
     const key = event.cursor.toString();
     const { kind, text, actorId, approvalId, botId } = event;
+    if (kind === "job_state") {
+      // Logged by itself, also between events that belong together.
+      const news = parseJobState(text);
+      if (news !== null && hasEnded(news.state)) {
+        const { id, state, name } = news;
+        now = Number(event.createdAtMs);
+        showJob(id, { key, botId, state, name, tookMs: tookMs(news) });
+      }
+      return;
+    }
     const batched = previous === "ai_started";
     const prior = previous;
     previous = kind;
@@ -1115,7 +1193,6 @@ function readLog(
       case "assignment":
       case "bot_message":
       case "report":
-      case "job_done":
         items.push({
           type: "automation",
           key,
@@ -1125,6 +1202,19 @@ function readLog(
           createdAtMs: now,
         });
         break;
+      case "job_done": {
+        const done = parseJobDone(text);
+        if (done === null) {
+          items.push({ type: "note", key, kind, text, actorId });
+          break;
+        }
+        const { id, state } = done;
+        jobCauses.set(
+          key,
+          showJob(id, { key, botId, state, name: null, tookMs: null }),
+        );
+        break;
+      }
       case "notice":
       case "notice_sent": {
         const read = parseNotice(text);
@@ -1154,9 +1244,9 @@ function readLog(
         if (!batched) {
           // A wake and its start are committed together. A turn can split
           // into several replies around tool calls before it fails.
-          const cause = items.at(-1);
-          trigger = text !== "" && cause?.key === text ? items.length - 1 : -1;
-          if (trigger !== -1 && cause?.type === "notice") {
+          trigger = causeAt(text);
+          const cause = items[trigger];
+          if (cause?.type === "notice" || cause?.type === "job") {
             items[trigger] = { ...cause, woke: true };
           }
           // The engine ends every turn of a batch before the next batch
@@ -1296,7 +1386,11 @@ function readLog(
       case "ai_failed": {
         const cause = turns.get(botId)?.trigger ?? -1;
         const note = items[cause];
-        if (note?.type === "automation" || note?.type === "notice") {
+        if (
+          note?.type === "automation" ||
+          note?.type === "notice" ||
+          note?.type === "job"
+        ) {
           items[cause] = { ...note, replyFailed: true };
         }
         end(key, botId, { state: "failed", code: text, endedAtMs: now });
@@ -1653,10 +1747,10 @@ export function activityOf(items: readonly Item[]): Activity {
   if (items.some((item) => item.type === "approval" && !item.decision)) {
     return "waiting";
   }
-  // A reply with nothing yet waits on what came before it. A notice says
-  // nothing about what the chat is doing.
+  // A reply with nothing yet waits on what came before it. A notice and the
+  // end of a background command say nothing about what the chat is doing.
   const last = items.findLast(
-    (item) => item.type !== "notice" && !unsaid(item),
+    (item) => item.type !== "notice" && item.type !== "job" && !unsaid(item),
   );
   // Any open turn's call still running, even while another turn speaks.
   const open = openReplies(items);

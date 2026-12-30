@@ -429,38 +429,48 @@ describe("Conversation", () => {
     expect(chat.getByText("Review the release")).toBeVisible();
   });
 
-  it.each(["succeeded", "failed", "was stopped", "was lost"])(
-    "says on one line above the reply that a background command %s",
-    (end) => {
-      const text = `Background command 7 ${end}`;
-      const done = event("job_done", { text });
-      const events = [done, event("ai_started", { text: String(done.cursor) })];
-      const answered = render(
-        <Conversation
-          engine={engineWith({
-            events: [...events, event("assistant", { text: "All is well." })],
-          })}
-          bot={bot}
-        />,
-      );
-      const [note, reply] = within(log()).getAllByRole("listitem");
-      expect(note).toHaveTextContent(new RegExp(`^${text}$`, "u"));
-      expect(note?.querySelector("details")).toBeNull();
-      expect(reply).toHaveTextContent("All is well.");
-      answered.unmount();
-
-      const failed = event("ai_failed", { text: "unavailable" });
-      render(
-        <Conversation
-          engine={engineWith({ events: [...events, failed] })}
-          bot={bot}
-        />,
-      );
-      expect(within(log()).getAllByRole("listitem")[0]).toHaveTextContent(
-        new RegExp(`^${text} · reply failed$`, "u"),
-      );
-    },
-  );
+  it("says on one line above its reply how a background command ended", () => {
+    const text = "Background command 7 succeeded";
+    const done = event("job_done", { text });
+    const events = [
+      event("job_state", {
+        text: JSON.stringify({
+          id: 7,
+          state: "succeeded",
+          name: "Check\u202E links",
+          started: 1_767_000_000_000,
+          ended: 1_767_000_252_000,
+        }),
+      }),
+      done,
+      event("ai_started", { text: String(done.cursor) }),
+    ];
+    const { rerender } = render(
+      <Conversation
+        engine={engineWith({
+          events: [...events, event("assistant", { text: "All is well." })],
+        })}
+        bot={bot}
+      />,
+    );
+    const [note, reply] = within(log()).getAllByRole("listitem");
+    expect(note).toHaveTextContent(/^CheckU\+202E links Done · 4m 12s$/u);
+    expect(reply).toHaveTextContent("All is well.");
+    rerender(
+      <Conversation
+        engine={engineWith({
+          events: [
+            ...events.slice(1),
+            event("ai_failed", { text: "unavailable" }),
+          ],
+        })}
+        bot={bot}
+      />,
+    );
+    expect(within(log()).getAllByRole("listitem")[0]).toHaveTextContent(
+      /^Background task 7 Done · Reply failed$/u,
+    );
+  });
 
   it("says that work between bots started once more after a restart", async () => {
     const user = userEvent.setup();

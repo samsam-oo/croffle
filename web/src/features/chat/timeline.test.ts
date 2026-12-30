@@ -476,6 +476,102 @@ describe("buildTimeline", () => {
   });
 });
 
+describe("buildTimeline with background commands", () => {
+  const state = (state: string, id = 7) =>
+    JSON.stringify({ id, state, name: "Links", started: 1000, ended: 39_000 });
+  const done = (end = "succeeded", id = 7) =>
+    `Background command ${String(id)} ${end}`;
+
+  it("puts an end below the reply being written, which stays whole", () => {
+    const events = [
+      event(1, "ai_started"),
+      event(2, "ai_delta", "Let me "),
+      event(3, "ai_tool", "/job start"),
+      event(4, "job_state", state("running")),
+      event(5, "job_state", state("stopping")),
+      event(6, "job_state", state("stopped"), { botId: 2n }),
+      event(7, "ai_delta", "see."),
+    ];
+    expect(shown(timeline(events))).toEqual([
+      ["1", "done", "Let me "],
+      ["3", "tool", "/job start"],
+      ["2", "streaming", "see."],
+      ["6", "job"],
+    ]);
+    const ended = [...events, event(8, "assistant", "Let me see.")];
+    expect(shown(timeline(ended))).toEqual([
+      ["1", "done", "Let me "],
+      ["3", "tool", "/job start"],
+      ["2", "done", "see."],
+      ["6", "job"],
+    ]);
+  });
+
+  it("shows an end once, where it was, and as the cause of its reply", () => {
+    const events = [
+      event(1, "ai_started"),
+      event(2, "job_state", state("succeeded")),
+      event(3, "assistant", "Hi"),
+      event(4, "job_done", done()),
+      // Of another bot, between the cause and its turn.
+      event(5, "job_state", state("lost", 8), { botId: 2n }),
+      event(6, "ai_started", "4"),
+      event(7, "ai_failed", "unavailable"),
+    ];
+    expect(timeline(events)).toMatchObject([
+      { type: "reply", key: "1", text: "Hi" },
+      {
+        type: "job",
+        key: "2",
+        job: 7,
+        name: "Links",
+        tookMs: 38_000,
+        woke: true,
+        replyFailed: true,
+      },
+      { type: "job", job: 8, state: "lost", woke: false, replyFailed: false },
+      { type: "reply", key: "6", state: "failed" },
+    ]);
+  });
+
+  it("keeps the failed reply of another cause when a command ends between", () => {
+    expect(
+      timeline([
+        event(1, "scheduled", "Report"),
+        event(2, "job_state", state("failed")),
+        event(3, "ai_started", "1"),
+        event(4, "ai_failed", "unavailable"),
+      ]),
+    ).toMatchObject([
+      { type: "automation", replyFailed: true },
+      { type: "job", woke: false, replyFailed: false },
+      { type: "reply" },
+    ]);
+  });
+
+  it.each([
+    ["succeeded", "succeeded"],
+    ["failed", "failed"],
+    ["was stopped", "stopped"],
+    ["was lost", "lost"],
+  ])("reads an older log that only says it %s", (text, end) => {
+    expect(
+      timeline([event(1, "job_done", done(text)), event(2, "ai_started", "1")]),
+    ).toMatchObject([
+      { type: "job", job: 7, state: end, name: null, tookMs: null, woke: true },
+      { type: "reply" },
+    ]);
+  });
+
+  it("is still busy with a command of the user when another one ends", () => {
+    const events = [
+      event(1, "user", "/run make"),
+      event(2, "job_state", state("succeeded")),
+    ];
+    expect(activityOf(timeline(events))).toBe("running");
+  });
+});
+
 describe("buildTimeline with notices between chats", () => {
   const FROM = 'Notice from bot Ada (#3), chat "Site" (#12):\n\nBuild is green';
   const TO = 'Notice to bot Ada (#3), chat "Site" (#12):\n\nMoved to 11:00';

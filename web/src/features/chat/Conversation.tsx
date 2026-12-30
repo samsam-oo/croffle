@@ -51,6 +51,8 @@ import {
   useWorkspaceShortcut,
   type MenuEvent,
 } from "../../ui";
+import { JobLogs } from "../jobs/JobLogs";
+import { JobStrip } from "../jobs/JobStrip";
 import { actorName } from "./actors";
 import { settleArchive } from "./archive";
 import { trackPaneSize } from "./paneSize";
@@ -76,6 +78,7 @@ import { DayDivider } from "./DayDivider";
 import { answering, ChatGuests } from "./guests";
 import { ChatSchedules } from "../schedules/ChatSchedules";
 import { dayBreaks, dayKey } from "./days";
+import { JobNote } from "./JobNote";
 import { Kept, KeptList } from "./kept";
 import { Lane } from "./Lane";
 import { messageAt, whileMarked } from "./linked";
@@ -941,6 +944,15 @@ const Entry = memo(function Entry({
           failed={item.replyFailed}
           group={group}
           linked={linked}
+          arriving={arriving}
+        />
+      );
+    case "job":
+      return (
+        <JobNote
+          end={item}
+          bot={group || speaker(item.botId) !== bot ? nameOf(item.botId) : null}
+          group={group}
           arriving={arriving}
         />
       );
@@ -2323,6 +2335,12 @@ export function Conversation({
               );
             })
           : null}
+        <JobStrip
+          sessionId={bot.sessionId}
+          bot={group ? null : bot.name}
+          nameOf={nameOf}
+          visible={visible && !details.open}
+        />
         <Composer
           key={prefills}
           ref={composer}
@@ -2365,7 +2383,7 @@ export function Conversation({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col chat-container">
-      {chat}
+      <JobLogs visible={visible && !details.open}>{chat}</JobLogs>
       {participants !== undefined ? (
         <ChatDetails
           open={details.open}

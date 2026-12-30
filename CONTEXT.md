@@ -91,6 +91,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   bot can so [put a procedure into all](docs/security.md#shared-skills). Skill
   Learning never changes shared ones. Not verified with real AI models.
 
+- **Background commands in the app** (owner-directed 2026-12-30 with an approved
+  picture; Stop and names decided by the owner; details drafted in proposed
+  [0366](docs/adr/0366-background-commands-in-the-app.md)): a strip above the
+  message field lists what runs in the chat with its log and Stop, a line says
+  how each ended, and the chat list shows a ring and the number. The bot names
+  each command in `/job start`; the name and times are in `job_state` events, the
+  command and output are not. Stop in the app starts no turn. Migration `0169`.
+  Needs only a new engine. Not tried with a real AI model, node or phone.
+
 - **[Vault and secure forms](README.md#vault-and-secure-forms)** (proposed
   [0237](docs/adr/0237-vault-and-secure-forms.md),
   [0238](docs/adr/0238-vault-lock-and-browser-approvals.md),

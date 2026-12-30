@@ -4,7 +4,6 @@ import {
   ClipboardCheck,
   type LucideIcon,
   Send,
-  SquareTerminal,
   Zap,
 } from "lucide-react";
 import { Fragment } from "react";
@@ -25,8 +24,7 @@ const KINDS: Readonly<
   Record<
     Kind,
     {
-      /** Null where the whole note is one line that says it all. */
-      readonly title: string | null;
+      readonly title: string;
       readonly Icon: LucideIcon;
       /** The note is the user's own words, so its start names it. */
       readonly subject: boolean;
@@ -43,7 +41,6 @@ const KINDS: Readonly<
     subject: false,
   },
   report: { title: "Task results", Icon: ClipboardCheck, subject: false },
-  job_done: { title: null, Icon: SquareTerminal, subject: false },
 };
 
 /** Preview up to 48 code points without repeating a short, one-line note. */
@@ -63,8 +60,7 @@ function subjectOf(text: string): string | null {
  * started once more after a restart, and when. Opened, it shows the
  * whole note as plain text. It opens by itself when its automatic reply
  * failed, and a reminder from before check-backs, which nothing answers, is
- * open from the start. How a background command ended is a line of its own,
- * with nothing more to open.
+ * open from the start.
  */
 export function AutomationNote({
   kind,
@@ -88,8 +84,7 @@ export function AutomationNote({
   readonly arriving: boolean;
 }) {
   useLocale();
-  const { title: named, Icon, subject: quoted } = KINDS[kind];
-  const title = named ?? text;
+  const { title, Icon, subject: quoted } = KINDS[kind];
   const subject = quoted ? subjectOf(text) : null;
   const suffixes = [
     ...(isResumed(kind, text) ? ["· resumed after a restart"] : []),
@@ -107,16 +102,10 @@ export function AutomationNote({
         ]),
     ...suffixes,
   ].join(" ");
-  const icon = <Icon aria-hidden="true" className="size-4 shrink-0" />;
   const summary = (
     <>
-      <span
-        className={cn(
-          "min-w-0 font-medium text-foreground",
-          named === null ? "wrap-break-word" : "truncate",
-        )}
-      >
-        <PlainText text={title} />
+      <span className="min-w-0 truncate font-medium text-foreground">
+        {title}
       </span>
       {subject === null ? null : (
         <>
@@ -158,37 +147,25 @@ export function AutomationNote({
         arriving={arriving}
         className="flex min-w-0 flex-1 items-center gap-3"
       >
-        {named === null ? (
+        <Disclosure
+          quiet
+          className="peer"
+          open={failed || kind === "reminder"}
+          icon={<Icon aria-hidden="true" className="size-4 shrink-0" />}
+          title={line}
+          summary={summary}
+        >
           <p
-            className="
-              flex min-h-8 max-w-full min-w-0 items-center gap-2 px-3 py-1
-              text-xs text-muted-foreground
-            "
+            tabIndex={linked ? -1 : undefined}
+            aria-current={linked || undefined}
+            className={cn(
+              "text-sm wrap-break-word whitespace-pre-wrap text-foreground",
+              linked && "outline-2 outline-ring",
+            )}
           >
-            {icon}
-            {summary}
+            <PlainText text={text} />
           </p>
-        ) : (
-          <Disclosure
-            quiet
-            className="peer"
-            open={failed || kind === "reminder"}
-            icon={icon}
-            title={line}
-            summary={summary}
-          >
-            <p
-              tabIndex={linked ? -1 : undefined}
-              aria-current={linked || undefined}
-              className={cn(
-                "text-sm wrap-break-word whitespace-pre-wrap text-foreground",
-                linked && "outline-2 outline-ring",
-              )}
-            >
-              <PlainText text={text} />
-            </p>
-          </Disclosure>
-        )}
+        </Disclosure>
         <span
           aria-hidden="true"
           className="

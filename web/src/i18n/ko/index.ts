@@ -9,6 +9,7 @@ import composer from "./composer";
 import connection from "./connection";
 import inbox from "./inbox";
 import integrations from "./integrations";
+import jobs from "./jobs";
 import menu from "./menu";
 import nodes from "./nodes";
 import notifications from "./notifications";
@@ -36,6 +37,7 @@ export const ko = {
   ...connection,
   ...inbox,
   ...integrations,
+  ...jobs,
   ...menu,
   ...nodes,
   ...notifications,

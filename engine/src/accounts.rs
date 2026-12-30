@@ -292,7 +292,11 @@ async fn start_workers(state: &AppState) -> Result<JoinSet<()>, Fault> {
     state.channels.workers(state.clone(), &mut tasks);
     tasks.spawn(people::worker(state.clone()));
     tasks.spawn(chat::schedule::worker(state.clone()));
-    tasks.spawn(chat::job::worker(state.pool.clone(), state.nodes.clone()));
+    tasks.spawn(chat::job::worker(
+        state.pool.clone(),
+        state.nodes.clone(),
+        state.events.clone(),
+    ));
     tasks.spawn(vault::warm_up(
         state.pool.clone(),
         state.nodes.clone(),
