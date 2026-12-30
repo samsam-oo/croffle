@@ -10,6 +10,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { t, tx, useT, type PlainKey } from "../../i18n";
 import {
   Button,
   Checkbox,
@@ -28,7 +29,7 @@ import { HttpNote } from "../settings/HttpNote";
 import { useWide } from "../shell/useWide";
 import { VaultError, vaultRequest, type Field, type Item } from "./api";
 import { SecretValueInput } from "./SecretRequestInput";
-import { liveKinds, providerName, validOrigin } from "./schema";
+import { fieldLabel, liveKinds, providerName, validOrigin } from "./schema";
 
 const PATH = "/api/vault/requests";
 
@@ -63,9 +64,9 @@ function liveKind(item: Item) {
   return liveKinds.find((kind) => item.id.startsWith(`${kind}:`));
 }
 
-function sourceName(item: Item) {
+function sourceName(item: Item, say = t) {
   const kind = liveKind(item);
-  return kind ? providerName(kind) : "Vault";
+  return kind ? providerName(kind) : say("vault.title");
 }
 
 function compatible(request: Pending, item: Item) {
@@ -247,13 +248,17 @@ function RequestNotice({
   return (
     <div className="mx-auto mb-2 w-full thread-width">
       <p className="sr-only" role="status">
-        {props.request.direct ? "Page fill requested" : "Secure form requested"}
+        {t(props.request.direct ? "vault.request.fill" : "vault.request.form")}
       </p>
       <Dialog instant open={review} onOpenChange={setReview}>
         <DialogTrigger asChild>
           <Button size="sm">
             <LockKeyhole className="size-4" aria-hidden="true" />
-            {props.request.direct ? "Review fill" : "Open form"}
+            {t(
+              props.request.direct
+                ? "vault.request.fill.open"
+                : "vault.request.form.open",
+            )}
           </Button>
         </DialogTrigger>
         {review && (
@@ -313,7 +318,7 @@ function RequestForm({
   const lookup = useRef<AbortController | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
+  const [problem, setProblem] = useState<readonly PlainKey[]>([]);
   const active = useRef<AbortController | null>(null);
   const browsing = other !== undefined;
   const panel = useRef<HTMLDivElement>(null);
@@ -338,49 +343,51 @@ function RequestForm({
     },
     [],
   );
+  const say = useT();
   const sources = useMemo(() => {
-    const entry = { value: "manual", label: "Enter manually" };
+    const entry = { value: "manual", label: say("vault.request.manual") };
     if (suggested !== undefined) {
       return [
-        { value: "", label: "Choose a saved login", disabled: true },
+        { value: "", label: say("vault.request.chooseSaved"), disabled: true },
         ...choices.map((item) => ({
           value: item.id,
-          label: `${sourceName(item)} · ${item.name}`,
+          label: `${sourceName(item, say)} · ${item.name}`,
         })),
       ];
     }
     if (!hasLive) {
       return [
         request.item_id
-          ? { value: "", label: "Fill from", disabled: true }
+          ? { value: "", label: say("vault.request.source"), disabled: true }
           : entry,
         ...choices.map(({ id, name }, index) => ({
           value: id,
-          label: index === 0 ? `${name} (Recommended)` : name,
+          label:
+            index === 0 ? say("vault.request.recommended", { name }) : name,
         })),
       ];
     }
     return [
-      { value: "", label: "Choose an account", disabled: true },
+      { value: "", label: say("vault.request.chooseAccount"), disabled: true },
       ...choices.map((item) => ({
         value: item.id,
-        label: `${sourceName(item)} · ${item.name}`,
+        label: `${sourceName(item, say)} · ${item.name}`,
       })),
       entry,
     ];
-  }, [choices, hasLive, request.item_id, suggested]);
+  }, [choices, hasLive, request.item_id, suggested, say]);
   const loading = other === "loading" || other === "approved";
   const results = typeof other === "object" ? other : undefined;
   const otherOptions = useMemo(() => {
     if (!results?.items.length) return;
     return [
-      { value: "", label: "Choose a login", disabled: true },
+      { value: "", label: say("vault.request.chooseLogin"), disabled: true },
       ...results.items.map((item) => ({
         value: item.id,
-        label: `${sourceName(item)} · ${item.name}${item.origin ? ` · ${item.origin}` : ""}`,
+        label: `${sourceName(item, say)} · ${item.name}${item.origin ? ` · ${item.origin}` : ""}`,
       })),
     ];
-  }, [results]);
+  }, [results, say]);
   const asking = suggested !== undefined && !browsing && itemId === "";
   const manual = !browsing && !request.item_id && itemId === "manual";
   const selected = browsing
@@ -421,7 +428,7 @@ function RequestForm({
     setSave(false);
     setConfirmed(false);
     setTrust(false);
-    setProblem("");
+    setProblem([]);
   }
 
   function closeSearch(id: string) {
@@ -669,16 +676,16 @@ function RequestForm({
       active.current = null;
       setBusy(false);
       if (!choice) {
-        setProblem("Couldn’t cancel. Try again.");
+        setProblem(["vault.request.problem.cancel"]);
         return;
       }
       const unconfirmed = direct
-        ? "Fill unconfirmed. Check the page before retrying."
-        : "Submission unconfirmed. Check the site before retrying.";
+        ? "vault.request.problem.fill"
+        : "vault.request.problem.submit";
       setProblem(
         choice.trust_site
-          ? `${unconfirmed} Trust may be saved. Check Vault → Trusted sites.`
-          : unconfirmed,
+          ? [unconfirmed, "vault.request.problem.trust"]
+          : [unconfirmed],
       );
     }
   }
@@ -686,12 +693,12 @@ function RequestForm({
   const exact = results?.items.filter((item) => item.origin === request.origin);
   const heading =
     suggested !== undefined && !results?.items.length
-      ? "Find a login"
+      ? "vault.request.find"
       : !exact?.length
-        ? "Logins from other sites"
+        ? "vault.request.logins.other"
         : exact.length === results?.items.length
-          ? "Logins for this site"
-          : "Logins for this and other sites";
+          ? "vault.request.logins.this"
+          : "vault.request.logins.both";
 
   return (
     <CreationDialogContent
@@ -750,17 +757,19 @@ function RequestForm({
         >
           {!busy && !browsing && request.live_logins_unavailable === true && (
             <p role="status" className="text-sm text-muted-foreground">
-              Some logins may be missing.
-              {!request.item_id && " Search to check again."}
+              {t("vault.request.missing")}
+              {!request.item_id && ` ${t("vault.request.missing.search")}`}
             </p>
           )}
           {!busy && asking && (
             <div className="wrap-anywhere">
               <p id={question} className="text-lg font-medium">
-                Sign in as <bdi>{suggested}</bdi>?
+                {tx("vault.request.signInAs", {
+                  account: <bdi>{suggested}</bdi>,
+                })}
               </p>
               <p className="text-sm text-muted-foreground">
-                Suggested by <bdi>{name}</bdi>
+                {tx("vault.request.suggestedBy", { bot: <bdi>{name}</bdi> })}
               </p>
             </div>
           )}
@@ -770,7 +779,7 @@ function RequestForm({
             choices.length > 0 && (
               <SettingsSelect
                 ref={picker}
-                aria-label="Fill from"
+                aria-label={t("vault.request.source")}
                 mobileField
                 options={sources}
                 value={itemId}
@@ -784,7 +793,11 @@ function RequestForm({
                 variant="secondary"
                 onClick={asking ? openSearch : resetPicker}
               >
-                {asking ? "Use another account" : "Back to suggested account"}
+                {t(
+                  asking
+                    ? "vault.request.otherAccount"
+                    : "vault.request.backToSuggested",
+                )}
               </Button>
               {!manual && (
                 <Button
@@ -794,7 +807,7 @@ function RequestForm({
                     closeSearch("manual");
                   }}
                 >
-                  Enter manually
+                  {t("vault.request.manual")}
                 </Button>
               )}
             </div>
@@ -806,27 +819,29 @@ function RequestForm({
               variant="secondary"
               onClick={browsing ? resetPicker : openSearch}
             >
-              {browsing
-                ? choices.length
-                  ? "Back to matches or manual entry"
-                  : "Back to manual entry"
-                : "Choose from other sites"}
+              {t(
+                browsing
+                  ? choices.length
+                    ? "vault.request.backToMatches"
+                    : "vault.request.backToManual"
+                  : "vault.request.otherSites",
+              )}
             </Button>
           )}
           {!busy && browsing && (
             <>
-              <p className="text-sm font-medium">{heading}</p>
+              <p className="text-sm font-medium">{t(heading)}</p>
               <div className="flex items-center gap-2">
                 <Input
                   ref={search}
                   type="search"
                   enterKeyHint={otherOptions ? "go" : "search"}
-                  aria-label={
+                  aria-label={t(
                     suggested === undefined
-                      ? "Search other logins"
-                      : "Search logins"
-                  }
-                  placeholder="Name or email"
+                      ? "vault.request.search.other"
+                      : "vault.request.search",
+                  )}
+                  placeholder={t("vault.request.search.hint")}
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
@@ -849,21 +864,25 @@ function RequestForm({
                     void loadOther(query);
                   }}
                 >
-                  Search
+                  {t("vault.search")}
                 </Button>
               </div>
               {loading && (
                 <p role="status" className="text-sm text-muted-foreground">
-                  {other === "approved"
-                    ? "Looking for this login…"
-                    : "Looking for logins…"}
+                  {t(
+                    other === "approved"
+                      ? "vault.request.looking.one"
+                      : "vault.request.looking",
+                  )}
                 </p>
               )}
               {other === "error" && (
                 <p role="alert" className="text-sm text-destructive">
-                  {suggested === undefined
-                    ? "Couldn’t load other logins. Search again to retry."
-                    : "Couldn’t look up logins. Search again or enter it manually."}
+                  {t(
+                    suggested === undefined
+                      ? "vault.request.lookup.otherFailed"
+                      : "vault.request.lookup.failed",
+                  )}
                 </p>
               )}
               {results && !otherOptions && !results.unavailable && (
@@ -871,43 +890,46 @@ function RequestForm({
                   role="status"
                   className="text-sm wrap-anywhere text-muted-foreground"
                 >
-                  {suggested !== undefined && query.trim() ? (
-                    <>
-                      No login found for <bdi>{query.trim()}</bdi>.
-                    </>
-                  ) : (
-                    "No compatible logins found."
-                  )}
+                  {suggested !== undefined && query.trim()
+                    ? tx("vault.request.none.query", {
+                        query: <bdi>{query.trim()}</bdi>,
+                      })
+                    : t("vault.request.none")}
                   {suggested !== undefined &&
-                    " Edit the search or enter it manually."}
+                    ` ${t("vault.request.none.hint")}`}
                 </p>
               )}
               {results?.loading && (
                 <p role="status" className="text-sm text-muted-foreground">
-                  Still loading logins…
+                  {t("vault.request.stillLoading")}
                 </p>
               )}
-              {otherOptions && !results?.loading && !results?.unavailable && (
-                <p role="status" className="sr-only">
-                  {results?.items.length === 1
-                    ? "1 login found."
-                    : `${String(results?.items.length)} logins found.`}
-                </p>
-              )}
+              {results &&
+                otherOptions &&
+                !results.loading &&
+                !results.unavailable && (
+                  <p role="status" className="sr-only">
+                    {t("vault.request.found", { count: results.items.length })}
+                  </p>
+                )}
               {results?.unavailable && (
                 <p role="status" className="text-sm text-warning">
-                  Some logins may be missing.{" "}
-                  {otherOptions
-                    ? "Try a more specific search."
-                    : "Search by name instead, or enter it manually."}
+                  {t("vault.request.missing")}{" "}
+                  {t(
+                    otherOptions
+                      ? "vault.request.missing.specific"
+                      : "vault.request.missing.byName",
+                  )}
                 </p>
               )}
               {otherOptions && (
                 <SettingsSelect
                   ref={picker}
-                  aria-label={
-                    suggested === undefined ? "Other logins" : "Found logins"
-                  }
+                  aria-label={t(
+                    suggested === undefined
+                      ? "vault.request.results.other"
+                      : "vault.request.results",
+                  )}
                   mobileField
                   options={otherOptions}
                   value={itemId}
@@ -935,31 +957,23 @@ function RequestForm({
               dir="ltr"
               className="text-sm font-medium wrap-anywhere text-warning"
             >
-              {selected.origin ? (
-                <>
-                  Saved for <bdi className="font-mono">{selected.origin}</bdi>,
-                  not this site.
-                </>
-              ) : (
-                "This login has a different site or no site listed."
-              )}
+              {selected.origin
+                ? tx("vault.request.foreign", {
+                    site: <bdi className="font-mono">{selected.origin}</bdi>,
+                  })
+                : t("vault.request.foreign.unknown")}
             </p>
           )}
           {!busy && direct && (
             <div id={consequence} className="text-sm wrap-anywhere">
-              {covers && (
-                <p>
-                  Also covers the next sign-in steps for 10 minutes, including
-                  passwords and codes.
-                </p>
-              )}
+              {covers && <p>{t("vault.request.nextSteps")}</p>}
               <FieldMapping fields={request.fields} selected={selected} />
             </div>
           )}
           {!busy && manual && <HttpNote />}
           {busy ? (
             <p role="status" className="text-sm text-muted-foreground">
-              Processing…
+              {t("vault.request.processing")}
             </p>
           ) : manual ? (
             request.fields.map((field, index) => (
@@ -981,7 +995,7 @@ function RequestForm({
             ))
           ) : !browsing && !asking && choices.length === 0 ? (
             <p role="alert" className="text-sm text-destructive">
-              Vault item unavailable.
+              {t("vault.request.unavailable")}
             </p>
           ) : null}
           {!busy && (canSave || showDetails) && (
@@ -991,11 +1005,11 @@ function RequestForm({
                   checked={save}
                   onCheckedChange={setSave}
                   disabled={busy}
-                  label={
+                  label={t(
                     request.fields.some(({ kind }) => kind === "otp")
-                      ? "Save to Vault except one-time codes"
-                      : "Save to Vault"
-                  }
+                      ? "vault.request.save.noCodes"
+                      : "vault.request.save",
+                  )}
                 />
               )}
               {showDetails && (
@@ -1012,7 +1026,7 @@ function RequestForm({
                       pointer-coarse:py-3
                     "
                   >
-                    Field details
+                    {t("vault.request.details")}
                   </summary>
                   <FieldMapping fields={request.fields} selected={selected} />
                 </details>
@@ -1028,7 +1042,9 @@ function RequestForm({
                 setTrust(false);
               }}
               aria-describedby={`${chosen} ${warning}`}
-              label={`Use this login now at ${request.origin}`}
+              label={t("vault.request.foreign.confirm", {
+                site: request.origin,
+              })}
               className="wrap-anywhere"
             />
           )}
@@ -1039,17 +1055,17 @@ function RequestForm({
                 disabled={!confirmed}
                 onCheckedChange={setTrust}
                 aria-describedby={`${chosen} ${lasting}`}
-                label="Trust this site for this login"
+                label={t("vault.request.trust")}
                 className="self-start"
               />
               <p id={lasting} className="text-muted-foreground">
-                The bot can use it here later without asking.
+                {t("vault.request.trust.hint")}
               </p>
             </div>
           )}
-          {problem && (
+          {problem.length > 0 && (
             <p role="alert" className="text-sm text-destructive">
-              {problem}
+              {problem.map((key) => t(key)).join(" ")}
             </p>
           )}
         </div>
@@ -1068,7 +1084,7 @@ function RequestForm({
               void respond();
             }}
           >
-            Cancel request
+            {t("vault.request.cancel")}
           </Button>
           {asking && !busy ? (
             // Its own element, so a second press can't reach the submit button.
@@ -1079,7 +1095,7 @@ function RequestForm({
                 approve(suggested);
               }}
             >
-              Use this account
+              {t("vault.request.useAccount")}
             </Button>
           ) : (
             <Button
@@ -1095,19 +1111,21 @@ function RequestForm({
               disabled={!complete || busy}
               onClick={submit}
             >
-              {trusting
-                ? submits
-                  ? "Sign in and trust"
-                  : direct
-                    ? "Fill and trust"
-                    : "Submit and trust"
-                : submits
-                  ? "Fill and sign in"
-                  : direct
-                    ? "Fill once"
-                    : manual
-                      ? "Submit to site"
-                      : "Submit once"}
+              {t(
+                trusting
+                  ? submits
+                    ? "vault.request.submit.signInTrust"
+                    : direct
+                      ? "vault.request.submit.fillTrust"
+                      : "vault.request.submit.trust"
+                  : submits
+                    ? "vault.request.submit.signIn"
+                    : direct
+                      ? "vault.request.submit.fill"
+                      : manual
+                        ? "vault.request.submit.site"
+                        : "vault.request.submit.once",
+              )}
             </Button>
           )}
         </DialogFooter>
@@ -1141,7 +1159,7 @@ function FieldMapping({
         return (
           <li key={id}>
             <bdi className="font-medium" title={source?.id}>
-              {from}
+              {source ? fieldLabel(source) : label}
             </bdi>
             {showId && (
               <span className="text-muted-foreground">
@@ -1156,7 +1174,7 @@ function FieldMapping({
             <span aria-hidden="true" className="text-muted-foreground">
               →
             </span>
-            <span className="sr-only">to site field</span>{" "}
+            <span className="sr-only">{t("vault.request.details.to")}</span>{" "}
             <bdi dir="ltr" className="font-mono">
               {input_type
                 ? `#${target.slice("@fill:".length)} · ${input_type}`
@@ -1164,7 +1182,9 @@ function FieldMapping({
             </bdi>
             {input_name && (
               <>
-                <span className="text-muted-foreground"> · name: </span>
+                <span className="text-muted-foreground">
+                  {` · ${t("vault.request.details.name")} `}
+                </span>
                 <bdi dir="ltr" className="font-mono">
                   {input_name}
                 </bdi>
@@ -1180,10 +1200,12 @@ function FieldMapping({
               input_type !== "password" &&
               (field.kind === "password" ? (
                 <span className="block font-medium text-warning">
-                  Your password will be visible on the page.
+                  {t("vault.request.details.visiblePassword")}
                 </span>
               ) : (
-                <span className="text-muted-foreground"> · Unmasked</span>
+                <span className="text-muted-foreground">
+                  {` · ${t("vault.request.details.unmasked")}`}
+                </span>
               ))}
           </li>
         );

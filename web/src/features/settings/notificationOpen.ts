@@ -14,7 +14,10 @@ import type { Engine } from "../connection";
 import { navigate, openChannelApprovals } from "../shell/navigation";
 import { notificationBinding } from "./api";
 import type { NotificationPlatform } from "./notificationPlatform";
-import { sendNotificationResponse } from "./notificationReply";
+import {
+  NotificationProblem,
+  sendNotificationResponse,
+} from "./notificationReply";
 
 const OPEN = "croffle-notification-open";
 
@@ -29,8 +32,7 @@ const NO_ENGINE: ReplyEngine = {
 /** A reply or answer from a system notification that was not sent. */
 export interface NotificationFailure {
   readonly kind: NativeResponse["type"];
-  /** Safe to show: never holds what the user wrote. */
-  readonly message: string;
+  readonly problem: NotificationProblem;
 }
 
 interface Failed extends NotificationFailure {
@@ -142,7 +144,9 @@ class NotificationActions {
           this.#fail({
             target,
             kind: "reply",
-            message: "It could not be read. Open the chat and send it again.",
+            problem: new NotificationProblem(
+              "notifications.problem.unreadable",
+            ),
           });
         } else {
           // Kept even if the connection was lost while it was taken.
@@ -191,10 +195,10 @@ class NotificationActions {
         this.#fail({
           target,
           kind: response.type,
-          message:
-            error instanceof Error
-              ? error.message
-              : "Open the chat and try again.",
+          problem:
+            error instanceof NotificationProblem
+              ? error
+              : new NotificationProblem("notifications.problem.openChat"),
         });
       }
     }

@@ -6,6 +6,7 @@
  * and its messages) is untrusted text: it is shown as plain text and never
  * acted on.
  */
+import { t, type PlainKey } from "../../i18n";
 import {
   RequestError,
   id,
@@ -37,21 +38,29 @@ export const scopes: readonly string[] = [
   "tasks:read",
 ];
 
-/** What each permission lets the app do, seen from the owner's side. */
-export const scopeLabels: Readonly<Record<string, string>> = {
-  "messages:write": "Send you messages and reply to yours",
-  "messages:read": "Read the messages you send it",
-  [CHAT]: "Chat with the bot, with full access",
-  "information:write": "Send information for you to review",
-  [KNOWLEDGE]: "Search the bot's memory and knowledge documents",
-  "tasks:create": "Request tasks for you to accept",
-  "tasks:read": "Read the status and results of its tasks",
-};
+const SCOPE_LABELS: ReadonlyMap<string, PlainKey> = new Map([
+  ["messages:write", "connect.scope.messagesWrite"],
+  ["messages:read", "connect.scope.messagesRead"],
+  [CHAT, "connect.scope.chat"],
+  ["information:write", "connect.scope.information"],
+  [KNOWLEDGE, "connect.scope.knowledge"],
+  ["tasks:create", "connect.scope.tasksCreate"],
+  ["tasks:read", "connect.scope.tasksRead"],
+]);
+
+/**
+ * What a permission lets the app do, seen from the owner's side, or the
+ * permission itself when it is not a known one.
+ */
+export function scopeLabel(scope: string): string {
+  const label = SCOPE_LABELS.get(scope);
+  return label === undefined ? scope : t(label);
+}
 
 /** What a permission gives away, where its label alone does not say so. */
-export const scopeDetails: Readonly<Record<string, string>> = {
-  [CHAT]: "The bot can use tools, control computers, and change your data.",
-};
+export function scopeDetail(scope: string): string | undefined {
+  return scope === CHAT ? t("connect.scope.chat.detail") : undefined;
+}
 
 /** The longest message or reply the engine takes, in UTF-8 bytes. */
 export const MAX_TEXT_BYTES = 8192;
@@ -71,10 +80,17 @@ export function bytes(value: string): number {
 /** Characters that could reorder, hide, or break the text around a name. */
 const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu;
 
-/** What an app calls itself, unverified, as text safe to show in a line. */
-export function appName(value: Json | undefined): string {
-  const name = text(value).replace(UNPRINTABLE, "").trim();
-  return name === "" ? "Unnamed app" : name;
+/**
+ * What an app calls itself, unverified, as text safe to show in a line. It
+ * may be empty; `appLabel` names such an app too.
+ */
+export function readAppName(value: Json | undefined): string {
+  return text(value).replace(UNPRINTABLE, "").trim();
+}
+
+/** What to show for the name an app gave itself. */
+export function appLabel(name: string): string {
+  return name === "" ? t("connect.app.unnamed") : name;
 }
 
 /**
@@ -95,6 +111,7 @@ export async function connectPost<T>(
 /** One app the owner connected to the bot. */
 export interface Grant {
   readonly id: number;
+  /** Empty if it gave none; see `appLabel`. */
   readonly clientName: string;
   readonly scopes: readonly string[];
   /** What was allowed when connecting; `scopes` never goes beyond it. */
@@ -171,7 +188,7 @@ function readState(value: Json): ConnectState {
       const grant = record(entry);
       return {
         id: id(grant["id"]),
-        clientName: appName(grant["client_name"]),
+        clientName: readAppName(grant["client_name"]),
         scopes: texts(grant["scopes"]),
         allowedScopes: texts(grant["allowed_scopes"]),
         lastUsedMs: nullable(grant["last_used_ms"], time),

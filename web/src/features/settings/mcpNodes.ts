@@ -1,8 +1,6 @@
+import { t } from "../../i18n";
 import type { NodeInfo } from "../connection";
 import { MCP, SHELL } from "../screen/scopes";
-
-/** What a server's node is called once the engine no longer lists it. */
-export const MISSING_NODE = "Missing node";
 
 /** Why a node cannot call MCP servers, or run entered commands, now. */
 export interface NodeTrouble {
@@ -20,32 +18,32 @@ export interface NodeTrouble {
 export function nodeTrouble(node: NodeInfo | undefined): NodeTrouble | null {
   if (node === undefined) {
     return {
-      state: "missing",
-      text: "Node not found.",
+      state: t("mcp.node.unknown"),
+      text: t("mcp.node.unknown.text"),
     };
   }
   if (node.scopes === 0) {
     return {
-      state: "not approved",
-      text: "Node not approved. Approve it and allow MCP in Nodes.",
+      state: t("mcp.node.unapproved"),
+      text: t("mcp.node.unapproved.text"),
     };
   }
   if ((node.scopes & MCP) === 0) {
     return {
-      state: "MCP not allowed",
-      text: "MCP is not allowed on this node. Allow it in Nodes.",
+      state: t("mcp.node.mcpNotAllowed"),
+      text: t("mcp.node.mcpNotAllowed.text"),
     };
   }
   if (!node.online) {
     return {
-      state: "offline",
-      text: "Node offline.",
+      state: t("mcp.node.offline"),
+      text: t("mcp.node.offline.text"),
     };
   }
   if (((node.effective ?? 0) & MCP) === 0) {
     return {
-      state: "MCP not offered",
-      text: "This node does not offer MCP. Update it, or check its CROFFLE_NODE_SCOPES.",
+      state: t("mcp.node.mcpNotOffered"),
+      text: t("mcp.node.mcpNotOffered.text"),
     };
   }
   return null;
@@ -60,14 +58,14 @@ export function shellTrouble(node: NodeInfo | undefined): NodeTrouble | null {
   if (node === undefined) return null;
   if ((node.scopes & SHELL) === 0) {
     return {
-      state: "Shell not allowed",
-      text: "Shell is not allowed on this node. Allow it in Nodes.",
+      state: t("mcp.node.shellNotAllowed"),
+      text: t("mcp.node.shellNotAllowed.text"),
     };
   }
   if (node.online && ((node.effective ?? 0) & SHELL) === 0) {
     return {
-      state: "Shell not offered",
-      text: "This node does not offer Shell. Check its CROFFLE_NODE_SCOPES.",
+      state: t("mcp.node.shellNotOffered"),
+      text: t("mcp.node.shellNotOffered.text"),
     };
   }
   return null;

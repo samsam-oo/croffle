@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Input,
@@ -9,7 +10,7 @@ import {
   SettingsSelect,
 } from "../../ui";
 import * as api from "./api";
-import { message } from "./login";
+import { problemKey } from "./login";
 import { PROVIDER_NAMES } from "./names";
 
 const PROVIDERS: readonly api.AccountProvider[] = ["codex", "claude"];
@@ -39,13 +40,13 @@ export function AddAccount({
 }) {
   const [provider, setProvider] = useState<api.AccountProvider>("codex");
   const [label, setLabel] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
 
   const add = () => {
     if (disabled) return;
     const name = label.trim();
     if (!api.LABEL.test(name)) {
-      setProblem(message("create", new api.RequestError(400, "invalid")));
+      setProblem(problemKey("create", new api.RequestError(400, "invalid")));
       return;
     }
     onAdd(provider, name);
@@ -59,13 +60,13 @@ export function AddAccount({
   };
 
   return (
-    <SettingsSection title="New account">
+    <SettingsSection title={t("accounts.new")}>
       <SettingsGroup>
         <SettingsRow
-          label="Provider"
+          label={t("accounts.new.provider")}
           control={
             <SettingsSelect
-              aria-label="Provider"
+              aria-label={t("accounts.new.provider")}
               data-settings-escape=""
               value={provider}
               disabled={disabled}
@@ -78,17 +79,17 @@ export function AddAccount({
           }
         />
         <SettingsRow
-          label="Account name"
+          label={t("accounts.new.name")}
           description={
             problem === null ? undefined : (
               <span role="alert" className="text-destructive">
-                {problem}
+                {t(problem)}
               </span>
             )
           }
           control={
             <Input
-              aria-label="Account name"
+              aria-label={t("accounts.new.name")}
               aria-invalid={problem !== null}
               data-settings-escape=""
               // On a phone the field fills the line below its label.
@@ -121,7 +122,7 @@ export function AddAccount({
             onKeyDown={escape}
             onClick={onCancel}
           >
-            Cancel
+            {t("accounts.cancel")}
           </Button>
           <Button
             data-settings-escape=""
@@ -129,7 +130,7 @@ export function AddAccount({
             onKeyDown={escape}
             onClick={add}
           >
-            Add and sign in
+            {t("accounts.new.confirm")}
           </Button>
         </div>
       </SettingsGroup>

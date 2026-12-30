@@ -1,7 +1,7 @@
 import { useId } from "react";
 
 import { Checkbox, cn } from "../../ui";
-import { CHAT, scopeDetails, scopeLabels } from "./connect";
+import { CHAT, scopeDetail, scopeLabel } from "./connect";
 
 /**
  * One checkbox per permission in `scopes`, with what allowing it gives away
@@ -26,7 +26,7 @@ export function ScopeChecks({
     ? [CHAT, ...scopes.filter((scope) => scope !== CHAT)]
     : scopes;
   return shown.map((scope) => {
-    const detail = scopeDetails[scope];
+    const detail = scopeDetail(scope);
     const detailId = `${detailsId}-${scope}`;
     return (
       <div
@@ -37,7 +37,7 @@ export function ScopeChecks({
         )}
       >
         <Checkbox
-          label={scopeLabels[scope] ?? scope}
+          label={scopeLabel(scope)}
           checked={allowed.includes(scope)}
           disabled={disabled}
           aria-describedby={detail === undefined ? undefined : detailId}

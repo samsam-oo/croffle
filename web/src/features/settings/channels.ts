@@ -7,6 +7,7 @@
  * in the browser. Field names are the engine's own, so a config is sent back
  * exactly as it was read.
  */
+import { t, type PlainKey } from "../../i18n";
 import {
   RequestError,
   flag,
@@ -19,9 +20,9 @@ import {
   type Body,
   type Json,
 } from "../connection/http";
-import { MAX_BOTS, nameProblem } from "./mcp";
+import { MAX_BOTS, nameProblemKey } from "./mcp";
 
-export { RequestError, nameProblem };
+export { RequestError };
 
 export type Provider = "discord" | "slack" | "incoming" | "outgoing";
 /** How `keywords` are looked for in a message. */
@@ -591,12 +592,24 @@ export async function testChannel(
   };
 }
 
-export const PROVIDERS: Readonly<Record<Provider, string>> = {
-  discord: "Discord",
-  slack: "Slack",
-  incoming: "Incoming webhook",
-  outgoing: "Outgoing webhook",
+/** Every provider, in the order they are offered. */
+export const KINDS: readonly Provider[] = [
+  "discord",
+  "slack",
+  "incoming",
+  "outgoing",
+];
+
+const PROVIDER_NAMES: Readonly<Record<Provider, PlainKey>> = {
+  discord: "channels.provider.discord",
+  slack: "channels.provider.slack",
+  incoming: "channels.provider.incoming",
+  outgoing: "channels.provider.outgoing",
 };
+
+export function providerName(provider: Provider): string {
+  return t(PROVIDER_NAMES[provider]);
+}
 
 /** Whether the connection is a platform bot people talk to. */
 export function isChat(provider: Provider): provider is "discord" | "slack" {
@@ -604,7 +617,7 @@ export function isChat(provider: Provider): provider is "discord" | "slack" {
 }
 
 /** Whether another connection of the provider has this name; case is ignored. */
-export function nameTaken(
+function nameTaken(
   connections: readonly Connection[],
   provider: Provider,
   name: string,
@@ -616,6 +629,21 @@ export function nameTaken(
       entry.id !== exceptId &&
       entry.config.provider === provider &&
       entry.config.name.toLowerCase() === lower,
+  );
+}
+
+/** Why a (trimmed) name cannot be given to a connection, or null when it can. */
+export function connectionNameProblem(
+  connections: readonly Connection[],
+  provider: Provider,
+  name: string,
+  exceptId: string | null,
+): PlainKey | null {
+  return (
+    nameProblemKey(name) ??
+    (nameTaken(connections, provider, name, exceptId)
+      ? "channels.name.taken"
+      : null)
   );
 }
 
@@ -670,7 +698,7 @@ export function readIds(
 
 export interface SecretsProblem {
   readonly field: keyof Secrets;
-  readonly text: string;
+  readonly reason: PlainKey;
 }
 
 /** Why credentials cannot be sent, by field, or null when their shape can. */
@@ -679,39 +707,40 @@ export function secretsProblem(
   secrets: Secrets,
 ): SecretsProblem | null {
   const { token, app_token: appToken } = secrets;
-  const wrong = (text: string) => ({ field: "token" as const, text });
+  const wrong = (reason: PlainKey) => ({ field: "token" as const, reason });
   switch (provider) {
     case "discord":
-      if (token === "") return wrong("Paste the bot token.");
+      if (token === "") return wrong("channels.secret.token.missing");
       return /^[\x21-\x7e]+$/u.test(token)
         ? null
-        : wrong("This does not look like a bot token. Copy it again.");
+        : wrong("channels.secret.token.wrong");
     case "slack":
       if (!/^xoxb-[\x21-\x7e]+$/u.test(token)) {
-        return wrong("Paste the bot token, which starts with xoxb-.");
+        return wrong("channels.secret.token.slack");
       }
       return /^xapp-[\x21-\x7e]+$/u.test(appToken)
         ? null
         : {
             field: "app_token",
-            text: "Paste the app-level token, which starts with xapp-.",
+            reason: "channels.secret.appToken.wrong",
           };
     case "incoming":
       return /^[\x21-\x7e]{32,256}$/u.test(token)
         ? null
-        : wrong("Use 32 to 256 characters without spaces.");
+        : wrong("channels.secret.signing.wrong");
     case "outgoing": {
-      if (token.length > 1024) return wrong("Use at most 1024 characters.");
+      if (token.length > 1024) return wrong("channels.secret.address.long");
       let url: URL;
       try {
         url = new URL(token);
       } catch {
-        return wrong("Paste the full https:// address.");
+        return wrong("channels.secret.address.missing");
       }
-      if (url.protocol !== "https:") return wrong("Use an https:// address.");
+      if (url.protocol !== "https:")
+        return wrong("channels.secret.address.insecure");
       return url.username === "" && url.password === "" && url.hash === ""
         ? null
-        : wrong("Leave out any user name, password, or fragment (#…).");
+        : wrong("channels.secret.address.extra");
     }
   }
 }

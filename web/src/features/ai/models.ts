@@ -8,6 +8,7 @@
  */
 import { useCallback, useReducer, useSyncExternalStore } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { type Account, type Provider, getModels } from "./api";
 
 /** One model as the account's CLI reports it. */
@@ -27,10 +28,17 @@ export interface ModelOption {
 type Models = readonly ModelOption[] | null;
 
 /** The provider default, as the pickers name it. */
-export const AUTO_LABEL = "Auto";
+export function autoLabel(): string {
+  return t("ai.auto");
+}
 
-/** No model ID contains "@". */
-export const CUSTOM_MODEL = { value: "@custom", label: "Custom…" } as const;
+/** The value of `customOption`; no model ID contains "@". */
+export const CUSTOM_VALUE = "@custom";
+
+/** The choice to type a model ID. */
+export function customOption(): { value: string; label: string } {
+  return { value: CUSTOM_VALUE, label: t("ai.model.custom") };
+}
 
 /** Leave room for the CLI probe, but let a stalled refresh be retried. */
 const REFRESH_LIMIT_MS = 12_000;
@@ -362,10 +370,27 @@ export function supportsFast(models: Models, model: string): boolean {
   return model !== "" && find(models, model)?.fast === true;
 }
 
-/** "Auto" for no level, else the level with a capital and spaces. */
+/** The levels known to be reported, which have a name in every language. */
+const LEVELS: ReadonlyMap<string, PlainKey> = new Map<string, PlainKey>([
+  ["", "ai.auto"],
+  ["none", "ai.effort.none"],
+  ["minimal", "ai.effort.minimal"],
+  ["low", "ai.effort.low"],
+  ["medium", "ai.effort.medium"],
+  ["high", "ai.effort.high"],
+  ["xhigh", "ai.effort.xhigh"],
+  ["max", "ai.effort.max"],
+  ["ultra", "ai.effort.ultra"],
+]);
+
+/**
+ * "Auto" for no level, the name of a known one, else the level itself with a
+ * capital and spaces.
+ */
 export function effortLabel(level: string): string {
-  if (level === "") {
-    return AUTO_LABEL;
+  const known = LEVELS.get(level);
+  if (known !== undefined) {
+    return t(known);
   }
   const words = level.replaceAll(/[-_]+/gu, " ");
   return `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
@@ -374,7 +399,7 @@ export function effortLabel(level: string): string {
 /** "Auto" for the provider default, the CLI's name, or the ID itself. */
 export function modelLabel(models: Models, model: string): string {
   if (model === "") {
-    return AUTO_LABEL;
+    return autoLabel();
   }
   return find(models, model)?.label ?? model;
 }

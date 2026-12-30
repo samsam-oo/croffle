@@ -7,6 +7,7 @@
  * its choice here for a retry until another device changes the stored one.
  * A write in flight finishes after the page that started it is gone.
  */
+import type { PlainKey } from "../../i18n";
 import { getHelperModel, saveHelperModel, type HelperModel } from "./api";
 import type { SaveState } from "./botAutosave";
 import { errorCode } from "./names";
@@ -39,16 +40,16 @@ function prune(
   return choice === null || same(choice, base) ? null : choice;
 }
 
-function message(error: unknown): string {
+function message(error: unknown): PlainKey {
   switch (errorCode(error)) {
     case "invalid":
-      return "Not saved: the engine refused this choice.";
+      return "ai.policy.refused";
     case "conflict":
-      return "Not saved: this account is not signed in. Check it in AI Accounts.";
+      return "ai.helper.conflict";
     case "limited":
-      return "Not saved: too many changes. Retry in a moment.";
+      return "ai.policy.limited";
     default:
-      return "Not saved: the engine is unreachable.";
+      return "ai.policy.unreachable";
   }
 }
 

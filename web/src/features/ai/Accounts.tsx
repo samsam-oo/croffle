@@ -1,18 +1,21 @@
 import { KeyRound, Plus } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button, SettingsGroup, SettingsPage, SettingsSection } from "../../ui";
 import { useSettingsDetail } from "../settings/detailRoute";
 import { AccountRow, type RowView } from "./AccountRow";
 import { AddAccount } from "./AddAccount";
 import * as api from "./api";
 import { nextLabel } from "./connect";
-import { message, type Step } from "./login";
+import { problemKey, type Step } from "./login";
 import { LoginDialog } from "./LoginDialog";
-import { PROVIDER_NAMES, SIGN_IN_ACTIONS } from "./names";
+import { PROVIDER_NAMES, signInAction } from "./names";
 
 /** The page's title, also shown while the accounts load. */
-export const ACCOUNTS_TITLE = "AI Accounts";
+export function accountsTitle(): string {
+  return t("accounts.title");
+}
 
 /** The search target of the page (the settings item `accounts`). */
 const TARGET = "accounts";
@@ -23,7 +26,7 @@ const PROVIDERS: readonly api.AccountProvider[] = ["codex", "claude"];
 interface Failed {
   accountId: number;
   step: Step;
-  text: string;
+  text: PlainKey;
   task: (() => Promise<string>) | null;
 }
 
@@ -48,7 +51,7 @@ function StaleNotice() {
     <SettingsSection>
       <SettingsGroup>
         <p role="alert" className="px-3 py-2 text-sm text-destructive">
-          Could not refresh the AI accounts.
+          {t("accounts.stale")}
         </p>
       </SettingsGroup>
     </SettingsSection>
@@ -77,7 +80,7 @@ function EmptyState({
             <KeyRound className="size-6" />
           </span>
           <p className="text-base font-medium text-foreground">
-            No accounts yet.
+            {t("accounts.empty")}
           </p>
           <div className="flex flex-wrap justify-center gap-2">
             {PROVIDERS.map((provider, index) => (
@@ -89,7 +92,7 @@ function EmptyState({
                   onStart(provider);
                 }}
               >
-                {SIGN_IN_ACTIONS[provider]}
+                {signInAction(provider)}
               </Button>
             ))}
           </div>
@@ -240,7 +243,7 @@ export function Accounts({
       (error: unknown) => {
         working.current = false;
         setPending(null);
-        setFailure({ accountId, step, text: message(step, error), task });
+        setFailure({ accountId, step, text: problemKey(step, error), task });
       },
     );
   };
@@ -250,7 +253,7 @@ export function Accounts({
     if (failure?.accountId !== accountId) return null;
     const { step, text, task } = failure;
     return {
-      text,
+      text: t(text),
       retry:
         task === null
           ? null
@@ -272,8 +275,8 @@ export function Accounts({
       const login = await api.signIn(engineKey, account.id, "check");
       await refresh();
       return login.phase === "done"
-        ? `${account.label} is signed in.`
-        : `${account.label} is signed out.`;
+        ? t("accounts.signedIn", { name: account.label })
+        : t("accounts.signedOut", { name: account.label });
     });
   };
 
@@ -289,7 +292,7 @@ export function Accounts({
       setFailure({
         accountId: account.id,
         step: "rename",
-        text: message("rename", new api.RequestError(400, "invalid")),
+        text: problemKey("rename", new api.RequestError(400, "invalid")),
         task: null,
       });
       return;
@@ -298,7 +301,7 @@ export function Accounts({
       await api.renameAccount(engineKey, account.id, name);
       await refresh();
       closeRow("replace");
-      return `Renamed to ${name}.`;
+      return t("accounts.renamed", { name });
     });
   };
 
@@ -308,7 +311,7 @@ export function Accounts({
       removed.current = account.id;
       await refresh();
       closeRow("replace");
-      return `${account.label} was removed.`;
+      return t("accounts.removed", { name: account.label });
     });
   };
 
@@ -320,7 +323,7 @@ export function Accounts({
 
   return (
     <SettingsPage
-      title={ACCOUNTS_TITLE}
+      title={accountsTitle()}
       action={
         <Button
           ref={addButton}
@@ -335,7 +338,7 @@ export function Accounts({
           }}
         >
           <Plus aria-hidden="true" className="size-4" />
-          Add account
+          {t("accounts.add")}
         </Button>
       }
     >
@@ -424,7 +427,7 @@ export function Accounts({
           accountId={signing.accountId}
           onChanged={changed}
           onConnected={() => {
-            setNote(`${signing.label} is signed in.`);
+            setNote(t("accounts.signedIn", { name: signing.label }));
           }}
           onClose={() => {
             setSigning(null);

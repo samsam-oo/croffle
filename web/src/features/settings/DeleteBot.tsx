@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useT, type PlainKey } from "../../i18n";
 import {
   Button,
   Dialog,
@@ -18,19 +19,19 @@ import { deleteBot, RequestError } from "../connection/http";
 import { botPanelHref, DELETE_BOT_ID } from "./botPanels";
 import { Problem } from "./Problem";
 
-function failureMessage(error: unknown): string {
+function failureText(error: unknown): PlainKey {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 409:
-        return "This bot is busy, waiting for approval or used in Settings → Channels.";
+        return "settings.deleteBot.busy";
       case 400:
-        return "This bot is no longer available. Refresh the bot list.";
+        return "settings.deleteBot.gone";
       case 401:
       case 403:
-        return "This device can’t delete bots. Check your pairing.";
+        return "settings.deleteBot.refused";
     }
   }
-  return "Couldn’t confirm deletion. Refresh the bot list before trying again.";
+  return "settings.deleteBot.unconfirmed";
 }
 
 /** A link or search only reveals the row. Each bot gets a fresh confirmation. */
@@ -47,9 +48,10 @@ export function DeleteBot({
   readonly online: boolean;
   readonly onDeleted: () => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<PlainKey | null>(null);
 
   const remove = async () => {
     setPending(true);
@@ -57,23 +59,24 @@ export function DeleteBot({
     try {
       await deleteBot(engineKey, botId);
     } catch (error) {
-      setFailure(failureMessage(error));
+      setFailure(failureText(error));
       setPending(false);
       return;
     }
     onDeleted();
   };
+  const problem = failure ?? (online ? null : "settings.deleteBot.offline");
 
   return (
     <SettingsSection
-      title="Delete bot"
+      title={t("settings.item.deleteBot")}
       id={DELETE_BOT_ID}
       href={botPanelHref(botId, DELETE_BOT_ID)}
     >
       <SettingsGroup>
         <SettingsRow
           label={label}
-          description={online ? undefined : "Reconnect to delete this bot."}
+          description={online ? undefined : t("settings.deleteBot.offline")}
           control={
             <Dialog
               open={open}
@@ -86,31 +89,30 @@ export function DeleteBot({
             >
               <DialogTrigger asChild>
                 <Button variant="destructive" size="sm" disabled={!online}>
-                  Delete bot
+                  {t("settings.deleteBot.confirm")}
                 </Button>
               </DialogTrigger>
               <DialogContent
                 aria-busy={pending}
                 closeDisabled={pending}
+                closeLabel={t("common.close")}
                 onKeyDown={(event) => {
                   event.stopPropagation();
                 }}
               >
                 <DialogHeader>
                   <DialogTitle className="wrap-anywhere">
-                    Delete {label}?
+                    {t("settings.deleteBot.question", { name: label })}
                   </DialogTitle>
                   <DialogDescription>
-                    You’ll lose every private chat that includes this bot.
+                    {t("settings.deleteBot.detail")}
                   </DialogDescription>
                 </DialogHeader>
-                <Problem>
-                  {failure ?? (online ? null : "Reconnect to delete this bot.")}
-                </Problem>
+                <Problem>{problem === null ? null : t(problem)}</Problem>
                 <DialogFooter>
                   <DialogClose asChild>
                     <Button variant="secondary" disabled={pending}>
-                      Cancel
+                      {t("settings.cancel")}
                     </Button>
                   </DialogClose>
                   <Button
@@ -120,7 +122,11 @@ export function DeleteBot({
                       void remove();
                     }}
                   >
-                    {pending ? "Deleting…" : "Delete bot"}
+                    {t(
+                      pending
+                        ? "settings.deleteBot.deleting"
+                        : "settings.deleteBot.confirm",
+                    )}
                   </Button>
                 </DialogFooter>
               </DialogContent>

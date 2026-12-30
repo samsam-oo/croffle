@@ -1,6 +1,7 @@
 import { ChevronLeft, CircleAlert, CircleQuestionMark } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Badge,
   Button,
@@ -24,13 +25,13 @@ import {
   GrantBoxes,
   ReplaceSecrets,
   ScopeRow,
-  TOKEN_LABELS,
+  tokenName,
 } from "./ChannelForms";
 import {
   ChannelPermissionEditor,
   DraftProblem,
   grantOf,
-  REPLACED,
+  replacedText,
   withGrant,
 } from "./ChannelPermissions";
 import { picks } from "./channelPresets";
@@ -59,44 +60,50 @@ export function statusText(
 ): StatusText {
   if (!shown.enabled || !config.enabled) {
     return shown.enabled
-      ? { label: "Starting", variant: "secondary", help: null }
-      : { label: "Off", variant: "secondary", help: null };
+      ? {
+          label: t("channels.status.starting"),
+          variant: "secondary",
+          help: null,
+        }
+      : { label: t("channels.status.off"), variant: "secondary", help: null };
   }
   switch (status) {
     case "connected":
       return {
-        label: api.isChat(config.provider) ? "Connected" : "On",
+        label: api.isChat(config.provider)
+          ? t("channels.status.connected")
+          : t("channels.status.on"),
         variant: "success",
         help: null,
       };
     case "connecting":
-      return { label: "Connecting", variant: "secondary", help: null };
+      return {
+        label: t("channels.status.connecting"),
+        variant: "secondary",
+        help: null,
+      };
     case "disconnected":
       return {
-        label: "Reconnecting",
+        label: t("channels.status.reconnecting"),
         variant: "warning",
         help: null,
       };
     case "error":
       return {
-        label: "Needs attention",
+        label: t("channels.status.error"),
         variant: "destructive",
         help:
           config.provider === "discord"
-            ? "Turn on Message Content Intent or replace the token."
-            : "Check the app's settings or replace the credentials.",
+            ? t("channels.status.error.discord")
+            : t("channels.status.error.other"),
       };
     case "disabled":
       return {
-        label: "Not running",
+        label: t("channels.status.stopped"),
         variant: "warning",
-        help: "If this stays, its device is no longer paired. Replace the credentials.",
+        help: t("channels.status.stopped.help"),
       };
   }
-}
-
-function counted(count: number, one: string): string {
-  return `${String(count)} ${one}${count === 1 ? "" : "s"}`;
 }
 
 /** Whether anyone at all is let in. */
@@ -108,46 +115,51 @@ function letsSomeoneIn(config: api.ChannelConfig): boolean {
 function reachText(config: api.ChannelConfig): string {
   const { rooms, rules } = config;
   let where: string;
-  if (config.all_rooms) where = "all channels";
-  else if (rooms.length > 0) where = counted(rooms.length, "channel");
-  else if (rules.dm) where = "direct messages";
-  else return "no channels yet";
+  if (config.all_rooms) where = t("channels.reach.all");
+  else if (rooms.length > 0) {
+    where = t("channels.reach.rooms", { count: rooms.length });
+  } else if (rules.dm) where = t("channels.reach.dm");
+  else return t("channels.reach.none");
   const blocked =
     (config.all_rooms ? config.blocked_rooms.length : 0) +
     (config.all_users
       ? config.blocked_users.length + config.blocked_roles.length
       : 0);
-  return `${config.all_users ? "Everyone in " : ""}${where}${
-    blocked === 0 ? "" : `, ${String(blocked)} blocked`
-  }`;
+  const reach = config.all_users
+    ? t("channels.reach.everyone", { where })
+    : where;
+  return blocked === 0
+    ? reach
+    : t("channels.reach.blocked", { reach, number: blocked });
 }
 
 /** What a channel is and does: its service, who answers what, and where. */
 export function summaryText(config: api.ChannelConfig, owner: string): string {
   const { provider, rules } = config;
-  const service = api.PROVIDERS[provider];
+  const service = api.providerName(provider);
   if (provider === "incoming") {
-    return `${service} · ${owner} works on each event`;
+    return `${service} · ${t("channels.summary.events", { bot: owner })}`;
   }
   if (provider === "outgoing") {
     const senders = config.grants.filter(({ send }) => send).length;
     return `${service} · ${
       senders === 0
-        ? "No bot can post yet"
-        : `${counted(senders, "bot")} can post`
+        ? t("channels.summary.noSender")
+        : t("channels.summary.senders", { count: senders })
     }`;
   }
   if (!letsSomeoneIn(config)) {
-    return `${service} · ${owner} · Open to no one yet`;
+    return `${service} · ${owner} · ${t("channels.summary.closed")}`;
   }
-  let mode = "Answers some messages";
-  if (rules.receive_only) mode = "Does not answer";
-  else if (rules.all) mode = "Answers everything";
-  else if (rules.mention) mode = "Answers mentions";
-  else if (rules.keywords.length > 0) mode = "Answers keywords";
-  else if (picks(rules, provider, true).length === 0) mode = "Answers nothing";
-  else if (rules.dm) mode = "Answers direct messages";
-  return `${service} · ${owner} · ${mode} · ${reachText(config)}`;
+  let mode: PlainKey = "channels.summary.some";
+  if (rules.receive_only) mode = "channels.summary.silent";
+  else if (rules.all) mode = "channels.summary.everything";
+  else if (rules.mention) mode = "channels.summary.mentions";
+  else if (rules.keywords.length > 0) mode = "channels.summary.keywords";
+  else if (picks(rules, provider, true).length === 0) {
+    mode = "channels.summary.nothing";
+  } else if (rules.dm) mode = "channels.summary.dm";
+  return `${service} · ${owner} · ${t(mode)} · ${reachText(config)}`;
 }
 
 /** Commits on Enter or when left; what the engine then holds is shown. */
@@ -157,13 +169,13 @@ function NameField({
   onCommit,
 }: {
   readonly value: string;
-  readonly problemOf: (name: string) => string | null;
+  readonly problemOf: (name: string) => PlainKey | null;
   readonly onCommit: (name: string) => void;
 }) {
   const noteId = useId();
   const [seen, setSeen] = useState(value);
   const [text, setText] = useState(value);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
   if (seen !== value) {
     setSeen(value);
     setText(value);
@@ -189,7 +201,7 @@ function NameField({
       "
     >
       <Input
-        aria-label="Name"
+        aria-label={t("channels.name")}
         aria-invalid={problem !== null}
         aria-describedby={problem === null ? undefined : noteId}
         autoComplete="off"
@@ -205,7 +217,7 @@ function NameField({
       />
       {problem === null ? null : (
         <p id={noteId} role="alert" className="text-xs text-destructive">
-          {problem}
+          {t(problem)}
         </p>
       )}
     </div>
@@ -232,7 +244,7 @@ function Instructions({
   return (
     <div className="flex flex-col gap-1 px-3 py-2">
       <Textarea
-        aria-label="Instructions"
+        aria-label={t("channels.instructions")}
         aria-invalid={over}
         rows={3}
         placeholder={placeholder}
@@ -246,7 +258,7 @@ function Instructions({
       />
       {over ? (
         <p role="alert" className="text-xs text-destructive">
-          Not saved: use at most 8 KB.
+          {t("channels.instructions.long")}
         </p>
       ) : null}
     </div>
@@ -274,15 +286,15 @@ function BotPermissions({
     bots.find(({ id }) => id === config.owner) ??
     bots[0];
   return (
-    <SettingsSection title="Bot permissions">
+    <SettingsSection title={t("channels.bots.permissions")}>
       <SettingsGroup>
         {bot === undefined ? (
           <p className="px-3 py-2 text-sm text-muted-foreground">
-            No bots yet.
+            {t("channels.noBots")}
           </p>
         ) : (
           <ScopeRow
-            label="Bot"
+            label={t("channels.bots.bot")}
             value={bot.id}
             options={bots.map(({ id, name }) => ({
               value: id,
@@ -323,11 +335,13 @@ interface GrantsProps {
 function Grants({ config, bots, labels, onChange }: GrantsProps) {
   if (bots.length === 0) {
     return (
-      <p className="px-3 py-2 text-sm text-muted-foreground">No bots yet.</p>
+      <p className="px-3 py-2 text-sm text-muted-foreground">
+        {t("channels.noBots")}
+      </p>
     );
   }
   return (
-    <ul aria-label="Bot access" className="flex flex-col">
+    <ul aria-label={t("channels.bots.access")} className="flex flex-col">
       {bots.map((bot) => {
         const label = labels.get(bot.id) ?? bot.name;
         return (
@@ -379,13 +393,20 @@ function Grants({ config, bots, labels, onChange }: GrantsProps) {
 /** What each bot may do by itself with an outgoing webhook. */
 function WebhookBots(props: GrantsProps) {
   return (
-    <SettingsSection title="What bots can do on their own">
+    <SettingsSection title={t("channels.bots.own")}>
       <SettingsGroup>
         <Grants {...props} />
       </SettingsGroup>
     </SettingsSection>
   );
 }
+
+const REMOVE_QUESTIONS = {
+  discord: "channels.remove.chat",
+  slack: "channels.remove.chat",
+  incoming: "channels.remove.incoming",
+  outgoing: "channels.remove.outgoing",
+} as const;
 
 /** The question before a removal, and the removal itself. */
 function RemoveChannel({
@@ -400,7 +421,7 @@ function RemoveChannel({
   const button = useRef<HTMLButtonElement>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<PlainKey | null>(null);
   return (
     <div
       data-settings-escape={asking ? "" : undefined}
@@ -425,18 +446,14 @@ function RemoveChannel({
             setAsking(!asking);
           }}
         >
-          Remove channel
+          {t("channels.remove")}
         </Button>
       </div>
       {asking ? (
         <Confirm
-          question={
-            api.isChat(provider)
-              ? `Remove ${name}? This deletes its token and rules.`
-              : `Remove ${name}? This deletes its ${provider === "incoming" ? "address and secret" : "address"}.`
-          }
-          confirm="Remove"
-          keep="Keep"
+          question={t(REMOVE_QUESTIONS[provider], { name })}
+          confirm={t("channels.remove.confirm")}
+          keep={t("channels.keep")}
           destructive
           busy={busy}
           onConfirm={() => {
@@ -446,8 +463,8 @@ function RemoveChannel({
               setAsking(false);
               setFailure(
                 errorCode(error) === "conflict"
-                  ? "Something changed first. Try again."
-                  : "Could not remove the channel. Try again.",
+                  ? "channels.remove.conflict"
+                  : "channels.remove.failed",
               );
               button.current?.focus();
             });
@@ -458,7 +475,7 @@ function RemoveChannel({
           }}
         />
       ) : null}
-      <Problem>{failure}</Problem>
+      <Problem>{failure === null ? null : t(failure)}</Problem>
     </div>
   );
 }
@@ -466,11 +483,11 @@ function RemoveChannel({
 /** Where a hook's sender posts its events, and how. */
 function AddressSection({ id }: { readonly id: string }) {
   return (
-    <SettingsSection title="Send events to">
+    <SettingsSection title={t("channels.events.address")}>
       <SettingsGroup>
         <div className="px-3 py-2">
           <CopyText
-            label="Webhook address"
+            label={t("channels.secret.address")}
             value={`${window.location.origin}/hooks/${id}`}
           />
         </div>
@@ -479,15 +496,13 @@ function AddressSection({ id }: { readonly id: string }) {
         icon={
           <CircleQuestionMark aria-hidden="true" className="size-4 shrink-0" />
         }
-        summary="How to send events"
-        title="How to send events"
+        summary={t("channels.events.how")}
+        title={t("channels.events.how")}
       >
         <ul className="flex list-disc flex-col gap-1 pl-5">
-          <li>
-            POST a JSON object, signed in X-Hub-Signature-256 as GitHub does.
-          </li>
-          <li>Give each event a new X-GitHub-Delivery or X-Delivery-Id.</li>
-          <li>By default, senders must be on a private network.</li>
+          <li>{t("channels.events.how.post")}</li>
+          <li>{t("channels.events.how.id")}</li>
+          <li>{t("channels.events.how.network")}</li>
         </ul>
       </Disclosure>
     </SettingsSection>
@@ -505,14 +520,14 @@ function InstructionsSection({
   readonly onCommit: (instructions: string) => void;
 }) {
   return (
-    <SettingsSection title="Instructions">
+    <SettingsSection title={t("channels.instructions")}>
       <SettingsGroup>
         <Instructions
           value={value}
           placeholder={
             hook
-              ? "Summarize each new issue and suggest who should take it."
-              : "Help with questions about our product. Keep answers short."
+              ? t("channels.instructions.hook")
+              : t("channels.instructions.chat")
           }
           onCommit={onCommit}
         />
@@ -560,11 +575,11 @@ function AnsweringBot({
   return (
     <>
       <SettingsRow
-        label="Answering bot"
+        label={t("channels.answeringBot")}
         control={
           <SettingsSelect
             ref={select}
-            aria-label="Answering bot"
+            aria-label={t("channels.answeringBot")}
             data-settings-escape={escape}
             onKeyDown={onKeyDown}
             value={next?.id ?? config.owner}
@@ -591,13 +606,14 @@ function AnsweringBot({
         {next === undefined ? null : (
           <div className="px-3 py-2">
             <Confirm
-              question={`Switch from ${owner} to ${name}? ${
+              question={t(
                 api.isChat(config.provider)
-                  ? "Earlier conversations and waiting messages are dropped."
-                  : "Events still waiting are dropped."
-              }`}
-              confirm="Switch bot"
-              keep="Keep"
+                  ? "channels.switch.chat"
+                  : "channels.switch.hook",
+                { from: owner, to: name },
+              )}
+              confirm={t("channels.switch.confirm")}
+              keep={t("channels.keep")}
               destructive={false}
               busy={false}
               focusKeep={false}
@@ -634,7 +650,7 @@ function SetupTab({
   readonly bots: readonly Bot[];
   readonly labels: ReadonlyMap<number, string>;
   /** Why the channel cannot have a name, or null when it can. */
-  readonly problemOf: (name: string) => string | null;
+  readonly problemOf: (name: string) => PlainKey | null;
   readonly secretsBlocked: string | null;
   readonly onEdit: (change: Partial<api.ChannelConfig>) => void;
   readonly onReplace: (secrets: api.Secrets) => Promise<void>;
@@ -647,10 +663,10 @@ function SetupTab({
   const { provider } = config;
   return (
     <>
-      <SettingsSection title="Details">
+      <SettingsSection title={t("channels.detail.setup")}>
         <SettingsGroup>
           <SettingsRow
-            label="Name"
+            label={t("channels.name")}
             control={
               <NameField
                 value={config.name}
@@ -663,7 +679,7 @@ function SetupTab({
           />
           {provider === "outgoing" ? (
             <SettingsRow
-              label="Belongs to"
+              label={t("channels.belongsTo")}
               control={<span className="text-base">{owner}</span>}
             />
           ) : (
@@ -679,7 +695,7 @@ function SetupTab({
           )}
           {provider === "incoming" ? (
             <RateRow
-              label="Limit"
+              label={t("channels.detail.limit")}
               rate={config.rate}
               minutes={config.rate_minutes}
               start={20}
@@ -691,7 +707,7 @@ function SetupTab({
         </SettingsGroup>
       </SettingsSection>
       <SettingsSection
-        title="Credentials"
+        title={t("channels.detail.credentials")}
         description={secretsBlocked ?? undefined}
       >
         <SettingsGroup>
@@ -708,7 +724,9 @@ function SetupTab({
           ) : (
             <SettingsRow
               label={
-                provider === "slack" ? "Bot tokens" : TOKEN_LABELS[provider]
+                provider === "slack"
+                  ? t("channels.detail.tokens")
+                  : tokenName(provider)
               }
               control={
                 <Button
@@ -722,7 +740,7 @@ function SetupTab({
                     setReplacing(true);
                   }}
                 >
-                  Replace
+                  {t("channels.secret.replace")}
                 </Button>
               }
             />
@@ -744,65 +762,66 @@ function SetupTab({
 
 export type TabId = "answers" | "access" | "events" | "bots" | "setup";
 
-const SETUP: Tab<TabId> = { id: "setup", label: "Setup" };
-const CHAT_TABS: readonly Tab<TabId>[] = [
-  { id: "answers", label: "Answers" },
-  { id: "access", label: "Access" },
-  { id: "bots", label: "Bots" },
-  SETUP,
-];
-const TABS: Readonly<Record<api.Provider, readonly Tab<TabId>[]>> = {
+const TAB_LABELS: Readonly<Record<TabId, PlainKey>> = {
+  answers: "channels.tab.answers",
+  access: "channels.tab.access",
+  events: "channels.tab.events",
+  bots: "channels.tab.bots",
+  setup: "channels.tab.setup",
+};
+const CHAT_TABS: readonly TabId[] = ["answers", "access", "bots", "setup"];
+const TABS: Readonly<Record<api.Provider, readonly TabId[]>> = {
   discord: CHAT_TABS,
   slack: CHAT_TABS,
-  incoming: [{ id: "events", label: "Events" }, SETUP],
-  outgoing: [{ id: "bots", label: "Bots" }, SETUP],
+  incoming: ["events", "setup"],
+  outgoing: ["bots", "setup"],
 };
 
 /** What still keeps a channel from doing anything, and the tab to fix it. */
 function nextStep(config: api.ChannelConfig): {
-  readonly text: string;
+  readonly text: PlainKey;
   readonly tab: TabId;
-  readonly action: string;
+  readonly action: PlainKey;
 } | null {
   if (config.provider === "outgoing") {
     return config.grants.some(({ send }) => send)
       ? null
       : {
-          text: "No bot can post here yet.",
+          text: "channels.step.noSender",
           tab: "bots",
-          action: "Choose bots",
+          action: "channels.step.chooseBots",
         };
   }
   if (!api.isChat(config.provider)) return null;
   if (!letsSomeoneIn(config)) {
     return {
-      text: "No one can use this channel yet.",
+      text: "channels.step.noPeople",
       tab: "access",
-      action: "Add people",
+      action: "channels.step.addPeople",
     };
   }
   if (!config.all_rooms && config.rooms.length === 0 && !config.rules.dm) {
     return {
-      text: "Add a channel the bot may read, or turn on direct messages.",
+      text: "channels.step.noRooms",
       tab: "access",
-      action: "Add a channel",
+      action: "channels.step.addRoom",
     };
   }
   const { provider, rules, overrides } = config;
   const own = Object.values(overrides);
   if ([rules, ...own].every((entry) => entry.receive_only)) {
     return {
-      text: "The bot reads but does not answer yet.",
+      text: "channels.step.silent",
       tab: "answers",
-      action: "Set answers",
+      action: "channels.step.setAnswers",
     };
   }
   return picks(rules, provider, true).length === 0 &&
     own.every((entry) => picks(entry, provider, false).length === 0)
     ? {
-        text: "Nothing starts an answer yet.",
+        text: "channels.step.noTrigger",
         tab: "answers",
-        action: "Set answers",
+        action: "channels.step.setAnswers",
       }
     : null;
 }
@@ -814,9 +833,9 @@ function nextStep(config: api.ChannelConfig): {
 export function tabOf(config: api.ChannelConfig, view: string | null): TabId {
   const tabs = TABS[config.provider];
   return (
-    tabs.find(({ id }) => id === view)?.id ??
+    tabs.find((id) => id === view) ??
     nextStep(config)?.tab ??
-    tabs[0]?.id ??
+    tabs[0] ??
     "setup"
   );
 }
@@ -873,7 +892,7 @@ export function ChannelDetail({
   const chat = api.isChat(provider) ? provider : null;
   const failure = draft?.failure ?? null;
   const status = statusText(connection, config);
-  const owner = labels.get(config.owner) ?? "a removed bot";
+  const owner = labels.get(config.owner) ?? t("channels.detail.removedBot");
   const step = nextStep(config);
 
   // The list that held the focus is gone: start at the top of the page.
@@ -886,8 +905,8 @@ export function ChannelDetail({
   };
 
   let state = "";
-  if (replaced) state = REPLACED;
-  else if (renewed) state = "Credentials replaced.";
+  if (replaced) state = replacedText();
+  else if (renewed) state = t("channels.detail.replaced");
 
   return (
     <SettingsPage
@@ -895,7 +914,7 @@ export function ChannelDetail({
       action={
         <Button ref={backButton} variant="ghost" size="sm" onClick={onBack}>
           <ChevronLeft aria-hidden="true" className="size-4" />
-          All channels
+          {t("channels.detail.back")}
         </Button>
       }
       scope={
@@ -907,7 +926,7 @@ export function ChannelDetail({
           >
             <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
               <span className="text-base font-medium">
-                {api.PROVIDERS[provider]}
+                {api.providerName(provider)}
               </span>
               {/* Beside the state, so a save never moves the page below. */}
               <span className="flex max-w-full items-center gap-2">
@@ -918,12 +937,14 @@ export function ChannelDetail({
                   role="status"
                   className="min-w-0 truncate text-xs text-muted-foreground"
                 >
-                  {failure === null && draft !== undefined ? "Saving…" : ""}
+                  {failure === null && draft !== undefined
+                    ? t("channels.saving")
+                    : ""}
                 </span>
               </span>
             </div>
             <Switch
-              label={`${config.name} on`}
+              label={t("channels.detail.on", { name: config.name })}
               checked={config.enabled}
               onCheckedChange={(enabled) => {
                 edit({ enabled });
@@ -948,7 +969,7 @@ export function ChannelDetail({
                 role="status"
                 className="min-w-0 flex-1 basis-24 text-sm text-foreground"
               >
-                {step.text}
+                {t(step.text)}
               </p>
               {step.tab === tab ? null : (
                 <Button
@@ -958,12 +979,16 @@ export function ChannelDetail({
                     document.getElementById(tabId(base, step.tab))?.focus();
                   }}
                 >
-                  {step.action}
+                  {t(step.action)}
                 </Button>
               )}
             </div>
           )}
-          <DraftProblem failure={failure} onRetry={onRetry} onUndo={onUndo} />
+          <DraftProblem
+            failure={failure === null ? null : t(failure)}
+            onRetry={onRetry}
+            onUndo={onUndo}
+          />
           <p
             role="status"
             className="
@@ -975,8 +1000,11 @@ export function ChannelDetail({
           </p>
           <ChannelTabs
             base={base}
-            label={`Settings of ${config.name}`}
-            tabs={TABS[provider]}
+            label={t("channels.detail.settingsOf", { name: config.name })}
+            tabs={TABS[provider].map((id): Tab<TabId> => ({
+              id,
+              label: t(TAB_LABELS[id]),
+            }))}
             active={tab}
             onChange={onTab}
           />
@@ -1045,10 +1073,12 @@ export function ChannelDetail({
           bots={bots}
           labels={labels}
           problemOf={(name) =>
-            api.nameProblem(name) ??
-            (api.nameTaken(connections, provider, name, connection.id)
-              ? "Another channel already has this name."
-              : null)
+            api.connectionNameProblem(
+              connections,
+              provider,
+              name,
+              connection.id,
+            )
           }
           secretsBlocked={secretsBlocked}
           onEdit={edit}

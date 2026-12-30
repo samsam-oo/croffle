@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { t } from "../../i18n";
 import {
   Badge,
   Button,
@@ -27,7 +28,7 @@ import {
   summaryText,
   tabOf,
 } from "./ChannelDetail";
-import { AddChannel, KINDS } from "./ChannelForms";
+import { AddChannel } from "./ChannelForms";
 import * as api from "./channels";
 import { ChannelStore } from "./channelStore";
 import { useSettingsDetail } from "./detailRoute";
@@ -42,9 +43,7 @@ const NEW = "new";
 
 /** Why credentials cannot be entered here, or null when they can. */
 function unavailable(channels: api.Channels): string | null {
-  return channels.enabled
-    ? null
-    : "The engine cannot keep credentials now. Check its encryption key.";
+  return channels.enabled ? null : t("channels.list.locked");
 }
 
 /** One channel of the list; the whole row opens it. */
@@ -66,7 +65,10 @@ function ChannelRow({
     <Button
       variant="ghost"
       data-channel={connection.id}
-      aria-label={`Open ${config.name}, ${api.PROVIDERS[config.provider]}`}
+      aria-label={t("channels.list.open", {
+        name: config.name,
+        provider: api.providerName(config.provider),
+      })}
       aria-describedby={detailId}
       onClick={onOpen}
       className="
@@ -174,7 +176,7 @@ export function ChannelsPage({
     shown === undefined
       ? null
       : tabOf(drafts.get(shown.id)?.config ?? shown.config, view);
-  const kind = KINDS.find((entry) => entry === view) ?? "discord";
+  const kind = api.KINDS.find((entry) => entry === view) ?? "discord";
 
   // The address of a channel that is gone, or without a tab or kind that
   // exists, is corrected before anything else can change it. Only what was
@@ -231,7 +233,7 @@ export function ChannelsPage({
         onReplace={(secrets) => store.replaceSecrets(id, secrets)}
         onRemove={async () => {
           await store.remove(id);
-          setNote(`Removed ${shown.config.name}.`);
+          setNote(t("channels.list.removed", { name: shown.config.name }));
         }}
         onTest={(message) => store.test(id, message)}
         onTab={(next) => {
@@ -248,16 +250,16 @@ export function ChannelsPage({
   const full = connections.length >= api.MAX_CONNECTIONS;
   let hint: string | null = blocked;
   if (full) {
-    hint = `All ${String(api.MAX_CONNECTIONS)} channels are in use. Remove one to add another.`;
+    hint = t("channels.list.full", { max: api.MAX_CONNECTIONS });
   } else if (channels !== null && bots.length === 0) {
-    hint = "Create a bot first.";
+    hint = t("channels.list.needsBot");
   }
   // The new channel may take the last place before its request is answered.
   const adding = openId === NEW && channels !== null && (held || hint === null);
 
   return (
     <SettingsPage
-      title="Channels"
+      title={t("channels.title")}
       action={
         <Dialog
           instant
@@ -277,7 +279,7 @@ export function ChannelsPage({
               aria-describedby={hint === null ? undefined : hintId}
             >
               <Plus aria-hidden="true" className="size-4" />
-              Add channel
+              {t("channels.add")}
             </Button>
           </DialogTrigger>
           {adding ? (
@@ -313,15 +315,18 @@ export function ChannelsPage({
           {channels === null ? (
             <p className="px-3 py-2 text-sm text-muted-foreground">
               {loadFailed
-                ? "Could not load the channels."
-                : "Loading the channels…"}
+                ? t("channels.list.failed")
+                : t("channels.list.loading")}
             </p>
           ) : connections.length === 0 ? (
             <p className="p-6 text-center text-base font-medium text-foreground">
-              No channels yet.
+              {t("channels.list.empty")}
             </p>
           ) : (
-            <ul aria-label="Channels" className="flex flex-col gap-2">
+            <ul
+              aria-label={t("channels.title")}
+              className="flex flex-col gap-2"
+            >
               {connections.map((connection) => {
                 const config =
                   drafts.get(connection.id)?.config ?? connection.config;
@@ -330,7 +335,10 @@ export function ChannelsPage({
                     <ChannelRow
                       connection={connection}
                       config={config}
-                      owner={labels.get(config.owner) ?? "A removed bot"}
+                      owner={
+                        labels.get(config.owner) ??
+                        t("channels.list.removedBot")
+                      }
                       onOpen={() => {
                         setNote(null);
                         show(connection.id, tabOf(config, null));
@@ -349,8 +357,8 @@ export function ChannelsPage({
             }}
           >
             {channels === null
-              ? "Check the connection to the engine."
-              : "Could not refresh the channels."}
+              ? t("channels.list.failed.hint")
+              : t("channels.list.stale")}
           </Problem>
         ) : null}
       </SettingsSection>

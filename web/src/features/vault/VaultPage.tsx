@@ -1,6 +1,7 @@
 import { ChevronLeft, Plus } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { dateFormat, t, tx, type PlainKey } from "../../i18n";
 import {
   Button,
   DialogExit,
@@ -37,15 +38,28 @@ import {
   VaultRefresh,
   VaultSearch,
 } from "./LiveProviders";
-import { kinds, liveKinds, providerName } from "./schema";
+import { kindTexts, liveKinds, providerName } from "./schema";
 import { providerLabel, VaultEditor, type Subject } from "./VaultEditor";
 
+const day = dateFormat({ year: "numeric", month: "numeric", day: "numeric" });
+const clock = dateFormat({
+  hour: "numeric",
+  minute: "numeric",
+  second: "numeric",
+});
+const dayAndClock = dateFormat({
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "numeric",
+  second: "numeric",
+});
+
 function accessSummary(access: Access) {
-  if (access === null) return "All\u00a0bots";
+  if (access === null) return t("vault.access.all");
   const count = access.length;
-  return count
-    ? `${String(count)}\u00a0${count === 1 ? "bot" : "bots"}`
-    : "No bot access";
+  return count ? t("vault.access.count", { count }) : t("vault.access.none");
 }
 
 function permissions(item: Item, provider: Provider | undefined) {
@@ -57,26 +71,49 @@ function permissions(item: Item, provider: Provider | undefined) {
       ? commonAccess(item.bots, provider.bots)
       : item.bots;
   if (access?.length === 0) return accessSummary(access);
-  const policy = inherited
-    ? "Automatic via\u00a01Password"
-    : item.approval === "ask"
-      ? "Ask\u00a0each\u00a0time"
-      : "Automatic";
-  const desktop = item.desktop ? "\u00a0· Desktop\u00a0typing" : "";
-  const expiry =
-    item.expires_at === null
-      ? ""
-      : `\u00a0· Until ${new Date(item.expires_at * 1000).toLocaleString()}`;
-  return `${accessSummary(access)}\u00a0· ${policy}${desktop}${expiry}`;
+  const facts = [
+    accessSummary(access),
+    t(
+      inherited
+        ? "vault.policy.onePassword"
+        : item.approval === "ask"
+          ? "vault.policy.ask"
+          : "vault.policy.auto",
+    ),
+  ];
+  if (item.desktop) facts.push(t("vault.policy.desktop"));
+  if (item.expires_at !== null)
+    facts.push(
+      t("vault.policy.until", { time: dayAndClock(item.expires_at * 1000) }),
+    );
+  return facts.join("\u00a0· ");
 }
 
 const providerStatus = {
-  ready: "Last check OK",
-  failed: "Last check failed",
-  untested: "Untested",
-  offline: "Node offline",
-  unavailable: "Reader unavailable",
+  ready: "vault.providers.ready",
+  failed: "vault.providers.failed",
+  untested: "vault.providers.untested",
+  offline: "vault.providers.offline",
+  unavailable: "vault.providers.unavailable",
+} as const;
+
+const outcomes: Readonly<Record<string, PlainKey | undefined>> = {
+  dispatched: "vault.activity.dispatched",
+  submitted: "vault.activity.submitted",
+  read: "vault.activity.read",
+  failed: "vault.activity.failed",
+  cancelled: "vault.activity.cancelled",
+  expired: "vault.activity.expired",
+  denied: "vault.activity.denied",
 };
+
+/** One that a newer engine added is shown as the engine names it. */
+function outcomeLabel(outcome: string) {
+  const text = outcomes[outcome];
+  return text
+    ? t(text)
+    : outcome.charAt(0).toUpperCase() + outcome.slice(1).replaceAll("_", " ");
+}
 
 interface CatalogView {
   provider: Provider;
@@ -92,15 +129,13 @@ function currentProvider(data: VaultOverview, provider: Provider) {
   );
 }
 
-const categories = [
-  { value: "all", label: "All items" },
-  { value: "local", label: "Built-in Vault" },
-  { value: "linked", label: "Provider links" },
-  ...Object.entries({ ...kinds, password: "Logins" }).map(([value, label]) => ({
-    value,
-    label,
-  })),
-];
+const categories = Object.entries({
+  all: "vault.category.all",
+  local: "vault.builtIn",
+  linked: "vault.category.linked",
+  ...kindTexts,
+  password: "vault.category.logins",
+} satisfies Record<string, PlainKey>);
 
 function matches(item: Item, category: string, query: string) {
   if (category === "local" && item.provider !== null) return false;
@@ -127,7 +162,7 @@ export function VaultPage({
   nodes: readonly NodeInfo[];
 }) {
   const [data, setData] = useState<VaultOverview | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<PlainKey | null>(null);
   const [reload, setReload] = useState(0);
   const target = useSettingsTarget();
   const [catalog, setCatalog] = useState<CatalogView | null>(null);
@@ -192,8 +227,8 @@ export function VaultPage({
         if (!signal.aborted)
           setFailure(
             error instanceof VaultError && error.status === 403
-              ? "Vault requires a paired device. Outside the local network, use HTTPS."
-              : "Could not load Vault. Check your connection.",
+              ? "vault.failed.unpaired"
+              : "vault.failed.load",
           );
       },
     );
@@ -263,11 +298,11 @@ export function VaultPage({
       setFailure(
         typeof op === "object"
           ? op.op === "revoke_trusted_site"
-            ? "Revocation not confirmed. Refresh to check."
-            : "Deletion not confirmed. Refresh to check."
+            ? "vault.failed.revoke"
+            : "vault.failed.delete"
           : op === "lock"
-            ? "Lock not confirmed. Lock again or refresh."
-            : "Change not confirmed. Refresh to check.",
+            ? "vault.failed.lock"
+            : "vault.failed.change",
       );
     } finally {
       if (!signal.aborted) {
@@ -281,19 +316,22 @@ export function VaultPage({
   };
   const emergency = (
     <Button size="sm" variant="destructive" onClick={lock}>
-      Lock now
+      {t("vault.lockNow")}
     </Button>
   );
   if (!data)
     return (
-      <SettingsPage title="Vault" action={failure ? emergency : null}>
+      <SettingsPage
+        title={t("vault.title")}
+        action={failure ? emergency : null}
+      >
         <SettingsSection busy={!failure}>
           {failure ? (
-            <Problem onRetry={refresh}>{failure}</Problem>
+            <Problem onRetry={refresh}>{t(failure)}</Problem>
           ) : (
             <SettingsGroup>
               <SettingsRow
-                label={busy ? "Locking…" : "Loading…"}
+                label={t(busy ? "vault.locking" : "common.loading")}
                 control={null}
               />
             </SettingsGroup>
@@ -343,7 +381,7 @@ export function VaultPage({
     const { provider, generation } = catalog;
     return (
       <SettingsPage
-        title="Vault"
+        title={t("vault.title")}
         action={emergency}
         scope={
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -357,10 +395,12 @@ export function VaultPage({
               }}
             >
               <ChevronLeft aria-hidden="true" className="size-4" />
-              Back to Vault
+              {t("vault.live.back")}
             </Button>
             <p className="min-w-0 text-sm wrap-anywhere text-muted-foreground">
-              Connection: <bdi className="text-foreground">{provider.name}</bdi>
+              {tx("vault.live.connection", {
+                name: <bdi className="text-foreground">{provider.name}</bdi>,
+              })}
             </p>
           </div>
         }
@@ -410,25 +450,33 @@ export function VaultPage({
     setReview(null);
     setSubject(next);
   };
-  const edit = (next: Subject) => {
+  const botName = (id: number) =>
+    botNames.get(id) ?? t("vault.bot", { id: String(id) });
+  const edit = (next: Subject & { entry: Item | Provider }) => {
+    const { id, name } = next.entry;
     if (
       data.locked &&
       next.type === "provider" &&
-      data.items.some((item) => item.provider === next.entry?.id)
+      data.items.some((item) => item.provider === id)
     )
-      return <span className="text-sm text-muted-foreground">In use</span>;
-    const action = data.locked ? "Delete" : "Edit";
+      return (
+        <span className="text-sm text-muted-foreground">
+          {t("vault.items.inUse")}
+        </span>
+      );
     return (
       <Button
         variant="outline"
         size="sm"
-        aria-label={`${action} ${next.entry?.name ?? next.type}`}
+        aria-label={t(data.locked ? "vault.delete.named" : "vault.edit.named", {
+          name,
+        })}
         disabled={busy}
         onClick={(event) => {
           open(next, event.currentTarget);
         }}
       >
-        {action}
+        {t(data.locked ? "vault.delete" : "vault.edit")}
       </Button>
     );
   };
@@ -455,17 +503,21 @@ export function VaultPage({
             open({ type: "provider", adapter }, event.currentTarget);
           }}
         >
-          Connect {providerName(kind)}
+          {t("vault.providers.connect", { provider: providerName(kind) })}
         </Button>
       );
     });
   const security = (
     <SettingsSection
-      title="Vault security"
+      title={t("vault.security")}
       id="vault-security"
       href="/settings/vault/items/vault-security"
       action={
-        <VaultRefresh label="Refresh" disabled={busy} onRefresh={refresh} />
+        <VaultRefresh
+          label={t("vault.refresh")}
+          disabled={busy}
+          onRefresh={refresh}
+        />
       }
     >
       <SettingsGroup>
@@ -473,7 +525,13 @@ export function VaultPage({
           label={
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span>
-                {data.locked ? "Locked" : "Unlocked"} · Key v{data.key_version}
+                {t(
+                  data.locked
+                    ? "vault.security.locked"
+                    : "vault.security.unlocked",
+                )}
+                {" · "}
+                {t("vault.security.key", { version: String(data.key_version) })}
               </span>
               {!review && (
                 <Button
@@ -484,7 +542,13 @@ export function VaultPage({
                     setReview(data.locked ? "unlock" : "rotate_key");
                   }}
                 >
-                  {busy ? "Updating…" : data.locked ? "Unlock" : "Rotate key"}
+                  {t(
+                    busy
+                      ? "vault.security.updating"
+                      : data.locked
+                        ? "vault.security.unlock"
+                        : "vault.security.rotate",
+                  )}
                 </Button>
               )}
             </div>
@@ -493,9 +557,11 @@ export function VaultPage({
         />
         {review && (
           <SettingsRow
-            label={
-              review === "unlock" ? "Unlock Vault?" : "Rotate encryption key?"
-            }
+            label={t(
+              review === "unlock"
+                ? "vault.security.unlock.question"
+                : "vault.security.rotate.question",
+            )}
             control={
               <div className="flex flex-wrap justify-end gap-2">
                 <Button
@@ -505,7 +571,7 @@ export function VaultPage({
                     setReview(null);
                   }}
                 >
-                  Cancel
+                  {t("vault.cancel")}
                 </Button>
                 <Button
                   size="sm"
@@ -513,7 +579,11 @@ export function VaultPage({
                     void apply(review);
                   }}
                 >
-                  {review === "unlock" ? "Confirm unlock" : "Confirm rotation"}
+                  {t(
+                    review === "unlock"
+                      ? "vault.security.unlock.confirm"
+                      : "vault.security.rotate.confirm",
+                  )}
                 </Button>
               </div>
             }
@@ -521,12 +591,10 @@ export function VaultPage({
         )}
         {data.protected_bots.length > 0 && (
           <SettingsRow
-            label="Protected default browsers"
+            label={t("vault.security.protected")}
             description={
               <span className="wrap-anywhere">
-                {data.protected_bots
-                  .map((id) => botNames.get(id) ?? `Bot ${String(id)}`)
-                  .join(" · ")}
+                {data.protected_bots.map(botName).join(" · ")}
               </span>
             }
             control={null}
@@ -536,10 +604,13 @@ export function VaultPage({
     </SettingsSection>
   );
   return (
-    <SettingsPage title="Vault" action={data.locked ? null : emergency}>
+    <SettingsPage
+      title={t("vault.title")}
+      action={data.locked ? null : emergency}
+    >
       {data.locked && security}
       <SettingsSection
-        title={hasLive ? "Saved items" : "Items"}
+        title={t(hasLive ? "vault.items.saved" : "vault.items")}
         id="vault-items"
         href="/settings/vault/items/vault-items"
         action={
@@ -552,18 +623,25 @@ export function VaultPage({
               }}
             >
               <Plus aria-hidden="true" className="size-4" />
-              Add item
+              {t("vault.addItem")}
             </Button>
           )
         }
       >
         {data.items.length > 0 && (
           <SettingsGroup layout="list">
-            <VaultSearch label="Search Vault" value={query} onChange={setQuery}>
+            <VaultSearch
+              label={t("vault.items.search")}
+              value={query}
+              onChange={setQuery}
+            >
               <SettingsSelect
-                aria-label="Item category"
+                aria-label={t("vault.category")}
                 mobileField
-                options={categories}
+                options={categories.map(([value, label]) => ({
+                  value,
+                  label: t(label),
+                }))}
                 value={category}
                 onValueChange={setCategory}
               />
@@ -573,13 +651,13 @@ export function VaultPage({
         <SettingsGroup>
           {items.length === 0 && (
             <SettingsRow
-              label={
+              label={t(
                 data.items.length
-                  ? "No matching items"
+                  ? "vault.item.noMatch"
                   : hasLive
-                    ? "No saved items"
-                    : "No items"
-              }
+                    ? "vault.items.noneSaved"
+                    : "vault.item.none",
+              )}
               control={
                 empty &&
                 !data.locked && (
@@ -594,7 +672,9 @@ export function VaultPage({
             const provider = data.providers.find(
               (other) => other.id === item.provider,
             );
-            const source = provider ? `Linked · ${provider.name}` : "Built-in";
+            const source = provider
+              ? t("vault.items.linked", { provider: provider.name })
+              : t("vault.items.builtIn");
             return (
               <SettingsRow
                 key={item.id}
@@ -617,7 +697,7 @@ export function VaultPage({
         </SettingsGroup>
       </SettingsSection>
       <SettingsSection
-        title="Vault providers"
+        title={t("vault.providers")}
         id="vault-providers"
         href="/settings/vault/items/vault-providers"
         action={
@@ -633,7 +713,7 @@ export function VaultPage({
                   open({ type: "provider" }, event.currentTarget);
                 }}
               >
-                Add provider
+                {t("vault.addProvider")}
               </Button>
             </div>
           )
@@ -643,7 +723,7 @@ export function VaultPage({
           <SettingsGroup>
             {!data.providers.length && (
               <SettingsRow
-                label="No providers available"
+                label={t("vault.providers.none")}
                 control={
                   <Button
                     size="sm"
@@ -651,14 +731,14 @@ export function VaultPage({
                     disabled={busy}
                     onClick={refresh}
                   >
-                    Check again
+                    {t("vault.providers.checkAgain")}
                   </Button>
                 }
               />
             )}
             {data.providers.map((entry) => {
               const state = data.provider_states[entry.id];
-              const status = providerStatus[state ?? "unavailable"];
+              const status = t(providerStatus[state ?? "unavailable"]);
               const live = !data.locked && liveKinds.includes(entry.kind);
               return (
                 <ProviderRow
@@ -692,17 +772,16 @@ export function VaultPage({
         )}
       </SettingsSection>
       <SettingsSection
-        title="Trusted sites"
+        title={t("vault.trusted")}
         id="vault-trusted-sites"
         href="/settings/vault/items/vault-trusted-sites"
       >
         <SettingsGroup>
           {!trusted.length && (
-            <SettingsRow label="No trusted sites" control={null} />
+            <SettingsRow label={t("vault.trusted.none")} control={null} />
           )}
           {trusted.map(({ id, bot, origin, name, source }) => {
-            const botName = botNames.get(bot) ?? `Bot ${String(bot)}`;
-            const saved = source.startsWith("https://");
+            const from = <bdi dir="ltr">{source}</bdi>;
             return (
               <SettingsRow
                 key={id}
@@ -710,15 +789,20 @@ export function VaultPage({
                 description={
                   <div className="wrap-anywhere">
                     <p>
-                      Trusted at <bdi dir="ltr">{origin}</bdi>
+                      {tx("vault.trusted.at", {
+                        site: <bdi dir="ltr">{origin}</bdi>,
+                      })}
                     </p>
                     <div className="flex flex-wrap gap-x-3">
                       <span>
-                        {saved ? "Saved for" : "From"}{" "}
-                        <bdi dir="ltr">{source}</bdi>
+                        {source.startsWith("https://")
+                          ? tx("vault.trusted.savedFor", { site: from })
+                          : tx("vault.trusted.from", { provider: from })}
                       </span>
                       <span>
-                        Bot: <bdi>{botName}</bdi>
+                        {tx("vault.trusted.bot", {
+                          bot: <bdi>{botName(bot)}</bdi>,
+                        })}
                       </span>
                     </div>
                   </div>
@@ -728,12 +812,16 @@ export function VaultPage({
                     size="sm"
                     variant="outline"
                     disabled={busy}
-                    aria-label={`Revoke ${name} at ${origin} for ${botName}`}
+                    aria-label={t("vault.trusted.revoke.named", {
+                      name,
+                      site: origin,
+                      bot: botName(bot),
+                    })}
                     onClick={() => {
                       void apply({ op: "revoke_trusted_site", id });
                     }}
                   >
-                    Revoke
+                    {t("vault.trusted.revoke")}
                   </Button>
                 }
               />
@@ -743,12 +831,12 @@ export function VaultPage({
       </SettingsSection>
       {!data.locked && security}
       <SettingsSection
-        title="Vault activity"
+        title={t("vault.activity")}
         id="vault-activity"
         href="/settings/vault/items/vault-activity"
         action={
           <VaultRefresh
-            label="Refresh activity"
+            label={t("vault.activity.refresh")}
             disabled={busy}
             onRefresh={refresh}
           />
@@ -756,33 +844,29 @@ export function VaultPage({
       >
         <SettingsGroup>
           {!data.activity.length && (
-            <SettingsRow label="No recent activity" control={null} />
+            <SettingsRow label={t("vault.activity.none")} control={null} />
           )}
           {data.activity.slice(0, limit).map((entry, index) => {
-            const at = new Date(entry.at * 1000);
+            const at = entry.at * 1000;
             return (
               <SettingsRow
                 key={index}
                 label={
                   <span className="wrap-anywhere">
                     {entry.origin === "desktop"
-                      ? "Desktop"
-                      : entry.origin || "Vault"}
+                      ? t("vault.activity.desktop")
+                      : entry.origin || t("vault.title")}
                   </span>
                 }
                 description={
                   <span className="wrap-anywhere">
-                    {botNames.get(entry.bot) ?? `Bot ${String(entry.bot)}`} ·{" "}
-                    {at.toLocaleDateString()}{" "}
-                    <span className="inline-block">
-                      {at.toLocaleTimeString()}
-                    </span>
+                    {botName(entry.bot)} · {day(at)}{" "}
+                    <span className="inline-block">{clock(at)}</span>
                   </span>
                 }
                 control={
                   <span className="text-sm wrap-anywhere">
-                    {entry.outcome.charAt(0).toUpperCase() +
-                      entry.outcome.slice(1).replaceAll("_", " ")}
+                    {outcomeLabel(entry.outcome)}
                   </span>
                 }
               />
@@ -797,15 +881,19 @@ export function VaultPage({
               setLimit(limit + 10);
             }}
           >
-            Show more
+            {t("vault.showMore")}
           </Button>
         )}
       </SettingsSection>
       <DialogExit>
         {subject && data.locked && subject.entry ? (
           <ConnectionDialog
-            title={`Delete ${subject.type}?`}
-            description="Deletion is permanent."
+            title={t(
+              subject.type === "item"
+                ? "vault.deleteItem.question"
+                : "vault.deleteProvider.question",
+            )}
+            description={t("vault.delete.permanent")}
             action={null}
             onEscape={undefined}
             returnFocus={opener}
@@ -814,7 +902,12 @@ export function VaultPage({
             }}
           >
             <p className="text-sm wrap-anywhere">
-              Permanently remove “{subject.entry.name}” from Vault.
+              {t(
+                subject.type === "item"
+                  ? "vault.deleteItem.detail"
+                  : "vault.deleteProvider.detail",
+                { name: subject.entry.name },
+              )}
             </p>
             <div className="flex justify-end gap-2">
               <Button
@@ -825,7 +918,7 @@ export function VaultPage({
                   setSubject(null);
                 }}
               >
-                Keep
+                {t("vault.keep")}
               </Button>
               <Button
                 size="sm"
@@ -839,7 +932,11 @@ export function VaultPage({
                     });
                 }}
               >
-                Delete {subject.type}
+                {t(
+                  subject.type === "item"
+                    ? "vault.deleteItem"
+                    : "vault.deleteProvider",
+                )}
               </Button>
             </div>
           </ConnectionDialog>

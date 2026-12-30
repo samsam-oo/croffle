@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button, Input, SettingsRow, SettingsSelect, Textarea } from "../../ui";
 import { RequestError } from "../connection/http";
 import { Problem } from "../settings/Problem";
@@ -14,11 +15,6 @@ const ZONES = ["UTC", ...Intl.supportedValuesOf("timeZone")].map((value) => ({
   value,
   label: value,
 }));
-
-const PLACES = [
-  { value: "existing", label: "Existing chat" },
-  { value: "new", label: "New chat each time" },
-];
 
 /** A zone chosen on another device may have a different IANA spelling. */
 export function ZoneSelect({
@@ -51,16 +47,16 @@ type Draft = Extract<IdeaAction, { op: "schedule" | "skill" }>;
 export const LATER_WINDOW = 75 * 60_000;
 
 /** HTML maxLength counts code units, but the engine limits UTF-8 bytes. */
-function tooLong(action: IdeaAction): string | null {
+function tooLong(action: IdeaAction): PlainKey | null {
   const bytes = new TextEncoder();
   if (action.op === "schedule" && bytes.encode(action.text).length > 2048) {
-    return "Shorten the prompt to 2,048 bytes or less.";
+    return "policies.ideas.problem.promptLong";
   }
   if (action.op === "skill") {
     if (bytes.encode(action.summary).length > 512)
-      return "Shorten the summary to 512 bytes or less.";
+      return "policies.ideas.problem.summaryLong";
     if (bytes.encode(action.content).length > 8192)
-      return "Shorten the instructions to 8,192 bytes or less.";
+      return "policies.ideas.problem.contentLong";
   }
   return null;
 }
@@ -80,7 +76,8 @@ export function Ideas({
     "loading",
   );
   const [canSnooze, setCanSnooze] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  /** What was done last, or that its idea was already gone. */
+  const [notice, setNotice] = useState<IdeaAction | "stale" | null>(null);
   useEffect(() => {
     let current = true;
     let expiry: number | undefined;
@@ -115,31 +112,35 @@ export function Ideas({
     };
   }, [engineKey, botId, attempt]);
 
-  function refresh(message: string | null) {
-    setNotice(message);
+  function refresh(outcome: IdeaAction | "stale" | null) {
+    setNotice(outcome);
     setBatch("loading");
     retry((count) => count + 1);
   }
 
   return (
     <SettingsRow
-      label="Ideas"
+      label={t("policies.ideas")}
       control={null}
       description={
         <>
-          {notice !== null && <p role="status">{notice}</p>}
+          {notice !== null && (
+            <p role="status">
+              {notice === "stale" ? staleIdea() : confirmed(notice)}
+            </p>
+          )}
           {batch === "failed" ? (
             <Problem
               onRetry={() => {
                 refresh(null);
               }}
             >
-              Could not load ideas.
+              {t("policies.ideas.loadFailed")}
             </Problem>
           ) : batch === "loading" ? (
-            "Loading ideas…"
+            t("policies.ideas.loading")
           ) : batch === null ? (
-            "No ideas in the last 24 hours."
+            t("policies.ideas.empty")
           ) : (
             <Suggestions
               batch={batch}
@@ -148,10 +149,10 @@ export function Ideas({
               onApply={async (idea, action) => {
                 setNotice(null);
                 await applyIdea(engineKey, botId, idea, batch.expires, action);
-                refresh(confirmed(action));
+                refresh(action);
               }}
               onStale={() => {
-                refresh(STALE_IDEA);
+                refresh("stale");
               }}
             />
           )}
@@ -161,22 +162,24 @@ export function Ideas({
   );
 }
 
-export const STALE_IDEA =
-  "That idea changed or expired. Check the latest suggestions.";
+/** That the engine no longer has the idea acted on. */
+export function staleIdea(): string {
+  return t("policies.ideas.stale");
+}
 
 /** What `action` did, once the engine confirmed it. */
 export function confirmed(action: IdeaAction): string {
   switch (action.op) {
     case "later":
-      return "Hidden for one hour.";
+      return t("policies.ideas.snoozed");
     case "dismiss":
-      return "This bot won’t suggest that idea again.";
+      return t("policies.ideas.dismissed");
     case "schedule":
       return action.new_chat
-        ? "Automation created. Each run opens a new chat."
-        : "Automation created for this bot’s primary direct chat.";
+        ? t("policies.ideas.scheduled.new")
+        : t("policies.ideas.scheduled.existing");
     case "skill":
-      return "Skill draft saved and disabled.";
+      return t("policies.ideas.skillSaved");
   }
 }
 
@@ -197,7 +200,7 @@ export function Suggestions({
     null,
   );
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PlainKey | null>(null);
 
   // Another device can act on one idea while the others stay in this
   // batch. Keep the draft only while its exact idea is still available.
@@ -222,7 +225,7 @@ export function Suggestions({
           setEditing(null);
           onStale();
         } else if (reason instanceof RequestError && reason.status === 429) {
-          setError("The limit for this action has been reached.");
+          setError("policies.ideas.problem.limited");
         } else if (
           reason instanceof RequestError &&
           reason.status === 400 &&
@@ -230,13 +233,11 @@ export function Suggestions({
         ) {
           setError(
             action.op === "schedule"
-              ? "Check the prompt, five-field cron expression and time zone."
-              : "Check the skill title, summary and instructions.",
+              ? "policies.ideas.problem.schedule"
+              : "policies.ideas.problem.skill",
           );
         } else {
-          setError(
-            "Could not confirm this action. Check the latest ideas before trying again.",
-          );
+          setError("policies.ideas.problem.unconfirmed");
         }
       },
     );
@@ -283,7 +284,7 @@ export function Suggestions({
                     });
                   }}
                 >
-                  Create automation
+                  {t("policies.ideas.schedule")}
                 </Button>
                 <Button
                   size="sm"
@@ -302,7 +303,7 @@ export function Suggestions({
                     });
                   }}
                 >
-                  Save skill draft
+                  {t("policies.ideas.skill")}
                 </Button>
                 {canSnooze && (
                   <Button
@@ -313,7 +314,7 @@ export function Suggestions({
                       send(idea, { op: "later" });
                     }}
                   >
-                    Later (1 hour)
+                    {t("policies.ideas.later")}
                   </Button>
                 )}
                 <Button
@@ -324,14 +325,14 @@ export function Suggestions({
                     send(idea, { op: "dismiss" });
                   }}
                 >
-                  Don’t suggest again
+                  {t("policies.ideas.dismiss")}
                 </Button>
               </div>
             ) : null}
           </li>
         ))}
       </ul>
-      <Problem>{error}</Problem>
+      <Problem>{error === null ? null : t(error)}</Problem>
     </>
   );
 }
@@ -358,7 +359,7 @@ function IdeaEditor({
       {draft.op === "schedule" ? (
         <>
           <label>
-            Prompt
+            {t("policies.ideas.schedule.prompt")}
             <Textarea
               rows={2}
               maxLength={2048}
@@ -370,7 +371,7 @@ function IdeaEditor({
             />
           </label>
           <label>
-            Cron expression
+            {t("policies.ideas.schedule.cron")}
             <Input
               disabled={disabled}
               maxLength={128}
@@ -380,11 +381,11 @@ function IdeaEditor({
               }}
             />
           </label>
-          <p>Minute, hour, day of month, month, weekday.</p>
+          <p>{t("policies.ideas.schedule.cron.hint")}</p>
           <div className="flex flex-wrap items-center gap-2">
-            Automation time zone
+            {t("policies.ideas.schedule.zone")}
             <ZoneSelect
-              label="Automation time zone"
+              label={t("policies.ideas.schedule.zone")}
               disabled={disabled}
               zone={draft.zone}
               onChange={(zone) => {
@@ -393,12 +394,18 @@ function IdeaEditor({
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            Runs in
+            {t("policies.ideas.schedule.place")}
             <SettingsSelect
-              aria-label="Runs in"
+              aria-label={t("policies.ideas.schedule.place")}
               disabled={disabled}
               value={draft.new_chat ? "new" : "existing"}
-              options={PLACES}
+              options={[
+                {
+                  value: "existing",
+                  label: t("policies.ideas.schedule.place.existing"),
+                },
+                { value: "new", label: t("policies.ideas.schedule.place.new") },
+              ]}
               onValueChange={(place) => {
                 onChange({ ...draft, new_chat: place === "new" });
               }}
@@ -408,7 +415,7 @@ function IdeaEditor({
       ) : (
         <>
           <label>
-            Skill title
+            {t("policies.ideas.skill.title")}
             <Input
               maxLength={180}
               disabled={disabled}
@@ -419,7 +426,7 @@ function IdeaEditor({
             />
           </label>
           <label>
-            Summary
+            {t("policies.ideas.skill.summary")}
             <Input
               maxLength={512}
               disabled={disabled}
@@ -430,7 +437,7 @@ function IdeaEditor({
             />
           </label>
           <label>
-            Instructions
+            {t("policies.ideas.skill.content")}
             <Textarea
               rows={3}
               maxLength={8192}
@@ -446,8 +453,8 @@ function IdeaEditor({
       <div className="flex flex-wrap gap-2">
         <Button size="sm" disabled={disabled || !ready} onClick={onConfirm}>
           {draft.op === "schedule"
-            ? "Confirm automation"
-            : "Save disabled draft"}
+            ? t("policies.ideas.schedule.confirm")
+            : t("policies.ideas.skill.confirm")}
         </Button>
         <Button
           size="sm"
@@ -455,7 +462,7 @@ function IdeaEditor({
           disabled={disabled}
           onClick={onCancel}
         >
-          Cancel
+          {t("policies.ideas.cancel")}
         </Button>
       </div>
     </>

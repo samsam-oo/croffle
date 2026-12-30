@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { inDesktopApp } from "../../desktop";
+import { t } from "../../i18n";
 import {
   Button,
   DetailSheet,
@@ -31,6 +32,8 @@ import {
 } from "../../ui";
 import type { Bot, Device, Engine, NodeInfo } from "../connection";
 import { MESSAGES } from "../connection/client";
+import { problemOf, problemText } from "../connection/problems";
+import type { ProblemKey } from "../connection/types";
 import { botLabels, displayLabels } from "../labels";
 import { AddNode } from "../screen/AddNode";
 import {
@@ -165,12 +168,14 @@ function Facts({
   const connected = device?.last_connected_at ?? null;
   const address = device?.last_ip ?? null;
   // The node was last reported before the engine connection was lost.
-  let connection = "Unknown";
-  if (!disabled) connection = node.online ? "Online" : "Offline";
+  let connection = t("nodes.state.unknown");
+  if (!disabled) {
+    connection = t(node.online ? "nodes.state.online" : "nodes.state.offline");
+  }
   return (
     <>
       <dl className="flex min-w-0 flex-col gap-2 text-sm">
-        <Fact label="Connection">
+        <Fact label={t("nodes.state")}>
           <span role="status" className="inline-flex items-center gap-2">
             <span
               aria-hidden="true"
@@ -183,12 +188,12 @@ function Facts({
           </span>
           {owner === null || owner.current || disabled || node.online ? null : (
             <span className="block text-muted-foreground">
-              Start it from the Croffle menu on that computer.
+              {t("nodes.startThere")}
             </span>
           )}
         </Fact>
         {onRename === undefined ? null : (
-          <Fact label="Name" wide>
+          <Fact label={t("nodes.name")} wide>
             <NodeNameField
               node={node}
               disabled={disabled}
@@ -199,10 +204,10 @@ function Facts({
           </Fact>
         )}
         {node.hostname === undefined ? null : (
-          <Fact label="Host name">{node.hostname}</Fact>
+          <Fact label={t("nodes.hostname")}>{node.hostname}</Fact>
         )}
         {owner === null || owner.device === null ? null : (
-          <Fact label="Device" wide>
+          <Fact label={t("nodes.device")} wide>
             <EntryLink
               section="devices"
               id={owner.device.id}
@@ -212,32 +217,40 @@ function Facts({
         )}
       </dl>
       <dl className="flex flex-col gap-2 rounded-lg bg-input p-3 text-sm">
-        <Fact label="Permissions">
+        <Fact label={t("nodes.permissions")}>
           {node.scopes === 0 ? (
-            <span className="font-medium text-warning">Pending approval</span>
+            <span className="font-medium text-warning">
+              {t("nodes.pending")}
+            </span>
           ) : (
             scopeNames(node.scopes).join(", ")
           )}
         </Fact>
         {node.scopes === 0 || node.bot_ids === undefined ? null : (
-          <Fact label="Bots">{botCount(node.bot_ids?.length ?? null)}</Fact>
+          <Fact label={t("nodes.bots")}>
+            {botCount(node.bot_ids?.length ?? null)}
+          </Fact>
         )}
       </dl>
       {device === undefined ? null : (
         <dl className="flex min-w-0 flex-col gap-2 text-sm">
           {address === null ? null : (
-            <Fact label={connected === null ? "Paired from" : "Address"}>
+            <Fact
+              label={t(
+                connected === null ? "nodes.pairedFrom" : "nodes.address",
+              )}
+            >
               <Address ip={address} clip={false} />
             </Fact>
           )}
-          <Fact label="Last connected">
+          <Fact label={t("nodes.lastConnected")}>
             {connected === null ? (
-              "No connection recorded"
+              t("nodes.lastConnected.never")
             ) : (
               <Exact time={connected} />
             )}
           </Fact>
-          <Fact label="Paired">
+          <Fact label={t("nodes.paired")}>
             <Exact time={device.paired_at} />
           </Fact>
         </dl>
@@ -269,16 +282,18 @@ function RevokeNode({
           "
         >
           <Unlink aria-hidden="true" className="size-4" />
-          Revoke
+          {t("nodes.revoke")}
         </Button>
       </DialogTrigger>
       <DialogContent aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle className="wrap-anywhere">Revoke {label}?</DialogTitle>
+          <DialogTitle className="wrap-anywhere">
+            {t("nodes.revoke.question", { label })}
+          </DialogTitle>
         </DialogHeader>
         <DialogFooter>
           <DialogClose asChild>
-            <Button variant="secondary">Cancel</Button>
+            <Button variant="secondary">{t("nodes.cancel")}</Button>
           </DialogClose>
           <DialogClose asChild>
             <Button
@@ -286,7 +301,7 @@ function RevokeNode({
               disabled={disabled}
               onClick={onRevoke}
             >
-              Revoke
+              {t("nodes.revoke")}
             </Button>
           </DialogClose>
         </DialogFooter>
@@ -298,7 +313,7 @@ function RevokeNode({
 /** The withdraw confirmation while it is open. */
 interface Withdrawal {
   /** Why the scopes could not be withdrawn. */
-  readonly failure: string | null;
+  readonly failure: ProblemKey | null;
 }
 
 /**
@@ -356,15 +371,19 @@ function Removal({
                 onAsk(true);
               }}
             >
-              Withdraw
+              {t("nodes.withdraw")}
             </Button>
           )}
           <RevokeNode label={label} disabled={disabled} onRevoke={onRevoke} />
         </div>
       ) : (
         <>
-          <p className="text-sm text-foreground">Withdraw every scope?</p>
-          <Problem>{withdrawal.failure}</Problem>
+          <p className="text-sm text-foreground">
+            {t("nodes.withdraw.question")}
+          </p>
+          <Problem>
+            {withdrawal.failure && problemText(withdrawal.failure)}
+          </Problem>
           <DialogFooter>
             <Button
               variant="secondary"
@@ -372,7 +391,7 @@ function Removal({
                 onAsk(false);
               }}
             >
-              Cancel
+              {t("nodes.cancel")}
             </Button>
             <Button
               variant="destructive"
@@ -380,7 +399,7 @@ function Removal({
               disabled={disabled}
               onClick={onWithdraw}
             >
-              Withdraw scopes
+              {t("nodes.withdraw.confirm")}
             </Button>
           </DialogFooter>
         </>
@@ -572,7 +591,7 @@ function NodeRow({
             {disabled || node.online ? null : (
               <span className="inline-flex items-center gap-1">
                 <WifiOff aria-hidden="true" className="size-4" />
-                Offline
+                {t("nodes.state.offline")}
               </span>
             )}
           </span>
@@ -585,14 +604,22 @@ function NodeRow({
             sm:order-last sm:pl-8
           "
         >
-          <AccessGroup label="Permissions" name="Allowed scopes">
+          <AccessGroup
+            label={t("nodes.permissions")}
+            name={t("nodes.permissions.allowed")}
+          >
             <ScopeTags scopes={node.scopes} />
           </AccessGroup>
           {absent === "" ? null : (
-            <p className="text-xs text-warning">Not available: {absent}</p>
+            <p className="text-xs text-warning">
+              {t("nodes.absent", { names: absent })}
+            </p>
           )}
           {node.bot_ids === undefined ? null : (
-            <AccessGroup label="Bot access" name="Allowed bots">
+            <AccessGroup
+              label={t("nodes.bots.access")}
+              name={t("nodes.bots.allowed")}
+            >
               <span
                 className="
                   flex items-center gap-1 text-xs text-muted-foreground
@@ -622,7 +649,7 @@ function NodeRow({
             onOpen("details");
           }}
         >
-          Details
+          {t("nodes.details")}
         </Button>
         {remote ? (
           <Button
@@ -634,7 +661,7 @@ function NodeRow({
               onOpen("scopes");
             }}
           >
-            {pending ? "Review" : "Edit access"}
+            {t(pending ? "nodes.access.review" : "nodes.access.edit")}
           </Button>
         ) : null}
       </div>
@@ -691,7 +718,7 @@ function NodeDialogs({
   const draft = chosen ?? (pending ? known : node.scopes);
   const [draftAccess, setDraftAccess] = useState(access);
   const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<ProblemKey | null>(null);
   const [withdrawal, setWithdrawal] = useState<Withdrawal | null>(null);
   const [nameEdit, setNameEdit] = useState(NO_NAME_EDIT);
 
@@ -723,14 +750,14 @@ function NodeDialogs({
     scopes: number,
     botIds: Access | undefined,
     place: RefObject<HTMLElement | null>,
-    onFailure: (message: string | null) => void,
+    onFailure: (problem: ProblemKey | null) => void,
   ) => {
     if (saving) return;
     setSaving(true);
     onFailure(null);
     void onGrant(node.id, scopes, botIds, (message) => {
       if (!isShown(place.current)) return false;
-      onFailure(message);
+      onFailure(problemOf(message) ?? "connection.unavailable");
       return true;
     }).then(() => {
       setSaving(false);
@@ -745,8 +772,10 @@ function NodeDialogs({
     absent === "" ? null : (
       <p className="rounded-lg bg-warning/10 px-3 py-2 text-sm wrap-anywhere">
         {owner === null
-          ? "This node is not offering MCP. Update it, or add mcp to CROFFLE_NODE_SCOPES there."
-          : `Unavailable on ${owner.current ? "this" : "that"} computer: ${absent}.`}
+          ? t("nodes.absent.mcp")
+          : t(owner.current ? "nodes.absent.here" : "nodes.absent.there", {
+              names: absent,
+            })}
       </p>
     );
 
@@ -786,8 +815,8 @@ function NodeDialogs({
           setWithdrawal(asking ? { failure: null } : null);
         }}
         onWithdraw={() => {
-          save(0, undefined, detailsBody, (message) => {
-            setWithdrawal({ failure: message });
+          save(0, undefined, detailsBody, (problem) => {
+            setWithdrawal({ failure: problem });
           });
         }}
         onRevoke={onRevoke}
@@ -826,17 +855,17 @@ function NodeDialogs({
     <div className="flex min-w-0 flex-col gap-2">
       {disabled ? (
         <p className="text-sm text-muted-foreground">
-          Connect to the engine to change access.
+          {t("nodes.access.offline")}
         </p>
       ) : draft === 0 ? (
         <p className="text-sm text-muted-foreground">
-          Select at least one permission.
+          {t("nodes.permissions.missing")}
         </p>
       ) : null}
-      <Problem>{failure}</Problem>
+      <Problem>{failure && problemText(failure)}</Problem>
       <DialogFooter className="max-sm:flex-row max-sm:justify-end">
         <Button variant="secondary" onClick={closeAccess}>
-          Cancel
+          {t("nodes.cancel")}
         </Button>
         <Button
           aria-busy={saving}
@@ -855,7 +884,7 @@ function NodeDialogs({
             );
           }}
         >
-          {pending ? "Approve node" : "Save access"}
+          {t(pending ? "nodes.access.approve" : "nodes.access.save")}
         </Button>
       </DialogFooter>
     </div>
@@ -866,8 +895,8 @@ function NodeDialogs({
         <NodeDialog
           key="details"
           phone={phone}
-          title={<NodeTitle action="Details" label={label} />}
-          description="Name, connection and removal."
+          title={<NodeTitle action={t("nodes.details")} label={label} />}
+          description={t("nodes.details.description")}
           returnFocus={returnFocus}
           onClose={closeDetails}
         >
@@ -880,11 +909,13 @@ function NodeDialogs({
           roomy
           title={
             <NodeTitle
-              action={pending ? "Review access" : "Edit access"}
+              action={t(
+                pending ? "nodes.access.review.title" : "nodes.access.edit",
+              )}
               label={label}
             />
           }
-          description="Permissions and bot access."
+          description={t("nodes.access.description")}
           returnFocus={returnFocus}
           footer={footer}
           onClose={closeAccess}
@@ -1037,7 +1068,7 @@ export function NodesPage({
               show(String(node.id));
             }}
           >
-            Node details
+            {t("nodes.details.open")}
           </Button>
         );
       } else {
@@ -1086,16 +1117,17 @@ export function NodesPage({
           id={desktop ? undefined : NODES_ID}
           busy={!loaded && online && error === null}
           description={
-            online ? undefined : (
-              <span role="status">Connect to the engine to change nodes.</span>
-            )
+            online ? undefined : <span role="status">{t("nodes.offline")}</span>
           }
         >
           <Problem>{error}</Problem>
           <SettingsGroup layout="list">
             <div ref={list} tabIndex={-1} className="outline-none">
               {waiting.length + approved.length > 0 ? (
-                <ul aria-label="Nodes" className="flex flex-col gap-6">
+                <ul
+                  aria-label={t("nodes.title")}
+                  className="flex flex-col gap-6"
+                >
                   {waiting}
                   {approved}
                 </ul>
@@ -1110,10 +1142,10 @@ export function NodesPage({
                   <Monitor aria-hidden="true" className="size-6" />
                   {loaded ? (
                     <p className="text-base font-semibold text-foreground">
-                      {desktop ? "No paired nodes" : "No nodes yet"}
+                      {t(desktop ? "nodes.empty.paired" : "nodes.empty")}
                     </p>
                   ) : (
-                    <p>The node list is loading.</p>
+                    <p>{t("nodes.loading")}</p>
                   )}
                 </div>
               ) : null}
@@ -1127,7 +1159,7 @@ export function NodesPage({
   };
 
   return (
-    <SettingsPage title="Nodes" action={<AddNode engine={engine} />}>
+    <SettingsPage title={t("nodes.title")} action={<AddNode engine={engine} />}>
       {desktop ? (
         <ThisComputer
           id={NODES_ID}

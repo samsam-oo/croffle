@@ -1,0 +1,147 @@
+import type { Area } from "../messages";
+
+export default {
+  "connect.apps": "Connected apps",
+  "connect.apps.loading": "Loading connected apps…",
+  "connect.apps.failed": "Could not load the connected apps.",
+  "connect.apps.retry": "Retry loading the connected apps",
+  "connect.apps.unsupported":
+    "Connected apps are not available on this engine.",
+  "connect.apps.none": "No apps connected to this bot.",
+  "connect.apps.count": {
+    one: "{count} app connected",
+    other: "{count} apps connected",
+  },
+  "connect.apps.refresh": "Refresh connected apps",
+  "connect.apps.refreshFailed": "Could not refresh.",
+  "connect.apps.refreshed": "Refreshed.",
+  "connect.retry": "Retry",
+  "connect.refresh": "Refresh",
+  "connect.cancel": "Cancel",
+
+  "connect.url": "MCP server URL",
+  "connect.url.insecure": "Open Croffle over https:// to connect an app.",
+  "connect.url.copy": "Copy URL",
+  "connect.url.copied": "Copied",
+  "connect.url.copied.note": "URL copied.",
+  "connect.url.refused": "Copying was refused. Select the URL and copy it.",
+
+  "connect.app.unnamed": "Unnamed app",
+  "connect.app.gone": "a disconnected app",
+  "connect.app.unused": "Not used yet",
+  "connect.app.used": "Last used {time}",
+  "connect.app.chat.never": "Chat not allowed",
+  "connect.app.chat.on": "Chat on, full access",
+  "connect.app.chat.off": "Chat off",
+  "connect.app.knowledge.on": "knowledge search on",
+  "connect.app.knowledge.off": "knowledge search off",
+  "connect.app.manage": "Manage",
+  "connect.app.manageOf": "Manage {app}",
+  "connect.app.settings": "Settings of {app}",
+  "connect.app.reconnect": "To allow chat, reconnect the app.",
+  "connect.app.permissions": "Permissions of {app}",
+  "connect.app.permissions.saved": "Permissions saved.",
+  "connect.app.permissions.changed":
+    "These permissions were out of date. Check them and try again.",
+  "connect.app.message": "Message to {app}",
+  "connect.app.message.send": "Send message",
+  "connect.app.message.sent": "Message sent.",
+  "connect.app.disconnect": "Disconnect app",
+  "connect.app.disconnect.question":
+    "Disconnect {app}? Its items in the app inbox are deleted.",
+  "connect.app.disconnect.confirm": "Disconnect",
+  "connect.app.disconnect.keep": "Keep",
+  "connect.app.disconnected": "Disconnected {app}.",
+
+  "connect.scope.messagesWrite": "Send you messages and reply to yours",
+  "connect.scope.messagesRead": "Read the messages you send it",
+  "connect.scope.chat": "Chat with the bot, with full access",
+  "connect.scope.chat.detail":
+    "The bot can use tools, control computers, and change your data.",
+  "connect.scope.information": "Send information for you to review",
+  "connect.scope.knowledge": "Search the bot's memory and knowledge documents",
+  "connect.scope.tasksCreate": "Request tasks for you to accept",
+  "connect.scope.tasksRead": "Read the status and results of its tasks",
+
+  "connect.inbox": "App inbox",
+  "connect.inbox.noApps": "Nothing here while no app is connected to this bot.",
+  "connect.inbox.empty": "Nothing yet.",
+  "connect.item.message": "Message from {app}",
+  "connect.item.reply": "Reply from {app}",
+  "connect.item.question": "Earlier question from {app}",
+  "connect.item.answer": "Bot's earlier answer to {app}",
+  "connect.item.information": "Information from {app}",
+  "connect.item.task": "Task request from {app}",
+  "connect.item.outgoing": "You to {app}",
+  "connect.item.inReplyTo": "In reply to: {text}",
+  "connect.item.noReply":
+    "You cannot reply: this app may not read your answer.",
+  "connect.item.showAll": "Show all",
+  "connect.item.showLess": "Show less",
+  "connect.status.pending": "Waiting for you",
+  "connect.status.done": "Done",
+  "connect.status.declined": "Declined",
+  "connect.status.dismissed": "Dismissed",
+  "connect.dismiss": "Dismiss",
+  "connect.dismiss.done": "Dismissed.",
+  "connect.decline": "Decline",
+  "connect.decline.done": "Task declined.",
+  "connect.reply": "Reply",
+  "connect.reply.to": "Reply to {app}",
+  "connect.reply.send": "Send reply",
+  "connect.reply.sent": "Reply sent.",
+  "connect.result.for": "Result for {app}",
+  "connect.result.send": "Send result",
+  "connect.result.sent": "Result sent.",
+  "connect.tooLong": "Use a shorter text, up to {size} bytes.",
+
+  "connect.problem.refused":
+    "The engine refused this. Leave out passwords, keys, and other secrets.",
+  "connect.problem.changed": "Something changed first. Refresh and try again.",
+  "connect.problem.limited":
+    "A limit was reached. Remove something, or try again later.",
+  "connect.problem.access": "This device can no longer change connected apps.",
+  "connect.problem.unconfirmed":
+    "Could not reach the engine. Refresh to check the change.",
+
+  "connect.accounts": "Connected accounts",
+  "connect.accounts.failed": "Could not load the connected accounts.",
+  "connect.accounts.retry": "Retry loading the connected accounts",
+  "connect.accounts.none": "No accounts for this bot.",
+  "connect.accounts.via": "via {profile}",
+  "connect.accounts.repair": "Repair needed in Composio",
+  "connect.accounts.reconnect": "Reconnect needed",
+
+  "connect.consent.title": "An app wants to connect",
+  "connect.consent.question": "Connect {app}?",
+  "connect.consent.returning": "Returning to {app}",
+  "connect.consent.checking": "Checking the request…",
+  "connect.consent.open": "Open Croffle",
+  "connect.consent.unverified": "Not verified",
+  "connect.consent.returns": "Returns to {host}",
+  "connect.consent.returns.local": "Returns to an app on this device",
+  "connect.consent.bot": "Bot to connect",
+  "connect.consent.bot.choose": "Choose a bot",
+  "connect.consent.bot.missing": "Choose a bot first.",
+  "connect.consent.bot.none":
+    "No bots yet. Create one, then start again from the app.",
+  "connect.consent.scopes": "Let the app",
+  "connect.consent.always": "The app can always read the bot's name.",
+  "connect.consent.sending": "Sending your answer…",
+  "connect.consent.deny": "Deny",
+  "connect.consent.allow": "Allow access",
+  "connect.consent.problem.unreachable":
+    "Cannot reach the engine. Check the connection and try again.",
+  "connect.consent.problem.elsewhere":
+    "The answer named a different address. Start again from the app.",
+  "connect.consent.problem.unpaired":
+    "This device is no longer paired. Pair it again.",
+  "connect.consent.problem.full":
+    "Too many requests, or this bot has too many connected apps.",
+  "connect.consent.problem.limited":
+    "Too many requests. Wait a moment and try again.",
+  "connect.consent.problem.ended":
+    "This request is no longer valid. Start again from the app.",
+  "connect.consent.problem.unavailable":
+    "The engine could not finish this request. Try again.",
+} as const satisfies Area<"connect">;

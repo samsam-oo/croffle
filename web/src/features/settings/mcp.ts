@@ -8,6 +8,7 @@
  * to with OAuth (`/api/mcp/oauth`); the engine keeps those tokens itself and
  * no reply ever carries one.
  */
+import type { PlainKey } from "../../i18n";
 import {
   RequestError,
   flag,
@@ -130,7 +131,7 @@ function server(value: Json): McpServer {
   const fields = record(value);
   const serverId = text(fields["id"]);
   const name = text(fields["name"]);
-  if (!SERVER_ID.test(serverId) || nameProblem(name) !== null) {
+  if (!SERVER_ID.test(serverId) || nameProblemKey(name) !== null) {
     throw invalid();
   }
   const raw = fields["bot_ids"];
@@ -164,7 +165,10 @@ function stdioCommand(value: Json): StdioCommand {
   const command = text(fields["command"]);
   const raw = fields["args"];
   const args = raw === undefined ? [] : list(raw, MAX_ARGS).map(text);
-  if (commandProblem(command) !== null || argsProblem(command, args) !== null) {
+  if (
+    commandProblemKey(command) !== null ||
+    argsProblemKey(command, args) !== null
+  ) {
     throw invalid();
   }
   return { command, args };
@@ -179,12 +183,12 @@ function servers(value: Json): McpServer[] {
 }
 
 /** Why a (trimmed) name cannot be registered, or null when it can. */
-export function nameProblem(name: string): string | null {
+export function nameProblemKey(name: string): PlainKey | null {
   if (name === "") {
-    return "Enter a name.";
+    return "mcp.invalid.name.empty";
   }
   if (bytes(name) > MAX_NAME_BYTES) {
-    return "Use a shorter name, up to 64 bytes.";
+    return "mcp.invalid.name.long";
   }
   return null;
 }
@@ -193,30 +197,30 @@ export function nameProblem(name: string): string | null {
  * Why an endpoint URL cannot be registered, or null when its shape can.
  * The engine still decides whether the address is allowed.
  */
-export function urlProblem(url: string): string | null {
+export function urlProblemKey(url: string): PlainKey | null {
   if (url === "") {
-    return "Enter the server's endpoint URL.";
+    return "mcp.invalid.url.empty";
   }
   if (bytes(url) > MAX_URL_BYTES) {
-    return "Use a shorter URL, up to 1024 bytes.";
+    return "mcp.invalid.url.long";
   }
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return "Enter a full URL, such as https://mcp.example.com/mcp.";
+    return "mcp.invalid.url.partial";
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return "Use an https:// URL.";
+    return "mcp.invalid.url.protocol";
   }
   if (parsed.username !== "" || parsed.password !== "") {
-    return "Leave out the user name and password.";
+    return "mcp.invalid.url.user";
   }
   if (parsed.search !== "" || url.includes("?")) {
-    return "Leave out the query (?…).";
+    return "mcp.invalid.url.query";
   }
   if (parsed.hash !== "" || url.includes("#")) {
-    return "Leave out the fragment (#…).";
+    return "mcp.invalid.url.fragment";
   }
   return null;
 }
@@ -225,55 +229,55 @@ export function urlProblem(url: string): string | null {
  * Why an endpoint URL cannot be registered for a node, or null when its
  * shape can. The node still decides whether it calls the address.
  */
-export function nodeUrlProblem(url: string): string | null {
+export function nodeUrlProblemKey(url: string): PlainKey | null {
   if (/\s/u.test(url)) {
-    return "Leave out spaces.";
+    return "mcp.invalid.url.spaces";
   }
   if (/^[a-z][a-z0-9+.-]*:/iu.test(url) && !/^https?:\/\//iu.test(url)) {
-    return "Start the URL with http:// or https://.";
+    return "mcp.invalid.url.scheme";
   }
-  return urlProblem(url);
+  return urlProblemKey(url);
 }
 
 /**
  * Why a (trimmed) program cannot be registered, or null when its shape can.
  * Whether the node has it shows only when a bot uses the server.
  */
-export function commandProblem(command: string): string | null {
+export function commandProblemKey(command: string): PlainKey | null {
   if (command === "") {
-    return "Enter the program to run.";
+    return "mcp.invalid.command.empty";
   }
   if (HIDDEN.test(command)) {
-    return "Leave out line breaks, tabs, and hidden characters.";
+    return "mcp.invalid.command.hidden";
   }
   if (PROGRAM_PATH.test(command)) {
-    return command.trim() === command ? null : "Leave out spaces at the end.";
+    return command.trim() === command ? null : "mcp.invalid.command.spaces";
   }
   if (PROGRAM_NAME.test(command)) {
     return null;
   }
   if (/^[^\s\\/]+\s/u.test(command)) {
-    return "Enter only the program here, and its arguments below.";
+    return "mcp.invalid.command.args";
   }
-  return "Enter a program name, such as npx, or its full path.";
+  return "mcp.invalid.command.name";
 }
 
 /**
  * Why arguments cannot be registered with their program, or null when their
  * shape can. The engine also refuses what looks like a secret.
  */
-export function argsProblem(
+export function argsProblemKey(
   command: string,
   args: readonly string[],
-): string | null {
+): PlainKey | null {
   if (args.length > MAX_ARGS) {
-    return `Use at most ${String(MAX_ARGS)} arguments.`;
+    return "mcp.invalid.args.many";
   }
   if (args.some((arg) => HIDDEN.test(arg))) {
-    return "Leave out tabs and hidden characters.";
+    return "mcp.invalid.args.hidden";
   }
   if (bytes(JSON.stringify({ command, args })) > MAX_COMMAND_BYTES) {
-    return "Use a shorter command, up to 2048 bytes with its arguments.";
+    return "mcp.invalid.args.long";
   }
   return null;
 }
@@ -573,10 +577,8 @@ export async function disconnectSignIn(
  * Why an optional client ID cannot be sent, or null when it can: printable
  * ASCII only (RFC 6749 appendix A.1).
  */
-export function clientIdProblem(clientId: string): string | null {
-  return /^[\x20-\x7e]*$/u.test(clientId)
-    ? null
-    : "Use only printable ASCII characters.";
+export function clientIdProblemKey(clientId: string): PlainKey | null {
+  return /^[\x20-\x7e]*$/u.test(clientId) ? null : "mcp.invalid.clientId";
 }
 
 /**

@@ -8,6 +8,7 @@ import {
   type SubmitEvent,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   buttonVariants,
@@ -44,44 +45,45 @@ export function blankSecrets(provider: api.Provider): api.Secrets {
   return provider === "incoming" ? { ...EMPTY, token: signingSecret() } : EMPTY;
 }
 
-/** Why the engine or the platform refused credentials. */
+const REFUSED: Readonly<Record<api.Provider, PlainKey>> = {
+  discord: "channels.refused.discord",
+  slack: "channels.refused.slack",
+  incoming: "channels.refused.signing",
+  outgoing: "channels.refused.address",
+};
+
+/** Why the engine or the platform refused credentials, from its error code. */
 function secretsFailure(
   provider: api.Provider,
-  error: unknown,
+  code: string,
   replacing: boolean,
 ): string {
-  const name = api.PROVIDERS[provider];
-  switch (errorCode(error)) {
+  switch (code) {
     case "invalid":
-      switch (provider) {
-        case "outgoing":
-          return "The engine refused this. Use a public https:// address.";
-        case "incoming":
-          return "The engine refused this signing secret.";
-        default:
-          return `${name} refused this. Copy ${provider === "slack" ? "both tokens" : "the token"} again.`;
-      }
+      return t(REFUSED[provider]);
     case "conflict":
       if (replacing) {
         return api.isChat(provider)
-          ? "This token belongs to another bot, or something changed first."
-          : "Something changed first. Try again.";
+          ? t("channels.refused.otherBot")
+          : t("channels.refused.conflict");
       }
       return api.isChat(provider)
-        ? "This bot is already connected, or another channel has this name."
-        : "Another webhook has this name.";
+        ? t("channels.refused.connected")
+        : t("channels.refused.webhookName");
     case "forbidden":
       return provider === "slack"
-        ? "Slack refused the app-level token. It needs the scope connections:write."
-        : "The engine refused this request.";
+        ? t("channels.refused.slackScope")
+        : t("channels.refused.request");
     case "limited":
-      return `Too many requests, or all ${String(api.MAX_CONNECTIONS)} channels are in use.`;
+      return t("channels.refused.limited", { max: api.MAX_CONNECTIONS });
     case "unauthorized":
-      return "This device can no longer change channels.";
+      return t("channels.refused.access");
     default:
       return api.isChat(provider)
-        ? `${name} or the engine could not be reached. Try again.`
-        : "The engine could not be reached. Try again.";
+        ? t("channels.refused.platformUnreachable", {
+            provider: api.providerName(provider),
+          })
+        : t("channels.refused.unreachable");
   }
 }
 
@@ -98,7 +100,7 @@ function CopyButton({
   readonly value: string;
   readonly onSelect: () => void;
 }) {
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<PlainKey | null>(null);
   if (!window.isSecureContext || !("clipboard" in navigator)) return null;
   return (
     <span className="flex shrink-0 flex-wrap items-center gap-2">
@@ -109,20 +111,20 @@ function CopyButton({
         onClick={() => {
           navigator.clipboard.writeText(value).then(
             () => {
-              setNotice("Copied.");
+              setNotice("channels.copied");
             },
             () => {
               onSelect();
-              setNotice("Could not copy. The text is selected.");
+              setNotice("channels.copyFailed");
             },
           );
         }}
       >
         <Copy aria-hidden="true" className="size-4" />
-        Copy
+        {t("channels.copy")}
       </Button>
       <span role="status" className="text-xs text-muted-foreground">
-        {notice}
+        {notice === null ? null : t(notice)}
       </span>
     </span>
   );
@@ -156,7 +158,7 @@ export function CopyText({
         {value}
       </code>
       <CopyButton
-        label={`Copy ${label.toLowerCase()}`}
+        label={t("channels.copyOf", { label: label.toLowerCase() })}
         value={value}
         onSelect={select}
       />
@@ -194,50 +196,45 @@ function PlatformLink({
  */
 function Guide({ provider }: { readonly provider: api.Provider }) {
   let link: ReactNode = null;
-  let steps: readonly string[];
+  let steps: readonly PlainKey[];
   switch (provider) {
     case "discord":
       link = (
         <PlatformLink href="https://discord.com/developers/applications">
-          Discord Developer Portal
+          {t("channels.guide.discord.link")}
         </PlatformLink>
       );
       steps = [
-        "Create an application and open its Bot page.",
-        "Turn on Message Content Intent, then reset and copy the token.",
-        "Invite the bot with View Channels, Send Messages, Read Message History, and Add Reactions.",
-        "For threads, add Create Public Threads and Send Messages in Threads. For uploads, add Attach Files.",
-        "To keep others from adding it, set Install Link to None, then turn off Public Bot.",
+        "channels.guide.discord.create",
+        "channels.guide.discord.token",
+        "channels.guide.discord.invite",
+        "channels.guide.discord.threads",
+        "channels.guide.discord.private",
       ];
       break;
     case "slack":
       link = (
         <PlatformLink href="https://api.slack.com/apps">
-          Slack app settings
+          {t("channels.guide.slack.link")}
         </PlatformLink>
       );
       steps = [
-        "Create an app and turn on Socket Mode. Its app-level token needs connections:write.",
-        "Add the bot scopes chat:write, reactions:write, app_mentions:read, channels:history, groups:history (private channels), and im:history (direct messages). For files, add files:write and files:read.",
-        "Subscribe to the bot events app_mention, message.channels, message.groups, and message.im.",
-        "For direct messages, turn on the Messages Tab under App Home and let people send messages from it.",
-        "Install the app, copy the bot token, and invite the bot to each channel.",
+        "channels.guide.slack.create",
+        "channels.guide.slack.scopes",
+        "channels.guide.slack.events",
+        "channels.guide.slack.dm",
+        "channels.guide.slack.install",
       ];
       break;
     case "incoming":
-      steps = [
-        "Copy the signing secret into the service that sends the events.",
-        "Add the webhook, then send events to the address on its page.",
-      ];
+      steps = ["channels.guide.incoming.secret", "channels.guide.incoming.add"];
       break;
     case "outgoing":
-      steps = [
-        "Create a webhook in the receiving service and copy its https:// address.",
-      ];
+      steps = ["channels.guide.outgoing.create"];
   }
   const title = api.isChat(provider)
-    ? `How to connect ${api.PROVIDERS[provider]}`
-    : "How to connect";
+    ? t("channels.guide.of", { provider: api.providerName(provider) })
+    : t("channels.guide");
   return (
     <Disclosure
       icon={
@@ -248,7 +245,7 @@ function Guide({ provider }: { readonly provider: api.Provider }) {
     >
       <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm">
         {steps.map((step) => (
-          <li key={step}>{step}</li>
+          <li key={step}>{t(step)}</li>
         ))}
       </ol>
       {link}
@@ -257,9 +254,9 @@ function Guide({ provider }: { readonly provider: api.Provider }) {
 }
 
 const GRANTS = [
-  { field: "send", label: "Send" },
-  { field: "react", label: "React" },
-  { field: "history", label: "Read history" },
+  { field: "send", label: "channels.grant.send" },
+  { field: "react", label: "channels.grant.react" },
+  { field: "history", label: "channels.grant.history" },
 ] as const;
 
 /** What one bot may do by itself; a webhook can only be sent to. */
@@ -278,7 +275,7 @@ export function GrantBoxes({
     ({ field, label }) => (
       <Checkbox
         key={field}
-        label={label}
+        label={t(label)}
         checked={grant[field]}
         disabled={disabled}
         onCheckedChange={(checked) => {
@@ -319,8 +316,12 @@ export function ScopeRow({
       description={
         // On one line, so a save never moves the controls below.
         <span className="flex flex-wrap gap-x-2">
-          <span>{answers ? "Answers here" : "Another bot answers here"}</span>
-          <span role="status">{saving ? "Saving…" : ""}</span>
+          <span>
+            {answers
+              ? t("channels.bots.answers")
+              : t("channels.bots.otherAnswers")}
+          </span>
+          <span role="status">{saving ? t("channels.saving") : ""}</span>
         </span>
       }
       control={
@@ -341,12 +342,17 @@ export function ScopeRow({
   );
 }
 
-export const TOKEN_LABELS: Readonly<Record<api.Provider, string>> = {
-  discord: "Bot token",
-  slack: "Bot token",
-  incoming: "Signing secret",
-  outgoing: "Webhook address",
+const TOKEN_NAMES: Readonly<Record<api.Provider, PlainKey>> = {
+  discord: "channels.secret.token",
+  slack: "channels.secret.token",
+  incoming: "channels.secret.signing",
+  outgoing: "channels.secret.address",
 };
+
+/** What the `token` of a provider's credentials is. */
+export function tokenName(provider: api.Provider): string {
+  return t(TOKEN_NAMES[provider]);
+}
 
 /**
  * The credentials a provider takes, under a note when the page is on plain
@@ -386,9 +392,9 @@ export function SecretFields({
       <Field
         {...shared}
         ref={token}
-        label={TOKEN_LABELS[provider]}
-        help={hook ? "Copy it now. It isn’t shown again." : undefined}
-        problem={problem?.field === "token" ? problem.text : null}
+        label={tokenName(provider)}
+        help={hook ? t("channels.secret.signing.hint") : undefined}
+        problem={problem?.field === "token" ? t(problem.reason) : null}
         type={hook ? "text" : "password"}
         placeholder={
           provider === "slack"
@@ -406,7 +412,7 @@ export function SecretFields({
         <CopyButton
           // A new secret has not been copied yet.
           key={value.token}
-          label="Copy signing secret"
+          label={t("channels.secret.signing.copy")}
           value={value.token}
           onSelect={() => {
             token.current?.select();
@@ -417,8 +423,8 @@ export function SecretFields({
         <Field
           {...shared}
           ref={appToken}
-          label="App-level token"
-          problem={problem?.field === "app_token" ? problem.text : null}
+          label={t("channels.secret.appToken")}
+          problem={problem?.field === "app_token" ? t(problem.reason) : null}
           type="password"
           placeholder="xapp-…"
           value={value.app_token}
@@ -444,6 +450,7 @@ export function ReplaceSecrets({
 }) {
   const [secrets, setSecrets] = useState(() => blankSecrets(provider));
   const [problem, setProblem] = useState<api.SecretsProblem | null>(null);
+  /** The error code of the last try. */
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -461,7 +468,7 @@ export function ReplaceSecrets({
       },
       (error: unknown) => {
         setBusy(false);
-        setFailure(secretsFailure(provider, error, true));
+        setFailure(errorCode(error));
       },
     );
   };
@@ -469,7 +476,7 @@ export function ReplaceSecrets({
   return (
     <form
       noValidate
-      aria-label="Replace credentials"
+      aria-label={t("channels.secret.replace.form")}
       aria-busy={busy}
       onSubmit={submit}
       className="flex flex-col gap-3 px-3 py-2"
@@ -484,10 +491,12 @@ export function ReplaceSecrets({
           setProblem(null);
         }}
       />
-      <Problem>{failure}</Problem>
+      <Problem>
+        {failure === null ? null : secretsFailure(provider, failure, true)}
+      </Problem>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="sm" disabled={busy}>
-          {busy ? "Checking…" : "Replace"}
+          {busy ? t("channels.checking") : t("channels.secret.replace")}
         </Button>
         <Button
           variant="ghost"
@@ -497,19 +506,12 @@ export function ReplaceSecrets({
             onClose(false);
           }}
         >
-          Cancel
+          {t("channels.cancel")}
         </Button>
       </div>
     </form>
   );
 }
-
-export const KINDS: readonly api.Provider[] = [
-  "discord",
-  "slack",
-  "incoming",
-  "outgoing",
-];
 
 /** What a new Discord or Slack bot is open to, and what it answers. */
 interface Access {
@@ -528,17 +530,17 @@ const OPEN: Access = {
 
 const ACCESS = [
   {
-    title: "Open to",
+    title: "channels.add.openTo",
     choices: [
-      { field: "all_rooms", label: "All channels" },
-      { field: "all_users", label: "Everyone" },
+      { field: "all_rooms", label: "channels.add.allRooms" },
+      { field: "all_users", label: "channels.add.everyone" },
     ],
   },
   {
-    title: "Answers",
+    title: "channels.add.answers",
     choices: [
-      { field: "mention", label: "Mentions and replies" },
-      { field: "dm", label: "Direct messages" },
+      { field: "mention", label: "channels.add.mentions" },
+      { field: "dm", label: "channels.add.dm" },
     ],
   },
 ] as const;
@@ -559,14 +561,16 @@ function AccessBoxes({
         <div
           key={title}
           role="group"
-          aria-label={title}
+          aria-label={t(title)}
           className="flex min-w-0 flex-col items-start"
         >
-          <span className="text-sm font-medium text-foreground">{title}</span>
+          <span className="text-sm font-medium text-foreground">
+            {t(title)}
+          </span>
           {choices.map(({ field, label }) => (
             <Checkbox
               key={field}
-              label={label}
+              label={t(label)}
               checked={value[field]}
               disabled={disabled}
               onCheckedChange={(checked) => {
@@ -623,7 +627,7 @@ export function AddChannel(props: AddChannelProps) {
       className="mcp-dialog-width gap-4 overflow-clip p-4"
     >
       <DialogHeader>
-        <DialogTitle>Add channel</DialogTitle>
+        <DialogTitle>{t("channels.add")}</DialogTitle>
       </DialogHeader>
       <AddChannelForm {...props} />
     </DialogContent>
@@ -667,8 +671,9 @@ function AddChannelForm({
   );
   const [grant, setGrant] = useState(() => firstGrant(provider));
   const [secrets, setSecrets] = useState(() => blankSecrets(provider));
-  const [nameProblem, setNameProblem] = useState<string | null>(null);
+  const [nameProblem, setNameProblem] = useState<PlainKey | null>(null);
   const [problem, setProblem] = useState<api.SecretsProblem | null>(null);
+  /** The error code of the last try. */
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [seen, setSeen] = useState(provider);
@@ -696,27 +701,26 @@ function AddChannelForm({
   // The chosen bot may be deleted on another device meanwhile.
   const chosen = bots.find((bot) => bot.id === owner);
   const chat = api.isChat(provider) ? provider : null;
-  const chosenName =
-    chosen === undefined ? "the bot" : (labels.get(chosen.id) ?? chosen.name);
 
-  const granted = GRANTS.filter(({ field }) => grant[field]).map(
-    ({ label }) => label,
+  const granted = GRANTS.filter(({ field }) => grant[field]).map(({ label }) =>
+    t(label),
   );
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy || chosen === undefined) return;
     const trimmed = name.trim();
-    const nameText =
-      api.nameProblem(trimmed) ??
-      (api.nameTaken(connections, provider, trimmed, null)
-        ? "Another channel already has this name."
-        : null);
+    const refused = api.connectionNameProblem(
+      connections,
+      provider,
+      trimmed,
+      null,
+    );
     const found = api.secretsProblem(provider, secrets);
-    setNameProblem(nameText);
+    setNameProblem(refused);
     // One at a time, from the top: each takes the focus.
-    setProblem(nameText === null ? found : null);
-    if (nameText !== null) {
+    setProblem(refused === null ? found : null);
+    if (refused !== null) {
       nameField.current?.focus();
       return;
     }
@@ -756,7 +760,7 @@ function AddChannelForm({
       },
       (error: unknown) => {
         if (request.current !== sent) return;
-        setFailure(secretsFailure(provider, error, false));
+        setFailure(errorCode(error));
         setBusy(false);
         onBusy(false);
       },
@@ -770,8 +774,12 @@ function AddChannelForm({
       onSubmit={submit}
       className="flex flex-col gap-4"
     >
-      <div role="group" aria-label="Kind" className="grid grid-cols-2 gap-2">
-        {KINDS.map((kind) => {
+      <div
+        role="group"
+        aria-label={t("channels.add.kind")}
+        className="grid grid-cols-2 gap-2"
+      >
+        {api.KINDS.map((kind) => {
           const pressed = kind === provider;
           return (
             <Button
@@ -791,7 +799,7 @@ function AddChannelForm({
                 aria-pressed:active:bg-selected
               "
             >
-              <span className="min-w-0 flex-1">{api.PROVIDERS[kind]}</span>
+              <span className="min-w-0 flex-1">{api.providerName(kind)}</span>
               {pressed ? (
                 <Check aria-hidden="true" className="size-4 shrink-0" />
               ) : null}
@@ -801,9 +809,9 @@ function AddChannelForm({
       </div>
       <Field
         ref={nameField}
-        label="Name"
-        problem={nameProblem}
-        placeholder="Team server"
+        label={t("channels.name")}
+        problem={nameProblem === null ? null : t(nameProblem)}
+        placeholder={t("channels.add.name.example")}
         value={name}
         autoComplete="off"
         readOnly={busy}
@@ -817,14 +825,22 @@ function AddChannelForm({
           htmlFor={ownerId}
           className="text-sm font-medium text-foreground"
         >
-          {provider === "outgoing" ? "Belongs to" : "Answering bot"}
+          {provider === "outgoing"
+            ? t("channels.belongsTo")
+            : t("channels.answeringBot")}
         </label>
         <SettingsSelect
           id={ownerId}
           value={chosen?.id ?? ""}
           options={[
             ...(chosen === undefined
-              ? [{ value: "", label: "Choose a bot", disabled: true }]
+              ? [
+                  {
+                    value: "",
+                    label: t("channels.add.chooseBot"),
+                    disabled: true,
+                  },
+                ]
               : []),
             ...bots.map((bot) => ({
               value: bot.id,
@@ -859,25 +875,25 @@ function AddChannelForm({
             "
           >
             <Checkbox
-              label="Use app tools"
+              label={t("channels.add.appTools")}
               checked={appTools}
               disabled={busy}
               onCheckedChange={setAppTools}
             />
             <Checkbox
-              label="Use memory"
+              label={t("channels.add.memory")}
               checked={memory}
               disabled={busy}
               onCheckedChange={setMemory}
             />
             <Checkbox
-              label="Use your profile"
+              label={t("channels.add.profile")}
               checked={userProfile}
               disabled={busy}
               onCheckedChange={setUserProfile}
             />
             <Checkbox
-              label="Read platform history"
+              label={t("channels.add.history")}
               checked={platformHistory}
               disabled={busy}
               onCheckedChange={setPlatformHistory}
@@ -891,13 +907,23 @@ function AddChannelForm({
           <Expander
             // Sending is all an outgoing webhook is for: shown at once.
             key={provider}
-            label="On its own"
-            value={granted.length === 0 ? "Nothing" : granted.join(", ")}
+            label={t("channels.add.own")}
+            value={
+              granted.length === 0
+                ? t("channels.add.own.none")
+                : granted.join(", ")
+            }
             needed={provider === "outgoing"}
           >
             <div
               role="group"
-              aria-label={`What ${chosenName} can do on its own`}
+              aria-label={
+                chosen === undefined
+                  ? t("channels.add.ownOf.unchosen")
+                  : t("channels.add.ownOf", {
+                      bot: labels.get(chosen.id) ?? chosen.name,
+                    })
+              }
               className="flex flex-wrap gap-x-6 px-3 py-1"
             >
               <GrantBoxes
@@ -921,15 +947,17 @@ function AddChannelForm({
           after:bg-surface-raised
         "
       >
-        <Problem>{failure}</Problem>
+        <Problem>
+          {failure === null ? null : secretsFailure(provider, failure, false)}
+        </Problem>
         <DialogFooter className="flex-row justify-end">
           <DialogClose asChild>
             <Button variant="secondary" disabled={busy}>
-              Cancel
+              {t("channels.cancel")}
             </Button>
           </DialogClose>
           <Button type="submit" disabled={busy || chosen === undefined}>
-            {busy ? "Checking…" : "Add channel"}
+            {busy ? t("channels.checking") : t("channels.add")}
           </Button>
         </DialogFooter>
       </div>

@@ -4,7 +4,7 @@
  * goes unnoticed; the exact request is there beside them.
  */
 import { t } from "../../i18n";
-import { APPROVAL_LABELS } from "../ai/approvalPolicy";
+import { approvalLabel } from "../ai/approvalPolicy";
 import type { Engine } from "../connection";
 import type { Json } from "../connection/http";
 import { botLabels, displayLabels } from "../labels";
@@ -14,11 +14,11 @@ import {
   closedConfig,
   defaultRules,
   isChat,
+  KINDS,
   newConfig,
-  PROVIDERS,
-  type Provider,
+  providerName,
 } from "../settings/channels";
-import { scopeLabels } from "../settings/connect";
+import { scopeLabel } from "../settings/connect";
 import { commandText } from "../settings/mcp";
 import { deviceName } from "../shell/DevicesList";
 import type { ManageRequest } from "./manage";
@@ -272,9 +272,7 @@ function channel(
 ): Summary["rows"] {
   const whole = kind !== "changed";
   const rows: [string, string][] = [];
-  const provider = (Object.keys(PROVIDERS) as Provider[]).find(
-    (known) => known === sent["provider"],
-  );
+  const provider = KINDS.find((known) => known === sent["provider"]);
   // What a whole config leaves out, the engine takes as closed and off, but
   // the answering bot of a new platform bot gets every grant.
   const config: Fields =
@@ -301,7 +299,7 @@ function channel(
   reader.take("provider");
   const name = reader.take("name");
   const title = [
-    provider === undefined ? null : PROVIDERS[provider],
+    provider === undefined ? null : providerName(provider),
     typeof name === "string" ? name : null,
   ].filter((part) => part !== null);
   if (title.length > 0) {
@@ -546,9 +544,7 @@ export function manageSummary(
                 .join(", ") || "Nothing"
             : itemsOf(value)
                 .map((scope) =>
-                  typeof scope === "string"
-                    ? named(scopeLabels, scope)
-                    : "Unknown",
+                  typeof scope === "string" ? scopeLabel(scope) : "Unknown",
                 )
                 .join("; ") || "Nothing",
         ]);
@@ -562,7 +558,7 @@ export function manageSummary(
         ] as const) {
           const kinds = modes
             .filter(([, set]) => set === mode)
-            .map(([action]) => named(APPROVAL_LABELS, action));
+            .map(([action]) => approvalLabel(action));
           if (kinds.length > 0) rows.push([name, kinds.join(", ")]);
         }
         break;

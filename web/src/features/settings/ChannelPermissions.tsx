@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Input,
@@ -14,8 +15,9 @@ import { Expander } from "./Expander";
 import { Problem } from "./Problem";
 
 /** Shown once another device's change replaced one made here. */
-export const REPLACED =
-  "This channel changed on another device first. Your change was not saved.";
+export function replacedText(): string {
+  return t("channelRules.replaced");
+}
 
 /** Why a change of a channel was not saved, with what to do about it. */
 export function DraftProblem({
@@ -32,7 +34,7 @@ export function DraftProblem({
     <>
       <Problem onRetry={onRetry}>{failure}</Problem>
       <Button variant="ghost" size="sm" className="self-start" onClick={onUndo}>
-        Undo change
+        {t("channelRules.undo")}
       </Button>
     </>
   );
@@ -55,39 +57,41 @@ export function withGrant(
 }
 
 /** The actions with a rule of their own: the key the engine checks, its name. */
-type Actions = readonly (readonly [node: string, name: string])[];
+type Actions = readonly (readonly [node: string, name: PlainKey])[];
 
 const MESSAGE_ACTIONS: Actions = [
-  ["messages.rich", "Send rich messages"],
-  ["messages.edit", "Edit messages"],
-  ["messages.delete", "Delete messages"],
-  ["messages.pin", "Pin messages"],
-  ["messages.unpin", "Unpin messages"],
+  ["messages.rich", "channelRules.actions.rich"],
+  ["messages.edit", "channelRules.actions.edit"],
+  ["messages.delete", "channelRules.actions.delete"],
+  ["messages.pin", "channelRules.actions.pin"],
+  ["messages.unpin", "channelRules.actions.unpin"],
 ];
 
 const READ_ACTIONS: Actions = [
-  ["files.read", "Read attachments"],
-  ["messages.link", "Get message links"],
-  ["channels.info", "Read channel details"],
+  ["files.read", "channelRules.actions.attachments"],
+  ["messages.link", "channelRules.actions.link"],
+  ["channels.info", "channelRules.actions.info"],
 ];
 
 const UPLOAD = "files.upload";
 
 /** Where an uploaded file may come from; none works without `UPLOAD`. */
 const SOURCE_ACTIONS: Actions = [
-  ["files.source.node", "Read files from nodes"],
-  ["files.source.image", "Use chat images and screenshots"],
-  ["files.source.url", "Fetch public HTTPS files"],
-  ["files.source.inline", "Upload text or base64 files"],
+  ["files.source.node", "channelRules.actions.source.node"],
+  ["files.source.image", "channelRules.actions.source.image"],
+  ["files.source.url", "channelRules.actions.source.url"],
+  ["files.source.inline", "channelRules.actions.source.inline"],
 ];
 
 /** Every raw API call that no narrower rule names. */
 const PLATFORM_API = "api.*";
 
-const RULE_OPTIONS = [
-  { value: "allow", label: "Allow" },
-  { value: "deny", label: "Deny" },
-];
+function ruleOptions() {
+  return [
+    { value: "allow", label: t("channelRules.advanced.allow") },
+    { value: "deny", label: t("channelRules.advanced.deny") },
+  ];
+}
 
 type PermissionRules = Readonly<Record<string, boolean>>;
 
@@ -208,8 +212,8 @@ function ActionRow({
             <Button
               variant="ghost"
               size="sm"
-              aria-label={`Reset ${name}`}
-              title="Use the default"
+              aria-label={t("channelRules.actions.reset.label", { name })}
+              title={t("channelRules.actions.reset.title")}
               onClick={() => {
                 // The button goes away with the rule.
                 control.current
@@ -218,7 +222,7 @@ function ActionRow({
                 onReset();
               }}
             >
-              Reset
+              {t("channelRules.actions.reset")}
             </Button>
           )}
           <Switch
@@ -251,9 +255,9 @@ function RuleRow({
       control={
         <>
           <SettingsSelect
-            aria-label={`Rule for ${node}`}
+            aria-label={t("channelRules.advanced.ruleFor", { node })}
             value={allowed ? "allow" : "deny"}
-            options={RULE_OPTIONS}
+            options={ruleOptions()}
             onValueChange={(value) => {
               onChange(value === "allow");
             }}
@@ -261,10 +265,10 @@ function RuleRow({
           <Button
             variant="ghost"
             size="sm"
-            aria-label={`Remove ${node}`}
+            aria-label={t("channelRules.advanced.remove.label", { node })}
             onClick={onRemove}
           >
-            Remove
+            {t("channelRules.advanced.remove")}
           </Button>
         </>
       }
@@ -285,15 +289,15 @@ function AdvancedRules({
   // Kept here, so that closing the rules does not lose what was typed.
   const [node, setNode] = useState("");
   const [mode, setMode] = useState<"allow" | "deny">("allow");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PlainKey | null>(null);
   const entries = Object.entries(rules).sort(([a], [b]) => (a < b ? -1 : 1));
   const add = () => {
     const key = node.trim();
     if (!validPermissionKey(key)) {
       setError(
         key.length === 0
-          ? "Enter a permission key."
-          : "Use lowercase dot-separated letters, digits, or underscores, with * only at the end.",
+          ? "channelRules.advanced.key.missing"
+          : "channelRules.advanced.key.invalid",
       );
       field.current?.focus();
       return;
@@ -304,11 +308,11 @@ function AdvancedRules({
   };
   return (
     <Expander
-      label="Advanced rules"
+      label={t("channelRules.advanced")}
       value={
         entries.length === 0
-          ? "None"
-          : `${String(entries.length)} ${entries.length === 1 ? "rule" : "rules"}`
+          ? t("channelRules.none")
+          : t("channelRules.advanced.count", { count: entries.length })
       }
     >
       {entries.map(([key, allowed]) => (
@@ -333,10 +337,10 @@ function AdvancedRules({
             max-sm:basis-full
           "
         >
-          Permission key
+          {t("channelRules.advanced.key")}
           <Input
             ref={field}
-            placeholder="messages.* or api.chat.postmessage"
+            placeholder={t("channelRules.advanced.key.placeholder")}
             autoComplete="off"
             autoCapitalize="none"
             autoCorrect="off"
@@ -357,15 +361,15 @@ function AdvancedRules({
           />
         </label>
         <SettingsSelect
-          aria-label="Rule"
+          aria-label={t("channelRules.advanced.rule")}
           value={mode}
-          options={RULE_OPTIONS}
+          options={ruleOptions()}
           onValueChange={(value) => {
             setMode(value === "deny" ? "deny" : "allow");
           }}
         />
         <Button variant="secondary" size="sm" onClick={add}>
-          Add rule
+          {t("channelRules.advanced.add")}
         </Button>
         {error === null ? null : (
           <p
@@ -373,7 +377,7 @@ function AdvancedRules({
             role="alert"
             className="w-full text-sm text-destructive"
           >
-            {error}
+            {t(error)}
           </p>
         )}
       </div>
@@ -414,7 +418,7 @@ export function ChannelPermissionEditor({
   };
   const action = (
     node: string,
-    name: string,
+    name: PlainKey,
     {
       description,
       available = true,
@@ -425,7 +429,7 @@ export function ChannelPermissionEditor({
   ) => (
     <ActionRow
       key={node}
-      name={name}
+      name={t(name)}
       description={description}
       allowed={available && allows(node)}
       disabled={!available}
@@ -443,16 +447,16 @@ export function ChannelPermissionEditor({
   );
   return (
     <>
-      <ActionGroup title="Messages">
+      <ActionGroup title={t("channelRules.actions.messages")}>
         <ActionRow
-          name="Send"
+          name={t("channelRules.actions.send")}
           allowed={grant.send}
           onChange={(send) => {
             setGrant({ send });
           }}
         />
         <ActionRow
-          name="React"
+          name={t("channelRules.actions.react")}
           allowed={grant.react}
           onChange={(react) => {
             setGrant({ react });
@@ -460,9 +464,9 @@ export function ChannelPermissionEditor({
         />
         {MESSAGE_ACTIONS.map(([node, name]) => action(node, name))}
       </ActionGroup>
-      <ActionGroup title="Reading">
+      <ActionGroup title={t("channelRules.actions.reading")}>
         <ActionRow
-          name="Read history"
+          name={t("channelRules.actions.history")}
           allowed={grant.history}
           onChange={(history) => {
             setGrant({ history });
@@ -470,18 +474,18 @@ export function ChannelPermissionEditor({
         />
         {READ_ACTIONS.map(([node, name]) => action(node, name))}
       </ActionGroup>
-      <ActionGroup title="Files">
-        {action(UPLOAD, "Upload files")}
+      <ActionGroup title={t("channelRules.actions.files")}>
+        {action(UPLOAD, "channelRules.actions.upload")}
         {SOURCE_ACTIONS.map(([node, name]) =>
           action(node, name, { available: uploads }),
         )}
       </ActionGroup>
-      <ActionGroup title="Full access">
-        {action(PLATFORM_API, "Platform API", {
+      <ActionGroup title={t("channelRules.actions.full")}>
+        {action(PLATFORM_API, "channelRules.actions.api", {
           description:
             config.all_rooms && config.blocked_rooms.length === 0
               ? undefined
-              : "This connection must allow all channels and block none.",
+              : t("channelRules.actions.api.noEffect"),
         })}
       </ActionGroup>
       <SettingsGroup>

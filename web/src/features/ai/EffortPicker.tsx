@@ -1,12 +1,10 @@
 import { CheckIcon, ChevronDownIcon, GaugeIcon } from "lucide-react";
 import { useId, useState } from "react";
 
+import { t } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { focusPickerButton, useFloatingList } from "./floatingList";
 import { type ModelOption, effortLabel, effortOptions } from "./models";
-
-/** The chat's choice that follows the bot's saved effort. */
-const DEFAULT_LABEL = "Default";
 
 /**
  * The effort of a step or of one chat: a quiet gauge button that names the
@@ -88,7 +86,7 @@ export function EffortPicker({
     hint?: string,
   ) => (
     <Button
-      key={name}
+      key={next ?? "@default"}
       variant="ghost"
       size="sm"
       aria-pressed={pressed}
@@ -120,7 +118,7 @@ export function EffortPicker({
     </Button>
   );
 
-  const fullName = `${label} ${text} effort`;
+  const fullName = t("ai.effort.full", { label, level: text });
 
   return (
     <span
@@ -188,7 +186,7 @@ export function EffortPicker({
               `,
           )}
         >
-          {chat ? text : `${text} effort`}
+          {chat ? text : t("ai.effort.short", { level: text })}
         </span>
         {chat ? null : (
           <ChevronDownIcon
@@ -235,15 +233,15 @@ export function EffortPicker({
               lg:text-xs
             "
           >
-            Effort
+            {t("ai.effort")}
             {chat ? <span className="lg:hidden">{` · ${text}`}</span> : null}
           </div>
           {chat
             ? choice(
-                DEFAULT_LABEL,
+                t("ai.default"),
                 following,
                 undefined,
-                `The bot's effort: ${savedText}`,
+                t("ai.effort.saved", { level: savedText }),
               )
             : null}
           {choice(

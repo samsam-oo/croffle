@@ -13,6 +13,7 @@ import {
   type RefObject,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   buttonVariants,
@@ -37,7 +38,7 @@ import { useSettingsSheet } from "./detailRoute";
 import { HttpNote } from "./HttpNote";
 import { LoadingRows } from "./LoadingRows";
 import * as api from "./mcp";
-import { MISSING_NODE, nodeTrouble, shellTrouble } from "./mcpNodes";
+import { nodeTrouble, shellTrouble } from "./mcpNodes";
 import {
   AccessFields,
   AddServer,
@@ -94,37 +95,21 @@ export const POLL_MS = 2000;
  */
 const APP_CALLBACK = "http://127.0.0.1:<port>/api/mcp/oauth/callback";
 
-const ENDPOINT_REFUSED =
-  "Use a public https:// URL, or one in the engine's CROFFLE_MCP_ENDPOINTS.";
-
-function failureText(step: Step, error: unknown): string {
+function failureKey(step: Step, error: unknown): PlainKey {
   switch (error instanceof api.RequestError ? error.code : "") {
     case "conflict":
       return step === "add" || step === "update"
-        ? "Another server already has this name."
-        : "Something changed first. Try again.";
+        ? "mcp.nameTaken"
+        : "mcp.failed.conflict";
     case "limited":
-      return step === "add"
-        ? `The engine already has ${String(api.MAX_SERVERS)} MCP servers. Remove one first.`
-        : "Too many requests. Wait a moment and try again.";
+      return step === "add" ? "mcp.failed.full" : "mcp.failed.limited";
     case "invalid":
-      return step === "add"
-        ? ENDPOINT_REFUSED
-        : "The engine refused this change. Try again.";
+      return step === "add" ? "mcp.failed.endpoint" : "mcp.failed.refused";
     case "forbidden":
     case "unauthorized":
-      return "This device can no longer change MCP servers.";
+      return "mcp.failed.forbidden";
     default:
-      switch (step) {
-        case "add":
-          return "Could not add the server. Try again.";
-        case "assign":
-          return "Could not save the access. Try again.";
-        case "update":
-          return "Could not save the server. Try again.";
-        case "remove":
-          return "Could not remove the server. Try again.";
-      }
+      return `mcp.failed.${step}`;
   }
 }
 
@@ -132,93 +117,98 @@ function failureText(step: Step, error: unknown): string {
  * Why a server that a node should call, or run with a `command`, was not
  * added or changed.
  */
-function nodeFailureText(
+function nodeFailureKey(
   step: "add" | "update",
   error: unknown,
   command: boolean,
-): string {
+): PlainKey {
   switch (error instanceof api.RequestError ? error.code : "") {
     case "forbidden":
-      return command
-        ? "This node needs both MCP and Shell. Allow them in Nodes."
-        : "MCP is not allowed on this node. Allow it in Nodes.";
+      return command ? "mcp.failed.nodeScopes" : "mcp.node.mcpNotAllowed.text";
     case "invalid":
-      return command
-        ? "The engine refused this command. Leave out passwords, tokens, and keys."
-        : "The engine refused this server. Check that the node is still paired.";
+      return command ? "mcp.failed.nodeCommand" : "mcp.failed.nodeServer";
     default:
-      return failureText(step, error);
+      return failureKey(step, error);
   }
 }
 
-function signInFailureText(step: SignInStep, error: unknown): string {
+function signInFailureKey(step: SignInStep, error: unknown): PlainKey {
   switch (error instanceof api.RequestError ? error.code : "") {
     case "open_failed":
-      return "This app could not open your web browser. Try again.";
+      return "mcp.signIn.failed.browser";
     case "unavailable":
       return step === "start"
-        ? "Could not reach the server's sign-in, or it has none."
-        : "The engine could not do this now. Try again.";
+        ? "mcp.signIn.failed.unreachable"
+        : "mcp.signIn.failed.unavailable";
     case "forbidden":
       return step === "start"
-        ? "List this server's sign-in addresses in the engine's CROFFLE_MCP_ENDPOINTS."
-        : "This device can no longer change MCP servers.";
+        ? "mcp.signIn.failed.endpoints"
+        : "mcp.failed.forbidden";
     case "invalid":
       return step === "start"
-        ? "Sign-in refused. Check the client ID and scopes, or leave them empty."
-        : "The server changed on another device.";
+        ? "mcp.signIn.failed.refused"
+        : "mcp.signIn.failed.changed";
     case "unauthorized":
-      return "This device can no longer change MCP servers.";
+      return "mcp.failed.forbidden";
     case "limited":
-      return "Too many requests. Wait a moment and try again.";
+      return "mcp.failed.limited";
     case "conflict":
-      return "Something changed first. Try again.";
+      return "mcp.failed.conflict";
     default:
-      switch (step) {
-        case "start":
-          return "Could not start the sign-in. Try again.";
-        case "cancel":
-          return "Could not cancel the sign-in. Try again.";
-        case "disconnect":
-          return "Could not disconnect. Try again.";
-      }
+      return `mcp.signIn.failed.${step}`;
   }
 }
 
 /** Why signing in cannot start here, or null when it can. */
 function unavailableText(oauth: api.OauthState): string | null {
   if (!oauth.enabled) {
-    return "Signing in is off. Check the engine's encryption key.";
+    return t("mcp.signIn.off");
   }
   // The provider returns to the app, not to the address of this page.
   if (nativeMcp()) return null;
   if (oauth.redirectUri === null) {
-    return "Signing in needs this app opened over https:// or on localhost.";
+    return t("mcp.signIn.insecure");
   }
   if (isTauri()) {
-    return "Open Croffle in a web browser to sign in.";
+    return t("mcp.signIn.inBrowser");
   }
   return null;
 }
 
 /**
- * A server's sign-in in its row: `state` while one runs or works, `problem`
- * when it needs attention.
+ * A server's sign-in in its row: `state` while one runs or works (`signedIn`),
+ * `problem` when it needs attention.
  */
 function signInSummary(
   entry: api.OauthServer | undefined,
   waiting: boolean,
-): { readonly state: string | null; readonly problem: string | null } {
-  if (waiting) return { state: "Signing in…", problem: null };
+): {
+  readonly state: string | null;
+  readonly signedIn: boolean;
+  readonly problem: string | null;
+} {
+  if (waiting) {
+    return {
+      state: t("mcp.signIn.row.running"),
+      signedIn: false,
+      problem: null,
+    };
+  }
   switch (entry?.status) {
     case "connected":
-      return { state: "Signed in", problem: null };
+      return { state: t("mcp.signIn.row.done"), signedIn: true, problem: null };
     case "reconnect":
-      return { state: null, problem: "Sign-in expired. Reconnect needed." };
+      return {
+        state: null,
+        signedIn: false,
+        problem: t("mcp.signIn.row.expired"),
+      };
     default:
       return {
         state: null,
-        problem: entry?.outcome === "failed" ? "Sign-in did not finish" : null,
+        signedIn: false,
+        problem:
+          entry?.outcome === "failed" ? t("mcp.signIn.row.unfinished") : null,
       };
   }
 }
@@ -235,12 +225,9 @@ function summary(access: api.Access, bots: readonly Bot[]): string {
 /** `summary` for a known number of bots; null for every bot. */
 export function botCount(count: number | null): string {
   if (count === null) {
-    return "All bots, including new ones";
+    return t("mcp.bots.every");
   }
-  if (count === 0) {
-    return "No bots";
-  }
-  return count === 1 ? "1 bot" : `${String(count)} bots`;
+  return count === 0 ? t("mcp.bots.none") : t("mcp.bots.count", { count });
 }
 
 /** The state of a sign-in in its dialog; empty before the first one. */
@@ -251,20 +238,20 @@ function signInState(
 ): string {
   if (waiting) {
     if (nativeMcp()) {
-      return "Finish signing in in your web browser. Keep this app open.";
+      return t("mcp.signIn.state.app");
     }
-    return link === undefined
-      ? "Waiting for the sign-in to finish."
-      : "Finish signing in on the provider's page.";
+    return t(
+      link === undefined ? "mcp.signIn.state.waiting" : "mcp.signIn.state.page",
+    );
   }
   const connected = entry?.status === "connected";
   if (entry?.outcome === "failed") {
-    return connected
-      ? "Sign-in did not finish. The previous sign-in is still used."
-      : "Sign-in did not finish. Try again.";
+    return t(
+      connected ? "mcp.signIn.state.previous" : "mcp.signIn.state.unfinished",
+    );
   }
-  if (connected) return "Signed in.";
-  return entry?.status === "reconnect" ? "Sign-in expired. Sign in again." : "";
+  if (connected) return t("mcp.signIn.state.done");
+  return entry?.status === "reconnect" ? t("mcp.signIn.state.expired") : "";
 }
 
 /** Announces what an action did; the list shows the result itself. */
@@ -384,12 +371,12 @@ export function AccessButton({
       ref={ref}
       variant="outline"
       size="sm"
-      aria-label={`${users}, Access for ${name}`}
+      aria-label={t("mcp.access.button", { users, name })}
       aria-expanded={open}
       aria-controls={open ? panelId : undefined}
       onClick={onClick}
     >
-      {access === null ? "All bots" : users}
+      {access === null ? t("mcp.bots.all") : users}
       <ChevronDown
         aria-hidden="true"
         className={cn(
@@ -465,7 +452,7 @@ function SignInPanel({
   const { clientId, scope, again, advanced } = draft;
   const [problem, setProblem] = useState<{
     field: "client" | "scope";
-    text: string;
+    key: PlainKey;
   } | null>(null);
 
   // The wrong field may just have been revealed below the start.
@@ -478,12 +465,12 @@ function SignInPanel({
     return (
       <div className="flex flex-col gap-2">
         <p className="text-sm text-muted-foreground">
-          {loadFailed ? "Could not load the sign-in." : "Loading the sign-in…"}
+          {t(loadFailed ? "mcp.signIn.loadFailed" : "mcp.signIn.loading")}
         </p>
         {loadFailed ? (
           <div>
             <Button variant="outline" size="sm" onClick={onReload}>
-              Try again
+              {t("common.tryAgain")}
             </Button>
           </div>
         ) : null}
@@ -500,19 +487,16 @@ function SignInPanel({
   const start = () => {
     if (busy || locked) return;
     const client = clientId.trim();
-    const clientText = api.clientIdProblem(client);
-    if (clientText !== null) {
+    const clientKey = api.clientIdProblemKey(client);
+    if (clientKey !== null) {
       onDraft({ advanced: true });
-      setProblem({ field: "client", text: clientText });
+      setProblem({ field: "client", key: clientKey });
       return;
     }
     const scopes = api.scopeText(scope);
     if (scopes === null) {
       onDraft({ advanced: true });
-      setProblem({
-        field: "scope",
-        text: "Separate scopes with spaces, without quotes or backslashes.",
-      });
+      setProblem({ field: "scope", key: "mcp.invalid.scopes" });
       return;
     }
     onDraft({ again: false });
@@ -534,7 +518,7 @@ function SignInPanel({
             htmlFor={clientField}
             className="text-sm font-medium text-foreground"
           >
-            Client ID (optional)
+            {t("mcp.signIn.clientId")}
           </label>
           <Input
             ref={clientInput}
@@ -561,7 +545,7 @@ function SignInPanel({
               role="alert"
               className="text-xs text-destructive"
             >
-              {problem.text}
+              {t(problem.key)}
             </p>
           ) : null}
         </div>
@@ -570,7 +554,7 @@ function SignInPanel({
             htmlFor={scopeField}
             className="text-sm font-medium text-foreground"
           >
-            Scopes (optional)
+            {t("mcp.signIn.scopes")}
           </label>
           <Input
             ref={scopeInput}
@@ -595,25 +579,25 @@ function SignInPanel({
           >
             {problem?.field === "scope" ? (
               <span role="alert" className="text-destructive">
-                {problem.text}
+                {t(problem.key)}
               </span>
             ) : (
-              "Separated by spaces."
+              t("mcp.signIn.scopes.hint")
             )}
           </p>
         </div>
       </div>
       <div className="flex flex-col">
         <span className="text-sm font-medium text-foreground">
-          Callback URL
+          {t("mcp.signIn.callback")}
         </span>
         <code className="text-xs break-all text-foreground">
           {native ? APP_CALLBACK : oauth.redirectUri}
         </code>
         <p className="text-xs text-muted-foreground">
-          {native
-            ? "With your own client ID, allow this at the provider, with any port."
-            : "With your own client ID, allow this at the provider."}
+          {t(
+            native ? "mcp.signIn.callback.anyPort" : "mcp.signIn.callback.hint",
+          )}
         </p>
       </div>
     </>
@@ -645,7 +629,9 @@ function SignInPanel({
               )}
             >
               <ExternalLink aria-hidden="true" className="size-4 shrink-0" />
-              <span className="min-w-0">{`Continue to ${link.host}`}</span>
+              <span className="min-w-0">
+                {t("mcp.signIn.continue", { host: link.host })}
+              </span>
             </a>
           )}
           <div className="flex flex-wrap gap-2">
@@ -655,7 +641,7 @@ function SignInPanel({
               disabled={busy || locked}
               onClick={onCancel}
             >
-              Cancel sign-in
+              {t("mcp.signIn.cancel")}
             </Button>
             {again ? null : (
               <Button
@@ -666,7 +652,7 @@ function SignInPanel({
                   onDraft({ again: true });
                 }}
               >
-                Start again
+                {t("mcp.signIn.restart")}
               </Button>
             )}
           </div>
@@ -686,7 +672,7 @@ function SignInPanel({
               onClick={start}
               className="flex-1"
             >
-              Start sign-in
+              {t("mcp.signIn.start")}
             </Button>
             {again ? (
               <Button
@@ -696,7 +682,7 @@ function SignInPanel({
                   setProblem(null);
                 }}
               >
-                Cancel
+                {t("mcp.cancel")}
               </Button>
             ) : null}
           </div>
@@ -710,7 +696,7 @@ function SignInPanel({
             }}
             className="self-start"
           >
-            Advanced
+            {t("mcp.signIn.advanced")}
             <ChevronDown
               aria-hidden="true"
               className={cn(
@@ -731,12 +717,12 @@ function SignInPanel({
               {/* What a start would send is never out of sight. */}
               {clientId.trim() === "" ? null : (
                 <p className="text-xs break-all text-muted-foreground">
-                  {`Client ID: ${clientId.trim()}`}
+                  {t("mcp.signIn.clientId.typed", { id: clientId.trim() })}
                 </p>
               )}
               {scope.trim() === "" ? null : (
                 <p className="text-xs break-all text-muted-foreground">
-                  {`Scopes: ${scope.trim()}`}
+                  {t("mcp.signIn.scopes.typed", { scopes: scope.trim() })}
                 </p>
               )}
             </>
@@ -753,7 +739,7 @@ function SignInPanel({
               onDraft({ again: true });
             }}
           >
-            Sign in again
+            {t("mcp.signIn.again")}
           </Button>
           {asking ? null : (
             <Button
@@ -763,7 +749,7 @@ function SignInPanel({
               disabled={locked}
               onClick={onAsk}
             >
-              Disconnect
+              {t("mcp.signIn.disconnect")}
             </Button>
           )}
         </div>
@@ -777,15 +763,15 @@ function SignInPanel({
             disabled={locked}
             onClick={onAsk}
           >
-            Disconnect
+            {t("mcp.signIn.disconnect")}
           </Button>
         </div>
       ) : null}
       {asking ? (
         <Confirm
-          question={`Disconnect ${name}?`}
-          confirm="Disconnect"
-          keep="Keep"
+          question={t("mcp.signIn.disconnect.question", { name })}
+          confirm={t("mcp.signIn.disconnect")}
+          keep={t("mcp.keep")}
           destructive
           busy={busy || locked}
           onConfirm={onDisconnect}
@@ -916,9 +902,9 @@ function ServerRow({
   const canSignIn = server.nodeId === undefined;
   const signingIn = detail === "signin";
   const waiting = signIn?.pending === true || link !== undefined;
-  const { state, problem } = canSignIn
+  const { state, signedIn, problem } = canSignIn
     ? signInSummary(signIn, waiting)
-    : { state: null, problem: trouble };
+    : { state: null, signedIn: false, problem: trouble };
 
   // What was typed ends with the sign-in it was typed in, but not when a
   // turned phone changes the kind of dialog.
@@ -989,12 +975,13 @@ function ServerRow({
   };
 
   let status = "";
-  if (saving) status = "Saving…";
-  else if (saved === "assign") status = "Saved.";
+  if (saving) status = t("mcp.saving");
+  else if (saved === "assign") status = t("mcp.saved");
 
-  let rowStatus = state;
-  if (removing) rowStatus = "Removing…";
-  else if (saving || updating) rowStatus = "Saving…";
+  /** What is being done to it, which its row shows over the sign-in. */
+  let work: string | null = null;
+  if (removing) work = t("mcp.removing");
+  else if (saving || updating) work = t("mcp.saving");
 
   // Only an address without encryption still shows how it is reached.
   const place = target.replace(/^https:\/\//iu, "");
@@ -1002,7 +989,7 @@ function ServerRow({
   return (
     <div
       role="group"
-      aria-label={`Server ${name}`}
+      aria-label={t("mcp.serverOf", { name })}
       aria-busy={saving || updating || removing}
       className="flex flex-col"
     >
@@ -1012,8 +999,9 @@ function ServerRow({
         name={name}
         detail={`${caller} · ${target}`}
         shortDetail={canSignIn ? place : `${caller} · ${place}`}
-        access={access === null ? "All bots" : summary(access, bots)}
-        status={rowStatus}
+        access={access === null ? t("mcp.bots.all") : summary(access, bots)}
+        status={work ?? state}
+        signedIn={signedIn && work === null}
         warning={problem}
         onOpen={() => {
           showSection(
@@ -1033,7 +1021,7 @@ function ServerRow({
         {detail === null ? null : (
           <ConnectionDialog
             title={name}
-            description="MCP server"
+            description={t("mcp.server")}
             onClose={onClose}
             onEscape={question === null ? undefined : keep}
             returnFocus={returnFocus}
@@ -1042,8 +1030,8 @@ function ServerRow({
                 ref={menuButton}
                 actions={[
                   {
-                    label: "Remove",
-                    name: `Remove ${name}`,
+                    label: t("mcp.remove"),
+                    name: t("mcp.remove.of", { name }),
                     icon: Trash2,
                     disabled: locked || question === "remove",
                     onSelect: () => {
@@ -1124,8 +1112,8 @@ function ServerRow({
             ) : (
               <div className="flex flex-col gap-2">
                 <AccessFields
-                  selectLabel={`Access for ${name}`}
-                  listLabel={`Bots for ${name}`}
+                  selectLabel={t("mcp.access.of", { name })}
+                  listLabel={t("mcp.bots.of", { name })}
                   access={access}
                   bots={bots}
                   labels={labels}
@@ -1153,14 +1141,14 @@ function ServerRow({
             )}
             {removing ? (
               <p role="status" className="text-xs text-muted-foreground">
-                Removing…
+                {t("mcp.removing")}
               </p>
             ) : null}
             {question === "remove" ? (
               <Confirm
-                question={`Remove ${name}?`}
-                confirm="Remove server"
-                keep="Keep"
+                question={t("mcp.remove.question", { name })}
+                confirm={t("mcp.remove.confirm")}
+                keep={t("mcp.keep")}
                 destructive
                 busy={locked}
                 onConfirm={onRemove}
@@ -1249,7 +1237,7 @@ export function McpPage({
     () => new Map(),
   );
   const [saved, setSaved] = useState<{ id: string; step: Step } | null>(null);
-  const [failure, setFailure] = useState<{ id: string; text: string } | null>(
+  const [failure, setFailure] = useState<{ id: string; key: PlainKey } | null>(
     null,
   );
   const [note, setNote] = useState<string | null>(null);
@@ -1274,7 +1262,7 @@ export function McpPage({
   );
 
   const labels = useMemo(() => botLabels(bots), [bots]);
-  const nodeNames = useMemo(() => displayLabels(nodes, nodeLabel), [nodes]);
+  const nodeNames = displayLabels(nodes, nodeLabel);
 
   const full = servers !== null && servers.length >= api.MAX_SERVERS;
   const canAdd = openId === "new" && servers !== null && (adding || !full);
@@ -1436,7 +1424,7 @@ export function McpPage({
       (error: unknown) => {
         oauthWorking.current = false;
         setSignInPending(null);
-        setFailure({ id: server.id, text: signInFailureText(step, error) });
+        setFailure({ id: server.id, key: signInFailureKey(step, error) });
         loadOauth();
       },
     );
@@ -1478,7 +1466,7 @@ export function McpPage({
         () => api.startAppSignIn(engineKey, server.id, clientId, scope),
         () => {
           patchSignIn(server.id, { pending: true, outcome: null });
-          setNote(`Sign in to ${server.name} in your web browser.`);
+          setNote(t("mcp.note.signInApp", { name: server.name }));
         },
       );
       return;
@@ -1489,7 +1477,9 @@ export function McpPage({
       () => api.startSignIn(engineKey, server.id, clientId, scope),
       (link) => {
         setLinks((current) => new Map(current).set(server.id, link));
-        setNote(`Continue to ${link.host} to sign in to ${server.name}.`);
+        setNote(
+          t("mcp.note.signInPage", { host: link.host, name: server.name }),
+        );
       },
     );
   };
@@ -1503,7 +1493,7 @@ export function McpPage({
         forgetLink(server.id);
         // Only the attempt ends; a sign-in that worked before still does.
         patchSignIn(server.id, { pending: false, outcome: null });
-        setNote(`Canceled the sign-in to ${server.name}.`);
+        setNote(t("mcp.note.canceled", { name: server.name }));
       },
     );
   };
@@ -1521,7 +1511,7 @@ export function McpPage({
           outcome: null,
         });
         answered(server.id);
-        setNote(`Disconnected ${server.name}.`);
+        setNote(t("mcp.note.disconnected", { name: server.name }));
       },
     );
   };
@@ -1574,7 +1564,7 @@ export function McpPage({
         if (unsaved.current.get(serverId) === access) {
           unsaved.current.delete(serverId);
         }
-        setFailure({ id: serverId, text: failureText("assign", error) });
+        setFailure({ id: serverId, key: failureKey("assign", error) });
         setEdits(new Map(unsaved.current));
         if (error instanceof api.RequestError && error.code === "invalid") {
           owed.current = true;
@@ -1599,7 +1589,7 @@ export function McpPage({
     step: Exclude<Step, "assign">,
     task: () => Promise<api.McpServer[]>,
     done: () => void,
-    explain: (error: unknown) => string = (error) => failureText(step, error),
+    explain: (error: unknown) => PlainKey = (error) => failureKey(step, error),
   ) => {
     if (working.current) return;
     begin(target, step);
@@ -1614,7 +1604,7 @@ export function McpPage({
         end();
       },
       (error: unknown) => {
-        setFailure({ id: target, text: explain(error) });
+        setFailure({ id: target, key: explain(error) });
         // It may be gone, or its name taken, on another device.
         if (step === "update" && error instanceof api.RequestError) {
           owed.current = true;
@@ -1638,11 +1628,11 @@ export function McpPage({
       () => {
         // Back may have left the form, and another may be open since.
         if (form === opening.current) close();
-        setNote(`Added ${name}.`);
+        setNote(t("mcp.note.added", { name }));
       },
       nodeId === undefined
         ? undefined
-        : (error) => nodeFailureText("add", error, typeof target !== "string"),
+        : (error) => nodeFailureKey("add", error, typeof target !== "string"),
     );
   };
 
@@ -1660,7 +1650,7 @@ export function McpPage({
       () => api.updateServer(engineKey, server, name, target, nodeId),
       () => {
         setSaved({ id: server.id, step: "update" });
-        setNote(`Saved ${name}.`);
+        setNote(t("mcp.note.saved", { name }));
         done();
         if (!moved) return;
         // Its sign-in was for the old address and ended with it.
@@ -1673,13 +1663,13 @@ export function McpPage({
         loadOauth();
       },
       (error) => {
-        if (!moved) return failureText("update", error);
+        if (!moved) return failureKey("update", error);
         if (nodeId !== undefined) {
-          return nodeFailureText("update", error, typeof target !== "string");
+          return nodeFailureKey("update", error, typeof target !== "string");
         }
         return error instanceof api.RequestError && error.code === "invalid"
-          ? ENDPOINT_REFUSED
-          : failureText("update", error);
+          ? "mcp.failed.endpoint"
+          : failureKey("update", error);
       },
     );
   };
@@ -1694,7 +1684,7 @@ export function McpPage({
         setEdits(new Map(unsaved.current));
         forgetLink(server.id);
         answered(server.id);
-        setNote(`Removed ${server.name}.`);
+        setNote(t("mcp.note.removed", { name: server.name }));
         const focusAdd = () => {
           addButton.current?.focus();
         };
@@ -1718,17 +1708,17 @@ export function McpPage({
   };
 
   const busy = pending !== null;
+  /** Why a server was not added. */
+  const addFailure = failure?.id === "" ? t(failure.key) : null;
 
   return (
     <SettingsSection
       id={MCP_TARGET}
-      title="MCP servers"
+      title={t("mcp.title")}
       busy={servers === null && !loadFailed}
       description={
         full ? (
-          <span id={limitId}>
-            {`All ${String(api.MAX_SERVERS)} servers are in use. Remove one to add another.`}
-          </span>
+          <span id={limitId}>{t("mcp.full", { max: api.MAX_SERVERS })}</span>
         ) : undefined
       }
       action={
@@ -1761,7 +1751,7 @@ export function McpPage({
               "
             >
               <Plus aria-hidden="true" className="size-4" />
-              Add server
+              {t("mcp.form.add")}
             </Button>
           </DialogTrigger>
           {adding && servers !== null ? (
@@ -1772,7 +1762,7 @@ export function McpPage({
               botId={botId}
               servers={servers}
               busy={busy}
-              failure={failure?.id === "" ? failure.text : null}
+              failure={addFailure}
               onAdd={add}
             />
           ) : null}
@@ -1781,22 +1771,22 @@ export function McpPage({
     >
       <Announcer note={note} />
       {/* Back can leave the dialog before the engine refuses its server. */}
-      <Problem>{!adding && failure?.id === "" ? failure.text : null}</Problem>
+      <Problem>{adding ? null : addFailure}</Problem>
       <SettingsGroup>
         {servers === null ? (
           loadFailed ? (
             <p className="px-3 py-2 text-sm text-muted-foreground">
-              Could not load the MCP servers.
+              {t("mcp.loadFailed")}
             </p>
           ) : (
-            <LoadingRows>Loading the MCP servers…</LoadingRows>
+            <LoadingRows>{t("mcp.loading")}</LoadingRows>
           )
         ) : servers.length === 0 ? (
           <p className="px-3 py-2 text-sm text-muted-foreground">
-            No MCP servers yet.
+            {t("mcp.empty")}
           </p>
         ) : (
-          <ul aria-label="Servers" className="flex flex-col">
+          <ul aria-label={t("mcp.list")} className="flex flex-col">
             {servers.map((server) => (
               <li key={server.id}>
                 <ServerRow
@@ -1806,8 +1796,8 @@ export function McpPage({
                   nodes={nodes}
                   caller={
                     server.nodeId === undefined
-                      ? "Engine"
-                      : (nodeNames.get(server.nodeId) ?? MISSING_NODE)
+                      ? t("mcp.engine")
+                      : (nodeNames.get(server.nodeId) ?? t("mcp.node.missing"))
                   }
                   trouble={troubleOf(server)}
                   access={
@@ -1828,7 +1818,7 @@ export function McpPage({
                   removing={
                     pending?.id === server.id && pending.step === "remove"
                   }
-                  failure={failure?.id === server.id ? failure.text : null}
+                  failure={failure?.id === server.id ? t(failure.key) : null}
                   oauth={oauth}
                   oauthFailed={oauthFailed}
                   signIn={oauth?.servers.get(server.id)}
@@ -1873,9 +1863,7 @@ export function McpPage({
       </SettingsGroup>
       {loadFailed ? (
         <Problem onRetry={load}>
-          {servers === null
-            ? "Check the connection to the engine."
-            : "Could not refresh the MCP servers."}
+          {t(servers === null ? "mcp.checkConnection" : "mcp.refreshFailed")}
         </Problem>
       ) : null}
     </SettingsSection>

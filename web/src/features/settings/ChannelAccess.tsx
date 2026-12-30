@@ -1,38 +1,48 @@
 import { CircleQuestionMark } from "lucide-react";
 import { useRef, useState, type KeyboardEvent } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { SettingsGroup, SettingsRow, SettingsSection, Switch } from "../../ui";
 import { Disclosure } from "../chat/Disclosure";
-import { ID_TEXTS, IdList, type IdText } from "./ChannelIds";
+import { idTexts, IdList, type IdText } from "./ChannelIds";
 import { RateRow, SwitchRow } from "./ChannelRows";
 import * as api from "./channels";
 import { Expander } from "./Expander";
 import { Confirm } from "./McpPage";
 
-const ID_HELP: Readonly<Record<"discord" | "slack", string>> = {
-  discord:
-    "Turn on Developer Mode in Discord's advanced settings, then right-click a channel, user, or role.",
-  slack:
-    "Channel: at the bottom of its details. Member: in the ⋮ menu of their profile.",
+const ID_HELP: Readonly<Record<"discord" | "slack", PlainKey>> = {
+  discord: "channelRules.access.ids.discord",
+  slack: "channelRules.access.ids.slack",
 };
 
-/** The words for the exceptions of a connection open to all. */
-function blockedText(text: IdText, title: string): IdText {
-  return { ...text, title, blocks: true };
-}
-
-const BLOCKED_TEXTS: typeof ID_TEXTS = {
+/** The titles for the exceptions of a connection open to all. */
+const BLOCKED_TITLES: Readonly<
+  Record<"discord" | "slack", Readonly<Record<api.IdKind, PlainKey>>>
+> = {
   discord: {
-    rooms: blockedText(ID_TEXTS.discord.rooms, "Blocked channel IDs"),
-    users: blockedText(ID_TEXTS.discord.users, "Blocked user IDs"),
-    roles: blockedText(ID_TEXTS.discord.roles, "Blocked role IDs"),
+    rooms: "channelRules.access.blockedChannelIds",
+    users: "channelRules.access.blockedUserIds",
+    roles: "channelRules.access.blockedRoleIds",
   },
   slack: {
-    rooms: blockedText(ID_TEXTS.slack.rooms, "Blocked channel IDs"),
-    users: blockedText(ID_TEXTS.slack.users, "Blocked member IDs"),
-    roles: ID_TEXTS.slack.roles,
+    rooms: "channelRules.access.blockedChannelIds",
+    users: "channelRules.access.blockedMemberIds",
+    // Slack has none; its list is never shown.
+    roles: "channelRules.access.blockedRoleIds",
   },
 };
+
+/** The words for one list: of those let in, or of the `blocked` ones. */
+function listText(
+  provider: "discord" | "slack",
+  kind: api.IdKind,
+  blocked: boolean,
+): IdText {
+  const text = idTexts(provider)[kind];
+  return blocked
+    ? { ...text, title: t(BLOCKED_TITLES[provider][kind]), blocks: true }
+    : text;
+}
 
 interface AccessProps {
   readonly provider: "discord" | "slack";
@@ -68,7 +78,7 @@ function RoomsGroup({ provider, config, onEdit }: AccessProps) {
   return (
     <SettingsGroup>
       <SettingsRow
-        label="All channels"
+        label={t("channelRules.allChannels")}
         control={
           <span
             ref={control}
@@ -77,7 +87,7 @@ function RoomsGroup({ provider, config, onEdit }: AccessProps) {
             className="flex"
           >
             <Switch
-              label="All channels"
+              label={t("channelRules.allChannels")}
               checked={config.all_rooms}
               onCheckedChange={(checked) => {
                 if (!checked && lost > 0) setAsking(!asked);
@@ -94,9 +104,9 @@ function RoomsGroup({ provider, config, onEdit }: AccessProps) {
           className="px-3 py-2"
         >
           <Confirm
-            question={`Use only listed channels? This removes the own rules of ${lost === 1 ? "1 channel" : `${String(lost)} channels`} not in the list.`}
-            confirm="Use the list"
-            keep="Keep all"
+            question={t("channelRules.access.onlyListed", { count: lost })}
+            confirm={t("channelRules.access.onlyListed.confirm")}
+            keep={t("channelRules.access.onlyListed.keep")}
             destructive
             busy={false}
             onConfirm={() => {
@@ -110,13 +120,13 @@ function RoomsGroup({ provider, config, onEdit }: AccessProps) {
       {config.all_rooms ? (
         <Expander
           key="blocked"
-          label="Blocked channels"
+          label={t("channelRules.access.blockedChannels")}
           value={blockedValue(config.blocked_rooms.length)}
         >
           <IdList
             provider={provider}
             kind="rooms"
-            text={BLOCKED_TEXTS[provider].rooms}
+            text={listText(provider, "rooms", true)}
             ids={config.blocked_rooms}
             onChange={(ids) => {
               onEdit(api.withRooms(config, { blocked_rooms: ids }));
@@ -128,7 +138,7 @@ function RoomsGroup({ provider, config, onEdit }: AccessProps) {
           key="listed"
           provider={provider}
           kind="rooms"
-          text={ID_TEXTS[provider].rooms}
+          text={listText(provider, "rooms", false)}
           ids={config.rooms}
           onChange={(rooms) => {
             onEdit(api.withRooms(config, { rooms }));
@@ -140,14 +150,13 @@ function RoomsGroup({ provider, config, onEdit }: AccessProps) {
 }
 
 function blockedValue(count: number): string {
-  return count === 0 ? "None" : String(count);
+  return count === 0 ? t("channelRules.none") : String(count);
 }
 
 /** Everyone but the blocked people and roles, or only the listed ones. */
 function PeopleGroup({ provider, config, onEdit }: AccessProps) {
   const { all_users: everyone, rules } = config;
   const discord = provider === "discord";
-  const texts = everyone ? BLOCKED_TEXTS[provider] : ID_TEXTS[provider];
   const users = everyone ? config.blocked_users : config.users;
   const roles = everyone ? config.blocked_roles : config.roles;
   const lists = (
@@ -155,7 +164,7 @@ function PeopleGroup({ provider, config, onEdit }: AccessProps) {
       <IdList
         provider={provider}
         kind="users"
-        text={texts.users}
+        text={listText(provider, "users", everyone)}
         ids={users}
         onChange={(ids) => {
           onEdit(everyone ? { blocked_users: ids } : { users: ids });
@@ -165,7 +174,7 @@ function PeopleGroup({ provider, config, onEdit }: AccessProps) {
         <IdList
           provider={provider}
           kind="roles"
-          text={texts.roles}
+          text={listText(provider, "roles", everyone)}
           ids={roles}
           onChange={(ids) => {
             onEdit(everyone ? { blocked_roles: ids } : { roles: ids });
@@ -176,14 +185,18 @@ function PeopleGroup({ provider, config, onEdit }: AccessProps) {
   );
   let direct: string | undefined;
   if (rules.dm && !everyone && users.length === 0) {
-    direct = discord ? "Add people by user ID first." : "Add people first.";
+    direct = t(
+      discord
+        ? "channelRules.direct.needsUsers"
+        : "channelRules.access.needsPeople",
+    );
   } else if (rules.dm && everyone && roles.length > 0) {
-    direct = "Blocked roles do not count here.";
+    direct = t("channelRules.access.rolesNoEffect");
   }
   return (
     <SettingsGroup>
       <SwitchRow
-        label="Everyone"
+        label={t("channelRules.access.everyone")}
         checked={everyone}
         disabled={false}
         onChange={(checked) => {
@@ -193,7 +206,7 @@ function PeopleGroup({ provider, config, onEdit }: AccessProps) {
       {everyone ? (
         <Expander
           key="blocked"
-          label="Blocked people"
+          label={t("channelRules.access.blockedPeople")}
           value={blockedValue(users.length + roles.length)}
         >
           {lists}
@@ -204,7 +217,7 @@ function PeopleGroup({ provider, config, onEdit }: AccessProps) {
         </div>
       )}
       <SwitchRow
-        label="Direct messages"
+        label={t("channelRules.direct")}
         description={direct}
         checked={rules.dm}
         disabled={false}
@@ -221,16 +234,16 @@ export function AccessSections(access: AccessProps) {
   const { provider, config, onEdit } = access;
   return (
     <>
-      <SettingsSection title="Channels">
+      <SettingsSection title={t("channelRules.access.channels")}>
         <RoomsGroup {...access} />
       </SettingsSection>
-      <SettingsSection title="People">
+      <SettingsSection title={t("channelRules.access.people")}>
         <PeopleGroup {...access} />
       </SettingsSection>
-      <SettingsSection title="Limits">
+      <SettingsSection title={t("channelRules.access.limits")}>
         <SettingsGroup>
           <RateRow
-            label="Per person"
+            label={t("channelRules.access.limits.person")}
             rate={config.user_rate}
             minutes={config.user_rate_minutes}
             start={5}
@@ -239,7 +252,7 @@ export function AccessSections(access: AccessProps) {
             }}
           />
           <RateRow
-            label="In total"
+            label={t("channelRules.access.limits.total")}
             rate={config.rate}
             minutes={config.rate_minutes}
             start={20}
@@ -255,10 +268,10 @@ export function AccessSections(access: AccessProps) {
               className="size-4 shrink-0"
             />
           }
-          summary="Where to find IDs"
-          title="Where to find IDs"
+          summary={t("channelRules.access.ids")}
+          title={t("channelRules.access.ids")}
         >
-          <p>{ID_HELP[provider]}</p>
+          <p>{t(ID_HELP[provider])}</p>
         </Disclosure>
       </SettingsSection>
     </>

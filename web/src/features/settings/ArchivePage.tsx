@@ -9,7 +9,7 @@ import {
   type MenuEvent,
 } from "../../ui";
 import type { Bot, ChatTree, TreeChange } from "../connection";
-import { botLabels } from "../labels";
+import { botLabels, shownTitle } from "../labels";
 import type { SharedThread } from "../people/threads";
 import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
 import { navigate } from "../shell/navigation";
@@ -70,7 +70,7 @@ function archivedIn(
     if (!chat.archived) continue;
     chats.push({
       key: `chat:${String(id)}`,
-      title,
+      title: shownTitle(title, t),
       detail: chatDetail(t, chat, names, folders),
       change: { op: "archive", kind: "chat", id, archived: false },
     });
@@ -144,7 +144,8 @@ export function ArchivePage({
       >
         {closed.length === 0
           ? null
-          : closed.map(({ id, title }) => {
+          : closed.map(({ id, title: stored }) => {
+              const title = shownTitle(stored, t);
               const view = () => {
                 navigate("workspace", `shared/${id}`);
               };

@@ -11,7 +11,7 @@ import {
 } from "../../ui";
 import type { Account } from "../ai/api";
 import type { AiView } from "../ai/ChatAi";
-import { CUSTOM_MODEL, type ModelOption, useFreshModels } from "../ai/models";
+import { CUSTOM_VALUE, type ModelOption, useFreshModels } from "../ai/models";
 import { PROVIDER_NAMES } from "../ai/names";
 import type { BotModel } from "../connection";
 import { MODEL } from "../connection/protocol";
@@ -113,7 +113,7 @@ export function useBotModelChoice(
     },
     pickModel(next) {
       if (choice === null) return;
-      if (next === CUSTOM_MODEL.value) {
+      if (next === CUSTOM_VALUE) {
         setChoice({ ...choice, model: "", modelName: null });
       } else {
         const option = models?.find((item) => item.id === next);
@@ -288,7 +288,7 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
       {choice === null ? null : (
         <SelectField
           label={t("bots.model.model")}
-          value={choice.modelName === null ? CUSTOM_MODEL.value : choice.model}
+          value={choice.modelName === null ? CUSTOM_VALUE : choice.model}
           disabled={accountProblem !== null}
           onRefresh={models === null ? null : value.refresh}
           hint={
@@ -307,7 +307,7 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
               value: option.id,
               label: option.label,
             })),
-            { value: CUSTOM_MODEL.value, label: t("bots.model.custom") },
+            { value: CUSTOM_VALUE, label: t("bots.model.custom") },
             ...(choice.modelName === null ||
             choice.model === "" ||
             listed.some((option) => option.id === choice.model)

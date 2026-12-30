@@ -1,5 +1,6 @@
 import { useId, useMemo, useRef, useState, type SubmitEvent } from "react";
 
+import { t } from "../../i18n";
 import { Badge, Button, SettingsSelect } from "../../ui";
 import { botLabels } from "../labels";
 import { CHAT } from "../settings/connect";
@@ -61,13 +62,13 @@ export function ConsentForm({
     >
       <div className="flex flex-col gap-3 rounded-xl bg-surface-sunken p-4">
         <Badge variant="warning" className="self-start">
-          Not verified
+          {t("connect.consent.unverified")}
         </Badge>
         <div className="flex min-w-0 flex-col gap-1">
           <p className="text-sm font-medium wrap-anywhere text-foreground">
             {app.local
-              ? "Returns to an app on this device"
-              : `Returns to ${app.callback.host}`}
+              ? t("connect.consent.returns.local")
+              : t("connect.consent.returns", { host: app.callback.host })}
           </p>
           <code className="font-mono text-xs break-all text-muted-foreground">
             {app.callback.href}
@@ -80,14 +81,18 @@ export function ConsentForm({
           htmlFor={botField}
           className="text-sm font-medium text-foreground"
         >
-          Bot to connect
+          {t("connect.consent.bot")}
         </label>
         <SettingsSelect
           ref={select}
           id={botField}
           value={botId ?? ""}
           options={[
-            { value: "", label: "Choose a bot", disabled: true },
+            {
+              value: "",
+              label: t("connect.consent.bot.choose"),
+              disabled: true,
+            },
             ...app.bots.map((bot) => ({
               value: bot.id,
               label: labels.get(bot.id) ?? bot.name,
@@ -103,11 +108,11 @@ export function ConsentForm({
         />
         {missing ? (
           <p id={botHint} role="alert" className="text-sm text-destructive">
-            Choose a bot first.
+            {t("connect.consent.bot.missing")}
           </p>
         ) : noBots ? (
           <p id={botHint} className="text-xs text-muted-foreground">
-            No bots yet. Create one, then start again from the app.
+            {t("connect.consent.bot.none")}
           </p>
         ) : null}
       </div>
@@ -120,7 +125,7 @@ export function ConsentForm({
             className="flex flex-col gap-1"
           >
             <p id={scopesLabel} className="text-sm font-medium text-foreground">
-              Let the app
+              {t("connect.consent.scopes")}
             </p>
             <ScopeChecks
               scopes={app.scopes}
@@ -131,7 +136,7 @@ export function ConsentForm({
           </div>
         )}
         <p className="text-xs text-muted-foreground">
-          The app can always read the bot&apos;s name.
+          {t("connect.consent.always")}
         </p>
       </div>
 
@@ -142,7 +147,7 @@ export function ConsentForm({
           </p>
         )}
         <p role="status" className="sr-only">
-          {sending ? "Sending your answer…" : ""}
+          {sending ? t("connect.consent.sending") : ""}
         </p>
         <div className="flex flex-wrap justify-end gap-2">
           <Button
@@ -152,10 +157,10 @@ export function ConsentForm({
               onDecide({ op: "deny" });
             }}
           >
-            Deny
+            {t("connect.consent.deny")}
           </Button>
           <Button type="submit" disabled={sending || noBots}>
-            Allow access
+            {t("connect.consent.allow")}
           </Button>
         </div>
       </div>

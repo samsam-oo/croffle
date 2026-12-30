@@ -8,6 +8,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { setLocale } from "../../i18n";
 import type { NotificationAlert } from "../../liveNotifications";
 import type { Question } from "../chat/asking/types";
 import type { Engine } from "../connection";
@@ -152,6 +153,28 @@ describe("what an alert says", () => {
     expect(screen.getByRole("button", { name: /^Open chat/ })).toContainElement(
       status,
     );
+  });
+
+  it("takes the type off a title in either language, whichever the app has", async () => {
+    const question = { ...QUESTION, title: "Weekly · Scout · 답변 필요" };
+    const view = render(banner(question));
+    const shows = (text: string) => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        `${text} ${QUESTION.body}`,
+      );
+    };
+    shows("Answer needed Weekly · Scout");
+    try {
+      await act(() => setLocale("ko"));
+      shows("답변 필요 Weekly · Scout");
+      view.rerender(banner(QUESTION));
+      shows("답변 필요 Weekly · Scout");
+      // Without a text to show, the engine repeats the type.
+      view.rerender(banner({ ...question, body: "답변 필요" }));
+      expect(screen.getAllByText("답변 필요")).toHaveLength(1);
+    } finally {
+      await act(() => setLocale("en"));
+    }
   });
 
   it("opens the Inbox without treating a social alert as a question", async () => {

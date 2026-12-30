@@ -1,3 +1,98 @@
 import type { Area } from "../messages";
 
-export default {} as const satisfies Area<"notifications">;
+export default {
+  "notifications.title": "Notifications",
+  "notifications.notify": "Notify this device",
+  "notifications.checking": "Checking",
+  "notifications.unknown": "Not known right now.",
+  "notifications.offline": "Connect to the engine to see this.",
+  "notifications.turnOff": "Turn off",
+  "notifications.noGateway": "This engine has no notification gateway.",
+  "notifications.notSetUp": "Not set up",
+  "notifications.tabOnly": "Only while this tab is open.",
+  "notifications.turningOn": "Turning on…",
+  "notifications.turningOff": "Turning off…",
+  "notifications.offlineOn": "Connect to the engine to turn this on.",
+
+  "notifications.check.web":
+    "Could not check Web Push. Make sure the engine is reachable over HTTPS.",
+  "notifications.check.app":
+    "Could not check the notifications of this device.",
+  "notifications.renew":
+    "Notifications may not arrive: this device could not register again.",
+  "notifications.delivery.windows":
+    "Windows could not show an alert. Allow Croffle in Settings → System → Notifications.",
+  "notifications.delivery.mac":
+    "This Mac could not show an alert. Check notifications in System Settings.",
+  "notifications.on.android":
+    "Could not turn on notifications. Check your connection and Google Play services.",
+  "notifications.on.web":
+    "Could not turn on Web Push. Check site permissions. Safari also needs CROFFLE_WEB_PUSH_SUBJECT.",
+  "notifications.on.app": "Could not turn on notifications.",
+  "notifications.off": "Could not turn off notifications.",
+  "notifications.leave":
+    "Notifications are off, but the notification gateway could not be told yet.",
+  "notifications.denied.windows":
+    "Allow Croffle in Windows Settings → System → Notifications.",
+  "notifications.denied.web":
+    "Allow notifications for this site in your browser settings.",
+  "notifications.denied.android":
+    "Allow notifications in Android Settings → Apps → Croffle → Notifications.",
+  "notifications.denied.mac":
+    "Allow Croffle in System Settings → Notifications.",
+  "notifications.denied.ios":
+    "Allow notifications for Croffle in the Settings app.",
+  "notifications.mismatch":
+    "This app does not work with this engine's notification gateway.",
+  "notifications.unsupported.web":
+    "This browser has no Web Push. On iPhone, add Croffle to your Home Screen.",
+  "notifications.unsupported.app": "This app does not support notifications.",
+  "notifications.unsupported.version":
+    "This version of the app cannot get notifications. Update it.",
+
+  "notifications.kind.answer": "Answer needed",
+  "notifications.kind.approval": "Approval needed",
+  "notifications.kind.scheduled": "Scheduled",
+  "notifications.kind.reply": "New reply",
+  "notifications.kind.inbox": "Inbox",
+  "notifications.openChat": "Open chat",
+  "notifications.openInbox": "Open Inbox",
+  "notifications.openChannelApprovals": "Open channel approvals",
+  "notifications.dismiss": "Dismiss",
+  "notifications.quickActions": "Quick actions",
+  "notifications.reply": "Reply",
+  "notifications.replyTo": "Reply to {name}",
+  "notifications.answer": "Answer",
+  "notifications.yourAnswer": "Your answer",
+  "notifications.yes": "Yes",
+  "notifications.no": "No",
+  "notifications.choose": "Choose an answer",
+  "notifications.choices": "Choices",
+  "notifications.review": "Review",
+  "notifications.openInChat": "Open in chat",
+  "notifications.send": "Send",
+
+  "notifications.failed.reply": "Reply not sent",
+  "notifications.failed.answer": "Answer not sent",
+  "notifications.problem.notSent":
+    "Not sent. Check the connection and try again.",
+  "notifications.problem.oldPairing":
+    "This notification is from an earlier connection. Nothing was sent.",
+  "notifications.problem.needsChat": "Open the chat to answer this question.",
+  "notifications.problem.noAnswer": "Write an answer.",
+  "notifications.problem.oneLine": "Write your answer on one line.",
+  "notifications.problem.noMessage": "Write a message.",
+  "notifications.problem.nul": "Remove the NUL character (U+0000) to send.",
+  "notifications.problem.tooLong": "Too long: {size} of {max} bytes.",
+  "notifications.problem.command": "Open the chat to send a command.",
+  "notifications.problem.choices": "Could not load the choices. Try again.",
+  "notifications.problem.review": "Open Croffle to review this request.",
+  "notifications.problem.unreadable":
+    "It could not be read. Open the chat and send it again.",
+  "notifications.problem.openChat": "Open the chat and try again.",
+  "notifications.problem.unknown": "Something went wrong. Try again.",
+  "notifications.problem.replyLate":
+    "Not sent. The engine did not answer in time.",
+  "notifications.problem.answerLate":
+    "No answer in time. Check the chat before you try again.",
+} as const satisfies Area<"notifications">;

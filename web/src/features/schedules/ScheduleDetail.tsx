@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Badge, Button } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { replyErrorMessage } from "../chat/text";
@@ -29,42 +30,41 @@ import {
   botName,
   chatOf,
   homeName,
-  OFFLINE,
   RunsIn,
   type Places,
 } from "./ScheduleParts";
 import { fullTime, ruleWords } from "./words";
 
 const OUTCOMES = {
-  running: { label: "Running", variant: "working" },
-  waiting: { label: "Waiting for approval", variant: "warning" },
-  done: { label: "Done", variant: "success" },
-  failed: { label: "Failed", variant: "destructive" },
-  stopped: { label: "Stopped", variant: "secondary" },
+  running: { label: "schedules.outcome.running", variant: "working" },
+  waiting: { label: "schedules.outcome.waiting", variant: "warning" },
+  done: { label: "schedules.outcome.done", variant: "success" },
+  failed: { label: "schedules.outcome.failed", variant: "destructive" },
+  stopped: { label: "schedules.outcome.stopped", variant: "secondary" },
 } as const;
 
 type Step = "pause" | "resume" | "run" | "place" | "delete";
 
-const FAILURES: Readonly<Record<Step, string>> = {
-  pause: "Could not pause the schedule. Try again.",
-  resume: "Could not resume the schedule. Try again.",
-  run: "Could not start a run. Try again.",
-  place: "Could not change where it runs. Try again.",
-  delete: "Could not delete the schedule. Try again.",
+const FAILURES: Readonly<Record<Step, PlainKey>> = {
+  pause: "schedules.problem.pause",
+  resume: "schedules.problem.resume",
+  run: "schedules.problem.run",
+  place: "schedules.problem.place",
+  delete: "schedules.problem.delete",
 };
 
-function problemText(step: Step, error: unknown): string {
+function problemOf(step: Step, error: unknown): PlainKey {
   switch (error instanceof RequestError ? error.code : "") {
     case "conflict":
       return step === "resume"
-        ? "Its time has passed. Edit it to choose another, or run it now."
-        : "The schedule was changed elsewhere. Try again.";
+        ? "schedules.problem.past"
+        : "schedules.problem.changed";
     case "limited":
-      return "Too many requests. Wait a moment and try again.";
+      return "schedules.problem.limited";
     case "forbidden":
-      return "Its chat does not allow that.";
+      return "schedules.problem.chat";
     case "unauthorized":
-      return "This device can no longer change schedules.";
+      return "schedules.problem.access";
     default:
       return FAILURES[step];
   }
@@ -100,7 +100,7 @@ function RunRow({
     run.outcome === "failed"
       ? replyErrorMessage(run.fault)
       : run.manual
-        ? "Started with Run now"
+        ? t("schedules.runs.manual")
         : null;
   const content = (
     <>
@@ -113,7 +113,7 @@ function RunRow({
         )}
       </span>
       <Badge variant={variant} dot>
-        {label}
+        {t(label)}
       </Badge>
     </>
   );
@@ -182,10 +182,12 @@ function RecentRuns({
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-1">
       <h3 id={headingId} className="text-sm font-medium">
-        Recent runs
+        {t("schedules.runs")}
       </h3>
       {shown.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No runs yet.</p>
+        <p className="text-sm text-muted-foreground">
+          {t("schedules.runs.empty")}
+        </p>
       ) : (
         <ul className="-mx-3 flex flex-col">
           {shown.map((run) => (
@@ -209,7 +211,7 @@ function RecentRuns({
           setAttempt((count) => count + 1);
         }}
       >
-        {failed ? "Could not load the recent runs." : null}
+        {failed ? t("schedules.runs.failed") : null}
       </Problem>
     </section>
   );
@@ -253,15 +255,15 @@ export function ScheduleDetail({
   const [step, setStep] = useState<Step | null>(null);
   /** The choice of where it runs, shown while it is being saved. */
   const [placing, setPlacing] = useState<boolean | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
   const { id, bot_id, kind, new_chat, paused, session_id, text } = schedule;
   const name = botName(places, bot_id);
   const home = homeName(schedule, places);
   const outcome = schedule.last_run?.outcome;
   const running = schedule.requested
-    ? "Starting…"
+    ? t("schedules.run.starting")
     : outcome === "running" || outcome === "waiting"
-      ? "Running…"
+      ? t("schedules.run.running")
       : null;
 
   // Pause and Resume take each other's place, and the focus with it.
@@ -283,7 +285,7 @@ export function ScheduleDetail({
     setProblem(null);
     task()
       .then(done, (error: unknown) => {
-        setProblem(problemText(next, error));
+        setProblem(problemOf(next, error));
         onReload();
       })
       .finally(() => {
@@ -303,7 +305,7 @@ export function ScheduleDetail({
       <Button
         variant="outline"
         size="sm"
-        aria-label={`Open chat ${home}`}
+        aria-label={t("schedules.place.open", { chat: home })}
         className="max-w-full min-w-0 shrink"
         onClick={() => {
           onOpenChat(session_id);
@@ -336,13 +338,15 @@ export function ScheduleDetail({
       ) : (
         <Pause aria-hidden="true" className="size-4" />
       )}
-      {paused ? "Resume" : "Pause"}
+      {paused ? t("schedules.resume") : t("schedules.pause")}
     </Button>
   );
   return (
     <ConnectionDialog
-      title={kind === "prompt" ? "Scheduled prompt" : "Reminder"}
-      description="Schedule"
+      title={
+        kind === "prompt" ? t("schedules.prompt") : t("schedules.reminder")
+      }
+      description={t("schedules.schedule")}
       onClose={onClose}
       onEscape={asking ? keep : undefined}
       returnFocus={returnFocus}
@@ -351,8 +355,8 @@ export function ScheduleDetail({
           ref={menu}
           actions={[
             {
-              label: "Delete",
-              name: "Delete schedule",
+              label: t("schedules.delete"),
+              name: t("schedules.delete.confirm"),
               icon: Trash2,
               disabled: !online,
               onSelect: () => {
@@ -365,9 +369,9 @@ export function ScheduleDetail({
     >
       {asking ? (
         <Confirm
-          question="Delete this schedule?"
-          confirm="Delete schedule"
-          keep="Keep"
+          question={t("schedules.delete.question")}
+          confirm={t("schedules.delete.confirm")}
+          keep={t("schedules.delete.keep")}
           destructive
           busy={!online || step === "delete"}
           onConfirm={() => {
@@ -384,17 +388,17 @@ export function ScheduleDetail({
         </div>
       </div>
       <dl className="flex flex-col gap-2 rounded-lg bg-surface p-3 text-base">
-        <Fact label="When">{ruleWords(schedule)}</Fact>
-        <Fact label="Time zone">{schedule.zone}</Fact>
-        <Fact label="Next run">
+        <Fact label={t("schedules.when")}>{ruleWords(schedule)}</Fact>
+        <Fact label={t("schedules.zone")}>{schedule.zone}</Fact>
+        <Fact label={t("schedules.next")}>
           {paused ? (
-            <Badge variant="secondary">Paused</Badge>
+            <Badge variant="secondary">{t("schedules.paused")}</Badge>
           ) : (
             fullTime(schedule.due_at_ms, now)
           )}
         </Fact>
         {kind === "reminder" || schedule.channel !== null ? (
-          <Fact label="Runs in">{place}</Fact>
+          <Fact label={t("schedules.place")}>{place}</Fact>
         ) : null}
       </dl>
       <div className="flex flex-wrap gap-2">
@@ -411,7 +415,7 @@ export function ScheduleDetail({
             act("run", () => actOnSchedule(engineKey, id, "run"), onChanged);
           }}
         >
-          {running ?? "Run now"}
+          {running ?? t("schedules.run")}
         </Button>
         {paused ? null : pause}
         <Button
@@ -421,13 +425,13 @@ export function ScheduleDetail({
           onClick={onEdit}
         >
           <Pencil aria-hidden="true" className="size-4" />
-          Edit
+          {t("schedules.edit")}
         </Button>
       </div>
-      <Problem>{problem}</Problem>
+      <Problem>{problem === null ? null : t(problem)}</Problem>
       {online ? null : (
         <p role="status" className="text-sm text-muted-foreground">
-          {OFFLINE}
+          {t("schedules.offline")}
         </p>
       )}
       {kind === "prompt" && schedule.channel === null ? (

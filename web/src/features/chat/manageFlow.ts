@@ -21,7 +21,7 @@ import {
   type Json,
 } from "../connection/http";
 import { INVITE_LIFETIME_MS } from "../screen/invite";
-import { PROVIDERS, type Provider } from "../settings/channels";
+import { KINDS, type Provider } from "../settings/channels";
 import { signInPage } from "../settings/integrations";
 import { cancelSignIn, getServers, getSignIns, webUrl } from "../settings/mcp";
 import { nativeMcp, startNativeMcp } from "../settings/nativeMcp";
@@ -147,9 +147,7 @@ function review(value: Json, op: ManageOp): Review {
   let provider: Provider | null = null;
   if (needed.includes("token")) {
     const named = record(record(body ?? null)["config"] ?? null)["provider"];
-    provider =
-      (Object.keys(PROVIDERS) as Provider[]).find((known) => known === named) ??
-      null;
+    provider = KINDS.find((known) => known === named) ?? null;
     if (provider === null) {
       throw invalid();
     }

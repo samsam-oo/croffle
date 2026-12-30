@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 
+import { useT } from "../../i18n";
 import { Button, Card } from "../../ui";
 import type { NotificationOpen } from "./notificationOpen";
 
@@ -12,6 +13,7 @@ export function NotificationFailureCard({
   dismiss,
   openFailed,
 }: NotificationOpen) {
+  const t = useT();
   if (failure === null) return null;
   return (
     <div
@@ -31,19 +33,23 @@ export function NotificationFailureCard({
       >
         <div role="alert" className="flex flex-col gap-1 text-sm">
           <p className="font-medium text-foreground">
-            {failure.kind === "reply" ? "Reply not sent" : "Answer not sent"}
+            {t(
+              failure.kind === "reply"
+                ? "notifications.failed.reply"
+                : "notifications.failed.answer",
+            )}
           </p>
           <p className="wrap-anywhere text-muted-foreground">
-            {failure.message}
+            {failure.problem.text()}
           </p>
         </div>
         <Button variant="secondary" size="sm" onClick={openFailed}>
-          Open chat
+          {t("notifications.openChat")}
         </Button>
         <Button
           variant="ghost"
           size="icon"
-          aria-label="Dismiss"
+          aria-label={t("notifications.dismiss")}
           className="
             absolute top-2 right-2
             pointer-coarse:top-0 pointer-coarse:right-0

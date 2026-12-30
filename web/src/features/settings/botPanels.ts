@@ -2,6 +2,7 @@
  * The parts of a bot's settings page that have an address of their own, such
  * as `/settings/bot-settings/7/approvals`.
  */
+import type { PlainKey } from "../../i18n";
 
 /** The DOM IDs Settings search and these addresses jump to. */
 export const MODEL_ORDER_ID = "order";
@@ -40,13 +41,17 @@ export type BotTab = "general" | "access" | "channels" | "apps";
  */
 export const BOT_TABS: readonly {
   readonly id: BotTab;
-  readonly label: string;
+  readonly title: PlainKey;
   readonly item: string | null;
 }[] = [
-  { id: "general", label: "General", item: null },
-  { id: "access", label: "Access", item: APPROVALS_ID },
-  { id: "channels", label: "Channels", item: CHANNEL_PERMISSIONS_ID },
-  { id: "apps", label: "Apps", item: CONNECTED_APPS_ID },
+  { id: "general", title: "settings.page.general", item: null },
+  { id: "access", title: "settings.bot.access", item: APPROVALS_ID },
+  {
+    id: "channels",
+    title: "settings.page.channels",
+    item: CHANNEL_PERMISSIONS_ID,
+  },
+  { id: "apps", title: "settings.item.apps", item: CONNECTED_APPS_ID },
 ];
 
 /** The tab that shows the part with the DOM ID `itemId`, if any is named. */

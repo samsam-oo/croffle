@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { Button, SettingsGroup, SettingsRow, SettingsSection } from "../../ui";
 import * as api from "./integrations";
 import { useIntegrations } from "./useIntegrations";
@@ -20,20 +21,20 @@ export function BotIntegrations({
   const { state, failure, load } = useIntegrations(engineKey, revision);
   if (state === null) {
     return failure === null || failure === "not_found" ? null : (
-      <SettingsSection title="Connected accounts">
+      <SettingsSection title={t("connect.accounts")}>
         <SettingsGroup>
           <SettingsRow
-            label="Could not load the connected accounts."
+            label={t("connect.accounts.failed")}
             control={
               <Button
                 size="sm"
                 variant="secondary"
-                aria-label="Retry loading the connected accounts"
+                aria-label={t("connect.accounts.retry")}
                 onClick={() => {
                   void load();
                 }}
               >
-                Retry
+                {t("connect.retry")}
               </Button>
             }
           />
@@ -52,16 +53,16 @@ export function BotIntegrations({
   const profiles = new Map(
     state.profiles.map((profile) => [
       profile.id,
-      `via ${api.profileLabel(profile)}`,
+      t("connect.accounts.via", { profile: api.profileLabel(profile) }),
     ]),
   );
   return (
-    <SettingsSection title="Connected accounts">
+    <SettingsSection title={t("connect.accounts")}>
       <SettingsGroup>
         {own.length === 0 ? (
-          <SettingsRow label="No accounts for this bot." control={null} />
+          <SettingsRow label={t("connect.accounts.none")} control={null} />
         ) : (
-          <ul aria-label="Connected accounts" className="flex flex-col">
+          <ul aria-label={t("connect.accounts")} className="flex flex-col">
             {own.map((account) => (
               <li key={account.id}>
                 <SettingsRow
@@ -76,8 +77,8 @@ export function BotIntegrations({
                     account.status === "reconnect" ? (
                       <span className="text-sm text-warning">
                         {account.imported === true
-                          ? "Repair needed in Composio"
-                          : "Reconnect needed"}
+                          ? t("connect.accounts.repair")
+                          : t("connect.accounts.reconnect")}
                       </span>
                     ) : null
                   }

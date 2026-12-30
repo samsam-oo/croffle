@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { Bot, ModelOverride } from "../connection";
 import { selectionFeedback } from "../../haptics";
+import { t } from "../../i18n";
 import {
   getModels,
   type Account,
@@ -15,9 +16,6 @@ import { ChatAccountPicker } from "./ChatAccountPicker";
 import { EffortPicker } from "./EffortPicker";
 import { FastToggle } from "./FastToggle";
 import { effortOptions, supportsFast, type ModelOption } from "./models";
-
-/** What a choice other than the saved one is told to be. */
-const CHAT_ONLY = "This chat only";
 
 /**
  * What one chat picked instead of the bot's saved choice. Without `model`
@@ -161,7 +159,7 @@ export async function pickFor(
   const base =
     state === null || choice === undefined ? null : chatBase(state, choice);
   if (state === null || base === null) {
-    throw new Error("No signed-in account answers that bot.");
+    throw new Error(t("ai.pick.noAccount"));
   }
   const account =
     accountId === undefined
@@ -170,7 +168,7 @@ export async function pickFor(
           (entry) => entry.id === accountId && entry.status === "signed_in",
         );
   if (account === undefined) {
-    throw new Error("That AI account is not signed in.");
+    throw new Error(t("ai.pick.signedOut"));
   }
   const named = model !== undefined && model !== "";
   const leveled = effort !== undefined && effort !== "";
@@ -179,17 +177,17 @@ export async function pickFor(
       limitMs: PICK_LIMIT_MS,
     }).catch((): readonly ModelOption[] => []);
     if (models.length === 0) {
-      throw new Error("The models of that AI account are unavailable now.");
+      throw new Error(t("ai.pick.noModels"));
     }
     if (named && !models.some((option) => option.id === model)) {
-      throw new Error("That AI account does not offer this model.");
+      throw new Error(t("ai.pick.model"));
     }
     const used = model ?? base.step.model;
     if (leveled && !effortOptions(models, used).includes(effort)) {
-      throw new Error("That model does not offer this effort.");
+      throw new Error(t("ai.pick.effort"));
     }
     if (fast === true && !supportsFast(models, used)) {
-      throw new Error("That model has no Fast mode.");
+      throw new Error(t("ai.pick.fast"));
     }
   }
   return compose(
@@ -527,7 +525,7 @@ export function ChatModelPicker({
         visible={visible}
       />
       <EffortPicker
-        label="Effort for this chat"
+        label={t("ai.chat.effort")}
         models={models}
         model={resolved.model}
         value={resolved.effort}
@@ -540,7 +538,7 @@ export function ChatModelPicker({
       />
       {supportsFast(models, resolved.model) ? (
         <FastToggle
-          label="Fast mode for this chat"
+          label={t("ai.chat.fast")}
           pressed={resolved.fast ?? resolved.savedFast}
           onChange={(next) => {
             selectionFeedback();
@@ -552,7 +550,7 @@ export function ChatModelPicker({
       {/* Announced, never shown: text appearing here would push the
           line apart. The changed controls' own look marks it instead. */}
       <span role="status" className="sr-only">
-        {shown === null ? "" : CHAT_ONLY}
+        {shown === null ? "" : t("ai.chat.only")}
       </span>
     </div>
   );

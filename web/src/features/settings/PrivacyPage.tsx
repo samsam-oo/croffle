@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useT } from "../../i18n";
 import { SettingsGroup, SettingsRow, SettingsSection, Switch } from "../../ui";
 import { Problem } from "./Problem";
 import type { Telemetry } from "./useTelemetry";
@@ -9,6 +10,7 @@ import type { Telemetry } from "./useTelemetry";
  * a failed save can be sent again from here.
  */
 export function PrivacyPage({ telemetry }: { readonly telemetry: Telemetry }) {
+  const t = useT();
   const { state, stale } = telemetry;
   /** Only a choice the engine confirmed shows as on or can be changed. */
   const known = state !== null && stale === undefined;
@@ -17,13 +19,13 @@ export function PrivacyPage({ telemetry }: { readonly telemetry: Telemetry }) {
 
   let description: string | undefined;
   if (state === null) {
-    description = "Not available from this engine.";
+    description = t("settings.privacy.unavailable");
   } else if (stale === "offline") {
-    description = "Connect to the engine to change this.";
+    description = t("settings.offline");
   } else if (stale === "failed") {
-    description = "Could not check the current choice.";
+    description = t("settings.privacy.unchecked");
   } else if (!state.configured) {
-    description = "This engine has no report endpoint.";
+    description = t("settings.privacy.noEndpoint");
   }
   const choose = (enabled: boolean) => {
     setAttempt(enabled);
@@ -31,15 +33,15 @@ export function PrivacyPage({ telemetry }: { readonly telemetry: Telemetry }) {
   };
 
   return (
-    <SettingsSection title="Privacy">
+    <SettingsSection title={t("settings.privacy")}>
       <SettingsGroup>
         <SettingsRow
           id="reports"
-          label="Usage and crash reports"
+          label={t("settings.item.reports")}
           description={description}
           control={
             <Switch
-              label="Send usage and crash reports"
+              label={t("settings.privacy.send")}
               checked={known && state.asked && state.enabled}
               disabled={!known || telemetry.saving}
               onCheckedChange={choose}
@@ -56,7 +58,7 @@ export function PrivacyPage({ telemetry }: { readonly telemetry: Telemetry }) {
               }
         }
       >
-        {telemetry.failed ? "Could not save the choice." : null}
+        {telemetry.failed ? t("settings.privacy.saveFailed") : null}
       </Problem>
     </SettingsSection>
   );

@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   SettingsJumpContext,
@@ -40,12 +41,12 @@ import { Permissions } from "./Permissions";
 import type { Policy, PolicySnapshot } from "./policyAutosave";
 import { usePolicies } from "./usePolicies";
 
-const STATUS: Readonly<Record<SaveState["kind"], string>> = {
-  idle: "",
-  saving: "Saving…",
-  saved: "Saved.",
-  replaced: "Changed on another device.",
-  failed: "",
+const STATUS: Readonly<Record<SaveState["kind"], PlainKey | null>> = {
+  idle: null,
+  saving: "ai.policy.saving",
+  saved: "ai.policy.saved",
+  replaced: "ai.policy.replaced",
+  failed: null,
 };
 
 /** Whether the bot's newest change to a policy was not saved. */
@@ -104,7 +105,7 @@ function ProfileEntry({ botId }: { readonly botId: number }) {
     <SettingsSection>
       <SettingsGroup>
         <SettingsRow
-          label="Profile"
+          label={t("ai.bot.profile")}
           control={
             <Button
               size="sm"
@@ -115,7 +116,7 @@ function ProfileEntry({ botId }: { readonly botId: number }) {
                 profiles.show(botId);
               }}
             >
-              Open profile
+              {t("ai.bot.profile.open")}
             </Button>
           }
         />
@@ -154,13 +155,13 @@ function ModelOrder({
     <SettingsSection
       id={MODEL_ORDER_ID}
       href={botPanelHref(botId, MODEL_ORDER_ID)}
-      title="Model order"
+      title={t("ai.order")}
       busy={state === null && !failed}
       description={
         problem !== null ? (
           <span role="alert">{problem}</span>
         ) : value?.steps[0]?.provider === null ? (
-          "Choose an account to connect this bot."
+          t("ai.order.unbound")
         ) : undefined
       }
     >
@@ -176,17 +177,10 @@ function ModelOrder({
       ) : (
         <SettingsGroup>
           {state !== null ? (
-            <SettingsRow
-              label="This bot's AI choice is not available yet."
-              control={null}
-            />
+            <SettingsRow label={t("ai.order.missing")} control={null} />
           ) : failed ? (
             <SettingsRow
-              label={
-                <span role="alert">
-                  AI settings are not available right now.
-                </span>
-              }
+              label={<span role="alert">{t("ai.unavailable")}</span>}
               control={
                 <Button
                   size="sm"
@@ -195,12 +189,12 @@ function ModelOrder({
                     void settings.load();
                   }}
                 >
-                  Retry
+                  {t("ai.policy.retry")}
                 </Button>
               }
             />
           ) : (
-            <SettingsRow label="Loading…" control={null} />
+            <SettingsRow label={t("common.loading")} control={null} />
           )}
         </SettingsGroup>
       )}
@@ -321,7 +315,7 @@ export function BotChoice({
           {
             botId: id,
             message: entry.state.message,
-            name: labels.get(id) ?? "Unknown bot",
+            name: labels.get(id) ?? t("ai.bot.unknown"),
           },
         ]
       : [],
@@ -332,16 +326,14 @@ export function BotChoice({
         <SettingsGroup>
           {failed && state !== null ? (
             <SettingsRow
-              label={
-                <span role="alert">Could not refresh the AI settings.</span>
-              }
+              label={<span role="alert">{t("ai.stale")}</span>}
               control={null}
             />
           ) : null}
           {failures.map((failure) => (
             <SettingsRow
               key={failure.botId}
-              label={<span role="alert">{failure.message}</span>}
+              label={<span role="alert">{t(failure.message)}</span>}
               description={
                 failure.botId === detailId ? undefined : failure.name
               }
@@ -351,14 +343,14 @@ export function BotChoice({
                   variant="secondary"
                   aria-label={
                     failure.botId === detailId
-                      ? "Retry"
-                      : `Retry ${failure.name}`
+                      ? t("ai.policy.retry")
+                      : t("ai.bot.retry", { bot: failure.name })
                   }
                   onClick={() => {
                     saver.retry(failure.botId);
                   }}
                 >
-                  Retry
+                  {t("ai.policy.retry")}
                 </Button>
               }
             />
@@ -370,17 +362,17 @@ export function BotChoice({
   if (bot === undefined) {
     return (
       <SettingsPage
-        title="Bot settings"
+        title={t("ai.bot.settings")}
         action={
           <span role="status" className="text-sm text-muted-foreground">
-            {saving ? STATUS.saving : ""}
+            {saving ? t("ai.policy.saving") : ""}
           </span>
         }
       >
         {notices}
         <SettingsSection>
           <SettingsGroup>
-            <SettingsRow label="No bots yet." control={null} />
+            <SettingsRow label={t("ai.bot.none")} control={null} />
           </SettingsGroup>
         </SettingsSection>
       </SettingsPage>
@@ -398,20 +390,23 @@ export function BotChoice({
     channels: channelsUnsaved,
     apps: false,
   };
-  const tabs = BOT_TABS.map(({ id, label }) => ({
+  const tabs = BOT_TABS.map(({ id, title }) => ({
     id,
-    label,
+    label: t(title),
     // The tab shown says it itself.
     unsaved: id !== tab && problems[id],
   }));
   const elsewhere = tabs.filter((entry) => entry.unsaved);
   let status = "";
   if (saving) {
-    status = STATUS.saving;
+    status = t("ai.policy.saving");
   } else if (elsewhere.length > 0) {
-    status = `Not saved: ${elsewhere.map(({ label }) => label).join(", ")}.`;
+    status = t("ai.bot.unsaved", {
+      tabs: elsewhere.map(({ label }) => label).join(", "),
+    });
   } else if (tab === "general") {
-    status = STATUS[edits.get(bot.id)?.state.kind ?? "idle"];
+    const key = STATUS[edits.get(bot.id)?.state.kind ?? "idle"];
+    status = key === null ? "" : t(key);
   }
   return (
     <SettingsPage
@@ -424,7 +419,7 @@ export function BotChoice({
       tabs={
         <ChannelTabs
           base={base}
-          label="Bot settings"
+          label={t("ai.bot.settings")}
           tabs={tabs}
           active={tab}
           onChange={choose}

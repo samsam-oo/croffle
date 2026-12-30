@@ -1,6 +1,7 @@
 import { XIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { listFormat, t, type PlainKey } from "../../i18n";
 import { Button, SettingsGroup, SettingsSection } from "../../ui";
 import { ContextRows, contextSummary } from "./ChannelContext";
 import { MemoryRows, sharingSummary } from "./ChannelMemory";
@@ -14,18 +15,12 @@ import {
   presetOf,
   PRESETS,
 } from "./channelPresets";
-import {
-  ChoiceRow,
-  numberChoices,
-  SwitchRow,
-  TextRow,
-  type Choices,
-} from "./ChannelRows";
+import { ChoiceRow, numberChoices, SwitchRow, TextRow } from "./ChannelRows";
 import {
   allowsRoom,
   isChat,
   MAX_IDS,
-  PROVIDERS,
+  providerName,
   readIds,
   type ChannelConfig,
   type Decision,
@@ -39,36 +34,39 @@ import { ChannelTester } from "./ChannelTester";
 import { Expander } from "./Expander";
 import { Problem } from "./Problem";
 
-const MATCH_MODES: Choices<MatchMode> = [
-  ["contains", "Contains a keyword"],
-  ["starts", "Starts with a keyword"],
-  ["exact", "Is exactly a keyword"],
-  ["regex", "Matches a regular expression"],
+/** The values a select offers, each with the key of its text. */
+type KeyedChoices<T> = readonly (readonly [T, PlainKey])[];
+
+const MATCH_MODES: KeyedChoices<MatchMode> = [
+  ["contains", "channelRules.keywords.match.contains"],
+  ["starts", "channelRules.keywords.match.starts"],
+  ["exact", "channelRules.keywords.match.exact"],
+  ["regex", "channelRules.keywords.match.regex"],
 ];
 
-const REPLY_PLACES: Choices<ReplyPlace> = [
-  ["same", "Where it was asked"],
-  ["thread", "In a thread"],
-  ["channel", "In the channel"],
+const REPLY_PLACES: KeyedChoices<ReplyPlace> = [
+  ["same", "channelRules.place.same"],
+  ["thread", "channelRules.place.thread"],
+  ["channel", "channelRules.place.channel"],
 ];
 
-const THREAD_MODES: Choices<ThreadMode> = [
-  ["mention", "Only mentions"],
-  ["after_mention", "Every message after a mention"],
-  ["after_reply", "Every message after any start"],
-  ["all", "Every message"],
-  ["never", "Never"],
+const THREAD_MODES: KeyedChoices<ThreadMode> = [
+  ["mention", "channelRules.threads.mention"],
+  ["after_mention", "channelRules.threads.afterMention"],
+  ["after_reply", "channelRules.threads.afterReply"],
+  ["all", "channelRules.threads.all"],
+  ["never", "channelRules.threads.never"],
 ];
 
 const FOLLOW_SECONDS = [0, 300, 900, 1800, 3600, 21_600, 86_400, 604_800];
 
 const STATUSES = [
-  ["processing", "Reaction while answering"],
-  ["completed", "Reaction when answered"],
-  ["failed", "Reaction when it failed"],
+  ["processing", "channelRules.reply.processing"],
+  ["completed", "channelRules.reply.completed"],
+  ["failed", "channelRules.reply.failed"],
 ] as const;
 
-const LIST = new Intl.ListFormat("en", { type: "conjunction" });
+const formatList = listFormat({ type: "conjunction" });
 
 interface EditorProps {
   readonly rules: Rules;
@@ -91,18 +89,18 @@ function MainGroup({ rules, provider, base, disabled, onChange }: ScopeProps) {
   return (
     <SettingsGroup>
       <SwitchRow
-        label="Answer automatically"
+        label={t("channelRules.answer")}
         description={
           picked.length === 0 ? (
             <span role="status" className="text-warning">
               {answers
-                ? "Nothing starts an answer yet. Pick a preset, trigger, or keyword."
-                : "Nothing is kept yet. Pick a preset, trigger, or keyword."}
+                ? t("channelRules.answer.nothing")
+                : t("channelRules.answer.nothingKept")}
             </span>
-          ) : answers ? (
-            `Answers ${LIST.format(picked)}.`
           ) : (
-            `Off. Keeps ${LIST.format(picked)} as context only.`
+            t(answers ? "channelRules.answer.on" : "channelRules.answer.off", {
+              list: formatList(picked),
+            })
           )
         }
         checked={answers}
@@ -112,10 +110,10 @@ function MainGroup({ rules, provider, base, disabled, onChange }: ScopeProps) {
         }}
       />
       <ChoiceRow
-        label="Preset"
+        label={t("channelRules.preset")}
         value={presetOf(rules)}
-        choices={PRESETS.map(({ id, label }) => [id, label] as const)}
-        unset="Custom"
+        choices={PRESETS.map(({ id, label }) => [id, t(label)] as const)}
+        unset={t("channelRules.preset.custom")}
         disabled={disabled}
         onChange={(id) => {
           const preset = PRESETS.find((entry) => entry.id === id);
@@ -124,9 +122,9 @@ function MainGroup({ rules, provider, base, disabled, onChange }: ScopeProps) {
       />
       {answers ? (
         <ChoiceRow
-          label="Where to answer"
+          label={t("channelRules.place")}
           value={rules.reply}
-          choices={REPLY_PLACES}
+          choices={REPLY_PLACES.map(([id, label]) => [id, t(label)] as const)}
           disabled={disabled}
           onChange={(reply) => {
             onChange({ reply });
@@ -134,16 +132,16 @@ function MainGroup({ rules, provider, base, disabled, onChange }: ScopeProps) {
         />
       ) : null}
       <ChoiceRow
-        label="In threads"
+        label={t("channelRules.threads")}
         description={
           !rules.mention &&
           (threads === "mention" ||
             (threads === "after_mention" && !rules.replied))
-            ? "Nothing counts there while mentions are off."
+            ? t("channelRules.threads.noEffect")
             : undefined
         }
         value={threads}
-        choices={THREAD_MODES}
+        choices={THREAD_MODES.map(([id, label]) => [id, t(label)] as const)}
         disabled={disabled}
         onChange={(mode) => {
           onChange({ threads: mode });
@@ -151,12 +149,15 @@ function MainGroup({ rules, provider, base, disabled, onChange }: ScopeProps) {
       />
       {answers && follows ? (
         <ChoiceRow
-          label="Keep answering in a thread for"
+          label={t("channelRules.threads.follow")}
           value={rules.thread_follow}
           choices={numberChoices(
             FOLLOW_SECONDS,
             rules.thread_follow,
-            (value) => (value === 0 ? "No limit" : duration(value)),
+            (value) =>
+              value === 0
+                ? t("channelRules.threads.follow.always")
+                : duration(value),
           )}
           disabled={disabled}
           onChange={(seconds) => {
@@ -171,44 +172,58 @@ function MainGroup({ rules, provider, base, disabled, onChange }: ScopeProps) {
 /** The words that pick a message, and how they are looked for. */
 function KeywordRows({ rules, disabled, onChange }: EditorProps) {
   const field = useRef<HTMLInputElement>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  /** The rules that the last choice would have made, were they possible. */
+  const [refused, setRefused] = useState<Rules | null>(null);
+  const problem = refused === null ? null : keywordsProblem(refused);
   const { keywords } = rules;
   const match = (change: Partial<Rules>) => {
-    const refused = keywordsProblem({ ...rules, ...change });
-    setProblem(refused);
-    if (refused === null) onChange(change);
+    const next = { ...rules, ...change };
+    if (keywordsProblem(next) === null) {
+      setRefused(null);
+      onChange(change);
+    } else {
+      setRefused(next);
+    }
   };
   return (
     <>
       <TextRow
         ref={field}
-        label="Add a keyword"
+        label={t("channelRules.keywords.add")}
         value=""
-        placeholder={rules.match_mode === "regex" ? "Expression" : "Keyword"}
+        placeholder={t(
+          rules.match_mode === "regex"
+            ? "channelRules.keywords.expression"
+            : "channelRules.keywords.keyword",
+        )}
         maxLength={200}
         disabled={disabled}
         onCommit={(typed) => {
-          const next = [...keywords, typed.trim()];
-          const refused = keywordsProblem({ ...rules, keywords: next });
-          if (refused === null) {
-            setProblem(null);
-            onChange({ keywords: next });
+          const change = { keywords: [...keywords, typed.trim()] };
+          const next = { ...rules, ...change };
+          if (keywordsProblem(next) !== null) {
+            return () => keywordsProblem(next) ?? "";
           }
-          return refused;
+          setRefused(null);
+          onChange(change);
+          return null;
         }}
       />
       {keywords.length === 0 ? null : (
-        <ul aria-label="Keywords" className="flex flex-wrap gap-2 px-3 py-1">
+        <ul
+          aria-label={t("channelRules.keywords")}
+          className="flex flex-wrap gap-2 px-3 py-1"
+        >
           {keywords.map((keyword) => (
             <li key={keyword} className="flex max-w-full min-w-0">
               <Button
                 variant="outline"
                 size="sm"
-                aria-label={`Remove keyword ${keyword}`}
+                aria-label={t("channelRules.keywords.remove", { keyword })}
                 title={keyword}
                 disabled={disabled}
                 onClick={() => {
-                  setProblem(null);
+                  setRefused(null);
                   onChange({
                     keywords: keywords.filter((entry) => entry !== keyword),
                   });
@@ -225,16 +240,16 @@ function KeywordRows({ rules, disabled, onChange }: EditorProps) {
         </ul>
       )}
       <ChoiceRow
-        label="A message matches when it"
+        label={t("channelRules.keywords.match")}
         value={rules.match_mode}
-        choices={MATCH_MODES}
+        choices={MATCH_MODES.map(([id, label]) => [id, t(label)] as const)}
         disabled={disabled}
         onChange={(mode) => {
           match({ match_mode: mode });
         }}
       />
       <SwitchRow
-        label="Match upper and lower case"
+        label={t("channelRules.keywords.case")}
         checked={rules.case_sensitive}
         disabled={disabled}
         onChange={(checked) => {
@@ -243,7 +258,7 @@ function KeywordRows({ rules, disabled, onChange }: EditorProps) {
       />
       {problem === null ? null : (
         <div className="px-3 py-1">
-          <Problem>{`Not changed. ${problem}`}</Problem>
+          <Problem>{t("channelRules.keywords.refused", { problem })}</Problem>
         </div>
       )}
     </>
@@ -261,7 +276,7 @@ function ReplyRows({
     <>
       {provider === "slack" && rules.reply !== "channel" ? (
         <SwitchRow
-          label="Also show thread answers in the channel"
+          label={t("channelRules.reply.broadcast")}
           checked={rules.broadcast}
           disabled={disabled}
           onChange={(broadcast) => {
@@ -270,7 +285,7 @@ function ReplyRows({
         />
       ) : null}
       <SwitchRow
-        label="Show the bot typing"
+        label={t("channelRules.reply.typing")}
         checked={rules.typing}
         disabled={disabled}
         onChange={(typing) => {
@@ -280,23 +295,30 @@ function ReplyRows({
       {STATUSES.map(([key, label]) => (
         <TextRow
           key={key}
-          label={label}
+          label={t(label)}
           value={rules[key]}
-          placeholder={provider === "slack" ? "Emoji name" : "Emoji"}
+          placeholder={t(
+            provider === "slack"
+              ? "channelRules.reply.emojiName"
+              : "channelRules.reply.emoji",
+          )}
           maxLength={128}
           disabled={disabled}
           onCommit={(typed) => {
             const emoji = emojiName(typed, provider);
-            const refused =
-              emojiProblem(emoji, provider) ??
-              (emoji !== "" &&
+            if (emojiProblem(emoji, provider) !== null) {
+              return () => emojiProblem(emoji, provider) ?? "";
+            }
+            if (
+              emoji !== "" &&
               STATUSES.some(
                 ([other]) => other !== key && rules[other] === emoji,
               )
-                ? "Each status needs its own emoji."
-                : null);
-            if (refused === null) onChange({ ...rules, [key]: emoji });
-            return refused;
+            ) {
+              return () => t("channelRules.reply.emojiTwice");
+            }
+            onChange({ ...rules, [key]: emoji });
+            return null;
           }}
         />
       ))}
@@ -329,9 +351,9 @@ function MoreGroup({
 
   return (
     <SettingsGroup>
-      <Expander label="Triggers">
+      <Expander label={t("channelRules.triggers")}>
         <SwitchRow
-          label="Mentions of the bot"
+          label={t("channelRules.triggers.mention")}
           checked={rules.mention}
           disabled={disabled}
           onChange={(mention) => {
@@ -339,11 +361,11 @@ function MoreGroup({
           }}
         />
         <SwitchRow
-          label="Replies to the bot"
+          label={t("channelRules.triggers.reply")}
           description={
             provider === "slack" &&
             (threads === "mention" || threads === "never")
-              ? "No effect on Slack with the current thread choice."
+              ? t("channelRules.triggers.reply.noEffect")
               : undefined
           }
           checked={rules.replied}
@@ -353,7 +375,7 @@ function MoreGroup({
           }}
         />
         <SwitchRow
-          label="Every channel message"
+          label={t("channelRules.triggers.all")}
           checked={rules.all}
           disabled={disabled}
           onChange={(all) => {
@@ -362,10 +384,10 @@ function MoreGroup({
         />
         {base ? (
           <SwitchRow
-            label="Direct messages"
+            label={t("channelRules.direct")}
             description={
               rules.dm && !config.all_users && config.users.length === 0
-                ? "Add people by user ID first."
+                ? t("channelRules.direct.needsUsers")
                 : undefined
             }
             checked={rules.dm}
@@ -376,7 +398,7 @@ function MoreGroup({
           />
         ) : null}
         <SwitchRow
-          label="Skip messages to someone else"
+          label={t("channelRules.triggers.others")}
           checked={rules.ignore_others}
           disabled={disabled}
           onChange={(checked) => {
@@ -385,13 +407,13 @@ function MoreGroup({
         />
         {answers ? (
           <SwitchRow
-            label="Mentions by other bots"
+            label={t("channelRules.triggers.bots")}
             description={
               !rules.mention
-                ? "No effect while mentions are off."
+                ? t("channelRules.triggers.bots.noMentions")
                 : rules.read_bots || rules.read_webhooks
                   ? undefined
-                  : "No effect until other bots are read, under Context."
+                  : t("channelRules.triggers.bots.notRead")
             }
             checked={rules.answer_bots}
             disabled={disabled}
@@ -402,8 +424,12 @@ function MoreGroup({
         ) : null}
       </Expander>
       <Expander
-        label="Keywords"
-        value={keywords.length === 0 ? "None" : String(keywords.length)}
+        label={t("channelRules.keywords")}
+        value={
+          keywords.length === 0
+            ? t("channelRules.none")
+            : String(keywords.length)
+        }
         // This preset does nothing before its first keyword.
         needed={keywords.length === 0 && presetOf(rules) === "keywords"}
       >
@@ -411,23 +437,24 @@ function MoreGroup({
       </Expander>
       {answers && (!rules.all || follows) ? (
         <Expander
-          label="Follow-ups"
+          label={t("channelRules.follow")}
           value={
             rules.all
               ? undefined
               : rules.channel_follow === 0
-                ? "Off in the channel"
+                ? t("channelRules.follow.off")
                 : duration(rules.channel_follow)
           }
         >
           {rules.all ? null : (
             <ChoiceRow
-              label="Keep answering in the channel for"
+              label={t("channelRules.follow.channel")}
               value={rules.channel_follow}
               choices={numberChoices(
                 FOLLOW_SECONDS,
                 rules.channel_follow,
-                (value) => (value === 0 ? "Off" : duration(value)),
+                (value) =>
+                  value === 0 ? t("channelRules.off") : duration(value),
               )}
               disabled={disabled}
               onChange={(seconds) => {
@@ -437,7 +464,7 @@ function MoreGroup({
           )}
           {follows ? (
             <SwitchRow
-              label="Only the person who started it"
+              label={t("channelRules.follow.initiator")}
               checked={rules.initiator_only}
               disabled={disabled}
               onChange={(checked) => {
@@ -448,7 +475,10 @@ function MoreGroup({
         </Expander>
       ) : null}
       {answers ? (
-        <Expander label="Reply details" value={signs ? "On" : "Off"}>
+        <Expander
+          label={t("channelRules.reply")}
+          value={t(signs ? "channelRules.on" : "channelRules.off")}
+        >
           <ReplyRows
             rules={rules}
             provider={provider}
@@ -459,7 +489,7 @@ function MoreGroup({
       ) : null}
       {answers ? (
         <SwitchRow
-          label="Use app tools"
+          label={t("channelRules.appTools")}
           checked={rules.app_tools}
           disabled={disabled}
           onChange={(app_tools) => {
@@ -467,11 +497,14 @@ function MoreGroup({
           }}
         />
       ) : null}
-      <Expander label="Context" value={contextSummary(rules)}>
+      <Expander label={t("channelRules.context")} value={contextSummary(rules)}>
         <ContextRows rules={rules} disabled={disabled} onChange={onChange} />
       </Expander>
       {answers ? (
-        <Expander label="Memory and profile" value={sharingSummary(rules)}>
+        <Expander
+          label={t("channelRules.memory")}
+          value={sharingSummary(rules)}
+        >
           <MemoryRows
             rules={rules}
             config={config}
@@ -506,9 +539,11 @@ function AddRoomRow({
   return (
     <>
       <TextRow
-        label="Channel ID"
+        label={t("channelRules.channelId")}
         value=""
-        placeholder={provider === "slack" ? "C0123456789" : "Channel ID"}
+        placeholder={
+          provider === "slack" ? "C0123456789" : t("channelRules.channelId")
+        }
         maxLength={200}
         disabled={disabled}
         onCommit={(typed) => {
@@ -516,19 +551,23 @@ function AddRoomRow({
           const [room] = ids;
           setAdded(null);
           if (bad !== null) {
-            return `“${bad}” is not a ${PROVIDERS[provider]} channel ID.`;
+            return () =>
+              t("channelRules.own.notId", {
+                id: bad,
+                provider: providerName(provider),
+              });
           }
           if (room === undefined || ids.length > 1) {
-            return "Enter one channel ID.";
+            return () => t("channelRules.own.one");
           }
           if (!allowsRoom(config, room)) {
-            return "This channel is blocked on the Access tab.";
+            return () => t("channelRules.own.blocked");
           }
           if (
             config.overrides[room] === undefined &&
             Object.keys(config.overrides).length >= MAX_IDS
           ) {
-            return `Up to ${String(MAX_IDS)} channels can have their own rules.`;
+            return () => t("channelRules.own.tooMany", { max: MAX_IDS });
           }
           setAdded(room);
           onAdd(room);
@@ -543,7 +582,7 @@ function AddRoomRow({
         "
       >
         {added !== null && config.overrides[added] !== undefined
-          ? `${added} has its own rules.`
+          ? t("channelRules.own.added", { id: added })
           : ""}
       </p>
     </>
@@ -605,15 +644,17 @@ export function ChannelRules({
       {rooms.length === 0 ? null : (
         <SettingsGroup>
           <ChoiceRow
-            label="Rules for"
+            label={t("channelRules.scope")}
             value={room}
             choices={[
-              ["", "All channels"],
+              ["", t("channelRules.allChannels")],
               ...rooms.map(
                 (id) =>
                   [
                     id,
-                    overrides[id] === undefined ? id : `${id} (own rules)`,
+                    overrides[id] === undefined
+                      ? id
+                      : t("channelRules.scope.own", { id }),
                   ] as const,
               ),
             ]}
@@ -636,7 +677,9 @@ export function ChannelRules({
                     });
                   }}
                 >
-                  {own === undefined ? "Set own rules" : "Remove own rules"}
+                  {own === undefined
+                    ? t("channelRules.scope.set")
+                    : t("channelRules.scope.remove")}
                 </Button>
               )
             }
@@ -669,8 +712,8 @@ export function ChannelRules({
       <SettingsGroup>
         {config.all_rooms ? (
           <Expander
-            label="Own rules for a channel"
-            value={ownCount === 0 ? "None" : String(ownCount)}
+            label={t("channelRules.own")}
+            value={ownCount === 0 ? t("channelRules.none") : String(ownCount)}
           >
             <AddRoomRow
               config={config}
@@ -688,7 +731,7 @@ export function ChannelRules({
             />
           </Expander>
         ) : null}
-        <Expander id="channel-tester" label="Try a message">
+        <Expander id="channel-tester" label={t("channelRules.test")}>
           <ChannelTester config={config} provider={provider} test={test} />
         </Expander>
       </SettingsGroup>

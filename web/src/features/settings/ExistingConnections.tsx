@@ -1,6 +1,7 @@
 import { Check } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button } from "../../ui";
 import * as api from "./integrations";
 import { Problem } from "./Problem";
@@ -8,21 +9,24 @@ import { Problem } from "./Problem";
 /** Where an account comes from: a connection the profile has, or a sign-in. */
 export type Source = "existing" | "new";
 
-const SOURCES: readonly { readonly value: Source; readonly label: string }[] = [
-  { value: "existing", label: "Use existing" },
-  { value: "new", label: "Connect new" },
+const SOURCES: readonly {
+  readonly value: Source;
+  readonly label: PlainKey;
+}[] = [
+  { value: "existing", label: "integrations.source.existing" },
+  { value: "new", label: "integrations.source.new" },
 ];
 
 /** What a connection that cannot be added says instead. */
 const REASONS: Readonly<
-  Record<NonNullable<api.ExistingAccount["reason"]>, string>
+  Record<NonNullable<api.ExistingAccount["reason"]>, PlainKey>
 > = {
-  added: "Already added",
-  disabled: "Disabled",
-  expired: "Expired",
-  pending: "Pending",
-  failed: "Failed",
-  unavailable: "Unavailable",
+  added: "integrations.existing.added",
+  disabled: "integrations.existing.disabled",
+  expired: "integrations.existing.expired",
+  pending: "integrations.existing.pending",
+  failed: "integrations.existing.failed",
+  unavailable: "integrations.existing.unavailable",
 };
 
 /** Where a load begins, and the connections an earlier one already found. */
@@ -182,7 +186,7 @@ export function SourceChoice({
   return (
     <div
       role="group"
-      aria-label="Connection"
+      aria-label={t("integrations.source")}
       className="grid grid-cols-2 gap-0.5 rounded-lg bg-input p-0.5"
     >
       {SOURCES.map(({ value, label }) => {
@@ -207,7 +211,7 @@ export function SourceChoice({
             {pressed ? (
               <Check aria-hidden="true" className="size-4 shrink-0" />
             ) : null}
-            {label}
+            {t(label)}
           </Button>
         );
       })}
@@ -244,19 +248,21 @@ export function ExistingPicker({
   let status = "";
   if (loading) {
     status = some
-      ? "Looking for more connections…"
-      : "Looking for existing connections…";
+      ? t("integrations.existing.loadingMore")
+      : t("integrations.existing.loading");
   } else if (none) {
-    status = `No connections in ${personal ? "For You" : "this project"}.`;
+    status = personal
+      ? t("integrations.existing.none.personal")
+      : t("integrations.existing.none.project");
   } else if (failure === null && !full && !pickable) {
-    status = "None of these can be added. Use “Connect new”.";
+    status = t("integrations.existing.unusable");
   }
 
   return (
     <div className="flex flex-col gap-2">
       {some ? (
         <ul
-          aria-label="Existing connections"
+          aria-label={t("integrations.existing")}
           // Without a row to focus, the list itself scrolls by keyboard.
           tabIndex={pickable ? undefined : 0}
           className="
@@ -299,7 +305,9 @@ export function ExistingPicker({
                   {reason === undefined ? null : (
                     <>
                       {" "}
-                      <span className="ml-auto text-xs">{REASONS[reason]}</span>
+                      <span className="ml-auto text-xs">
+                        {t(REASONS[reason])}
+                      </span>
                     </>
                   )}
                 </Button>
@@ -320,7 +328,7 @@ export function ExistingPicker({
       </p>
       <Problem onRetry={retry}>
         {failure !== null && some
-          ? `Some connections may be missing. ${failure}`
+          ? t("integrations.existing.incomplete", { problem: failure })
           : failure}
       </Problem>
     </div>

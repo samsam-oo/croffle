@@ -1,6 +1,7 @@
 import { Eye, EyeOff, RefreshCw } from "lucide-react";
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 
+import { t, useT, type PlainKey } from "../../i18n";
 import { Button, cn, Input, Textarea } from "../../ui";
 import type { Field } from "./api";
 
@@ -34,29 +35,33 @@ interface ValueProps {
   readonly maxLength?: number;
 }
 
-function readFile(input: HTMLInputElement, onChange: ValueProps["onChange"]) {
+function readFile(
+  input: HTMLInputElement,
+  onChange: ValueProps["onChange"],
+  setProblem: (problem: PlainKey | null) => void,
+) {
   const file = input.files?.[0];
   onChange("");
   if (!file) {
-    input.setCustomValidity("");
+    setProblem(null);
     return;
   }
   if (file.size === 0 || file.size > 96 * 1024) {
-    input.setCustomValidity("Choose a nonempty file up to 96 KB.");
+    setProblem("vault.input.fileSize");
     input.reportValidity();
     return;
   }
-  input.setCustomValidity("Loading file…");
+  setProblem("vault.input.fileLoading");
   const reader = new FileReader();
   reader.onloadend = () => {
     if (!input.isConnected || input.files?.[0] !== file) return;
     const result = reader.result;
     if (typeof result !== "string") {
-      input.setCustomValidity("Couldn’t read file.");
+      setProblem("vault.input.fileFailed");
       input.reportValidity();
       return;
     }
-    input.setCustomValidity("");
+    setProblem(null);
     onChange(result.slice(result.lastIndexOf(",") + 1));
   };
   reader.readAsDataURL(file);
@@ -86,6 +91,13 @@ export function SecretValueInput({
     kind !== "file" && (requested || !["text", "url", "email"].includes(kind));
   const control = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const reader = useRef<FileReader | undefined>(undefined);
+  /** Why the chosen file does not count yet, which the browser may say. */
+  const fileProblem = useRef<PlainKey | null>(null);
+  const say = useT();
+  useLayoutEffect(() => {
+    if (fileProblem.current)
+      control.current?.setCustomValidity(say(fileProblem.current));
+  }, [say]);
   const attach = useCallback(
     (input: HTMLInputElement | HTMLTextAreaElement | null) => {
       if (!input) return;
@@ -139,7 +151,11 @@ export function SecretValueInput({
             autoComplete="off"
             onChange={(event) => {
               reader.current?.abort();
-              reader.current = readFile(event.currentTarget, onChange);
+              const input = event.currentTarget;
+              reader.current = readFile(input, onChange, (problem) => {
+                fileProblem.current = problem;
+                input.setCustomValidity(problem ? t(problem) : "");
+              });
             }}
           />
         ) : textarea ? (
@@ -199,7 +215,9 @@ export function SecretValueInput({
                 `,
             )}
             disabled={disabled}
-            aria-label={`${show ? "Hide" : "Show"} ${label}`}
+            aria-label={t(show ? "vault.input.hide" : "vault.input.show", {
+              label,
+            })}
             onClick={() => {
               setShow(!show);
             }}
@@ -222,8 +240,8 @@ export function SecretValueInput({
             onChange(generatePassword());
           }}
         >
-          <RefreshCw className="size-4 shrink-0" aria-hidden="true" /> Generate
-          password
+          <RefreshCw className="size-4 shrink-0" aria-hidden="true" />{" "}
+          {t("vault.input.generate")}
         </Button>
       )}
       {kind === "file" && placeholder && (

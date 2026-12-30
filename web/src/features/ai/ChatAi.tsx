@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { t } from "../../i18n";
 import type { Bot, ModelOverride } from "../connection";
 import { navigate } from "../shell/navigation";
 import { Button, DialogExit } from "../../ui";
@@ -185,7 +186,7 @@ function SignInLink() {
             lg:truncate
           "
         >
-          Sign in to AI in Settings
+          {t("ai.chat.signIn")}
         </span>
       </Button>
     </div>

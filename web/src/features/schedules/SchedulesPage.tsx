@@ -1,6 +1,7 @@
 import { Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { t } from "../../i18n";
 import {
   Button,
   DialogExit,
@@ -17,13 +18,7 @@ import { Problem } from "../settings/Problem";
 import { messagePage, navigate } from "../shell/navigation";
 import { ScheduleDetail } from "./ScheduleDetail";
 import { ScheduleForm } from "./ScheduleForm";
-import {
-  botName,
-  OFFLINE,
-  placesOf,
-  ScheduleRow,
-  SCHEDULES_ID,
-} from "./ScheduleParts";
+import { botName, placesOf, ScheduleRow, SCHEDULES_ID } from "./ScheduleParts";
 import { useSchedules } from "./useSchedules";
 import { grouped } from "./words";
 
@@ -117,7 +112,7 @@ export function SchedulesPage({
       }}
     >
       <Plus aria-hidden="true" className="size-4" />
-      New schedule
+      {t("schedules.new")}
     </Button>
   );
   const used = bots.filter(
@@ -135,15 +130,15 @@ export function SchedulesPage({
 
   return (
     <SettingsPage
-      title="Schedules"
+      title={t("schedules.title")}
       action={empty ? undefined : add}
       scope={
         schedules !== null && filterable ? (
           <SettingsSelect
-            aria-label="Bot"
+            aria-label={t("schedules.bot")}
             value={filter ?? 0}
             options={[
-              { value: 0, label: "All bots" },
+              { value: 0, label: t("schedules.allBots") },
               ...used.map(({ id }) => ({
                 value: id,
                 label: botName(places, id),
@@ -166,14 +161,14 @@ export function SchedulesPage({
           description={
             online && lost === null ? undefined : (
               <span role="status">
-                {online ? "That schedule ended or was deleted." : OFFLINE}
+                {online ? t("schedules.gone") : t("schedules.offline")}
               </span>
             )
           }
         >
           {failed && schedules !== null ? (
             <Problem onRetry={() => void reload()}>
-              Could not refresh the schedules.
+              {t("schedules.refreshFailed")}
             </Problem>
           ) : null}
         </SettingsSection>
@@ -183,11 +178,11 @@ export function SchedulesPage({
           <SettingsSection id={SCHEDULES_ID} busy={!failed}>
             {failed ? (
               <Problem onRetry={() => void reload()}>
-                Could not load the schedules.
+                {t("schedules.failed")}
               </Problem>
             ) : (
               <SettingsGroup>
-                <LoadingRows>Loading the schedules…</LoadingRows>
+                <LoadingRows>{t("schedules.loading")}</LoadingRows>
               </SettingsGroup>
             )}
           </SettingsSection>
@@ -198,22 +193,24 @@ export function SchedulesPage({
             <div className="flex flex-col items-center gap-3 p-6 text-center">
               <p className="text-base font-medium">
                 {filter === null || schedules?.length === 0
-                  ? "No schedules yet."
-                  : `No schedules for ${botName(places, filter)} yet.`}
+                  ? t("schedules.empty")
+                  : t("schedules.empty.bot", {
+                      bot: botName(places, filter),
+                    })}
               </p>
               <p className="text-sm text-muted-foreground">
                 {bots.length === 0
-                  ? "Create a bot first."
-                  : "Have a bot do something at a set time, once or again and again."}
+                  ? t("schedules.empty.noBots")
+                  : t("schedules.empty.hint")}
               </p>
               {add}
             </div>
           </SettingsGroup>
         </SettingsSection>
       ) : (
-        grouped(shown, now).map(({ title, members }, at) => (
+        grouped(shown, now).map(({ id, title, members }, at) => (
           <SettingsSection
-            key={title}
+            key={id}
             id={at === 0 ? SCHEDULES_ID : undefined}
             title={title}
           >
@@ -257,7 +254,7 @@ export function SchedulesPage({
             returnFocus={returnFocus}
             onSaved={(schedule) => {
               if (schedule === null) return;
-              setNote("Schedule created.");
+              setNote(t("schedules.created"));
               // The button of an empty page moves with its first schedule.
               orphaned.current = schedules.length === 0;
               close();
@@ -277,7 +274,7 @@ export function SchedulesPage({
             returnFocus={returnFocus}
             onSaved={(schedule) => {
               if (schedule !== null) {
-                setNote("Schedule saved.");
+                setNote(t("schedules.saved"));
                 put(schedule);
               }
               details(picked.id);
@@ -302,7 +299,7 @@ export function SchedulesPage({
               show(String(picked.id), "edit", "replace");
             }}
             onDeleted={() => {
-              setNote("Schedule deleted.");
+              setNote(t("schedules.deleted"));
               setDeleted(String(picked.id));
               orphaned.current = true;
               close();

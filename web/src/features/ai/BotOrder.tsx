@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { t } from "../../i18n";
 import { SettingsGroup, SettingsRow, cn } from "../../ui";
 import { MODEL } from "../connection/protocol";
 import type { AiSettings } from "./aiSettings";
@@ -78,11 +79,13 @@ function placing(
   const base = automatic ? explicit(state, choice) : choice.steps;
   if (everyOf !== null && base.length === 0) {
     return {
-      problem: `Model 1 has no ${PROVIDER_NAMES[everyOf]} account yet. Add one in AI Accounts.`,
+      problem: t("ai.order.noAccountForFirst", {
+        provider: PROVIDER_NAMES[everyOf],
+      }),
     };
   }
   if (base.length >= api.MAX_STEPS) {
-    return { problem: `Up to ${String(api.MAX_STEPS)} models.` };
+    return { problem: t("ai.order.full", { max: api.MAX_STEPS }) };
   }
   const step = stepOf(
     picked.provider,
@@ -94,7 +97,9 @@ function placing(
   const repeat = base.findIndex((other) => sameStep(other, step));
   if (repeat >= 0) {
     return {
-      problem: `Model ${String(automatic ? 1 : repeat + 1)} already uses this account and model. Choose another model.`,
+      problem: t("ai.order.repeat.choose", {
+        number: automatic ? 1 : repeat + 1,
+      }),
     };
   }
   return { steps: [...base, step] };
@@ -207,15 +212,15 @@ export function BotOrder({
       {accounts.length === 0 ? (
         <SettingsGroup>
           <SettingsRow
-            label="No accounts yet."
-            description="Add one in AI Accounts."
+            label={t("ai.order.noAccounts")}
+            description={t("ai.order.noAccounts.hint")}
             control={null}
           />
         </SettingsGroup>
       ) : null}
       <OrderList
         focus={focus}
-        label="Model order"
+        label={t("ai.order")}
         entries={steps}
         onChange={change}
         card={(step, index, frame) => {
@@ -239,9 +244,7 @@ export function BotOrder({
               typing={typing?.text ?? null}
               remote={typing?.remote}
               customProblem={
-                repeat < 0
-                  ? null
-                  : `Model ${String(repeat + 1)} already uses this account and model.`
+                repeat < 0 ? null : t("ai.order.repeat", { number: repeat + 1 })
               }
               automatic={steps.length === 1}
               note={
@@ -249,7 +252,9 @@ export function BotOrder({
                 step.accountId !== null ||
                 accounts.some((account) => account.provider === step.provider)
                   ? null
-                  : `No ${PROVIDER_NAMES[step.provider]} accounts yet. Add one in AI Accounts.`
+                  : t("ai.order.noProviderAccounts", {
+                      provider: PROVIDER_NAMES[step.provider],
+                    })
               }
               alert={null}
               onAccount={(value) => {
@@ -363,9 +368,9 @@ export function BotOrder({
           unbound
             ? null
             : {
-                label: "Add model",
+                label: t("ai.order.add"),
                 disabled: !canAdd,
-                note: full ? `Up to ${String(api.MAX_STEPS)} models.` : null,
+                note: full ? t("ai.order.full", { max: api.MAX_STEPS }) : null,
                 onStart: () => {
                   setAdding(NEW_STEP);
                 },
@@ -441,7 +446,6 @@ function StepCard({
     settings.models,
   );
   const { number } = frame;
-  const label = String(number);
   const { model, effort, fast } = tuning;
 
   return (
@@ -493,7 +497,7 @@ function StepCard({
               "
             >
               <EffortPicker
-                label={`Effort ${label}`}
+                label={t("ai.order.effort", { number })}
                 models={models}
                 model={model}
                 value={effort}
@@ -503,7 +507,7 @@ function StepCard({
               />
               {fast || supportsFast(models, model) ? (
                 <FastToggle
-                  label={`Fast mode ${label}`}
+                  label={t("ai.order.fast", { number })}
                   pressed={fast}
                   onChange={(next) => {
                     onTune({ ...tuning, fast: next });
@@ -518,7 +522,7 @@ function StepCard({
                   max-lg:text-base
                 "
               >
-                Models unavailable.
+                {t("ai.models.unavailable")}
               </span>
             )}
             {/* Use only spare space on desktop; on mobile let the status wrap. */}
@@ -529,7 +533,7 @@ function StepCard({
                   lg:flex-1 lg:truncate lg:text-sm
                 "
               >
-                Loading models…
+                {t("ai.models.loading")}
               </span>
             ) : null}
           </>

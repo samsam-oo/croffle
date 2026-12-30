@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 
+import { t } from "../../i18n";
 import {
   Button,
   type ButtonProps,
@@ -26,7 +27,7 @@ import {
 } from "../../ui";
 import type { Account, AccountProvider } from "./api";
 import { focusPickerButton } from "./floatingList";
-import { AUTO_LABEL, type ModelOption, modelLabel, useModels } from "./models";
+import { autoLabel, type ModelOption, modelLabel, useModels } from "./models";
 import { PROVIDER_NAMES } from "./names";
 
 /** Keys that move the focus through the open list. */
@@ -37,9 +38,6 @@ const ADD_NAMES: Readonly<Record<AccountProvider, string>> = {
   claude: "Claude",
   codex: "ChatGPT (Codex)",
 };
-
-/** What the button's tip says a choice other than the saved one applies to. */
-const CHAT_ONLY = "This chat only";
 
 /** The list's step: every account, or the models of one being looked at. */
 type View =
@@ -159,7 +157,7 @@ function AccountsStep({
           lg:text-xs
         "
       >
-        Account
+        {t("ai.account")}
       </div>
       <Choice
         pressed={!active}
@@ -167,7 +165,7 @@ function AccountsStep({
         onClick={onDefault}
       >
         <span className="flex min-w-0 flex-col">
-          <span>Default</span>
+          <span>{t("ai.default")}</span>
           <Hint id={defaultHintId}>{savedName}</Hint>
         </span>
       </Choice>
@@ -224,10 +222,10 @@ function AccountsStep({
               className="size-4 shrink-0 text-muted-foreground"
             />
             <span className="flex min-w-0 flex-col">
-              <span>{`Sign in ${entry.label} again`}</span>
+              <span>{t("ai.chat.signInAgain", { account: entry.label })}</span>
               {active && entry.id === account.id ? (
                 <>
-                  <Hint>This chat's account is signed out</Hint>
+                  <Hint>{t("ai.chat.signedOut")}</Hint>
                   <span
                     aria-hidden="true"
                     className="
@@ -253,7 +251,7 @@ function AccountsStep({
           aria-hidden="true"
           className="size-4 shrink-0 text-muted-foreground"
         />
-        <span className="min-w-0 grow">Add account</span>
+        <span className="min-w-0 grow">{t("ai.chat.addAccount")}</span>
         <ChevronDownIcon
           aria-hidden="true"
           className={cn(
@@ -275,7 +273,7 @@ function AccountsStep({
               }}
             >
               <span className="min-w-0 wrap-break-word">
-                {`Add ${ADD_NAMES[provider]} account`}
+                {t("ai.chat.addProvider", { provider: ADD_NAMES[provider] })}
               </span>
             </Choice>
           ))}
@@ -309,7 +307,7 @@ function ModelsStep({
   readonly onPick: (model: string) => void;
 }) {
   const choices = [
-    { id: "", label: AUTO_LABEL },
+    { id: "", label: autoLabel() },
     ...(catalog ?? []).map((option) => ({
       id: option.id,
       label: option.label,
@@ -321,15 +319,15 @@ function ModelsStep({
     }
   }
   let status: string | null = null;
-  if (catalog === null) status = "Loading models…";
-  else if (catalog.length === 0) status = "Model list unavailable";
+  if (catalog === null) status = t("ai.models.loading");
+  else if (catalog.length === 0) status = t("ai.chat.noModels");
   return (
     <div className="flex animate-fade-in flex-col gap-0.5">
       <div className="flex min-w-0 items-center gap-1">
         <Button
           variant="ghost"
           size="sm"
-          aria-label="Back to accounts"
+          aria-label={t("ai.chat.backToAccounts")}
           className="
             shrink-0 rounded-lg px-2 text-base
             lg:text-sm
@@ -337,7 +335,7 @@ function ModelsStep({
           onClick={onBack}
         >
           <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" />
-          Back
+          {t("ai.chat.back")}
         </Button>
         <span
           aria-hidden="true"
@@ -366,7 +364,7 @@ function ModelsStep({
             "
           >
             <span className="min-w-0 grow wrap-anywhere">{choice.label}</span>
-            {saved === choice.id ? <Hint>Saved</Hint> : null}
+            {saved === choice.id ? <Hint>{t("ai.chat.saved")}</Hint> : null}
           </span>
         </Choice>
       ))}
@@ -607,7 +605,11 @@ export function ChatAccountPicker({
   // elsewhere: the button and the list say so until it signs in again or
   // the chat goes back to Default.
   const signedOut = account.status !== "signed_in";
-  const tip = `${account.label} (${PROVIDER_NAMES[account.provider]}${signedOut ? ", signed out" : ""}) · ${modelText}${active ? ` — ${CHAT_ONLY}` : ""}`;
+  const provider = PROVIDER_NAMES[account.provider];
+  const who = signedOut
+    ? t("ai.chat.whoSignedOut", { account: account.label, provider })
+    : `${account.label} (${provider})`;
+  const tip = `${who} · ${modelText}${active ? ` — ${t("ai.chat.only")}` : ""}`;
   const savedText = modelLabel(
     savedElsewhere ? savedCatalog : models,
     savedModel,
@@ -634,7 +636,7 @@ export function ChatAccountPicker({
         variant="ghost"
         size="sm"
         disabled={disabled}
-        aria-label={`Account and model for this chat: ${name}`}
+        aria-label={t("ai.chat.picker", { choice: name })}
         title={tip}
         aria-expanded={shown}
         aria-controls={shown ? listId : undefined}
@@ -684,8 +686,8 @@ export function ChatAccountPicker({
           role="group"
           aria-label={
             looking === undefined
-              ? "Accounts for this chat"
-              : `Models for ${looking.label}`
+              ? t("ai.chat.accounts")
+              : t("ai.chat.models", { account: looking.label })
           }
           // Focusable, so a press on its padding keeps the focus inside.
           tabIndex={-1}

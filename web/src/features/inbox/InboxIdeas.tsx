@@ -13,7 +13,7 @@ import {
 import {
   confirmed,
   LATER_WINDOW,
-  STALE_IDEA,
+  staleIdea,
   Suggestions,
 } from "../ai/DreamIdeas";
 import {
@@ -306,7 +306,7 @@ function Review({
                     setNotice(`${name}: ${confirmed(action)}`);
                   }}
                   onStale={() => {
-                    setNotice(STALE_IDEA);
+                    setNotice(staleIdea());
                     remove(id, batch.expires);
                     refresh();
                   }}

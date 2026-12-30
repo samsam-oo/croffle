@@ -4,6 +4,7 @@
  * (engine/src/channels/policy.rs) and has the last word on a regular
  * expression, whose dialect the browser does not share.
  */
+import { t, type PlainKey } from "../../i18n";
 import type { Provider, Rules } from "./channels";
 
 export const MAX_KEYWORDS = 32;
@@ -17,7 +18,7 @@ export type PresetId = "replies" | "mention" | "thread" | "keywords" | "every";
 
 export interface Preset {
   readonly id: PresetId;
-  readonly label: string;
+  readonly label: PlainKey;
   readonly rules: PresetRules;
 }
 
@@ -25,7 +26,7 @@ export const PRESETS: readonly Preset[] = [
   {
     // What a new connection follows, wherever its answers go.
     id: "replies",
-    label: "Mentions and replies",
+    label: "channels.preset.replies",
     rules: {
       mention: true,
       replied: true,
@@ -36,7 +37,7 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     id: "mention",
-    label: "When mentioned",
+    label: "channels.preset.mention",
     rules: {
       mention: true,
       replied: false,
@@ -47,7 +48,7 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     id: "thread",
-    label: "Mention, then a thread",
+    label: "channels.preset.thread",
     rules: {
       mention: true,
       replied: false,
@@ -59,7 +60,7 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     id: "keywords",
-    label: "Keywords only",
+    label: "channels.preset.keywords",
     rules: {
       mention: false,
       replied: false,
@@ -70,7 +71,7 @@ export const PRESETS: readonly Preset[] = [
   },
   {
     id: "every",
-    label: "Every message",
+    label: "channels.preset.every",
     rules: { mention: true, all: true, threads: "all", channel_follow: 0 },
   },
 ];
@@ -106,21 +107,19 @@ export function changed(
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 
 /** Why the engine would refuse a regular expression, as far as known here. */
-function regexProblem(pattern: string): string | null {
+function regexProblem(pattern: string) {
   // Escapes first, then classes: `\(?=` and `[(?=]` are not lookaround.
   const bare = pattern.replace(/\\./gsu, "").replace(/\[[^\]]*\]/gu, "");
-  if (/\(\?<?[=!]/u.test(bare)) return "cannot use lookahead or lookbehind.";
+  if (/\(\?<?[=!]/u.test(bare)) return "channels.keyword.lookaround";
   for (const [, escaped = ""] of pattern.matchAll(/\\(.)/gsu)) {
-    if (/[1-9k]/u.test(escaped)) return "cannot use backreferences.";
+    if (/[1-9k]/u.test(escaped)) return "channels.keyword.backreference";
   }
   // Inline flags and `(?P<name>…)` are the engine's own: it checks those.
   if (/\(\?(?!:)/u.test(bare)) return null;
   try {
-    return new RegExp(pattern).test("")
-      ? "would match every message. Make it need some text."
-      : null;
+    return new RegExp(pattern).test("") ? "channels.keyword.everything" : null;
   } catch {
-    return "is not a valid regular expression.";
+    return "channels.keyword.invalid";
   }
 }
 
@@ -131,25 +130,25 @@ export function keywordsProblem({
   case_sensitive: exactCase,
 }: Pick<Rules, "keywords" | "match_mode" | "case_sensitive">): string | null {
   if (keywords.length > MAX_KEYWORDS) {
-    return `Use up to ${String(MAX_KEYWORDS)} keywords.`;
+    return t("channels.keyword.tooMany", { max: MAX_KEYWORDS });
   }
   const seen = new Set<string>();
   for (const keyword of keywords) {
     if (keyword === "" || keyword !== keyword.trim()) {
-      return "A keyword cannot be empty or start or end with a space.";
+      return t("channels.keyword.blank");
     }
     if (/\p{Cc}/u.test(keyword)) {
-      return "A keyword cannot contain line breaks or control characters.";
+      return t("channels.keyword.control");
     }
     if (bytes(keyword) > MAX_KEYWORD_BYTES) {
-      return `A keyword can be up to ${String(MAX_KEYWORD_BYTES)} bytes long.`;
+      return t("channels.keyword.long", { max: MAX_KEYWORD_BYTES });
     }
     const same =
       exactCase || mode === "regex" ? keyword : keyword.toLowerCase();
-    if (seen.has(same)) return `“${keyword}” is listed twice.`;
+    if (seen.has(same)) return t("channels.keyword.twice", { keyword });
     seen.add(same);
     const pattern = mode === "regex" ? regexProblem(keyword) : null;
-    if (pattern !== null) return `“${keyword}” ${pattern}`;
+    if (pattern !== null) return t(pattern, { keyword });
   }
   return null;
 }
@@ -168,7 +167,7 @@ export function emojiProblem(emoji: string, provider: Provider): string | null {
   if (provider === "slack") {
     return /^(?!:)[a-z0-9_+':-]{1,100}(?<!:)$/u.test(emoji)
       ? null
-      : "Enter the emoji’s Slack name, such as eyes.";
+      : t("channels.emoji.slack");
   }
   const custom = /^\w{2,32}:\d{1,20}$/u.test(emoji);
   // Keycap emoji start with a plain digit, `#`, or `*`.
@@ -176,9 +175,7 @@ export function emojiProblem(emoji: string, provider: Provider): string | null {
     /^[\d#*]*\P{ASCII}+$/u.test(emoji) &&
     !/[\s\p{Cc}]/u.test(emoji) &&
     bytes(emoji) <= MAX_EMOJI_BYTES;
-  return custom || unicode
-    ? null
-    : "Enter one emoji, or name:ID for a custom one.";
+  return custom || unicode ? null : t("channels.emoji.discord");
 }
 
 /**
@@ -194,43 +191,37 @@ export function picks(
   const { all, keywords, threads } = rules;
   const found: string[] = [];
   if (all) {
-    found.push("every channel message");
+    found.push(t("channels.picks.all"));
   } else {
-    if (rules.mention) found.push("mentions");
+    if (rules.mention) found.push(t("channels.picks.mentions"));
     if (
       rules.replied &&
       (provider !== "slack" ||
         threads === "after_mention" ||
         threads === "after_reply")
     ) {
-      found.push("replies to the bot");
+      found.push(t("channels.picks.replies"));
     }
     if (keywords.length > 0) {
-      found.push(
-        keywords.length === 1
-          ? "1 keyword"
-          : `${String(keywords.length)} keywords`,
-      );
+      found.push(t("channels.picks.keywords", { count: keywords.length }));
     }
   }
-  if (threads === "all") found.push("every thread message");
-  if (base && rules.dm) found.push("direct messages");
+  if (threads === "all") found.push(t("channels.picks.threads"));
+  if (base && rules.dm) found.push(t("channels.picks.dm"));
   return found;
 }
 
 const UNITS = [
-  [86_400, "day"],
-  [3600, "hour"],
-  [60, "minute"],
-  [1, "second"],
+  [86_400, "channels.duration.days"],
+  [3600, "channels.duration.hours"],
+  [60, "channels.duration.minutes"],
 ] as const;
 
 /** Whole seconds in the largest unit that fits them exactly. */
 export function duration(seconds: number): string {
   const [size, unit] = UNITS.find(([length]) => seconds % length === 0) ?? [
     1,
-    "second",
+    "channels.duration.seconds",
   ];
-  const count = seconds / size;
-  return `${String(count)} ${unit}${count === 1 ? "" : "s"}`;
+  return t(unit, { count: seconds / size });
 }

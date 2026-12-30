@@ -116,9 +116,7 @@ function HiddenByDefault({
       busy={hide === null && failed === null && online}
       id={HIDDEN_BY_DEFAULT_ID}
       description={
-        online ? undefined : (
-          <span role="status">{t("settings.hidden.offline")}</span>
-        )
+        online ? undefined : <span role="status">{t("settings.offline")}</span>
       }
     >
       <SettingsGroup>

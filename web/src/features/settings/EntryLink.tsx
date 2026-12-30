@@ -1,10 +1,14 @@
 import { ChevronRight } from "lucide-react";
 import { flushSync } from "react-dom";
 
+import { t } from "../../i18n";
 import { Button } from "../../ui";
 import { navigate } from "../shell/navigation";
 
-const KINDS = { devices: "device", nodes: "node" } as const;
+const LABELS = {
+  devices: "settings.openDevice",
+  nodes: "settings.openNode",
+} as const;
 
 /**
  * Opens a device or node by its name on its own Settings page, from the entry
@@ -17,7 +21,7 @@ export function EntryLink({
   id,
   name,
 }: {
-  readonly section: keyof typeof KINDS;
+  readonly section: keyof typeof LABELS;
   readonly id: number;
   /** What its page calls it. */
   readonly name: string;
@@ -26,7 +30,7 @@ export function EntryLink({
     <Button
       variant="outline"
       size="sm"
-      aria-label={`Open ${KINDS[section]} ${name}`}
+      aria-label={t(LABELS[section], { name })}
       className="max-w-full min-w-0 shrink"
       onClick={() => {
         flushSync(() => {

@@ -4,7 +4,7 @@
  * itself: the name is only ever shown as text, and the browser goes only to
  * the exact address the owner was shown.
  */
-import { MESSAGES } from "../connection/client";
+import type { PlainKey } from "../../i18n";
 import {
   RequestError,
   id,
@@ -13,7 +13,7 @@ import {
   record,
   text,
 } from "../connection/http";
-import { appName, connectPost, scopes, texts } from "../settings/connect";
+import { connectPost, readAppName, scopes, texts } from "../settings/connect";
 
 const PATH = "/api/connect/consent";
 /** Code of a reply that names another address than the one shown. */
@@ -22,7 +22,7 @@ const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
 
 /** An app waiting for the owner's answer. */
 export interface ConnectingApp {
-  /** What the app calls itself, unverified. */
+  /** What the app calls itself, unverified, or empty; see `appLabel`. */
   readonly name: string;
   /** Where the answer goes. */
   readonly callback: URL;
@@ -73,7 +73,7 @@ export function inspect(key: string, request: string): Promise<ConnectingApp> {
       throw invalid();
     }
     return {
-      name: appName(fields["client_name"]),
+      name: readAppName(fields["client_name"]),
       callback,
       local: LOOPBACK.test(callback.hostname),
       bots: list(fields["bots"] ?? null).map((entry) => {
@@ -108,7 +108,7 @@ export function answer(
 }
 
 export interface Failure {
-  readonly message: string;
+  readonly reason: PlainKey;
   /** The request is over: only the app can start a new one. */
   readonly ended: boolean;
 }
@@ -116,31 +116,24 @@ export interface Failure {
 /** Why `inspect`, or with `answering` why `answer`, failed. */
 export function explain(error: unknown, answering = false): Failure {
   if (!(error instanceof RequestError)) {
-    return { message: MESSAGES.requestFailed, ended: false };
+    return { reason: "connect.consent.problem.unreachable", ended: false };
   }
   if (error.code === ELSEWHERE) {
-    return {
-      message:
-        "The answer named a different address. Start again from the app.",
-      ended: true,
-    };
+    return { reason: "connect.consent.problem.elsewhere", ended: true };
   }
   if (error.status === 401) {
-    return { message: MESSAGES.unauthorized, ended: false };
+    return { reason: "connect.consent.problem.unpaired", ended: false };
   }
   if (error.status === 429) {
     // The engine also answers so when the chosen bot's connections are full.
     return {
-      message: answering
-        ? "Too many requests, or this bot has too many connected apps."
-        : MESSAGES.limited,
+      reason: answering
+        ? "connect.consent.problem.full"
+        : "connect.consent.problem.limited",
       ended: false,
     };
   }
   return error.status >= 400 && error.status < 500
-    ? {
-        message: "This request is no longer valid. Start again from the app.",
-        ended: true,
-      }
-    : { message: MESSAGES.unavailable, ended: false };
+    ? { reason: "connect.consent.problem.ended", ended: true }
+    : { reason: "connect.consent.problem.unavailable", ended: false };
 }

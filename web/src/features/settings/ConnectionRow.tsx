@@ -14,6 +14,7 @@ import {
   type Ref,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { useFloatingList } from "../ai/floatingList";
 
@@ -38,6 +39,7 @@ export function ConnectionRow({
   shortDetail = detail,
   access,
   status,
+  signedIn = false,
   warning,
   onOpen,
 }: {
@@ -51,6 +53,8 @@ export function ConnectionRow({
   /** Who may use it, in short. */
   readonly access: string;
   readonly status: string | null;
+  /** `status` tells of a working sign-in, which gets a green dot. */
+  readonly signedIn?: boolean;
   /** What needs attention. */
   readonly warning: string | null;
   readonly onOpen: () => void;
@@ -110,7 +114,7 @@ export function ConnectionRow({
           )}
           {status === null ? null : (
             <span className="flex max-w-1/2 shrink-0 items-center gap-1">
-              {status === "Signed in" ? (
+              {signedIn ? (
                 <span className="h-2 w-2 shrink-0 rounded-full bg-success" />
               ) : null}
               <span className="min-w-0 truncate">{status}</span>
@@ -126,7 +130,10 @@ export function ConnectionRow({
   );
 }
 
-const SECTION_LABELS = { signin: "Sign-in", edit: "Edit" } as const;
+const SECTION_LABELS = {
+  signin: "mcp.section.signIn",
+  edit: "mcp.section.edit",
+} as const satisfies Readonly<Record<string, PlainKey>>;
 
 /**
  * Switches the dialog of a connection between its bots and `others`. Plain
@@ -144,16 +151,16 @@ export function ConnectionSections<T extends keyof typeof SECTION_LABELS>({
 }) {
   const sections: readonly {
     readonly view: "access" | T;
-    readonly label: string;
+    readonly label: PlainKey;
   }[] = [
-    { view: "access", label: "Bot access" },
+    { view: "access", label: "mcp.access.title" },
     ...others.map((view) => ({ view, label: SECTION_LABELS[view] })),
   ];
   return (
     // Each is wide enough for its bold label, so none moves.
     <div
       role="group"
-      aria-label="Connection sections"
+      aria-label={t("mcp.sections")}
       className="-ml-3 flex shrink-0"
     >
       {sections.map(({ view, label }) => {
@@ -175,7 +182,7 @@ export function ConnectionSections<T extends keyof typeof SECTION_LABELS>({
               aria-pressed:active:bg-secondary
             "
           >
-            {label}
+            {t(label)}
             {selected ? (
               <span
                 aria-hidden="true"
@@ -261,7 +268,7 @@ export function ConnectionActions({
         ref={trigger}
         variant="ghost"
         size="icon"
-        aria-label="More actions"
+        aria-label={t("mcp.moreActions")}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -278,7 +285,7 @@ export function ConnectionActions({
           ref={list}
           id={menuId}
           role="menu"
-          aria-label="More actions"
+          aria-label={t("mcp.moreActions")}
           className="
             absolute top-8 right-0 flex w-max animate-pop-in flex-col rounded-xl
             bg-popover p-1 shadow-md

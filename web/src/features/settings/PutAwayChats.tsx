@@ -104,8 +104,8 @@ export function PutAwayChats({
   const t = useT();
   /** Changes in flight, by item key. */
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
-  /** The last failure of each item's change, by item key. */
-  const [problems, setProblems] = useState<ReadonlyMap<string, string>>(
+  /** The error of each item's last change that failed, by item key. */
+  const [problems, setProblems] = useState<ReadonlyMap<string, unknown>>(
     new Map(),
   );
   /** The title of the item brought back last. */
@@ -160,7 +160,7 @@ export function PutAwayChats({
           setReturned(title);
         },
         (error: unknown) => {
-          setProblems((now) => new Map(now).set(key, changeProblem(error)));
+          setProblems((now) => new Map(now).set(key, error));
         },
       )
       .finally(() => {
@@ -175,7 +175,6 @@ export function PutAwayChats({
   const rows = items?.map((item, at) => {
     const { key, title, detail, open } = item;
     const busy = pending.has(key);
-    const problem = problems.get(key);
     const onMenu = (event: MenuEvent) => {
       openMenu(event, () => [
         ...(open === undefined
@@ -260,11 +259,11 @@ export function PutAwayChats({
             {busy ? wording.busy : wording.button}
           </Button>
         </div>
-        {problem === undefined ? null : (
+        {problems.has(key) ? (
           <p role="alert" className="px-3 pb-2 text-sm text-destructive">
-            {wording.failed(title, problem)}
+            {wording.failed(title, changeProblem(problems.get(key)))}
           </p>
-        )}
+        ) : null}
       </li>
     );
   });

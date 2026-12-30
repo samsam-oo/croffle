@@ -673,9 +673,10 @@ function leaveBotPage(route: string | null, phone: boolean) {
 }
 
 function LocalNodeStatus() {
+  const t = useT();
   const state = NODE_STATES[useNodeState() ?? ""];
   if (state === undefined) return null;
-  const label = `This computer: ${state.text}`;
+  const label = t("settings.thisComputer", { state: state.text });
   return (
     <span
       title={label}
@@ -864,9 +865,7 @@ export function SettingsDialog({
   const nodeCount = nodesEngine.nodes.length;
   const pending = pendingNodes(nodesEngine.nodes);
   const pendingLabel =
-    pending === 0
-      ? null
-      : `${String(pending)} pending ${pending === 1 ? "node" : "nodes"}`;
+    pending === 0 ? null : t("settings.pendingNodes", { count: pending });
   const showPending = () => {
     navigate("settings", NODES_ID);
   };
@@ -913,11 +912,11 @@ export function SettingsDialog({
       .join("/");
     const found = parsePlace(target);
     if (found === undefined) {
-      throw new Error("Settings has no such page.");
+      throw new Error(t("settings.noSuchPage"));
     }
     const about = found?.subpage ?? null;
     if (about !== null && !bots.some((bot) => bot.id === about)) {
-      throw new Error("That bot is gone.");
+      throw new Error(t("settings.noSuchBot"));
     }
     navigate("settings", target);
   });
@@ -1303,7 +1302,7 @@ export function SettingsDialog({
       )}
       {/* Gone at once when closed, so it never names a page after that. */}
       {visible && waiting && !mobile ? (
-        <DialogContent>
+        <DialogContent closeLabel={t("common.close")}>
           <DialogTitle>{t("settings.title")}</DialogTitle>
           <DialogDescription>{t("settings.checkingAccess")}</DialogDescription>
           {peopleNotice}

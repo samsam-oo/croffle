@@ -1,5 +1,6 @@
 import { ZapIcon } from "lucide-react";
 
+import { t } from "../../i18n";
 import { Button } from "../../ui";
 
 /**
@@ -27,7 +28,7 @@ export function FastToggle({
       size="icon"
       aria-label={label}
       aria-pressed={pressed}
-      title="Fast mode"
+      title={t("ai.fast")}
       onClick={() => {
         onChange(!pressed);
       }}

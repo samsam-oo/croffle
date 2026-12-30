@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 
+import { useT } from "../../i18n";
 import {
   Button,
   DialogExit,
@@ -24,6 +25,7 @@ export function MembersPage({
   readonly api: PeopleApi;
   readonly notice: ReactNode;
 }) {
+  const t = useT();
   const [detail, setDetail] = useState<
     { token: string | null } | { id: string } | null
   >(null);
@@ -49,7 +51,7 @@ export function MembersPage({
   }
   return (
     <SettingsPage
-      title="Members"
+      title={t("settings.page.members")}
       action={
         <Button
           size="sm"
@@ -60,7 +62,7 @@ export function MembersPage({
             void invite();
           }}
         >
-          Invite member
+          {t("settings.members.invite")}
         </Button>
       }
     >
@@ -68,7 +70,9 @@ export function MembersPage({
         <SettingsGroup layout="list">
           {detail === null ? notice : null}
           {others.length === 0 ? (
-            <p className="text-muted-foreground">No other members yet.</p>
+            <p className="text-muted-foreground">
+              {t("settings.members.empty")}
+            </p>
           ) : (
             others.map((user) => (
               <SettingsRow
@@ -82,7 +86,9 @@ export function MembersPage({
                   <span className="wrap-anywhere">
                     @{user.username} · {roles[user.role]}
                     {user.suspended ? (
-                      <span className="text-warning"> · Suspended</span>
+                      <span className="text-warning">
+                        {` · ${t("settings.members.suspended")}`}
+                      </span>
                     ) : null}
                   </span>
                 }
@@ -92,14 +98,16 @@ export function MembersPage({
                       variant="secondary"
                       size="sm"
                       disabled={api.busy}
-                      aria-label={`Manage @${user.username}`}
+                      aria-label={t("settings.members.manageOf", {
+                        user: `@${user.username}`,
+                      })}
                       aria-haspopup="dialog"
                       onClick={(event) => {
                         returnFocus.current = event.currentTarget;
                         setDetail({ id: user.id });
                       }}
                     >
-                      Manage
+                      {t("settings.members.manage")}
                     </Button>
                   ) : null
                 }
@@ -111,12 +119,16 @@ export function MembersPage({
           {detail !== null ? (
             <ConnectionDialog
               instant={inviting}
-              title={inviting ? "Invite member" : "Member access"}
-              description={
+              title={t(
                 inviting
-                  ? "Share a one-use link to join this server."
-                  : "Review this member’s role and access."
-              }
+                  ? "settings.members.invite"
+                  : "settings.members.access",
+              )}
+              description={t(
+                inviting
+                  ? "settings.members.invite.hint"
+                  : "settings.members.access.hint",
+              )}
               action={null}
               onClose={close}
               onEscape={undefined}
@@ -133,7 +145,7 @@ export function MembersPage({
                   close={close}
                 />
               ) : member === undefined || !canManage(me, member) ? (
-                <p>This member is no longer available.</p>
+                <p>{t("settings.members.gone")}</p>
               ) : (
                 <MemberAccess
                   key={`${api.accounts.me.role}:${member.username}:${member.role}:${String(member.suspended)}`}

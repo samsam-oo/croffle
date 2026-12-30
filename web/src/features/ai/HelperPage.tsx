@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   SettingsGroup,
@@ -18,12 +19,12 @@ export const HELPER_ID = "helper-model";
 
 const NO_ACCOUNTS: readonly api.Account[] = [];
 
-const STATUS: Readonly<Record<SaveState["kind"], string>> = {
-  idle: "",
-  saving: "Saving…",
-  saved: "Saved.",
-  replaced: "Changed on another device.",
-  failed: "",
+const STATUS: Readonly<Record<SaveState["kind"], PlainKey | null>> = {
+  idle: null,
+  saving: "ai.policy.saving",
+  saved: "ai.policy.saved",
+  replaced: "ai.policy.replaced",
+  failed: null,
 };
 
 /**
@@ -63,12 +64,12 @@ export function HelperPage({
     <Button
       size="sm"
       variant="secondary"
-      aria-label="Retry loading the helper model"
+      aria-label={t("ai.helper.retryLoading")}
       onClick={() => {
         void settings.loadHelper();
       }}
     >
-      Retry
+      {t("ai.policy.retry")}
     </Button>
   );
 
@@ -78,11 +79,9 @@ export function HelperPage({
       <SettingsRow
         label={
           loadFailed ? (
-            <span role="alert">
-              The helper model is not available right now.
-            </span>
+            <span role="alert">{t("ai.helper.unavailable")}</span>
           ) : (
-            "Loading…"
+            t("common.loading")
           )
         }
         control={loadFailed ? retryLoad : null}
@@ -99,27 +98,27 @@ export function HelperPage({
     choices = (
       <>
         <SettingsRow
-          label="Account"
+          label={t("ai.account")}
           description={
             accountId === null ? (
               offered.length === 0 ? (
-                "No connected account yet. Sign in to one in AI Accounts."
+                t("ai.helper.noAccounts")
               ) : undefined
             ) : usable ? undefined : (
               <span role="alert">
                 {chosen === undefined
-                  ? "This account was removed. Choose another."
-                  : `${chosen.label} is not signed in. Check it in AI Accounts.`}
+                  ? t("ai.helper.removed")
+                  : t("ai.helper.signedOut", { account: chosen.label })}
               </span>
             )
           }
           control={
             <SettingsSelect
-              aria-label="Account"
+              aria-label={t("ai.account")}
               mobileField
               value={accountId ?? ""}
               options={[
-                { value: "", label: "Automatic" },
+                { value: "", label: t("ai.helper.auto") },
                 ...offered.map((account) => ({
                   value: account.id,
                   label: `${account.label} (${PROVIDER_NAMES[account.provider]})`,
@@ -129,7 +128,7 @@ export function HelperPage({
                   ? [
                       {
                         value: accountId,
-                        label: "Removed account",
+                        label: t("ai.helper.removedAccount"),
                         disabled: true,
                       },
                     ]
@@ -155,7 +154,7 @@ export function HelperPage({
                   max-lg:flex-wrap
                 "
               >
-                Model
+                {t("ai.model")}
                 {usable && models === null ? (
                   <span
                     className="
@@ -163,22 +162,24 @@ export function HelperPage({
                       lg:w-0 lg:flex-1 lg:truncate lg:text-sm
                     "
                   >
-                    Loading models…
+                    {t("ai.models.loading")}
                   </span>
                 ) : null}
               </span>
             }
             description={
-              usable && models?.length === 0 ? "Models unavailable." : undefined
+              usable && models?.length === 0
+                ? t("ai.models.unavailable")
+                : undefined
             }
             control={
               <SettingsSelect
-                aria-label="Model"
+                aria-label={t("ai.model")}
                 mobileField
                 disabled={!usable}
                 value={model}
                 options={[
-                  { value: "", label: "Default model" },
+                  { value: "", label: t("ai.helper.defaultModel") },
                   ...listed.map((option) => ({
                     value: option.id,
                     label: option.label,
@@ -199,17 +200,18 @@ export function HelperPage({
     );
   }
   const stale = loadFailed && accounts !== null && choice !== null;
+  const status = STATUS[snapshot.state.kind];
   const problem =
     snapshot.state.kind === "failed" ? snapshot.state.message : null;
 
   return (
     <SettingsSection
       id={HELPER_ID}
-      title="Helper model"
+      title={t("ai.helper")}
       busy={(accounts === null || choice === null) && !loadFailed}
       action={
         <span role="status" className="text-sm text-muted-foreground">
-          {STATUS[snapshot.state.kind]}
+          {status === null ? "" : t(status)}
         </span>
       }
     >
@@ -217,23 +219,21 @@ export function HelperPage({
         {choices}
         {stale ? (
           <SettingsRow
-            label={
-              <span role="alert">Could not refresh the helper model.</span>
-            }
+            label={<span role="alert">{t("ai.helper.stale")}</span>}
             control={retryLoad}
           />
         ) : null}
         {problem === null ? null : (
           <SettingsRow
-            label={<span role="alert">{problem}</span>}
+            label={<span role="alert">{t(problem)}</span>}
             control={
               <Button
                 size="sm"
                 variant="secondary"
-                aria-label="Retry saving the helper model"
+                aria-label={t("ai.helper.retrySaving")}
                 onClick={store.retry}
               >
-                Retry
+                {t("ai.policy.retry")}
               </Button>
             }
           />

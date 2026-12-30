@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useT } from "../../i18n";
 import { Button, Checkbox } from "../../ui";
 import { Notice } from "../shell/Notice";
 import type { Telemetry } from "./useTelemetry";
@@ -13,6 +14,7 @@ export function TelemetryNotice({
 }: {
   readonly telemetry: Telemetry;
 }) {
+  const t = useT();
   const [share, setShare] = useState(true);
   const { state } = telemetry;
   if (state === null || state.asked) {
@@ -22,12 +24,12 @@ export function TelemetryNotice({
   const disabled = telemetry.saving || telemetry.stale !== undefined;
   return (
     <Notice
-      label="Share usage and crash reports?"
-      lead="Share anonymous usage and crash reports?"
+      label={t("settings.privacy.question")}
+      lead={t("settings.privacy.question.anonymous")}
       actions={
         <>
           <Checkbox
-            label="Send usage and crash reports"
+            label={t("settings.privacy.send")}
             checked={share}
             onCheckedChange={setShare}
             disabled={disabled}
@@ -39,13 +41,15 @@ export function TelemetryNotice({
               telemetry.answer(share);
             }}
           >
-            Save choice
+            {t("settings.privacy.question.save")}
           </Button>
         </>
       }
     >
-      The Croffle project gets the app version, opens and crashes.
-      {telemetry.failed ? " Could not save the choice. Try again." : null}
+      {t("settings.privacy.question.detail")}
+      {telemetry.failed
+        ? ` ${t("settings.privacy.question.saveFailed")}`
+        : null}
     </Notice>
   );
 }

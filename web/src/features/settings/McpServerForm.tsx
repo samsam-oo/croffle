@@ -1,13 +1,13 @@
 import { Check, TriangleAlert } from "lucide-react";
 import {
   useId,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
   type SubmitEvent,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Checkbox,
@@ -27,7 +27,7 @@ import type { Bot, NodeInfo } from "../connection";
 import { displayLabels } from "../labels";
 import { nodeLabel } from "../screen/nodeLabel";
 import * as api from "./mcp";
-import { MISSING_NODE, nodeTrouble, shellTrouble } from "./mcpNodes";
+import { nodeTrouble, shellTrouble } from "./mcpNodes";
 import { Problem } from "./Problem";
 
 interface Segment<T extends string> {
@@ -152,7 +152,7 @@ export function AccessFields({
           className="flex min-w-0 items-center border-b border-border p-1"
         >
           <Checkbox
-            label="All"
+            label={t("mcp.access.all")}
             aria-describedby={futureId}
             checked={all}
             disabled={disabled || allowed !== null}
@@ -165,12 +165,12 @@ export function AccessFields({
             "
           />
           <span id={futureId} className="px-2 text-xs text-muted-foreground">
-            Includes future bots
+            {t("mcp.access.all.hint")}
           </span>
         </div>
         {bots.length === 0 ? (
           <p className="px-3 py-2 text-sm text-muted-foreground">
-            No bots yet.
+            {t("mcp.bots.empty")}
           </p>
         ) : (
           <ul
@@ -215,7 +215,7 @@ export function AccessFields({
       </div>
       {locked ? (
         <p id={lockedId} className="text-xs text-muted-foreground">
-          To choose individual bots, clear All first.
+          {t("mcp.access.locked")}
         </p>
       ) : null}
     </div>
@@ -294,7 +294,7 @@ function ArgumentsField({
   return (
     <div className="flex flex-col gap-1">
       <label htmlFor={id} className="text-sm font-medium text-foreground">
-        Arguments
+        {t("mcp.form.args")}
       </label>
       <Textarea
         id={id}
@@ -303,11 +303,7 @@ function ArgumentsField({
         className="overflow-x-auto whitespace-pre"
         {...input}
       />
-      <FieldNote
-        id={noteId}
-        help="One per line, without quotes."
-        problem={problem}
-      />
+      <FieldNote id={noteId} help={t("mcp.form.args.hint")} problem={problem} />
     </div>
   );
 }
@@ -450,7 +446,7 @@ function ServerForm({
   const { nodeId, transport, url, command, args } = connection;
   const [problem, setProblem] = useState<{
     readonly field: "name" | "url" | "command" | "args";
-    readonly text: string;
+    readonly key: PlainKey;
   } | null>(null);
   const nameField = useRef<HTMLInputElement>(null);
   const nodeField = useRef<HTMLButtonElement>(null);
@@ -458,7 +454,7 @@ function ServerForm({
   const commandField = useRef<HTMLInputElement>(null);
   const argsField = useRef<HTMLTextAreaElement>(null);
 
-  const nodeNames = useMemo(() => displayLabels(nodes, nodeLabel), [nodes]);
+  const nodeNames = displayLabels(nodes, nodeLabel);
   const chosenNode = nodes.find((node) => node.id === nodeId);
   const missingNodes = [...new Set([stored?.nodeId, nodeId])]
     .filter((id) => id !== undefined)
@@ -473,6 +469,9 @@ function ServerForm({
   // It may lose Shell too: a command typed before stays, but cannot be sent.
   const blocked = stdio && moved && shellTrouble(chosenNode) !== null;
 
+  const problemOf = (field: "name" | "url" | "command" | "args") =>
+    problem?.field === field ? t(problem.key) : null;
+
   const change = (next: Partial<Connection>) => {
     setProblem(null);
     onConnection({ ...connection, ...next });
@@ -483,16 +482,16 @@ function ServerForm({
     if (busy || blocked) return;
     const trimmed = name.trim();
     const lower = trimmed.toLowerCase();
-    const nameText =
-      api.nameProblem(trimmed) ??
+    const nameKey =
+      api.nameProblemKey(trimmed) ??
       (servers.some(
         (server) =>
           server.id !== stored?.id && server.name.toLowerCase() === lower,
       )
-        ? "Another server already has this name."
+        ? "mcp.nameTaken"
         : null);
-    if (nameText !== null) {
-      setProblem({ field: "name", text: nameText });
+    if (nameKey !== null) {
+      setProblem({ field: "name", key: nameKey });
       nameField.current?.focus();
       return;
     }
@@ -506,27 +505,27 @@ function ServerForm({
     }
     let target = targetIn(connection, stored);
     if (typeof target === "string") {
-      const urlText =
+      const urlKey =
         nodeId === undefined
-          ? api.urlProblem(target)
-          : api.nodeUrlProblem(target);
-      if (urlText !== null) {
-        setProblem({ field: "url", text: urlText });
+          ? api.urlProblemKey(target)
+          : api.nodeUrlProblemKey(target);
+      if (urlKey !== null) {
+        setProblem({ field: "url", key: urlKey });
         urlField.current?.focus();
         return;
       }
       // A node takes its endpoints only in their canonical spelling.
       if (nodeId !== undefined) target = new URL(target).href;
     } else {
-      const programText = api.commandProblem(target.command);
-      if (programText !== null) {
-        setProblem({ field: "command", text: programText });
+      const programKey = api.commandProblemKey(target.command);
+      if (programKey !== null) {
+        setProblem({ field: "command", key: programKey });
         commandField.current?.focus();
         return;
       }
-      const argsText = api.argsProblem(target.command, target.args);
-      if (argsText !== null) {
-        setProblem({ field: "args", text: argsText });
+      const argsKey = api.argsProblemKey(target.command, target.args);
+      if (argsKey !== null) {
+        setProblem({ field: "args", key: argsKey });
         argsField.current?.focus();
         return;
       }
@@ -544,9 +543,9 @@ function ServerForm({
       {/* Read-only, not disabled, while it runs: the focus stays put. */}
       <Field
         ref={nameField}
-        label="Server name"
-        problem={problem?.field === "name" ? problem.text : null}
-        placeholder="Docs search"
+        label={t("mcp.form.name")}
+        problem={problemOf("name")}
+        placeholder={t("mcp.form.name.example")}
         value={name}
         autoComplete="off"
         enterKeyHint="next"
@@ -558,12 +557,12 @@ function ServerForm({
       />
       <SelectField
         ref={nodeField}
-        label="Connect from"
+        label={t("mcp.form.from")}
         problem={nodeText}
         value={nodeId ?? ""}
         disabled={busy}
         options={[
-          { value: "", label: "Engine" },
+          { value: "", label: t("mcp.engine") },
           ...nodes.map((node) => {
             const trouble = nodeTrouble(node);
             const label = nodeNames.get(node.id) ?? nodeLabel(node);
@@ -576,7 +575,7 @@ function ServerForm({
           }),
           ...missingNodes.map((id) => ({
             value: id,
-            label: MISSING_NODE,
+            label: t("mcp.node.missing"),
             disabled: id !== stored?.nodeId,
           })),
         ]}
@@ -592,7 +591,7 @@ function ServerForm({
       />
       {nodeId === undefined ? null : (
         <Segments
-          label="Connection type"
+          label={t("mcp.form.type")}
           choices={TRANSPORTS}
           chosen={transport}
           disabled={busy}
@@ -605,8 +604,8 @@ function ServerForm({
         <>
           <Field
             ref={commandField}
-            label="Command"
-            problem={problem?.field === "command" ? problem.text : null}
+            label={t("mcp.form.command")}
+            problem={problemOf("command")}
             placeholder={COMMAND_EXAMPLE}
             value={command}
             autoComplete="off"
@@ -622,7 +621,7 @@ function ServerForm({
           />
           <ArgumentsField
             ref={argsField}
-            problem={problem?.field === "args" ? problem.text : null}
+            problem={problemOf("args")}
             rows={2}
             placeholder={ARGS_EXAMPLE}
             value={args}
@@ -638,15 +637,15 @@ function ServerForm({
           />
           {blocked ? (
             <p role="status" className="text-xs text-warning">
-              Enable Shell for this node in Settings → Nodes.
+              {t("mcp.form.shell")}
             </p>
           ) : null}
         </>
       ) : (
         <Field
           ref={urlField}
-          label="Endpoint URL"
-          problem={problem?.field === "url" ? problem.text : null}
+          label={t("mcp.form.url")}
+          problem={problemOf("url")}
           type="url"
           inputMode="url"
           placeholder={
@@ -757,8 +756,8 @@ export function EditServer({
       {({ blocked, moved }) => {
         const changed = moved || name.trim() !== server.name;
         let status = "";
-        if (saving) status = "Saving…";
-        else if (saved && !changed) status = "Saved.";
+        if (saving) status = t("mcp.saving");
+        else if (saved && !changed) status = t("mcp.saved");
         return (
           <>
             {signedIn && moved ? (
@@ -767,7 +766,7 @@ export function EditServer({
                 className="flex items-start gap-2 text-xs text-warning"
               >
                 <TriangleAlert aria-hidden="true" className="size-4 shrink-0" />
-                <span>Saving this ends the server’s sign-in.</span>
+                <span>{t("mcp.form.endsSignIn")}</span>
               </p>
             ) : null}
             <div
@@ -781,7 +780,7 @@ export function EditServer({
                 size="sm"
                 disabled={!changed || blocked || locked}
               >
-                Save
+                {t("mcp.save")}
               </Button>
               <p
                 role="status"
@@ -833,7 +832,7 @@ export function AddServer(props: AddServerProps) {
       className="mcp-dialog-width gap-3 overflow-clip p-4"
     >
       <DialogHeader>
-        <DialogTitle>Add MCP server</DialogTitle>
+        <DialogTitle>{t("mcp.form.title")}</DialogTitle>
       </DialogHeader>
       <AddServerForm {...props} />
     </DialogContent>
@@ -888,11 +887,11 @@ function AddServerForm({
         <>
           <div className="flex flex-col gap-1">
             <span className="text-sm font-medium text-foreground">
-              Bot access
+              {t("mcp.access.title")}
             </span>
             <AccessFields
-              selectLabel="Access"
-              listLabel="Bots"
+              selectLabel={t("mcp.access")}
+              listLabel={t("mcp.bots")}
               access={access}
               bots={bots}
               labels={labels}
@@ -915,11 +914,11 @@ function AddServerForm({
             <DialogFooter className="flex-row justify-end">
               <DialogClose asChild>
                 <Button variant="secondary" size="sm">
-                  Cancel
+                  {t("mcp.cancel")}
                 </Button>
               </DialogClose>
               <Button type="submit" size="sm" disabled={busy || blocked}>
-                Add server
+                {t("mcp.form.add")}
               </Button>
             </DialogFooter>
           </div>

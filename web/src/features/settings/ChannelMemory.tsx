@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 
-import { ID_TEXTS, IdList } from "./ChannelIds";
-import { ChoiceRow, SwitchRow, type Choices } from "./ChannelRows";
+import { t, type PlainKey } from "../../i18n";
+import { idTexts, IdList } from "./ChannelIds";
+import { ChoiceRow, SwitchRow } from "./ChannelRows";
 import type { ChannelConfig, MemoryScope, Rules } from "./channels";
 import { Confirm } from "./McpPage";
 
@@ -15,41 +16,49 @@ type Sharing = Pick<
   | "memory_in_rooms"
 >;
 
-const SCOPES: Choices<MemoryScope> = [
-  ["selected", "People I choose"],
-  ["all", "Everyone the bot answers"],
+const SCOPES: readonly (readonly [MemoryScope, PlainKey])[] = [
+  ["selected", "channelRules.memory.audience.selected"],
+  ["all", "channelRules.memory.audience.all"],
 ];
 
-/** What the rules share, in words; null is nothing. */
-function sharedText({ memory, user_profile: profile }: Sharing): string | null {
+/** What the rules share, for a question; null is nothing. */
+function sharedKey({
+  memory,
+  user_profile: profile,
+}: Sharing): PlainKey | null {
   if (memory) {
-    return profile ? "the bot’s memory and your profile" : "the bot’s memory";
+    return profile
+      ? "channelRules.memory.ask.shared.both"
+      : "channelRules.memory.ask.shared.memory";
   }
-  return profile ? "your profile" : null;
+  return profile ? "channelRules.memory.ask.shared.profile" : null;
 }
 
 /** What the closed details say. */
 export function sharingSummary(rules: Sharing): string {
-  if (!rules.memory && !rules.user_profile) return "Off";
-  const what = !rules.user_profile
-    ? "Memory"
-    : rules.memory
-      ? "Both"
-      : "Profile";
+  if (!rules.memory && !rules.user_profile) return t("channelRules.off");
+  const what = t(
+    !rules.user_profile
+      ? "channelRules.memory.memory"
+      : rules.memory
+        ? "channelRules.memory.both"
+        : "channelRules.memory.profile",
+  );
   switch (rules.memory_scope) {
     case "selected":
-      return `${what}, ${String(rules.memory_users.length)} chosen`;
+      return t("channelRules.memory.summary.selected", {
+        what,
+        count: rules.memory_users.length,
+      });
     case "all":
-      return `${what}, everyone`;
+      return t("channelRules.memory.summary.all", { what });
     case "listed":
-      return `${what}, listed people`;
+      return t("channelRules.memory.summary.listed", { what });
   }
 }
 
 /** A change that shows private notes to more people, before it is made. */
 interface Asked {
-  readonly question: string;
-  readonly confirm: string;
   readonly change: Partial<Sharing>;
   /** What was shared when it was asked. */
   readonly basis: string;
@@ -82,7 +91,7 @@ export function MemoryRows({
   const asker = useRef<HTMLElement | null>(null);
   const [pending, setPending] = useState<Asked | null>(null);
   const { memory_scope: scope, memory_in_rooms: inRooms } = rules;
-  const shared = sharedText(rules);
+  const shared = sharedKey(rules);
   const basis = JSON.stringify([
     rules.memory,
     rules.user_profile,
@@ -96,13 +105,13 @@ export function MemoryRows({
   // What was asked no longer fits once another device changed the sharing.
   const asked = pending?.basis === basis && !disabled ? pending : null;
 
-  const ask = (question: string, confirm: string, change: Partial<Sharing>) => {
+  const ask = (change: Partial<Sharing>) => {
     const active = document.activeElement;
     asker.current =
       active instanceof HTMLElement && region.current?.contains(active) === true
         ? active
         : null;
-    setPending({ question, confirm, change, basis });
+    setPending({ change, basis });
   };
   const close = () => {
     setPending(null);
@@ -130,18 +139,47 @@ export function MemoryRows({
       apply(change);
       return;
     }
-    const count = (change.memory_users ?? rules.memory_users).length;
+    ask(change);
+  };
+
+  /** What a change asks, and the button that makes it. */
+  const wordsOf = (change: Partial<Sharing>) => {
+    const what = shared === null ? "" : t(shared);
+    const { memory_scope: next, memory_users: users } = change;
+    if (next === undefined) {
+      return {
+        question: t(
+          base
+            ? "channelRules.memory.ask.rooms"
+            : "channelRules.memory.ask.room",
+          { shared: what },
+        ),
+        confirm: t(
+          base
+            ? "channelRules.memory.ask.useRooms"
+            : "channelRules.memory.ask.useRoom",
+        ),
+      };
+    }
+    const count = (users ?? rules.memory_users).length;
     const people =
       next === "all"
-        ? `everyone the bot answers${config.all_users ? ", also people you do not know" : ""}`
+        ? t(
+            config.all_users
+              ? "channelRules.memory.ask.people.strangers"
+              : "channelRules.memory.ask.people.all",
+          )
         : count === 0
-          ? "people you add next"
-          : `${String(count)} ${count === 1 ? "person" : "people"} on your list`;
-    ask(
-      `Use ${shared} in answers to ${people}?`,
-      next === "all" ? "Share with everyone" : "Share with them",
-      change,
-    );
+          ? t("channelRules.memory.ask.people.next")
+          : t("channelRules.memory.ask.people.chosen", { count });
+    return {
+      question: t("channelRules.memory.ask", { shared: what, people }),
+      confirm: t(
+        next === "all"
+          ? "channelRules.memory.ask.shareAll"
+          : "channelRules.memory.ask.shareChosen",
+      ),
+    };
   };
 
   const wanted = asked?.change.memory_scope ?? scope;
@@ -158,7 +196,7 @@ export function MemoryRows({
       }}
     >
       <SwitchRow
-        label="Use the bot’s memory"
+        label={t("channelRules.memory.useMemory")}
         checked={rules.memory}
         disabled={disabled}
         onChange={(memory) => {
@@ -166,7 +204,7 @@ export function MemoryRows({
         }}
       />
       <SwitchRow
-        label="Use your profile"
+        label={t("channelRules.memory.useProfile")}
         checked={rules.user_profile}
         disabled={disabled}
         onChange={(profile) => {
@@ -176,16 +214,16 @@ export function MemoryRows({
       {shared === null ? null : (
         <>
           <ChoiceRow
-            label="Use them in answers to"
+            label={t("channelRules.memory.audience")}
             value={wanted === "listed" ? null : wanted}
-            choices={SCOPES}
-            unset="Listed people"
+            choices={SCOPES.map(([id, label]) => [id, t(label)] as const)}
+            unset={t("channelRules.memory.audience.listed")}
             disabled={disabled}
             onChange={choose}
           />
           {scope === "listed" && config.users.length === 0 ? (
             <p className="px-3 py-1 text-sm text-warning">
-              No one is listed by ID, so nothing is used.
+              {t("channelRules.memory.audience.noneListed")}
             </p>
           ) : null}
           {scope === "selected" ? (
@@ -193,14 +231,16 @@ export function MemoryRows({
               provider={provider}
               kind="users"
               text={{
-                ...ID_TEXTS[provider].users,
-                title: "People who get them",
-                empty: "No one yet, so nothing is used.",
+                ...idTexts(provider).users,
+                title: t("channelRules.memory.people"),
+                empty: t("channelRules.memory.people.empty"),
               }}
               ids={rules.memory_users}
               disabled={disabled}
               refuse={(id) =>
-                isBot(id) ? `“${id}” is a bot. Only people get them.` : null
+                isBot(id)
+                  ? () => t("channelRules.memory.people.bot", { id })
+                  : null
               }
               onChange={(users) => {
                 apply({ memory_users: users });
@@ -209,10 +249,12 @@ export function MemoryRows({
           ) : null}
           {scope === "listed" ? null : (
             <SwitchRow
-              label={base ? "Also in channels" : "Use them in this channel"}
+              label={t(
+                base ? "channelRules.memory.rooms" : "channelRules.memory.room",
+              )}
               description={
                 !inRooms && base && !rules.dm
-                  ? "Nothing is used while direct messages are off."
+                  ? t("channelRules.memory.rooms.noDirect")
                   : undefined
               }
               checked={inRooms}
@@ -222,11 +264,7 @@ export function MemoryRows({
                   apply({ memory_in_rooms: false });
                   return;
                 }
-                ask(
-                  `Use ${shared} in ${base ? "channels" : "this channel"}, too?`,
-                  base ? "Use in channels" : "Use here",
-                  { memory_in_rooms: true },
-                );
+                ask({ memory_in_rooms: true });
               }}
             />
           )}
@@ -236,9 +274,8 @@ export function MemoryRows({
         {asked === null ? null : (
           <div className="px-3 py-2">
             <Confirm
-              question={asked.question}
-              confirm={asked.confirm}
-              keep="Keep as is"
+              {...wordsOf(asked.change)}
+              keep={t("channelRules.memory.ask.keep")}
               destructive={false}
               busy={false}
               focusKeep={false}

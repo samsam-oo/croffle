@@ -19,6 +19,7 @@
  * bot whose order has no account to use shows the unbound Auto step, which
  * choosing an account binds.
  */
+import { t, type PlainKey } from "../../i18n";
 import { MODEL, isEffort } from "../connection/protocol";
 import * as api from "./api";
 import { type ModelOption, effortOptions, supportsFast } from "./models";
@@ -30,7 +31,7 @@ export type SaveState =
   | { readonly kind: "saved" }
   /** Another device's change replaced unsaved local work. */
   | { readonly kind: "replaced" }
-  | { readonly kind: "failed"; readonly message: string };
+  | { readonly kind: "failed"; readonly message: PlainKey };
 
 export interface BotEdit {
   /** The order changed here that the engine has not confirmed, or null. */
@@ -65,8 +66,10 @@ export interface Snapshot {
 /** How a model draft is committed: Enter is the only explicit one. */
 export type Commit = "enter" | "blur" | "leave";
 
-export const MODEL_PROBLEM =
-  "Up to 96 letters, digits, . : - and _, starting with a letter or digit.";
+/** Why a typed model ID that `MODEL` refuses cannot be used. */
+export function modelIdProblem(): string {
+  return t("ai.model.idProblem");
+}
 
 const IDLE: BotEdit = { dirty: null, sending: null, state: { kind: "idle" } };
 
@@ -82,7 +85,7 @@ export const UNBOUND: api.AiStep = {
 
 /** What a step with every account of `provider` is called. */
 export function allAccounts(provider: api.Provider): string {
-  return `All ${PROVIDER_NAMES[provider]} accounts`;
+  return t("ai.order.allAccounts", { provider: PROVIDER_NAMES[provider] });
 }
 
 /**
@@ -176,13 +179,13 @@ export function orderProblem(
   known: ReadonlyMap<number, api.Account>,
 ): string | null {
   if (steps.length === 0) {
-    return "Choose an account for this bot.";
+    return t("ai.order.empty");
   }
   if (steps.length > api.MAX_STEPS) {
-    return `Up to ${String(api.MAX_STEPS)} models.`;
+    return t("ai.order.full", { max: api.MAX_STEPS });
   }
   for (const [index, step] of steps.entries()) {
-    const number = String(index + 1);
+    const number = index + 1;
     const effort = effortOf(step);
     if (step.provider === null) {
       if (
@@ -192,42 +195,47 @@ export function orderProblem(
         effort !== "" ||
         step.fast === true
       ) {
-        return `Model ${number}: choose an account.`;
+        return t("ai.order.chooseAccount", { number });
       }
       continue;
     }
     if (step.accountId === null) {
       if (steps.length > 1) {
-        return `"${allAccounts(step.provider)}" must be the only model.`;
+        return t("ai.order.onlyModel", {
+          accounts: allAccounts(step.provider),
+        });
       }
     } else if (known.get(step.accountId)?.provider !== step.provider) {
-      return `Model ${number}: choose a ${PROVIDER_NAMES[step.provider]} account.`;
+      return t("ai.order.chooseProvider", {
+        number,
+        provider: PROVIDER_NAMES[step.provider],
+      });
     }
     if (!MODEL.test(step.model)) {
-      return `Model ${number}: ${MODEL_PROBLEM}`;
+      return t("ai.order.badModel", { number, problem: modelIdProblem() });
     }
     if (effort !== "" && !isEffort(effort)) {
-      return `Effort ${number}: choose an effort.`;
+      return t("ai.order.chooseEffort", { number });
     }
     if (step.fast === true && step.model === "") {
-      return `Fast mode ${number}: choose a model first.`;
+      return t("ai.order.fastNeedsModel", { number });
     }
     const repeat = repeatOf(steps, index, step.model);
     if (repeat > index) {
-      return `Models ${number} and ${String(repeat + 1)} are the same account and model.`;
+      return t("ai.order.same", { first: number, second: repeat + 1 });
     }
   }
   return null;
 }
 
-function message(error: unknown): string {
+function message(error: unknown): PlainKey {
   switch (errorCode(error)) {
     case "invalid":
-      return "Not saved: the engine refused this choice.";
+      return "ai.policy.refused";
     case "limited":
-      return "Not saved: too many changes. Retry in a moment.";
+      return "ai.policy.limited";
     default:
-      return "Not saved: the engine is unreachable.";
+      return "ai.policy.unreachable";
   }
 }
 

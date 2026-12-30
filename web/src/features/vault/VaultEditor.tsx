@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
+import { t, tx, type PlainKey } from "../../i18n";
 import { Button, Checkbox, SettingsSelect } from "../../ui";
 import { ConnectionDialog } from "../settings/ConnectionDialog";
 import { HttpNote } from "../settings/HttpNote";
@@ -30,10 +31,25 @@ export type Subject =
 
 type Names = ReadonlyMap<number, string>;
 
-const approvalOptions = [
-  { value: "ask", label: "Ask each time" },
-  { value: "auto", label: "Allow automatic use" },
-];
+const approvals = [
+  { value: "ask", label: "vault.editor.approval.ask" },
+  { value: "auto", label: "vault.editor.approval.auto" },
+] as const;
+
+const texts = {
+  item: {
+    edit: "vault.editor.editItem",
+    add: "vault.addItem",
+    delete: "vault.deleteItem",
+    question: "vault.editor.deleteItem.question",
+  },
+  provider: {
+    edit: "vault.editor.editProvider",
+    add: "vault.addProvider",
+    delete: "vault.deleteProvider",
+    question: "vault.editor.deleteProvider.question",
+  },
+} as const;
 
 export function providerLabel(
   provider: Pick<Provider, "kind" | "node">,
@@ -41,20 +57,21 @@ export function providerLabel(
 ) {
   const place =
     provider.node === null
-      ? "Engine"
-      : (nodes.get(provider.node) ?? `Node ${String(provider.node)}`);
+      ? t("vault.engine")
+      : (nodes.get(provider.node) ??
+        t("vault.node", { id: String(provider.node) }));
   return `${providerName(provider.kind)} · ${place}`;
 }
 
-function message(error: unknown) {
+function problemOf(error: unknown): PlainKey {
   if (error instanceof VaultError) {
     if (error.status === 409 || error.status === 404)
-      return "Entry changed or in use. Close the editor and refresh Vault.";
-    if (error.status === 413) return "Use smaller values or a smaller file.";
+      return "vault.editor.problem.changed";
+    if (error.status === 413) return "vault.editor.problem.tooLarge";
     if (error.status === 400 || error.status === 422)
-      return "Check fields, bot access and size limits.";
+      return "vault.editor.problem.refused";
   }
-  return "Check your connection and try again.";
+  return "vault.editor.problem.connection";
 }
 
 export function VaultEditor({
@@ -138,8 +155,8 @@ export function VaultEditor({
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const title = `${entry ? "Edit" : "Add"} ${type}`;
+  const [problem, setProblem] = useState<PlainKey | null>(null);
+  const title = t(texts[type][entry ? "edit" : "add"]);
   const change = async (payload: Change) => {
     if (active.current) return;
     const controller = new AbortController();
@@ -164,7 +181,7 @@ export function VaultEditor({
     } catch (error) {
       if (controller.signal.aborted) return;
       active.current = null;
-      setProblem(message(error));
+      setProblem(problemOf(error));
       setBusy(false);
     }
   };
@@ -179,7 +196,7 @@ export function VaultEditor({
       ) ||
       new Set(fields.map((field) => field.id)).size !== fields.length
     ) {
-      setProblem("Check the name, field labels and unique field IDs.");
+      setProblem("vault.editor.problem.names");
       return;
     }
     const base = { id: entry?.id ?? "", name: name.trim(), fields };
@@ -187,13 +204,13 @@ export function VaultEditor({
     if (type === "provider") {
       if (!schema) return;
       if (new Blob(Object.values(values)).size > 16 * 1024) {
-        setProblem("Limit credentials to 16 KB total.");
+        setProblem("vault.editor.problem.credentials");
         return;
       }
       if (schema.kind === "dcli" && replace) {
         const token = values["token"] ?? "";
         if (!/^dls_[^_]+_.+$/.test(token) || !/^[!-~]+$/.test(token)) {
-          setProblem("Paste only the dls_ value from dcli devices register.");
+          setProblem("vault.editor.problem.dashlane");
           return;
         }
       }
@@ -211,20 +228,18 @@ export function VaultEditor({
       return;
     }
     if (!validOrigin(origin)) {
-      setProblem(
-        "Use the exact HTTPS origin without a path or trailing slash.",
-      );
+      setProblem("vault.editor.problem.origin");
       return;
     }
     if (new Blob(Object.values(values)).size > 128 * 1024) {
-      setProblem("Limit values to 128 KB total, including encoded files.");
+      setProblem("vault.editor.problem.values");
       return;
     }
     if (
       source &&
       Object.values(values).some((value) => new Blob([value]).size > 2048)
     ) {
-      setProblem("Limit each reference to 2 KB.");
+      setProblem("vault.editor.problem.reference");
       return;
     }
     if (
@@ -235,7 +250,7 @@ export function VaultEditor({
           field.kind === "password" && value !== "" && !confirmed,
       )
     ) {
-      setProblem("Confirm each new password.");
+      setProblem("vault.editor.problem.passwords");
       return;
     }
     const expires =
@@ -246,11 +261,11 @@ export function VaultEditor({
       typeof expiry === "string" &&
       (!Number.isFinite(expires) || !localTime(expires).startsWith(expiry))
     ) {
-      setProblem("Choose a valid local time.");
+      setProblem("vault.editor.problem.time");
       return;
     }
     if (!origin && hasAccess && !typing && !linked) {
-      setProblem("Without a website, allow automatic use and desktop typing.");
+      setProblem("vault.editor.problem.noWebsite");
       return;
     }
     const granted = origin !== "" || typing;
@@ -273,10 +288,10 @@ export function VaultEditor({
     <ConnectionDialog
       instant
       title={title}
-      description="Changes apply when saved."
+      description={t("vault.editor.hint")}
       action={
         <Button size="sm" variant="ghost" onClick={onLock}>
-          Lock now
+          {t("vault.lockNow")}
         </Button>
       }
       onClose={onClose}
@@ -306,7 +321,7 @@ export function VaultEditor({
           "
         >
           <TextField
-            label="Name"
+            label={t("vault.editor.name")}
             problem={null}
             required
             maxLength={120}
@@ -319,11 +334,11 @@ export function VaultEditor({
             <>
               {!item && (
                 <Choice
-                  label="Item type"
+                  label={t("vault.editor.type")}
                   value={itemType}
                   options={starters.map(({ name }, index) => ({
                     value: index,
-                    label: name,
+                    label: t(name),
                   }))}
                   onChange={(value) => {
                     const next = starters[Number(value)];
@@ -337,10 +352,10 @@ export function VaultEditor({
               )}
               {sources.length > 0 && (
                 <Choice
-                  label="Source"
+                  label={t("vault.editor.source")}
                   value={source}
                   options={[
-                    { value: "", label: "Built-in Vault" },
+                    { value: "", label: t("vault.builtIn") },
                     ...sources.map((other) => ({
                       value: other.id,
                       label: `${other.name} · ${providerLabel(other, nodes)}`,
@@ -355,7 +370,7 @@ export function VaultEditor({
                 />
               )}
               <TextField
-                label="Website origin"
+                label={t("vault.editor.origin")}
                 problem={null}
                 placeholder="https://example.com"
                 type="url"
@@ -381,7 +396,7 @@ export function VaultEditor({
                 </p>
               ) : (
                 <Choice
-                  label="Provider and location"
+                  label={t("vault.editor.place")}
                   value={adapter}
                   options={data.available.map((other, index) => ({
                     value: index,
@@ -400,15 +415,17 @@ export function VaultEditor({
               )}
               {inUse ? (
                 <p className="text-sm text-muted-foreground">
-                  {schema?.kind === "op"
-                    ? "Delete existing Vault links before replacing credentials."
-                    : "To replace credentials, move linked items to a new provider."}
+                  {t(
+                    schema?.kind === "op"
+                      ? "vault.editor.inUse.live"
+                      : "vault.editor.inUse.linked",
+                  )}
                 </p>
               ) : (
                 connection &&
                 rows.length > 0 && (
                   <Checkbox
-                    label="Replace all credentials"
+                    label={t("vault.editor.replaceCredentials")}
                     checked={replace}
                     onCheckedChange={(next) => {
                       setReplace(next);
@@ -419,8 +436,10 @@ export function VaultEditor({
               )}
               {replace && schema?.kind === "dcli" && (
                 <p className="text-sm wrap-anywhere">
-                  Run <code>dcli devices register croffle</code>. Paste only the{" "}
-                  <code>dls_</code> value.
+                  {tx("vault.editor.dashlane", {
+                    command: <code>dcli devices register croffle</code>,
+                    prefix: <code>dls_</code>,
+                  })}
                 </p>
               )}
               {replace && rows.length > 0 && <HttpNote />}
@@ -443,7 +462,9 @@ export function VaultEditor({
             </>
           ) : linked ? (
             <p className="text-sm wrap-anywhere text-muted-foreground">
-              Linked to <bdi className="text-foreground">{linked.name}</bdi>
+              {tx("vault.editor.linkedTo", {
+                provider: <bdi className="text-foreground">{linked.name}</bdi>,
+              })}
             </p>
           ) : (
             <FieldEditor
@@ -455,15 +476,17 @@ export function VaultEditor({
           )}
           {!linked && (
             <fieldset className="flex min-w-0 flex-col gap-1">
-              <legend className="text-sm font-medium">Bot access</legend>
+              <legend className="text-sm font-medium">
+                {t("vault.editor.access")}
+              </legend>
               {provider && provider.bots !== null && (
                 <p className="text-xs text-muted-foreground">
-                  Bots need provider access first.
+                  {t("vault.editor.access.provider")}
                 </p>
               )}
               <AccessFields
-                selectLabel="Access"
-                listLabel="Bots"
+                selectLabel={t("vault.editor.access.select")}
+                listLabel={t("vault.editor.access.bots")}
                 access={access}
                 bots={Array.from(bots, ([id, name]) => ({ id, name }))}
                 labels={bots}
@@ -480,9 +503,12 @@ export function VaultEditor({
             <>
               {hasAccess && !linked && (
                 <Choice
-                  label="Approval"
+                  label={t("vault.editor.approval")}
                   value={auto ? "auto" : "ask"}
-                  options={approvalOptions}
+                  options={approvals.map(({ value, label }) => ({
+                    value,
+                    label: t(label),
+                  }))}
                   onChange={(value) => {
                     setAuto(value === "auto");
                   }}
@@ -490,7 +516,7 @@ export function VaultEditor({
               )}
               {automatic && (
                 <Checkbox
-                  label="Allow desktop typing"
+                  label={t("vault.editor.desktop")}
                   checked={desktop}
                   onCheckedChange={setDesktop}
                 />
@@ -498,7 +524,7 @@ export function VaultEditor({
               {!linked && (
                 <div className="flex min-w-0 flex-col gap-2">
                   <TextField
-                    label="Access expires"
+                    label={t("vault.editor.expires")}
                     type="datetime-local"
                     step="1"
                     min="1970-01-02T00:00"
@@ -522,7 +548,7 @@ export function VaultEditor({
                           setExpiry(Math.floor(Date.now() / 1000) + 3600);
                         }}
                       >
-                        One hour
+                        {t("vault.editor.expires.hour")}
                       </Button>
                       <Button
                         size="sm"
@@ -532,7 +558,7 @@ export function VaultEditor({
                           setExpiry(new Date().setHours(24, 0, 0, 0) / 1000);
                         }}
                       >
-                        Until midnight
+                        {t("vault.editor.expires.midnight")}
                       </Button>
                     </div>
                   )}
@@ -548,11 +574,11 @@ export function VaultEditor({
             phone-stage:sheet-footer-inset
           "
         >
-          <Problem>{problem}</Problem>
+          <Problem>{problem && t(problem)}</Problem>
           {deleting && entry ? (
             <>
               <p role="alert" className="text-sm wrap-anywhere">
-                Permanently delete “{entry.name}” from Vault?
+                {t(texts[type].question, { name: entry.name })}
               </p>
               <div className="flex justify-end gap-2">
                 <Button
@@ -564,7 +590,7 @@ export function VaultEditor({
                     setProblem(null);
                   }}
                 >
-                  Keep
+                  {t("vault.keep")}
                 </Button>
                 <Button
                   variant="destructive"
@@ -574,7 +600,7 @@ export function VaultEditor({
                     void change({ op: `delete_${type}`, id: entry.id });
                   }}
                 >
-                  Delete {type}
+                  {t(texts[type].delete)}
                 </Button>
               </div>
             </>
@@ -591,7 +617,7 @@ export function VaultEditor({
                     setProblem(null);
                   }}
                 >
-                  Delete
+                  {t("vault.delete")}
                 </Button>
               )}
               <Button
@@ -600,10 +626,10 @@ export function VaultEditor({
                 disabled={busy}
                 onClick={onClose}
               >
-                Cancel
+                {t("vault.cancel")}
               </Button>
               <Button size="sm" type="submit" disabled={busy}>
-                {entry ? "Save changes" : title}
+                {entry ? t("vault.editor.save") : title}
               </Button>
             </div>
           )}

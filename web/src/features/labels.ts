@@ -1,4 +1,5 @@
-import { PRIMARY_TITLE } from "./connection/tree";
+import { t } from "../i18n";
+import { NEW_CHAT_TITLE, PRIMARY_TITLE } from "./connection/tree";
 
 /** How a chat is called where it shows: `heading` first, then `aside`, dimmed. */
 export interface ChatLabel {
@@ -11,6 +12,18 @@ export function ownTitle(title: string | null | undefined): string | null {
   return title === undefined || title === "" || title === PRIMARY_TITLE
     ? null
     : title;
+}
+
+/** A stored title as the app shows it: those the engine gives are English. */
+export function shownTitle(title: string, say = t): string {
+  switch (title) {
+    case NEW_CHAT_TITLE:
+      return say("common.newChat");
+    case PRIMARY_TITLE:
+      return say("common.general");
+    default:
+      return title;
+  }
 }
 
 /**
