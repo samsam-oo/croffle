@@ -1,4 +1,5 @@
 import type { PendingSend } from "../connection";
+import type { BotWaitNotes } from "./botWaitRows";
 import type { ForkLink } from "./fork";
 import { same, sameElements } from "./kept";
 import type { Dim } from "./LogItem";
@@ -134,6 +135,8 @@ export interface RowView extends Pick<Row, "item" | "tools" | "notices"> {
   readonly goes: boolean;
   /** The chats forked from it, if any. */
   readonly forks: readonly ForkLink[] | undefined;
+  /** One status and the full-reply actions anchored to this turn. */
+  readonly botWaits?: BotWaitNotes | undefined;
 }
 
 /** Neighbouring rows that render together. */
@@ -159,6 +162,7 @@ function sameView(a: RowView, b: RowView): boolean {
     a.goes === b.goes &&
     same(a.quoted, b.quoted) &&
     same(a.forks, b.forks) &&
+    same(a.botWaits, b.botWaits) &&
     sameElements(a.tools, b.tools) &&
     sameElements(a.notices, b.notices)
   );

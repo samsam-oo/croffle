@@ -149,6 +149,17 @@ export interface Picture {
 }
 
 export type Item =
+  | {
+      /** A wordless turn's delegation status, not an assistant message. */
+      readonly type: "bot_wait";
+      readonly key: string;
+    }
+  | {
+      /** The shorter context was applied; the transcript remains readable. */
+      readonly type: "context_compacted";
+      readonly key: string;
+      readonly createdAtMs: number;
+    }
   | Notice
   | JobEnd
   | Picture
@@ -1213,6 +1224,9 @@ function readLog(
     previous = kind;
     now = Number(event.createdAtMs);
     switch (kind) {
+      case "context_compacted":
+        items.push({ type: "context_compacted", key, createdAtMs: now });
+        break;
       case "import_user_part":
       case "import_assistant_part":
         imported = prior === kind ? imported + text : text;
@@ -1850,6 +1864,7 @@ export function activityOf(items: readonly Item[]): Activity {
       item.type !== "notice" &&
       item.type !== "job" &&
       item.type !== "picture" &&
+      item.type !== "context_compacted" &&
       !unsaid(item),
   );
   // Any open turn's call still running, even while another turn speaks.

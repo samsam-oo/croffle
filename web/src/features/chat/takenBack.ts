@@ -10,6 +10,7 @@ const STEPS: Readonly<Record<string, true>> = {
   ai_boundary: true,
   ai_steered: true,
   ai_fallback: true,
+  context_compacted: true,
   ai_screen: true,
   ai_tool: true,
   result: true,
@@ -36,6 +37,7 @@ const PIECES: Readonly<Record<string, true>> = {
 };
 /** Those that a chat also has apart from any turn. */
 const OWN: Readonly<Record<string, true>> = {
+  context_compacted: true,
   result: true,
   error: true,
   approval_requested: true,

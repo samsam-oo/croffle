@@ -35,11 +35,12 @@ pub(super) struct Entry {
 
 /// What a turn leaves in the log between its start and its ending. Anything
 /// else that is stored meanwhile is not part of it.
-const TURN: [&str; 18] = [
+const TURN: [&str; 19] = [
     "ai_delta",
     "ai_boundary",
     "ai_steered",
     "ai_fallback",
+    "context_compacted",
     "ai_screen",
     "ai_tool",
     "result",
@@ -476,6 +477,21 @@ mod tests {
         assert_eq!(kept(&log, Until::Turn(2)), [1, 2, 3, 6, 7]);
         assert_eq!(kept(&log, Until::Turn(8)), [1, 2, 3, 4, 6, 7, 8, 9]);
         assert_eq!(kept(&log, Until::End).len(), 11);
+        assert!(kept(&log, Until::Before(1)).is_empty());
+    }
+
+    #[test]
+    fn native_compaction_follows_its_turn_across_a_waiting_message() {
+        let log = log(&[
+            (1, "user", 7, ""),
+            (2, "ai_started", 7, ""),
+            (3, "user", 7, ""),
+            (4, "context_compacted", 7, ""),
+            (5, "assistant", 7, ""),
+            (6, "ai_started", 7, "3"),
+            (7, "assistant", 7, ""),
+        ]);
+        assert_eq!(kept(&log, Until::Before(3)), [1, 2, 4, 5]);
         assert!(kept(&log, Until::Before(1)).is_empty());
     }
 

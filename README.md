@@ -1978,6 +1978,16 @@ the original, however old. The bot is told which message you mean and gets the
 start of it, so that text goes to its AI vendor again. In a group a reply still
 goes to the bots you mention, or to the lead.
 
+**When a bot waits for other bots,** one quiet line under the message that asked
+for the work names the bots whose replies it awaits. If long results were
+shortened for the reporting bot, each has its own full-reply action under the
+message quoting it. Reading and closing it never sends it again or asks a bot
+to do more work.
+A muted divider marks when shortened context is actually applied, not just
+prepared; older messages remain readable. These owner-confirmed designs need
+an upgraded engine ([ADR 0385](docs/adr/0385-bot-waits-full-replies-and-compaction-divider.md),
+proposed).
+
 **Edit a message** you sent to a bot (proposed
 [ADR 0365](docs/adr/0365-edit-and-take-back-messages.md)) with "Edit". What came
 after it is dimmed, and goes when you send the new text; the bot answers again.

@@ -9,6 +9,9 @@ import type { BotImport } from "../bots/botImport";
 import type {
   Bot,
   BotModel,
+  BotReplyPage,
+  BotWait,
+  BotWaitPage,
   ChatEvent,
   ChatFile,
   ChatFolder,

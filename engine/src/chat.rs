@@ -1218,7 +1218,8 @@ impl Chat {
         steering: Option<Steering>,
     ) -> Result<Ending, Fault> {
         // The whole run, the CLI included, is dropped once this returns.
-        let caught = AssertUnwindSafe(self.respond(running, steering))
+        let compactions = Arc::default();
+        let caught = AssertUnwindSafe(self.respond(running, steering, &compactions))
             .catch_unwind()
             .await;
         match caught {
@@ -1231,8 +1232,13 @@ impl Chat {
             turn = running.turn,
             "ai turn panicked"
         );
-        self.end(running, Ending::Failed(Fault::Unavailable), None)
-            .await
+        self.end(
+            running,
+            Ending::Failed(Fault::Unavailable),
+            None,
+            &compactions,
+        )
+        .await
     }
 
     /// Runs the AI turn `running` and stores its ending; returns the ending
@@ -1241,6 +1247,7 @@ impl Chat {
         &self,
         running: &Running<'_>,
         steering: Option<Steering>,
+        compactions: &Arc<crate::ai::compact::Boundaries>,
     ) -> Result<Ending, Fault> {
         let mut reply = Reply::default();
         let (inbox, open) = steering
@@ -1250,7 +1257,7 @@ impl Chat {
         // dropped on return.
         // On the heap, as is the run itself: a turn lies under many calls, and
         // a worker thread has only 2 MiB of stack for all of them.
-        let end = Box::pin(self.drive(running, &mut reply, inbox)).await;
+        let end = Box::pin(self.drive(running, &mut reply, inbox, compactions)).await;
         // Nothing may be offered to the turn once its run is over.
         drop(open);
         let completion = reply.completion.take();
@@ -1266,7 +1273,7 @@ impl Chat {
                 Err(Fault::Unauthorized),
             ),
         };
-        let stored = self.end(running, ending, completion).await?;
+        let stored = self.end(running, ending, completion, compactions).await?;
         result.map(|()| stored)
     }
 
@@ -1281,6 +1288,7 @@ impl Chat {
         running: &Running<'_>,
         reply: &mut Reply,
         inbox: Option<steer::Inbox>,
+        compactions: &Arc<crate::ai::compact::Boundaries>,
     ) -> End {
         let Attached {
             images,
@@ -1315,6 +1323,7 @@ impl Chat {
                 approvals: self.approval_mode,
                 kind: running.kind,
                 turn: Some(running.turn),
+                compactions: Some(compactions.clone()),
             },
         ));
         let deadline = time::sleep(MAX_TURN);
@@ -1438,6 +1447,13 @@ impl Chat {
                 biased;
                 () = &mut deadline => return End::Failed(Fault::Unavailable),
                 end = &mut stop => return end,
+                () = compactions.changed() => {
+                    match calls.beside(self.compacted(running, compactions)).await {
+                        Ok(None) => {}
+                        Ok(Some(end)) => return end,
+                        Err(fault) => return End::Failed(fault),
+                    }
+                }
                 piece = pieces.recv(), if open => {
                     let stored = match piece {
                         None => {
@@ -1777,6 +1793,30 @@ impl Chat {
         Ok(())
     }
 
+    /// Records confirmed native boundaries while the turn still owns the
+    /// session. A stop leaves them for the ending transaction, never a later
+    /// turn. No reply text is cut or replaced.
+    async fn compacted(
+        &self,
+        running: &Running<'_>,
+        compactions: &crate::ai::compact::Boundaries,
+    ) -> Result<Option<End>, Fault> {
+        if !compactions.pending() {
+            return Ok(None);
+        }
+        let mut tx = self.pool.begin().await?;
+        let locked = concat!(live_turn!(), " FOR SHARE OF s");
+        if let Some(end) = stopped(&mut *tx, locked, running).await? {
+            return Ok(Some(end));
+        }
+        let count = compactions
+            .store(&mut tx, running.device, running.bot, running.session)
+            .await?;
+        self.commit(tx).await?;
+        compactions.committed(count);
+        Ok(None)
+    }
+
     /// Records that the adapter moved to the account `next`.
     async fn fallback(
         &self,
@@ -1802,6 +1842,7 @@ impl Chat {
         running: &Running<'_>,
         ending: Ending,
         completion: Option<Completion>,
+        compactions: &crate::ai::compact::Boundaries,
     ) -> Result<Ending, Fault> {
         // Events are checked again when stored; a reply whose cut parts
         // would fail that check fails as a whole instead.
@@ -1839,14 +1880,23 @@ impl Chat {
         };
         let device = running.device;
         let mut idle = None;
+        if matches!(&ending, Ending::Reply(_))
+            && let Some(completion) = completion
+        {
+            let preferences = completion
+                .store(
+                    &mut tx,
+                    (running.device, running.bot, running.session),
+                    running.turn,
+                )
+                .await?;
+            idle = preferences.map(|settings| (completion, settings));
+        }
+        let compacted = compactions
+            .store(&mut tx, device, running.bot, running.session)
+            .await?;
         match &ending {
             Ending::Reply(text) => {
-                if let Some(completion) = completion {
-                    let preferences = completion
-                        .store(&mut tx, running.session, running.turn)
-                        .await?;
-                    idle = preferences.map(|settings| (completion, settings));
-                }
                 let mut parts = chunks(text).peekable();
                 if parts.peek().is_none() {
                     events::append_in(&mut tx, device, running.event("assistant", "")).await?;
@@ -1869,6 +1919,7 @@ impl Chat {
             }
         }
         self.commit(tx).await?;
+        compactions.committed(compacted);
         if let Some((completion, settings)) = idle {
             completion
                 .committed(

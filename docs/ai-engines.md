@@ -822,6 +822,11 @@ A model can use only a limited amount of text and other input at once.
 delete messages, images or tool steps from your history. It does not
 change MEMORY or replace [automatic learning](documents.md#automatic-learning).
 
+The owner-confirmed chat divider marks when shortened context is actually
+applied, not when background preparation completes. The engine records that
+point as a durable `context_compacted` event; older messages stay readable
+([ADR 0385](adr/0385-bot-waits-full-replies-and-compaction-divider.md), proposed).
+
 In an existing, unarchived private chat with one bot, enter either command
 by itself, without attachments. The app handles these as controls, not
 messages to the bot. They do not apply to groups, shared rooms, connected

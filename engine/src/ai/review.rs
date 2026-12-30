@@ -122,6 +122,7 @@ impl Ai {
                 approvals: turn.approval_mode,
                 kind: Kind::People,
                 turn: Some(turn.turn),
+                compactions: None,
             },
         };
         self.run_attempts(turn.pool, run).await.map(drop)

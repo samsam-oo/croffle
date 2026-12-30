@@ -465,6 +465,46 @@ export interface LinkRetry {
   readonly cancel: () => void;
 }
 
+/** One job delegated from a chat, as recorded by the engine. */
+export interface BotWait {
+  readonly handoff_id: number;
+  readonly job_id: number;
+  readonly source_bot_id: number;
+  readonly target_bot_id: number;
+  readonly target_session_id: number;
+  readonly source_turn: number;
+  readonly created_at_ms: number;
+  readonly source_bot_name: string | null;
+  readonly target_bot_name: string | null;
+  readonly target_session_title: string | null;
+  readonly target_hidden: boolean | null;
+  readonly source_rewound: boolean;
+  readonly report_turn: number | null;
+  readonly ended_at_ms: number | null;
+  readonly state: "waiting" | "done" | "failed" | "cancelled";
+  readonly phase:
+    "pending" | "running" | "waiting" | "done" | "failed" | "cancelled";
+  readonly handoff_state: "open" | "done" | "cancelled";
+  readonly reply_truncated: boolean;
+}
+
+export interface BotWaitPage {
+  readonly session_id: number;
+  readonly title: string | null;
+  readonly hidden: boolean;
+  readonly waits: readonly BotWait[];
+  readonly next_before: string | null;
+}
+
+export interface BotReplyPage {
+  readonly job_id: number;
+  readonly target_bot_id: number;
+  readonly target_bot_name: string | null;
+  readonly text: string;
+  readonly offset: number;
+  readonly next: number | null;
+}
+
 /** Everything the app reads from and does with the engine. */
 export interface Engine {
   status: EngineStatus;
@@ -686,6 +726,19 @@ export interface Engine {
    * the device like any other request; other failures leave `error` alone.
    */
   history?: (sessionId: bigint, page: HistoryPage) => Promise<ChatHistory>;
+  /** A paired snapshot of delegated jobs; cursors are opaque server values. */
+  botWaits?: (
+    sessionId: bigint,
+    before: string | null,
+    signal: AbortSignal,
+  ) => Promise<BotWaitPage>;
+  /** Reads, never resends, one UTF-8 slice of a completed report's reply. */
+  botReply?: (
+    sessionId: bigint,
+    jobId: number,
+    offset: number,
+    signal: AbortSignal,
+  ) => Promise<BotReplyPage>;
   /**
    * Searches the messages of the open chats, from the newest one or on from
    * the `next` of the page before. Rejects as `history` does; an engine from

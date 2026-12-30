@@ -90,6 +90,27 @@ const waiting = (items: readonly Item[]) =>
     .map((reply) => reply.key);
 
 describe("buildTimeline", () => {
+  it("marks applied compaction without replacing any older messages", () => {
+    const items = timeline([
+      event(1, "user", "Keep this question"),
+      event(2, "ai_started"),
+      event(3, "assistant", "Keep this answer"),
+      event(4, "context_compacted", "", { at: 1234 }),
+      event(5, "user", "Continue"),
+    ]);
+    expect(shown(items)).toEqual([
+      ["1", "user", "Keep this question"],
+      ["2", "done", "Keep this answer"],
+      ["4", "context_compacted"],
+      ["5", "user", "Continue"],
+    ]);
+    expect(items[2]).toEqual({
+      type: "context_compacted",
+      key: "4",
+      createdAtMs: 1234,
+    });
+  });
+
   it("splits a turn at its tool call, giving words held across it to the message before", () => {
     const start = [
       event(1, "user", "what time is it?"),

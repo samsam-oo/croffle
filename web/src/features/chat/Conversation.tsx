@@ -72,6 +72,9 @@ import type { AskRequest, Submission } from "./asking/types";
 import type { AskingView } from "./asking/useAsking";
 import { AutomationNote } from "./AutomationNote";
 import { bubble } from "./bubble";
+import { BotReply } from "./BotReply";
+import { botWaitRows, type BotWaitNotes } from "./botWaitRows";
+import { StatusLine as ToolStatusLine } from "./Disclosure";
 import {
   ChatDetails,
   DetailList,
@@ -155,6 +158,7 @@ import {
 } from "./timeline";
 import { ToolCallGroup } from "./ToolCall";
 import { handoffText, providerNames } from "./text";
+import { useBotWaits } from "./useBotWaits";
 import { useChatHistory } from "./useChatHistory";
 import { useChatMenu } from "./useChatMenu";
 import { useChatDrop } from "./useFileDrop";
@@ -559,6 +563,52 @@ interface Resending {
   readonly discard: (sent: PendingSend) => void;
 }
 
+function BotNotes({
+  notes,
+  engine,
+  sessionId,
+}: {
+  readonly notes: BotWaitNotes;
+  readonly engine: Pick<Engine, "key" | "log" | "botReply">;
+  readonly sessionId: bigint;
+}) {
+  const t = useT();
+  const names = Array.from(
+    new Map(
+      notes.waiting.map((wait) => [
+        wait.target_bot_id,
+        wait.target_bot_name ?? t("chat.bot.unknown"),
+      ]),
+    ).values(),
+  );
+  return (
+    <>
+      {names.length === 0 ? null : (
+        <div data-slot="bot-waiting" role="status">
+          <ToolStatusLine
+            icon={
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 shrink-0 rounded-full bg-working"
+              />
+            }
+          >
+            {t("chat.activity.botWaiting", { names: andList(names) })}
+          </ToolStatusLine>
+        </div>
+      )}
+      {notes.replies.map((wait) => (
+        <BotReply
+          key={wait.job_id}
+          engine={engine}
+          sessionId={sessionId}
+          wait={wait}
+        />
+      ))}
+    </>
+  );
+}
+
 /** What every row of the log gets, one object while none of it changes. */
 interface LogProps {
   readonly bot: Bot;
@@ -584,7 +634,7 @@ interface LogProps {
   readonly mentionable: readonly Participant[];
   /** What each AI account is called, by its ID; without those not known. */
   readonly accounts: ReadonlyMap<number, string>;
-  readonly engine: Pick<Engine, "deviceId" | "key" | "log">;
+  readonly engine: Pick<Engine, "deviceId" | "key" | "log" | "botReply">;
   /** Entries after this cursor arrived live; null while not online. */
   readonly cutoff: bigint | null;
   /** Entries after this cursor arrive in sight; null while none can. */
@@ -663,6 +713,7 @@ const Entry = memo(function Entry({
   editor,
   outlined,
   forks,
+  botWaits,
   onQuickActions,
   barOf,
   onReply,
@@ -698,6 +749,10 @@ const Entry = memo(function Entry({
     onQuickActions(event, targetOf(text));
   };
   const branches = forks === undefined ? null : <ForkCount forks={forks} />;
+  const turnNotes =
+    botWaits === undefined ? null : (
+      <BotNotes notes={botWaits} engine={engine} sessionId={bot.sessionId} />
+    );
   const swipe = (text: string) =>
     onReply === undefined || pending !== undefined
       ? undefined
@@ -821,7 +876,16 @@ const Entry = memo(function Entry({
           live={cutoff !== null && BigInt(item.key) > cutoff}
           arriving={arriving}
           linked={linked}
-          note={branches}
+          note={
+            turnNotes === null ? (
+              branches
+            ) : (
+              <>
+                {branches}
+                {turnNotes}
+              </>
+            )
+          }
           onQuickActions={openActions}
           barOf={() => barOf(targetOf(item.text))}
           onSwipe={swipe(item.text)}
@@ -942,6 +1006,7 @@ const Entry = memo(function Entry({
               shots={shots}
               arrives={arrives}
             />
+            {turnNotes}
           </Arrival>
         </LogItem>
       );
@@ -1058,6 +1123,42 @@ const Entry = memo(function Entry({
           prompted={prompted}
           arriving={arriving}
         />
+      );
+    case "bot_wait":
+      return (
+        <LogItem
+          data-slot="bot-wait-status"
+          className="
+            flex gap-2 pr-8
+            sm:gap-3 sm:pr-24
+            lg:gap-2 lg:pr-10
+          "
+        >
+          <Lane named={group} />
+          <div className="flex min-w-0 flex-1 flex-col items-start">
+            {turnNotes}
+          </div>
+        </LogItem>
+      );
+    case "context_compacted":
+      return (
+        <LogItem
+          data-slot="context-compacted"
+          role="separator"
+          aria-label={t("chat.activity.compactedLabel")}
+          title={t("chat.activity.compactedHint")}
+          className="
+            my-1 flex w-full items-center gap-3 text-center text-xs
+            text-muted-foreground
+            before:flex-1 before:border-t before:border-border
+            after:flex-1 after:border-t after:border-border
+            lg:my-2 lg:gap-4
+          "
+        >
+          <span className="shrink-0 leading-normal whitespace-nowrap">
+            {t("chat.activity.compacted")}
+          </span>
+        </LogItem>
       );
     case "note":
       return (
@@ -1259,6 +1360,8 @@ export function Conversation({
     live: new Timeline(),
     loaded: new Timeline(),
     settled: new KeptList<Item>(),
+    waitItems: new KeptList<Item>(),
+    waitNotes: new Kept<ReadonlyMap<string, BotWaitNotes>>(),
     sent: new Timeline(),
     clipped: new Kept<ReadonlySet<string>>(),
     breaks: new Kept<ReadonlyMap<string, number>>(),
@@ -1332,14 +1435,21 @@ export function Conversation({
   );
   // The parts of the engine its rows show: the engine itself is another with
   // each event, and only an approval needs more than what never changes.
-  const { deviceId, key, log: generation, status: connection } = engine;
+  const {
+    deviceId,
+    key,
+    log: generation,
+    status: connection,
+    botReply,
+  } = engine;
   const source = useMemo(
     () => ({
       deviceId,
       key,
       ...(generation === undefined ? {} : { log: generation }),
+      ...(botReply === undefined ? {} : { botReply }),
     }),
-    [deviceId, key, generation],
+    [deviceId, key, generation, botReply],
   );
   const { nodes, devices, tree, decide, refresh } = engine;
   const places = useMemo(() => {
@@ -1465,7 +1575,7 @@ export function Conversation({
         : pending.filter(({ sessionId }) => sessionId === bot.sessionId),
     [history.newer, pending, bot.sessionId],
   );
-  const { items, dated } = useMemo(() => {
+  const { items: transcript, dated } = useMemo(() => {
     if (sent.length === 0) {
       return { items: logged, dated: history.events };
     }
@@ -1475,6 +1585,22 @@ export function Conversation({
       dated: [...history.events, ...events],
     };
   }, [kept, logged, history.events, sent, deviceId, bot, mentionable]);
+  const waits = useBotWaits(
+    engine,
+    bot.sessionId,
+    visible && !details.open,
+    history.revision,
+  );
+  const { items, notes: botNotes } = useMemo(() => {
+    const attached = botWaitRows(transcript, history.events, waits);
+    return {
+      items:
+        attached.items === transcript
+          ? transcript
+          : kept.waitItems.of(attached.items),
+      notes: kept.waitNotes.of(attached.notes),
+    };
+  }, [kept, transcript, history.events, waits]);
   // What the draft answers. An engine that takes no answers shows none.
   const [ownDrafts] = useState(() => new Map<bigint, string>());
   const texts = drafts ?? ownDrafts;
@@ -1676,13 +1802,23 @@ export function Conversation({
     () => kept.breaks.of(dayBreaks(items, dated, whole)),
     [kept, items, dated, whole],
   );
-  const parts = useMemo(
-    () =>
-      ownStart === null
-        ? breaks
-        : new Set<string>([...breaks.keys(), ownStart]),
-    [breaks, ownStart],
-  );
+  const parts = useMemo(() => {
+    const afterTools = items.flatMap((item, index) => {
+      const next = items[index + 1];
+      return item.type === "tool" &&
+        botNotes.has(item.key) &&
+        next !== undefined
+        ? [next.key]
+        : [];
+    });
+    return ownStart === null && afterTools.length === 0
+      ? breaks
+      : new Set<string>([
+          ...breaks.keys(),
+          ...(ownStart === null ? [] : [ownStart]),
+          ...afterTools,
+        ]);
+  }, [breaks, ownStart, items, botNotes]);
   const loadedRows = useMemo(
     () => rowsOf(items, parts, leads),
     [items, parts, leads],
@@ -2025,6 +2161,7 @@ export function Conversation({
           forked: item.key === ownStart,
           goes: item.key === goneFrom,
           forks: forks.get(item.key),
+          botWaits: botNotes.get((tools.at(-1) ?? item).key),
         };
       }),
     );
@@ -2045,6 +2182,7 @@ export function Conversation({
     copied,
     ownStart,
     forks,
+    botNotes,
   ]);
   // Older messages, shown without the latest ones, are none of a turn now.
   const faces = useMemo(
