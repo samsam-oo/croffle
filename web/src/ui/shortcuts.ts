@@ -1,3 +1,4 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 
 import type { PlainKey } from "../i18n";
@@ -49,6 +50,12 @@ const COMMANDS = {
       // Browsers may keep the first for their own new window.
       { key: "O", code: "KeyO", mod: true, shift: true },
     ],
+  },
+  quickChat: {
+    group: "app",
+    title: "shortcuts.quickChat",
+    keys: [{ key: "Space", code: "Space", mod: true, alt: true }],
+    apple: [{ key: "Space", code: "Space", alt: true, shift: true }],
   },
   searchChats: {
     group: "app",
@@ -165,7 +172,13 @@ export type Shortcut = keyof typeof COMMANDS;
 /** Those that act anywhere in the workspace; see `useWorkspaceShortcut`. */
 export type WorkspaceShortcut = Exclude<
   Shortcut,
-  "searchSettings" | "bold" | "italic" | "strikethrough" | "code" | "quote"
+  | "quickChat"
+  | "searchSettings"
+  | "bold"
+  | "italic"
+  | "strikethrough"
+  | "code"
+  | "quote"
 >;
 
 export const SHORTCUTS = Object.keys(COMMANDS) as readonly Shortcut[];
@@ -174,9 +187,29 @@ export function shortcutCommand(name: Shortcut): Command {
   return COMMANDS[name];
 }
 
-/** Whether shortcuts use Command instead of Ctrl, as on Apple systems. */
+/** Whether shortcuts use Command; the native platform marker takes priority. */
 export function apple(): boolean {
+  const platform = document.documentElement.dataset["croffleQuickChat"];
+  if (platform === "macos" || platform === "windows") {
+    return platform === "macos";
+  }
   return /Mac|iPhone|iPad|iPod/u.test(navigator.userAgent);
+}
+
+/** Only the capable desktop main window registers a global shortcut. */
+export function quickChatPlatform(): "macos" | "windows" | null {
+  const { croffleQuickChat, croffleQuickWindow } =
+    document.documentElement.dataset;
+  return isTauri() &&
+    croffleQuickWindow !== "true" &&
+    (croffleQuickChat === "macos" || croffleQuickChat === "windows")
+    ? croffleQuickChat
+    : null;
+}
+
+/** Unsupported apps and browsers keep the choice without offering it. */
+export function shortcutAvailable(name: Shortcut): boolean {
+  return name !== "quickChat" || quickChatPlatform() !== null;
 }
 
 const PUNCTUATION: Readonly<Record<string, string>> = {
@@ -197,6 +230,7 @@ const DIGITS = Array.from("123456789");
 
 /** How keys without a character are shown; others go by their name. */
 const SHOWN: Readonly<Record<string, string>> = {
+  Space: "Space",
   ArrowUp: "↑",
   ArrowDown: "↓",
   ArrowLeft: "←",

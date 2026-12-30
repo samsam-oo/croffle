@@ -51,11 +51,14 @@ export function FieldDock({
 /** The rounded box around the text and its buttons. */
 export function FieldBox({
   bare = true,
+  compact = false,
   quote,
   children,
 }: {
   /** No button stands before the text. */
   readonly bare?: boolean;
+  /** One compact row, including in the desktop quick window's narrow viewport. */
+  readonly compact?: boolean;
   /** The ReplyQuote of the message the draft answers, over the text. */
   readonly quote?: ReactNode;
   readonly children: ReactNode;
@@ -64,11 +67,12 @@ export function FieldBox({
     <div
       className={cn(
         `
-          rounded-2xl bg-input composer-box composer-focus
+          rounded-2xl bg-input composer-focus
           has-aria-invalid:inset-ring-2 has-aria-invalid:inset-ring-destructive
           chat-flat:min-w-0 chat-flat:flex-1
         `,
-        bare && "lg:pl-3",
+        compact ? "rounded-full border border-border p-1 pl-3" : "composer-box",
+        bare && !compact && "lg:pl-3",
         quote !== undefined && "composer-quoted",
       )}
     >
@@ -105,6 +109,7 @@ export function FieldInput<T>({
   participants,
   literal = false,
   large = false,
+  compact = false,
   className,
   children,
   ...props
@@ -118,6 +123,8 @@ export function FieldInput<T>({
   readonly literal?: boolean;
   /** Room for a first message. */
   readonly large?: boolean;
+  /** A single scrolling line, with the native field's own ink. */
+  readonly compact?: boolean;
   /** Of the box around the field, for its place among the buttons. */
   readonly className?: string | undefined;
   /** Over the field. */
@@ -133,14 +140,16 @@ export function FieldInput<T>({
   }, [input]);
   return (
     <div className={cn("relative min-w-0 flex-1", className)}>
-      <DraftBackdrop
-        text={text}
-        mentions={mentions}
-        participants={participants}
-        literal={literal}
-        large={large}
-        field={input}
-      />
+      {compact ? null : (
+        <DraftBackdrop
+          text={text}
+          mentions={mentions}
+          participants={participants}
+          literal={literal}
+          large={large}
+          field={input}
+        />
+      )}
       <Textarea
         ref={input}
         className={cn(
@@ -148,9 +157,18 @@ export function FieldInput<T>({
             relative w-full composer-placeholder bg-transparent px-1
             focus-visible:outline-none
             aria-invalid:inset-ring-transparent
-            max-lg:text-lg
           `,
-          large ? "composer-field-large" : "composer-field",
+          compact
+            ? "max-h-8 min-h-8 py-1 text-sm"
+            : large
+              ? `
+                composer-field-large
+                max-lg:text-lg
+              `
+              : `
+                composer-field
+                max-lg:text-lg
+              `,
         )}
         data-workspace-shortcuts=""
         data-chat-composer=""
@@ -202,12 +220,14 @@ export function FormattingButton<T>({
 /** Send, or what stands in for it. */
 export function SendButton({
   ref,
+  compact = false,
   label = t("composer.send"),
   shows = "send",
   disabled,
   onClick,
 }: {
   readonly ref?: Ref<HTMLButtonElement>;
+  readonly compact?: boolean;
   readonly label?: string;
   /** `stop` does what `onClick` does; the others submit the form. */
   readonly shows?: "send" | "sending" | "stop";
@@ -248,7 +268,7 @@ export function SendButton({
           disabled:bg-foreground/10 disabled:text-muted-foreground
           disabled:opacity-100
         `,
-        LEVEL,
+        !compact && LEVEL,
       )}
     >
       {shows === "stop" ? (

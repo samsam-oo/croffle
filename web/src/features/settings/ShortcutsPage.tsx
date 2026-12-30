@@ -33,6 +33,7 @@ import {
   SettingsRow,
   SettingsSection,
   SHORTCUT_GROUPS,
+  shortcutAvailable,
   shortcutBindings,
   shortcutCommand,
   SHORTCUTS,
@@ -41,6 +42,7 @@ import {
   type Binding,
   type Shortcut,
 } from "../../ui";
+import { useQuickChatShortcutError } from "./useQuickChatShortcut";
 import {
   bindingsLeft,
   browserUses,
@@ -175,6 +177,7 @@ function ShortcutRow({
   name,
   recording,
   note,
+  error,
   onRecord,
   onStop,
   onDismiss,
@@ -185,6 +188,7 @@ function ShortcutRow({
   /** Whether the next keys pressed become its keys. */
   readonly recording: boolean;
   readonly note: Note | null;
+  readonly error: string | null;
   readonly onRecord: () => void;
   readonly onStop: () => void;
   readonly onDismiss: () => void;
@@ -304,6 +308,11 @@ function ShortcutRow({
           </>
         }
       />
+      {error === null ? null : (
+        <p role="alert" className="px-3 pb-2 text-sm text-destructive">
+          {error}
+        </p>
+      )}
       {note === null ? null : note.kind === "refused" ? (
         <p role="alert" className="px-3 pb-2 text-sm text-destructive">
           <RefusalText refusal={note.refusal} />
@@ -408,6 +417,7 @@ export function ShortcutsPage() {
   useShortcuts();
   const [recording, setRecording] = useState<Shortcut | null>(null);
   const [note, setNote] = useState<Note | null>(null);
+  const quickChatError = useQuickChatShortcutError();
 
   const save = (
     name: Shortcut,
@@ -455,7 +465,15 @@ export function ShortcutsPage() {
     const refusal =
       typeof pressed === "string"
         ? pressed
-        : refusalOf(pressed, { apple: apple(), app: isTauri() }, digits);
+        : refusalOf(
+            pressed,
+            {
+              apple: apple(),
+              app: isTauri(),
+              global: recording === "quickChat",
+            },
+            digits,
+          );
     if (refusal !== null) {
       setNote({ name: recording, kind: "refused", refusal });
     } else if (typeof pressed !== "string") {
@@ -495,13 +513,16 @@ export function ShortcutsPage() {
         >
           <SettingsGroup>
             {SHORTCUTS.filter(
-              (name) => shortcutCommand(name).group === group.id,
+              (name) =>
+                shortcutAvailable(name) &&
+                shortcutCommand(name).group === group.id,
             ).map((name) => (
               <ShortcutRow
                 key={name}
                 name={name}
                 recording={recording === name}
                 note={note?.name === name ? note : null}
+                error={name === "quickChat" ? quickChatError : null}
                 onRecord={() => {
                   setNote(null);
                   setRecording(name);

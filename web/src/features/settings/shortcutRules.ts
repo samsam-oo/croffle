@@ -2,13 +2,21 @@
  * Which keys a command may get in Settings → Shortcuts. The usual ones do not
  * have to follow this: an app window gets some keys that a browser keeps.
  */
-import { SHORTCUTS, usKey, type Binding, type Shortcut } from "../../ui";
+import {
+  SHORTCUTS,
+  shortcutAvailable,
+  usKey,
+  type Binding,
+  type Shortcut,
+} from "../../ui";
 
 /** Where the keys are pressed. */
 export interface Platform {
   readonly apple: boolean;
   /** One of the apps, whose window has no keys of a browser. */
   readonly app: boolean;
+  /** Global shortcuts require a modifier even with a function key. */
+  readonly global?: boolean;
 }
 
 /** Why a command cannot have the keys. */
@@ -119,12 +127,12 @@ export function pressedBinding(
 /** Why no command can have `binding`, with `digits` any of the nine. */
 export function refusalOf(
   binding: Binding,
-  { apple, app }: Platform,
+  { apple, app, global = false }: Platform,
   digits = false,
 ): Refusal | null {
   if (digits) {
     for (const key of "123456789") {
-      const refusal = refusalOf({ ...binding, key }, { apple, app });
+      const refusal = refusalOf({ ...binding, key }, { apple, app, global });
       if (refusal !== null) return refusal;
     }
     return null;
@@ -133,7 +141,9 @@ export function refusalOf(
   const keys = combination(binding, apple);
   if (FIXED.test(keys)) return "fixed";
   const command = mod === true || ctrl === true || either === true;
-  if (!command && alt !== true && !/^F\d+$/u.test(key)) return "modifier";
+  if (!command && alt !== true && (global || !/^F\d+$/u.test(key))) {
+    return "modifier";
+  }
   if (apple && !command && alt === true && key !== code) return "types";
   if (EDITING.test(keys) || (keys === "Mod+Y" && !apple)) return "editing";
   if ((apple ? APPLE_SYSTEM : OTHER_SYSTEM).test(keys)) return "system";
@@ -202,8 +212,8 @@ export function bindingsLeft(
 }
 
 /**
- * The other commands that have any of the keys `wanted` for `name`. The search
- * of Settings acts only there, where the others do not, so it may share.
+ * The other commands that have any of the keys `wanted` for `name`. Settings
+ * search may share workspace keys, but not the global Quick chat shortcut.
  */
 export function commandsWith(
   name: Shortcut,
@@ -211,9 +221,14 @@ export function commandsWith(
   keysOf: (other: Shortcut) => Keys,
   apple: boolean,
 ): readonly Shortcut[] {
-  if (name === "searchSettings") return [];
   return SHORTCUTS.filter((other) => {
-    if (other === name || other === "searchSettings") return false;
+    if (other === name || !shortcutAvailable(other)) return false;
+    if (
+      (name === "searchSettings" && other !== "quickChat") ||
+      (other === "searchSettings" && name !== "quickChat")
+    ) {
+      return false;
+    }
     const own = keysOf(other);
     return bindingsLeft(own, wanted, apple).length < own.bindings.length;
   });

@@ -22,6 +22,7 @@ import {
   type OpenedLink,
 } from "./features/pairing/usePairingOffer";
 import { friendFragment } from "./features/people/address";
+import { useQuickChatOpen } from "./features/quickChat/useQuickChatOpen";
 import { recipients } from "./features/roster/explorer";
 import { NotificationBanner } from "./features/settings/NotificationBanner";
 import { NotificationFailureCard } from "./features/settings/NotificationFailureCard";
@@ -33,6 +34,7 @@ import {
   type Notifications,
 } from "./features/settings/useNotifications";
 import { useTelemetry } from "./features/settings/useTelemetry";
+import { useQuickChatShortcut } from "./features/settings/useQuickChatShortcut";
 import { ConnectionStatus } from "./features/shell/ConnectionStatus";
 import { CroffleMark } from "./features/shell/CroffleMark";
 import { Controls } from "./features/shell/Controls";
@@ -88,6 +90,13 @@ export default function App({
   const engine = useEngine();
   useEngineLanguage(engine);
   const theme = useTheme();
+  const shortcutProblem = useQuickChatShortcut(
+    engine.key !== "" &&
+      engine.status !== "unpaired" &&
+      engine.status !== "pairing" &&
+      engine.status !== "suspended" &&
+      engine.status !== "replaced",
+  );
   const offer = usePairingOffer(engine, pairingLink);
   const notifications = useNotifications(
     engine.key,
@@ -118,6 +127,7 @@ export default function App({
           theme={theme}
           offer={offer}
           notifications={notifications}
+          shortcutProblem={shortcutProblem}
           connectRequest={session.generation === 0 ? connectRequest : null}
           notificationLink={session.generation === 0 ? notificationLink : null}
         />
@@ -224,6 +234,7 @@ function Session({
   theme: appearance,
   offer,
   notifications,
+  shortcutProblem,
   connectRequest,
   notificationLink,
 }: {
@@ -231,6 +242,7 @@ function Session({
   readonly theme: ThemeControls;
   readonly offer: OpenedLink;
   readonly notifications: Notifications;
+  readonly shortcutProblem: string | null;
   readonly connectRequest: string | null;
   readonly notificationLink: string | null;
 }) {
@@ -268,6 +280,7 @@ function Session({
     };
   }, [engine.key]);
   const isCurrent = useCallback((key: string) => latestKey.current === key, []);
+  useQuickChatOpen(engine);
   const chat = useOpenChat(engine);
   const { banner } = notifications;
   const alertChat = banner?.session_id;
@@ -290,6 +303,11 @@ function Session({
         font-sans text-foreground
       "
     >
+      {shortcutProblem !== null ? (
+        <p role="alert" className="px-6 py-3 text-sm text-destructive">
+          {shortcutProblem}
+        </p>
+      ) : null}
       {engine.linkRetry ? (
         <RetryLink attempt={engine.linkRetry} />
       ) : engine.invitation ? (

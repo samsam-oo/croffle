@@ -1,6 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 
 import { inAndroidApp } from "../../android";
+import { isQuickChatWindow } from "../quickChat/window";
 import { loadKey } from "./index";
 import { PLAIN_ENTRY } from "./plain";
 
@@ -43,7 +44,7 @@ export class PairingStore {
     };
   }
 
-  /** The native app has a single window and no shared browser storage. */
+  /** Native windows use the app's origin-bound key store, not web storage. */
   async current(expected: string): Promise<boolean> {
     return this.#native || ((await loadKey()) ?? "") === expected;
   }
@@ -54,6 +55,9 @@ export class PairingStore {
    * read and write across tabs where the browser provides Web Locks.
    */
   change(expected: string, write: () => Promise<void>): Promise<boolean> {
+    // A secondary losing authentication must not revoke the main's pairing
+    // or notification registration. Native ACLs also deny write commands.
+    if (isQuickChatWindow()) return Promise.resolve(false);
     const commit = async () => {
       if (!this.#native && !(await this.current(expected))) return false;
       await write();

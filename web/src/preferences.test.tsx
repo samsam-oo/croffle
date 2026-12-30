@@ -182,6 +182,7 @@ afterEach(() => {
   html.removeAttribute("data-croffle-shortcuts");
   html.removeAttribute("data-croffle-windows");
   html.removeAttribute("data-croffle-theme");
+  html.removeAttribute("data-croffle-quick-window");
   html.removeAttribute("style");
   html.classList.remove("dark");
   document.body.replaceChildren();
@@ -215,6 +216,28 @@ function systemColors(dark: boolean) {
     });
   };
 }
+
+it("reads quick-window preferences without migrating or saving webview choices", async () => {
+  vi.resetModules();
+  html.dataset["croffleQuickWindow"] = "true";
+  localStorage.setItem("croffle.theme", "dark");
+  localStorage.setItem("croffle.language", "ko");
+  // Resetting the module simulates a new native window with no in-memory
+  // choices; a static import would reuse a previous test's preference store.
+  const { loadPreferences, changePreferences, saveLanguage, saveShortcuts } =
+    await import("./preferences");
+  await loadPreferences();
+  changePreferences({ theme: "light" });
+  saveLanguage("en");
+  saveShortcuts({ quickChat: [] });
+  fireEvent(window, new Event("pagehide"));
+  expect(invoked.mock.calls.map(([command]) => command)).toEqual([
+    "load_preferences",
+  ]);
+  expect(localStorage.getItem("croffle.theme")).toBe("dark");
+  expect(localStorage.getItem("croffle.language")).toBe("ko");
+  expect(localStorage.getItem("croffle.shortcuts")).toBeNull();
+});
 
 describe("when the app script fails before the first render", () => {
   beforeAll(() => {

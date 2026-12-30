@@ -6,6 +6,9 @@ export default {
   "shortcuts.group.chat": "열린 채팅",
   "shortcuts.group.writing": "글쓰기",
   "shortcuts.newChat": "새 채팅",
+  "shortcuts.quickChat": "빠른 채팅",
+  "shortcuts.quickChat.refused":
+    "시스템에서 빠른 채팅 단축키를 허용하지 않았어요. 다른 키로 바꿔 주세요.",
   "shortcuts.searchChats": "채팅과 메시지 검색",
   "shortcuts.inbox": "받은 알림 열기",
   "shortcuts.settings": "설정 열기",

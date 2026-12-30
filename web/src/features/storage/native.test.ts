@@ -4,6 +4,7 @@ import { webcrypto } from "node:crypto";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { clearKey, loadKey, saveKey } from ".";
+import { PairingStore } from "./pairing";
 
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: vi.fn(() => true),
@@ -40,6 +41,22 @@ function untouchedWebStorage() {
 }
 
 describe("native shell", () => {
+  it("lets a quick window read the pairing but never change or clear it", async () => {
+    document.documentElement.dataset["croffleQuickWindow"] = "true";
+    onTestFinished(() => {
+      delete document.documentElement.dataset["croffleQuickWindow"];
+    });
+    invoked.mockResolvedValue(KEY);
+    await expect(loadKey()).resolves.toBe(KEY);
+    await expect(saveKey(KEY)).rejects.toThrow("main app");
+    await expect(clearKey()).rejects.toThrow("main app");
+    const write = vi.fn(() => Promise.resolve());
+    await expect(new PairingStore().change(KEY, write)).resolves.toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    expect(invoked.mock.calls).toEqual([["load_key", undefined]]);
+    untouchedWebStorage();
+  });
+
   it("loads the key from the app's key store", async () => {
     invoked.mockResolvedValueOnce(KEY);
 

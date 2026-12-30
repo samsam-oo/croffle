@@ -6,6 +6,9 @@ export default {
   "shortcuts.group.chat": "Open chat",
   "shortcuts.group.writing": "Writing",
   "shortcuts.newChat": "New chat",
+  "shortcuts.quickChat": "Quick chat",
+  "shortcuts.quickChat.refused":
+    "Your system refused the Quick chat shortcut. Try different keys.",
   "shortcuts.searchChats": "Search chats and messages",
   "shortcuts.inbox": "Open Inbox",
   "shortcuts.settings": "Open Settings",
