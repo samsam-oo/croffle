@@ -45,16 +45,12 @@
 //!   command. Only `/job <op>` and `ok` or a fault code are logged; a `start`
 //!   that waits for approval shows its node and exact command there.
 //! - `/friends` lists eligible friends' bots or asks one a question.
-//!   Only an app turn answering the user, in a direct chat or as a member of a
-//!   group, or one answering a person in a channel conversation, may do
-//!   either. Even on Auto
+//!   Any turn may do either. Even on Auto
 //!   an active device must approve the exact question and both identities.
 //!   Only the public reply or offer is returned, never as an instruction.
 //!   A guest, a bot that answers one message in a chat it is no part of, may
-//!   use none of what needs a chat of its own or comes back to one: neither
-//!   that, `/thread`, `/secrets`, nor any `/bots`, `/notify`, and `/job` request, nor a
-//!   `/schedule` one that changes anything, all [`Fault::Forbidden`] before
-//!   anyone is asked.
+//!   leave no schedule there, which would keep it in the chat: `/schedule`
+//!   `create` and `upgrade` are [`Fault::Forbidden`] before anyone is asked.
 //! - `/browser` with a JSON action, the turn's bot's own browser in the
 //!   engine's default browser service, or `/browser@<node-id>`, its own
 //!   browser on that node (see [`browser`]), decided by the policy's
@@ -87,15 +83,15 @@
 //!   bot's policy sets channel messages to [`ApprovalMode::Manual`]. A
 //!   fixed-room command for a room such a connection covers is `Forbidden`.
 //! - `/manage` with a JSON request, the app's own API (see [`manage`]), only
-//!   for a bot with the permission enabled and only in a turn that answers
-//!   the user's message in the app; else `Forbidden`, with nothing logged.
-//!   Lookups run at once for the turn's device; changes wait for an active
-//!   device's approval and run for that device. Looking up and setting up MCP
+//!   for a bot with the permission enabled; else `Forbidden`, with nothing
+//!   logged. Lookups run at once for the turn's device, and with Croffle
+//!   settings on [`ApprovalMode::Auto`] changes do, too, but those the user
+//!   takes part in, such as a sign-in or one that needs a password. Any other
+//!   waits for an active device's approval and runs for that device, which
+//!   sees the exact request on its own. Looking up and setting up MCP
 //!   servers, looking up integrations, and renaming a connected account do
-//!   not wait either with MCP setup on [`ApprovalMode::Auto`]. Only
-//!   `/manage <op>` and `ok` or a fault code are logged; the device sees the
-//!   exact request on its own. [`execute`] refuses it in a channel
-//!   conversation, whose answer has [`manage::execute_channel`] instead.
+//!   not wait either with MCP setup on Auto. `/manage <op>` and `ok` or a
+//!   fault code are logged, with what a change without an approval changed.
 //! - `/images` with a JSON object of 1 to 6 pictures, the turn's last
 //!   screenshot among them if it names that, and a caption, shown to
 //!   the user in the chat (see [`images`]). It is logged as `/images send`,
@@ -114,8 +110,8 @@
 //!   and `ask_resolved`. Its `remember` op saves selected answers without
 //!   another card or event. Neither call asks for approval.
 //! - `/room call` with bot IDs or `all`, in the group turn that alone
-//!   answers a user's message: the other members it brings in after its
-//!   reply (see [`room`]). It is never gated: each called member's turn has
+//!   answers a message or runs automatically: the other members it brings in
+//!   after its reply (see [`room`]). It is never gated: each called member's turn has
 //!   its own gates.
 //!
 //! A turn of a group chat session (`members` not empty) has the same
@@ -300,10 +296,11 @@ mod task;
 pub(crate) mod thread;
 
 pub(crate) use access::{Access, MAX_SHARED};
-pub(crate) use channel::{PlatformDestination, platform_action};
+pub(crate) use channel::{PlatformDestination, platform_action, post_drawn};
 
 pub use browser::{BROWSE_FAILED, BROWSED};
 pub use focus::Focus;
+pub(crate) use images::post as post_images;
 pub use room::Calls;
 pub use shell::{COMMAND_FAILED, COMMAND_FINISHED, COMMAND_SUCCEEDED};
 pub(crate) use streak::stop_from_env as repeat_stop;
@@ -744,49 +741,8 @@ async fn ungated(context: &Context<'_>, action: &str) -> Result<Allowed, Fault> 
     })
 }
 
-/// Whether the turn is of a member of a private group, which has the
-/// permissions of its direct chats there (ADR 0290). A guest is no member.
-async fn grouped(context: &Context<'_>) -> Result<bool, Fault> {
-    Ok(sqlx::query_scalar(concat!(
-        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s WHERE s.id = $1 AND ",
-        crate::ai::compact::private_chat!(group "$2"),
-        ")"
-    ))
-    .bind(context.session)
-    .bind(context.bot)
-    .fetch_one(context.pool)
-    .await?)
-}
-
-/// The user's own private turn, or one answering a person in a channel
-/// conversation, which has the same permissions (ADR 0279).
-/// Connected apps produce user events too. Their sessions stay marked even
-/// after revocation. In a group only its members can act as private owners.
-async fn private_app(context: &Context<'_>) -> Result<(), Fault> {
-    schedule::interactive(context).await?;
-    let direct: bool = sqlx::query_scalar(concat!(
-        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s \
-         JOIN croffle.events t ON t.session_id = s.id AND t.cursor = $3 \
-         WHERE s.id = $1 AND s.bot_id = $2 AND (s.members = '{}' AND NOT s.channel_only \
-             AND NOT s.connected_app OR ",
-        schedule::channel_person!(),
-        "))"
-    ))
-    .bind(context.session)
-    .bind(context.bot)
-    .bind(context.turn)
-    .fetch_one(context.pool)
-    .await?;
-    if direct || grouped(context).await? {
-        Ok(())
-    } else {
-        Err(Fault::Forbidden)
-    }
-}
-
 /// `Forbidden` for a guest: a bot that answers a message in a chat it is no
-/// part of. What starts on its own later, or comes back to the chat, would
-/// find the bot gone from it.
+/// part of. A schedule would go on there without anyone naming it.
 async fn resident(context: &Context<'_>) -> Result<(), Fault> {
     let resident: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.sessions \
@@ -875,13 +831,8 @@ async fn structured(
         .ok_or(Fault::Invalid)?;
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
-    if verb == "/friends" || (verb == "/history" && op == "recall") {
-        private_app(context).await?;
-    }
-    if matches!(
-        (verb, op),
-        ("/bots" | "/notify" | "/job", _) | ("/schedule", "create" | "cancel" | "upgrade")
-    ) && let Err(fault) = resident(context).await
+    if matches!((verb, op), ("/schedule", "create" | "upgrade"))
+        && let Err(fault) = resident(context).await
     {
         refused(context, &format!("{verb} {op}"), fault).await?;
         return Err(fault);
@@ -892,7 +843,6 @@ async fn structured(
                 return Err(Fault::Invalid);
             }
             crate::chat::bot_name(name.as_str().ok_or(Fault::Invalid)?)?;
-            private_app(context).await?;
         }
         return doc(context, &auth, action, op, request)
             .await

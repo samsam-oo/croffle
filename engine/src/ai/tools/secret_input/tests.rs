@@ -548,7 +548,7 @@ fn search_filters_live_names_without_disclosing_selectors_or_field_metadata() {
     };
     for query in [" wORK ", " Alex@ "] {
         assert_eq!(
-            search_result(Source::User, vec![], vec![&login], true, query),
+            search_result(vec![], vec![&login], true, query),
             json!({
                 "items":[],
                 "live_logins":[{"name":"Work · alex@example.com"}],
@@ -557,10 +557,10 @@ fn search_filters_live_names_without_disclosing_selectors_or_field_metadata() {
         );
     }
     assert_eq!(
-        search_result(Source::User, vec![], vec![&login], false, "private"),
+        search_result(vec![], vec![&login], false, "private"),
         json!({"items":[]})
     );
-    let partial = search_result(Source::User, vec![], vec![&login; 2048], false, "");
+    let partial = search_result(vec![], vec![&login; 2048], false, "");
     assert_eq!(partial["live_logins_unavailable"], true);
     assert_eq!(
         partial["live_logins"][0],

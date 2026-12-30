@@ -2753,23 +2753,29 @@ describe("live notifications", () => {
     expect(notify).toHaveBeenCalledTimes(2);
   });
 
-  it("announces each new approval request once, whoever caused it and also from a channel", async () => {
-    const { notify } = listen();
-    const { socket } = await online([
-      event(1n, "assignment"),
-      event(2n, "ai_started", { text: "1" }),
-      event(3n, "approval_requested"),
-      event(4n, "approval_requested", { sessionId: 0n }),
-    ]);
-    expect(notify).not.toHaveBeenCalled();
-    socket.receive(event(5n, "approval_requested"));
-    socket.receive(event(5n, "approval_requested"));
-    socket.receive(event(6n, "approval_requested", { sessionId: 0n }));
-    socket.receive(event(7n, "approval_approved"));
-    socket.receive(event(8n, "approval_denied", { sessionId: 0n }));
-    published();
-    expect(notify.mock.calls).toEqual([[5n], [6n]]);
-  });
+  it.each([
+    ["approval_requested", "approval_approved", "approval_denied"],
+    ["ask_requested", "ask_resolved", "ask_resolved"],
+  ])(
+    "announces each new %s once, whoever caused it and also from a channel",
+    async (kind, taken, refused) => {
+      const { notify } = listen();
+      const { socket } = await online([
+        event(1n, "assignment"),
+        event(2n, "ai_started", { text: "1" }),
+        event(3n, kind),
+        event(4n, kind, { sessionId: 0n }),
+      ]);
+      expect(notify).not.toHaveBeenCalled();
+      socket.receive(event(5n, kind));
+      socket.receive(event(5n, kind));
+      socket.receive(event(6n, kind, { sessionId: 0n }));
+      socket.receive(event(7n, taken));
+      socket.receive(event(8n, refused, { sessionId: 0n }));
+      published();
+      expect(notify.mock.calls).toEqual([[5n], [6n]]);
+    },
+  );
 
   it("skips internal and channel work without silencing a group member or a scheduled answer", async () => {
     const { socket } = await online([

@@ -1,0 +1,246 @@
+//! The turn that answers a question of a friend or a shared room: the owner's
+//! bot with every tool of its private chat, under the same settings and
+//! approvals.
+//!
+//! It runs on a leased turn ([`Turn`]) of a hidden chat, one per room and bot
+//! (`croffle.people_sessions`), for the owner's device that connected last.
+//! Of its events devices see only what a channel conversation shows: its
+//! approvals and questions, among the channel approvals. The room gets
+//! nothing but the final answer that [`super::ai`] checks.
+//!
+//! Somebody else, or another bot, started it, and nobody watches it. So it is
+//! the root of a chain ([`chain`]), a command that keeps failing alike ends
+//! it, and a room gets at most [`MAX_HOURLY`] such turns an hour. The caller
+//! drops it once the question may no longer be answered.
+
+use std::pin::pin;
+use std::time::Duration;
+
+use sqlx::{PgPool, Postgres, Transaction};
+use tokio::sync::mpsc;
+use tokio::time::{self, Instant, MissedTickBehavior};
+
+use super::Timeline;
+use crate::Fault;
+use crate::ai::{Piece, tools};
+use crate::chat::channel::Turn;
+use crate::chat::runaway::{Limits, Verdict};
+use crate::chat::{MAX_TURN, chain, tree};
+use crate::http::AppState;
+use crate::nodes::ToolOutput;
+
+/// Most turns of one room that begin within [`WINDOW`].
+const MAX_HOURLY: i64 = 60;
+const WINDOW: Duration = Duration::from_secs(60 * 60);
+/// Longest text of an answer, in bytes; what may be posted is far shorter.
+const MAX_ANSWER: usize = 32 * 1024;
+/// How often a turn looks whether it may go on.
+const POLL: Duration = Duration::from_secs(1);
+
+/// Counts a turn of `room`; `false` for one too many. The caller holds the
+/// room's row.
+pub(super) async fn admit(tx: &mut Transaction<'_, Postgres>, room: &str) -> Result<bool, Fault> {
+    sqlx::query(
+        "DELETE FROM croffle.people_turns \
+         WHERE room = $1 AND started_at <= now() - make_interval(secs => $2)",
+    )
+    .bind(room)
+    .bind(WINDOW.as_secs_f64())
+    .execute(&mut **tx)
+    .await?;
+    let counted = sqlx::query(
+        "INSERT INTO croffle.people_turns (room) SELECT $1 \
+         WHERE (SELECT count(*) FROM croffle.people_turns WHERE room = $1) < $2",
+    )
+    .bind(room)
+    .bind(MAX_HOURLY)
+    .execute(&mut **tx)
+    .await?;
+    Ok(counted.rows_affected() == 1)
+}
+
+/// Runs `prompt` as a turn of `bot` in its hidden chat for `room` and answers
+/// its text after the last tool call, not yet checked.
+pub(super) async fn run(
+    state: &AppState,
+    room: &Timeline,
+    bot: i64,
+    prompt: &str,
+) -> Result<String, Fault> {
+    let device = device(&state.pool).await?;
+    let session = session(&state.pool, room, bot).await?;
+    let turn = begin(state, device, bot, session).await?;
+    let result = async {
+        let mut tx = state.pool.begin().await?;
+        let id = turn.context(&tools::Call::default()).turn;
+        chain::started(&mut tx, id, None, chain::Step::Next).await?;
+        tx.commit().await?;
+        time::timeout(MAX_TURN, drive(state, &turn, prompt, room.direct))
+            .await
+            .map_err(|_| Fault::Unavailable)?
+    }
+    .await;
+    turn.finish(result.as_ref().map(|_| ()).map_err(|fault| *fault))
+        .await?;
+    result
+}
+
+/// The owner's device the turn acts for. Sharing a bot or joining a room is
+/// stored without one, and it might be gone by now.
+async fn device(pool: &PgPool) -> Result<i64, Fault> {
+    sqlx::query_scalar(
+        "SELECT id FROM croffle.devices WHERE kind = 'device' \
+         ORDER BY last_connected_at DESC NULLS LAST, id DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Fault::Unauthorized)
+}
+
+/// The hidden chat of `bot` for `room`, created for the first question.
+async fn session(pool: &PgPool, room: &Timeline, bot: i64) -> Result<i64, Fault> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT FROM croffle.people_rooms WHERE id = $1 FOR UPDATE")
+        .bind(&room.id)
+        .execute(&mut *tx)
+        .await?;
+    let known: Option<i64> = sqlx::query_scalar(
+        "SELECT session_id FROM croffle.people_sessions WHERE room = $1 AND bot_id = $2",
+    )
+    .bind(&room.id)
+    .bind(bot)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(session) = known {
+        return Ok(session);
+    }
+    let session: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+         VALUES ($1, false, $2, true) RETURNING id",
+    )
+    .bind(bot)
+    .bind(title(room))
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO croffle.people_sessions (room, bot_id, session_id) VALUES ($1, $2, $3)",
+    )
+    .bind(&room.id)
+    .bind(bot)
+    .bind(session)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(session)
+}
+
+/// What Schedules calls the place of a schedule made there: the part before
+/// the last dot, as for a channel conversation. A private exchange stays
+/// unnamed.
+fn title(room: &Timeline) -> String {
+    const KIND: &str = " · Shared chat";
+    let name = if room.direct { "Friend" } else { &room.title };
+    let kept = tree::MAX_TITLE_CHARS - KIND.chars().count();
+    name.chars()
+        .take(kept)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .chain(KIND.chars())
+        .collect()
+}
+
+/// Starts the turn once no other one, such as a schedule's, has the chat. The
+/// caller gives up when the question may no longer be answered.
+async fn begin(state: &AppState, device: i64, bot: i64, session: i64) -> Result<Turn, Fault> {
+    let deadline = Instant::now() + MAX_TURN;
+    loop {
+        match Turn::start(state, device, bot, session, None).await {
+            Err(Fault::Conflict) if Instant::now() < deadline => time::sleep(POLL).await,
+            started => return started,
+        }
+    }
+}
+
+async fn drive(
+    state: &AppState,
+    turn: &Turn,
+    prompt: &str,
+    private: bool,
+) -> Result<String, Fault> {
+    let call = tools::Call::default();
+    let context = turn.context(&call);
+    let (pieces, mut rx) = mpsc::channel(1);
+    let mut run = pin!(state.ai.run_people(&context, prompt, private, pieces));
+    let focus = tools::Focus::guarding(tools::repeat_stop());
+    let mut limits = Limits::new(Instant::now());
+    let mut text = String::new();
+    let mut finished = None;
+    let mut poll = time::interval(POLL);
+    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            result = &mut run, if finished.is_none() => finished = Some(result),
+            piece = rx.recv() => match piece {
+                Some(Piece::Text(part)) => {
+                    if text.len() + part.len() > MAX_ANSWER {
+                        return Err(Fault::Invalid);
+                    }
+                    text.push_str(&part);
+                }
+                Some(Piece::Tool { action, reply }) => {
+                    // What came before are working notes, no answer.
+                    text.clear();
+                    match limits.arrived(Instant::now()) {
+                        Verdict::Run => {}
+                        Verdict::Refuse => {
+                            let _ = reply.send(Err(Fault::Runaway));
+                            continue;
+                        }
+                        Verdict::End => return Err(turn.overrun(&limits)),
+                    }
+                    let result = execute(turn, &focus, &action).await;
+                    if limits.finished(&result) || limits.repeated(focus.repeated()) {
+                        return Err(turn.overrun(&limits));
+                    }
+                    let _ = reply.send(result);
+                }
+                Some(Piece::Web { label, failed }) => {
+                    text.clear();
+                    if limits.web_ran() {
+                        return Err(turn.overrun(&limits));
+                    }
+                    let outcome = (!failed).then_some(()).ok_or(Fault::Unavailable);
+                    turn.web(&label, outcome).await?;
+                }
+                // A room holds only text.
+                Some(Piece::Images(_) | Piece::Fallback(_)) => {}
+                // Nothing steers this turn.
+                Some(Piece::Steered(_)) => return Err(Fault::Forbidden),
+                None => {
+                    match finished {
+                        Some(result) => result?,
+                        None => run.await?,
+                    }
+                    return Ok(text.trim().to_owned());
+                }
+            },
+            _ = poll.tick() => turn.check().await?,
+        }
+    }
+}
+
+/// Runs one tool call while the turn may go on, however long it waits for a
+/// device.
+async fn execute(turn: &Turn, focus: &tools::Focus, action: &str) -> Result<ToolOutput, Fault> {
+    turn.check().await?;
+    let call = tools::Call::default();
+    let context = turn.context(&call);
+    let mut execute = pin!(tools::execute(&context, focus, action));
+    let mut poll = time::interval(POLL);
+    poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            result = &mut execute => return result,
+            _ = poll.tick() => turn.check().await?,
+        }
+    }
+}

@@ -1,6 +1,8 @@
 # 0272 — Masked secrets on filled pages and one-time codes in chat
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): the bot may ask for a one-time code on a card in every turn.
 - Date: 2026-12-29
 - Deciders: project owner (details pending review)
 - Owner direction, given in chat on 2026-12-29 (summarized from Korean):

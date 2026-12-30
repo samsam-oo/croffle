@@ -678,3 +678,57 @@ impl Harness {
         self.db.drop_database().await;
     }
 }
+
+/// Makes `turn` an automatic one, `depth` steps after `root`, as the launcher
+/// records it (`croffle.turn_chains`).
+pub async fn chained(pool: &PgPool, turn: i64, root: i64, depth: i16) {
+    sqlx::query("INSERT INTO croffle.turn_chains (turn, root, depth) VALUES ($1, $2, $3)")
+        .bind(turn)
+        .bind(root)
+        .bind(depth)
+        .execute(pool)
+        .await
+        .expect("record the chain");
+}
+
+/// How many things the automatic turns of `root` started so far.
+pub async fn begun(pool: &PgPool, root: i64) -> i32 {
+    sqlx::query_scalar("SELECT started FROM croffle.chain_roots WHERE root = $1")
+        .bind(root)
+        .fetch_optional(pool)
+        .await
+        .expect("read the chain")
+        .unwrap_or_default()
+}
+
+/// Sets what [`begun`] answers for `root`.
+pub async fn spent(pool: &PgPool, root: i64, started: i32) {
+    sqlx::query(
+        "INSERT INTO croffle.chain_roots (root, started) VALUES ($1, $2) \
+         ON CONFLICT (root) DO UPDATE SET started = EXCLUDED.started",
+    )
+    .bind(root)
+    .bind(started)
+    .execute(pool)
+    .await
+    .expect("spend the chain");
+}
+
+/// Waits until `count` connections to this database wait for a lock.
+pub async fn blocked(pool: &PgPool, count: i64) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("read waits");
+        if waiting == count {
+            return;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{waiting} wait");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}

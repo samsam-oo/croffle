@@ -126,7 +126,7 @@ function item(value: Json): Item {
   const type = kind(fields["kind"]);
   const at = fields["at"];
   const session =
-    type === "approval" && fields["session"] === "0"
+    (type === "approval" || type === "question") && fields["session"] === "0"
       ? "0"
       : decimal(fields["session"]);
   const cursor = decimal(fields["cursor"]);

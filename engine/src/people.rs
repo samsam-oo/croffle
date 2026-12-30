@@ -6,6 +6,7 @@
 mod ai;
 mod policy;
 mod transport;
+mod turn;
 mod workflow;
 
 use std::collections::BTreeMap;
@@ -20,7 +21,7 @@ use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::accounts::social::Object;
@@ -38,6 +39,7 @@ pub(crate) use transport::{
 };
 pub(crate) use transport::{close_invitations, refresh};
 
+/// Longest a request waits for its question to be worded.
 pub(crate) const AI_TIMEOUT: Duration = Duration::from_secs(90);
 pub(crate) const MAX_TEXT: usize = 4096;
 const CONFIRM: &str = "Yes, please ask.";
@@ -791,6 +793,9 @@ async fn respond_to_offer(
 }
 
 const POLL: Duration = Duration::from_secs(2);
+/// Longest pass over one room, without the turns that answer in it.
+const PASS: Duration = Duration::from_secs(30);
+/// Most rooms polled at once, and besides them most questions answered.
 const MAX_RUNNING: usize = 4;
 
 /// All guests poll, including one retrying a leave. A host already has the
@@ -813,11 +818,14 @@ async fn due(state: &AppState) -> Result<Vec<String>, Fault> {
 }
 
 /// Keep a bounded number of rooms in flight. Refill as soon as each one
-/// finishes; a slow host or AI does not stall polling of the other rooms.
+/// finishes; a slow host does not stall polling of the other rooms. Answers
+/// have places of their own, since a turn may wait for its owner for long. A
+/// question that finds none is found again by a later pass.
 pub async fn worker(state: AppState) {
     let mut poll = time::interval(POLL);
     poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut running: JoinSet<Result<(), Fault>> = JoinSet::new();
+    let mut running: JoinSet<Result<Vec<Asked>, Fault>> = JoinSet::new();
+    let mut answering: JoinSet<Result<(), Fault>> = JoinSet::new();
     let mut ready = Vec::new();
     loop {
         tokio::select! {
@@ -825,52 +833,109 @@ pub async fn worker(state: AppState) {
                 Ok(rooms) => ready = rooms,
                 Err(fault) => tracing::warn!(people.fault = fault.code(), "shared room scan failed"),
             },
-            Some(result) = running.join_next(), if !running.is_empty() => match result {
-                Ok(Ok(())) => {},
-                Ok(Err(fault)) => tracing::warn!(people.fault = fault.code(), "shared room update failed"),
-                Err(_) => tracing::error!("shared room worker interrupted"),
+            Some(result) = running.join_next(), if !running.is_empty() => {
+                for asked in finished(result).unwrap_or_default() {
+                    if answering.len() < MAX_RUNNING {
+                        let state = state.clone();
+                        answering.spawn(async move { answer(&state, asked).await });
+                    }
+                }
+            },
+            Some(result) = answering.join_next(), if !answering.is_empty() => {
+                finished(result);
             },
         }
         while running.len() < MAX_RUNNING
             && let Some(room) = ready.pop()
         {
             let state = state.clone();
-            running.spawn(async move { poll_room(&state, &room).await });
+            running.spawn(async move { poll_room(&state, room).await });
         }
     }
 }
 
-/// One complete pass, followed by delivery of queued federation changes.
-/// As in [`worker`], a busy room is left for the next pass and failures do
-/// not cancel peers. The listener runs delivery independently in production.
+fn finished<T>(result: Result<Result<T, Fault>, JoinError>) -> Option<T> {
+    match result {
+        Ok(Ok(done)) => return Some(done),
+        Ok(Err(fault)) => {
+            tracing::warn!(people.fault = fault.code(), "shared room update failed");
+        }
+        Err(_) => tracing::error!("shared room worker interrupted"),
+    }
+    None
+}
+
+/// One complete pass, with the answers to what it finds, followed by delivery
+/// of queued federation changes. As in [`worker`], a busy room is left for
+/// the next pass and failures do not cancel peers. The listener runs delivery
+/// independently in production.
 pub async fn tick(state: &AppState) -> Result<(), Fault> {
     let mut rooms = stream::iter(due(state).await?)
-        .map(|room| async move { poll_room(state, &room).await })
+        .map(|room| poll_room(state, room))
         .buffer_unordered(MAX_RUNNING);
     let mut result = Ok(());
+    let mut questions = Vec::new();
     while let Some(update) = rooms.next().await {
+        match update {
+            Ok(asked) => questions.extend(asked),
+            Err(fault) => result = result.and(Err(fault)),
+        }
+    }
+    let mut answers = stream::iter(questions)
+        .map(|asked| answer(state, asked))
+        .buffer_unordered(MAX_RUNNING);
+    while let Some(update) = answers.next().await {
         result = result.and(update);
     }
     result.and(crate::federation::tick(state).await)
 }
 
-/// A database lease covers overlapping engines as well as concurrent passes.
-/// Never hold a connection or row lock across a host request or an AI run.
-async fn poll_room(state: &AppState, room: &str) -> Result<(), Fault> {
+/// A question in a room that waits for one of this owner's bots.
+struct Asked {
+    room: String,
+    question: Message,
+}
+
+/// The claim of the question, not the lease of the room, keeps others from
+/// answering it, so the room is polled meanwhile.
+async fn answer(state: &AppState, asked: Asked) -> Result<(), Fault> {
     let Ok(_pass) = state.drain().automatic() else {
         return Ok(());
+    };
+    let result = workflow::answer(state, &asked.room, &asked.question).await;
+    if result.is_err() {
+        // As in `poll_room`; a pass under way keeps its lease.
+        sqlx::query(
+            "UPDATE croffle.people_rooms \
+             SET worker_until = clock_timestamp() + interval '60 seconds' \
+             WHERE id = $1 AND (worker_until IS NULL OR worker_until <= clock_timestamp())",
+        )
+        .bind(&asked.room)
+        .execute(&state.pool)
+        .await?;
+    }
+    result
+}
+
+/// A database lease covers overlapping engines as well as concurrent passes.
+/// Never hold a connection or row lock across a host request.
+async fn poll_room(state: &AppState, room: String) -> Result<Vec<Asked>, Fault> {
+    let Ok(_pass) = state.drain().automatic() else {
+        return Ok(Vec::new());
     };
     let lease: Option<String> = sqlx::query_scalar(
         "UPDATE croffle.people_rooms SET worker_until = clock_timestamp() + make_interval(secs => $2) \
          WHERE id = $1 AND (worker_until IS NULL OR worker_until <= now()) RETURNING worker_until::text",
     )
-    .bind(room)
-    .bind((http::PEOPLE_TIMEOUT + POLL).as_secs_f64())
+    .bind(&room)
+    .bind((PASS + POLL).as_secs_f64())
     .fetch_optional(&state.pool)
     .await?;
-    let Some(lease) = lease else { return Ok(()) };
+    let Some(lease) = lease else {
+        return Ok(Vec::new());
+    };
     let update = async {
-        transport::sync(state, room).await?;
+        transport::sync(state, &room).await?;
         // Do not fetch and decode transcripts in a lobby, on a leave,
         // or on an engine that participates without a bot.
         let owner: Option<Local> = sqlx::query_as(
@@ -878,15 +943,15 @@ async fn poll_room(state: &AppState, room: &str) -> Result<(), Fault> {
              FROM croffle.people_rooms \
              WHERE id = $1 AND status = 'active' AND bot_id IS NOT NULL AND version >= 100",
         )
-        .bind(room)
+        .bind(&room)
         .fetch_optional(&state.pool)
         .await?;
-        if let Some(owner) = owner {
-            workflow::advance(state, &owner).await?;
+        match owner {
+            Some(owner) => workflow::advance(state, owner).await,
+            None => Ok(Vec::new()),
         }
-        Ok(())
     };
-    let result = time::timeout(http::PEOPLE_TIMEOUT, update)
+    let result = time::timeout(PASS, update)
         .await
         .unwrap_or(Err(Fault::Unavailable));
     // A failed room backs off independently. Never release a later lease.
@@ -895,10 +960,14 @@ async fn poll_room(state: &AppState, room: &str) -> Result<(), Fault> {
          CASE WHEN $3 THEN interval '60 seconds' ELSE interval '0 seconds' END \
          WHERE id = $1 AND worker_until::text = $2",
     )
-    .bind(room)
+    .bind(&room)
     .bind(lease)
     .bind(result.is_err())
     .execute(&state.pool)
     .await?;
-    result
+    let asked = |question| Asked {
+        room: room.clone(),
+        question,
+    };
+    Ok(result?.into_iter().map(asked).collect())
 }

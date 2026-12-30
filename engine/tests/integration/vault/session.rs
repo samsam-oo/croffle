@@ -36,51 +36,48 @@ async fn ambiguous_submission_protects_the_whole_profile_even_after_restart() {
         assert_eq!(device(setup, VAULT, None).await["protected_bots"], json!([setup.bot]));
         assert_eq!(setup.hub.browser(setup.pool(), setup.device.id, old, json!({"type":"read"}), None, ready(())).await, Err(Fault::Conflict));
 
-        // A fresh hub has no in-memory history. A connected app produces a
-        // real user event too; its private-looking chat must remain barred.
+        // A fresh hub has no in-memory history, but knows it is protected.
         let hub = setup.browser.hub();
-        let context = Context { nodes: &hub, ..setup.context() };
-        sqlx::query("UPDATE croffle.sessions SET connected_app = true WHERE id = $1")
-            .bind(setup.session).execute(setup.pool()).await.expect("connected app");
-        assert_eq!(tools::execute(&context, &setup.focus, READ).await, Err(Fault::Forbidden));
-        sqlx::query("UPDATE croffle.sessions SET connected_app = false WHERE id = $1")
-            .bind(setup.session).execute(setup.pool()).await.expect("private chat");
-        let (other, ..) = setup.chat_of("unrelated").await;
+        let fresh = hub.check_browser(setup.pool(), Target::Default, setup.bot).await.expect("protected");
+        assert_eq!(hub.browser(setup.pool(), setup.device.id, fresh, json!({"type":"read"}), None, ready(())).await, Err(Fault::Forbidden));
+
+        // The bot keeps its signed-in browser wherever it answers and
+        // whatever started that, also while others answer the same message.
+        let (other, theirs, _) = setup.chat_of("unrelated").await;
         let group: i64 = sqlx::query_scalar("INSERT INTO croffle.sessions (bot_id, members, is_primary, title) VALUES ($1, ARRAY[$1, $2], false, 'Room') RETURNING id")
             .bind(setup.bot).bind(other).fetch_one(setup.pool()).await.expect("group");
-        // A member keeps its signed-in browser in the user's group, also
-        // while others answer the same message and after its own schedule.
-        for (bots, cause) in [
-            (vec![setup.bot], "user"),
-            (vec![other, setup.bot], "user"),
-            (vec![setup.bot], "scheduled"),
-        ] {
-            let turns = caused(setup, group, &bots, cause).await;
-            let call = setup.spawn_in(setup.bot, group, *turns.last().expect("a turn"), READ);
+        let reads = async |session: i64, bots: &[i64], cause: &str| {
+            let turns = caused(setup, session, bots, cause).await;
+            let turn = *turns.last().expect("a turn");
+            let call = setup.spawn_in(setup.bot, session, turn, READ);
             let read = service.next().await;
-            read.answer("group page", false, &[]).await;
-            assert_eq!(finished(call).await, Ok("group page".to_owned()), "{bots:?} {cause}");
+            assert_eq!(read.action, json!({"type":"read"}));
+            read.answer("signed in", false, &[]).await;
+            assert_eq!(finished(call).await, Ok("signed in".to_owned()), "{bots:?} {cause}");
+            turn
+        };
+        for cause in AUTOMATIC {
+            reads(setup.session, &[setup.bot], cause).await;
         }
-        for cause in ["assignment", "report"] {
-            let turn = caused(setup, group, &[setup.bot], cause).await[0];
-            assert_eq!(finished(setup.spawn_in(setup.bot, group, turn, READ)).await, Err(Fault::Forbidden), "{cause}");
+        for (bots, cause) in [
+            (&[setup.bot][..], "user"),
+            (&[other, setup.bot], "user"),
+            (&[setup.bot], "report"),
+        ] {
+            reads(group, bots, cause).await;
         }
-        // A bot that is no member answers there only as a guest.
-        let (third, ..) = setup.chat_of("third").await;
-        let elsewhere: i64 = sqlx::query_scalar("INSERT INTO croffle.sessions (bot_id, members, is_primary, title) VALUES ($1, ARRAY[$1, $2], false, 'Others') RETURNING id")
-            .bind(other).bind(third).fetch_one(setup.pool()).await.expect("another group");
-        let turn = caused(setup, elsewhere, &[setup.bot], "user").await[0];
-        assert_eq!(finished(setup.spawn_in(setup.bot, elsewhere, turn, READ)).await, Err(Fault::Forbidden));
-        for cause in ["assignment", "bot_message", "channel", "check_back", "report"] {
-            let turn = caused(setup, setup.session, &[setup.bot], cause).await[0];
-            assert_eq!(finished(setup.spawn(turn, READ)).await, Err(Fault::Forbidden), "{cause}");
+        // As a guest, and for a connected app.
+        reads(theirs, &[other, setup.bot], "user").await;
+        sqlx::query("UPDATE croffle.sessions SET connected_app = true WHERE id = $1")
+            .bind(setup.session).execute(setup.pool()).await.expect("connected app");
+        let ended = reads(setup.session, &[setup.bot], "user").await;
+        let live = reads(setup.session, &[setup.bot], "check_back").await;
+        // Only while the turn runs.
+        assert_eq!(finished(setup.spawn(ended, READ)).await, Err(Fault::Conflict));
+        for (cancelled, lease) in [(true, HOUR), (false, -1.0)] {
+            setup.update(live, cancelled, lease).await;
+            assert_eq!(finished(setup.spawn(live, READ)).await, Err(Fault::Conflict));
         }
-        let turn = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
-        let call = setup.spawn(turn, READ);
-        let read = service.next().await;
-        assert_eq!(read.action, json!({"type":"read"}));
-        read.answer("schedule page", false, &[]).await;
-        assert_eq!(finished(call).await, Ok("schedule page".to_owned()));
         service.idle().await;
     }).await;
 }

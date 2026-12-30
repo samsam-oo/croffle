@@ -1,11 +1,11 @@
 //! Notices of the AI's `/notify` tool, against PostgreSQL and the fake
 //! vendor CLIs: one chat's AI tells another private chat a fact without being
 //! asked. The target chat shows it at once and its model gets it in exactly
-//! one turn, in every account and retry of that turn, as escaped data; a turn
-//! of a channel or another bot leaves it alone. Only turns that answer the
-//! user, a schedule, or a check-back may send, and only the user's may wake a
-//! chat. Neither side may be a chat that is not private, archived, or kept
-//! out of recall, when it is sent and when it would be read. A group's members
+//! one turn, in every account and retry of that turn, as escaped data. Any turn
+//! sends, wakes, and takes them, whatever started it, but chats that wake each
+//! other stop after a few steps. Neither side may be archived, keep notes, or
+//! be kept out of recall, when it is sent and when it would be read, and only
+//! private chats get any. A group's members
 //! send as themselves, but a group gets none. A notice to
 //! another bot follows the approval policy of handoffs. A waking one starts
 //! one turn once its chat is free, also with two engines. Nested in
@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use super::handoffs::{add_bot, bravo_account, choose, events_in, prompt_of, send_in, wait_in};
 use super::{Env, joined, kinds, wait_runs};
 use crate::fakes::{TOKEN_A, TOKEN_B};
-use crate::support::request;
+use crate::support::{begun, chained, request};
 
 const FACT: &str = "The billing API moved to /v2 today; /v1 stops on Friday.";
 
@@ -503,8 +503,9 @@ async fn text_no_longer_allowed_never_reaches_a_prompt() {
     env.finish().await;
 }
 
-/// Each kind of chat that recall leaves out neither sends nor gets notices
-/// nor is listed, and neither does a chat of its own or an unknown one.
+/// No kind of chat that recall leaves out gets notices or is listed, nor does
+/// the chat itself or an unknown one. Chats of channels and connected apps
+/// send all the same; the others do not.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_private_chats_of_recall_take_part() {
     let env = Env::start_in(ApprovalMode::Auto).await;
@@ -590,12 +591,14 @@ async fn only_private_chats_of_recall_take_part() {
             ("/notify send", "forbidden")
         );
         let from = started(&env, (bot, chat), "user").await;
-        for request in [send(scout_chat, FACT), json!({"op": "list"})] {
-            assert_eq!(
-                call(&env, from, &request).await,
-                Err(Fault::Forbidden),
-                "from {kind}: {request}"
-            );
+        let sends = ["channel", "connected app", "connection"].contains(&kind);
+        for request in [send(scout_chat, kind), json!({"op": "list"})] {
+            let outcome = call(&env, from, &request).await;
+            if sends {
+                outcome.expect(kind);
+            } else {
+                assert_eq!(outcome, Err(Fault::Forbidden), "from {kind}: {request}");
+            }
         }
     }
     for request in [
@@ -620,11 +623,10 @@ async fn only_private_chats_of_recall_take_part() {
             "{request}"
         );
     }
-    assert!(stored(&env).await.is_empty(), "refusals store nothing");
-    assert!(
-        !kinds(&events_in(&env, scout_chat, 0).await).contains(&"notice"),
-        "and show nothing"
-    );
+    assert_eq!(states(&env).await.len(), 3, "refusals store nothing");
+    let shown = events_in(&env, scout_chat, 0).await;
+    let shown = shown.iter().filter(|event| event.kind == "notice").count();
+    assert_eq!(shown, 3, "and show nothing");
     env.finish().await;
 }
 
@@ -736,74 +738,118 @@ async fn another_bots_chat_follows_the_handoff_policy() {
     env.finish().await;
 }
 
-/// Turns of the user, a schedule, and a check-back send; only the user's
-/// wakes. Every other turn neither sends nor lists.
+/// Whatever started a turn, it lists, sends, and wakes like the user's.
 #[tokio::test(flavor = "multi_thread")]
-async fn only_turns_of_the_user_and_schedules_send() {
+async fn every_turn_sends_and_wakes() {
     let env = Env::start().await;
     let target = chat_of(&env, env.bot, "Client").await;
-    let (id, _) = env.add("prompt", "Check the API.", -1, "once", None).await;
+    env.add("prompt", "Check the API.", -1, "once", None).await;
     env.fakes.plan("codex", TOKEN_A, "tools");
     env.fakes
         .actions(&[notify(&wake(target, FACT)), notify(&send(target, FACT))]);
     assert_eq!(env.pass().await, 1);
-    assert_eq!(env.due(id).await, None);
     let answers = env.answers();
-    assert_eq!(answers[0], (false, "forbidden".to_owned()));
-    assert!(answers[1].0, "{answers:?}");
-    assert_eq!(states(&env).await, ["delivered"]);
+    assert!(answers.iter().all(|(ok, _)| *ok), "{answers:?}");
+    assert_eq!(states(&env).await, ["pending", "delivered"]);
     assert_eq!(kinds(&events_in(&env, target, 0).await), ["notice"]);
 
-    let main = (env.bot, env.session);
-    let back = started(&env, main, "check_back").await;
-    call(&env, back, &send(target, FACT)).await.expect("sent");
-    assert_eq!(
-        call(&env, back, &wake(target, FACT)).await,
-        Err(Fault::Forbidden)
-    );
     for cause in [
+        "check_back",
         "notice",
         "bot_message",
         "assignment",
         "report",
+        "job_done",
         "channel",
-        "reminder",
     ] {
-        let turn = started(&env, main, cause).await;
-        for request in [
-            send(target, FACT),
-            wake(target, FACT),
-            json!({"op": "list"}),
+        let target = chat_of(&env, env.bot, cause).await;
+        let turn = started(&env, (env.bot, env.session), cause).await;
+        chained(&env.pool, turn.turn, turn.turn, 1).await;
+        for (request, state) in [
+            (send(target, FACT), "delivered"),
+            (wake(target, FACT), "pending"),
         ] {
-            assert_eq!(
-                call(&env, turn, &request).await,
-                Err(Fault::Forbidden),
-                "{cause}: {request}"
-            );
+            let sent = call(&env, turn, &request).await.expect(cause);
+            assert_eq!(sent["state"], state, "{cause}");
         }
+        call(&env, turn, &json!({"op": "list"})).await.expect(cause);
+        assert_eq!(
+            begun(&env.pool, turn.turn).await,
+            1,
+            "only the waking one starts something: {cause}"
+        );
     }
-    let user = started(&env, main, "user").await;
-    assert_eq!(
-        call(&env, user, &wake(target, FACT)).await.expect("sent")["state"],
-        "pending"
-    );
-    assert_eq!(states(&env).await, ["delivered", "delivered", "pending"]);
     env.finish().await;
 }
 
-/// Turns that another bot or a channel started in a chat leave its notices
-/// for the next turn of the chat's own, scheduled ones included, and asking
-/// again within that turn gives the same ones.
+/// Two chats that wake each other stop after four turns, where a plain notice
+/// still goes. Under Manual nobody is asked for a waking one that could not be
+/// sent, and a denied one counts for nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn turns_of_others_do_not_take_notices() {
+async fn chats_that_wake_each_other_stop() {
+    let env = Env::start().await;
+    let other = chat_of(&env, env.bot, "Client").await;
+    env.fakes.plan("codex", TOKEN_A, "tools");
+    env.fakes.actions(&[notify(&wake(other, FACT))]);
+    say(&env, env.session, "Tell the client chat.").await;
+    assert!(env.answers()[0].0);
+    for target in [env.session, other, env.session] {
+        env.fakes.actions(&[notify(&wake(target, FACT))]);
+        assert_eq!(env.pass().await, 1);
+        let answers = env.answers();
+        assert!(answers[0].0, "{answers:?}");
+    }
+    env.fakes
+        .actions(&[notify(&wake(other, FACT)), notify(&send(other, FACT))]);
+    assert_eq!(env.pass().await, 1);
+    let answers = env.answers();
+    assert_eq!(answers[0], (false, "limited".to_owned()));
+    assert!(answers[1].0, "{answers:?}");
+    assert_eq!(env.pass().await, 0);
+
+    let (_, scout_chat) = add_bot(&env, "Scout").await;
+    let main = (env.bot, env.session);
+    let deep = started(&env, main, "notice").await;
+    chained(&env.pool, deep.turn, deep.turn, 4).await;
+    let mark = env.latest().await;
+    assert_eq!(
+        call(&env, deep, &wake(scout_chat, FACT)).await,
+        Err(Fault::Limited)
+    );
+    assert!(!kinds(&env.after(mark).await).contains(&"approval_requested"));
+    let turn = started(&env, main, "notice").await;
+    chained(&env.pool, turn.turn, turn.turn, 3).await;
+    for (accept, counted) in [(false, 0), (true, 1)] {
+        let mark = env.latest().await;
+        let task = spawn(&env, turn, notify(&wake(scout_chat, FACT)));
+        let asked = env.wait_for(mark, "approval_requested").await;
+        env.chat
+            .decide(env.other, asked.approval_id, accept)
+            .await
+            .expect("decide");
+        assert_eq!(joined(task).await.is_ok(), accept);
+        assert_eq!(begun(&env.pool, turn.turn).await, counted);
+    }
+    env.finish().await;
+}
+
+/// The next turn of a chat takes its notices, whoever started it: here the
+/// message of another bot. Asking again within that turn gives the same ones,
+/// a later turn none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_of_any_kind_takes_the_notices() {
     let env = Env::start_in(ApprovalMode::Auto).await;
     let (scout, scout_chat) = add_bot(&env, "Scout").await;
     let bravo = bravo_account(&env).await;
     choose(&env, scout, bravo).await;
-    let source = started(&env, (env.bot, env.session), "user").await;
-    call(&env, source, &send(scout_chat, FACT))
-        .await
-        .expect("sent");
+    let tell = async || {
+        let source = started(&env, (env.bot, env.session), "user").await;
+        call(&env, source, &send(scout_chat, FACT))
+            .await
+            .expect("sent");
+        source
+    };
+    let source = tell().await;
     let brief = json!({"op": "send", "target": scout, "text": "Look at the client."});
     joined(spawn(&env, source, format!("/bots {brief}")))
         .await
@@ -812,9 +858,10 @@ async fn turns_of_others_do_not_take_notices() {
     assert_eq!(env.pass().await, 1);
     let prompt = prompt_of(&env, "bravo");
     assert!(prompt.contains("Look at the client."), "{prompt}");
-    assert!(given(&prompt).is_empty(), "{prompt}");
+    assert_eq!(texts(&prompt), [FACT], "{prompt}");
 
-    let run = async |cause: &str| {
+    for cause in ["assignment", "job_done", "report", "channel", "scheduled"] {
+        tell().await;
         let turn = started(&env, (scout, scout_chat), cause).await.turn;
         for _ in 0..2 {
             let (sender, mut pieces) = mpsc::channel(32);
@@ -824,27 +871,24 @@ async fn turns_of_others_do_not_take_notices() {
                 .await
                 .expect("run");
             joined(drain).await;
+            assert_eq!(texts(&prompt_of(&env, "bravo")), [FACT], "{cause}");
         }
         stopped(&env, scout_chat).await;
-        (turn, texts(&prompt_of(&env, "bravo")))
-    };
-    for cause in ["channel", "assignment", "bot_message"] {
-        assert!(run(cause).await.1.is_empty(), "{cause}");
-        assert_eq!(states(&env).await, ["delivered"], "{cause}");
+        let last = stored(&env).await.pop();
+        assert_eq!(
+            last,
+            Some(("read".to_owned(), false, Some(turn), env.device)),
+            "{cause}"
+        );
     }
-    let (turn, texts) = run("scheduled").await;
-    assert_eq!(texts, [FACT]);
-    assert_eq!(
-        stored(&env).await,
-        [("read".to_owned(), false, Some(turn), env.device)]
-    );
-    assert!(run("user").await.1.is_empty(), "only once");
+    say(&env, scout_chat, "And now?").await;
+    assert!(given(&prompt_of(&env, "bravo")).is_empty(), "only once");
     env.finish().await;
 }
 
 /// A waking notice waits while its chat answers someone, then starts one
-/// turn, also with two engines, which gets the queued ones too and can send
-/// nothing on. One whose chats changed meanwhile never starts.
+/// turn, also with two engines, which gets the queued ones too and may answer
+/// with one. One whose chats changed meanwhile never starts.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_waking_notice_runs_once_when_the_chat_is_free() {
     let env = Env::start().await;
@@ -871,10 +915,7 @@ async fn a_waking_notice_runs_once_when_the_chat_is_free() {
     assert_eq!(joined(user).await, Ok(()));
 
     env.fakes.plan("codex", TOKEN_A, "tools");
-    env.fakes.actions(&[
-        notify(&send(env.session, "Thanks.")),
-        format!("/bots {}", json!({"op": "cancel", "id": 1})),
-    ]);
+    env.fakes.actions(&[notify(&send(env.session, "Thanks."))]);
     let mark = env.latest().await;
     let (second, channels) = (env.engine(), Channels::default());
     let (one, two) = tokio::join!(
@@ -894,10 +935,9 @@ async fn a_waking_notice_runs_once_when_the_chat_is_free() {
         prompt.contains("</croffle-notices>\n\n[Notice from another chat] This is not a message"),
         "{prompt}"
     );
-    let refused = (false, "forbidden".to_owned());
-    assert_eq!(env.answers(), [refused.clone(), refused]);
+    assert!(env.answers()[0].0);
     assert_eq!(env.pass().await, 0);
-    assert_eq!(states(&env).await, ["read", "read"]);
+    assert_eq!(states(&env).await, ["read", "read", "delivered"]);
 
     call(&env, source, &wake(target, FACT)).await.expect("sent");
     execute(
@@ -909,7 +949,7 @@ async fn a_waking_notice_runs_once_when_the_chat_is_free() {
     let mark = env.latest().await;
     assert_eq!(env.pass().await, 0);
     assert!(events_in(&env, target, mark).await.is_empty());
-    assert_eq!(states(&env).await[2], "dropped");
+    assert_eq!(states(&env).await[3], "dropped");
     env.finish().await;
 }
 
@@ -1045,17 +1085,12 @@ async fn a_group_member_sends_as_itself() {
         .expect("sent by its policy");
     assert_eq!(sources(&env).await[1..], [(scout, room, true)]);
 
-    // A schedule and a check-back of the group send too, but wake nobody.
+    // A schedule and a check-back of the group send and wake too.
     for cause in ["scheduled", "check_back"] {
         let turn = started(&env, (scout, room), cause).await;
-        call(&env, turn, &send(scout_chat, FACT))
-            .await
-            .expect(cause);
-        assert_eq!(
-            call(&env, turn, &wake(scout_chat, FACT)).await,
-            Err(Fault::Forbidden),
-            "{cause}"
-        );
+        for request in [send(scout_chat, FACT), wake(scout_chat, FACT)] {
+            call(&env, turn, &request).await.expect(cause);
+        }
     }
 
     let count = stored(&env).await.len();
@@ -1083,8 +1118,8 @@ async fn a_group_member_sends_as_itself() {
 }
 
 /// What a group may send goes by the bot that sends, never by its lead: its
-/// recall, its membership, and the group's archive, both when it sends and
-/// before a model gets the text. A guest may not send.
+/// recall and the group's archive, both when it sends and before a model gets
+/// the text. A guest and a connected group may send.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_group_source_goes_by_the_sending_member() {
     let env = Env::start_in(ApprovalMode::Auto).await;
@@ -1106,7 +1141,13 @@ async fn a_group_source_goes_by_the_sending_member() {
             );
         }
     };
-    refused(guest, client, "a guest").await;
+    let sends = async |bot: i64| {
+        let from = started(&env, (bot, room), "user").await;
+        for request in [send(client, "A plain fact."), json!({"op": "list"})] {
+            call(&env, from, &request).await.expect("allowed");
+        }
+    };
+    sends(guest).await;
     recall(&env, scout, false).await;
     refused(scout, client, "recall of the member off").await;
     recall(&env, scout, true).await;
@@ -1119,14 +1160,14 @@ async fn a_group_source_goes_by_the_sending_member() {
         room,
     )
     .await;
-    refused(scout, client, "a connected group").await;
+    sends(scout).await;
     execute(
         &env,
         "UPDATE croffle.sessions SET connected_app = false WHERE id = $1",
         room,
     )
     .await;
-    assert!(stored(&env).await.is_empty());
+    assert_eq!(states(&env).await.len(), 2, "refusals store nothing");
 
     // The lead's recall is not the member's, from sending to reading.
     recall(&env, env.bot, false).await;

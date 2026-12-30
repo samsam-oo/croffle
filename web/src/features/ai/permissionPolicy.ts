@@ -1,8 +1,8 @@
 /**
  * What each bot may do in croffle itself, apart from its approvals: a
- * permission lets a bot ask, and every request still waits for a person,
- * except reading the bot list, and the lookups and MCP setup its approvals
- * allow on `auto`.
+ * permission lets a bot ask, in every chat it answers. Lookups then run at
+ * once, and the changes its approvals set to `auto`; the rest waits for a
+ * person.
  * Only a person on a paired device changes one. The engine reports every
  * bot's effective permissions, with `manage` on unless explicitly disabled.
  * Loaded and saved by policyAutosave.ts.

@@ -399,6 +399,7 @@ function uniform(mode: ApprovalMode): ApprovalPolicy {
     skills: mode,
     schedules: mode,
     bots: mode,
+    manage: mode,
   };
 }
 

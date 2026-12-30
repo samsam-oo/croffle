@@ -1,6 +1,9 @@
 # 0279 — Discord and Slack messages with the permissions of the app
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 6, other bots and webhooks get tools, and cards, `/images`,
+  `/thread` and `/notify` work.
 - Item 4: lookups need no approval here either, per
   [0331](0331-lookups-without-a-card.md) (proposed).
 - Date: 2026-12-29

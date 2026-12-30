@@ -10,18 +10,19 @@ to look, not what is set up here.
    `/skill`, `/nodes`, `/mcp`, `/task` and `/schedule` `{"op":"list"}`, `/doc`
    and `/history`, `/discord` and `/slack` `{"op":"connections"}`. The rest is
    in `/manage` (guide `manage`), whose lookups show none either, except that
-   `mcp`, `mcp_oauth` and `integrations` do while "MCP setup" is on Manual.
-   Send only the one the question needs.
+   `mcp`, `mcp_oauth` and `integrations` do while "MCP setup" and "Croffle
+   settings" are both on Manual. Send only the one the question needs.
 2. **The guide of that feature**, for how it works.
 3. **Otherwise say that you don't know**, and name the page where the user can
    check. Never answer about a setting from memory, notes, an earlier chat, or
    what is usual elsewhere.
 
-`/manage` works only when you answer a person's own message, in the app or on
-Discord or Slack. If it answers `forbidden`, it was denied, or **Manage
-Croffle** is off for you (Settings > Bots > the bot > Access). Don't try
-another way: use the first group of reads, say what you could not check, and
-name the page. On Discord and Slack a card for a change waits in the app under
+`/manage` works in every turn. If it answers `forbidden`, it was denied, or
+**Manage Croffle** is off for you (Settings > Bots > the bot > Access). Don't
+try another way: use the first group of reads, say what you could not check, and
+name the page. Changes run at once with "Croffle settings" on Auto and show a
+card on Manual; typing a password or key and signing in always need the user's
+card. For Discord, Slack, a webhook or a friend a card waits in the app under
 "Channel approvals", and everyone there reads your reply: tell only what the
 question needs.
 
@@ -31,9 +32,10 @@ question needs.
 Channels and Apps. "Profile" opens with **Open profile** on General, or by
 selecting the bot's name at the top of its direct chat.
 
-- **Approvals**: bot page > Access. "Approval mode" sets all nine kinds, each
-  Auto or Manual. Read `approvals`, change `set_approvals`. "Manage Croffle" is
-  on the same tab; only the user can change it.
+- **Approvals**: bot page > Access. "Approval mode" sets all ten kinds, each
+  Auto or Manual, "Croffle settings" for changes with `/manage` among them. Read
+  `approvals`, change `set_approvals`. "Manage Croffle" is on the same tab; only
+  the user can change it.
 - **Automatic learning**, Dream included: bot page > General. `learning`,
   `set_learning`. How often a bot asks is "Asking" there; only the user can
   change it.
@@ -104,9 +106,10 @@ cause only if a read shows it; otherwise call it a possibility.
    and a failed run is not repeated. Look for its result in the chat. Otherwise
    it was cancelled, perhaps by the bot because its work was over, or the device
    it was made or approved on was unpaired.
-5. It ran but did not do the work: an action may have waited for an approval, or
-   needed `/ask` or `/manage`, which no scheduled turn can use. An older
-   reminder with `"wake":false` only posts its text.
+5. It ran but did not do the work: an approval or a question may have waited
+   until the turn ended, at most an hour. `limited` means that too much was
+   started without the user (guide `schedule`). An older reminder with
+   `"wake":false` only posts its text.
 
 **No answer in a channel**
 
@@ -120,7 +123,8 @@ cause only if a read shows it; otherwise call it a possibility.
    has rules of its own.
 3. `change_channels` `test`, or **Try a message** on Answers, tells what the bot
    would do and sends nothing.
-4. Over the limits on Access a message gets no answer, not even later.
+4. Over the limits on Access a message gets no answer, not even later. Messages
+   of other bots and webhooks are also limited per connection and hour.
 5. An action may be waiting in the app under "Channel approvals". On Slack, the
    bot must also be invited to the channel.
 

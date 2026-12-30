@@ -494,8 +494,8 @@ pub struct Access {
     revision: u64,
 }
 
-/// In both approval modes the tool must hold the private turn's device
-/// and Vault locks through dispatch.
+/// In both approval modes the tool must hold the live turn's device and
+/// Vault locks through dispatch.
 pub struct Private {
     pub(crate) tx: Transaction<'static, Postgres>,
 }
@@ -515,7 +515,7 @@ async fn profile(pool: &PgPool, bot: i64) -> Result<(i64, bool), Fault> {
 }
 
 impl Access {
-    /// Ref numbers belong to a particular snapshot of one private turn.
+    /// Ref numbers belong to a particular snapshot of one turn.
     pub(crate) fn version(self) -> Option<(i64, u64)> {
         self.protected.then_some((self.epoch, self.revision))
     }

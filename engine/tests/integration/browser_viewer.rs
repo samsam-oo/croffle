@@ -474,8 +474,8 @@ async fn one_side_acts_at_a_time(setup: &Setup, target: Target, mut link: Backen
     link.reply(call, "", false, &[]).await;
     setup.until_held(target, false).await;
 
-    // The default profile now requires proof of a private user or scheduled
-    // turn, even to look. A raw hub call cannot supply that proof.
+    // The default profile now requires proof of a live turn, even to look. A
+    // raw hub call cannot supply that proof.
     if target == Target::Default {
         for action in [json!({ "type": "snapshot" }), click] {
             assert_eq!(

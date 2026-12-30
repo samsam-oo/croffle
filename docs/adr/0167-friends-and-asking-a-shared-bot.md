@@ -1,6 +1,9 @@
 # 0167 — Friends and asking a shared bot
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 3, `/friends` in every turn; a shared bot answers with its
+  owner's tools.
 - Item 3 superseded in part by [0223](0223-asking-through-your-bot.md)
   (proposed): mutual sharing suffices for bot eligibility.
 - Item 1 superseded in part by [0210](0210-friends-across-engines.md)

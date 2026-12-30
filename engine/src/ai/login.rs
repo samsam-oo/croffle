@@ -426,6 +426,11 @@ impl Logins {
         act(flow)
     }
 
+    /// The device that started the flow of `account`, if there is one.
+    pub(super) fn starter(&self, account: i64) -> Option<i64> {
+        self.lock().get(&account).map(|flow| flow.device)
+    }
+
     /// Forgets flows older than [`LIFETIME`], stopping any still running.
     fn expire(&self) {
         self.lock()

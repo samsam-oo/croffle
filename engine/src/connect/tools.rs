@@ -110,7 +110,9 @@ const TOOLS: &[Tool] = &[
                       documents, skills, and tools, and may carry out what you ask, such as \
                       running commands, changing files, or remembering something, under its \
                       owner's approval settings. Ask only for what you want done. The owner sees \
-                      the chat. A reply can take many minutes; if you stop waiting, the bot \
+                      the chat. To have another of the owner's bots answer here instead, start \
+                      the text with @ and its exact name; with several, the answer holds each \
+                      reply under its bot's name. A reply can take many minutes; if you stop waiting, the bot \
                       still finishes, so do not send the same request again. Returns the \
                       message ID, the whole answer, and the chat's session_id. With status \
                       approval_pending, a command waits for the owner's approval in Croffle and \

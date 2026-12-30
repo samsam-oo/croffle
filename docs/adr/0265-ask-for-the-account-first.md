@@ -1,6 +1,8 @@
 # 0265 — Ask for the account first
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 1, in every turn that can show a card.
 - Date: 2026-12-28
 - Deciders: project owner (details pending review)
 - Owner direction, 2026-12-28 (summarized from Korean): the bot first asks

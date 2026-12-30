@@ -15,8 +15,9 @@ use crate::{Fault, guard, risk, settings};
 const MAX_QUERY: usize = 200;
 const MAX_SOURCES: usize = 5;
 
-/// Only called for a paired user's turn in the app, including at checkout of
-/// a speculative CLI, and for a channel turn, which always answers a person.
+/// Only called for a turn in the user's own chats, whether a message or
+/// something of croffle's own started it, for the CLI prepared for the next
+/// one or a compaction, and for a channel turn, which always answers a person.
 /// A launch never inherits another attempt's permission.
 pub(super) async fn enabled(
     pool: &PgPool,

@@ -215,6 +215,11 @@ impl Flows {
             .cloned()
     }
 
+    /// The device that started `attempt`, if there is one.
+    pub(crate) fn starter(&self, attempt: &str) -> Option<i64> {
+        self.lock().get(attempt).map(|flow| flow.device)
+    }
+
     /// Records a completed sign-in and gives the user a full lifetime to
     /// finish it. Of concurrent polls the first one counts; `None` when the
     /// attempt ended meanwhile.

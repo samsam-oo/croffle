@@ -1,9 +1,10 @@
 /**
  * Per-bot approval policies: which kinds of action a bot runs at once
  * (`auto`) and which wait for an approval in the chat (`manual`). A bot
- * without a stored policy starts on `auto` for all nine kinds. For policies
+ * without a stored policy starts on `auto` for all ten kinds. For policies
  * stored before `mcp` and `mcp_setup` existed the engine reports `mcp` as
- * `commands` and `mcp_setup` as `manual`.
+ * `commands` and `mcp_setup` as `manual`, and for ones from before `manage`
+ * that as `auto` only when all they store is.
  * Changes apply from the bot's next action, or its
  * next reply for direct web access under `computer`.
  * Loaded and saved by policyAutosave.ts.
@@ -24,6 +25,7 @@ export const APPROVAL_KINDS = [
   "skills",
   "schedules",
   "bots",
+  "manage",
 ] as const;
 
 export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
@@ -39,6 +41,7 @@ export const APPROVAL_LABELS: Readonly<Record<ApprovalKind, string>> = {
   skills: "Skills",
   schedules: "Schedules",
   bots: "Bot handoffs",
+  manage: "Croffle settings",
 };
 
 /** Every kind's mode; the engine requires all of them in every write. */
@@ -67,6 +70,7 @@ function policy(value: Json): ApprovalPolicy {
     skills: mode(fields["skills"]),
     schedules: mode(fields["schedules"]),
     bots: mode(fields["bots"]),
+    manage: mode(fields["manage"]),
   };
 }
 
@@ -88,6 +92,7 @@ export function withMode(value: ApprovalMode): ApprovalPolicy {
     skills: value,
     schedules: value,
     bots: value,
+    manage: value,
   };
 }
 

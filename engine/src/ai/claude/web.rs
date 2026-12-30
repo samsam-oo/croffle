@@ -143,7 +143,6 @@ mod tests {
     async fn pairs_parallel_calls_once_without_reporting_replays_or_tool_prose() {
         let (tx, mut rx) = mpsc::channel(8);
         let mut turn = Turn::new("hi", "", None, &tx, IDLE);
-        turn.app_chat = true;
         turn.web = true;
         let mut web = Web::default();
         let calls = json!({"type":"assistant","message":{"role":"assistant","content":[

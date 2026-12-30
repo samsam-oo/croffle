@@ -1,21 +1,29 @@
 //! App tools in an automatic channel answer, on its channel-only chat turn.
 //!
-//! A person's message gets what the bot may do in the user's private chat of
-//! the app, under the same grants and approvals, `/manage`
+//! Whoever or whatever sent the message, a person, another bot, or a webhook,
+//! its turn gets what the bot may do in the user's private chat of the app,
+//! under the same grants and approvals, `/manage`
 //! ([`tools::manage::execute_channel`]) included. A `/discord` or `/slack`
 //! request that names a channel runs as in the app ([`as_in_app`]); without
-//! one it is about the place of the question, whose older messages are read
-//! through [`Lookups`](super::lookup::Lookups). `/ask` needs the app's chat,
-//! and what the connection withholds of MEMORY and USER no other action
-//! reads ([`scoped_documents`], [`recalls`]).
+//! one it is about the place of the question ([`destination`]), whose older
+//! messages are read through [`Lookups`](super::lookup::Lookups). Pictures,
+//! of `/images` or drawn by the model itself, are posted there, too. What the
+//! connection withholds of MEMORY and USER no other action reads
+//! ([`scoped_documents`], [`recalls`]).
+//!
+//! The event of an incoming webhook has no such place: a request has to name
+//! its channel, and a picture has nowhere to go.
 //!
 //! What a paired device has to decide is decided there and never by a
 //! message: while any approval waits, one fixed [`notice`] says so in the
 //! conversation, without naming the request.
+//!
+//! A turn no person asked for counts against the limit of its connection
+//! ([`Turn::start`]).
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -39,6 +47,21 @@ const NOTICE: &str = "This needs an OK in the Croffle app. Open Croffle on a pai
 continue; I'll wait here.";
 const NOTICE_KOREAN: &str = "Croffle 앱에서 확인이 필요해요. 페어링된 기기에서 Croffle을 열어 \
 계속해 주세요. 여기서 기다릴게요.";
+/// Ends an answer whose picture could not be posted, likewise.
+const LOST: &str = "(The picture could not be posted here.)";
+const LOST_KOREAN: &str = "(그림을 여기에 올리지 못했어요.)";
+/// Longest an answer waits for another turn of its chat, such as the one that
+/// follows a background command.
+const BUSY: Duration = Duration::from_secs(120);
+
+/// What a run wrote and did.
+pub(super) struct Answer {
+    pub(super) text: String,
+    /// Whether it did anything that must not be done again.
+    pub(super) acted: bool,
+    /// Whether it posted pictures, which can be an answer without a text.
+    pub(super) pictured: bool,
+}
 
 /// Runs one provider attempt sequence. Text before a tool call is working
 /// text, not a channel reply. `None` requests the one permitted refresh.
@@ -50,14 +73,55 @@ pub(super) async fn run(
     lookups: &mut super::lookup::Lookups,
 
     typing: &Typing,
-) -> Result<Option<(String, bool)>, Fault> {
-    let Source { c, turn, .. } = *source;
-    let lease = Turn::start(state, c.sponsor, c.config.owner, turn.place.session_id).await?;
-    let result = run_leased(state, source, prompt, refresh, lookups, typing, &lease).await;
+) -> Result<Option<Answer>, Fault> {
+    let lease = begin(state, source).await?;
+    // With a tool call in it, too large for the futures around it.
+    let run = run_leased(state, source, prompt, refresh, lookups, typing, &lease);
+    let result = Box::pin(run).await;
     lease
         .finish(result.as_ref().map(|_| ()).map_err(|fault| *fault))
         .await?;
     result
+}
+
+/// Starts the turn once no other runs in its chat, waiting up to [`BUSY`].
+async fn begin(state: &AppState, source: &Source<'_>) -> Result<Turn, Fault> {
+    let Source { c, m, turn, .. } = *source;
+    let automatic = (m.automated() || c.config.provider == "incoming").then_some(c.id.as_str());
+    let (owner, session) = (c.config.owner, turn.place.session_id);
+    let until = Instant::now() + BUSY;
+    loop {
+        match Turn::start(state, c.sponsor, owner, session, automatic).await {
+            Err(Fault::Conflict) if Instant::now() < until => {
+                registry::current(source.pool, c).await?;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            started => return started,
+        }
+    }
+}
+
+/// Where a request without a channel goes; `None` for a webhook event.
+fn destination(source: &Source<'_>) -> Option<tools::PlatformDestination> {
+    let Source { c, m, thread, .. } = *source;
+    (c.config.provider != "incoming").then(|| tools::PlatformDestination {
+        provider: c.config.provider.clone(),
+        connection_id: c.id.clone(),
+        channel: m.room.clone(),
+        thread: thread.map(str::to_owned),
+        incoming_thread: m.thread.clone(),
+        message: m.id.clone(),
+        dm: m.dm,
+    })
+}
+
+/// `korean` for a message with Hangul in it, else `other`.
+fn worded<'a>(source: &Source<'_>, korean: &'a str, other: &'a str) -> &'a str {
+    if source.m.text.chars().any(|c| matches!(c, '가'..='힣')) {
+        korean
+    } else {
+        other
+    }
 }
 
 /// The `/discord` or `/slack` request `action` as the app would run it, or
@@ -131,8 +195,7 @@ fn recalls(action: &str) -> bool {
 
 /// Whether the sender of the question gets both MEMORY and USER.
 fn shares_memory(source: &Source<'_>) -> bool {
-    let rules = source.rules;
-    rules.memory && rules.user_profile && super::memory::permitted(source.c, source.m, rules)
+    super::memory::shared(source.c, source.m, source.rules) == (true, true)
 }
 
 /// Without platform history, a request that names no channel may inspect only
@@ -170,6 +233,9 @@ fn readable_file_request(
 fn write_key(action: &str) -> Option<String> {
     let (verb, body) = action.split_once(char::is_whitespace)?;
     let request: serde_json::Value = serde_json::from_str(body).ok()?;
+    if verb == "/images" {
+        return Some(format!("{verb} {request}"));
+    }
     let op = request.get("op")?.as_str()?;
     let writes = match verb {
         "/manage" => tools::manage::changes(action),
@@ -197,13 +263,15 @@ async fn notice(source: &Source<'_>) {
     let Source {
         pool, c, m, thread, ..
     } = *source;
-    let korean = m.text.chars().any(|c| matches!(c, '가'..='힣'));
+    if destination(source).is_none() {
+        return;
+    }
     let op = Operation {
         op: "reply".to_owned(),
         channel: m.room.clone(),
         message: m.id.clone(),
         thread: thread.map(str::to_owned),
-        text: if korean { NOTICE_KOREAN } else { NOTICE }.to_owned(),
+        text: worded(source, NOTICE_KOREAN, NOTICE).to_owned(),
         dm: m.dm,
         // Opened before the run started.
         prepared: commands::opens_thread(c, m, thread),
@@ -231,7 +299,6 @@ async fn scoped_documents(
     if shares_memory(source) {
         return Ok(None);
     }
-    let permitted = super::memory::permitted(source.c, source.m, source.rules);
     let Some((verb, body)) = action.split_once(char::is_whitespace) else {
         return Ok(None);
     };
@@ -247,10 +314,11 @@ async fn scoped_documents(
     if !source.rules.memory && !source.rules.user_profile {
         return Err(Fault::Forbidden);
     }
+    let (shares_memory, shares_profile) = super::memory::shared(source.c, source.m, source.rules);
     guard::check(action)?;
     let (soul, memory_id) = super::memory::document_ids(context.pool, context.bot).await?;
-    let memory = (source.rules.memory && permitted).then_some(memory_id);
-    let user = if source.rules.user_profile && permitted {
+    let memory = shares_memory.then_some(memory_id);
+    let user = if shares_profile {
         super::memory::profile_document_id(context.pool).await?
     } else {
         None
@@ -297,6 +365,31 @@ async fn scoped_documents(
     }
 }
 
+/// Runs `work` of the turn to its end while the connection and the turn stay
+/// as they are, telling once when it waits for a paired device.
+async fn watched<T>(
+    source: &Source<'_>,
+    lease: &Turn,
+    noticed: &mut bool,
+    mut work: Pin<&mut impl Future<Output = Result<T, Fault>>>,
+) -> Result<Result<T, Fault>, Fault> {
+    let mut poll = tokio::time::interval(Duration::from_secs(1));
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            result = &mut work => return Ok(result),
+            _ = poll.tick() => {
+                registry::current(source.pool, source.c).await?;
+                lease.check().await?;
+                if !*noticed && lease.waits_for_device().await? {
+                    *noticed = true;
+                    notice(source).await;
+                }
+            }
+        }
+    }
+}
+
 async fn updated(source: &Source<'_>, refresh: Option<&Context>) -> Result<Context, Fault> {
     match refresh {
         Some(known) => source.news(known).await,
@@ -313,7 +406,7 @@ async fn run_leased(
 
     typing: &Typing,
     lease: &Turn,
-) -> Result<Option<(String, bool)>, Fault> {
+) -> Result<Option<Answer>, Fault> {
     let Source { pool, c, turn, .. } = *source;
     registry::current(pool, c).await?;
     lease.check().await?;
@@ -326,10 +419,10 @@ async fn run_leased(
         lease.context(&tools::Call::default()).approval_mode,
         pieces,
     ));
-    let focus = tools::Focus::default();
+    let focus = lease.focus();
     let mut limits = Limits::new(Instant::now());
     let mut text = String::new();
-    let mut acted = false;
+    let (mut acted, mut pictured, mut lost) = (false, false, false);
     let mut writes = HashSet::new();
     let mut noticed = false;
     let mut finished = None;
@@ -358,12 +451,10 @@ async fn run_leased(
                         typing.step(Step::Check);
                         let verb = action.split_whitespace().next();
                         let call = tools::Call::default();
-                        let mut tool_poll = tokio::time::interval(Duration::from_secs(1));
-                        tool_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                        let mut execute = pin!(async {
+                        let execute = pin!(async {
                             registry::current(pool, c).await?;
                             lease.check().await?;
-                            if verb == Some("/ask") || (recalls(&action) && !shares_memory(source)) {
+                            if recalls(&action) && !shares_memory(source) {
                                 return Err(Fault::Forbidden);
                             }
                             if let Some(request) = as_in_app(source, &action) {
@@ -390,39 +481,22 @@ async fn run_leased(
                             {
                                 return Ok(output);
                             }
-                            if matches!(verb, Some("/slack" | "/discord"))
-                                && let Some(output) = tools::platform_action(
-                                    &lease.context(&call),
-                                    &focus,
-                                    &action,
-                                    &tools::PlatformDestination {
-                                        connection_id: c.id.clone(),
-                                        channel: source.m.room.clone(),
-                                        thread: source.thread.map(str::to_owned),
-                                        incoming_thread: source.m.thread.clone(),
-                                        message: source.m.id.clone(),
-                                        dm: source.m.dm,
-                                    },
-                                )
-                                .await?
-                            {
-                                return Ok(output);
+                            if let Some(destination) = destination(source) {
+                                let context = lease.context(&call);
+                                if verb == Some("/images") {
+                                    let posted = tools::post_images(&context, &focus, &action, &destination).await?;
+                                    pictured = true;
+                                    return Ok(posted.into());
+                                }
+                                if let Some(output) =
+                                    tools::platform_action(&context, &focus, &action, &destination).await?
+                                {
+                                    return Ok(output);
+                                }
                             }
                             tools::execute(&lease.context(&call), &focus, &action).await
                         });
-                        let result = loop {
-                            tokio::select! {
-                                result = &mut execute => break result,
-                                _ = tool_poll.tick() => {
-                                    registry::current(pool, c).await?;
-                                    lease.check().await?;
-                                    if !noticed && lease.waits_for_device().await? {
-                                        noticed = true;
-                                        notice(source).await;
-                                    }
-                                }
-                            }
-                        };
+                        let result = watched(source, lease, &mut noticed, execute).await?;
                         let result = match result {
                             Ok(output) => match lease.check().await {
                                 Ok(()) => registry::current(pool, c).await.map(|()| output),
@@ -430,7 +504,7 @@ async fn run_leased(
                             },
                             Err(fault) => Err(fault),
                         };
-                        if limits.finished(&result) {
+                        if limits.finished(&result) || limits.repeated(focus.repeated()) {
                             return Err(lease.overrun(&limits));
                         }
                         // Once set it stays: what ran must not run again.
@@ -449,15 +523,44 @@ async fn run_leased(
                         let outcome = (!failed).then_some(()).ok_or(Fault::Unavailable);
                         lease.web(&label, outcome).await?;
                     }
-                    Some(Piece::Images(_) | Piece::Steered(_)) => {
-                        return Err(Fault::Forbidden);
+                    Some(Piece::Images(pictures)) => {
+                        acted = true;
+                        text.clear();
+                        // No picture is worth the answer it comes with.
+                        let Some(destination) = destination(source) else {
+                            continue;
+                        };
+                        let call = tools::Call::default();
+                        let context = lease.context(&call);
+                        let posting = pin!(tools::post_drawn(&context, &focus, pictures, &destination));
+                        match watched(source, lease, &mut noticed, posting).await? {
+                            Ok(()) => pictured = true,
+                            Err(fault) => {
+                                lost = true;
+                                tracing::warn!(
+                                    connection = c.id,
+                                    fault = fault.code(),
+                                    "picture of a channel answer not posted"
+                                );
+                            }
+                        }
                     }
+                    // Nothing steers a turn without an inbox.
+                    Some(Piece::Steered(_)) => return Err(Fault::Forbidden),
                     None => {
                         let result = match finished {
                             Some(result) => result,
                             None => run.await,
                         };
-                        return result.map(|()| Some((text.trim().to_owned(), acted)));
+                        result?;
+                        let mut text = text.trim().to_owned();
+                        if lost {
+                            if !text.is_empty() {
+                                text.push_str("\n\n");
+                            }
+                            text.push_str(worded(source, LOST_KOREAN, LOST));
+                        }
+                        return Ok(Some(Answer { text, acted, pictured }));
                     }
                 }
             }

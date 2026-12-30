@@ -12,7 +12,7 @@
 //!   thread the message was written in, else its channel or direct message
 //!   ([`target`]).
 //!
-//! Neither is there for bots and webhooks.
+//! Neither is there for a webhook event, which has no place.
 
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -45,7 +45,7 @@ impl Lookups {
     /// of a thread only for an answer that stays in that thread.
     pub(super) fn new(source: &Source<'_>) -> Self {
         let Source { c, m, rules, .. } = *source;
-        let person = !m.automated() && rules.context > 0;
+        let quotes = rules.context > 0;
         let confined = m
             .thread
             .as_deref()
@@ -56,8 +56,8 @@ impl Lookups {
             _ => None,
         };
         Self {
-            context: person && rules.live_updates && platform == Some("slack"),
-            platform: platform.filter(|_| person && rules.platform_history && confined),
+            context: quotes && rules.live_updates && platform == Some("slack"),
+            platform: platform.filter(|_| quotes && rules.platform_history && confined),
             contexts: MAX_CONTEXTS,
             reads: MAX_READS,
         }

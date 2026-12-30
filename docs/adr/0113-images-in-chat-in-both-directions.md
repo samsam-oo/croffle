@@ -1,6 +1,9 @@
 # 0113 — Images in chat, in both directions
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): Codex's image generation and `/images` also in channels and chats
+  of connected apps.
 - Date: 2026-12-22
 - Deciders: project owner
 - Note: on 2026-12-22 the owner asked (summarized from Korean) to be able
@@ -9,6 +12,9 @@
   Everything else below (formats, limits, storage, routes, the `/images`
   action, and the wording in the app) is drafted for this change and not
   approved by the owner.
+- Amended in part by [0335](0335-same-tools-and-prompt-for-every-run-of-a-session.md)
+  (proposed): item 8, Codex's image generation also in automatic turns of the
+  user's own chats.
 - Implementation: this record states the contract. It does not say that
   the contract is implemented or tested.
 - Amends, in part (their texts are not rewritten):

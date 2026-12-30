@@ -1,6 +1,9 @@
 # 0044 — Scheduled reminders and prompts
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 6, automatic turns may create and cancel schedules, within
+  limits.
 - Date: 2026-12-20
 - Deciders: project owner
 - Builds on: [0039](0039-agent-history-task-skill-and-node-tools.md)

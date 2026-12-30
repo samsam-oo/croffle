@@ -1,6 +1,9 @@
 # 0115 — Read older Discord and Slack messages
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): lookups at the place of the question also for other bots and
+  webhooks.
 - Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): an answer may name another channel.
 - Date: 2026-12-22
 - Deciders: project owner

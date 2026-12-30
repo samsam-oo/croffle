@@ -163,7 +163,7 @@ impl Device {
         parsed(self.write(path, body).await, 200)
     }
 
-    async fn deny(&self, path: &str, body: &Value) {
+    pub(super) async fn deny(&self, path: &str, body: &Value) {
         let status = self.write(path, body).await.status;
         assert!((400..500).contains(&status), "{path}: got {status}");
     }

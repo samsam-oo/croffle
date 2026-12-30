@@ -38,7 +38,7 @@ const DREAMS: &str = "/api/ai/dreams";
 const PERMISSIONS: &str = "/api/ai/permissions";
 /// The nine kinds of action a bot's approvals decide, as the API names
 /// them.
-const KINDS: [&str; 9] = [
+const KINDS: [&str; 10] = [
     "commands",
     "computer",
     "channels",
@@ -48,6 +48,7 @@ const KINDS: [&str; 9] = [
     "bots",
     "mcp",
     "mcp_setup",
+    "manage",
 ];
 
 /// Last migration before the settings table.
@@ -1160,6 +1161,7 @@ fn legacy(mut approvals: Value) -> Value {
     let fields = approvals.as_object_mut().expect("object");
     fields.remove("mcp");
     fields.remove("mcp_setup");
+    fields.remove("manage");
     approvals
 }
 
@@ -1408,6 +1410,7 @@ async fn approvals_stored_before_the_mcp_kinds_widen_nothing() {
         let mut shown = old.clone();
         shown["mcp"] = json!(commands);
         shown["mcp_setup"] = json!("manual");
+        shown["manage"] = json!("manual");
         let read: Approvals = serde_json::from_value(shown.clone()).expect("approvals");
         for fallback in [ApprovalMode::Auto, ApprovalMode::Manual] {
             assert_eq!(settings::approvals(&pool, bot, fallback).await, Ok(read));
@@ -1419,6 +1422,12 @@ async fn approvals_stored_before_the_mcp_kinds_widen_nothing() {
             .assert_json(400, r#"{"error":"invalid"}"#);
         assert_eq!(listed(&harness, &key).await, listing(&[(bot, &shown)]));
     }
+
+    // Where everything stored is automatic, so is what came later but setup.
+    store_raw(&pool, &approvals_key(bot), &legacy(uniform("auto"))).await;
+    let mut shown = uniform("auto");
+    shown["mcp_setup"] = json!("manual");
+    assert_eq!(listed(&harness, &key).await, listing(&[(bot, &shown)]));
 
     // An older client cannot undo a saved choice of automatic setup.
     let auto = uniform("auto");
@@ -1470,7 +1479,7 @@ async fn approval_writes_are_strict_and_refusals_leave_no_trace() {
         .await
         .assert_json(405, r#"{"error":"method_not_allowed"}"#);
 
-    // Every policy names all nine kinds, each exactly `auto` or `manual`.
+    // Every policy names all ten kinds, each exactly `auto` or `manual`.
     let mut bodies = Vec::new();
     for kind in KINDS {
         let mut missing = manual.clone();
@@ -1509,7 +1518,7 @@ async fn approval_writes_are_strict_and_refusals_leave_no_trace() {
         json!({ "bot_id": unknown, "approvals": manual }).to_string(),
         format!(r#"{{"bot_id":{bot},"bot_id":{bot},"approvals":{manual}}}"#),
         format!(
-            r#"{{"bot_id":{bot},"approvals":{{"commands":"auto","commands":"manual","computer":"manual","channels":"manual","soul":"manual","skills":"manual","schedules":"manual","bots":"manual","mcp":"manual","mcp_setup":"manual"}}}}"#
+            r#"{{"bot_id":{bot},"approvals":{{"commands":"auto","commands":"manual","computer":"manual","channels":"manual","soul":"manual","skills":"manual","schedules":"manual","bots":"manual","mcp":"manual","mcp_setup":"manual","manage":"manual"}}}}"#
         ),
         format!("{valid} {valid}"),
         "[]".to_owned(),

@@ -492,3 +492,99 @@ fn a_page_gets_only_known_local_actions() {
         refuses(local(body));
     }
 }
+
+#[test]
+fn only_what_the_user_takes_part_in_is_personal() {
+    for request in [
+        json!({"op": "pair_node"}),
+        json!({"op": "login", "body": {"account_id": 1, "action": "start"}}),
+        json!({"op": "login", "body": {"account_id": 1, "action": "poll"}}),
+        json!({"op": "login", "credentials": true, "body": {"account_id": 1, "action": "submit"}}),
+        json!({"op": "change_mcp_oauth", "body": {"op": "start", "id": "a"}}),
+        json!({"op": "change_integrations",
+            "body": {"op": "start", "profile_id": "p", "app": "gmail"}}),
+        json!({"op": "change_integrations",
+            "body": {"op": "add_profile", "provider": "composio", "name": "P"}}),
+        json!({"op": "change_integrations", "body": {"op": "replace_key", "id": "p"}}),
+        channels(json!({"op": "save", "config": {"name": "A", "provider": "slack"}})),
+        json!({"op": "change_channels", "credentials": true, "body": {"op": "patch", "id": "a",
+            "revision": 1, "config": {"provider": "discord"}}}),
+        json!({"op": "local", "body": {"op": "open_chats"}}),
+    ] {
+        assert!(plan(request.clone()).personal(), "{request}");
+    }
+    for request in [
+        json!({"op": "create_bot", "body": {"name": "A"}}),
+        json!({"op": "delete_bot", "body": {"bot_id": 1}}),
+        json!({"op": "node_scopes", "id": 1, "body": {"scopes": 1}}),
+        json!({"op": "node_name", "id": 1, "body": {"name": "A"}}),
+        json!({"op": "revoke_device", "id": 1}),
+        json!({"op": "chat", "body": {"op": "organize"}}),
+        json!({"op": "cancel_turn", "body": {"session_id": 1, "turn": 1}}),
+        json!({"op": "schedules", "body": {"op": "cancel", "session_id": 1, "id": 1}}),
+        json!({"op": "add_account", "body": {"provider": "codex", "label": "A"}}),
+        json!({"op": "rename_account", "body": {"account_id": 1, "label": "A"}}),
+        json!({"op": "remove_account", "body": {"account_id": 1}}),
+        json!({"op": "login", "body": {"account_id": 1, "action": "cancel"}}),
+        json!({"op": "login", "body": {"account_id": 1, "action": "check"}}),
+        json!({"op": "set_ai", "body": {}}),
+        json!({"op": "set_helper", "body": {}}),
+        json!({"op": "set_approvals", "body": {}}),
+        json!({"op": "set_learning", "body": {}}),
+        json!({"op": "set_telemetry", "body": {"enabled": false}}),
+        json!({"op": "change_mcp", "body": {"op": "update", "id": "a", "name": "A",
+            "url": "https://mcp.example.com/mcp"}}),
+        json!({"op": "change_mcp", "body": {"op": "remove", "id": "a"}}),
+        json!({"op": "change_mcp_oauth", "body": {"op": "cancel", "id": "a"}}),
+        json!({"op": "change_mcp_oauth", "body": {"op": "disconnect", "id": "a"}}),
+        json!({"op": "change_integrations", "body": {"op": "finish", "attempt": "a"}}),
+        json!({"op": "change_integrations", "body": {"op": "disconnect", "id": "a"}}),
+        channels(json!({"op": "save", "id": "a", "revision": 1,
+            "config": {"provider": "slack"}})),
+        channels(json!({"op": "patch", "id": "a", "revision": 1, "config": {"rate": 1}})),
+        channels(json!({"op": "remove", "id": "a", "revision": 1})),
+        json!({"op": "connected_apps", "body": {"op": "send", "bot_id": 1}}),
+    ] {
+        assert!(!plan(request.clone()).personal(), "{request}");
+    }
+}
+
+#[test]
+fn a_label_tells_what_changes_but_nothing_private() {
+    let label = |request| plan(request).label();
+    assert_eq!(label(json!({"op": "bots"})), "/manage bots");
+    assert_eq!(
+        label(json!({"op": "history", "body": {"session_id": 1, "after": 0}})),
+        "/manage history"
+    );
+    assert_eq!(
+        label(json!({"op": "node_scopes", "id": 4, "body": {"scopes": 17, "bot_ids": null}})),
+        format!(
+            "/manage node_scopes {}",
+            json!({"id": 4, "scopes": 17, "bot_ids": null})
+        )
+    );
+    let config = json!({"name": "Team", "provider": "discord", "rate": 3, "rooms": ["100"],
+        "instructions": "Dana is on leave", "rules": {"reply": "thread", "keywords": ["raise"]}});
+    let shown = json!({"name": "Team", "provider": "discord", "rate": 3, "rooms": ["…"],
+        "instructions": "…", "rules": {"reply": "thread", "keywords": ["…"]}});
+    let patch = |config| json!({"op": "patch", "id": "a", "revision": 2, "config": config});
+    assert_eq!(
+        label(channels(patch(config))),
+        format!("/manage change_channels {}", patch(shown))
+    );
+    assert_eq!(
+        label(json!({"op": "connected_apps",
+            "body": {"op": "send", "bot_id": 1, "grant_id": 2, "text": "See you at 9"}})),
+        format!(
+            "/manage connected_apps {}",
+            json!({"op": "send", "bot_id": 1, "grant_id": 2, "text": "…"})
+        )
+    );
+    // Too long to keep whole.
+    let bots: Vec<i64> = (0..5000).collect();
+    assert_eq!(
+        label(json!({"op": "change_mcp", "body": {"op": "assign", "id": "a", "bot_ids": bots}})),
+        format!("/manage change_mcp {}", json!({"op": "assign", "id": "a"}))
+    );
+}

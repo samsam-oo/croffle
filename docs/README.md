@@ -64,7 +64,7 @@ turn on the results, and an agent-only
 [`/notify` tool](documents.md#agent-tool-notify) that tells a private
 direct chat a fact from another chat or a private group, also without being
 asked (not tried with a real AI CLI), and [approval settings per bot](security.md#approval-mode)
-(Auto by default for all nine categories, Manual for all or Custom for a
+(Auto by default for all ten categories, Manual for all or Custom for a
 mix), and a chat
 list in the left pane (one list of all direct and group
 chats in an order set by dragging and shared by every device,
@@ -220,13 +220,18 @@ searches its current MEMORY and knowledge documents, and leaves messages,
 information, and task requests; not run against a real AI app), and the AI
 using croffle's own features when asked, such as registering an MCP server
 or setting up Discord, through the agent's `/manage` with a permission per
-bot that is on by default and an approval on a paired device for every
-change except
-[MCP setup on Auto](documents.md#mcp-setup-without-a-card),
-which also covers reading integration settings and renaming app accounts
+bot that is on by default and changes made at once with "Croffle settings"
+on Auto, the default, or
+[MCP setup on Auto](documents.md#mcp-setup-without-a-card), else after an
+approval on a paired device, where typed secrets, sign-ins and links always
+need you
 (not run with a real AI CLI), asked for in the app or in Discord or Slack,
 where approvals and sign-ins still happen in the app (not run against
-either), and an
+either), the same tools, permissions and approvals in every turn, whoever or
+whatever starts it
+([everyone you let in acts as you](security.md#everyone-you-let-in-acts-as-you),
+[ADR 0336](adr/0336-every-turn-has-the-same-abilities.md), proposed; not run
+with a real AI CLI or platform), and an
 [Inbox](../README.md#inbox) with account-wide read marks and pending
 requests, and optional [notifications](../README.md#notifications-optional)
 per device (live on Mac, Windows and in HTTP tabs, Apple push on
@@ -613,6 +618,8 @@ the project owner has not accepted yet; it is not a requirement.
 | [0332](adr/0332-channel-send-and-limit-defaults.md) | Send and React on, and no limits, in new channel connections | proposed; Send, React and the like on by default, and limits that start at "No limit" and are set as n messages in n minutes, owner-directed 2026-12-30; the bounds of 1000 messages and 1440 minutes, the grants for the answering bot alone, incoming webhooks without a limit too, stored connections unchanged, and the guard of 5 answers a minute for other bots drafted; with Everyone on, nothing bounds the cost until a limit is set; no migration; amends 0076 item 6, 0097 items 1 to 3 and 0122 items 1 and 3 in part; not run against real Discord or Slack |
 | [0333](adr/0333-view-items-of-large-and-odd-vaults.md) | View items of large and odd vaults | proposed; ending "Could not load all 1Password items." in Settings owner-directed 2026-12-30; waiting for a reader's place instead of failing, 60 seconds, 8 MiB and 1 MiB for the items of a vault, 85 seconds instead of 10 for `POST /api/vault`, a warning for each request cut off, and one bad item or vault no longer hiding the rest drafted. Reproduced with a fake `op` and a fake node only; the 10 seconds fit the owner's logs best, not confirmed with that account. Amends 0320 in part |
 | [0334](adr/0334-all-bots-for-the-vault.md) | "All" bots for the Vault | proposed; an "All" under Bot access in Vault that includes bots created later, instead of a button that selects the current ones, user-directed 2026-12-30; the same for saved items, and an item with a connection on "All" only if the connection is, drafted. New entries still start with no access. No migration; an older engine can't load Vault while an entry is on "All". Extends 0145; amends 0237, 0243 and 0245 in part |
+| [0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md) | The same tools and prompt for every run of a session | proposed; ending two causes of missed prompt caches, and automatic turns with every tool of the user's own turns, native web search of Claude Code and Codex included, owner-directed 2026-12-30; Codex's image generation in the same turns and `/compact` forks that list the tools and memory skill of the chat with none allowed drafted; the same for turns that others start (0336). `/compact` checked with Claude Code 2.1.358 against a stand-in for the API; the saving is not measured. No migration; amends 0113, 0191 and 0199 in part |
+| [0336](adr/0336-every-turn-has-the-same-abilities.md) | Every turn has the same abilities | proposed; the same tools, permissions and approvals in every turn, whoever or whatever starts it (schedules, other bots, Discord and Slack, webhooks, connected apps, friends, guests), on the assumption that only trusted places are processed, and changes to croffle's settings without a card on Auto, owner-directed 2026-12-30; at most 4 steps and 24 items started without the user, 60 turns an hour per connection and per room, cards that wait up to an hour, the category "Croffle settings" and how older saved policies are read drafted. **Everyone let in acts with the owner's reach**; [how to narrow it](security.md#everyone-you-let-in-acts-as-you). Not run with a real AI CLI or platform; amends 0044, 0045, 0076, 0085, 0089, 0090, 0098, 0104, 0113, 0115, 0116, 0118, 0129, 0140, 0151, 0159, 0163, 0167, 0178, 0190, 0191, 0193, 0196, 0199, 0237, 0238, 0241, 0248, 0252, 0263, 0265, 0266, 0269, 0270, 0272, 0278, 0279, 0286, 0288, 0290, 0292, 0303, 0304 and 0329 in part |
 
 ## Adding an ADR
 

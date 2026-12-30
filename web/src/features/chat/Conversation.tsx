@@ -1725,12 +1725,6 @@ export function Conversation({
           copyMessage(shownMentions(ended.text, participants));
         },
   );
-  // The chat's own bots can ask for a secret there, a guest cannot.
-  const ownReplies = replies.filter(({ botId }) =>
-    participants === undefined
-      ? speaker(botId) === bot
-      : participants.some(({ id }) => id === Number(botId)),
-  );
   const state =
     asks.length > 0 && activity !== "waiting"
       ? { label: "Needs your answer", dot: "bg-waiting" }
@@ -2316,7 +2310,7 @@ export function Conversation({
 
       <FieldDock>
         {visible && online && engine.key !== ""
-          ? ownReplies.map(({ botId, turn }) => {
+          ? replies.map(({ botId, turn }) => {
               const { id, name } = speaker(botId);
               return (
                 <SecretRequest

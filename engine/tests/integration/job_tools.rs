@@ -9,6 +9,7 @@
 use croffle_engine::chat::{self, job};
 
 use super::*;
+use crate::support::chained;
 
 /// Private but not credential-shaped, so only the fixed log texts keep it
 /// out of the event log.
@@ -308,15 +309,32 @@ async fn a_start_that_fails_says_so_and_never_runs_in_the_foreground() {
         assert_eq!(setup.execute(&action).await, Err(fault), "{action}");
     }
 
-    // Nobody could be told of its end in a channel's chat.
-    sqlx::query("UPDATE croffle.sessions SET connected_app = true WHERE id = $1")
-        .bind(setup.session)
-        .execute(setup.pool())
-        .await
-        .expect("mark session");
-    assert_eq!(setup.execute(&start("ls")).await, Err(Fault::Forbidden));
     // Nothing of all this reached the node.
     setup.probe().await;
+    setup.harness.finish().await;
+}
+
+/// Whatever kind of chat it is and whatever started the turn, `/job` starts
+/// commands. They are bounded by how many run, not by the turn's chain.
+#[tokio::test]
+async fn every_chat_and_turn_starts_commands() {
+    let mut setup = Setup::start_in(ApprovalMode::Auto).await;
+    chained(setup.pool(), setup.turn, setup.turn, 4).await;
+    setup.started("make first").await;
+    for channel in [false, true] {
+        setup.session = sqlx::query_scalar(
+            "INSERT INTO croffle.sessions \
+                 (bot_id, is_primary, title, channel_only, connected_app) \
+             VALUES ($1, false, 'Others', $2, NOT $2) RETURNING id",
+        )
+        .bind(setup.bot)
+        .bind(channel)
+        .fetch_one(setup.pool())
+        .await
+        .expect("add the chat");
+        setup.turn = setup.start_turn(setup.bot, setup.session).await;
+        setup.started("make").await;
+    }
     setup.harness.finish().await;
 }
 

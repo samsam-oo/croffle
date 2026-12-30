@@ -9,11 +9,17 @@ use crate::{http, outbound};
 
 mod elsewhere;
 mod login;
+mod pictures;
 mod screenshots;
+mod sources;
 
 const NODES: &str = r#"/nodes {"op":"list"}"#;
 
 const DOC_CONTEXT: &str = r#"/doc {"op":"context"}"#;
+
+/// A PNG that the model of the fake CLI draws.
+const DRAWN: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQUDAAAACkAGE0Zn1yAAAAAElFTkSuQmCC";
 
 const READ_GUIDE: &str = r#"/skill {"op":"read","name":"manage"}"#;
 
@@ -25,8 +31,8 @@ async fn with_automatic_setup(manage: bool) -> Live {
     with_setup(manage, "auto").await
 }
 
-/// [`with_automatic_setup`] under the `mcp_setup` mode `setup`; every other
-/// approval is automatic.
+/// [`with_automatic_setup`] with `mcp_setup` and `manage` on `setup`; every
+/// other approval is automatic.
 async fn with_setup(manage: bool, setup: &str) -> Live {
     let live = Live::with(
         "Done.",
@@ -55,15 +61,19 @@ async fn set_up_mcp(live: &Live, mode: &str) {
     approve(live, "mcp_setup", mode).await;
 }
 
-/// Sets the approval mode `kind` of the answering bot to `mode` and every
-/// other one to automatic.
+/// Sets the approval mode `kind` of the answering bot to `mode`, with
+/// `mcp_setup` also `manage`, which covers it, and every other one to
+/// automatic.
 async fn approve(live: &Live, kind: &str, mode: &str) {
     let mut approvals = json!({
         "commands": "auto", "computer": "auto", "channels": "auto", "soul": "auto",
         "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
-        "mcp_setup": "auto",
+        "mcp_setup": "auto", "manage": "auto",
     });
     approvals[kind] = mode.into();
+    if kind == "mcp_setup" {
+        approvals["manage"] = mode.into();
+    }
     store(
         live,
         &settings::approvals_key(live.c.config.owner),
@@ -78,6 +88,18 @@ async fn store(live: &Live, key: &str, value: Value) {
         .await
         .expect("store the setting");
     tx.commit().await.expect("commit");
+}
+
+/// Makes the model produce [`DRAWN`] before each answer.
+fn draw(live: &Live) {
+    let frame = json!({
+        "type": "assistant", "parent_tool_use_id": null,
+        "message": { "role": "assistant", "content": [{
+            "type": "image",
+            "source": { "type": "base64", "media_type": "image/png", "data": DRAWN },
+        }]},
+    });
+    fs::write(live.dir.path().join("frames"), format!("{frame}\n")).expect("draw");
 }
 
 fn connect_request(id: &str) -> Incoming {
@@ -181,7 +203,13 @@ async fn automatic_setup_connects_an_mcp_server_for_the_answering_bot_alone() {
             "bot_ids": [live.c.config.owner],
         })]
     );
-    assert!(approvals(&live).await.is_empty());
+    // Nobody was asked; the change is kept as one the bot may make.
+    let kept = approvals(&live).await;
+    assert!(
+        matches!(kept.as_slice(), [(_, action, state)]
+            if action.starts_with("/manage change_mcp {") && state == "approved"),
+        "{kept:?}"
+    );
     live.db.drop().await;
 }
 
@@ -217,15 +245,14 @@ async fn a_slack_message_looks_up_the_channel_settings_without_a_card() {
 }
 
 /// Without "Manage croffle" nothing of `/manage` runs, not even with setup on
-/// Auto, and no question card opens; nothing is left to approve either.
+/// Auto; nothing is left to approve either.
 #[tokio::test]
-async fn a_channel_message_neither_manages_without_the_permission_nor_opens_a_card() {
+async fn a_channel_message_manages_nothing_without_the_permission() {
     let live = with_automatic_setup(false).await;
     let refused = [
         ADD_SERVER,
         r#"/manage {"op":"mcp"}"#,
         r#"/manage {"op":"create_bot","body":{"name":"Other"}}"#,
-        r#"/ask {"question":"Connect?"}"#,
     ];
     live.look_up(&refused);
     live.process(&live.state, &connect_request("600"))
@@ -722,39 +749,6 @@ async fn an_automatic_reply_reads_guides_without_a_permission_or_an_approval() {
         assert_eq!(posted, ["Done."], "{provider}");
         live.db.drop().await;
     }
-}
-
-/// App tools stay unavailable to automated senders even when enabled, and to
-/// a person when the connection has opted out.
-#[tokio::test]
-async fn app_tools_are_not_exposed_when_off_or_to_automated_senders() {
-    let mut live = Live::with(
-        "Done.",
-        "slack",
-        json!({
-            "receive_only": false,
-            "reply": "thread",
-            "typing": false,
-            "app_tools": true,
-            "read_bots": true,
-            "answer_bots": true,
-        }),
-    )
-    .await;
-    live.c.config.all_users = true;
-    let bot = Incoming {
-        sender: "U0OTHERBOT".to_owned(),
-        bot: true,
-        ..asked_as("1700000000.000303")
-    };
-    assert_eq!(live.process(&live.state, &bot).await, Ok(()));
-    assert_eq!(live.modes(), ["isolated"]);
-
-    live.c.config.rules.app_tools = false;
-    let human = asked_as("1700000000.000304");
-    assert_eq!(live.process(&live.state, &human).await, Ok(()));
-    assert_eq!(live.modes(), ["isolated", "isolated"]);
-    live.db.drop().await;
 }
 
 /// `/history` recall looks through the bot's private chats and notes, and

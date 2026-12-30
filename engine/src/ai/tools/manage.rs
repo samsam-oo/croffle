@@ -1,36 +1,39 @@
 //! `/manage` with a JSON request `{"op","id"?,"body"?,"credentials"?}`: the
-//! app's own API, for the agent, one approved request at a time.
+//! app's own API, for the agent.
 //!
-//! Only a bot with [`Permissions::manage`] enabled may ask, itself
-//! and not through another bot, and only in a turn that answers a person:
-//! the user's message in the app, or a message in a channel conversation,
-//! through [`execute_channel`]. Both may ask for the same operations under the
-//! same rules. Not in a turn of a connected app, which `chat` refuses, nor in
-//! an automatic one (a schedule, a check-back, another bot's work, or a
-//! report), whichever conversation it runs in. Any other request is
-//! `Forbidden` before anything is stored or shown. No operation reads or
-//! changes that permission.
+//! Every running turn of a bot with [`Permissions::manage`] enabled may ask,
+//! whatever started it and whoever it answers. Without the permission a
+//! request is `Forbidden` before anything is stored or shown. No operation
+//! reads or changes that permission.
 //!
 //! The permission never replaces an approval. A request is stored only
 //! while the permission is locked, and turning it off denies every request
 //! that still waits, in the same transaction ([`revoke`]), so turning it on
 //! again revives none. A review and an approval read it once more: without
 //! it they are `conflict`, and `unavailable` when it cannot be read. A
-//! request already approved runs to its end.
+//! request already approved, or begun without a card, runs to its end.
 //!
 //! [`Permissions::manage`]: crate::settings::Permissions::manage
 //!
-//! Every change waits for an active paired device; no
-//! chat, channel, or connected app allows one by itself. What runs without
-//! a card is [`setup`]'s: a permitted bot's lookups, and with `mcp_setup` on
-//! Auto it also looks up and adds
-//! MCP servers that the engine calls, assigns them to bots,
-//! looks up integrations, and renames accounts.
+//! What runs without a card is [`setup`]'s: a permitted bot's lookups, and
+//! every change that needs nothing from the user where `manage` of the bot's
+//! [`Approvals`](crate::settings::Approvals) is on [`ApprovalMode::Auto`].
+//! Anything else waits for an active paired device; no chat, channel, or
+//! connected app allows it by itself. That is every change on Manual, and in
+//! every mode one where the user takes part ([`Plan::personal`]): it enters a
+//! password, key, or token, gets a sign-in link, a code, or a pairing token,
+//! or its page carries out a `local` action.
 //! What may be asked and how it runs is [`dispatch`]'s: a fixed list of
 //! operations, each carried out by the same handler as the app's own
-//! request, with the approving device's request headers.
+//! request, with the approving device's request headers or, without a card,
+//! for the turn's device.
 //!
-//! The approval text, and so every event, is only `/manage <op>`. The exact
+//! A turn that deletes its own bot is stopped for that. A request may also
+//! revoke the device it runs for or stop its own turn; what it did stands.
+//!
+//! The text of an approval that is asked for, and so its events, is only
+//! `/manage <op>`; that of a change without a card also says what it changed
+//! ([`Plan::label`]). The exact
 //! request stays in this process ([`Pending`], shared by every clone of
 //! [`Events`](crate::events::Events)), under its approval ID, from before the
 //! approval can be seen until it is taken once to run or its call ends:
@@ -89,14 +92,13 @@ use axum::Extension;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use croffle_proto::v1;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 use tokio::sync::oneshot;
 use tokio::time::{self, MissedTickBehavior};
 
-use super::schedule::channel_person;
-use super::thread::cause;
 use super::{Closed, Context, DECISION_POLL, MAX_DOC_ANSWER, MAX_JSON_ACTION};
 use crate::auth::{Auth, Kind};
 use crate::config::ApprovalMode;
@@ -104,7 +106,7 @@ use crate::documents::{self, Unique};
 use crate::http::{self, AppState};
 use crate::ingress::ClientAddr;
 use crate::mcp::oauth::{COMPLETION_LIFETIME, native_port};
-use crate::{Fault, api, guard, settings};
+use crate::{Fault, accounts, api, chat, guard, settings};
 
 mod dispatch;
 mod help;
@@ -159,15 +161,6 @@ struct Applying {
     /// The device that approved it.
     device: i64,
     done: oneshot::Sender<bool>,
-}
-
-/// What a turn that asks answers.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    /// The user's message in the app.
-    App,
-    /// A person's message in a channel conversation.
-    Channel,
 }
 
 /// The turn that asks, as in [`Context`].
@@ -238,6 +231,15 @@ impl Pending {
 }
 
 impl Caller {
+    fn of(context: &Context<'_>) -> Self {
+        Self {
+            device: context.device,
+            session: context.session,
+            bot: context.bot,
+            turn: context.turn,
+        }
+    }
+
     fn context(self, state: &AppState) -> Context<'_> {
         Context {
             pool: &state.pool,
@@ -286,29 +288,11 @@ fn parsed(action: &str) -> Result<Map<String, Value>, Fault> {
     }
 }
 
-/// `Ok` when the running turn is of `origin`, answers a person's message,
-/// and its bot may manage croffle, `Forbidden` otherwise. The permission stays
-/// until `tx` ends. Lock order: the session row, the permission, approval rows,
-/// then the event log.
-async fn permitted(
-    tx: &mut Transaction<'_, Postgres>,
-    context: &Context<'_>,
-    origin: Origin,
-) -> Result<(), Fault> {
-    let asked: bool = sqlx::query_scalar(concat!(
-        "SELECT CASE WHEN $3 THEN EXISTS (SELECT 1 FROM croffle.events t \
-             WHERE t.cursor = $2 AND t.session_id = s.id AND ",
-        channel_person!(),
-        ") ELSE NOT s.channel_only AND ",
-        cause!("$2"),
-        " IS NOT DISTINCT FROM 'user' END FROM croffle.sessions s WHERE s.id = $1"
-    ))
-    .bind(context.session)
-    .bind(context.turn)
-    .bind(origin == Origin::Channel)
-    .fetch_one(&mut **tx)
-    .await?;
-    if asked && settings::permissions_in(tx, context.bot).await?.manage {
+/// `Ok` when `bot` may manage croffle, `Forbidden` otherwise. The permission
+/// stays until `tx` ends. Lock order: the session row, the permission,
+/// approval rows, then the event log.
+async fn permitted(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Result<(), Fault> {
+    if settings::permissions_in(tx, bot).await?.manage {
         Ok(())
     } else {
         Err(Fault::Forbidden)
@@ -340,21 +324,18 @@ pub(crate) async fn revoke(tx: &mut Transaction<'_, Postgres>, bot: i64) -> Resu
 }
 
 /// Runs `request` once it is approved, or at once where [`setup`] may;
-/// answers the result meant for the agent. `Forbidden` when the turn may not
+/// answers the result meant for the agent. `Forbidden` when the bot may not
 /// ask, and for a denied one.
 pub(super) async fn execute(
     context: &Context<'_>,
     request: Map<String, Value>,
 ) -> Result<String, Fault> {
-    submit(context, Origin::App, request).await
+    submit(context, request).await
 }
 
-/// [`execute`] for the `/manage` request `action` of a turn that answers a
-/// person's message in a channel conversation. The caller made sure that a
-/// person sent the message and that the conversation may use app tools.
-///
-/// An MCP server added without `bot_ids` is for the answering bot alone, as
-/// the approval then shows.
+/// [`execute`] for the `/manage` request `action` of a turn in a channel
+/// conversation, where an MCP server added without `bot_ids` is for the
+/// answering bot alone.
 pub(crate) async fn execute_channel(context: &Context<'_>, action: &str) -> Result<String, Fault> {
     guard::check(action)?;
     let mut request = parsed(action)?;
@@ -365,45 +346,113 @@ pub(crate) async fn execute_channel(context: &Context<'_>, action: &str) -> Resu
         body.entry("bot_ids")
             .or_insert_with(|| json!([context.bot]));
     }
-    submit(context, Origin::Channel, request).await
+    submit(context, request).await
 }
 
-async fn submit(
-    context: &Context<'_>,
-    origin: Origin,
-    request: Map<String, Value>,
-) -> Result<String, Fault> {
+async fn submit(context: &Context<'_>, request: Map<String, Value>) -> Result<String, Fault> {
     let request = Value::Object(request);
     documents::guarded(&request)?;
     let plan = Plan::parse(request)?;
     Auth::new(context.pool.clone())
         .check(context.device, Kind::Device)
         .await?;
-    match setup::alone(context, origin, &plan).await? {
-        Some(answer) => Ok(answer),
-        None => ask(context, origin, plan).await,
+    if let Some(answer) = setup::alone(context, &plan).await? {
+        return Ok(answer);
     }
+    // Holds the workspace's state, which not every call has to make room for.
+    Box::pin(decided(context, plan)).await
+}
+
+/// Runs `plan` at once where the bot's approvals let it, else asks for it.
+async fn decided(context: &Context<'_>, plan: Plan) -> Result<String, Fault> {
+    if !plan.personal() {
+        let account = accounts::for_pool(context.pool).ok_or(Fault::Unavailable)?;
+        let state = account.state()?;
+        let pass = state.chat.drain().interactive()?;
+        if let Some(call) = setup::begun(context, &plan).await? {
+            let caller = Caller::of(context);
+            // Detached: once begun, the request runs and its outcome is
+            // stored also when the call that waits for it goes away.
+            return tokio::spawn(async move {
+                let _pass = pass;
+                at_once(&state, caller, &plan, call).await
+            })
+            .await
+            .unwrap_or(Err(Fault::Unavailable));
+        }
+    }
+    ask(context, plan).await
+}
+
+/// Runs `plan`, whose `ai_tool` event is `call`, for the turn's device, or
+/// for the one whose sign-in it goes on with.
+async fn at_once(
+    state: &AppState,
+    caller: Caller,
+    plan: &Plan,
+    call: i64,
+) -> Result<String, Fault> {
+    let device = plan.signer(state).unwrap_or(caller.device);
+    let ran = match own_deletion(state, device, caller, plan).await {
+        Some(ran) => ran,
+        None => {
+            let (headers, none) = (HeaderMap::new(), Value::Null);
+            plan.run(state.acting(device), headers, None, none, None)
+                .await
+        }
+    };
+    let outcome = ran.map(|(answer, _)| told(&answer));
+    let (kind, text) = match &outcome {
+        Ok(_) => ("result", "ok"),
+        Err(fault) => ("error", fault.code()),
+    };
+    // Also when the request revoked the device or stopped the turn.
+    let ended = v1::Event {
+        call_id: call,
+        ..caller.context(state).event(kind, 0, text)
+    };
+    if let Err(fault) = state.events.append(caller.device, ended).await {
+        tracing::debug!(fault = fault.code(), "management outcome not logged");
+    }
+    outcome
+}
+
+/// What [`Plan::run`] answers for a `plan` that deletes the bot whose turn
+/// asked, which no turn outlives; `None` for any other.
+async fn own_deletion(
+    state: &AppState,
+    device: i64,
+    caller: Caller,
+    plan: &Plan,
+) -> Option<Result<(Value, Response), Fault>> {
+    let Caller {
+        session, bot, turn, ..
+    } = caller;
+    if plan.deletes() != Some(bot) {
+        return None;
+    }
+    let deleted = chat::delete_own(state, device, bot, session, turn).await;
+    Some(deleted.map(|()| {
+        let answer = json!({"ok": true});
+        let response = api::respond(StatusCode::OK, &answer);
+        (answer, response)
+    }))
 }
 
 /// Asks for `plan` and waits until a device approved and ran it, and until
 /// an MCP sign-in it started ended.
-async fn ask(context: &Context<'_>, origin: Origin, plan: Plan) -> Result<String, Fault> {
+async fn ask(context: &Context<'_>, plan: Plan) -> Result<String, Fault> {
     let auth = Auth::new(context.pool.clone());
     let action = format!("{PREFIX}{}", plan.op());
     let (reply, answer) = oneshot::channel();
     let waiting = Waiting {
         plan,
-        caller: Caller {
-            device: context.device,
-            session: context.session,
-            bot: context.bot,
-            turn: context.turn,
-        },
+        caller: Caller::of(context),
         reply,
     };
     let mut tx = context.pool.begin().await?;
     super::running(&mut *tx, context).await?;
-    permitted(&mut tx, context, origin).await?;
+    permitted(&mut tx, context.bot).await?;
     let (approval, _, open) = super::requested(tx, context, &action, None, |approval| {
         context.events.manage().open(approval, waiting)
     })
@@ -655,11 +704,14 @@ async fn run(
     let (completion, ended) = plan.signs_in().then(oneshot::channel).unzip();
     let ran = async {
         live(&context, device).await?;
+        if let Some(deleted) = own_deletion(state, device, caller, &plan).await {
+            return deleted;
+        }
         // Bounded by the operation's own time limit.
         plan.run(
             state.clone(),
             headers,
-            client,
+            Some(client),
             Value::Object(values),
             completion,
         )

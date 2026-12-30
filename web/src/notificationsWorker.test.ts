@@ -246,6 +246,21 @@ it("does not offer Open chat without a valid chat", async () => {
   ]);
 });
 
+it("offers only to review a hidden chat's question in the app", async () => {
+  const { send, showNotification } = worker({ maxActions: 2 });
+  const { title, body } = {
+    title: "Bot · Answer needed",
+    body: "Open Croffle.",
+  };
+  await send("push", { ...question, session_id: "0", title, body });
+  expect(showNotification).toHaveBeenCalledExactlyOnceWith(title, {
+    body,
+    tag: question.id,
+    data: { ...target, session_id: "0" },
+    actions: [review, dismiss],
+  });
+});
+
 it.each([target.session_id, "0"])(
   "offers only to review an approval in the app (chat %s)",
   async (session_id) => {
@@ -268,17 +283,20 @@ it.each([target.session_id, "0"])(
 );
 
 it.each([
-  [question, { session_id: "0" }, "Answer needed."],
-  [question, { session_id: "0", approval: "true" }, "Answer needed."],
+  [question, { session_id: "0", question: { mode: "text" } }, "Answer needed."],
+  [reply, { session_id: "0" }, "Reply finished."],
   [reply, { session_id: "0", approval: true }, "Reply finished."],
-])("takes only an approval without a chat %#", async (alert, change, body) => {
-  const { send, showNotification } = worker({ maxActions: 2 });
-  await send("push", { ...alert, ...change });
-  expect(showNotification).toHaveBeenCalledExactlyOnceWith("Croffle", {
-    body,
-    tag: alert.id,
-  });
-});
+])(
+  "takes only what is reviewed in the app without a chat %#",
+  async (alert, change, body) => {
+    const { send, showNotification } = worker({ maxActions: 2 });
+    await send("push", { ...alert, ...change });
+    expect(showNotification).toHaveBeenCalledExactlyOnceWith("Croffle", {
+      body,
+      tag: alert.id,
+    });
+  },
+);
 
 it("opens the bound Inbox, never an inline action or a URL from the payload", async () => {
   const { send, showNotification, openWindow } = worker({ maxActions: 2 });

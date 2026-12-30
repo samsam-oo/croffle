@@ -474,6 +474,18 @@ impl Fixture {
     async fn ask_with(&self, digit: char, status: &str, minutes: i32, prompt: &Value) -> i64 {
         self.event("user", "question").await;
         let turn = self.event("ai_started", "").await;
+        self.ask_in((self.session, turn), digit, (status, minutes), prompt)
+            .await
+    }
+
+    /// [`Fixture::ask_with`] in the running `turn` of `session`.
+    async fn ask_in(
+        &self,
+        (session, turn): (i64, i64),
+        digit: char,
+        (status, minutes): (&str, i32),
+        prompt: &Value,
+    ) -> i64 {
         let request = question_id(digit);
         sqlx::query(
             "INSERT INTO croffle.asking (request_id, session_id, bot_id, turn, requested_by, \
@@ -483,7 +495,7 @@ impl Fixture {
                  CASE WHEN $6 <> 'pending' THEN now() END)",
         )
         .bind(&request)
-        .bind(self.session)
+        .bind(session)
         .bind(self.bot)
         .bind(turn)
         .bind(self.sender)
@@ -494,7 +506,8 @@ impl Fixture {
         .execute(&self.pool)
         .await
         .expect("store a question");
-        self.event("ask_requested", &request).await
+        self.event_in(session, self.bot, "ask_requested", &request)
+            .await
     }
 
     /// Answers question `digit`.
@@ -2018,6 +2031,74 @@ async fn questions_notify_only_while_they_wait_for_an_answer() {
             fx.finish().await;
         },
     )
+    .await;
+}
+
+/// Any turn may wait for an answer, and only a device can give it. One of a
+/// channel's session names neither that chat nor what is asked.
+#[tokio::test]
+async fn questions_of_any_turn_notify() {
+    isolated("questions_of_any_turn_notify", async {
+        let mut fx = Fixture::start().await;
+        let phone = pair(&fx.pool, Kind::Device).await;
+        let binding = fx.binding(&phone).await;
+        fx.post(
+            &phone,
+            &json!({"send_token":token('a'), "preview_key":hex::encode(PREVIEW_KEY)}),
+        )
+        .await
+        .assert_json(200, &fx.status(true));
+        let bot: String = sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1")
+            .bind(fx.bot)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("bot name");
+        let title = format!("{bot} · Answer needed");
+        fx.watch().await;
+
+        for (digit, cause) in [
+            ('1', "assignment"),
+            ('2', "bot_message"),
+            ('3', "notice"),
+            ('4', "scheduled"),
+        ] {
+            let cause = fx.event(cause, "internal").await;
+            let turn = fx.turn(fx.session, &cause.to_string()).await;
+            let prompt = card("text", "Which city?");
+            fx.ask_in((fx.session, turn), digit, ("pending", 15), &prompt)
+                .await;
+            assert_eq!(
+                fx.call().await.decrypt(&PREVIEW_KEY),
+                json!({
+                    "kind":"answer_needed", "session_id":fx.session.to_string(),
+                    "binding":binding, "title":title, "body":"Trip · Which city?",
+                    "question":{"request_id":question_id(digit), "mode":"text"}
+                })
+            );
+            if digit != '4' {
+                fx.event("assistant", "for another bot").await;
+                fx.no_call(QUIET).await;
+            }
+        }
+
+        let channel = fx.channel().await;
+        let turn = fx.turn(channel, "").await;
+        let prompt = card("text", PRIVATE_REPLY);
+        let cursor = fx
+            .ask_in((channel, turn), '5', ("pending", 15), &prompt)
+            .await;
+        let hidden = json!({
+            "kind":"answer_needed", "session_id":"0", "binding":binding, "title":title,
+            "body":"Open Croffle to answer this question."
+        });
+        assert_eq!(fx.call().await.decrypt(&PREVIEW_KEY), hidden);
+        assert_eq!(live_alert(fx.preview(&phone, cursor).await), hidden);
+        fx.resolve('5').await;
+        fx.preview(&phone, cursor)
+            .await
+            .assert_json(400, r#"{"error":"invalid"}"#);
+        fx.finish().await;
+    })
     .await;
 }
 

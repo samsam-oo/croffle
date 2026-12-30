@@ -371,6 +371,11 @@ case "$line" in
 *) exit 3 ;;
 esac
 need "\"threadId\":\"$thread\"" '"environments":[]' '"approvalPolicy":"never"'
+# A question of a friend or a shared room, whatever the account's plan: a
+# turn with the croffle tool, never an isolated run.
+case "$line" in
+*'"text":"Croffle People: answer'*) [ -z "$review" ] || exit 3; plan=people ;;
+esac
 if [ -n "$review" ]; then
   if naming "$line"; then
     plan=title
@@ -396,7 +401,7 @@ case "$line" in
 esac
 if [ "$plan" != title ]; then
   printf '%s %s %s %s\n' "$tag" "${model:--}" "$effort" "$fast" >> "$REC/tuning-codex"
-  if [ "$plan" = review ]; then
+  if [ "$plan" = review ] || [ "$plan" = people ]; then
     printf '%s\n' "$line" >> "$REC/review-codex-$tag"
   else
     printf '%s\n' "$web" >> "$REC/web-codex-$tag"
@@ -581,17 +586,34 @@ pictures)
     done
   done 3< "$REC/pictures"
   finish ;;
-tools)
+tools|people)
   # One croffle call per line of `$REC/actions`, in order, each answer
-  # appended to the record.
+  # appended to the record. A `people` turn calls those of
+  # `$REC/people-actions`, if any, into `people-codex-<tag>`, and answers as a
+  # review does.
+  calls=actions
+  record=tool
+  if [ "$plan" = people ]; then
+    calls=people-actions
+    record=people
+    [ -f "$REC/$calls" ] || printf '' > "$REC/$calls"
+    [ ! -s "$REC/$calls" ] || delta m1 'Working on it.'
+  fi
   n=0
   while IFS= read -r action <&3; do
     n=$((n + 1))
     say "{\"id\":\"t$n\",\"method\":\"item/tool/call\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"callId\":\"c$n\",\"tool\":\"croffle\",\"arguments\":{\"action\":\"$action\"}}}"
     take
-    printf '%s\n' "$line" >> "$REC/tool-codex-$tag"
-  done 3< "$REC/actions"
-  delta m1 'tools done'
+    printf '%s\n' "$line" >> "$REC/$record-codex-$tag"
+  done 3< "$REC/$calls"
+  if [ "$plan" = people ]; then
+    held review
+    answer=$(cat "$REC/review" 2>/dev/null || printf NO_CHANGE)
+    # A message of its own, as after every real tool call.
+    delta m2 "$answer"
+  else
+    delta m1 'tools done'
+  fi
   finish ;;
 loop|heed)
   # The croffle call of `$REC/action` over and over, each answer appended to
@@ -697,12 +719,15 @@ effort=-
 fast=-
 tools=
 allowed=
+refused=
 want=
 for arg in "$@"; do
   if [ -n "$want" ]; then effort=$arg; want=; continue; fi
   case "$arg" in
   --tools=*) tools=$arg ;;
   --allowedTools=*) allowed=$arg ;;
+  '--disallowedTools=WebFetch(domain:*)') refused=1 ;;
+  --disallowedTools*) exit 2 ;;
   --effort) want=1; effort= ;;
   --effort=*) effort=${arg#--effort=} ;;
   --settings=*)
@@ -725,13 +750,15 @@ case "$effort" in
 esac
 case "$tag" in alpha) session=@CLAUDE_ALPHA@ ;; *) session=@CLAUDE_BRAVO@ ;; esac
 # The only allowed addition to the croffle server is the pair of web
-# tools. A lookup may have the server, but like a review has no helper.
+# tools, which a fork has to refuse. A lookup may have the server, but like a
+# review has no helper.
 web=disabled
-case "$tools $allowed" in
-'--tools= '|'--tools= --allowedTools=mcp__croffle__croffle') ;;
-'--tools=WebSearch,WebFetch --allowedTools=mcp__croffle__croffle,WebSearch,WebFetch')
+case "$tools $allowed $refused" in
+'--tools=  '|'--tools= --allowedTools=mcp__croffle__croffle ') ;;
+'--tools=WebSearch,WebFetch --allowedTools=mcp__croffle__croffle,WebSearch,WebFetch ')
   [ -n "$CROFFLE_HELPER_SESSION" ] || exit 3
   web=live ;;
+'--tools=WebSearch,WebFetch  1') web=refused ;;
 *) exit 3 ;;
 esac
 # A one-shot review runs without the croffle server and keeps no session.
@@ -740,9 +767,12 @@ case "$args" in
 *' --fork-session '*)
   [ "$plan" = hot ] && [ -n "$resume" ] || exit 3
   case "$settings" in *'"disableAllHooks":true'*) ;; *) exit 3 ;; esac
-  case "$args" in *' --mcp-config='*|*' --no-session-persistence '*|*' --allowedTools='*) exit 3 ;; esac
+  # The tools of the chat's turns, none of them allowed.
+  case "$args" in *' --mcp-config='*) ;; *) exit 3 ;; esac
+  case "$args" in *' --no-session-persistence '*|*' --allowedTools='*|*' --disable-slash-commands '*) exit 3 ;; esac
   fork=1
-  review= ;;
+  review=
+  remember "$@" ;;
 *' --mcp-config='*) [ -n "$allowed" ] || exit 3; review=; remember "$@" ;;
 *)
   review=1
@@ -808,6 +838,7 @@ if [ -n "$fork" ]; then
   case "$line" in *'"content":"/compact '[!\"[:space:]]*) ;; *) exit 3 ;; esac
   noted fork
   printf '%s\n' "$resume" >> "$REC/fork-claude-$tag"
+  printf '%s\n' "$web" >> "$REC/web-claude-$tag"
   # Keep the original reading observable even on a slow test worker.
   while [ ! -f "$REC/gate" ]; do sleep 0.05; done
   session=5e1f0c7a-7c1e-4000-8000-0000000000f2
@@ -1453,6 +1484,18 @@ impl Fakes {
     pub fn actions(&self, actions: &[String]) {
         let lines: Vec<String> = actions.iter().map(|action| escaped(action)).collect();
         fs::write(self.rec().join("actions"), lines.join("\n") + "\n").expect("write actions");
+    }
+
+    /// The tool actions of every later turn that answers a friend or a shared
+    /// room, one call each in order; each answer is a line of the
+    /// `people-codex-<tag>` record. The turn's request is recorded, and its
+    /// final answer set and held, like a one-shot review's.
+    pub fn people(&self, actions: &[String]) {
+        let lines: String = actions
+            .iter()
+            .map(|action| escaped(action) + "\n")
+            .collect();
+        fs::write(self.rec().join("people-actions"), lines).expect("write people actions");
     }
 
     /// How many native web searches a `searches` plan reports, all at once;

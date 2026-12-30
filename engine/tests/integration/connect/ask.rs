@@ -1,8 +1,7 @@
 //! `ask`, with which a connected app chats with its bot, through the real
 //! MCP endpoint: with `questions:ask` alone, a message of the app runs
-//! with the bot's context, croffle tools and approvals, but not the native
-//! web tools of a message typed in croffle, in one ordinary direct chat
-//! per connection that the user sees, writes in, and stops like any other.
+//! with the bot's context, tools and approvals, like a message typed in
+//! croffle, in one ordinary direct chat per connection that the user sees, writes in, and stops like any other.
 //! It needs a consent of its own, and ends with it. The turns run on the
 //! fake Claude Code CLI in its chat mode, like those of [`crate::ai`].
 
@@ -66,7 +65,7 @@ impl Env {
         let approvals = json!({
             "commands": commands, "computer": "auto", "channels": "auto", "soul": "auto",
             "skills": "auto", "schedules": "auto", "bots": "auto", "mcp": "auto",
-            "mcp_setup": "auto",
+            "mcp_setup": "auto", "manage": "auto",
         });
         let policy = json!({ "bot_id": self.alpha, "approvals": approvals });
         let saved = self.post("/api/ai/approvals", &policy).await;
@@ -302,9 +301,9 @@ impl Node {
     }
 }
 
-/// With `questions:ask` alone, an app reaches a direct chat's croffle
-/// tools and context. Its chat stands in the list with the whole exchange,
-/// but only the message typed in croffle gets native web tools.
+/// With `questions:ask` alone, an app reaches a direct chat's tools, web
+/// tools included, and context. Its chat stands in the list with the whole
+/// exchange.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_ask_is_an_ordinary_direct_chat_turn() {
     const QUESTION: &str = "What is left to do?";
@@ -400,11 +399,18 @@ async fn an_ask_is_an_ordinary_direct_chat_turn() {
     let asker = env.connect(env.alpha, &CHAT).await;
     let asked = env.ask(&asker.access, QUESTION).await;
     assert_eq!(asked.text, "Hello from alpha");
-    assert_eq!(env.fakes.runs(), typed);
+    let mut runs = env.fakes.runs();
+    // The app's chat is another one, so the bot recalls what was typed.
+    let (from, to) = ("<croffle-recall>", "</croffle-recall>\n\n");
+    let start = runs[0].0.find(from).expect("an excerpt");
+    let end = start + runs[0].0[start..].find(to).expect("its end") + to.len();
+    assert!(runs[0].0[start..end].contains(QUESTION), "{runs:?}");
+    runs[0].0.replace_range(start..end, "");
+    assert_eq!(runs, typed);
     assert_eq!(offered(), typed_tools);
     assert_eq!(
         env.fakes.lines("web-claude-alpha"),
-        ["disabled", "live", "disabled"]
+        ["live", "live", "live"]
     );
 
     let [(prompt, guidance)] = typed.as_slice() else {
@@ -728,10 +734,9 @@ async fn risky_commands_follow_the_approval_policy() {
     env.finish(&[&client.access, TOKEN_A]).await;
 }
 
-/// A connected app also has `user` events under the owner's device, but
-/// they are not private owner instructions to rename this bot.
+/// An app's message has the bot rename itself like one of the user.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_connected_app_cannot_rename_the_bot() {
+async fn a_connected_app_can_have_the_bot_rename_itself() {
     let env = Env::start().await;
     env.sign_in().await;
     env.commands("auto").await;
@@ -745,62 +750,75 @@ async fn a_connected_app_cannot_rename_the_bot() {
     env.ask(&client.access, "Rename yourself").await;
     let calls = env.fakes.lines("tool-claude-alpha");
     assert!(
-        calls.last().is_some_and(|line| line.contains("forbidden")),
+        calls
+            .last()
+            .is_some_and(|line| !line.contains(r#""isError":true"#)),
         "{calls:?}"
     );
     let current = env.document(env.alpha, "context", json!({})).await;
-    assert_eq!(current["soul"], *soul);
+    assert_eq!(current["soul"]["content"], "I am Changed.");
     assert_eq!(
-        env.count("SELECT count(*) FROM croffle.bots WHERE name = 'Alpha'")
+        env.count("SELECT id FROM croffle.bots WHERE name = 'Changed'")
             .await,
-        1
+        env.alpha
     );
     env.finish(&[&client.access, TOKEN_A]).await;
 }
 
-/// A leading `@` is text in the chat of an app, for the app and for the user
-/// who writes there: no other bot of the account gets to read it.
+/// A leading `@` names bots in the chat of an app as in any one-to-one chat,
+/// for the app and for the user who writes there. The app gets the reply of
+/// the bot it named, and of several each one's, also when one of them fails.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_mention_in_an_apps_chat_names_nobody() {
+async fn a_mention_in_an_apps_chat_names_other_bots() {
     let env = Env::start().await;
-    env.sign_in().await;
+    let (first, second) = (env.account(TOKEN_A).await, env.account(TOKEN_B).await);
+    env.answer_with(env.alpha, &[first]).await;
+    env.answer_with(env.bravo, &[second]).await;
     let client = env.connect(env.alpha, &CHAT).await;
     let mut app = App::open(&env).await;
-    let asked = env.ask(&client.access, "@Bravo what do you think?").await;
-    app.say(asked.session, "@Bravo and you?").await;
-    env.said(2).await;
-    env.until("both answers", async || {
-        env.count("SELECT count(*) FROM croffle.events WHERE kind = 'assistant'")
-            .await
-            == 2
-    })
-    .await;
-    let log = env.log(asked.session).await;
-    let texts: Vec<&str> = log
-        .iter()
-        .filter(|event| event.kind == "user")
-        .map(|event| event.text.as_str())
-        .collect();
-    assert_eq!(texts, ["@Bravo what do you think?", "@Bravo and you?"]);
-    assert!(log.iter().all(|event| event.bot_id == env.alpha), "{log:?}");
+    let one = env.ask(&client.access, "@Bravo what do you think?").await;
+    assert_eq!(one.text, "Hello from bravo");
+    let log = env.log(one.session).await;
+    assert!(log.iter().all(|event| event.bot_id == env.bravo), "{log:?}");
+    app.say(one.session, "@Bravo and you?").await;
+    assert_eq!(app.shown("assistant").await.bot_id, env.bravo);
+
+    let both = env.ask(&client.access, "@Bravo @Alpha and together?").await;
+    assert_eq!(
+        both.text,
+        "Alpha:\nHello from alpha\n\nBravo:\nHello from bravo"
+    );
+    env.fakes.plan("claude", TOKEN_B, "broken");
+    let one = env.ask(&client.access, "@Bravo @Alpha again?").await;
+    assert_eq!(one.text, "Alpha:\nHello from alpha\n\nBravo: (no reply)");
+    env.fakes.plan("claude", TOKEN_A, "broken");
+    let none = env
+        .try_ask(&client.access, "@Bravo @Alpha once more?")
+        .await;
+    let none = none.expect_err("nobody replied");
+    assert!(none.starts_with("unavailable"), "{none}");
+    // What names nobody is text.
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    let text = env.ask(&client.access, "@Nobody hi").await;
+    assert_eq!(text.text, "Hello from alpha");
     drop(app);
-    env.finish(&[&client.access, TOKEN_A]).await;
+    env.finish(&[&client.access, TOKEN_A, TOKEN_B]).await;
 }
 
-/// Managing croffle is for what the user asks in croffle: an app's message
-/// never reaches `/manage`, though the bot has the permission and for the same
-/// words typed by the user in that very chat a lookup runs at once, and a
-/// change asks for an approval.
+/// An app's message gets its bot to manage croffle exactly as the user's does:
+/// with the permission alone, lookups and automatic changes at once.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_app_never_gets_its_bot_to_manage_croffle() {
+async fn an_app_gets_its_bot_to_manage_croffle_as_the_user_does() {
     let env = Env::start().await;
     env.sign_in().await;
     env.commands("auto").await;
-    let permit = json!({ "bot_id": env.alpha, "permissions": { "manage": true } });
-    let saved = env.post("/api/ai/permissions", &permit).await;
-    assert_eq!(saved.status, 200, "{saved:?}");
+    let permit = async |manage: bool| {
+        let permit = json!({ "bot_id": env.alpha, "permissions": { "manage": manage } });
+        let saved = env.post("/api/ai/permissions", &permit).await;
+        assert_eq!(saved.status, 200, "{saved:?}");
+    };
+    permit(false).await;
     let client = env.connect(env.alpha, &CHAT).await;
-    let mut app = App::open(&env).await;
     env.fakes.plan("claude", TOKEN_A, "tools");
     let model = Model {
         id: "lyra-5",
@@ -829,45 +847,81 @@ async fn an_app_never_gets_its_bot_to_manage_croffle() {
     assert_eq!(env.count(approvals).await, 0);
     assert!(env.fakes.probes("claude").is_empty());
 
-    app.say(asked.session, "Make a bot like you.").await;
-    let waiting = app.shown("approval_requested").await;
-    assert_eq!(
-        (waiting.session_id, waiting.text.as_str()),
-        (asked.session, "/manage create_bot")
-    );
-    assert_eq!(told().len(), 3);
-    assert!(told()[2].contains("lyra-5"), "{:?}", told());
-    app.decide(waiting.approval_id, false).await;
-    app.shown("assistant").await;
-    assert_eq!(env.count(approvals).await, 1);
+    permit(true).await;
+    let asked = env.ask(&client.access, "Make a bot like you.").await;
+    assert_eq!(asked.text, "tools done");
     assert_eq!(told().len(), 4);
-    assert!(told()[3].contains("forbidden"), "{:?}", told());
-    drop(app);
+    assert!(told()[2].contains("lyra-5"), "{:?}", told());
+    assert!(told()[3].contains("bot_id"), "{:?}", told());
+    let others = "SELECT count(*) FROM croffle.bots WHERE name = 'Other'";
+    assert_eq!(env.count(others).await, 1);
+    let log = env.log(asked.session).await;
+    assert!(!kinds(&log).contains(&"approval_requested"), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|event| event.text == r#"/manage create_bot {"name":"Other"}"#),
+        "{log:?}"
+    );
     env.finish(&[&client.access, TOKEN_A]).await;
 }
 
-/// The user did not write the app's message and may not be there: a
-/// question of the bot is refused at once, so the app gets its reply.
+/// No turn outlives its bot: one that deletes the bot it runs for is stopped,
+/// and the bot and its chats are gone.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_question_of_the_bot_never_waits_for_the_user() {
+async fn a_bot_that_deletes_itself_stops_and_is_gone() {
     let env = Env::start().await;
     env.sign_in().await;
     let client = env.connect(env.alpha, &CHAT).await;
+    env.fakes.plan("claude", TOKEN_A, "tools");
+    let delete = json!({ "op": "delete_bot", "body": { "bot_id": env.alpha } });
+    env.fakes.actions(&[format!("/manage {delete}")]);
+    let ended = env.try_ask(&client.access, "Delete yourself.").await;
+    assert!(ended.is_err(), "{ended:?}");
+    env.until("the bot's end", async || {
+        env.count("SELECT count(*) FROM croffle.bots WHERE name = 'Alpha'")
+            .await
+            == 0
+    })
+    .await;
+    env.settled_down().await;
+    let done = "SELECT count(*) FROM croffle.events t JOIN croffle.events r ON r.call_id = t.cursor \
+                WHERE t.text LIKE '/manage delete_bot {%' AND r.kind = 'result' AND r.text = 'ok'";
+    env.until("its record", async || env.count(done).await == 1)
+        .await;
+    assert_eq!(
+        env.count("SELECT count(*) FROM croffle.approvals WHERE state = 'approved'")
+            .await,
+        1
+    );
+    env.finish(&[&client.access, TOKEN_A]).await;
+}
+
+/// A question of the bot goes to the user in croffle, never to the app, whose
+/// reply follows the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_of_the_bot_is_answered_by_the_user() {
+    let env = Env::start().await;
+    env.sign_in().await;
+    let client = env.connect(env.alpha, &CHAT).await;
+    let mut app = App::open(&env).await;
     let prompt = json!({ "title": "Report", "questions": [
         { "id": "tone", "type": "text", "title": "Which tone?" },
     ] });
     env.fakes.plan("claude", TOKEN_A, "tools");
     env.fakes.actions(&[format!("/ask {prompt}")]);
-    let answer = env.ask(&client.access, "Write the report.").await;
+    let (answer, asked) = tokio::join!(env.ask(&client.access, "Write the report."), async {
+        let asked = app.shown("ask_requested").await;
+        let body = json!({ "request_id": asked.text, "status": "answered",
+            "answers": { "tone": { "state": "answered", "value": "Dry" } } });
+        let sent = env.post("/api/asking", &body).await;
+        assert_eq!(sent.status, 200, "{sent:?}");
+        asked
+    });
     assert_eq!(answer.text, "tools done");
+    assert_eq!(asked.session_id, answer.session);
     let told = env.fakes.record("tool-claude-alpha");
-    assert!(told.contains("error: forbidden"), "{told}");
-    let log = env.log(answer.session).await;
-    assert!(
-        !kinds(&log).iter().any(|kind| kind.starts_with("ask_")),
-        "{log:?}"
-    );
-    assert_eq!(env.count("SELECT count(*) FROM croffle.asking").await, 0);
+    assert!(told.contains("Dry"), "{told}");
+    drop(app);
     env.finish(&[&client.access, TOKEN_A]).await;
 }
 

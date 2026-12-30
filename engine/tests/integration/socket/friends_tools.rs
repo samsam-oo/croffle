@@ -1,4 +1,4 @@
-//! A real private app turn and device approval, two local workspaces and
+//! A real app turn and device approval, two local workspaces and
 //! two fake CLIs. The recipient's normal room worker runs one pass at a time.
 
 use croffle_engine::config::ApprovalMode;
@@ -7,13 +7,13 @@ use croffle_engine::people;
 use super::*;
 use crate::accounts::{ACCOUNTS, Device, finish};
 
-const SOCIAL: &str = "/api/social";
-const PEOPLE: &str = "/api/people";
+pub(super) const SOCIAL: &str = "/api/social";
+pub(super) const PEOPLE: &str = "/api/people";
 const LIST: &str = r#"/friends {"op":"list"}"#;
 const BRIEF: &str = "A surprise birthday party. Ask Jisu if she's free tomorrow evening.";
 const PUBLIC: &str = "Is Jisu free tomorrow evening?";
 
-async fn choose(
+pub(super) async fn choose(
     device: &Device,
     bot: i64,
     pool: &PgPool,
@@ -62,7 +62,7 @@ fn answers(fakes: &Fakes) -> Vec<String> {
 }
 
 /// Fail on the first failed turn or socket error, not a later close frame.
-async fn until(client: &mut Client, kind: &str) -> v1::Event {
+pub(super) async fn until(client: &mut Client, kind: &str) -> v1::Event {
     let mut last = String::new();
     loop {
         match client.next().await {
@@ -106,7 +106,7 @@ async fn review(client: &mut Client, session: i64) -> i64 {
     event.approval_id
 }
 
-fn decide(approval_id: i64, approve: bool) -> Payload {
+pub(super) fn decide(approval_id: i64, approve: bool) -> Payload {
     Payload::Decide(v1::Decide {
         approval_id,
         approve,
@@ -408,7 +408,7 @@ async fn ask_from_a_channel(
 }
 
 #[tokio::test]
-async fn only_a_private_user_turn_can_discover_or_ask_friends() {
+async fn any_turn_can_discover_friends_but_ask_only_what_they_share() {
     let harness = Harness::start().await;
     let device = Device::owner(&harness).await;
     device.bot("First").await;
@@ -419,7 +419,6 @@ async fn only_a_private_user_turn_can_discover_or_ask_friends() {
     let other = bots[1]["id"].as_i64().expect("second");
     let third = bots[2]["id"].as_i64().expect("third");
     let events = Events::new(harness.pool.clone());
-    // A group opens this for its members, not for a bot named there once.
     for cause in [
         "group",
         "guest",
@@ -497,12 +496,14 @@ async fn only_a_private_user_turn_can_discover_or_ask_friends() {
             r#"/friends {"op":"ask","target":"someone","text":"When?"}"#,
         ] {
             let answer = tools::execute(&context, &tools::Focus::default(), action).await;
-            if (cause, action) == ("group", LIST) {
-                let listed = answer.expect("a member lists friends' bots").text;
+            if action == LIST {
+                let listed = answer
+                    .unwrap_or_else(|fault| panic!("{cause}: {fault:?}"))
+                    .text;
                 let listed: Value = serde_json::from_str(&listed).expect("JSON");
                 assert_eq!(listed["bots"], json!([]));
             } else {
-                // A member of the group may ask, but nobody shared this target.
+                // Nobody shared this target.
                 assert!(matches!(answer, Err(Fault::Forbidden)), "{cause}: {action}");
             }
         }

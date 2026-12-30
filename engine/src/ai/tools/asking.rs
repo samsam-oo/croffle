@@ -1,13 +1,11 @@
 //! `/ask`: a question card the AI shows the user in the middle of its turn,
 //! and whose answer comes back as the result of that one tool call.
 //!
-//! Only a turn that answers a message a device sent in the app may ask. Any
-//! other turn (a schedule, a reminder's check back, bot work, a connected
-//! app, a channel conversation) is told at once that nobody can answer
-//! ([`UNATTENDED`]) and stores nothing. An answer is data for the AI, never
-//! an approval, and it reaches only the call that asked.
-//! A card that opens the bot's browser for the user to take control needs a
-//! direct chat of that bot or a group it belongs to ([`SHARED`]).
+//! Any running turn may ask, whatever started it. An answer is data for the
+//! AI, never an approval, and it reaches only the call that asked. A card of
+//! a hidden channel session is shown and answered among the app's channel
+//! approvals: for devices its `session_id` is `0`, as in its events (see
+//! [`crate::events`]).
 //!
 //! A card is a row of `croffle.asking`, at most one open per turn. It is
 //! stored together with an `ask_requested` event, whose text is the request
@@ -19,19 +17,21 @@
 //!   device;
 //! - `cancelled` when a device sends a message to the chat instead
 //!   ([`dismiss`]);
-//! - `expired` at its deadline, [`DEFAULT_SECONDS`] unless the prompt sets
-//!   `timeout_seconds`;
+//! - `expired` after the prompt's `timeout_seconds`. Without it a card has no
+//!   deadline of its own, like an approval: it waits until the turn has to
+//!   end, at most [`ai::MAX`] after its start;
 //! - `cancelled` when the user stops the turn, and `interrupted` when the
 //!   turn ends any other way, an engine restart included ([`end`]).
 //!
 //! The answers stay in the row until the turn ends: they may hold a file.
-//! Events carry only the summary. In a private app chat the same turn may
-//! then use `/ask {"op":"remember","request_id":…,"questions":[…]}` to
+//! Events carry only the summary. The same turn may then use
+//! `/ask {"op":"remember","request_id":…,"questions":[…]}` to
 //! keep selected answers as preferences, without showing another card.
 //!
 //! - `GET /api/asking` answers `{"requests":[{"request_id","session_id",
 //!   "bot_id","turn","expires_at_ms","prompt"}]}`, the open cards of
-//!   running turns, oldest first, IDs as strings.
+//!   running turns, oldest first, IDs as strings; `expires_at_ms` is no
+//!   later than the turn has to end.
 //! - `POST /api/asking` takes `{"request_id","status":"answered",
 //!   "answers":{…}}` or
 //!   `{"request_id","status":"cancelled"}` and answers `{"ok":true}`. An
@@ -52,7 +52,7 @@ use tokio::time::{self, MissedTickBehavior};
 
 use super::{Context, DECISION_POLL, MAX_JSON_ACTION, running, schedule, turn_runs};
 use crate::Fault;
-use crate::ai::compact::private_chat;
+use crate::ai;
 use crate::api::{device, read_json_bytes, respond};
 use crate::auth::{Auth, Kind};
 use crate::documents::Unique;
@@ -70,10 +70,6 @@ pub(crate) const MAX_BYTES: usize = 64 * 1024;
 const MAX_ANSWERS: usize = 32 * 1024;
 /// Most bytes of a stored prompt, as compact JSON.
 const MAX_PROMPT: usize = 256 * 1024;
-/// How long a card waits when its prompt does not say.
-const DEFAULT_SECONDS: i64 = 15 * 60;
-/// Longest wait a prompt may set.
-const MAX_SECONDS: i64 = 30 * 60;
 /// Random bytes of a request ID.
 const ID_BYTES: usize = 16;
 
@@ -84,17 +80,6 @@ const EXPIRED: &str = "expired";
 /// The turn ended before anyone answered.
 pub(super) const INTERRUPTED: &str = "interrupted";
 
-/// What the AI is told in a turn whose chat has nobody to answer a card.
-pub(crate) const UNATTENDED: &str = "error: forbidden. Nobody can answer a card in this turn. Do \
-not use /ask here again: go on with what you know, or say in your reply exactly which \
-information is missing.";
-/// What the AI is told when it asks with `take_control` in a chat it does not
-/// belong to: control protects the browser's profile, which such a chat may
-/// not use from then on.
-const SHARED: &str = "error: forbidden. No card was shown: take_control works only in your direct \
-chat with the user and in groups you belong to. Once they take control, you can no longer use your \
-default browser in this chat. Say in your reply which step is needed, and ask them to write to you \
-in your direct chat for it.";
 /// What the AI is told while another card of its turn is open.
 const OCCUPIED: &str = "error: conflict. Another card of yours is still open. Wait for its \
 result, and put questions that do not depend on each other into one /ask.";
@@ -111,18 +96,14 @@ pub(crate) fn split(action: &str) -> Option<&str> {
 /// text that starts with `error: ` when no card may be shown.
 ///
 /// Faults: `Invalid` for a malformed or credential-shaped request or an
-/// ineligible answer, `Limited` for a request too large, `Forbidden` for
-/// remembering outside a private chat, `Conflict` once the turn is no
-/// longer running, and `Unauthorized` for a revoked device.
+/// ineligible answer, `Limited` for a request too large, `Conflict` once the
+/// turn is no longer running, and `Unauthorized` for a revoked device.
 pub(super) async fn execute(context: &Context<'_>, body: &str) -> Result<String, Fault> {
     if body.len() > MAX_JSON_ACTION || body.contains('\0') {
         return Err(Fault::Invalid);
     }
     let auth = Auth::new(context.pool.clone());
     auth.check(context.device, Kind::Device).await?;
-    if !attended(context).await? {
-        return Ok(UNATTENDED.to_owned());
-    }
     let mut fields = schema::decode(body)?;
     if let Some(op) = fields.remove("op") {
         if op != "remember" {
@@ -137,9 +118,6 @@ pub(super) async fn execute(context: &Context<'_>, body: &str) -> Result<String,
         return Ok(r#"{"ok":true}"#.to_owned());
     }
     let prompt = schema::prepare(context, fields).await?;
-    if schema::takes_control(&prompt) && !private(context).await? {
-        return Ok(SHARED.to_owned());
-    }
     // Subscribe before asking so that no answer is missed.
     let mut wakes = context.events.subscribe();
     let mut subscribed = true;
@@ -187,38 +165,12 @@ pub(super) async fn execute(context: &Context<'_>, body: &str) -> Result<String,
     }
 }
 
-/// Whether the turn answers a user's message in a chat devices see.
-async fn attended(context: &Context<'_>) -> Result<bool, Fault> {
-    match schedule::interactive(context).await {
-        Ok(()) => context.events.shows(context.session).await,
-        Err(Fault::Forbidden) => Ok(false),
-        Err(fault) => Err(fault),
-    }
-}
-
-/// Whether the turn may use a protected browser, as `/browser` checks: only
-/// that of the chat's own bot or of a group's member.
-async fn private(context: &Context<'_>) -> Result<bool, Fault> {
-    Ok(sqlx::query_scalar(concat!(
-        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s WHERE s.id = $1 AND ",
-        private_chat!(member "$2"),
-        ")"
-    ))
-    .bind(context.session)
-    .bind(context.bot)
-    .fetch_one(context.pool)
-    .await?)
-}
-
 /// Only the requesting turn may select answers, and only from the validated
 /// submission still held for that turn. Never take answer content from the AI.
 async fn remember(context: &Context<'_>, request: &str, questions: &[String]) -> Result<(), Fault> {
     let mut tx = context.pool.begin().await?;
     schedule::lock_devices(&mut tx, &[context.device]).await?;
     running(&mut *tx, context).await?;
-    if !preferences::eligible(&mut *tx, context.bot, context.session).await? {
-        return Err(Fault::Forbidden);
-    }
     // Serialize saves for this bot so concurrent chats respect the same cap.
     let (prompt, answers): (String, String) = sqlx::query_as(
         "SELECT a.prompt, a.answers FROM croffle.asking a \
@@ -246,7 +198,7 @@ async fn remember(context: &Context<'_>, request: &str, questions: &[String]) ->
 /// Stores the card of `prompt` with its `ask_requested` event and answers
 /// its ID; `None` while another card of the turn is open.
 async fn request(context: &Context<'_>, prompt: &Value) -> Result<Option<String>, Fault> {
-    let seconds = seconds(prompt)?;
+    let seconds = prompt["timeout_seconds"].as_i64().ok_or(Fault::Invalid)?;
     let title = prompt["title"]
         .as_str()
         .filter(|title| !title.contains('\0'))
@@ -260,10 +212,15 @@ async fn request(context: &Context<'_>, prompt: &Value) -> Result<Option<String>
     let request = hex::encode(random);
     let mut tx = context.pool.begin().await?;
     running(&mut *tx, context).await?;
+    // No later than the turn itself has to end. One that got more time, as
+    // another account took over, is past that: then only the wait counts.
     let stored = sqlx::query(
         "INSERT INTO croffle.asking \
          (request_id, session_id, bot_id, turn, requested_by, title, prompt, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now() + $8 * interval '1 second') \
+         SELECT $1, $2, $3, $4, $5, $6, $7, least(now() + $8 * interval '1 second', \
+             CASE WHEN t.ends > now() THEN t.ends END) \
+         FROM (SELECT to_timestamp(created_at_ms / 1000.0) + $9 * interval '1 second' AS ends \
+               FROM croffle.events WHERE cursor = $4) t \
          ON CONFLICT (turn) WHERE status = 'pending' DO NOTHING",
     )
     .bind(&request)
@@ -274,6 +231,7 @@ async fn request(context: &Context<'_>, prompt: &Value) -> Result<Option<String>
     .bind(title)
     .bind(text)
     .bind(seconds)
+    .bind(ai::MAX.as_secs() as i64)
     .execute(&mut *tx)
     .await?;
     if stored.rows_affected() == 0 {
@@ -285,17 +243,6 @@ async fn request(context: &Context<'_>, prompt: &Value) -> Result<Option<String>
     context.events.notify();
     context.began(0);
     Ok(Some(request))
-}
-
-/// How long the card of `prompt` waits.
-fn seconds(prompt: &Value) -> Result<i64, Fault> {
-    match prompt.get("timeout_seconds") {
-        None => Ok(DEFAULT_SECONDS),
-        Some(seconds) => seconds
-            .as_i64()
-            .filter(|seconds| (1..=MAX_SECONDS).contains(seconds))
-            .ok_or(Fault::Invalid),
-    }
 }
 
 /// Closes the card `request` at its deadline, unless it closed meanwhile.
@@ -445,13 +392,15 @@ pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Re
     }
 }
 
-/// The open cards of every running turn.
+/// The open cards of every running turn. One of a hidden session does not
+/// name it.
 async fn overview(pool: &PgPool) -> Result<Overview, Fault> {
     let rows: Vec<(String, i64, i64, i64, i64, String)> = sqlx::query_as(
-        "SELECT a.request_id, a.session_id, a.bot_id, a.turn, \
+        "SELECT a.request_id, CASE WHEN s.channel_only THEN 0 ELSE a.session_id END, \
+             a.bot_id, a.turn, \
              floor(extract(epoch FROM a.expires_at) * 1000)::bigint, a.prompt \
          FROM croffle.asking a JOIN croffle.sessions s ON s.id = a.session_id \
-         WHERE a.status = 'pending' AND a.expires_at > now() AND NOT s.channel_only \
+         WHERE a.status = 'pending' AND a.expires_at > now() \
            AND (a.turn = s.ai_turn OR a.turn = ANY (s.parallel_turns)) \
            AND NOT s.cancel_requested AND s.lease_expires > now() \
          ORDER BY a.created_at, a.request_id",
@@ -658,24 +607,6 @@ mod tests {
         };
         assert!(parse(&body(10_000)).is_ok());
         assert_eq!(parse(&body(11_000)), Err(Fault::Invalid));
-    }
-
-    #[test]
-    fn a_deadline_is_a_whole_number_of_seconds_in_range() {
-        assert_eq!(seconds(&json!({})), Ok(DEFAULT_SECONDS));
-        assert_eq!(seconds(&json!({ "timeout_seconds": 1 })), Ok(1));
-        assert_eq!(seconds(&json!({ "timeout_seconds": 1800 })), Ok(1800));
-        for bad in [
-            json!(0),
-            json!(1801),
-            json!(-1),
-            json!(1.5),
-            json!("60"),
-            Value::Null,
-        ] {
-            let prompt = json!({ "timeout_seconds": bad });
-            assert_eq!(seconds(&prompt), Err(Fault::Invalid), "{prompt}");
-        }
     }
 
     /// A card can always close, whatever its texts look like together.

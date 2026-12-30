@@ -935,6 +935,24 @@ async fn looked_up() {
     // Neither changed anything, here or there.
     assert_eq!((engine.composio.held(), engine.overview().await), before);
     assert!(engine.composio.has(&held));
+
+    // On Auto a sign-in the user began on another device goes on there.
+    let other = engine.other.key.as_str();
+    let start = json!({"op": "start", "profile_id": home, "app": "gmail"});
+    let path = "/api/integrations";
+    let (status, started) = engine.request(other, "localhost", path, Some(&start)).await;
+    assert_eq!(status, 200, "{started}");
+    let attempt = started["attempt"].as_str().expect("an attempt");
+    let step = async |op: &str| {
+        let body = json!({"op": op, "attempt": attempt});
+        let request = json!({"op": "change_integrations", "body": body});
+        engine.manage(assistant, &request).ended().await
+    };
+    let polled = step("poll").await.expect("how it goes");
+    assert_eq!(polled["status"], "pending", "{polled}");
+    assert_eq!(step("cancel").await, Ok(json!({"ok": true})));
+    let polled = step("poll").await.expect("how it went");
+    assert_eq!(polled["status"], "failed", "{polled}");
     engine
         .assert_secret_free(&self::home(), &KEYS, &OWNERS)
         .await;

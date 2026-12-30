@@ -369,14 +369,10 @@ async fn update(
         check_text(text)?;
     }
     let home = home(tx, id).await?;
-    let closed: bool = sqlx::query_scalar(
-        "SELECT channel_only OR connected_app FROM croffle.sessions WHERE id = $1 \
-         FOR NO KEY UPDATE",
-    )
-    .bind(home)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(Fault::Invalid)?;
+    sqlx::query("SELECT 1 FROM croffle.sessions WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(home)
+        .execute(&mut **tx)
+        .await?;
     lock_devices(tx, &[device]).await?;
     let stored: Option<Stored> = sqlx::query_as(
         "SELECT revision, kind, wake, body, croffle.schedule_local(due_at, zone), zone, \
@@ -391,14 +387,8 @@ async fn update(
     if current != revision {
         return Err(Fault::Conflict);
     }
-    if new_chat == Some(true) {
-        if kind != "prompt" {
-            return Err(Fault::Invalid);
-        }
-        // A run in a private chat would have rights this chat does not have.
-        if closed {
-            return Err(Fault::Forbidden);
-        }
+    if new_chat == Some(true) && kind != "prompt" {
+        return Err(Fault::Invalid);
     }
     let mut terms = Terms {
         kind,

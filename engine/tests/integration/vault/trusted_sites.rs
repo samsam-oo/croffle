@@ -607,9 +607,9 @@ async fn two_trusted_logins_ask_until_one_is_revoked() {
 }
 
 #[tokio::test]
-async fn trust_stays_with_one_bot_one_origin_and_private_user_turns() {
+async fn trust_stays_with_one_bot_and_one_origin_in_every_turn() {
     isolated(
-        "catalog::logins::other_logins::trusted_sites::trust_stays_with_one_bot_one_origin_and_private_user_turns",
+        "catalog::logins::other_logins::trusted_sites::trust_stays_with_one_bot_and_one_origin_in_every_turn",
         async |setup| {
             let service = setup.browser.serve();
             // Both bots may use the item. Only one has the user's trust.
@@ -633,19 +633,21 @@ async fn trust_stays_with_one_bot_one_origin_and_private_user_turns() {
             asks_here(setup, &service, &port).await;
             reuse_saved(setup, &service, SAVED).await;
 
-            // A schedule can't use it either, even with a current snapshot.
+            // A schedule uses it as the user's own turn does.
             snapshot(setup, &service, BINDING).await;
             let turn = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
             let context = Context {
                 turn,
                 ..setup.context()
             };
-            let action = format!("/secrets {prompt}");
+            let (action, args) = (format!("/secrets {prompt}"), inputs(setup, SAVED));
+            let (result, ()) = tokio::join!(
+                tools::execute(&context, &setup.focus, &action),
+                service.submission(&args, None)
+            );
             assert_eq!(
-                tools::execute(&context, &setup.focus, &action)
-                    .await
-                    .map(|output| output.text),
-                Err(Fault::Forbidden)
+                serde_json::from_str::<Value>(&result.expect("trusted").text).expect("outcome"),
+                json!({"status":"submitted"})
             );
             service.idle().await;
         },

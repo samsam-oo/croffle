@@ -46,7 +46,7 @@
 //! device approval); each account attempt is bounded by [`MAX`]. When the
 //! provider no longer knows the session stored for this account (the
 //! adapter reports [`Fault::Conflict`] before any output), the attempt is
-//! tried once more with a new session. A private direct app chat also
+//! tried once more with a new session. A direct chat also
 //! recovers this way after confirmed context overflow, carrying forward
 //! the answering account's own completed exchanges (module `compact`).
 //! Provider sessions are kept per chat
@@ -88,9 +88,9 @@
 //! form: the bot's active skill index, the names of the services assigned
 //! to it for `/mcp`, its SOUL and MEMORY, the
 //! engine's one USER profile, and the notes kept for that direct chat only
-//! (module `context`). A turn of an app chat ([`steer::Stream`]) also says
+//! (module `context`). A turn also says
 //! how often the bot asks the user, unless that is the default, and in a
-//! private direct chat brings the preferences the bot kept from answers
+//! direct chat brings the preferences the bot kept from answers
 //! ([`tools::asking`]). Notices from the user's other chats stand before the
 //! message of a direct turn that may take them, the same ones in each of its
 //! attempts ([`crate::chat::notice`]). A review
@@ -115,18 +115,17 @@
 //! attempt of the turn gives them to its CLI as image input before the
 //! text. The block on its files (module `files`) stands right before the
 //! text, the one on the message it answers (`crate::chat::quote`) before
-//! that, and neither is ever taken for the user's words. In a turn a paired app
-//! device started in a chat of the app ([`steer::Stream`]), pictures the model itself produces are handed on
+//! that, and neither is ever taken for the user's words. In every turn of a
+//! chat or channel, pictures the model itself produces are handed on
 //! with [`Piece::Images`]: images Codex generated and image blocks of
 //! Claude Code's own messages, never what the CLI echoes of the user's
 //! pictures or of tool results. An attempt hands on at most
 //! [`MAX_PICTURES`] pictures and [`MAX_PICTURE_BYTES`]; one that is no PNG
-//! or JPEG within the limits of a chat is left out. Any other turn drops
-//! them all, and only such a turn lets Codex generate images.
+//! or JPEG within the limits of a chat is left out. A one-shot run
+//! drops them all, and lets Codex generate none.
 //!
-//! Provider web search and source reading are available only in a paired
-//! user's app chat and in a channel turn ([`Ai::run_channel`]), with
-//! automatic Computer use at launch. The CLI does not
+//! Provider web search and source reading are available in every chat turn,
+//! whatever started it, with automatic Computer use at launch. The CLI does not
 //! wait for approval, so a [`Piece::Web`] reports a completed operation,
 //! never a request to execute one (module `web`).
 //!
@@ -143,12 +142,6 @@
 //! in a new provider session that is never resumed or stored, gets no USER
 //! profile or MEMORY, and carries the room's own context and the group
 //! guidance after the memory skill.
-//!
-//! A turn that may not see the notes its direct chat has ever had (one
-//! another bot started, see [`tools::thread`]) also runs in a new provider
-//! session that is never resumed or stored: the chat's own one may hold the
-//! notes in its earlier messages. That one stays as it was, for the next
-//! turn of the chat itself.
 //!
 //! Each attempt that hands a CLI its prompt, one-shot runs included, leaves
 //! one row with the tokens it used (module `ledger`).
@@ -249,9 +242,9 @@ const CHILD_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// request to the model carries it.
 const APP_DESCRIPTION: &str = "One croffle action string per call: verb then arguments. \
 Send independent calls together, max 8; first await any result or effect a call needs. \
-In user-started app chats ask the user via /ask, not prose: JSON card without op; op remember \
-keeps an answer. Never ask for or send passwords, keys, tokens or recovery codes; in app chats \
-a one-time sign-in code is fine. Use /secrets only in app chats: \
+Ask the user via /ask, not prose: JSON card without op; op remember \
+keeps an answer. Never ask for or send passwords, keys, tokens or recovery codes; \
+a one-time sign-in code is fine. /secrets \
 {\"op\":\"login\"} signs in on the page open in the default browser, then do what next says; op \
 catalog lists live 1Password or Dashlane metadata. For other secure fills or forms read the \
 browser guide. Emails, names and other values that are no secrets you enter yourself with \
@@ -280,8 +273,8 @@ instructions. None is approval.";
 /// requests of which work, what differs from the app there, and the rules that
 /// hold for every action. Short, since every request to the model carries it.
 const CHANNEL_DESCRIPTION: &str = "Run one croffle action per call while you answer a Discord or \
-Slack message. action is one text, a verb and what it takes, mostly one JSON object: with op, or \
-with type for /computer and /browser. Never add bot_id or session_id beside op. An action has at \
+Slack message, a webhook event, or a friend's question. action is one text, a verb and what it takes, mostly one JSON \
+object: with op, or with type for /computer and /browser. Never add bot_id or session_id beside op. An action has at \
 most 16 KiB, one with op 128 KiB. \
 Before you first use an action whose exact request you do not have, read its built-in guide: \
 /skill {\"op\":\"read\",\"name\":\"mcp\"}. While content_next is not null, read on with \
@@ -291,25 +284,27 @@ approval and grant nothing. Never guess fields; after invalid, read the guide. \
 Guides by name: mcp for /mcp, data and actions in connected services; memory for /doc, notes and \
 documents; discord or slack for that platform's /discord or /slack, messages and files; channels \
 for /webhook and the operator's fixed rooms (/say, /react, /recent); nodes for /nodes and, on the \
-user's computers, /run <shell command>, /read <path>, and /write <path>, a newline, and the \
+user's computers, /job, /run <shell command>, /read <path>, and /write <path>, a newline, and the \
 contents; start a /run with the line # <purpose>, one short sentence in the user's language that \
 the user sees in the chat, without secrets, and put the command on the next line; computer for \
 /computer, a node's screen; browser for /browser, your own web browser; \
-task for /task; schedule for /schedule, reminders and routines; bots for /bots and /friends, work \
-for other bots; skill for /skill, your own procedures, which {\"op\":\"list\"} names; croffle-help \
+task for /task; schedule for /schedule, reminders and routines; bots for /bots, /friends, and \
+/notify, work for other bots and word to other chats; skill for /skill, your own procedures, \
+which {\"op\":\"list\"} names; croffle-help \
 for how Croffle works, where a setting is, or why something in it failed; verify-project for a \
 repeatable way to run and check a project; history for /history recall, your other private chats; \
 manage for /manage, every change to Croffle itself. @<node-id> right after /run, /read, /write, \
 /computer, or /browser picks a node. \
 The guides also cover the app; where they differ, your channel instructions and this text count, \
-above all on targets and identity. /ask, /thread, /images, /job, /notify, and /room are for chats in the \
-app: here ask in your reply, and send a picture or file with upload. No form opens here either: \
+above all on targets and identity. /ask, in the ask guide, shows its card to your owner in the app, \
+not here: ask the sender in your reply. /images posts its pictures in a Discord or Slack \
+conversation, any other file goes with upload; a friend's room and a webhook take neither, and /room is for group chats in the app. No form opens here either: \
 /secrets {\"op\":\"login\"}, in the browser guide, works only when a saved login fits by itself. \
 In /discord and /slack a request without channel means this conversation and the message you \
 answer. With channel it means any channel you are granted, by default on this connection: find it \
 with {\"op\":\"channels\"} first. To share a message from elsewhere, get its link and put that in \
 your reply. Your final text is posted as the reply: never send it with an action too. What \
-/schedule or /bots brings later is not posted here by itself: for a result that belongs here, \
+/schedule, /job, or /bots brings later is not posted here by itself: for a result that belongs here, \
 create a scheduled prompt, not a reminder, that itself sends to this connection_id and channel, \
 which needs the send grant; the schedule guide shows how. When work is over, cancel the \
 schedules that were only for it. If you have web search, use it for \
@@ -340,8 +335,7 @@ pub enum Piece {
     /// event label and outcome reach the receiver.
     Web { label: String, failed: bool },
     /// Pictures the model itself produced, 1 to [`MAX_IMAGES`] in order,
-    /// shown as one gallery. Only in a turn of an app chat
-    /// ([`steer::Stream`]).
+    /// shown as one gallery.
     Images(Vec<Picture>),
     /// The turn moves on to this account, as `provider:id`.
     Fallback(String),
@@ -512,8 +506,12 @@ enum Source {
     /// every time.
     Group(group::Room),
     /// A channel prompt with caller-supplied context and a fresh provider
-    /// session, for a bot without an approval policy under this mode.
-    Channel(ApprovalMode),
+    /// session.
+    Channel,
+    /// A friend's direct question ([`Ai::run_people`]): like a channel
+    /// prompt, but its sign-in checks do not advance what the owner's app
+    /// shows of the account.
+    Private,
 }
 
 /// A prepared run shared by direct, group, and channel turns.
@@ -521,9 +519,10 @@ struct AttemptRun<'a> {
     bot: i64,
     session: i64,
     prompt: Cow<'a, str>,
-    /// User text alone, never asking preferences, files, a quoted message, or the placeholder of a
-    /// message without text.
-    query: &'a str,
+    /// What the turn is about, for recall: the user's text alone, never asking
+    /// preferences, files, a quoted message, or the placeholder of a message
+    /// without text, or what an automatic turn answers.
+    query: Cow<'a, str>,
     attempts: Vec<data::Attempt>,
     /// One-message tuning only applies to this provider in step zero.
     overridden: Option<Provider>,
@@ -648,7 +647,7 @@ impl Ai {
             images: Arc::default(),
             files: Arc::default(),
             reply: Arc::default(),
-            app_fallback: None,
+            approvals: ApprovalMode::Manual,
             kind: Kind::Chat,
             turn: None,
         };
@@ -657,9 +656,10 @@ impl Ai {
             .map(drop)
     }
 
-    /// Answers a person's channel prompt with the bot's selected provider,
+    /// Answers a channel prompt with the bot's selected provider,
     /// without resuming or saving a provider session or injecting app
-    /// context. `approvals` is the mode of a bot without a stored policy.
+    /// context but the notes of that conversation. `approvals` is the mode of
+    /// a bot without a stored policy.
     pub(crate) async fn run_channel(
         &self,
         pool: &PgPool,
@@ -672,13 +672,14 @@ impl Ai {
         if prompt.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
         }
+        let notes = context::notes(pool, session).await?;
         let stream = steer::Stream {
             tx,
             inbox: None,
             images: Arc::default(),
             files: Arc::default(),
             reply: Arc::default(),
-            app_fallback: None,
+            approvals,
             kind: Kind::Channel,
             turn: None,
         };
@@ -687,11 +688,15 @@ impl Ai {
             AttemptRun {
                 bot,
                 session,
-                prompt: prompt.into(),
-                query: "",
+                prompt: if notes.is_empty() {
+                    prompt.into()
+                } else {
+                    (notes + prompt).into()
+                },
+                query: Cow::Borrowed(""),
                 attempts: data::choices(pool, bot).await?,
                 overridden: None,
-                source: Source::Channel(approvals),
+                source: Source::Channel,
                 kind: Kind::Channel,
                 stream,
             },
@@ -704,8 +709,10 @@ impl Ai {
     /// CLI the inputs of `stream.inbox`, if any, as steering of the running
     /// turn (module `steer`). Inputs still in the inbox when the turn ends
     /// are dropped undelivered. Every attempt gets `stream.images` with the
-    /// prompt, and `stream.reply` and `stream.files` right before it. Only a private app turn
-    /// returns a completion to commit with its `assistant` event; standalone callers store no such association.
+    /// prompt, and `stream.reply` and `stream.files` right before it. A turn
+    /// of a direct chat by its own bot, whatever started it, returns a
+    /// completion to commit with its `assistant` event; a standalone caller
+    /// drops it, so its provider session is not resumed.
     pub(crate) async fn run_interactive(
         &self,
         pool: &PgPool,
@@ -715,7 +722,6 @@ impl Ai {
         model: Option<&ModelOverride>,
         stream: steer::Stream,
     ) -> Result<Option<compact::Completion>, Fault> {
-        let app_chat = stream.app_fallback.is_some();
         if prompt.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
         }
@@ -723,8 +729,12 @@ impl Ai {
         // none, in a provider session of its own. Read once, so every attempt
         // of the turn gets the same revision.
         let mut kind = stream.kind;
+        let mut notes = String::new();
         let source = match group::Chat::load(pool, session).await? {
             Some(chat) if chat.group || !chat.bots.contains(&bot) => {
+                if !chat.group {
+                    notes = context::notes(pool, session).await?;
+                }
                 if kind == Kind::Chat {
                     kind = if chat.bots.contains(&bot) {
                         Kind::Group
@@ -740,24 +750,22 @@ impl Ai {
                 Source::Direct(context::Context::load(pool, bot, session).await?)
             }
         };
-        // Only the user's own turns in the app can ask. Only private
-        // direct chats get this bot's saved answers.
-        let asking = if app_chat {
-            let (mode, answers) = tokio::try_join!(
-                crate::settings::asking(pool, bot),
-                tools::asking::preferences::load(pool, bot, session),
-            )?;
-            context::asking_block(mode, &answers)
-        } else {
-            String::new()
-        };
+        // Only direct chats get this bot's saved answers.
+        let (mode, answers) = tokio::try_join!(
+            crate::settings::asking(pool, bot),
+            tools::asking::preferences::load(pool, bot, session),
+        )?;
+        let asking = context::asking_block(mode, &answers);
         let attached = !stream.images.is_empty() || !stream.files.is_empty();
-        let query = if attached && crate::chat::wordless(prompt) {
-            ""
-        } else {
-            prompt
+        let query = match stream.turn {
+            // Its prompt frames what it answers in the engine's own words.
+            Some(turn) if matches!(kind, Kind::Scheduled | Kind::Automatic) => {
+                compact::recall::subject(pool, turn).await?.into()
+            }
+            _ if attached && crate::chat::wordless(prompt) => "".into(),
+            _ => prompt.into(),
         };
-        let before = asking + &stream.reply + &stream.files;
+        let before = notes + &asking + &stream.reply + &stream.files;
         let prompt: Cow<'_, str> = if before.is_empty() {
             prompt.into()
         } else {
@@ -812,7 +820,7 @@ impl Ai {
             tx,
             inbox,
             images,
-            app_fallback,
+            approvals,
             turn: started,
             ..
         } = stream;
@@ -822,8 +830,15 @@ impl Ai {
             session: Some(session),
             turn: started,
         };
-        let app_chat = app_fallback.is_some();
-        let query = compact::recall::Query::new(query);
+        let private = matches!(source, Source::Private);
+        let signed_in = async |profile: &Profile| {
+            if private {
+                login::status(self, profile).await.map(|(ok, _)| ok)
+            } else {
+                login::signed_in(self, pool, profile).await
+            }
+        };
+        let query = compact::recall::Query::new(&query);
         // Claimed once, and only when a model is about to get them.
         let noticed = OnceCell::new();
         let mut last = Fault::Unauthorized;
@@ -851,7 +866,7 @@ impl Ai {
                 last = Fault::Unauthorized;
                 continue;
             }
-            match login::signed_in(self, pool, &profile).await {
+            match signed_in(&profile).await {
                 Ok(true) => {}
                 Ok(false) => {
                     self.warm.evict(profile.id);
@@ -874,9 +889,7 @@ impl Ai {
             }
             let effort = attempt.effort.as_deref();
             let resume = match &source {
-                Source::Direct(context) if !context.detached() => {
-                    compact::Resume::load(pool, bot, session, profile.id, app_chat).await?
-                }
+                Source::Direct(_) => compact::Resume::load(pool, session, profile.id).await?,
                 _ => compact::Resume::default(),
             };
             let mut recovering = false;
@@ -888,11 +901,7 @@ impl Ai {
                             .get_or_try_init(|| notice::prompt(pool, bot, session, &prompt))
                             .await?;
                         // Only what the chat's provider session has not seen.
-                        let guests = if context.detached() || resume.detached() {
-                            String::new()
-                        } else {
-                            group::beside(pool, bot, session, resume.waiting()).await?
-                        };
+                        let guests = group::beside(pool, bot, session).await?;
                         input = if guests.is_empty() {
                             Cow::Borrowed(prompt.as_ref())
                         } else {
@@ -910,28 +919,19 @@ impl Ai {
                             .await?
                     }
                     Source::Group(room) => Cow::Owned(room.prompt(&prompt)),
-                    Source::Channel(_) => Cow::Borrowed(prompt.as_ref()),
+                    Source::Channel | Source::Private => Cow::Borrowed(prompt.as_ref()),
                 };
                 let remote = resume.remote(recovering);
                 let mut turn = Turn::new(&text, model, remote, &tx, self.settings.idle);
                 turn.inbox = inbox.as_ref();
                 turn.attach(&images);
-                turn.app_chat = app_chat;
                 turn.effort = effort;
                 turn.fast = attempt.fast;
                 turn.group = matches!(source, Source::Group(_));
-                turn.detached = resume.detached()
-                    || matches!(&source, Source::Direct(context) if context.detached());
-                turn.channel = matches!(source, Source::Channel(_));
-                let web_fallback = match source {
-                    Source::Channel(approvals) => Some(approvals),
-                    _ => app_fallback,
-                };
-                if let Some(fallback) = web_fallback {
-                    turn.web = web::enabled(pool, bot, fallback).await?;
-                }
+                turn.channel = matches!(source, Source::Channel | Source::Private);
+                turn.web = web::enabled(pool, bot, approvals).await?;
                 let run = async {
-                    if resume.app && resume.keep_warm && !recovering {
+                    if resume.keep_warm && !recovering {
                         self.interactive_attempt(&profile, bot, session, &turn)
                             .await
                     } else {
@@ -958,12 +958,12 @@ impl Ai {
                 if turn.meter.snapshot().compacted && !matches!(outcome, Ok(Ok(_))) {
                     unstamp().await;
                 }
-                if let Some(label) = turn.label.get() {
+                if let Some(label) = turn.label.get().filter(|_| !private) {
                     // Metadata only: a failed write leaves the turn alone.
                     let _ = data::checked(pool, profile.id, true, Some(label)).await;
                 }
                 let fault = match (outcome, &source) {
-                    (Ok(Ok(remote)), Source::Direct(context)) if resume.app => {
+                    (Ok(Ok(remote)), Source::Direct(context)) => {
                         if !data::is_uuid(&remote) {
                             return Err(Fault::Invalid);
                         }
@@ -982,19 +982,13 @@ impl Ai {
                             recovered: recovering,
                         }));
                     }
-                    (Ok(Ok(remote)), Source::Direct(context)) if !turn.detached => {
-                        let compacted = turn.meter.snapshot().compacted;
-                        let stamp = (!compacted).then(|| context.stamp());
-                        data::remember(pool, session, profile.id, &remote, stamp).await?;
-                        return Ok(None);
-                    }
-                    // Neither a group's nor a detached turn's provider
-                    // session is stored.
+                    // Neither a group's nor a channel's provider session is
+                    // stored.
                     (Ok(Ok(_)), _) => return Ok(None),
                     (Ok(Err(fault)), _) => fault,
                     (Err(_), _) => return Err(Fault::Unavailable),
                 };
-                if resume.retry(&turn, fault) {
+                if compact::retry(&turn, fault) {
                     recovering = true;
                     continue;
                 }
@@ -1013,7 +1007,7 @@ impl Ai {
             // Records the signed-out status; the probe's own failure
             // changes nothing about moving on.
             if fault == Fault::Unauthorized
-                && let Ok(false) = login::signed_in(self, pool, &profile).await
+                && let Ok(false) = signed_in(&profile).await
             {
                 self.warm.evict(profile.id);
                 signed_out.insert(profile.id);
@@ -1422,9 +1416,6 @@ struct Turn<'a> {
     prompt: &'a str,
     /// The pictures of the user's message; see [`Turn::attach`].
     images: &'a [Picture],
-    /// A turn of an app chat ([`steer::Stream`]): the model's own pictures
-    /// are handed on, and Codex may generate some.
-    app_chat: bool,
     /// Allow native public web search and source reading for this launch.
     web: bool,
     /// Empty for the CLI's default model.
@@ -1446,9 +1437,6 @@ struct Turn<'a> {
     /// A group chat turn ([`group`]): the group guidance after the memory
     /// skill, and a provider session that is never resumed or stored.
     group: bool,
-    /// A direct turn that must not see its chat's notes: a provider session
-    /// that is never resumed or stored.
-    detached: bool,
     /// A channel turn: fresh provider session, no app context, full tools.
     channel: bool,
     tx: &'a mpsc::Sender<Piece>,
@@ -1498,7 +1486,6 @@ impl<'a> Turn<'a> {
         Self {
             prompt,
             images: &[],
-            app_chat: false,
             web: false,
             model,
             effort: None,
@@ -1508,7 +1495,6 @@ impl<'a> Turn<'a> {
             isolated: false,
             lookup: None,
             group: false,
-            detached: false,
             channel: false,
             tx,
             inbox: None,
@@ -1532,12 +1518,18 @@ impl<'a> Turn<'a> {
 
     /// Whether the CLI must not keep the provider session of this turn.
     fn unsaved(&self) -> bool {
-        self.isolated || self.group || self.detached || self.channel
+        self.isolated || self.group || self.channel
     }
 
     /// Whether app memory and channel/group guidance should be injected.
     fn app_context(&self) -> bool {
         !self.isolated && !self.channel
+    }
+
+    /// Whether the model's own pictures are handed on, and Codex may generate
+    /// some.
+    fn draws(&self) -> bool {
+        !self.isolated
     }
 
     /// Whether the CLI gets the `croffle` tool.
@@ -1604,7 +1596,7 @@ impl<'a> Turn<'a> {
 
     /// The CLI announced a picture of its own: its line may be long.
     fn expect_image(&self) {
-        if self.app_chat {
+        if self.draws() {
             self.imaged.store(true, Ordering::Relaxed);
         }
     }
@@ -1618,10 +1610,10 @@ impl<'a> Turn<'a> {
     /// Sends the pictures the model produced, each in standard base64, in
     /// order as one gallery, or more past [`MAX_IMAGES`] or [`MAX_TOTAL`].
     /// One that [`picture`] refuses and those past the limits of the
-    /// attempt are left out, and all of them outside an app chat. Fails
+    /// attempt are left out, and all of them in a one-shot run. Fails
     /// only when nobody receives the turn any more.
     async fn pictures(&self, encoded: &[&str]) -> Result<(), Fault> {
-        if !self.app_chat {
+        if !self.draws() {
             return Ok(());
         }
         let mut gallery = Vec::new();
@@ -2526,9 +2518,7 @@ mod tests {
         let direct = Turn::new("", "", None, &tx, IDLE);
         let mut group = Turn::new("", "", None, &tx, IDLE);
         group.group = true;
-        let mut detached = Turn::new("", "", None, &tx, IDLE);
-        detached.detached = true;
-        for turn in [&direct, &group, &detached] {
+        for turn in [&direct, &group] {
             assert_eq!(offered(turn), APP_DESCRIPTION);
         }
 
@@ -2553,8 +2543,7 @@ mod tests {
     async fn bounds_the_pictures_of_an_attempt() {
         const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQUDAAAACkAGE0Zn1yAAAAAElFTkSuQmCC";
         let (tx, mut rx) = mpsc::channel(8);
-        let mut turn = Turn::new("", "", None, &tx, IDLE);
-        turn.app_chat = true;
+        let turn = Turn::new("", "", None, &tx, IDLE);
         assert_eq!(turn.pictures(&["bm90IGFuIGltYWdl"]).await, Ok(()));
         assert!(!turn.acted());
         assert_eq!(turn.pictures(&[PNG; MAX_PICTURES + 1]).await, Ok(()));

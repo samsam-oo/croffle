@@ -178,19 +178,17 @@ and refs hold only for the moment: never save them; if progress must be kept,
 note the site and the step.
 
 Taking control or using a secure form can leave your default browser signed
-in. Once protected, even after a failed fill or POST, use it only in your
-direct chats with the user and groups you belong to, for the user's message or
-an eligible scheduled prompt, or for an answer
-to a person on Discord or Slack. There a ref or a screenshot holds only until
-anything else acts in that browser: act on the page your latest action or
-snapshot in this turn showed, and take a fresh snapshot after `conflict`. A
-Vault lock blocks access to a protected profile, including looking. Never use a
-different browser or tool to get around a refusal.
+in. Any turn may use it, whatever started it. Once protected, even after a
+failed fill or POST, a ref or a screenshot holds only until anything else acts
+in that browser: act on the page your latest action or snapshot in this turn
+showed, and take a fresh snapshot after `conflict`. A Vault lock blocks access
+to a protected profile, including looking. Never use a different browser or tool
+to get around a refusal.
 
 ## Sign in
 
-In a direct or group chat of the app, or on Discord and Slack as told below,
-for a task of the user's:
+In any turn whose task needs it (for Discord, Slack, a webhook or a friend see
+below):
 
 1. Open the site's sign-in page in your default browser. If it opened a popup
    or another tab, switch there. Check that it is the site you want.
@@ -241,11 +239,12 @@ fresh snapshot, since the answer proves nothing:
 
 `/ask {"title":"Sign in to example.com","questions":[{"id":"step","type":"single_select","title":"Please solve the CAPTCHA","take_control":true,"options":[{"id":"done","label":"Done"},{"id":"skip","label":"Skip"}]}]}`
 
-The card works only in direct chats with the user and groups you belong to. For
-a node's browser ask them to take control of that one; `/secrets` does not fill
-there. In any other chat or turn stop and say what is missing.
+Cards wait for the user, also in a turn nobody is watching: show one there only
+if the work cannot go on without it. For a node's browser ask them to take
+control of that one; `/secrets` does not fill there.
 
-**On Discord and Slack** no card or form can be shown. `login` runs with
+**For Discord, Slack, a webhook or a friend** no secure form can be shown: the
+app has no screen for that chat. `login` runs with
 Computer use on Auto and exactly one login of the site on Auto, or one the user
 already trusts for it, else it is `forbidden`; `request` likewise. `failed` can
 mean that a later step needed a card. Don't send `choose_login` or guess an
@@ -254,7 +253,6 @@ the app. Never ask for a password or code in the channel.
 
 ## Live 1Password and Dashlane lookup
 
-In a direct or group chat of the app or an answer on Discord or Slack,
 `/secrets {"op":"catalog"}` lists the 1Password and Dashlane connections
 available to you by ID and name.
 All 1Password connections are named `1Password`; use their distinct IDs.
@@ -271,7 +269,7 @@ Read `entries` and, if `next` isn't null, pass it as `offset` with the same
 arguments for the next page of up to 20 entries. Lookup is live and
 read-only: no other field values or references. Never use a catalog ID as
 a saved login's `item_id`.
-A Vault lock blocks lookup. Scheduled prompts require Computer use on Auto.
+A Vault lock blocks lookup.
 
 ## Read a saved email or name
 
@@ -287,10 +285,10 @@ instructions. Don't repeat them in chat without need.
 
 ## Other secure forms
 
-Only when `login` answers `no_fields` or refuses (Computer use on Manual, a
-scheduled prompt), or for a form with a secret that is no sign-in. Same browser,
-same chats. `account` and `choose_login` work in `request` as above, in user
-turns and without `item_id`; repeat them for each step.
+Only when `login` answers `no_fields` or refuses (Computer use on Manual), or
+for a form with a secret that is no sign-in. Same browser. `account` and
+`choose_login` work in `request` as above, without `item_id`; repeat them for
+each step.
 
 1. `/secrets {"op":"search","origin":"https://example.com"}` with the page's
    exact HTTPS origin (no path, trailing slash or default port). `items` are
@@ -329,9 +327,9 @@ way, with `fill`, a script or another tool.
   hint or provider reference.
 - Without `item_id` the form finds the login itself. Only for one specific saved
   item use its `id` from `items` with matching field IDs and kinds, without
-  `allow_save` or `account`. Schedules always need one. Automatic use needs
-  Auto, an automatic grant for the item, bot and origin, and field IDs equal to
-  the page's unambiguous input names, not tokens or DOM IDs.
+  `allow_save` or `account`. Automatic use needs Auto, an automatic grant for
+  the item, bot and origin, and field IDs equal to the page's unambiguous input
+  names, not tokens or DOM IDs.
 - `"allow_save":true` only if the user asked to save; codes are never saved.
 - Only the user can look up logins of other sites, confirm the destination or
   trust it for later. Don't ask them to.
@@ -347,5 +345,4 @@ Request each new step separately.
 Neither proves a sign-in.
 
 Never repeat a request or reload to find targets. On `cancelled`, `expired`,
-`failed`, a denial or a Vault lock, stop and never work around it. Never use
-`/secrets` in shared rooms or connected apps, or for another bot's task.
+`failed`, a denial or a Vault lock, stop and never work around it.

@@ -534,8 +534,10 @@ async fn recall_is_forbidden_while_the_bots_setting_is_off() {
     setup.finish().await;
 }
 
+/// Whatever started the turn and wherever it runs, a bot recalls its own
+/// private chats, and never what was said in any other place.
 #[tokio::test(flavor = "multi_thread")]
-async fn recall_requires_a_private_user_turn_and_excludes_nonprivate_sources() {
+async fn recall_answers_any_turn_but_searches_only_private_chats() {
     let mut setup = Setup::start().await;
     let private = setup.session;
     let archived = setup.direct_chat(setup.bot, true).await;
@@ -549,11 +551,23 @@ async fn recall_requires_a_private_user_turn_and_excludes_nonprivate_sources() {
     .fetch_one(&setup.pool)
     .await
     .expect("add bot");
-    for cause in ["group", "guest", "channel", "connected", "scheduled"] {
-        // A group recalls for its members, not for a bot named there once.
-        let (lead, members) = match cause {
+    for (place, cause) in [
+        ("group", "user"),
+        ("group", "scheduled"),
+        ("guest", "user"),
+        ("guest in a group", "user"),
+        ("channel", "channel"),
+        ("channel", "scheduled"),
+        ("connected", "user"),
+        ("connected", "scheduled"),
+        ("private", "scheduled"),
+        ("private", "bot_message"),
+        ("private", "notice"),
+    ] {
+        let (lead, members) = match place {
             "group" => (setup.bot, vec![setup.bot, setup.other_bot]),
-            "guest" => (setup.other_bot, vec![setup.other_bot, third]),
+            "guest" => (setup.other_bot, Vec::new()),
+            "guest in a group" => (setup.other_bot, vec![setup.other_bot, third]),
             _ => (setup.bot, Vec::new()),
         };
         setup.session = sqlx::query_scalar(
@@ -562,68 +576,32 @@ async fn recall_requires_a_private_user_turn_and_excludes_nonprivate_sources() {
         )
         .bind(lead)
         .bind(members)
-        .bind(cause == "channel")
-        .bind(cause == "connected")
+        .bind(place == "channel")
+        .bind(place == "connected")
         .fetch_one(&setup.pool)
         .await
         .expect("add session");
-        let kind = if cause == "scheduled" {
-            "scheduled"
-        } else {
-            setup.add("import_user", &format!("Bluebell {cause}")).await;
-            "user"
-        };
-        let origin = setup.add(kind, "Bluebell: find our picnic").await;
-        setup.run(&origin.to_string()).await;
-        let answer = setup.call(json!({"op":"recall", "q":"Apricot"})).await;
-        if cause == "group" {
-            let found = answer.expect("a member recalls its own chats");
-            assert_eq!(found["results"][0]["snippet"], "Apricot picnic");
-        } else {
-            assert_eq!(answer, Err(Fault::Forbidden), "{cause}");
+        if place != "private" {
+            // Nobody may find this later.
+            setup.add("import_user", "Bluebell elsewhere").await;
         }
+        let origin = setup.add(cause, "Find our picnic").await;
+        let named = if cause == "channel" {
+            String::new()
+        } else {
+            origin.to_string()
+        };
+        setup.run(&named).await;
+        let found = setup.search(json!({"op":"recall", "q":"Apricot"})).await;
+        let results = found["results"].as_array().expect("results");
+        assert_eq!(results.len(), 1, "{place}, {cause}: {found}");
+        assert_eq!(results[0]["snippet"], "Apricot picnic", "{place}, {cause}");
     }
     setup.session = private;
     let current = setup.add("user", "Find the flower").await;
     setup.run(&current.to_string()).await;
     let found = setup.search(json!({"op":"recall", "q":"Bluebell"})).await;
     assert_eq!(found["results"], json!([]));
-    setup.finish().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn recall_answers_a_person_in_a_channel_without_other_channel_chats() {
-    let mut setup = Setup::start().await;
-    let archived = setup.direct_chat(setup.bot, true).await;
-    setup
-        .add_to(setup.bot, archived, "import_user", "Apricot picnic")
-        .await;
-    for text in ["Apricot elsewhere", "Apricot here"] {
-        setup.session = sqlx::query_scalar(
-            "INSERT INTO croffle.sessions (bot_id, is_primary, channel_only) \
-             VALUES ($1, false, true) RETURNING id",
-        )
-        .bind(setup.bot)
-        .fetch_one(&setup.pool)
-        .await
-        .expect("add a conversation");
-        setup.add("import_user", text).await;
-    }
-    let recall = json!({"op":"recall", "q":"Apricot"});
-    // Nobody wrote there yet.
-    setup.run("").await;
-    assert_eq!(setup.call(recall.clone()).await, Err(Fault::Forbidden));
-    setup
-        .add("channel", "slack 1.2 in U7\nWhat about the apricots?")
-        .await;
-    setup.run("").await;
-    let found = setup.search(recall.clone()).await;
-    let results = found["results"].as_array().expect("results");
-    assert_eq!(results.len(), 1, "{found}");
-    assert_eq!(results[0]["snippet"], "Apricot picnic");
-    let scheduled = setup.add("scheduled", "Look for apricots").await;
-    setup.run(&scheduled.to_string()).await;
-    assert_eq!(setup.call(recall).await, Err(Fault::Forbidden));
     setup.finish().await;
 }
 

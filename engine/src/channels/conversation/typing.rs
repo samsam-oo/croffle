@@ -84,6 +84,11 @@ struct Running {
 }
 
 impl Typing {
+    /// Shows nothing, as for a webhook event, which has no place for it.
+    pub(super) fn none() -> Self {
+        Self(None)
+    }
+
     /// Starts typing where the answer to `m` in `thread` will be, if the
     /// rules ask for it. On Discord that thread must be there already.
     pub(super) fn start(
@@ -94,7 +99,7 @@ impl Typing {
         thread: Option<&str>,
     ) -> Self {
         if !rules.typing {
-            return Self(None);
+            return Self::none();
         }
         let slack = c.config.provider == "slack";
         // A stream reaches its thread alone, and in a channel Slack asks for

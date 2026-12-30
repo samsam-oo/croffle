@@ -1,6 +1,9 @@
 # 0076 — Channel connections: one platform bot is one croffle bot
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 5, webhooks and other bots that get an answer have the bot's
+  tools.
 - Date: 2026-12-22
 - Deciders: project owner
 - Owner direction, 2026-12-22 (summarized from Korean, given while

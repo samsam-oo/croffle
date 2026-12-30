@@ -4,9 +4,9 @@
 //! An answer counts for its own step, and for later ones of the same sign-in
 //! only if the user said so ([`next_steps`]).
 //!
-//! An answer to a person in a channel conversation runs as a private user
-//! turn does, up to where that one would show a form: nobody is asked there,
-//! so it is `Forbidden` and nothing is left pending.
+//! Every live turn may make them, whatever started it, with the same cards,
+//! grants and settings. Only a channel's hidden conversation has no screen for
+//! a card: what needs one there is `Forbidden` and nothing is left pending.
 
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -23,9 +23,7 @@ use tokio::time::{self, Instant};
 use zeroize::Zeroize;
 
 use super::focus::{DirectTarget, FormBinding};
-use super::schedule::channel_person;
 use super::{Context, DECISION_POLL, Focus, MAX_JSON_ACTION, schedule, turn_runs};
-use crate::ai::compact::private_chat;
 use crate::auth::Auth;
 use crate::config::ApprovalMode;
 use crate::documents::Unique;
@@ -56,12 +54,23 @@ struct Caller {
     epoch: i64,
 }
 
+/// Where the turn runs, whatever started it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
-    User,
-    /// A person's message in a channel conversation, where no form can open.
+    /// A chat that devices see.
+    App,
+    /// A channel's hidden conversation, where no card can open.
     Channel,
-    Schedule,
+}
+
+impl Source {
+    async fn of(context: &Context<'_>) -> Result<Self, Fault> {
+        Ok(if context.events.shows(context.session).await? {
+            Self::App
+        } else {
+            Self::Channel
+        })
+    }
 }
 
 impl Caller {
@@ -80,76 +89,32 @@ impl Caller {
         vault::require_unlocked(tx, self.epoch).await
     }
 
-    /// The cause belongs to the same device and session; delegated work,
-    /// check backs and other automatic events are not scheduled prompts.
-    async fn lock_turn(&self, tx: &mut Transaction<'_, Postgres>) -> Result<Source, Fault> {
+    /// `Conflict` unless the turn runs, for this device. The session stays
+    /// share-locked until commit.
+    async fn lock_turn(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Fault> {
         turn_runs(&mut **tx, self.session, self.bot, self.turn).await?;
-        // An empty link means the immediately preceding event of this
-        // chat, not an implicit user or any earlier message by that user.
-        // Only the turns of the same batch may lie between, in a direct chat
-        // those of guests. In a group the user's message is stored for the
-        // first bot it went to.
-        let cause: Option<String> = sqlx::query_scalar(concat!(
-            "SELECT u.kind FROM croffle.sessions s \
-             JOIN croffle.events t ON t.session_id = s.id \
-             JOIN croffle.events u ON u.session_id = s.id \
-               AND (u.bot_id = t.bot_id OR u.kind = 'user' AND s.members <> '{}') \
-               AND u.cursor < t.cursor AND u.actor_id = t.actor_id \
-               AND u.cursor = CASE WHEN t.text = '' THEN ( \
-                    SELECT max(e.cursor) FROM croffle.events e \
-                    WHERE e.session_id = s.id AND e.cursor < t.cursor \
-                      AND e.cursor <> s.ai_turn AND e.cursor <> ALL (s.parallel_turns)) \
-                 WHEN t.text !~ '^[1-9][0-9]{0,18}$' THEN NULL \
-                 WHEN t.text::numeric <= 9223372036854775807 THEN t.text::bigint END \
-             WHERE s.id = $1 AND ",
-            private_chat!(member "$2"),
-            " AND $3 = ANY (s.ai_turn || s.parallel_turns) \
-               AND s.lease_expires > clock_timestamp() \
-               AND t.cursor = $3 AND t.actor_id = $4 AND t.kind = 'ai_started' AND t.bot_id = $2 \
-               AND (u.kind = 'user' OR (t.text <> '' AND u.kind = 'scheduled'))"
-        ))
-        .bind(self.session)
-        .bind(self.bot)
-        .bind(self.turn)
-        .bind(self.device)
-        .fetch_optional(&mut **tx)
-        .await?;
-        match cause.as_deref() {
-            Some("user") => Ok(Source::User),
-            Some("scheduled") => Ok(Source::Schedule),
-            _ if self.answers_channel(tx).await? => Ok(Source::Channel),
-            _ => Err(Fault::Forbidden),
-        }
-    }
-
-    /// Whether the turn, live as above, answers a person's message in a
-    /// channel conversation. No event links them: messages that came
-    /// meanwhile and an earlier run of the same answer may lie between.
-    async fn answers_channel(&self, tx: &mut Transaction<'_, Postgres>) -> Result<bool, Fault> {
-        Ok(sqlx::query_scalar(concat!(
+        // The lease may have ended since `tx` began, while it waited for locks.
+        let live: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM croffle.sessions s \
-             JOIN croffle.events t ON t.session_id = s.id AND t.cursor = s.ai_turn \
-             WHERE s.id = $1 AND s.bot_id = $2 AND s.ai_turn = $3 \
-               AND s.parallel_turns = '{}' AND s.lease_expires > clock_timestamp() \
-               AND t.actor_id = $4 AND ",
-            channel_person!(),
-            ")"
-        ))
+             JOIN croffle.events t ON t.session_id = s.id \
+             WHERE s.id = $1 AND s.lease_expires > clock_timestamp() \
+               AND t.cursor = $2 AND t.actor_id = $3)",
+        )
         .bind(self.session)
-        .bind(self.bot)
         .bind(self.turn)
         .bind(self.device)
         .fetch_one(&mut **tx)
-        .await?)
+        .await?;
+        if live { Ok(()) } else { Err(Fault::Conflict) }
     }
 
-    async fn live(&self, pool: &PgPool, device: i64) -> Result<Source, Fault> {
+    async fn live(&self, pool: &PgPool, device: i64) -> Result<(), Fault> {
         Auth::new(pool.clone()).active().await?;
         let mut tx = pool.begin().await?;
         self.lock(&mut tx, device).await?;
-        let source = self.lock_turn(&mut tx).await?;
+        self.lock_turn(&mut tx).await?;
         tx.commit().await?;
-        Ok(source)
+        Ok(())
     }
 
     /// Each pending choice is pinned to one connection revision. Recheck its
@@ -183,16 +148,15 @@ impl Caller {
             }
         }
         vault::require_unlocked(&mut tx, self.epoch).await?;
-        if self.lock_turn(&mut tx).await? == Source::Schedule {
-            return Err(Fault::Forbidden);
-        }
+        self.lock_turn(&mut tx).await?;
         tx.commit().await?;
         Ok(items)
     }
 }
 
-/// A protected default profile has the same private-turn boundary as
-/// secure forms, even when the bot is only looking at the page.
+/// A protected default profile has the same boundary as secure forms, even
+/// when the bot is only looking at the page: a live turn of its own, active
+/// devices and an unlocked Vault.
 pub(super) async fn private_browser(
     context: &Context<'_>,
     tx: &mut Transaction<'_, Postgres>,
@@ -201,7 +165,7 @@ pub(super) async fn private_browser(
 ) -> Result<(), Fault> {
     let caller = Caller::new(context, epoch);
     caller.lock(tx, device).await?;
-    caller.lock_turn(tx).await.map(drop)
+    caller.lock_turn(tx).await
 }
 
 #[derive(Deserialize)]
@@ -893,9 +857,7 @@ impl Pending {
         // either blocks registration or sees it in cancel_all().
         let mut tx = pool.begin().await?;
         caller.lock(&mut tx, caller.device).await?;
-        if caller.lock_turn(&mut tx).await? != Source::User {
-            return Err(Fault::Forbidden);
-        }
+        caller.lock_turn(&mut tx).await?;
         let registration = self.open(form, direct, logins, next_steps, sender)?;
         tx.commit().await?;
         loop {
@@ -903,11 +865,7 @@ impl Pending {
                 biased;
                 answer = &mut receiver => return answer.map(Some).map_err(|_| Fault::Conflict),
                 () = time::sleep_until(registration.card.deadline) => return Ok(None),
-                () = time::sleep(DECISION_POLL) => {
-                    if caller.live(pool, caller.device).await? != Source::User {
-                        return Err(Fault::Forbidden);
-                    }
-                }
+                () = time::sleep(DECISION_POLL) => caller.live(pool, caller.device).await?,
             }
         }
     }
@@ -1105,9 +1063,7 @@ async fn other_logins(
     let mut choices = card.other_choices()?;
     let form = &card.form;
     let caller = form.caller;
-    if caller.live(&state.pool, device).await? != Source::User {
-        return Err(Fault::Forbidden);
-    }
+    caller.live(&state.pool, device).await?;
     let pending = state.events.secret_input();
     pending.find(&card.id)?;
     // Asking for the same again means that what was found is not enough,
@@ -1274,9 +1230,7 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
             }
         }
         vault::require_unlocked(&mut tx, caller.epoch).await?;
-        if caller.lock_turn(&mut tx).await? != Source::User {
-            return Err(Fault::Forbidden);
-        }
+        caller.lock_turn(&mut tx).await?;
         // Claim while the Vault epoch, both devices and the live session are
         // locked. A rollback releases no values, even to the waiting call.
         let sender = pending.claim(&card)?;
@@ -1293,13 +1247,6 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
 
 async fn can_auto(context: &Context<'_>) -> Result<bool, Fault> {
     Ok(context.approvals().await?.computer == ApprovalMode::Auto)
-}
-
-async fn allow_lookup(context: &Context<'_>, source: Source) -> Result<(), Fault> {
-    if source == Source::Schedule && !can_auto(context).await? {
-        return Err(Fault::Forbidden);
-    }
-    Ok(())
 }
 
 // Escaped titles and usernames together can exceed the answer budget even
@@ -1325,59 +1272,34 @@ fn catalog_answer(mut page: Value, offset: usize) -> Result<String, Fault> {
 async fn search(
     context: &Context<'_>,
     caller: Caller,
-    source: Source,
     origin: &str,
     query: &str,
 ) -> Result<String, Fault> {
     vault::validate_origin(origin)?;
-    allow_lookup(context, source).await?;
-    let logins = if source != Source::Schedule {
-        vault::logins(
-            context.pool,
-            context.nodes,
-            vault::Search {
-                device: caller.device,
-                epoch: caller.epoch,
-                bot: caller.bot,
-                origin,
-                fields: &[],
-                query: "",
-                names: Names::Fresh,
-            },
-        )
-        .await?
-    } else {
-        vault::Logins::default()
-    };
+    let logins = vault::logins(
+        context.pool,
+        context.nodes,
+        vault::Search {
+            device: caller.device,
+            epoch: caller.epoch,
+            bot: caller.bot,
+            origin,
+            fields: &[],
+            query: "",
+            names: Names::Fresh,
+        },
+    )
+    .await?;
     let items = vault::eligible(context.pool, caller.bot, origin, caller.epoch).await?;
-    let live = if source != Source::Schedule {
-        caller.visible(context.pool, caller.device, &logins).await?
-    } else {
-        Vec::new()
-    };
-    super::answer(search_result(
-        source,
-        items,
-        live,
-        logins.unavailable,
-        query,
-    ))
+    let live = caller.visible(context.pool, caller.device, &logins).await?;
+    super::answer(search_result(items, live, logins.unavailable, query))
 }
 
-fn search_result(
-    source: Source,
-    items: Vec<Item>,
-    live: Vec<&Item>,
-    mut unavailable: bool,
-    query: &str,
-) -> Value {
+fn search_result(items: Vec<Item>, live: Vec<&Item>, mut unavailable: bool, query: &str) -> Value {
     let query = query.trim().to_lowercase();
     let matches = |item: &Item| query.is_empty() || item.name.to_lowercase().contains(&query);
     let mut result = Vec::new();
     for item in items {
-        if source == Source::Schedule && item.approval != "auto" {
-            continue;
-        }
         if !matches(&item) {
             continue;
         }
@@ -1425,7 +1347,6 @@ struct Dispatch {
 async fn submit(
     context: &Context<'_>,
     focus: &Focus,
-    source: Source,
     form: &Form,
     binding: &str,
     submission: Submission,
@@ -1449,9 +1370,7 @@ async fn submit(
     if expired() {
         return Err(Fault::Conflict);
     }
-    if form.caller.live(pool, device).await? != source {
-        return Err(Fault::Forbidden);
-    }
+    form.caller.live(pool, device).await?;
     let automatic = !matches!(permission, Permission::Interactive { .. });
     let trusted = match &permission {
         Permission::Trusted(site) => Some(site),
@@ -1497,7 +1416,6 @@ async fn submit(
                     )
                     .await?,
                 ),
-                Selection::Login(_) if source == Source::Schedule => return Err(Fault::Forbidden),
                 Selection::Login(login) => match trusted {
                     Some(site) => {
                         login
@@ -1590,9 +1508,7 @@ async fn submit(
     // Roll back the use notice if the turn ended, the grant expired or
     // the browser couldn't accept the request.
     let position = vault::dispatch(&mut tx, bot, &form.origin, automatic).await?;
-    if form.caller.lock_turn(&mut tx).await? != source {
-        return Err(Fault::Forbidden);
-    }
+    form.caller.lock_turn(&mut tx).await?;
     vault::check_expiry(expires_at)?;
     if expired() {
         return Err(Fault::Conflict);
@@ -1677,10 +1593,7 @@ async fn request(
     } else {
         None
     };
-    let bound = match form.bind(focus) {
-        Err(Fault::Conflict) if source == Source::Schedule => return Err(Fault::Forbidden),
-        result => result?,
-    };
+    let bound = form.bind(focus)?;
     let direct = !bound.direct.is_empty();
     let mut auto = if let Some(item) = pinned
         && form.automatic_saved(&item, &bound)
@@ -1690,9 +1603,6 @@ async fn request(
     } else {
         None
     };
-    if auto.is_none() && source == Source::Schedule {
-        return Err(Fault::Forbidden);
-    }
     if auto.is_none() && !context.nodes.default_browser().await {
         return Err(Fault::Unavailable);
     }
@@ -1703,7 +1613,7 @@ async fn request(
         Err(_) => "failed",
     };
     let mut choose_login = pick != Pick::IfNeeded;
-    if source == Source::User
+    if source == Source::App
         && let Some(approval) = form.approval(context, &bound).await?
     {
         // As long as the browser got nothing, the user can still choose,
@@ -1711,14 +1621,14 @@ async fn request(
         choose_login = true;
         if let Some(submission) = approval.submission(context, &form, &bound).await {
             let binding = &bound.binding;
-            let sent = submit(context, focus, source, &form, binding, submission, dispatch).await;
+            let sent = submit(context, focus, &form, binding, submission, dispatch).await;
             if sent.is_ok() || dispatch.begun {
                 return Ok(told(sent));
             }
         }
     }
-    // Only an unpinned, bound request from a user turn can discover live
-    // logins. Reuse that listing if the user needs to choose an account.
+    // Only an unpinned, bound request can discover live logins. Reuse that
+    // listing if the user needs to choose an account.
     // Don't keep the user waiting to choose a proposed one, unless they
     // already trust it here.
     // Only what may be used without asking needs the reader's own answer. On
@@ -1726,7 +1636,7 @@ async fn request(
     let mut logins = vault::Logins::default();
     let automatic = !choose_login && bound.compatible && can_auto(context).await?;
     if form.item_id.is_none()
-        && (automatic || source == Source::User)
+        && (automatic || source == Source::App)
         && (form.account.is_none() || (automatic && form.trusts_account(context, &bound).await?))
     {
         let find = |names| {
@@ -1755,7 +1665,7 @@ async fn request(
             submits: form.submits,
             next_steps: None,
         },
-        None if source != Source::User => return Err(Fault::Forbidden),
+        None if source == Source::Channel => return Err(Fault::Forbidden),
         None => {
             let next_steps = form.offers_next_steps(context, &bound).await?;
             if form.account.is_some() {
@@ -1773,7 +1683,7 @@ async fn request(
     };
     let binding = &bound.binding;
     Ok(told(
-        submit(context, focus, source, &form, binding, submission, dispatch).await,
+        submit(context, focus, &form, binding, submission, dispatch).await,
     ))
 }
 
@@ -1821,7 +1731,8 @@ pub(super) async fn execute(
         return Err(Fault::Invalid);
     }
     let caller = Caller::new(context, vault::unlocked(context.pool).await?);
-    let source = caller.live(context.pool, context.device).await?;
+    caller.live(context.pool, context.device).await?;
+    let source = Source::of(context).await?;
     let (form, pick) = match super::parse(value)? {
         Action::Catalog {
             provider_id,
@@ -1830,7 +1741,6 @@ pub(super) async fn execute(
             query,
             offset,
         } => {
-            allow_lookup(context, source).await?;
             let page = vault::catalog(
                 context.pool,
                 context.nodes,
@@ -1846,25 +1756,22 @@ pub(super) async fn execute(
                 },
             )
             .await?;
-            // A remote read can outlive the private turn or its permission.
-            if caller.live(context.pool, context.device).await? != source {
-                return Err(Fault::Forbidden);
-            }
-            allow_lookup(context, source).await?;
+            // A remote read can outlive the turn.
+            caller.live(context.pool, context.device).await?;
             return catalog_answer(page, offset);
         }
         Action::Search { origin, query } => {
-            return search(context, caller, source, &origin, &query).await;
+            return search(context, caller, &origin, &query).await;
         }
         Action::Read { origin, item_id } => {
-            let read = plain::read(context, caller, source, &origin, &item_id);
+            let read = plain::read(context, caller, &origin, &item_id);
             return Box::pin(read).await;
         }
         Action::DesktopItems { query } => {
-            return desktop::items(context, caller, source, &query).await;
+            return desktop::items(context, caller, &query).await;
         }
         Action::TypeDesktop(typing) => {
-            return Box::pin(desktop::execute(context, focus, caller, source, typing)).await;
+            return Box::pin(desktop::execute(context, focus, caller, typing)).await;
         }
         Action::Request {
             origin,

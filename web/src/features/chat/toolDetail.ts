@@ -1,3 +1,5 @@
+import type { Json } from "../connection/http";
+import { isManageOp, manageText } from "./manage";
 import { byteLength, reveal } from "./text";
 
 /** What the engine says a tool call acted on, checked and safe to show. */
@@ -23,11 +25,38 @@ export interface ToolDetail {
   readonly programs?: readonly string[];
   /** The command runs more than `programs` names. */
   readonly more?: boolean;
+  /** What a change of croffle itself without an approval did, and to what. */
+  readonly change?: string;
+  /** All the engine keeps of that change, as JSON to read. */
+  readonly request?: string;
 }
 
 /** The labels the engine writes more after, and whatever follows them. */
 const DETAILED =
   /^(\/mcp (?:list|tools|call|query)|\/memory (?:read|edit|link)|\/doc context|\/browser(?:@[1-9][0-9]*)? [a-z_]+|\/web (?:search|read)|\/shell (?:tests|build|lint|status|diff|search|list|command)) ([\s\S]*)$/u;
+
+const MANAGED = /^\/manage ([a-z_]+) (\{[\s\S]*\})$/u;
+
+/** The change a `/manage` label tells, or null when it is not one. */
+function parseManaged(op: string, json: string): ToolDetail | null {
+  let body: Readonly<Record<string, Json>>;
+  try {
+    body = JSON.parse(json) as typeof body;
+  } catch {
+    return null;
+  }
+  if (!isManageOp(op)) {
+    return null;
+  }
+  const { label } = manageText(op, { op, body });
+  const name = [body["name"], body["label"], body["title"]].find(
+    (text) => typeof text === "string" && text !== "",
+  );
+  return {
+    change: typeof name === "string" ? `${label} · ${name}` : label,
+    request: JSON.stringify(body, null, 2),
+  };
+}
 
 /**
  * What each label may carry: the browser's without its node, and one for all
@@ -180,6 +209,10 @@ function isValid(
     case "continued":
     case "more":
       return value === true;
+    // Never in a label: `parseManaged` makes these.
+    case "change":
+    case "request":
+      return false;
   }
 }
 
@@ -226,6 +259,10 @@ export function parseToolLabel(text: string): {
   readonly action: string;
   readonly detail: ToolDetail | null;
 } {
+  const [, op, request] = MANAGED.exec(text) ?? [];
+  if (op !== undefined && request !== undefined) {
+    return { action: `/manage ${op}`, detail: parseManaged(op, request) };
+  }
   const [, action, json] = DETAILED.exec(text) ?? [];
   if (action === undefined || json === undefined) {
     return { action: text, detail: null };

@@ -263,9 +263,6 @@ async fn choose_login_bypasses_a_sole_auto_match_but_does_not_change_grants() {
         denied(setup, key, REQUESTS, &approve(&pinned, &alternate["id"])).await;
         device(setup, REQUESTS, Some(&json!({"id":pinned.id,"action":"cancel"}))).await;
         assert_outcome(setup, pinned.call, "cancelled").await;
-        setup.store_approvals(setup.bot, &[]).await;
-        let scheduled = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
-        assert_eq!(finished(setup.spawn(scheduled, &format!("/secrets {prompt}"))).await, Err(Fault::Forbidden));
         service.idle().await;
     }).await;
 }

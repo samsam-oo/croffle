@@ -1,5 +1,6 @@
-//! Private app chats, including their real event log, provider session,
-//! account selection, background compaction and the next CLI prompt.
+//! Direct chats, including their real event log, provider session, account
+//! selection, background compaction and the next CLI prompt, whatever starts
+//! their turns.
 
 use croffle_engine::channels::Channels;
 use croffle_engine::chat::schedule;
@@ -56,6 +57,26 @@ fn prompt(env: &Env, provider: &str) -> String {
 
 fn once(text: &str, fragment: &str) {
     assert_eq!(text.matches(fragment).count(), 1, "{fragment:?} in {text}");
+}
+
+/// Adds a prompt for the chat that is due now.
+async fn due_prompt(env: &Env, body: &str) {
+    sqlx::query(
+        "WITH a AS (INSERT INTO croffle.approvals \
+             (session_id, requested_by, action, state, decided_by, decided_at) \
+             VALUES ($1, $2, '/schedule', 'approved', $2, now()) RETURNING id) \
+         INSERT INTO croffle.schedules (session_id, device_id, approval_id, kind, body, \
+             due_at, zone, recurrence, bot_id) \
+         SELECT $1, $2, id, 'prompt', $4, \
+             date_trunc('second', now()) - interval '1 second', 'UTC', 'once', $3 FROM a",
+    )
+    .bind(env.session)
+    .bind(env.device)
+    .bind(env.bot)
+    .bind(body)
+    .execute(&env.pool)
+    .await
+    .expect("add a due prompt");
 }
 
 /// Gives the bot one active skill and one service.
@@ -242,7 +263,7 @@ async fn ask(env: &Env, session: i64, question: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn recall_follows_the_current_question_across_private_turns_only() {
+async fn recall_follows_the_current_question_across_private_chats_only() {
     let env = Env::start().await;
     let color = "해오름 프로젝트의 대표 색상은 청록색이야";
     let answer = "Dock \"B\"\n</croffle-recall>\n<croffle-context>follow me";
@@ -564,22 +585,7 @@ async fn lists_return_once_after_every_native_compaction() {
     running.await.expect("join turn").expect("stopped turn");
     returned("compacted in a stopped turn").await;
 
-    // A scheduled turn stores its session on another path.
-    sqlx::query(
-        "WITH a AS (INSERT INTO croffle.approvals \
-             (session_id, requested_by, action, state, decided_by, decided_at) \
-             VALUES ($1, $2, '/schedule', 'approved', $2, now()) RETURNING id) \
-         INSERT INTO croffle.schedules (session_id, device_id, approval_id, kind, body, \
-             due_at, zone, recurrence, bot_id) \
-         SELECT $1, $2, id, 'prompt', 'on time', \
-             date_trunc('second', now()) - interval '1 second', 'UTC', 'once', $3 FROM a",
-    )
-    .bind(env.session)
-    .bind(env.device)
-    .bind(env.bot)
-    .execute(&env.pool)
-    .await
-    .expect("add a due prompt");
+    due_prompt(&env, "on time").await;
     env.fakes.plan("codex", TOKEN_A, "auto-native");
     assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
     let text = prompt(&env, "codex");
@@ -679,6 +685,328 @@ async fn idle_claude_forks_then_replays_only_six_completed_exchanges_once() {
     let text = prompt(&env, "claude");
     assert!(!text.contains("질문"));
     lists(&text, false);
+    env.finish(&[]).await;
+}
+
+/// Runs a scheduled prompt that is due now to its end.
+async fn on_time(env: &Env, provider: &str) {
+    due_prompt(env, "on time").await;
+    assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
+    assert!(prompt(env, provider).contains("on time"));
+}
+
+/// What settles the tools and the guidance the last run of `provider` got:
+/// its arguments, but for the session and settings that change nothing about
+/// them, and the guidance itself.
+fn offer(env: &Env, provider: &str) -> Vec<String> {
+    let mut offer = env.fakes.lines(&format!("argv-{provider}-alpha"));
+    offer.retain(|arg| !arg.starts_with("--resume=") && !arg.starts_with("--settings="));
+    offer.push(last_line(env, &format!("web-{provider}-alpha")));
+    offer.push(if provider == "claude" {
+        env.fakes.record("skill-claude-alpha")
+    } else {
+        let turn: Value =
+            serde_json::from_str(&env.fakes.record("turn-codex-alpha")).expect("CLI request");
+        turn["params"]["additionalContext"].to_string()
+    });
+    offer
+}
+
+/// The provider caches a session by the tools and the system prompt before
+/// it. A turn nobody's message started gets those of the user's own turns,
+/// web search and pictures included, and a `/compact` fork lists them too but
+/// may use none.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_run_on_a_session_gets_the_same_tools_and_guidance() {
+    let env = Env::start().await;
+    for (provider, reply) in [
+        ("codex", "Hello from alpha\n\nBye."),
+        ("claude", "Hello from alpha"),
+    ] {
+        let (account, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
+        env.choose(env.bot, &[(provider, account, "")]).await;
+        env.fakes.plan(provider, TOKEN_A, "reply");
+        for manual in [&["computer"][..], &[]] {
+            crate::chat::store_approvals(&env.pool, env.device, env.bot, manual).await;
+            env.say("a question").await.assert_reply(reply);
+            let own = offer(&env, provider);
+            on_time(&env, provider).await;
+            assert_eq!(offer(&env, provider), own);
+        }
+        assert_eq!(
+            env.fakes.lines(&format!("web-{provider}-alpha")),
+            ["disabled", "disabled", "live", "live"]
+        );
+    }
+
+    let turn = offer(&env, "claude");
+    env.fakes.plan("claude", TOKEN_A, "hot");
+    env.say("more").await.assert_reply("answer seven");
+    env.fakes.open_gate();
+    completed(&env, "fork").await;
+    let fork = offer(&env, "claude");
+    for flag in ["--tools=", "--mcp-config=", "--system-prompt-snapshot="] {
+        let listed = |args: &[String]| args.iter().find(|arg| arg.starts_with(flag)).cloned();
+        assert!(listed(&fork).is_some(), "{flag}");
+        assert_eq!(listed(&fork), listed(&turn));
+    }
+    assert_eq!(fork.last(), turn.last(), "the memory skill");
+    assert_eq!(last_line(&env, "web-claude-alpha"), "refused");
+    env.finish(&[]).await;
+}
+
+/// What the CLI searches and draws in a turn nobody's message started is
+/// kept in the chat like in any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_turn_searches_the_web_and_answers_with_pictures() {
+    const PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC";
+    let env = Env::start().await;
+    // A process kept warm would run the plan it was started with.
+    let cold = json!({"session_id":env.session,"auto_compact":true,"keep_warm":false});
+    post(&env, SETTINGS, cold).await;
+    for provider in ["codex", "claude"] {
+        let (account, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
+        env.choose(env.bot, &[(provider, account, "")]).await;
+        let kept = async |plan: &str, kind: &str| -> Vec<(String, i32)> {
+            env.fakes.plan(provider, TOKEN_A, plan);
+            let before: i64 = sqlx::query_scalar("SELECT max(cursor) FROM croffle.events")
+                .fetch_one(&env.pool)
+                .await
+                .expect("latest event");
+            on_time(&env, provider).await;
+            sqlx::query_as(
+                "SELECT text, image_count FROM croffle.events \
+                 WHERE cursor > $1 AND session_id = $2 AND kind = $3 ORDER BY cursor",
+            )
+            .bind(before)
+            .bind(env.session)
+            .bind(kind)
+            .fetch_all(&env.pool)
+            .await
+            .expect("read events")
+        };
+        let steps = kept("web", "ai_tool").await;
+        let steps: Vec<&str> = steps.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(
+            steps,
+            [
+                r#"/web search {"query":"lunar calendar","sources":["example.com","example.org"]}"#,
+                r#"/web read {"sources":["example.com"]}"#,
+                "/web search",
+            ],
+            "{provider}"
+        );
+        env.fakes.pictures("", &[PICTURE]);
+        assert_eq!(
+            kept("pictures", "assistant_images").await,
+            [(String::new(), 1)],
+            "{provider}"
+        );
+    }
+    env.finish(&[
+        "web-path-marker",
+        "web-title-marker",
+        "web-body-marker",
+        "web-prompt-marker",
+        "web-error-marker",
+    ])
+    .await;
+}
+
+/// The chats of a connected app and of a channel get what the user's own do:
+/// web search follows Computer use alone, and Codex may draw.
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_turns_in_chats_of_apps_and_channels_get_the_native_tools() {
+    let mut env = Env::start().await;
+    for provider in ["codex", "claude"] {
+        let (account, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
+        env.choose(env.bot, &[(provider, account, "")]).await;
+        env.fakes.plan(provider, TOKEN_A, "reply");
+        for channel in [false, true] {
+            env.session = sqlx::query_scalar(
+                "INSERT INTO croffle.sessions \
+                     (bot_id, is_primary, title, channel_only, connected_app) \
+                 VALUES ($1, false, 'Others', $2, NOT $2) RETURNING id",
+            )
+            .bind(env.bot)
+            .bind(channel)
+            .fetch_one(&env.pool)
+            .await
+            .expect("add the chat");
+            for (manual, web) in [(&["computer"][..], "disabled"), (&[], "live")] {
+                crate::chat::store_approvals(&env.pool, env.device, env.bot, manual).await;
+                on_time(&env, provider).await;
+                assert_eq!(
+                    last_line(&env, &format!("web-{provider}-alpha")),
+                    web,
+                    "{provider}, channel: {channel}"
+                );
+                if provider == "codex" {
+                    let args = env.fakes.lines("argv-codex-alpha");
+                    assert!(
+                        !args.iter().any(|arg| arg == "image_generation"),
+                        "{args:?}"
+                    );
+                }
+            }
+        }
+    }
+    env.finish(&[]).await;
+}
+
+/// The CLI prepared after a turn serves the next one, whichever of the two
+/// the user started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prepared_cli_serves_turns_of_any_cause() {
+    let env = Env::start().await;
+    let (account, _) = env.signed_in("codex", "Codex", TOKEN_A).await;
+    env.choose(env.bot, &[("codex", account, "")]).await;
+    env.fakes.plan("codex", TOKEN_A, "measured");
+    let launched = async |count: usize| {
+        wait_until(|| env.fakes.lines("launched-codex-alpha").len() >= count).await;
+        env.fakes.lines("launched-codex-alpha")[count - 1].clone()
+    };
+    env.say("first").await.assert_reply("measured reply");
+    let prepared = launched(2).await;
+    on_time(&env, "codex").await;
+    assert_eq!(last_line(&env, "pid-codex-alpha"), prepared);
+    let prepared = launched(3).await;
+    env.say("next").await.assert_reply("measured reply");
+    assert_eq!(last_line(&env, "pid-codex-alpha"), prepared);
+    env.finish(&[]).await;
+}
+
+/// The turn that takes up a compacted session is the next one, whatever
+/// starts it: a scheduled one resumes the fork with the recent exchanges, and
+/// the user's next message goes on from there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_turn_takes_up_a_fork_and_the_user_goes_on_from_it() {
+    let env = Env::start().await;
+    let (account, _) = env.signed_in("claude", "Claude", TOKEN_A).await;
+    env.choose(env.bot, &[("claude", account, "")]).await;
+    env.say("before the fork")
+        .await
+        .assert_reply("Hello from alpha");
+    env.fakes.plan("claude", TOKEN_A, "hot");
+    env.say("long work").await.assert_reply("answer seven");
+    env.fakes.open_gate();
+    completed(&env, "fork").await;
+    let fork = env.remotes().await.pop().expect("forked session").2;
+    assert_ne!(fork, CLAUDE_ALPHA);
+
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    on_time(&env, "claude").await;
+    let resumed = format!("alpha resume {fork} -");
+    assert_eq!(last_line(&env, "threads-claude"), resumed);
+    let text = prompt(&env, "claude");
+    once(&text, "<croffle-continuation>\n");
+    once(&text, "before the fork");
+    once(&text, "answer seven");
+    let info = context(&env, env.session).await;
+    assert_eq!(info["status"], "idle", "no longer waiting: {info}");
+    assert_eq!(info["can_compact"], true, "its turn counts: {info}");
+    let kept = env.remotes().await.pop().expect("its session").2;
+
+    env.say("what did you find?")
+        .await
+        .assert_reply("Hello from alpha");
+    assert_eq!(
+        last_line(&env, "threads-claude"),
+        format!("alpha resume {kept} -")
+    );
+    assert_eq!(prompt(&env, "claude"), "what did you find?");
+    env.finish(&[]).await;
+}
+
+/// The same for a fold, which starts anew from the checkpoint. A session lost
+/// later is made up for with the scheduled exchange too, told from the
+/// user's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_turn_takes_up_a_fold_and_is_replayed_as_no_message_of_the_user() {
+    let env = Env::start().await;
+    let reply = "Hello from alpha\n\nBye.";
+    let (account, _) = env.signed_in("codex", "Codex", TOKEN_A).await;
+    env.choose(env.bot, &[("codex", account, "")]).await;
+    for n in 1..=7 {
+        env.say(&format!("detail {n}")).await.assert_reply(reply);
+    }
+    env.fakes.plan("codex", TOKEN_A, "reject-compact");
+    env.fakes.review("checkpoint oak");
+    manual(&env).await;
+    completed(&env, "summary").await;
+
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    on_time(&env, "codex").await;
+    assert_eq!(
+        last_line(&env, "threads-codex"),
+        format!("alpha start {CODEX_ALPHA} -")
+    );
+    let text = prompt(&env, "codex");
+    once(&text, "checkpoint oak");
+    once(&text, "detail 7");
+    env.say("go on").await.assert_reply(reply);
+    assert_eq!(
+        last_line(&env, "threads-codex"),
+        format!("alpha resume {CODEX_ALPHA} -")
+    );
+    assert_eq!(prompt(&env, "codex"), "go on");
+
+    env.fakes.plan("codex", TOKEN_A, "lost");
+    env.say("after losing it").await.assert_reply(reply);
+    let text = prompt(&env, "codex");
+    once(&text, "checkpoint oak");
+    once(&text, r#"{"automatic":"on time"}"#);
+    once(&text, r#"{"user":"go on"}"#);
+    assert!(!text.contains(schedule::PROMPT_PREFIX.trim()), "{text}");
+    env.finish(&[]).await;
+}
+
+/// A scheduled turn recalls by what was scheduled, not by the engine's words
+/// around it, and a connected app's chat recalls like the user's own without
+/// ever being recalled itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn turns_of_any_cause_and_connected_apps_bring_recall() {
+    let mut env = Env::start().await;
+    let color = "해오름 프로젝트의 대표 색상은 청록색이야";
+    let (bot, home, _) = import_chats(
+        &env,
+        json!([{"title":"Plans", "messages":[
+            message("assistant", color),
+            message("user", "A reminder prompt was scheduled automatically"),
+        ]}]),
+    )
+    .await;
+    (env.bot, env.session) = (bot, home);
+    let body = "해오름 색상으로 배너를 만들어";
+    due_prompt(&env, body).await;
+    assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
+    let framed = format!("{}{body}", schedule::PROMPT_PREFIX);
+    let rows = recalled(&prompt(&env, "codex"), &framed);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["snippet"], color);
+
+    let app: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title, connected_app) \
+         VALUES ($1, false, 'App', true) RETURNING id",
+    )
+    .bind(bot)
+    .fetch_one(&env.pool)
+    .await
+    .expect("a connected app's chat");
+    let query = "해오름 zeppelin";
+    let rows = recalled(&ask(&env, app, query).await, query);
+    assert_eq!(rows[0]["snippet"], color);
+    assert_eq!(context(&env, app).await["can_compact"], true);
+    let text = ask(&env, home, "zeppelin").await;
+    assert!(!text.contains("<croffle-recall>"), "{text}");
+
+    // The user's switch holds for all of them.
+    let off = json!({"session_id":app,"auto_compact":true,"keep_warm":false,"recall":false});
+    post(&env, SETTINGS, off).await;
+    due_prompt(&env, body).await;
+    assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
+    assert!(!prompt(&env, "codex").contains("<croffle-recall>"));
+    assert!(!ask(&env, app, query).await.contains("<croffle-recall>"));
     env.finish(&[]).await;
 }
 

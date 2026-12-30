@@ -1,6 +1,8 @@
 # 0266 — Typing Vault values on a node's desktop
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): desktop typing in every turn.
 - Date: 2026-12-28
 - Deciders: project owner (details pending review)
 - Owner direction, given in chat: let Vault work with Computer Use as

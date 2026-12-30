@@ -661,7 +661,8 @@ export function useNewChatRecipients(): readonly number[] | null {
 
 /**
  * The page an item of the Inbox opens, or null for the vault's, which are in
- * Settings. The approval of a hidden channel chat opens over the Inbox.
+ * Settings. An approval or question of a hidden channel chat opens over the
+ * Inbox.
  */
 export function itemPage({
   kind,
@@ -923,7 +924,10 @@ export function navigate(
   writePage(state, push, url, name === "settings" && value === null);
 }
 
-/** The element ID of the panel with the approvals of linked channels. */
+/**
+ * The element ID of the panel with the approvals and questions of linked
+ * channels.
+ */
 export const CHANNEL_APPROVALS_ID = "channel-approvals";
 
 /**

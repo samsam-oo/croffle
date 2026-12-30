@@ -39,6 +39,7 @@ use crate::support::{self, Harness, TestDb, TestServer, create_bot, request, req
 
 mod accounts;
 mod friends_tools;
+mod friends_turns;
 mod reads;
 
 /// Longest wait for one frame; covers the revocation poll.
@@ -1705,6 +1706,100 @@ async fn channel_approvals_are_visible_but_channel_chat_is_not() {
         .expect("hidden channel message");
     assert!(client.settle(1).await.is_empty());
     client.close().await;
+    harness.finish().await;
+}
+
+/// Question cards of a channel-only chat reach devices without its ID, and
+/// open ones stay in a fresh replay however much came after them.
+#[tokio::test]
+async fn open_questions_precede_the_window_also_of_a_channel_chat() {
+    let harness = Harness::start().await;
+    let (addr, pool) = (harness.addr(), &harness.pool);
+    let auth = Auth::new(pool.clone());
+    let device = pair(&auth, Kind::Device, 1).await;
+    let chat = create_bot(addr, &device.key, "Atlas").await;
+    let (mut client, created, _) = Client::connect(addr, &device.key, 0).await;
+    let bot_id = created[0].bot_id;
+    let hidden: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
+         VALUES ($1, false, 'Question test', true) RETURNING id",
+    )
+    .bind(bot_id)
+    .fetch_one(pool)
+    .await
+    .expect("channel-only session");
+    let log = Events::new(pool.clone());
+    let append = |kind: &str, session_id: i64, text: &str| {
+        let event = v1::Event {
+            kind: kind.to_owned(),
+            bot_id,
+            session_id,
+            text: text.to_owned(),
+            ..v1::Event::default()
+        };
+        let log = log.clone();
+        async move { log.append(device.id, event).await.expect("append event") }
+    };
+    let mut open = Vec::new();
+    for (digit, session, status) in [
+        ('a', chat, "pending"),
+        ('b', hidden, "pending"),
+        ('c', hidden, "cancelled"),
+    ] {
+        let turn = append("ai_started", session, "").await.cursor;
+        let id = digit.to_string().repeat(32);
+        sqlx::query(
+            "INSERT INTO croffle.asking (request_id, session_id, bot_id, turn, requested_by, \
+                 title, prompt, status, expires_at, closed_at) \
+             VALUES ($1, $2, $3, $4, $5, 'Title', '{}', $6, now() + interval '1 hour', \
+                 CASE WHEN $6 <> 'pending' THEN now() END)",
+        )
+        .bind(&id)
+        .bind(session)
+        .bind(bot_id)
+        .bind(turn)
+        .bind(device.id)
+        .bind(status)
+        .execute(pool)
+        .await
+        .expect("store a question");
+        let mut asked = append("ask_requested", session, &id).await;
+        if session == hidden {
+            asked.session_id = 0;
+        }
+        if status == "pending" {
+            open.push(asked);
+        }
+    }
+    append("ask_resolved", hidden, "{}").await;
+    let live = client.until(is_kind("ask_resolved")).await;
+    let hidden_kinds: Vec<(&str, i64)> = live
+        .iter()
+        .filter_map(|payload| match payload {
+            Payload::Event(event) if event.session_id != chat => {
+                Some((event.kind.as_str(), event.session_id))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        hidden_kinds,
+        [
+            ("ask_requested", 0),
+            ("ask_requested", 0),
+            ("ask_resolved", 0)
+        ]
+    );
+
+    for n in 0..100 {
+        append("user", chat, &format!("message {n}")).await;
+    }
+    let (fresh, replay, _) = Client::connect(addr, &device.key, 0).await;
+    assert_eq!(replay.len(), 102);
+    assert_eq!(replay[..2], open);
+    for client in [client, fresh] {
+        client.close().await;
+    }
     harness.finish().await;
 }
 

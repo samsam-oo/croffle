@@ -14,6 +14,8 @@ import type { InboxState } from "./useInbox";
  * the request from the chat alone: it may already have a different question. */
 export function inlineQuestion(item: Item, requests: readonly AskRequest[]) {
   if (!item.pending || item.kind !== "question") return null;
+  // Like an action of a hidden chat, read only in the channel approvals.
+  if (item.session === "0") return null;
   const request = requests.find(
     ({ request_id, session_id }) =>
       request_id === item.target && session_id === item.session,

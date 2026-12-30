@@ -151,14 +151,13 @@
 //! action takes no images: that is `Invalid` before anything is stored.
 //! When the images cannot be read back, the turn fails.
 //!
-//! Only turns that answer a message a device sent in the app, follow-ups
-//! included, take images from the provider: never an automatic turn or one
-//! for a connected app. They are stored as one `assistant_images` event
-//! with their number and empty text, in order with the tool calls of the
-//! turn: after the reply text before them, with an `ai_boundary` where that
-//! text grew, both in the transaction that stores the images. They are no
-//! ending: `assistant` still follows, empty when the reply is images alone.
-//! None are stored once the turn was cancelled or its device revoked.
+//! Every turn takes images from the provider, whatever started it. They are
+//! stored as one `assistant_images` event with their number and empty text, in
+//! order with the tool calls of the turn: after the reply text before them,
+//! with an `ai_boundary` where that text grew, both in the transaction that
+//! stores the images. They are no ending: `assistant` still follows, empty
+//! when the reply is images alone. None are stored once the turn was cancelled
+//! or its device revoked.
 //!
 //! # Files
 //!
@@ -199,14 +198,14 @@
 //!
 //! In a group and in a direct chat alike such a mention may also name any
 //! other bot of the account, a *guest*. It answers that one message like a
-//! member addressed there, in a turn of its own under its own model, tools
-//! and approval settings, and stays outside the chat: it brings in nobody,
-//! and nothing that starts later on its own may be left for it
-//! ([`tools`]). Everything below about members addressed by a message holds
-//! for guests as well. In a direct chat the chat's own bot answers only when
-//! it is named too, and then its turn is the first of the batch, since only
-//! `ai_turn` continues the chat's provider session. The own bot's next turn
-//! is told what it missed (module `ai::group`).
+//! member addressed there, in a turn of its own under its own model, tools and
+//! approval settings, and stays outside the chat: what it delegated or ran in
+//! the background for that message still comes back to it there, but it may
+//! leave no schedule ([`tools`]). Everything below about members addressed by
+//! a message holds for guests as well. In a direct chat the chat's own bot
+//! answers only when it is named too, and then its turn is the first of the
+//! batch, since only `ai_turn` continues the chat's provider session. The own
+//! bot's next turn is told what it missed (module `ai::group`).
 //!
 //! A message for one member is taken as that member's own bot would take it
 //! in a direct chat: the text after the mentions is parsed as
@@ -236,27 +235,26 @@
 //! flag clears when the last one ends. Queued messages wait for the whole
 //! batch.
 //!
-//! A member that alone answers a user's message may bring other members in
-//! for it once: those it called with `/room call` ([`tools::Calls`], kept
-//! by the running turn) and those its reply starts by asking, mentions
-//! followed by a question as `room` describes, each once. Once its reply is
-//! stored as a nonblank `assistant` without a cancellation, they start one
-//! batch as above in the same lease, renewed for the new turns, and the
-//! same line place, with the same device as actor and `ai_started` texts
-//! naming the user's `user` event, and answer the user's text. They bring
-//! in nobody again, nor does a member answering with others or in an
-//! automatic turn; a failed, cancelled, revoked, or
-//! empty first reply brings in nobody, and any other reply text is just
-//! text.
+//! A bot that alone answers a message in a group, or alone takes an automatic
+//! turn there, may bring other members in for it once: those it called with
+//! `/room call` ([`tools::Calls`], kept by the running turn) and those its
+//! reply starts by asking, mentions followed by a question as `room`
+//! describes, each once. Once its reply is stored as a nonblank `assistant`
+//! without a cancellation, they start one batch as above in the same lease,
+//! renewed for the new turns, and the same line place, with the same device as
+//! actor and `ai_started` texts naming the same `user` or automatic event, and
+//! answer the same text. They bring in nobody again, nor does a member
+//! answering with others; a failed, cancelled, revoked, or empty first reply
+//! brings in nobody, and any other reply text is just text.
 //!
 //! # Connected apps
 //!
 //! An outside AI app connected to a bot over MCP sends its messages with
 //! `connected`, in the one direct chat of its connection, as the device
 //! that approved it. They are ordinary messages in the chat's line with
-//! ordinary turns, except that they never steer a reply nor have theirs
-//! steered, so that each gets the answer to itself, and that their turns may
-//! not use `/manage`. The connection is checked wherever the device is, and a
+//! ordinary turns, which may do all that others may, except that they never
+//! steer a reply nor have theirs steered, so that each gets the answer to
+//! itself. The connection is checked wherever the device is, and a
 //! turn whose connection ended, or may no longer chat, fails with
 //! `unauthorized` like one whose device was revoked.
 //!
@@ -313,6 +311,7 @@ use crate::risk;
 use crate::settings;
 
 mod calls;
+pub(crate) mod chain;
 pub(crate) mod channel;
 mod connected;
 mod delete;
@@ -334,7 +333,7 @@ pub(crate) mod tree;
 use calls::Calls;
 use connected::Connection;
 pub(crate) use connected::connected;
-pub(crate) use delete::delete_bot;
+pub(crate) use delete::{delete_bot, delete_own};
 pub use drain::{Drain, Pass};
 pub use queue::{MAX_QUEUED, Ticket};
 use queue::{Mark, Open, Queue, Slot, Target, Want};
@@ -457,8 +456,8 @@ enum Answered {
     /// The AI turn of its one bot ended so; what a group's follow-up did is
     /// only stored.
     Turn(Ending),
-    /// The turns of all its bots ended.
-    Batch,
+    /// The turns of all its bots ended so, each with its bot, in order.
+    Batch(Vec<(i64, Ending)>),
     /// A running turn took it.
     Steered,
 }
@@ -467,7 +466,7 @@ impl Answered {
     fn action(self) -> Option<Action> {
         match self {
             Self::Action(action) => Some(action),
-            Self::Approval(_) | Self::Turn(_) | Self::Batch | Self::Steered => None,
+            Self::Approval(_) | Self::Turn(_) | Self::Batch(_) | Self::Steered => None,
         }
     }
 }
@@ -682,7 +681,7 @@ impl Chat {
             guests,
             own_models,
             unnamed,
-        } = room::responder(&self.pool, session, text, false).await?;
+        } = room::responder(&self.pool, session, text).await?;
         let request = parse(&bots, command, own_models, model)?;
         let lease = Lease::acquire(&self.pool, session, None).await?;
         let turn = Turn {
@@ -795,7 +794,7 @@ impl Chat {
             guests,
             own_models,
             unnamed,
-        } = room::responder(&self.pool, session, text, connection.is_some()).await?;
+        } = room::responder(&self.pool, session, text).await?;
         let request = parse(&bots, command, own_models, model)?;
         if request.is_some() && !uploads.is_empty() {
             return Err(Fault::Invalid);
@@ -1011,8 +1010,8 @@ impl Chat {
             if unnamed && asked.is_none() {
                 self.name_later(device, session, user, command);
             }
-            // A guest brings in nobody, nor do several bots.
-            let calls = (bots.len() == 1 && guests.is_empty()).then(tools::Calls::default);
+            // Several bots bring in nobody.
+            let calls = (bots.len() == 1).then(tools::Calls::default);
             let attached = Attached::load(&self.pool, session, user, uploads, reply_to, None).await;
             // Each turn checks the device before its adapter starts.
             let batch: Vec<Running<'_>> = bots
@@ -1025,7 +1024,7 @@ impl Chat {
                     turn,
                     prompt: prompt(text, uploads),
                     attached: attached.as_ref().map_err(|fault| *fault),
-                    app_chat: connection.is_none(),
+                    automatic: false,
                     kind: connection.map_or(ledger::Kind::Chat, |_| ledger::Kind::Connected),
                     model,
                     channels,
@@ -1039,15 +1038,15 @@ impl Chat {
                 .collect();
             drop(recorded);
             if let [running] = batch.as_slice() {
-                let ending = self.reply_with(running, steering.pop().flatten()).await?;
-                if let (Ending::Reply(reply), Some(calls)) = (&ending, &calls) {
-                    let called = calls.called();
-                    self.follow_up(running, user, reply, &called, lease).await?;
-                }
+                let steering = steering.pop().flatten();
+                let ending = self.reply_alone(running, steering, user, lease).await?;
                 return Ok((user, Answered::Turn(ending)));
             }
-            self.replies(&batch, steering).await?;
-            return Ok((user, Answered::Batch));
+            let endings = self.replies(&batch, steering).await?;
+            return Ok((
+                user,
+                Answered::Batch(bots.into_iter().zip(endings).collect()),
+            ));
         }
         self.commit(tx).await?;
         drop(recorded);
@@ -1065,16 +1064,36 @@ impl Chat {
         Ok((user, Answered::Action(action)))
     }
 
+    /// Runs `running`, which alone answers the event `cause` under the lease
+    /// `token`, and then the turns of those it brings in
+    /// ([`Chat::follow_up`]); returns its own ending as stored.
+    async fn reply_alone(
+        &self,
+        running: &Running<'_>,
+        steering: Option<Steering>,
+        cause: i64,
+        token: Option<i64>,
+    ) -> Result<Ending, Fault> {
+        let ending = self.reply_with(running, steering).await?;
+        if let (Ending::Reply(reply), Some(calls)) = (&ending, running.calls) {
+            let called = calls.called();
+            self.follow_up(running, cause, reply, &called, token)
+                .await?;
+        }
+        Ok(ending)
+    }
+
     /// The one follow-up of the group turn `first`, which alone answered
-    /// the `user` message with `reply`: the other members that `reply` asks
-    /// and those the turn `called` answer the same message in one batch of
+    /// the event `cause`, a user's message or what started an automatic turn,
+    /// with `reply`: the other members that `reply` asks
+    /// and those the turn `called` answer the same event in one batch of
     /// concurrent turns, by the same device, under the same lease `token`,
     /// renewed so that it outlives this batch too. Nothing starts after a
     /// blank reply or when the lease is lost, and they bring in nobody.
     async fn follow_up(
         &self,
         first: &Running<'_>,
-        user: i64,
+        cause: i64,
         reply: &str,
         called: &[i64],
         token: Option<i64>,
@@ -1101,7 +1120,8 @@ impl Chat {
             return Ok(());
         }
         close_open(&mut tx, first.session).await?;
-        let turns = start_turns(&mut tx, first.device, &bots, first.session, Some(user)).await?;
+        let turns = start_turns(&mut tx, first.device, &bots, first.session, Some(cause)).await?;
+        chain::joined(&mut tx, first.turn, &turns).await?;
         self.commit(tx).await?;
         let batch: Vec<Running<'_>> = bots
             .iter()
@@ -1114,19 +1134,19 @@ impl Chat {
                 ..*first
             })
             .collect();
-        self.replies(&batch, Vec::new()).await
+        self.replies(&batch, Vec::new()).await.map(drop)
     }
 
     /// Runs every turn of `batch` concurrently, each to its own ending,
     /// steered through the [`Steering`] at its index in `steering`, if any:
     /// one turn's failure, cancellation by its own checks, or panic leaves
-    /// the others running. Returns once all ended, with the first error in
-    /// batch order.
+    /// the others running. Returns once all ended, with their endings as
+    /// stored or the first error, in batch order.
     async fn replies(
         &self,
         batch: &[Running<'_>],
         steering: Vec<Option<Steering>>,
-    ) -> Result<(), Fault> {
+    ) -> Result<Vec<Ending>, Fault> {
         let steering = steering.into_iter().chain(std::iter::repeat_with(|| None));
         join_all(
             batch
@@ -1136,17 +1156,12 @@ impl Chat {
         )
         .await
         .into_iter()
-        .try_for_each(|ended| ended.map(drop))
+        .collect()
     }
 
     /// Runs the AI turn `running` and stores its ending, `unavailable` when
-    /// the run panics; returns the ending as stored.
-    async fn reply(&self, running: &Running<'_>) -> Result<Ending, Fault> {
-        self.reply_with(running, None).await
-    }
-
-    /// [`Chat::reply`] for a turn that the next message in its line may
-    /// steer through `steering` while it runs.
+    /// the run panics; returns the ending as stored. The next message in its
+    /// line may steer it through `steering`, if any, while it runs.
     async fn reply_with(
         &self,
         running: &Running<'_>,
@@ -1236,7 +1251,7 @@ impl Chat {
                 images,
                 files,
                 reply: answered,
-                app_fallback: running.app_chat.then_some(self.approval_mode),
+                approvals: self.approval_mode,
                 kind: running.kind,
                 turn: Some(running.turn),
             },
@@ -1271,7 +1286,7 @@ impl Chat {
         // Each step with the reply offset at which it came.
         let mut steps: VecDeque<(Step, usize)> = VecDeque::new();
         // What the turn's calls saw; it ends with the turn.
-        let focus = tools::Focus::guarding(self.repeat_stop.filter(|_| running.unattended()));
+        let focus = tools::Focus::guarding(self.repeat_stop.filter(|_| running.automatic));
         let mut limits = Limits::new(Instant::now());
         // Everything the turn awaits below while they run goes on beside them.
         let mut calls = Calls::default();
@@ -1409,7 +1424,6 @@ impl Chat {
                             steps.push_back((Step::Web { label, failed }, reply.units));
                             calls.beside(self.flush(running, reply)).await
                         }
-                        Some(Piece::Images(_)) if !running.app_chat => Ok(()),
                         Some(Piece::Images(pictures)) => {
                             // As before a call.
                             flush_at = None;
@@ -1465,8 +1479,7 @@ impl Chat {
 
     /// One tool call of `running`, executed through the approval gate;
     /// `Conflict` once a connected app's turn has to stop, even before the
-    /// next poll stops it, and `Forbidden` for a `/manage` request in a turn
-    /// that no message sent in the app started.
+    /// next poll stops it.
     fn tool<'a>(
         &'a self,
         running: &'a Running<'_>,
@@ -1477,12 +1490,6 @@ impl Chat {
         Box::pin(async move {
             if running.connection.is_some() && self.check(running).await?.is_some() {
                 return Err(Fault::Conflict);
-            }
-            if !running.app_chat && asking::split(&action).is_some() {
-                return Ok(asking::UNATTENDED.to_owned().into());
-            }
-            if !running.app_chat && tools::manage::is_request(&action) {
-                return Err(Fault::Forbidden);
             }
             let context = Context {
                 pool: &self.pool,
@@ -2343,10 +2350,12 @@ struct Running<'a> {
     /// What came with the message it answers, or why that could not be read,
     /// which fails the turn.
     attached: Result<&'a Attached, Fault>,
-    /// Whether it answers a message a device sent in the app, so that it may
-    /// answer with images and use `/manage`: not an automatic turn or one for
-    /// a connected app.
-    app_chat: bool,
+    /// Whether no person's message started it: a scheduled prompt, a
+    /// check-back, work of another bot or its report, a notice, or the end of
+    /// a background command. It may do what any other turn may; only a
+    /// command that keeps failing ends it sooner ([`Focus::guarding`]
+    /// (tools::Focus::guarding)).
+    automatic: bool,
     /// What started it, for the usage records.
     kind: ledger::Kind,
     /// Model, effort, or Fast mode for this message instead of its first
@@ -2355,7 +2364,7 @@ struct Running<'a> {
     /// Linked rooms the turn's channel tools address.
     channels: &'a Channels,
     /// Where `/room call` keeps whom the turn brings in; only for a turn
-    /// that alone answers a user's message.
+    /// that alone answers its event.
     calls: Option<&'a tools::Calls>,
     /// The connection of the app whose message it answers; the turn stops
     /// once that may no longer chat.
@@ -2363,13 +2372,6 @@ struct Running<'a> {
 }
 
 impl Running<'_> {
-    /// Whether no person's message started it: a scheduled prompt, a
-    /// check-back, work of another bot or its report, a notice, or the end of
-    /// a background command.
-    fn unattended(&self) -> bool {
-        !self.app_chat && self.connection.is_none()
-    }
-
     fn event(&self, kind: &str, text: &str) -> v1::Event {
         event(kind, self.bot, self.session, 0, text)
     }

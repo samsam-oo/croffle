@@ -1,5 +1,5 @@
-//! A person's message in a channel conversation: its turn has the private
-//! user turn's use of the Vault and the protected browser, but no card.
+//! A channel's hidden conversation: its turns have the same use of the Vault
+//! and the protected browser as those of the app, but no card.
 
 use croffle_engine::nodes::browser::Target;
 
@@ -10,7 +10,6 @@ use super::login::{LOGIN, filled_in, secret, show, show_text, username, waited};
 use super::*;
 
 const READ: &str = r#"/browser {"type":"read"}"#;
-const RECEIVED: &str = "discord 100 in 7\nSign in";
 
 /// The running turn of a hidden conversation, as the engine starts it.
 pub(super) struct Answer<'a> {
@@ -22,11 +21,6 @@ pub(super) struct Answer<'a> {
 
 impl<'a> Answer<'a> {
     pub(super) async fn start(setup: &'a Setup) -> Self {
-        Self::after(setup, RECEIVED).await
-    }
-
-    /// A turn that names no cause, after the conversation's one `line`.
-    async fn after(setup: &'a Setup, line: &str) -> Self {
         let session = sqlx::query_scalar(
             "INSERT INTO croffle.sessions (bot_id, is_primary, title, channel_only) \
              VALUES ($1, false, 'Channel', true) RETURNING id",
@@ -41,7 +35,7 @@ impl<'a> Answer<'a> {
             turn: 0,
             focus: Focus::default(),
         };
-        answer.append("channel", line).await;
+        answer.append("channel", "discord 100 in 7\nSign in").await;
         answer.again().await;
         answer
     }
@@ -110,9 +104,9 @@ async fn untouched(setup: &Setup) {
 }
 
 #[tokio::test]
-async fn a_person_uses_the_protected_browser_until_the_vault_locks() {
+async fn every_turn_uses_the_protected_browser_until_it_ends_or_the_vault_locks() {
     isolated(
-        "channel::a_person_uses_the_protected_browser_until_the_vault_locks",
+        "channel::every_turn_uses_the_protected_browser_until_it_ends_or_the_vault_locks",
         async |setup| {
             let service = setup.browser.serve();
             let mut viewer = Viewer::open(setup, Target::Default).await;
@@ -132,28 +126,18 @@ async fn a_person_uses_the_protected_browser_until_the_vault_locks() {
             };
             let mut answer = Answer::start(setup).await;
             read(&answer).await;
-            // Another message came meanwhile, and the answer starts over.
+            // One that a bot or webhook wrote started it.
             answer.append("channel", "discord 101 out Bot\nHi").await;
-            answer.append("assistant", "").await;
+            let ended = answer.turn;
             answer.again().await;
             read(&answer).await;
-
-            for cause in ["scheduled", "assignment", "check_back", "channel", "user"] {
+            for cause in AUTOMATIC {
                 answer.turn = caused(setup, answer.session, &[setup.bot], cause).await[0];
-                assert_eq!(answer.run(READ).await, Err(Fault::Forbidden), "{cause}");
+                read(&answer).await;
             }
-            let unasked = Answer::after(setup, "discord 100 out Bot\nHi").await;
-            assert_eq!(unasked.run(READ).await, Err(Fault::Forbidden));
-            answer.again().await;
-            read(&answer).await;
-            sqlx::query("UPDATE croffle.sessions SET connected_app = true WHERE id = $1")
-                .bind(answer.session)
-                .execute(setup.pool())
-                .await
-                .expect("connected app");
-            assert_eq!(answer.run(READ).await, Err(Fault::Forbidden));
-
-            let answer = Answer::start(setup).await;
+            let live = std::mem::replace(&mut answer.turn, ended);
+            assert_eq!(answer.run(READ).await, Err(Fault::Conflict));
+            answer.turn = live;
             device(setup, VAULT, Some(&json!({"op":"lock"}))).await;
             assert_eq!(answer.run(READ).await, Err(Fault::Forbidden));
             service.idle().await;
@@ -169,7 +153,8 @@ async fn the_only_automatic_login_signs_in_without_a_card() {
         async |setup| {
             let service = setup.browser.serve();
             save(setup, "Work", &[setup.bot], "auto", true).await;
-            let answer = Answer::start(setup).await;
+            let mut answer = Answer::start(setup).await;
+            answer.turn = caused(setup, answer.session, &[setup.bot], "scheduled").await[0];
             let search = format!("/secrets {}", json!({"op":"search", "origin":SITE}));
             let found = answer.run(&search).await.expect("search");
             assert!(found.contains("Work"), "{found}");

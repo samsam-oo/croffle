@@ -205,7 +205,8 @@ describe("a bot's open questions", () => {
     const user = userEvent.setup();
     server.requests = [
       ask(FIRST, "Where to?", { bot_id: "2" }),
-      ask(SECOND, "Elsewhere?", { session_id: "20" }),
+      // Of a hidden channel chat, which the engine does not name.
+      ask(SECOND, "Elsewhere?", { session_id: "0" }),
     ];
     const engine = engineWith([
       event(1, "ai_started", "", { botId: 2n }),

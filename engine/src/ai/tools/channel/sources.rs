@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use super::super::{Context, Focus};
+use super::super::{Context, Focus, images};
 use crate::channels::platform::{File, MAX_BYTES};
+use crate::images::Picture;
 use crate::mcp::transport;
 use crate::{Fault, guard, risk};
 
@@ -44,9 +45,19 @@ enum Kind {
     Text(String),
     Base64(String),
     Url(Url),
-    Node { node: i64, path: String },
-    Image { event: i64, index: usize },
+    Node {
+        node: i64,
+        path: String,
+    },
+    Image {
+        event: i64,
+        index: usize,
+    },
     Screenshot(i64),
+    /// One of an `/images` request, a PNG or JPEG file once it is loaded.
+    Shown(images::Source),
+    /// One the model itself produced.
+    Drawn(Picture),
 }
 
 impl<'de> Deserialize<'de> for Source {
@@ -60,6 +71,27 @@ impl<'de> Deserialize<'de> for Source {
 }
 
 impl Source {
+    /// The pictures of an `/images` request, in order.
+    pub(super) fn shown(pictures: Vec<images::Source>) -> Vec<Self> {
+        Self::numbered(pictures.into_iter().map(Kind::Shown))
+    }
+
+    /// Pictures the model itself produced, in order.
+    pub(super) fn drawn(pictures: Vec<Picture>) -> Vec<Self> {
+        Self::numbered(pictures.into_iter().map(Kind::Drawn))
+    }
+
+    /// Names without the extension, which [`Self::load`] adds.
+    fn numbered(kinds: impl Iterator<Item = Kind>) -> Vec<Self> {
+        (1..)
+            .zip(kinds)
+            .map(|(n, kind)| Self {
+                name: format!("image-{n}"),
+                kind,
+            })
+            .collect()
+    }
+
     fn from_fields(fields: SourceFields) -> Result<Self, Fault> {
         let SourceFields {
             name,
@@ -146,7 +178,12 @@ impl Source {
             Kind::Text(_) | Kind::Base64(_) => "files.source.inline",
             Kind::Url(_) => "files.source.url",
             Kind::Node { .. } => "files.source.node",
-            Kind::Image { .. } | Kind::Screenshot(_) => "files.source.image",
+            Kind::Image { .. }
+            | Kind::Screenshot(_)
+            | Kind::Shown(images::Source::Screenshot(_))
+            | Kind::Drawn(_) => "files.source.image",
+            Kind::Shown(images::Source::Inline(..)) => "files.source.inline",
+            Kind::Shown(images::Source::Remote(_)) => "files.source.url",
         }
     }
 
@@ -168,7 +205,18 @@ impl Source {
             Kind::Image { event, index } => {
                 json!({ "type": "image", "event": event, "index": index })
             }
-            Kind::Screenshot(cursor) => json!({ "type": "screenshot", "cursor": cursor }),
+            Kind::Screenshot(cursor) | Kind::Shown(images::Source::Screenshot(cursor)) => {
+                json!({ "type": "screenshot", "cursor": cursor })
+            }
+            Kind::Shown(images::Source::Inline(_, data)) => {
+                json!({ "type": "image", "sha256": digest(data), "size": data.len() })
+            }
+            Kind::Shown(source @ images::Source::Remote(_)) => {
+                json!({ "type": "url", "host": source.shown() })
+            }
+            Kind::Drawn(picture) => {
+                json!({ "type": "generated", "sha256": digest(picture.bytes()), "size": picture.bytes().len() })
+            }
         };
         Ok(json!({ "name": self.name, "origin": origin }))
     }
@@ -193,6 +241,11 @@ impl Source {
             }
             Kind::Image { event, index } => chat_image(context, event, index).await?,
             Kind::Screenshot(cursor) => focus.screenshot(cursor)?,
+            Kind::Shown(source) => {
+                let mut loaded = images::load(focus, vec![source]).await?;
+                return Ok(picture(&self.name, loaded.pop().ok_or(Fault::Invalid)?));
+            }
+            Kind::Drawn(drawn) => return Ok(picture(&self.name, drawn)),
         };
         if bytes.len() > MAX_BYTES {
             return Err(Fault::Limited);
@@ -201,6 +254,18 @@ impl Source {
             name: self.name,
             bytes,
         })
+    }
+}
+
+fn picture(name: &str, picture: Picture) -> File {
+    let extension = if picture.mime() == "image/png" {
+        "png"
+    } else {
+        "jpg"
+    };
+    File {
+        name: format!("{name}.{extension}"),
+        bytes: picture.into_bytes(),
     }
 }
 

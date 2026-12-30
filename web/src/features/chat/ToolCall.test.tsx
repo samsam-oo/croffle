@@ -301,6 +301,40 @@ describe("ToolCall", () => {
     );
   });
 
+  it("tells what a change of Croffle without an approval changed", async () => {
+    const user = userEvent.setup();
+    const label = '/manage node_name {"id":4,"name":"Studio"}';
+    const details = show([
+      ["ai_tool", label],
+      ["result", "ok"],
+    ]);
+    expect(summary(details)).toHaveTextContent(
+      "Changed Croffle settings Rename a node · Studio",
+    );
+    await user.click(summary(details));
+    expect(facts(details)).toContain("Change: Rename a node · Studio");
+    expect(facts(details).join()).toMatch(/Request: .*"id": 4/su);
+    expect(details.outerHTML).not.toContain("/manage");
+
+    const removed = '/manage change_mcp {"op":"remove","id":"ab"}';
+    const refused = show([
+      ["ai_tool", removed],
+      ["error", "conflict"],
+    ]);
+    expect(summary(refused)).toHaveTextContent(
+      "Couldn't change MCP servers Remove an MCP server",
+    );
+    expectPlain(
+      show([
+        ["ai_tool", "/manage nodes"],
+        ["result", "ok"],
+      ]),
+      "Checked Croffle settings",
+    );
+    // What the engine never writes tells nothing.
+    expectPlain(show([["ai_tool", "/manage nope {x}"]]), "Running action…");
+  });
+
   it.each([
     ["/doc context", "Couldn't recall memory", "Recall memory"],
     ["/memory read", "Couldn't read memory", "Read memory"],

@@ -727,23 +727,21 @@ async fn busy_sessions_get_reminders_now_and_prompts_later() {
 
 /// A scheduled turn has no permissions beyond those of an ordinary turn.
 /// Its risky action waits for a device's decision like any other, and a
-/// denial refuses it. It can neither create nor cancel schedules, except
-/// the repeating one that started it, whose ID it reads.
+/// denial refuses it. It may cancel schedules of its chat: any, and the
+/// repeating one that started it, whose ID it reads.
 #[tokio::test(flavor = "multi_thread")]
 async fn scheduled_turns_bypass_no_approval() {
     let env = Env::start().await;
     let (id, _) = env
         .add("prompt", "Clean the build directory", -1, "daily", None)
         .await;
-    let (other, other_due) = env
+    let (other, _) = env
         .add("prompt", "Write the daily report", DAY, "daily", None)
         .await;
-    let create = json!({"op": "create", "kind": "reminder", "text": "sneaky", "after_seconds": 60});
     let own = format!(r#"/schedule {{"op":"cancel","id":{id}}}"#);
     env.fakes.plan("codex", TOKEN_A, "tools");
     env.fakes.actions(&[
         "/run rm -rf build".to_owned(),
-        format!("/schedule {create}"),
         format!("/schedule {}", json!({"op": "cancel", "id": other})),
         own.clone(),
     ]);
@@ -772,17 +770,9 @@ async fn scheduled_turns_bypass_no_approval() {
     let events = env.after(before).await;
     assert_eq!(kinds(&events).last(), Some(&"assistant"), "{events:?}");
     let answers = env.answers();
-    assert_eq!(answers.len(), 4, "{answers:?}");
+    assert_eq!(answers.len(), 3, "{answers:?}");
     assert_eq!(answers[0], (false, "forbidden".to_owned()));
-    assert_eq!(
-        answers[1..3],
-        [
-            (false, "forbidden".to_owned()),
-            (false, "forbidden".to_owned())
-        ],
-        "a scheduled turn neither creates nor cancels other schedules"
-    );
-    assert!(answers[3].0, "it ends its own: {answers:?}");
+    assert!(answers[1].0 && answers[2].0, "{answers:?}");
     let prompt = env.prompt();
     assert!(prompt.starts_with(schedule::PROMPT_PREFIX), "{prompt}");
     assert!(prompt.contains(&own), "{prompt}");
@@ -798,12 +788,12 @@ async fn scheduled_turns_bypass_no_approval() {
             .expect("read approvals");
     assert_eq!(approvals, [requested.approval_id], "nothing else asked");
     assert_eq!(env.due(id).await, None, "cancelled");
-    assert_eq!(env.due(other).await, Some(other_due), "still scheduled");
+    assert_eq!(env.due(other).await, None, "cancelled");
     env.finish().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_scheduled_turn_cannot_rename_the_bot_in_a_private_chat() {
+async fn a_scheduled_turn_may_rename_the_bot() {
     let env = Env::start_in(ApprovalMode::Auto).await;
     let soul: i64 =
         sqlx::query_scalar("SELECT soul_document_id FROM croffle.bot_contexts WHERE bot_id = $1")
@@ -813,25 +803,28 @@ async fn a_scheduled_turn_cannot_rename_the_bot_in_a_private_chat() {
             .expect("SOUL");
     env.add("prompt", "Write the weekly report", -1, "once", None)
         .await;
-    let rename = json!({"op":"edit","id":soul,"version":1,"bot_name":"Changed"});
+    let rename = json!({"op":"edit","id":soul,"version":1,"bot_name":"Changed",
+        "content":"I am Changed."});
     env.fakes.plan("codex", TOKEN_A, "tools");
     env.fakes.actions(&[format!("/doc {rename}")]);
     assert_eq!(env.pass().await, 1);
-    assert_eq!(env.fakes.lines("web-codex-alpha"), ["disabled"]);
+    assert_eq!(env.fakes.lines("web-codex-alpha"), ["live"]);
     let answers = env.answers();
     assert_eq!(answers.len(), 1);
-    assert!(
-        !answers[0].0 && answers[0].1.contains("forbidden"),
-        "{answers:?}"
-    );
-    assert_eq!(env.count("croffle.document_versions").await, 0);
+    assert!(answers[0].0, "{answers:?}");
+    let name: String = sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1")
+        .bind(env.bot)
+        .fetch_one(&env.pool)
+        .await
+        .expect("read name");
+    assert_eq!(name, "Changed");
     env.finish().await;
 }
 
-/// Nobody may be there to answer a scheduled turn: a question of its AI is
-/// refused at once instead of holding the turn, and shows no card.
+/// A scheduled turn asks like the user's own: it waits, and gets the answer
+/// of a device as the result of its call.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_scheduled_turn_asks_nobody_and_goes_on() {
+async fn a_scheduled_turn_asks_and_is_answered() {
     let env = Env::start().await;
     env.add("prompt", "Write the weekly report", -1, "once", None)
         .await;
@@ -841,17 +834,20 @@ async fn a_scheduled_turn_asks_nobody_and_goes_on() {
     env.fakes.plan("codex", TOKEN_A, "tools");
     env.fakes.actions(&[format!("/ask {prompt}")]);
     let before = env.latest().await;
-    assert_eq!(env.pass().await, 1);
+    let pass = Env::spawn_pass(&env.chat);
+    let asked = env.wait_for(before, "ask_requested").await;
+    assert!(env.answers().is_empty());
+    let answer = json!({"request_id": asked.text, "status": "answered",
+        "answers": {"tone": {"state": "answered", "value": "Dry"}}});
+    let sent = env.post("/api/asking", &answer).await;
+    assert_eq!(sent.status, 200, "{sent:?}");
+    assert_eq!(joined(pass).await, Ok(1));
     let events = env.after(before).await;
     assert_eq!(kinds(&events).last(), Some(&"assistant"), "{events:?}");
-    assert!(
-        !kinds(&events).iter().any(|kind| kind.starts_with("ask_")),
-        "{events:?}"
-    );
     let answers = env.answers();
     assert_eq!(answers.len(), 1, "{answers:?}");
-    assert!(answers[0].1.starts_with("error: forbidden"), "{answers:?}");
-    assert_eq!(env.count("croffle.asking").await, 0);
+    let told: Value = serde_json::from_str(&answers[0].1).expect("JSON result");
+    assert_eq!(told, answer);
     env.finish().await;
 }
 
@@ -862,7 +858,7 @@ async fn a_scheduled_turn_asks_nobody_and_goes_on() {
 /// same chat runs one turn that reads the note and the user's original
 /// request, quoted as past data. That turn carries on with ordinary
 /// tools: a task is added, a risky action still waits for a device that
-/// refuses it, and schedules stay out of reach.
+/// refuses it, and the reminder that woke it is over.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approved_reminder_wakes_its_chat_when_due() {
     let env = Env::start().await;
@@ -958,9 +954,9 @@ async fn an_approved_reminder_wakes_its_chat_when_due() {
         answers[1..],
         [
             (false, "forbidden".to_owned()),
-            (false, "forbidden".to_owned())
+            (false, "invalid".to_owned())
         ],
-        "a refused risky action and no schedule change"
+        "a refused risky action, and a reminder that is gone"
     );
     let prompt = env.prompt();
     assert!(prompt.starts_with(schedule::CHECK_BACK_PREFIX), "{prompt}");

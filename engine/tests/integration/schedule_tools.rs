@@ -1,7 +1,7 @@
 //! `/schedule` calls of an AI turn and the devices' `POST /api/schedules`:
 //! a schedule exists only as a device approved its exact kind, text, time,
 //! zone, and rule; a denial, an ended turn, a time already past at the
-//! approval, an automatic turn, and malformed or foreign requests store
+//! approval, and malformed or foreign requests store
 //! nothing and cancel nothing. Active schedules are listed soonest first,
 //! at most 64 per chat, and leave with their approving device. A device
 //! may list and cancel them without the AI, and a cancelled one never
@@ -12,12 +12,13 @@
 //! text until a device approves its upgrade, which keeps its timing and
 //! rule and changes nothing on a denial or a race. A bot's saved approval
 //! policy decides its next creation over the fallback and releases no
-//! waiting one. A cron schedule is bound to its exact expression and zone
+//! waiting one. An automatic turn does all of it too, but only so many steps
+//! and items after the user's message. A cron schedule is bound to its exact expression and zone
 //! and starts at the first match after the approval. Nested in [`super`]
 //! for its [`Setup`].
 
 use super::*;
-use crate::support::{RawResponse, request_with_body};
+use crate::support::{RawResponse, begun, blocked, chained, request_with_body, spent};
 
 const JSON: &str = "Content-Type: application/json";
 /// Multi-line text that tries to fake a rule line of the approval.
@@ -1074,114 +1075,264 @@ async fn foreign_and_malformed_requests_change_nothing() {
     setup.harness.finish().await;
 }
 
+impl Thread {
+    /// A running turn of the main chat `depth` steps after `root`, itself
+    /// when 0, that a `cause` event started.
+    async fn automatic(setup: &Setup, cause: &str, root: i64, depth: i16) -> Self {
+        let (bot, session) = (setup.bot, setup.session);
+        let cause = appended(setup, bot, session, cause, "Check the deploy.").await;
+        let turn = appended(setup, bot, session, "ai_started", &cause.to_string()).await;
+        setup.update(turn, false, HOUR).await;
+        let root = if root == 0 { turn } else { root };
+        chained(setup.pool(), turn, root, depth).await;
+        Self { bot, session, turn }
+    }
+}
+
+/// A turn that no message started asks, creates, upgrades, and cancels as the
+/// user's does. Only what it creates counts, and only once it is created: a
+/// denied one leaves the budget as it was.
 #[tokio::test]
-async fn automatic_turns_cannot_create_or_cancel() {
+async fn automatic_turns_schedule_like_the_users() {
     let setup = Setup::start().await;
     let device = setup.device.id;
-    let (id, _) = approved(&setup, Thread::main(&setup), &reminder("kept", 600), device).await;
+    let (kept, _) = approved(&setup, Thread::main(&setup), &reminder("kept", 600), device).await;
     let plain = legacy(&setup, device, None, "reminder", "plain", 700, None).await;
+    let next = json!({"op": "create", "kind": "prompt", "text": "Look again.",
+                      "after_seconds": 600, "repeat": "daily"});
+    for (cause, created) in [("scheduled", reminder("again", 600)), ("report", next)] {
+        let automatic = Thread::automatic(&setup, cause, 0, 1).await;
+        let (task, denied) = asking(&setup, automatic, &created).await;
+        assert_eq!(setup.chat.decide(device, denied, false).await, Ok(None));
+        assert_eq!(parsed(finished(task).await), Err(Fault::Forbidden));
+        assert_eq!(begun(setup.pool(), automatic.turn).await, 0, "{cause}");
+        let (id, approval) = approved(&setup, automatic, &created, device).await;
+        assert_eq!(sponsor(&setup, id).await, Some((device, approval)));
+        assert_eq!(begun(setup.pool(), automatic.turn).await, 1, "{cause}");
+    }
 
-    // A scheduled prompt's turn may read the clock and the list only.
-    let (bot, session) = (setup.bot, setup.session);
-    let scheduled = appended(&setup, bot, session, "scheduled", "Check the deploy.").await;
-    let turn = appended(&setup, bot, session, "ai_started", &scheduled.to_string()).await;
-    setup.update(turn, false, HOUR).await;
-    let automatic = Thread {
-        turn,
-        ..Thread::main(&setup)
-    };
+    let woken_turn = Thread::automatic(&setup, "check_back", 0, 1).await;
+    let (task, approval) = asking(&setup, woken_turn, &upgrade(plain)).await;
+    assert_eq!(setup.chat.decide(device, approval, true).await, Ok(None));
+    parsed(finished(task).await).expect("upgraded");
+    assert_eq!(woken(&setup, plain).await.map(|(wake, _)| wake), Some(true));
+    assert_eq!(
+        unasked(&setup, woken_turn, &json!({"op": "cancel", "id": kept})).await,
+        Ok(json!({"id": kept, "cancelled": true}))
+    );
+    assert_eq!(
+        begun(setup.pool(), woken_turn.turn).await,
+        0,
+        "nothing new was started"
+    );
+    setup.harness.finish().await;
+}
+
+/// Four steps after the user, or once the turns of one root started 24 things,
+/// an automatic turn creates nothing more and nobody is asked. Everything else
+/// still works there, and the user's own turn has no such limit.
+#[tokio::test]
+async fn automatic_turns_create_only_within_their_chain() {
+    let setup = Setup::start().await;
+    let (device, root) = (setup.device.id, setup.turn);
+    let main = Thread::main(&setup);
+    let (kept, _) = approved(&setup, main, &reminder("kept", 600), device).await;
+    let deep = Thread::automatic(&setup, "scheduled", root, 4).await;
     let asked = approvals(&setup).await;
     let before = setup.log().await.len();
+    let limited = Err(Fault::Limited);
     assert_eq!(
-        unasked(&setup, automatic, &reminder("again", 600)).await,
-        Err(Fault::Forbidden)
-    );
-    assert_eq!(
-        unasked(&setup, automatic, &json!({"op": "cancel", "id": id})).await,
-        Err(Fault::Forbidden)
-    );
-    assert_eq!(
-        unasked(&setup, automatic, &upgrade(plain)).await,
-        Err(Fault::Forbidden)
+        unasked(&setup, deep, &reminder("deeper", 600)).await,
+        limited
     );
     assert_eq!(
         setup.log().await[before..],
-        [
-            entry("error", 0, device, "forbidden"),
-            entry("ai_tool", 0, device, "/schedule cancel"),
-            entry("error", 0, device, "forbidden"),
-            entry("error", 0, device, "forbidden"),
-        ]
+        [entry("error", 0, device, "limited")]
+    );
+    let listed = unasked(&setup, deep, &json!({"op": "list"})).await;
+    assert_eq!(ids(&listed.expect("list")), [kept]);
+
+    spent(setup.pool(), root, 23).await;
+    let last = Thread::automatic(&setup, "job_done", root, 0).await;
+    let (first, asked_first) = asking(&setup, last, &reminder("the last", 600)).await;
+    let (second, asked_second) = {
+        let task = spawn_in(&setup, last, &reminder("one more", 600));
+        (task, setup.pending(last.turn, asked_first).await)
+    };
+    // Both were asked while there was room for one.
+    for approval in [asked_first, asked_second] {
+        assert_eq!(setup.chat.decide(device, approval, true).await, Ok(None));
+    }
+    let mut outcomes = [
+        parsed(finished(first).await).map(drop),
+        parsed(finished(second).await).map(drop),
+    ];
+    outcomes.sort_by_key(Result::is_err);
+    assert_eq!(outcomes, [Ok(()), Err(Fault::Limited)]);
+    assert_eq!(begun(setup.pool(), root).await, 24);
+    assert_eq!(unasked(&setup, last, &reminder("late", 600)).await, limited);
+    assert_eq!(
+        unasked(&setup, last, &json!({"op": "cancel", "id": kept})).await,
+        Ok(json!({"id": kept, "cancelled": true}))
+    );
+    assert_eq!(approvals(&setup).await, asked + 2);
+
+    // The user writes again.
+    setup.update(root, false, HOUR).await;
+    approved(&setup, main, &reminder("fresh", 600), device).await;
+    assert_eq!(begun(setup.pool(), root).await, 24, "not counted");
+    setup.harness.finish().await;
+}
+
+/// Adds another chat of `bot`.
+async fn extra_chat(setup: &Setup, bot: i64) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO croffle.sessions (bot_id, is_primary) VALUES ($1, false) RETURNING id",
+    )
+    .bind(bot)
+    .fetch_one(setup.pool())
+    .await
+    .expect("add chat")
+}
+
+/// Runs of schedules may open chats, each with room for schedules of its own.
+/// So a bot has at most 64 that automatic turns made, in all of its chats
+/// together, also when two of them create at the same moment. Neither the
+/// user's turns nor other bots are held up by them.
+#[tokio::test]
+async fn automatic_schedules_of_a_bot_are_capped_across_its_chats() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let bot = setup.bot;
+    for _ in 0..3 {
+        let session = extra_chat(&setup, bot).await;
+        let made = Thread::running(&setup, bot, session).await;
+        chained(setup.pool(), made.turn, made.turn, 1).await;
+        sqlx::query(
+            "WITH a AS (INSERT INTO croffle.approvals \
+                 (session_id, requested_by, action, ai_turn, state, decided_by, decided_at) \
+                 SELECT $1, $2, 'fixture', $3, 'approved', $2, now() FROM generate_series(1, 21) \
+                 RETURNING id) \
+             INSERT INTO croffle.schedules \
+                 (session_id, device_id, approval_id, bot_id, kind, body, due_at, zone, \
+                  recurrence, wake) \
+             SELECT $1, $2, a.id, $4, 'prompt', 'x', now() + interval '1 day', 'UTC', 'once', \
+                    true FROM a",
+        )
+        .bind(session)
+        .bind(setup.device.id)
+        .bind(made.turn)
+        .bind(bot)
+        .execute(setup.pool())
+        .await
+        .expect("store schedules");
+    }
+    assert_eq!(schedules(&setup).await, 63);
+
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let session = extra_chat(&setup, bot).await;
+        let run = Thread::running(&setup, bot, session).await;
+        chained(setup.pool(), run.turn, run.turn, 1).await;
+        runs.push(run);
+    }
+    // Both have passed the early check when they wait for the bot.
+    let mut held = setup.pool().begin().await.expect("begin");
+    sqlx::query("SELECT 1 FROM croffle.bots WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(bot)
+        .execute(&mut *held)
+        .await
+        .expect("hold the bot");
+    let request = reminder("one more", 600);
+    let calls = [runs[0], runs[1]].map(|run| spawn_in(&setup, run, &request));
+    blocked(setup.pool(), 2).await;
+    // They hold no chat meanwhile: a turn that starts a command locks the bot
+    // and then the chat.
+    sqlx::query("SELECT 1 FROM croffle.sessions WHERE id = ANY ($1) FOR NO KEY UPDATE NOWAIT")
+        .bind([runs[0].session, runs[1].session])
+        .execute(&mut *held)
+        .await
+        .expect("the chats are free");
+    held.commit().await.expect("free the bot");
+    let mut outcomes = Vec::new();
+    for call in calls {
+        outcomes.push(parsed(finished(call).await).map(drop));
+    }
+    outcomes.sort_by_key(Result::is_err);
+    assert_eq!(outcomes, [Ok(()), Err(Fault::Limited)]);
+    assert_eq!(schedules(&setup).await, 64);
+
+    schedule(&setup, request.clone()).await.expect("the user's");
+    let other = Thread::second(&setup).await;
+    chained(setup.pool(), other.turn, other.turn, 1).await;
+    unasked(&setup, other, &request)
+        .await
+        .expect("another bot's");
+
+    // Under Manual nobody is asked for one that could not be made.
+    setup.store_approvals(bot, &["schedules"]).await;
+    let asked = approvals(&setup).await;
+    assert_eq!(
+        unasked(&setup, runs[0], &request).await,
+        Err(Fault::Limited)
     );
     assert_eq!(approvals(&setup).await, asked);
-    assert!(stored(&setup, id).await.is_some());
-    assert_eq!(woken(&setup, plain).await, Some((false, None)));
-    let listed = unasked(&setup, automatic, &json!({"op": "list"}))
-        .await
-        .expect("list");
-    assert_eq!(ids(&listed), [id, plain]);
-    let now = unasked(&setup, automatic, &json!({"op": "now"}))
-        .await
-        .expect("now");
-    assert_eq!(now["zone"], "UTC");
+    setup.harness.finish().await;
+}
 
-    // So may a reminder's check-back turn: it quotes the user, it is
-    // not the user.
-    let check_back = appended(&setup, bot, session, "check_back", "kept").await;
-    let turn = appended(&setup, bot, session, "ai_started", &check_back.to_string()).await;
+/// A guest would be gone from the chat at the due time, so it creates and
+/// upgrades nothing there. The rest works as for any turn.
+#[tokio::test]
+async fn a_guest_creates_no_schedule_but_may_do_the_rest() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let device = setup.device.id;
+    let kept = schedule(&setup, reminder("kept", 600)).await.expect("kept");
+    let plain = legacy(&setup, device, None, "reminder", "plain", 700, None).await;
+    let own = Thread::second(&setup).await;
+    let turn = appended(&setup, own.bot, setup.session, "ai_started", "").await;
     setup.update(turn, false, HOUR).await;
-    let woken_turn = Thread {
+    let guest = Thread {
+        bot: own.bot,
+        session: setup.session,
         turn,
-        ..Thread::main(&setup)
     };
-    for request in [
-        reminder("again", 600),
-        json!({"op": "cancel", "id": id}),
-        upgrade(plain),
-    ] {
+    let asked = approvals(&setup).await;
+    for request in [reminder("again", 600), upgrade(plain)] {
         assert_eq!(
-            unasked(&setup, woken_turn, &request).await,
+            unasked(&setup, guest, &request).await,
             Err(Fault::Forbidden),
             "{request}"
         );
     }
-    // Nor does an earlier turn of a schedule let this one cancel it.
-    sqlx::query("UPDATE croffle.schedules SET last_turn = $2 WHERE id = $1")
-        .bind(id)
-        .bind(automatic.turn)
-        .execute(setup.pool())
-        .await
-        .expect("link the earlier turn");
-    assert_eq!(
-        unasked(&setup, woken_turn, &json!({"op": "cancel", "id": id})).await,
-        Err(Fault::Forbidden)
-    );
     assert_eq!(approvals(&setup).await, asked);
-    assert_eq!(schedules(&setup).await, 2);
     assert_eq!(woken(&setup, plain).await, Some((false, None)));
-
-    // A turn the user started again may.
-    let user = appended(&setup, bot, session, "user", "Cancel it.").await;
-    let turn = appended(&setup, bot, session, "ai_started", &user.to_string()).await;
-    setup.update(turn, false, HOUR).await;
-    let answered = unasked(
-        &setup,
-        Thread {
-            turn,
-            ..Thread::main(&setup)
-        },
-        &json!({"op": "cancel", "id": id}),
-    )
-    .await;
-    assert_eq!(answered, Ok(json!({"id": id, "cancelled": true})));
-    assert_eq!(schedules(&setup).await, 1);
+    let listed = unasked(&setup, guest, &json!({"op": "list"})).await;
+    assert_eq!(ids(&listed.expect("list")).len(), 2);
+    unasked(&setup, guest, &json!({"op": "cancel", "id": kept["id"]}))
+        .await
+        .expect("cancelled");
+    for (action, field) in [
+        (r#"/bots {"op":"list"}"#.to_owned(), "bots"),
+        (
+            format!(
+                "/bots {}",
+                json!({"op": "send", "target": setup.bot, "text": "Done here."})
+            ),
+            "jobs",
+        ),
+        (r#"/notify {"op":"list"}"#.to_owned(), "chats"),
+        (r#"/job {"op":"list"}"#.to_owned(), "jobs"),
+    ] {
+        let call = setup.spawn_in(guest.bot, guest.session, guest.turn, &action);
+        let answer = parsed(finished(call).await).expect("allowed");
+        assert!(answer[field].is_array(), "{action}: {answer}");
+    }
     setup.harness.finish().await;
 }
 
 /// In auto mode a creation asks no one: the exact schedule is stored with
 /// an approved row bound to the requesting device, the turn, and the time
-/// of the call, and logged as an ordinary tool call. Automatic turns still
-/// neither create nor cancel.
+/// of the call, and logged as an ordinary tool call. An automatic turn does the
+/// same.
 #[tokio::test]
 async fn auto_mode_binds_schedules_to_the_requesting_device() {
     let setup = Setup::start_in(ApprovalMode::Auto).await;
@@ -1303,34 +1454,21 @@ async fn auto_mode_binds_schedules_to_the_requesting_device() {
         ("approved".to_owned(), Some(device), Some(setup.turn))
     );
 
-    // Neither a scheduled prompt's nor a reminder's check-back turn
-    // creates, cancels, or upgrades.
+    // So do a scheduled prompt's and a reminder's check-back turn.
     let plain = legacy(&setup, device, None, "reminder", "plain", 600, None).await;
-    let asked = approvals(&setup).await;
-    let scheduled = appended(&setup, bot, session, "scheduled", "Check the deploy.").await;
-    let check_back = appended(&setup, bot, session, "check_back", "물 마시기").await;
-    for cause in [scheduled, check_back] {
-        let turn = appended(&setup, bot, session, "ai_started", &cause.to_string()).await;
-        setup.update(turn, false, HOUR).await;
-        let automatic = Thread {
-            turn,
-            ..Thread::main(&setup)
-        };
-        for request in [
-            reminder("again", 600),
-            json!({"op": "cancel", "id": id}),
-            upgrade(plain),
-        ] {
-            assert_eq!(
-                unasked(&setup, automatic, &request).await,
-                Err(Fault::Forbidden),
-                "{request}"
-            );
-        }
-    }
-    assert_eq!(approvals(&setup).await, asked);
+    let scheduled = Thread::automatic(&setup, "scheduled", 0, 1).await;
+    unasked(&setup, scheduled, &json!({"op": "cancel", "id": id}))
+        .await
+        .expect("cancelled");
+    unasked(&setup, scheduled, &upgrade(plain))
+        .await
+        .expect("upgraded");
+    let check_back = Thread::automatic(&setup, "check_back", 0, 1).await;
+    unasked(&setup, check_back, &reminder("again", 600))
+        .await
+        .expect("created");
     assert_eq!(schedules(&setup).await, 3);
-    assert_eq!(woken(&setup, plain).await, Some((false, None)));
+    assert_eq!(woken(&setup, plain).await.map(|(wake, _)| wake), Some(true));
     assert!(
         setup
             .log()
@@ -1510,15 +1648,10 @@ async fn a_new_chat_for_each_run_is_shown_for_approval_and_listed() {
 }
 
 /// The chat of a channel connection or of a connected app may schedule
-/// prompts for itself but never into a private chat, which has rights those
-/// do not have.
+/// prompts like any other, also ones that open a chat for each run.
 #[tokio::test]
-async fn channel_and_connected_app_chats_get_no_private_runs() {
+async fn channel_and_connected_app_chats_schedule_new_chats_too() {
     let setup = Setup::start_in(ApprovalMode::Auto).await;
-    let request = json!({"op": "create", "kind": "prompt", "text": "Sum up the news.",
-                         "after_seconds": 3600});
-    let mut apart = request.clone();
-    apart["new_chat"] = json!(true);
     for (channel_only, connected_app) in [(true, false), (false, true)] {
         let session: i64 = sqlx::query_scalar(
             "INSERT INTO croffle.sessions (bot_id, is_primary, channel_only, connected_app) \
@@ -1531,16 +1664,12 @@ async fn channel_and_connected_app_chats_get_no_private_runs() {
         .await
         .expect("add chat");
         let thread = Thread::running(&setup, setup.bot, session).await;
-        let kept = (schedules(&setup).await, approvals(&setup).await);
-        assert_eq!(
-            unasked(&setup, thread, &apart).await,
-            Err(Fault::Forbidden),
-            "channel {channel_only}"
-        );
-        assert_eq!((schedules(&setup).await, approvals(&setup).await), kept);
-        unasked(&setup, thread, &request)
-            .await
-            .expect("in its own chat");
+        for new_chat in [true, false] {
+            let request = json!({"op": "create", "kind": "prompt", "text": "Sum up the news.",
+                                 "after_seconds": 3600, "new_chat": new_chat});
+            let created = unasked(&setup, thread, &request).await.expect("created");
+            assert_eq!(created["new_chat"], new_chat, "channel {channel_only}");
+        }
     }
     setup.harness.finish().await;
 }
@@ -1769,8 +1898,7 @@ async fn legacy_reminders_upgrade_only_as_approved() {
 /// Over the automatic fallback, a reminder waits while its bot's saved
 /// policy keeps schedules manual; a policy saved meanwhile decides the next
 /// creation of the same turn and approves nothing. The turn the reminder
-/// wakes still creates nothing and asks for its risky commands under the
-/// bot's policy.
+/// wakes follows the same policy, for a creation as for its risky commands.
 #[tokio::test]
 async fn reminders_follow_their_bots_saved_policy() {
     let setup = Setup::start_in(ApprovalMode::Auto).await;
@@ -1796,22 +1924,17 @@ async fn reminders_follow_their_bots_saved_policy() {
     assert_eq!(sponsor(&setup, stretch).await, Some((other, held)));
 
     // The turn the reminder wakes.
-    let (bot, session) = (setup.bot, setup.session);
-    let check_back = appended(&setup, bot, session, "check_back", "stretch").await;
-    let turn = appended(&setup, bot, session, "ai_started", &check_back.to_string()).await;
-    setup.update(turn, false, HOUR).await;
-    let asked = approvals(&setup).await;
-    assert_eq!(
-        unasked(&setup, Thread { turn, ..main }, &reminder("again", 600)).await,
-        Err(Fault::Forbidden)
-    );
-    assert_eq!(approvals(&setup).await, asked);
-    setup.store_approvals(bot, &["commands"]).await;
+    let back = Thread::automatic(&setup, "check_back", 0, 1).await;
+    unasked(&setup, back, &reminder("again", 600))
+        .await
+        .expect("created without asking");
+    let turn = back.turn;
+    setup.store_approvals(setup.bot, &["commands"]).await;
     let task = setup.spawn(turn, RISKY);
     let denied = setup.pending(turn, held).await;
     assert_eq!(requested(&setup, denied).await, RISKY);
     assert_eq!(setup.chat.decide(device, denied, false).await, Ok(None));
     assert_eq!(finished(task).await, Err(Fault::Forbidden));
-    assert_eq!(schedules(&setup).await, 2);
+    assert_eq!(schedules(&setup).await, 3);
     setup.harness.finish().await;
 }

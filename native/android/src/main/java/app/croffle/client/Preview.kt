@@ -140,7 +140,9 @@ internal class Notice private constructor(val id: String, private val kind: Stri
             if (kind != "answer_needed" || approval || !alert.isNull("question")) return null
         } else {
             val number = session.toLongOrNull() ?: return null
-            if (number < 0 || number.toString() != session || number == 0L && !approval) return null
+            if (number < 0 || number.toString() != session) return null
+            // What a hidden channel chat waits for is only reviewed in the app.
+            if (number == 0L && (kind != "answer_needed" || !alert.isNull("question"))) return null
         }
         if (approval && kind != "answer_needed" || scheduled && kind != "reply_finished") return null
         if (!alert.isNull("question")) {

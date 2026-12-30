@@ -333,16 +333,11 @@ async fn typing_needs_the_setting_an_automatic_grant_and_typeable_text() {
             assert_eq!(call(setup, &typing(id)).await, Err(Fault::Forbidden));
             setup.store_approvals(setup.bot, &[]).await;
             let action = format!("/secrets {}", typing(id));
-            let delegated = caused(setup, setup.session, &[setup.bot], "assignment").await[0];
-            assert_eq!(
-                finished(setup.spawn(delegated, &action)).await,
-                Err(Fault::Forbidden)
-            );
             assert!(activity(setup).await.0.is_empty());
 
-            // The first thing the node got is what a schedule may type.
-            let scheduled = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
-            let task = setup.spawn(scheduled, &action);
+            // The first thing the node got is what an automatic turn types.
+            let turn = caused(setup, setup.session, &[setup.bot], "assignment").await[0];
+            let task = setup.spawn(turn, &action);
             let (task_id, name, arguments) = link.task().await;
             assert_eq!(name, "computer");
             assert_eq!(arguments, json!({"action":{"type":"type", "text":SAVED}}));

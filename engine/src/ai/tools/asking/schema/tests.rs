@@ -80,7 +80,7 @@ fn a_prompt_is_stored_with_its_defaults() {
             &prompt["presentation"],
             &prompt["timeout_seconds"]
         ),
-        (&json!("Setup"), &json!("form"), &json!(900))
+        (&json!("Setup"), &json!("form"), &json!(3600))
     );
     assert!(prompt.get("description").is_none());
     let questions = &prompt["questions"];

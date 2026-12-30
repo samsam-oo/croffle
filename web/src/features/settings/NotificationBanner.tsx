@@ -340,10 +340,13 @@ function AlertCard({
           </Action>
         );
       default:
-        // An approval is decided where all of it can be read.
+        // An approval is decided where all of it can be read, as is what a
+        // hidden chat asks.
         return (
           <Action busy={false} onClick={openChat}>
-            {alert.approval === true ? "Review" : "Open in chat"}
+            {alert.approval === true || alert.session_id === CHANNEL_APPROVALS
+              ? "Review"
+              : "Open in chat"}
           </Action>
         );
     }

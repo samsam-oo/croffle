@@ -1,6 +1,9 @@
 # 0303 — Background commands
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 8, `start` in every chat, and its end starts a turn with
+  every tool.
 - Date: 2026-12-29
 - Deciders: project owner (details pending)
 - Owner direction, 2026-12-29: a bot can run a command in the background

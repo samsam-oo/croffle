@@ -1,14 +1,14 @@
 //! Permission and refusal cases of the `/bots` calls of an AI turn: the
 //! listed bots, the exact recipients and briefs a device approves, denied
 //! and ended approvals, revoked sponsors, malformed, self, duplicate,
-//! unknown, and over-budget requests, handoffs of other chats, and
-//! automatic turns that may neither hand work off nor cancel it, the limits
-//! within which a delegated job's turn may, and
+//! unknown, and over-budget requests, handoffs of other chats, the limits
+//! within which automatic turns and a delegated job's turn hand work on, and
 //! handoffs decided by their own category of the bot's saved approval
 //! policy. Delivery of the handed-off work is left to the handoff tests.
 //! Nested in [`super`] for its [`Setup`].
 
 use super::*;
+use crate::support::{begun, blocked, chained, spent};
 
 /// Most bytes of one brief.
 const MAX_BRIEF: usize = 2048;
@@ -704,107 +704,110 @@ async fn status_and_cancel_stay_in_their_chat() {
     setup.harness.finish().await;
 }
 
+/// A new running turn of the main chat that a `cause` event started, `depth`
+/// steps after `root`, itself when `None`.
+async fn automatic(setup: &Setup, cause: &str, root: Option<i64>, depth: i16) -> Thread {
+    let turn = caused(setup, setup.bot, setup.session, cause, "Go on.").await;
+    chained(setup.pool(), turn, root.unwrap_or(turn), depth).await;
+    Thread {
+        turn,
+        ..Thread::main(setup)
+    }
+}
+
+/// Turns that answer a schedule, a reminder, another bot, or a report ask
+/// for the same approvals as the user's, hand work off, and cancel any handoff
+/// of the chat. A denied one counts for nothing.
 #[tokio::test]
-async fn automatic_turns_neither_hand_off_nor_cancel() {
+async fn automatic_turns_hand_off_and_cancel_like_the_users() {
     let setup = Setup::start().await;
     let device = setup.device.id;
     let (alpha, _) = add_bot(&setup, "alpha").await;
     let (beta, _) = add_bot(&setup, "beta").await;
-    let kept = id(&approved(&setup, Thread::main(&setup), &send(alpha, "Kept."), device).await);
-    let (bot, session) = (setup.bot, setup.session);
-    let other = setup.other.id;
+    let request = send(alpha, "Kept.");
+    let mut kept = id(&approved(&setup, Thread::main(&setup), &request, device).await);
+    for cause in ["scheduled", "check_back", "bot_message", "report", "notice"] {
+        let turn = automatic(&setup, cause, None, 1).await;
+        let request = delegate(&[(alpha, "Nested."), (beta, "Nested.")]);
+        let (task, denied) = asking(&setup, turn, &request).await;
+        assert_eq!(setup.chat.decide(device, denied, false).await, Ok(None));
+        assert_eq!(parsed(finished(task).await), Err(Fault::Forbidden));
+        assert_eq!(begun(setup.pool(), turn.turn).await, 0, "{cause}");
 
-    // Turns that answer a schedule, a reminder, another bot, delegated
-    // work, or a report may only read.
-    for cause in [
-        "scheduled",
-        "check_back",
-        "bot_message",
-        "assignment",
-        "report",
-    ] {
-        let turn = caused(&setup, bot, session, cause, "Hand off more work.").await;
-        let automatic = Thread {
-            turn,
-            ..Thread::main(&setup)
-        };
-        let asked = approvals(&setup).await;
-        for request in [
-            send(beta, "Nested."),
-            delegate(&[(alpha, "Nested."), (beta, "Nested.")]),
-            cancel(kept),
-        ] {
-            assert_eq!(
-                unasked(&setup, automatic, &request).await,
-                Err(Fault::Forbidden),
-                "{cause}: {request}"
-            );
-        }
-        assert_eq!(approvals(&setup).await, asked, "{cause}");
-        let refusals: Vec<_> = setup.log().await.into_iter().rev().take(3).collect();
+        let delegated = id(&approved(&setup, turn, &request, device).await);
+        assert_eq!(begun(setup.pool(), turn.turn).await, 2, "{cause}");
         assert_eq!(
-            refusals,
-            [
-                entry("error", 0, device, "forbidden"),
-                entry("ai_tool", 0, device, "/bots cancel"),
-                entry("error", 0, device, "forbidden"),
-            ],
+            unasked(&setup, turn, &cancel(kept)).await,
+            Ok(json!({"id": kept, "cancelled": true})),
             "{cause}"
         );
-        assert_eq!(stored(&setup).await, (1, 1), "{cause}");
-        assert_eq!(
-            unasked(&setup, automatic, &status(kept)).await,
-            Ok(unstarted(
-                kept,
-                "send",
-                "open",
-                "pending",
-                &[(alpha, "alpha")]
-            )),
-            "{cause}"
-        );
-        let listed = unasked(&setup, automatic, &json!({"op": "list"}))
+        let sent = id(&approved(&setup, turn, &send(beta, "Nested."), device).await);
+        assert_eq!(begun(setup.pool(), turn.turn).await, 3, "{cause}");
+        unasked(&setup, turn, &cancel(delegated))
             .await
-            .expect("list");
-        assert_eq!(listed["bots"].as_array().map(Vec::len), Some(2), "{cause}");
+            .expect("its own");
+        assert_eq!(
+            begun(setup.pool(), turn.turn).await,
+            3,
+            "what was cancelled makes no room"
+        );
+        kept = sent;
     }
     assert_eq!(elsewhere(&setup).await, 0);
+    setup.harness.finish().await;
+}
 
-    // Another device's message does not make it the turn device's own.
-    let foreign = v1::Event {
-        kind: "user".to_owned(),
-        bot_id: bot,
-        session_id: session,
-        text: "Send it.".to_owned(),
-        ..v1::Event::default()
-    };
-    let foreign = setup
-        .events
-        .append(other, foreign)
-        .await
-        .expect("append message")
-        .cursor;
-    let turn = appended(&setup, bot, session, "ai_started", &foreign.to_string()).await;
-    setup.update(turn, false, HOUR).await;
-    let borrowed = Thread {
-        turn,
-        ..Thread::main(&setup)
-    };
-    assert_eq!(
-        unasked(&setup, borrowed, &cancel(kept)).await,
-        Err(Fault::Forbidden)
-    );
+/// Four steps after the user no turn hands work on, and all automatic turns of
+/// one root start 24 things together, whatever kind they are and also after a
+/// command ended. A request that does not fit whole is refused before anyone
+/// is asked. The user's own turn is not counted.
+#[tokio::test]
+async fn automatic_turns_share_the_budget_of_their_root() {
+    let setup = Setup::start().await;
+    let (device, root) = (setup.device.id, setup.turn);
+    let (alpha, alpha_chat) = add_bot(&setup, "alpha").await;
+    let (beta, _) = add_bot(&setup, "beta").await;
+    let limited = || Err(Fault::Limited);
+    let pair = delegate(&[(alpha, "Half."), (beta, "Half.")]);
 
-    // A turn the user started again may.
-    let turn = caused(&setup, bot, session, "user", "Cancel it.").await;
-    let ordinary = Thread {
-        turn,
-        ..Thread::main(&setup)
-    };
-    assert_eq!(
-        unasked(&setup, ordinary, &cancel(kept)).await,
-        Ok(json!({"id": kept, "cancelled": true}))
-    );
+    let deep = automatic(&setup, "bot_message", Some(root), 4).await;
+    let asked = approvals(&setup).await;
+    for request in [send(alpha, "Deeper."), pair.clone()] {
+        assert_eq!(unasked(&setup, deep, &request).await, limited());
+        let last = setup.log().await.pop();
+        assert_eq!(last, Some(entry("error", 0, device, "limited")));
+    }
+
+    spent(setup.pool(), root, 23).await;
+    let report = automatic(&setup, "report", Some(root), 1).await;
+    assert_eq!(unasked(&setup, report, &pair).await, limited());
+    assert_eq!(approvals(&setup).await, asked, "nobody was asked");
+    assert_eq!(begun(setup.pool(), root).await, 23);
+    let sent = id(&approved(&setup, report, &send(alpha, "The last."), device).await);
+    assert_eq!(begun(setup.pool(), root).await, 24);
+
+    // The end of a command goes on with the same root, not a new one.
+    let done = automatic(&setup, "job_done", Some(root), 0).await;
+    let asked = approvals(&setup).await;
+    let wake = json!({"op": "send", "target": alpha_chat, "text": "Up.", "wake": true});
+    let create = json!({"op": "create", "kind": "prompt", "text": "On.", "after_seconds": 60});
+    for action in [
+        call(&send(beta, "More.")),
+        format!("/notify {wake}"),
+        format!("/schedule {create}"),
+    ] {
+        let refused = setup.spawn(done.turn, &action);
+        assert_eq!(finished(refused).await, Err(Fault::Limited), "{action}");
+    }
+    assert_eq!(approvals(&setup).await, asked);
+    unasked(&setup, done, &cancel(sent)).await.expect("still");
+
+    // Another root has a budget of its own, and the user's turn none.
+    let other = automatic(&setup, "scheduled", None, 1).await;
+    approved(&setup, other, &pair, device).await;
+    setup.update(root, false, HOUR).await;
+    approved(&setup, Thread::main(&setup), &pair, device).await;
+    assert_eq!(begun(setup.pool(), root).await, 24);
     setup.harness.finish().await;
 }
 
@@ -876,9 +879,9 @@ async fn level(
     }
 }
 
-/// The turn of a delegated job may delegate again, down to the fourth level
-/// and never to a bot the work came through; it cancels only what it handed
-/// on, and sends nothing. The recipient of a `send` may do none of it.
+/// What the turn of a delegated job delegates belongs to that job, down to the
+/// fourth level and never to a bot the work came through. Its messages, and
+/// all that the recipient of a `send` hands on, are no part of the tree.
 #[tokio::test]
 async fn a_delegated_job_hands_on_within_its_chain_and_depth() {
     let setup = Setup::start_in(ApprovalMode::Auto).await;
@@ -902,35 +905,30 @@ async fn a_delegated_job_hands_on_within_its_chain_and_depth() {
         Err(Fault::Limited),
         "a fifth level"
     );
-    for request in [send(spare, "Hi."), cancel(second.handoff)] {
-        assert_eq!(
-            unasked(&setup, second.thread, &request).await,
-            Err(if request["op"] == "send" {
-                Fault::Forbidden
-            } else {
-                Fault::Invalid
-            }),
-            "{request}"
-        );
-    }
+    assert_eq!(
+        unasked(&setup, second.thread, &cancel(second.handoff)).await,
+        Err(Fault::Invalid),
+        "the handoff of another chat"
+    );
     assert_eq!(stored(&setup).await, before);
+    let message = unasked(&setup, second.thread, &send(spare, "Hi."))
+        .await
+        .expect("sent");
+    assert_eq!(place(&setup, id(&message)).await, (None, None, 1));
 
     let own = unasked(&setup, third.thread, &delegate(&[(spare, "Fourth level.")]))
         .await
         .expect("the last level");
-    let place: (i64, i64, i16) =
-        sqlx::query_as("SELECT root_id, parent_job, depth FROM croffle.handoffs WHERE id = $1")
-            .bind(id(&own))
-            .fetch_one(setup.pool())
-            .await
-            .expect("read place");
-    assert_eq!(place, (first.root, third.job, 4));
+    assert_eq!(
+        place(&setup, id(&own)).await,
+        (Some(first.root), Some(third.job), 4)
+    );
     assert_eq!(
         unasked(&setup, third.thread, &cancel(id(&own))).await,
         Ok(json!({"id": id(&own), "cancelled": true}))
     );
 
-    // What the chat's user asked for earlier is not the job's to cancel.
+    // Also what the chat's user asked for earlier.
     let turn = appended(
         &setup,
         third.thread.bot,
@@ -946,7 +944,7 @@ async fn a_delegated_job_hands_on_within_its_chain_and_depth() {
     let users = level(&setup, "delegate", users, None, "helper").await;
     assert_eq!(
         unasked(&setup, third.thread, &cancel(users.handoff)).await,
-        Err(Fault::Forbidden)
+        Ok(json!({"id": users.handoff, "cancelled": true}))
     );
 
     // Once the first delegation is cancelled, nothing is handed on below it.
@@ -958,25 +956,33 @@ async fn a_delegated_job_hands_on_within_its_chain_and_depth() {
         .fetch_all(setup.pool())
         .await
         .expect("read open handoffs");
-    assert_eq!(open, [users.handoff]);
+    assert_eq!(open, [id(&message)]);
     assert_eq!(
         unasked(&setup, third.thread, &delegate(&[(spare, "Too late.")])).await,
         Err(Fault::Conflict)
     );
 
     let message = level(&setup, "send", main, None, "reader").await;
-    for request in [
-        delegate(&[(spare, "On.")]),
-        send(spare, "On."),
-        cancel(message.handoff),
-    ] {
+    for request in [delegate(&[(main.bot, "On.")]), send(main.bot, "On.")] {
+        let own = unasked(&setup, message.thread, &request)
+            .await
+            .expect("handed on");
         assert_eq!(
-            unasked(&setup, message.thread, &request).await,
-            Err(Fault::Forbidden),
-            "{request}"
+            place(&setup, id(&own)).await,
+            (None, None, 1),
+            "a root of its own, back to the sender too: {request}"
         );
     }
     setup.harness.finish().await;
+}
+
+/// The root, the parent job, and the level of handoff `id`.
+async fn place(setup: &Setup, id: i64) -> (Option<i64>, Option<i64>, i16) {
+    sqlx::query_as("SELECT root_id, parent_job, depth FROM croffle.handoffs WHERE id = $1")
+        .bind(id)
+        .fetch_one(setup.pool())
+        .await
+        .expect("read place")
 }
 
 /// A tree takes at most 24 jobs, ended ones included, also when two of its
@@ -1026,21 +1032,7 @@ async fn jobs_of_one_tree_are_counted_across_concurrent_delegations() {
         .expect("hold the tree");
     let request = delegate(&[(alpha, "Half."), (beta, "Half.")]);
     let calls = [one, two].map(|level| spawn_in(&setup, level.thread, &request));
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity \
-             WHERE datname = current_database() AND wait_event_type = 'Lock'",
-        )
-        .fetch_one(setup.pool())
-        .await
-        .expect("read waits");
-        if waiting == 2 {
-            break;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "{waiting} wait");
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    blocked(setup.pool(), 2).await;
     held.commit().await.expect("free the tree");
     let mut outcomes = Vec::new();
     for call in calls {
@@ -1104,18 +1096,18 @@ async fn automatic_mode_queues_without_asking_and_keeps_every_boundary() {
             "{request}"
         );
     }
-    let turn = caused(&setup, setup.bot, setup.session, "report", "All done.").await;
-    let automatic = Thread { turn, ..main };
-    assert_eq!(
-        unasked(&setup, automatic, &send(alpha, "Nested.")).await,
-        Err(Fault::Forbidden)
-    );
-    assert_eq!(
-        unasked(&setup, automatic, &cancel(handoff)).await,
-        Err(Fault::Forbidden)
-    );
     assert_eq!(approvals(&setup).await, asked);
     assert_eq!(stored(&setup).await, (1, 2));
+
+    // An automatic turn asks no one either.
+    let report = automatic(&setup, "report", None, 1).await;
+    unasked(&setup, report, &send(alpha, "Nested."))
+        .await
+        .expect("sent");
+    unasked(&setup, report, &cancel(handoff))
+        .await
+        .expect("cancelled");
+    assert_eq!(stored(&setup).await, (2, 3));
 
     let kinds: Vec<String> = setup
         .log()
@@ -1144,7 +1136,7 @@ async fn automatic_mode_queues_without_asking_and_keeps_every_boundary() {
 
 /// Over the manual fallback, a bot whose saved policy keeps every category
 /// but handoffs manual queues its handoff at once; a bot without a policy
-/// still asks, and an automatic turn still neither hands off nor cancels.
+/// still asks, and an automatic turn follows the policy like any other.
 #[tokio::test]
 async fn handoffs_follow_their_own_category_of_the_bots_policy() {
     let setup = Setup::start().await;
@@ -1173,17 +1165,10 @@ async fn handoffs_follow_their_own_category_of_the_bots_policy() {
     assert_eq!(setup.chat.decide(other, denied, false).await, Ok(None));
     assert_eq!(parsed(finished(task).await), Err(Fault::Forbidden));
 
-    let turn = caused(&setup, setup.bot, setup.session, "check_back", "More.").await;
-    let automatic = Thread { turn, ..main };
-    let asked = approvals(&setup).await;
+    let back = automatic(&setup, "check_back", None, 1).await;
     for request in [send(alpha, "Nested."), cancel(kept)] {
-        assert_eq!(
-            unasked(&setup, automatic, &request).await,
-            Err(Fault::Forbidden),
-            "{request}"
-        );
+        unasked(&setup, back, &request).await.expect("not asked");
     }
-    assert_eq!(approvals(&setup).await, asked);
-    assert_eq!(stored(&setup).await, (1, 1));
+    assert_eq!(stored(&setup).await, (2, 2));
     setup.harness.finish().await;
 }

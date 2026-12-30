@@ -1,6 +1,9 @@
 # 0163 — Local accounts, friends and shared chats
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): a bot asked by a friend or in a room has its owner's croffle
+  tools.
 - Per-friend instructions in item 4 superseded by
   [0226](0226-sharing-without-private-instructions.md) (proposed).
 - Item 4 superseded in part by [0223](0223-asking-through-your-bot.md)

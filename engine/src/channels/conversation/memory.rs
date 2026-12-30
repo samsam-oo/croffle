@@ -3,10 +3,11 @@
 //!
 //! What MEMORY and USER say may be repeated to everyone in the conversation.
 //! SOUL is included only when memory sharing is permitted; its identity and
-//! instructions are trusted, never quoted. `memory_scope` names the people
-//! whose messages get the documents ([`permitted`]), and outside direct
-//! messages `memory_in_rooms` has to allow it too. No bot and no webhook ever
-//! does. Other bots' documents are never read. Whether the sender is the
+//! instructions are trusted, never quoted. `memory_scope` names the senders,
+//! people or not, whose messages get the documents, and outside direct
+//! messages `memory_in_rooms` has to allow it too ([`shared`]). An incoming
+//! webhook has no such rules, as nobody is sent its answer: it always gets
+//! them. Other bots' documents are never read. Whether the sender is the
 //! app's user or somebody else is for the AI to judge, not decided here.
 
 use serde_json::Value;
@@ -33,10 +34,10 @@ const DOCUMENTS: &str = "\
             SELECT d.content FROM croffle.documents d WHERE d.bot_id IS NULL) END";
 
 /// Adds to the object `data` of the answer to `m` what `rules`, those that
-/// apply to `m`, let it know: SOUL and MEMORY of the owner of `c` as `soul`
-/// and `memory` when memory sharing is permitted, and the USER profile as
-/// `user_profile` when enabled. Empty documents are left out. Fails as
-/// [`registry::current`] does, before reading any.
+/// apply to `m`, let it know ([`shared`]): SOUL and MEMORY of the owner of `c`
+/// as `soul` and `memory`, and the USER profile as `user_profile`. Empty
+/// documents are left out. Fails as [`registry::current`] does, before
+/// reading any.
 /// `m` is always the message being answered, not one quoted beside it.
 pub(super) async fn add(
     pool: &PgPool,
@@ -45,12 +46,8 @@ pub(super) async fn add(
     rules: &Rules,
     data: &mut Value,
 ) -> Result<(), Fault> {
-    if !(rules.memory || rules.user_profile)
-        || rules.receive_only
-        || !matches!(c.config.provider.as_str(), "discord" | "slack")
-        || policy::refusal(c, m).is_some()
-        || !permitted(c, m, rules)
-    {
+    let (memory, profile) = shared(c, m, rules);
+    if !(memory || profile) || policy::refusal(c, m).is_some() {
         return Ok(());
     }
     // `rules` may have been turned off, or the owner replaced, meanwhile.
@@ -58,8 +55,8 @@ pub(super) async fn add(
     let (soul, memory, profile): (Option<String>, Option<String>, Option<String>) =
         sqlx::query_as(DOCUMENTS)
             .bind(c.config.owner)
-            .bind(rules.memory)
-            .bind(rules.user_profile)
+            .bind(memory)
+            .bind(profile)
             .fetch_one(pool)
             .await?;
     for (key, text) in [
@@ -92,17 +89,24 @@ pub(super) async fn profile_document_id(pool: &PgPool) -> Result<Option<i64>, Fa
         .map_err(Into::into)
 }
 
-/// Whether the sender of `m`, whom `c` lets in, is one `rules` share the
-/// documents with, and where `m` was written is a place for them.
-///
-/// `selected` are those in `memory_users`, and `all` every person let in.
-/// `listed`, which rules from before the scopes have, keeps to what was
-/// allowed then: the users and rooms `c` names, whatever `all_users` and
-/// `all_rooms` let in since.
-pub(super) fn permitted(c: &Connection, m: &Incoming, rules: &Rules) -> bool {
-    if m.automated() {
-        return false;
+/// Whether the answer to `m`, whose sender `c` lets in, may use MEMORY, and
+/// whether the USER profile.
+pub(super) fn shared(c: &Connection, m: &Incoming, rules: &Rules) -> (bool, bool) {
+    if c.config.provider == "incoming" {
+        return (true, true);
     }
+    let permitted = !rules.receive_only && permitted(c, m, rules);
+    (rules.memory && permitted, rules.user_profile && permitted)
+}
+
+/// Whether the sender of `m` is one `rules` share the documents with, and
+/// where `m` was written is a place for them.
+///
+/// `selected` are those in `memory_users`, and `all` everyone let in, other
+/// bots and webhooks included. `listed`, which rules from before the scopes
+/// have, keeps to what was allowed then: the users and rooms `c` names,
+/// whatever `all_users` and `all_rooms` let in since.
+fn permitted(c: &Connection, m: &Incoming, rules: &Rules) -> bool {
     let config = &c.config;
     let placed = m.dm || rules.memory_in_rooms;
     match rules.memory_scope.as_str() {
@@ -308,24 +312,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_bot_or_webhook_gets_them() {
+    async fn the_rules_hold_for_a_bot_or_webhook_as_for_a_person() {
         let (db, mut c) = setup().await;
+        let both = json!({ "memory": "Ships on Friday.", "user_profile": "Name: Daniel." });
         c.config.all_users = true;
         c.config.rules.read_bots = true;
         c.config.rules.read_webhooks = true;
         c.config.rules.answer_bots = true;
         c.config.rules.memory_in_rooms = true;
         c.config.rules.memory_users = vec!["1".to_owned()];
-        for scope in ["listed", "selected", "all"] {
+        for (scope, other) in [
+            ("listed", json!({})),
+            ("selected", json!({})),
+            ("all", both.clone()),
+        ] {
             c.config.rules.memory_scope = scope.to_owned();
-            assert_ne!(known(&db, &c, &from("1")).await, json!({}), "{scope}");
-            for (bot, webhook) in [(true, false), (false, true)] {
-                let m = Incoming {
-                    bot,
-                    webhook,
-                    ..from("1")
-                };
-                assert_eq!(known(&db, &c, &m).await, json!({}), "{scope}");
+            for (bot, webhook) in [(false, false), (true, false), (false, true)] {
+                for (sender, expected) in [("1", &both), ("2", &other)] {
+                    let m = Incoming {
+                        bot,
+                        webhook,
+                        ..from(sender)
+                    };
+                    assert_eq!(known(&db, &c, &m).await, *expected, "{scope} {sender}");
+                }
             }
         }
         db.drop().await;
@@ -400,18 +410,18 @@ mod tests {
         db.drop().await;
     }
 
+    /// It has no rules to share them by, and nobody is sent its answer.
     #[tokio::test]
-    async fn a_webhook_gets_nothing() {
+    async fn an_incoming_webhook_always_gets_them() {
         let (db, mut c) = setup().await;
         c.config.provider = "incoming".to_owned();
-        // Not even with a user listed that no webhook can have.
-        c.config.users.push("webhook".to_owned());
+        c.config.rules = Rules::default();
         let event = Incoming {
             room: "hook".to_owned(),
             ..from("webhook")
         };
-        assert_eq!(policy::refusal(&c, &event), None);
-        assert_eq!(known(&db, &c, &event).await, json!({}));
+        let both = json!({ "memory": "Ships on Friday.", "user_profile": "Name: Daniel." });
+        assert_eq!(known(&db, &c, &event).await, both);
         db.drop().await;
     }
 }

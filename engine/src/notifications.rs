@@ -17,9 +17,10 @@
 //! `Deploy · Continue?`. Any other question has to be answered in the chat,
 //! and its body is only its own title. A pending approval is also
 //! `answer_needed`, with `approval: true` and a fixed body: the action is
-//! only shown, and only decided, in the app. One of a channel's hidden
-//! session has the `session_id` `0`, as its event has for devices, and is
-//! decided among the app's channel approvals.
+//! only shown, and only decided, in the app. An approval or question of a
+//! channel's hidden session has the `session_id` `0`, as its event has for
+//! devices, and a fixed body: it is decided or answered among the app's
+//! channel approvals.
 //!
 //! Routes, for active devices only and about the calling device alone (see
 //! [`crate::api`] for the shared body and error rules):
@@ -60,14 +61,14 @@
 //! showed images (`assistant_images`). Parts of a reply, cancelled ones,
 //! channel conversations, replies to another bot or to a notice from another
 //! chat, and work one bot delegated to
-//! another, whose outcome the delegating bot reports, send nothing. A
-//! question is an `ask_requested` event, whose text names its row
+//! another, whose outcome the delegating bot reports, send nothing.
+//!
+//! Questions and approvals are sent for any session and turn, channels and
+//! delegated work included, since only a device can answer or decide them.
+//! A question is an `ask_requested` event, whose text names its row
 //! in `croffle.asking`, for as long as that row is `pending` and before its
 //! deadline: one that was answered on any device, cancelled, or expired
-//! sends nothing more.
-//!
-//! An approval is an `approval_requested` event of any session and turn,
-//! channels and delegated work included, since only a device can decide it.
+//! sends nothing more. An approval is an `approval_requested` event.
 //! It is sent while it is `pending` and the AI turn it is bound to, if any,
 //! runs. The log is read from its end at startup, so nothing is ever sent
 //! for anything earlier.
@@ -189,22 +190,22 @@ const SWEEP: Duration = Duration::from_secs(60 * 60);
 /// Every finished reply, question and approval request after cursor `$1`
 /// (at `$1` itself, only for registrations after device `$6` and transport
 /// `$7`) and up to `$2`, for each token for gateway `$3` or
-/// subscription for VAPID key `$4`. A reply or question belongs to the latest
+/// subscription for VAPID key `$4`. A reply belongs to the latest
 /// turn its bot started before it in that chat, whose text names the event
 /// that caused the turn, unless a user's message right before it did. None
 /// tells of work between bots, nor of a report on what such work handed on.
-/// An approval counts whatever caused its turn.
+/// A question or approval counts whatever caused its turn.
 const DUE: &str = "\
     SELECT n.device_id, n.web_push, n.generation, n.push_only, e.cursor \
     FROM croffle.notifications n \
     CROSS JOIN croffle.events e \
     JOIN croffle.sessions s ON s.id = e.session_id \
-        AND (e.kind = 'approval_requested' OR NOT s.channel_only) \
+        AND (e.kind IN ('approval_requested', 'ask_requested') OR NOT s.channel_only) \
     WHERE n.scope = CASE WHEN n.web_push THEN $4::text ELSE $3::text END \
         AND e.cursor >= $1 AND (e.cursor, n.device_id, n.web_push) > ($1, $6, $7) \
         AND e.cursor <= $2 AND e.created_at_ms >= n.enabled_at_ms \
-        AND (e.kind = 'approval_requested' OR ( \
-        (e.kind = 'ask_requested' OR e.kind = 'assistant' AND (e.text ~ '\\S' OR EXISTS ( \
+        AND (e.kind IN ('approval_requested', 'ask_requested') OR ( \
+        e.kind = 'assistant' AND (e.text ~ '\\S' OR EXISTS ( \
             SELECT 1 FROM croffle.events i \
             WHERE i.session_id = e.session_id AND i.bot_id = e.bot_id \
                 AND i.kind = 'assistant_images' AND i.cursor < e.cursor AND i.cursor > ( \
@@ -213,7 +214,7 @@ const DUE: &str = "\
                         AND t.kind = 'ai_started' AND t.cursor < e.cursor \
                     ORDER BY t.cursor DESC LIMIT 1 \
                 ) \
-        ))) \
+        )) \
         AND NOT EXISTS ( \
             SELECT 1 FROM ( \
                 SELECT t.cursor, CASE WHEN t.text ~ '^[0-9]{1,18}$' THEN t.text::bigint END \

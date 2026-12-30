@@ -88,7 +88,8 @@ class PreviewTest {
         assertFalse(open("approval" to true, "session_id" to "0")!!.reply)
         assertNull(open()!!.title)
         assertEquals("0", open("session_id" to "0", "approval" to true)!!.session)
-        for (session in listOf("0", "01", "-1", "+7", "9223372036854775808", "../7", "https://example.com")) {
+        assertEquals("0", open("session_id" to "0")!!.session)
+        for (session in listOf("01", "-1", "+7", "9223372036854775808", "../7", "https://example.com")) {
             assertNull(open("session_id" to session))
         }
         assertNull(open("session_id" to 7))
@@ -97,6 +98,7 @@ class PreviewTest {
         assertNull(open("scheduled" to true))
         val question = JSONObject().put("mode", "text").put("request_id", "1".repeat(32))
         assertNull(open("approval" to true, "question" to question))
+        assertNull(open("session_id" to "0", "question" to question))
     }
 
     @Test

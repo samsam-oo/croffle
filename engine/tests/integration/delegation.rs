@@ -21,22 +21,22 @@ use super::{
 use crate::fakes::{TOKEN_A, TOKEN_B, escaped, tag};
 use crate::support::request_with_body;
 
-const RANGER_BRIEF: &str = "Count the runbooks that name no owner.";
-const RESUMED: &str = "Resumed after a restart.\n\n";
+pub(super) const RANGER_BRIEF: &str = "Count the runbooks that name no owner.";
+pub(super) const RESUMED: &str = "Resumed after a restart.\n\n";
 /// Reply of a fake that ran its tool calls, and of one on `bravo` that
 /// just answers.
 const HANDED_ON: &str = "tools done";
-const BRAVO_REPLY: &str = "Hello from bravo\n\nBye.";
+pub(super) const BRAVO_REPLY: &str = "Hello from bravo\n\nBye.";
 
 /// The bots of a line with their chats; Scout and Ranger answer on the
 /// `bravo` account, Scribe and the user's bot on `alpha`.
-struct Line {
-    scout: (i64, i64),
-    scribe: (i64, i64),
-    ranger: (i64, i64),
+pub(super) struct Line {
+    pub(super) scout: (i64, i64),
+    pub(super) scribe: (i64, i64),
+    pub(super) ranger: (i64, i64),
 }
 
-async fn line(env: &Env) -> Line {
+pub(super) async fn line(env: &Env) -> Line {
     let (scout, scribe) = crew(env).await;
     let ranger = add_bot(env, "Ranger").await;
     let bravo: i64 = sqlx::query_scalar("SELECT id FROM croffle.ai_accounts WHERE label = 'Bravo'")
@@ -51,13 +51,13 @@ async fn line(env: &Env) -> Line {
     }
 }
 
-fn delegate(target: i64, brief: &str) -> String {
+pub(super) fn delegate(target: i64, brief: &str) -> String {
     bots(&json!({"op": "delegate", "jobs": [{"target": target, "text": brief}]}))
 }
 
 /// Runs the user's request in the first bot's chat, where it calls
 /// `actions`; answers its tool answers.
-async fn asked(env: &Env, actions: &[String]) -> Vec<(bool, String)> {
+pub(super) async fn asked(env: &Env, actions: &[String]) -> Vec<(bool, String)> {
     env.fakes.plan("codex", TOKEN_A, "tools");
     env.fakes.actions(actions);
     assert_eq!(joined(env.send("Take care of it.")).await, Ok(()));
@@ -65,19 +65,19 @@ async fn asked(env: &Env, actions: &[String]) -> Vec<(bool, String)> {
 }
 
 /// The handoff that a successful `delegate` answer names.
-fn receipt(answer: &(bool, String)) -> i64 {
+pub(super) fn receipt(answer: &(bool, String)) -> i64 {
     ok_json(answer)["id"].as_i64().expect("handoff ID")
 }
 
 /// One pass of an engine that just started; answers how many turns ran.
-async fn pass(env: &Env) -> usize {
+pub(super) async fn pass(env: &Env) -> usize {
     schedule::pass(&env.engine(), &Channels::default())
         .await
         .expect("schedule pass")
 }
 
 /// One pass whose only turn, on the account of `token`, calls `actions`.
-async fn works(env: &Env, token: &str, actions: &[String]) -> Vec<(bool, String)> {
+pub(super) async fn works(env: &Env, token: &str, actions: &[String]) -> Vec<(bool, String)> {
     env.fakes.plan("codex", token, "tools");
     env.fakes.actions(actions);
     assert_eq!(pass(env).await, 1);
@@ -85,7 +85,7 @@ async fn works(env: &Env, token: &str, actions: &[String]) -> Vec<(bool, String)
 }
 
 /// One pass whose only turn, on the account of `token`, just replies.
-async fn replies(env: &Env, token: &str) {
+pub(super) async fn replies(env: &Env, token: &str) {
     env.fakes.plan("codex", token, "reply");
     assert_eq!(pass(env).await, 1);
 }
@@ -134,7 +134,7 @@ async fn cut(env: &Env, session: i64, token: &str) -> v1::Event {
 }
 
 /// Texts of the events of `kind` in `session`, oldest first.
-async fn texts(env: &Env, session: i64, kind: &str) -> Vec<String> {
+pub(super) async fn texts(env: &Env, session: i64, kind: &str) -> Vec<String> {
     events_in(env, session, 0)
         .await
         .into_iter()
@@ -144,7 +144,7 @@ async fn texts(env: &Env, session: i64, kind: &str) -> Vec<String> {
 }
 
 /// State of the job of handoff `id` for `bot`.
-async fn state(env: &Env, id: i64, bot: i64) -> String {
+pub(super) async fn state(env: &Env, id: i64, bot: i64) -> String {
     job(env, id, bot).await.0
 }
 
@@ -288,6 +288,60 @@ async fn work_that_may_have_sent_something_is_not_repeated() {
     env.finish().await;
 }
 
+/// A turn that gave another bot work or woke another chat before a restart is
+/// not started over either, or both would get it twice. A report that
+/// delegated leaves the rest to the report on that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_started_others_is_not_repeated() {
+    let env = Env::start_in(ApprovalMode::Auto).await;
+    let ((scout, scout_session), (scribe, scribe_session)) = crew(&env).await;
+    let gives = async |session: i64, token: &str, action: &str| {
+        env.fakes.plan("codex", token, "loop");
+        env.fakes.action(&escaped(action));
+        env.fakes.hold_loop();
+        let mark = env.latest().await;
+        let turn = tokio::spawn({
+            let chat = env.engine();
+            async move { schedule::pass(&chat, &Channels::default()).await }
+        });
+        wait_in(&env, session, mark, "result").await;
+        turn.abort();
+        assert!(turn.await.is_err_and(|error| error.is_cancelled()));
+        env.fakes.assert_stopped("codex", tag(token)).await;
+        env.fakes.release_loop();
+        env.fakes.plan("codex", token, "reply");
+        chat::recover(&env.pool).await.expect("recover");
+        answers_of(&env, tag(token));
+    };
+
+    let note = bots(&json!({"op": "send", "target": scribe, "text": "Hold the rollout."}));
+    let id = receipt(&asked(&env, &[delegate(scout, SCOUT_BRIEF)]).await[0]);
+    gives(scout_session, TOKEN_B, &note).await;
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    assert_eq!(pass(&env).await, 2, "Scribe's message and the report");
+    let (failed, _, _, fault) = job(&env, id, scout).await;
+    assert_eq!(
+        (failed.as_str(), fault.as_deref()),
+        ("failed", Some(chat::INTERRUPTED))
+    );
+    assert_eq!(texts(&env, scout_session, "assignment").await.len(), 1);
+    assert_eq!(texts(&env, scribe_session, "bot_message").await.len(), 1);
+
+    let id = receipt(&asked(&env, &[delegate(scout, SCOUT_BRIEF)]).await[0]);
+    replies(&env, TOKEN_B).await;
+    gives(env.session, TOKEN_A, &delegate(scribe, SCRIBE_BRIEF)).await;
+    assert_eq!(handoff(&env, id).await.0, "done");
+    replies(&env, TOKEN_A).await;
+    assert_eq!(texts(&env, scribe_session, "assignment").await.len(), 1);
+    replies(&env, TOKEN_A).await;
+    let reports = texts(&env, env.session, "report").await;
+    assert_eq!(reports.len(), 3);
+    assert!(reports[2].contains("Scribe"), "{}", reports[2]);
+    assert!(reports.iter().all(|text| !text.starts_with(RESUMED)));
+    assert_eq!(pass(&env).await, 0);
+    env.finish().await;
+}
+
 /// Logs a tool call `text` of the turn that `bot` has open in `session`.
 async fn logged(env: &Env, bot: i64, session: i64, text: &str) {
     sqlx::query(
@@ -347,8 +401,8 @@ async fn failed_and_stopped_work_is_not_repeated() {
 
 /// Work delegated through three levels comes back level by level, with one
 /// report in each chat that delegated. Each job waits meanwhile without a
-/// turn or lease, its result is the reply to the report, and that report
-/// turn hands nothing on, sees no private notes, and is no news to the user.
+/// turn or lease, its result is the reply to the report, and that report turn
+/// is no news to the user.
 #[tokio::test(flavor = "multi_thread")]
 async fn nested_work_reports_up_level_by_level() {
     let env = Env::start_in(ApprovalMode::Auto).await;
@@ -357,12 +411,6 @@ async fn nested_work_reports_up_level_by_level() {
         scribe,
         ranger,
     } = line(&env).await;
-    sqlx::query("UPDATE croffle.sessions SET notes = $2, notes_version = 1 WHERE id = $1")
-        .bind(scribe.1)
-        .bind("OSPREY")
-        .execute(&env.pool)
-        .await
-        .expect("write notes");
     let root = receipt(&asked(&env, &[delegate(scout.0, SCOUT_BRIEF)]).await[0]);
     let second = receipt(&works(&env, TOKEN_B, &[delegate(scribe.0, SCRIBE_BRIEF)]).await[0]);
     let prompt = prompt_of(&env, "bravo");
@@ -403,19 +451,10 @@ async fn nested_work_reports_up_level_by_level() {
     );
     assert_eq!(state(&env, second, scribe.0).await, "waiting");
 
-    // Scribe's report turn finishes its job, and may do nothing else.
-    let refused = works(
-        &env,
-        TOKEN_A,
-        &[
-            delegate(ranger.0, RANGER_BRIEF),
-            bots(&json!({"op": "send", "target": ranger.0, "text": "Thanks."})),
-            bots(&json!({"op": "cancel", "id": third})),
-            r#"/thread {"op":"read"}"#.to_owned(),
-        ],
-    )
-    .await;
-    assert_eq!(refused, vec![(false, "forbidden".to_owned()); 4]);
+    // Scribe's report turn finishes its job; what it reports on is over.
+    let cancel = bots(&json!({"op": "cancel", "id": third}));
+    let answers = works(&env, TOKEN_A, &[cancel]).await;
+    assert_eq!(answers, [(false, "conflict".to_owned())]);
     let prompt = prompt_of(&env, "alpha");
     let report = &texts(&env, scribe.1, "report").await[0];
     framed(&prompt, report);
@@ -473,7 +512,7 @@ async fn nested_work_reports_up_level_by_level() {
 
 /// What a job hands on under the manual policy waits for a device like any
 /// request of its bot, says whose work it belongs to, and keeps the sponsor
-/// of the job. Its target may hand it on too, but nobody sends messages.
+/// of the job. Its target may hand it on too.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_asks_for_its_own_delegation_and_keeps_the_sponsor() {
     let env = Env::start().await;
@@ -490,10 +529,7 @@ async fn a_job_asks_for_its_own_delegation_and_keeps_the_sponsor() {
     receipt(&answers[0]);
 
     env.fakes.plan("codex", TOKEN_B, "tools");
-    env.fakes.actions(&[
-        bots(&json!({"op": "send", "target": scribe, "text": "Hello."})),
-        delegate(scribe, SCRIBE_BRIEF),
-    ]);
+    env.fakes.actions(&[delegate(scribe, SCRIBE_BRIEF)]);
     let mark = env.latest().await;
     let running = Env::spawn_pass(&env.chat);
     let requested = wait_in(&env, scout_session, mark, "approval_requested").await;
@@ -519,8 +555,7 @@ async fn a_job_asks_for_its_own_delegation_and_keeps_the_sponsor() {
     assert!(matches!(decided.await, Ok(None)));
     assert_eq!(joined(running).await, Ok(1));
     let answers = answers_of(&env, "bravo");
-    assert_eq!(answers[0], (false, "forbidden".to_owned()));
-    let (_, approval, sponsor, ..) = handoff(&env, receipt(&answers[1])).await;
+    let (_, approval, sponsor, ..) = handoff(&env, receipt(&answers[0])).await;
     assert_eq!((approval, sponsor), (requested.approval_id, env.other));
     env.finish().await;
 }

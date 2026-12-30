@@ -212,29 +212,35 @@ describe("an approval", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it("from a channel shows the channel approvals over the open chat", async () => {
-    navigate("chat", "7");
-    navigate("settings", "notifications");
-    render(
-      <>
-        <aside id={CHANNEL_APPROVALS_ID} tabIndex={-1} />
-        {banner({
-          ...APPROVAL,
-          session_id: "0",
-          title: "Scout · Approval needed",
-          body: "Open Croffle to review this request.",
-        })}
-      </>,
-    );
-    expectNothingToDecide();
-    expect(
-      screen.getByRole("button", { name: /^Open channel approvals/ }),
-    ).toBeVisible();
-    await userEvent.click(button("Review"));
-    expect(location.pathname).toBe("/chats/7");
-    expect(screen.getByRole("complementary")).toHaveFocus();
-    expect(send).not.toHaveBeenCalled();
-  });
+  it.each([
+    [APPROVAL, "Approval needed"],
+    [QUESTION, "Answer needed"],
+  ])(
+    "from a channel shows the channel approvals over the open chat (%#)",
+    async (alert, label) => {
+      navigate("chat", "7");
+      navigate("settings", "notifications");
+      render(
+        <>
+          <aside id={CHANNEL_APPROVALS_ID} tabIndex={-1} />
+          {banner({
+            ...alert,
+            session_id: "0",
+            title: `Scout · ${label}`,
+            body: "Open Croffle to review this request.",
+          })}
+        </>,
+      );
+      expectNothingToDecide();
+      expect(
+        screen.getByRole("button", { name: /^Open channel approvals/ }),
+      ).toBeVisible();
+      await userEvent.click(button("Review"));
+      expect(location.pathname).toBe("/chats/7");
+      expect(screen.getByRole("complementary")).toHaveFocus();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("replying in an alert", () => {

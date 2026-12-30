@@ -1,9 +1,12 @@
 //! Retire a bot and its fixed-membership chats, never the event log.
 
+use std::time::Duration;
+
 use futures_util::TryStreamExt;
 use sqlx::{Postgres, Transaction};
+use tokio::time::{Instant, sleep};
 
-use super::{Chat, event, lifecycle, notice, schedule, tree};
+use super::{CANCEL_POLL, Chat, event, lifecycle, notice, schedule, tree};
 use crate::accounts::social;
 use crate::http::AppState;
 use crate::{Fault, events, settings};
@@ -49,6 +52,43 @@ pub(crate) async fn delete_bot(state: &AppState, device: i64, bot: i64) -> Resul
     deletion.commit(bot).await?;
     state.events.notify();
     Ok(())
+}
+
+/// Longest wait for a stopped turn to end.
+const STOP_WAIT: Duration = Duration::from_secs(15);
+
+/// [`delete_bot`] as `bot` itself asks for it in its running `turn` of
+/// `session`: stops that turn, which would keep it, and then deletes the bot.
+/// `Conflict`, with the turn going on, while the bot also works elsewhere.
+pub(crate) async fn delete_own(
+    state: &AppState,
+    device: i64,
+    bot: i64,
+    session: i64,
+    turn: i64,
+) -> Result<(), Fault> {
+    let elsewhere: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM croffle.sessions s WHERE s.id <> $2 \
+             AND (s.ai_turn IS NOT NULL OR (s.lease IS NOT NULL AND s.lease_expires >= now())) \
+             AND (s.bot_id = $1 OR $1 = ANY (s.members) OR EXISTS ( \
+                 SELECT 1 FROM croffle.events t WHERE t.bot_id = $1 \
+                     AND t.cursor = ANY (array_append(s.parallel_turns, s.ai_turn)))))",
+    )
+    .bind(bot)
+    .bind(session)
+    .fetch_one(&state.pool)
+    .await?;
+    if elsewhere {
+        return Err(Fault::Conflict);
+    }
+    state.chat.cancel(device, session, turn).await?;
+    let given_up = Instant::now() + STOP_WAIT;
+    loop {
+        match delete_bot(state, device, bot).await {
+            Err(Fault::Conflict) if Instant::now() < given_up => sleep(CANCEL_POLL).await,
+            ended => return ended,
+        }
+    }
 }
 
 /// Keep a lease from being acquired between checking for work and retiring

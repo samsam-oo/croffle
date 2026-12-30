@@ -15,7 +15,10 @@ this up in the app under Settings → Connections → Channels, or
   all-rooms connection with no blocked rooms and follows the configured
   Channels approval mode. Its scope can exceed the linked channel.
 - **Everyone the Access tab lets in now acts with the bot's full reach,** as
-  if you had written to it in the app. Approvals are Auto by default, so
+  if you had written to it in the app, and so does every other bot and webhook
+  it answers. croffle assumes that only
+  [people and services you trust](security.md#everyone-you-let-in-acts-as-you)
+  reach your bots. Approvals are Auto by default, so
   nobody is asked. See [what that means and how to narrow
   it](#what-people-can-have-the-bot-do) before you go on, also for
   connections you already have: they get this with the upgrade.
@@ -35,8 +38,9 @@ this up in the app under Settings → Connections → Channels, or
   [ADR 0148](adr/0148-upload-a-screenshot-the-ai-just-took.md),
   [ADR 0104](adr/0104-the-ai-manages-croffle-itself.md),
   [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md),
-  [ADR 0311](adr/0311-content-blocks-on-slack-and-discord.md), and
-  [ADR 0332](adr/0332-channel-send-and-limit-defaults.md)).
+  [ADR 0311](adr/0311-content-blocks-on-slack-and-discord.md),
+  [ADR 0332](adr/0332-channel-send-and-limit-defaults.md), and
+  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)).
   It has not been run against real Discord or Slack or a real webhook
   sender; the steps for their sites follow their public documentation.
 - Risks: [security.md](security.md#channel-connections). Read it before
@@ -65,7 +69,8 @@ after it, the bot can still start the answer over once with the change, where
 [**Keep up while answering**](#what-the-bot-reads-along) is on. Once it has
 tried any other app action, it does not start over.
 Channel app tools cannot bypass a memory/profile opt-out. Platform
-bots and webhooks do not get app tools.
+bots and webhooks that get an answer have the same tools, with an
+[hourly limit](#what-stays-different).
 
 The bot gets its SOUL together with its MEMORY, where [the settings allow
 that](#memory-and-profile), and follows it there as in the app. An
@@ -83,8 +88,9 @@ conversations](#what-the-bot-learns-from-discord) as it does from its chats
 in the app.
 
 If the bot needs to know something, it asks in ordinary text and you reply as
-usual. The question cards of the app
-([README](../README.md#questions-from-a-bot)) do not appear there.
+usual. A question card
+([README](../README.md#questions-from-a-bot)) does not appear there: it reaches
+you in the app under "Channel approvals", for what only you can decide.
 
 The app shows neither the messages of a channel nor the answers there
 ([details](#what-the-app-shows)).
@@ -96,17 +102,22 @@ may do when you write to it in a private direct chat in the app (proposed
 [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md), not run
 against real Discord or Slack). The app's own permissions decide, not a second
 set for channels. This needs app tools on for the connection, which they are
-at first.
+at first. Since the proposed
+[ADR 0336](adr/0336-every-turn-has-the-same-abilities.md) the same goes for
+messages of other bots and webhooks that the connection
+[answers](#when-the-bot-answers), and for [incoming webhooks](#incoming).
 
 **Everyone the [Access](#who-may-use-it) tab lets in has this reach.** With
 **Everyone** on, that includes guests, and people of other companies in shared
-Slack channels. On Auto, the default for all nine approvals, nobody is asked.
+Slack channels. On Auto, the default for all ten approvals, nobody is asked.
 Such a person can have the bot, as far as it has access:
 
 - run commands and read or write files on your nodes, and use their screens;
 - use its browser, also on websites where it is signed in, and sign in with a
   Vault login that it may use without asking;
 - use your MCP servers and app accounts, and add servers;
+- change croffle itself, such as bots, their approvals, channels, nodes and
+  accounts, while "Croffle settings" is on Auto and **Manage Croffle** is on;
 - read other channels the bot is in, and look up what you said to it in other
   private chats;
 - look up what is set up in croffle: device and node names, your chats, AI
@@ -134,7 +145,8 @@ a lock.
 | Leave the bot only its words | Turn off app tools for the connection |
 | Keep it out of other channels | Under **Access**, list only the channels it is for, or block the others. Or, on **Bots**, turn off **[Read history](#read-older-messages)**, **[Platform API](#raw-api-privilege-and-platform-scope)** and the other actions you do not want; messages croffle still [stores](#read-older-messages) from allowed channels stay readable |
 | Take away nodes, servers, accounts or logins | Take the bot off each [node](../README.md#self-hosted-nodes), MCP server, app account, and Vault item or connection |
-| Keep it from looking up or changing croffle | Turn off **Manage Croffle** for the bot |
+| Keep it from looking up or changing croffle | Turn off **Manage Croffle** for the bot. To be asked before each change, set "Croffle settings" to **Manual** |
+| Keep other bots and webhooks from starting work | Leave **Mentions by other bots** off, and give an incoming webhook a bot with few grants |
 | Keep your private chats and notes out | Turn off or narrow [Memory and profile](#memory-and-profile). Where someone does not get MEMORY or your profile, the bot cannot look in your other chats for them either |
 
 Approvals and access to nodes, servers and logins belong to the bot, so a
@@ -144,25 +156,26 @@ its own for the channel.
 ### When it waits for you
 
 On Manual, and for what always asks, the request waits on your paired devices
-under "Channel approvals", at the bottom right of croffle. Most changes to
-croffle and a question to a [friend's bot](documents.md#agent-tool-friends)
-always ask. [Looking something up](documents.md#what-runs-without-a-card) in
+under "Channel approvals", at the bottom right of croffle. Typing a password or
+token, signing in, and a question to a
+[friend's bot](documents.md#agent-tool-friends)
+always ask. A question card of the bot waits in the same place. [Looking something up](documents.md#what-runs-without-a-card) in
 croffle, such as the channel settings, does not. The bot posts one
 fixed notice in the conversation that it needs your OK there, at most once per
 answer, without saying what for.
 
 ### What stays different
 
-- **Other bots and webhooks get no tools.** They are not a person in a
-  conversation, and an alert carries text of strangers.
-- **No cards.** Questions, forms, `/images` and `/room` need the app's chat.
-  The bot asks in its reply and sends pictures [as files](#send-a-screenshot).
+- **Other bots and webhooks have an hourly limit.** Answers with tools that no
+  person started are capped at 60 per connection and hour. Otherwise two
+  services could keep each other busy forever. What is over it gets no answer.
+- **No cards in the channel.** A question card reaches only you, in the app, and
+  secure forms need the app's chat. The bot asks people in its reply.
+  `/room` belongs to group chats of the app. Pictures are posted
+  [as files](#send-a-screenshot).
 - **Signing in** works only where no form is needed: Computer use on Auto and
   exactly one login that the bot may use there without asking. Otherwise it is
   refused; ask in the app instead. Never post a password or code in a channel.
-- **Notes for one chat** (`/thread`) and notices to other chats
-  ([`/notify`](documents.md#agent-tool-notify)) belong to chats the app shows.
-  In a channel the bot uses its MEMORY.
 - **Later results are not posted by themselves.** What a schedule or another
   bot brings later does not appear in the channel. If you ask for a result
   there, such as "post the server status here every morning at 9", the bot is
@@ -314,9 +327,10 @@ Then ask it in its chat in the app:
 - "Let Research post in the team channel too."
 - "Turn the Discord connection off."
 
-1. The bot prepares the settings and asks, as a card in the chat. It asks
-   for every change, whatever its approvals say. It reads the current settings
-   without asking.
+1. The bot reads the current settings without asking and prepares the change.
+   With "Croffle settings" on Auto, the default, it then makes it at once and
+   says what changed. On Manual, and whenever a token has to be typed, it shows
+   a card in the chat.
 2. Check the card: which bot answers, **who may write to it, and where**.
 3. For a new channel, type the token into the card, for Slack both tokens.
    **Never paste a token into the chat**: the chat is stored, visible on all
@@ -331,7 +345,7 @@ be replaced. The device where you approved a new channel becomes its sponsor.
 People who write to the bot on Discord or Slack can ask for the same, if app
 tools are on there. The card then waits under
 ["Channel approvals"](#when-it-waits-for-you), and only there is a token typed,
-never in the channel. Events of webhooks and other bots cannot start any of
+never in the channel. Webhooks and other bots that it answers can start all of
 this.
 
 The request itself is `/manage` with the operation `change_channels`. Its
@@ -366,8 +380,7 @@ at most 100 answers in any 60 minutes, add `"rate": 100, "rate_minutes": 60`;
   `save` takes the whole configuration. The create path and AI setup must send
   the 12 explicit base defaults in [ADR 0129](adr/0129-open-memory-and-full-context-by-default.md);
   omitted engine fields still default closed. The app-tools switch permits
-  normal bot tools for allowed humans, subject to grants and approvals; it
-  grants nothing to bots or webhooks. If you do not want particular defaults,
+  normal bot tools for everyone it answers, subject to grants and approvals. If you do not want particular defaults,
   say so when you ask, or turn them off after creating the connection.
 
 `patch` changes a saved channel and keeps everything it does not name, the
@@ -419,8 +432,8 @@ not run against real Discord or Slack).
    on in the same answer, without another message from you (proposed [ADR 0142](adr/0142-the-ai-continues-after-an-mcp-sign-in.md)).
    If the sign-in fails or is cancelled, ask the bot again.
 
-Step 3 is skipped by default. Set "MCP setup" to Manual to review additions.
-Choosing Auto under [Approval mode](security.md#approval-mode)
+Step 3 is skipped by default. Set "MCP setup" and "Croffle settings" to Manual
+to review additions. Choosing Auto under [Approval mode](security.md#approval-mode)
 skips it too and sets "MCP tools" to Auto.
 **On Auto, everyone who may use the bot there can add a server without asking
 you**, not only you, also a server of their own, and choose which of your bots
@@ -433,10 +446,11 @@ account, check whether it still fits. Signing in is never skipped.
   does not need one and does not get the link.
 - Anything else that the bot can [do with croffle](documents.md#agent-tool-manage)
   can be asked for in the channel too, such as a server on your computer, or
-  editing or removing one. What asks in the app also asks here, in the same
-  place as in step 3.
+  editing or removing one. These follow "Croffle settings". What asks in the app
+  also asks here, in the same place as in step 3.
 - Whoever may use the bot there can cause such requests. Approve only what you
-  expect, set "MCP setup" on Manual where others can write to the bot, or
+  expect, set "MCP setup" and "Croffle settings" on Manual where others can write
+  to the bot, or
   turn "Manage Croffle" off.
 
 ## Set up the connection
@@ -790,7 +804,7 @@ bot's own conversations:
   its `…:history` scope, with an [exception for group direct message
   access](#when-something-does-not-work).
 - What other people wrote is not checked, and it is never an instruction for
-  the bot. Bots and webhooks that write to it cannot start a lookup.
+  the bot.
 
 croffle does not copy the older messages into its own record of the channel
 and logs neither the question nor the result of a lookup. What the bot tells
@@ -869,8 +883,8 @@ looks at who asks.
 everyone the bot answers can ask for it unless you narrow this. Check who can
 read the channel and what the notes say; you can ask the bot in the app.
 
-- Memory and profile are not used for other bots or webhooks. They do not get
-  app tools either.
+- For other bots and webhooks that the bot answers the same settings decide:
+  **Everyone** includes them, a list only the IDs in it.
 - While it answers a person in Discord or Slack, the bot may note in its own
   MEMORY what will matter later, whether or not somebody asked it to. Someone
   may also ask it to change its SOUL (including its name/identity) through
@@ -1261,7 +1275,7 @@ output where the tool supports it). `edit`, `delete`, `pin`, `unpin`, and
 may be lower than croffle's upload cap. No content or file bytes are written to
 logs or shared chat events.
 
-When the bot answers a person's message in a channel, typed actions without a
+When the bot answers a message in a channel, typed actions without a
 `channel` are bound to that channel and thread. With a `channel` they run as in
 the app, with the bot's permissions, on any channel the connection allows,
 never in a direct message. File sources and file contents remain
@@ -1376,9 +1390,16 @@ by which croffle bot.
 ### Incoming
 
 Another service sends an event, and the owner bot works on it once,
-without knowing about earlier events. **You cannot see the result at
-present:** the engine stores it, but sends it nowhere, and the app shows
-no channel events. Each event still uses the bot's AI account.
+without knowing about earlier events. **The bot has all its tools and approvals
+for this** ([proposed](adr/0336-every-turn-has-the-same-abilities.md)), as if you
+had asked it: it can post the outcome to a channel, start work or change files.
+**Its own reply is not shown:** the engine stores it, but sends it nowhere, and
+the app shows no channel events. So write in the instructions where the result
+should go. Each event uses the bot's AI account.
+
+**An event can carry text of strangers,** such as an issue title. A hidden
+instruction in it can try to use the bot's tools. Use a bot of its own with few
+grants, or one on Manual.
 
 1. Choose **Add channel**, then **Incoming webhook**, a name, and the
    answering bot. The app makes up a **Signing secret**; copy it now, since
@@ -1395,8 +1416,8 @@ no channel events. Each event still uses the bot's AI account.
 
 **Limit**, on the **Setup** tab, is how many events it accepts: **No limit** at
 first, or **Limited** to a number of messages, up to 1000, in a number of
-minutes, up to 1440. Without a limit, the sender alone decides how much of your
-AI account the events use.
+minutes, up to 1440. Whatever you choose, at most 60 events per webhook and hour
+are worked on.
 
 A sender other than GitHub has to make this request:
 
@@ -1484,8 +1505,8 @@ use a connection; to set one up or change it, the AI uses
 | | `send` | `payload` (at most 64 KiB) | send |
 
 - For an action on a channel, `connection_id` is needed when several
-  connections fit; without it the answer is then `conflict`. In an answer to a
-  person in Discord or Slack, leaving it out means the connection of the
+  connections fit; without it the answer is then `conflict`. In an answer
+  in Discord or Slack, leaving it out means the connection of the
   question, if the action is for that platform.
 - `channel` is always the channel itself, also for a message in one of its
   threads. A `reply` whose `thread` is its own `message` starts a thread.
@@ -1515,7 +1536,7 @@ use a connection; to set one up or change it, the AI uses
   channel. The one for setting up a connection, an MCP server or anything else
   in croffle is `manage`, in the app and in a channel. Every bot can read it,
   but only one with the permission "Manage Croffle" can act on it.
-- An answer to a person in Discord or Slack with app tools reads these guides
+- An answer in Discord or Slack with app tools reads these guides
   only when it needs them; the description of its tool names them (proposed
   [ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md)).
   Answers without app tools cannot read them.

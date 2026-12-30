@@ -18,7 +18,8 @@
 //! under the same access, and only where `read_bots` or `read_webhooks` is
 //! on. It is background: nothing in it is a trigger but, with `answer_bots`,
 //! a mention that is not itself a reply to this bot, and never one by
-//! another connected bot, so that no two bots keep answering each other. It
+//! another connected bot, so that no two bots keep answering each other. Its
+//! answer may do what one to a person may ([`super::conversation`]). It
 //! neither takes nor extends a hold. An edit only corrects what is known of
 //! its message and is never answered.
 //!
@@ -102,8 +103,8 @@ pub(crate) struct Rules {
     pub(crate) live_updates: bool,
     /// Answer a bot or webhook that is read and mentions this bot.
     pub(crate) answer_bots: bool,
-    /// Let the AI read older messages of the conversation it answers a
-    /// person in from the platform, also ones from before the connection.
+    /// Let the AI read older messages of the conversation it answers in from
+    /// the platform, also ones from before the connection.
     /// Without `context` it reads none. Discord and Slack only; another
     /// owner turns it off. What a bot reads on its own is up to
     /// [`Grant::history`](registry::Grant::history).
@@ -112,7 +113,7 @@ pub(crate) struct Rules {
     /// and Slack only; these tools still obey their own approval and scope.
     pub(crate) app_tools: bool,
     /// Let the AI read the owner's MEMORY notes for an automatic answer to
-    /// a person of `memory_scope`. The answer may disclose them to everyone
+    /// a sender of `memory_scope`. The answer may disclose them to everyone
     /// in the conversation. Discord and Slack only.
     pub(crate) memory: bool,
     /// The same for the USER notes, which all bots share.

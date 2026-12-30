@@ -1,12 +1,13 @@
-//! `/room call <bot id> [<bot id>...]` or `/room call all`: a member of a
-//! group chat that alone answers the user's message brings other members in
-//! to answer it too, without writing a mention.
+//! `/room call <bot id> [<bot id>...]` or `/room call all`: a bot that alone
+//! answers the user's message in a group chat, or alone takes an automatic
+//! turn there, brings other members in to answer it too, without writing a
+//! mention.
 //!
 //! A call takes no brief and starts nothing by itself. It is checked at
 //! once and kept in the running turn's [`Calls`]; only when the turn's reply
 //! is stored does [`Chat`](crate::chat::Chat) start one turn of each called
-//! member, which reads the user's message and that reply. Another call of
-//! the same turn adds members.
+//! member, which reads the same message or prompt and that reply. Another
+//! call of the same turn adds members.
 //!
 //! An accepted call is logged as an `ai_tool` event `/room call` with the ID
 //! of each bot it names, `all` resolved, and a `result` `ok`. A refused one
@@ -25,12 +26,13 @@ use crate::chat::room;
 
 /// How the agent's `croffle` tool uses `/room`.
 pub(super) const HELP: &str = "/room call <bot id> [<bot id>...], or /room call all for everyone \
-else, brings other participants of this group chat in to answer the user's message too, once \
-each, right after your finished reply; it is plain words, not JSON. It takes no brief: they see \
-the user's message and your whole reply. Another call in the same turn adds participants. It \
-answers {\"called\":[{\"bot_id\":n,\"name\":s}]}, everyone called in this turn so far, and \
+else, brings other participants of this group chat in to answer the same message, or in a turn \
+Croffle started its note, too, once each, right after your finished reply; it is plain words, not \
+JSON. It takes no brief: they see that message or note and your whole reply. Another call in the \
+same turn adds participants. It answers {\"called\":[{\"bot_id\":n,\"name\":s}]}, everyone called \
+in this turn so far, and \
 \"refused\":\"<reason>\" beside it when this call added nobody. It works only in a group chat, in \
-a turn where you alone answer the user's message.";
+a turn that you alone answer.";
 
 const LOGGED: &str = "/room call";
 
@@ -110,8 +112,8 @@ fn check<'a>(
     let Some(calls) = context.calls else {
         return Err((
             Fault::Forbidden,
-            "Only a participant that alone answers the user's message may call others, and in \
-             this turn you do not. Answer for yourself."
+            "Only a bot that alone answers a message may call others, and in this turn you do \
+             not. Answer for yourself."
                 .to_owned(),
         ));
     };

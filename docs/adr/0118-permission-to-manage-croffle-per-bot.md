@@ -1,6 +1,8 @@
 # 0118 — Managing croffle is a permission of each bot
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 4, the permission counts in every turn, whatever started it.
 - Default in items 2–3 superseded by [0252](0252-bot-access-defaults.md)
   (proposed): on without a saved permission.
 - Item 1 amended by [0274](0274-read-the-bot-list-without-a-card.md)

@@ -270,6 +270,8 @@ function Facts({
     page,
     continued,
     purpose,
+    change,
+    request,
   } = detail;
   const memory = scope === undefined ? undefined : scopeName(scope);
   const programs = programsOf(detail);
@@ -315,6 +317,18 @@ function Facts({
         <Fact label="Programs">
           <span className="font-mono">
             <PlainText text={programs} strict />
+          </span>
+        </Fact>
+      )}
+      {change === undefined ? null : (
+        <Fact label="Change">
+          <PlainText text={change} strict />
+        </Fact>
+      )}
+      {request === undefined ? null : (
+        <Fact label="Request">
+          <span className="font-mono whitespace-pre-wrap">
+            <PlainText text={request} strict />
           </span>
         </Fact>
       )}
@@ -367,7 +381,7 @@ interface CallProps {
 /**
  * An action the AI ran during its turn without needing approval: one quiet
  * line that says what it is doing or did, and to what: a file, or the
- * service, tool, page, memory, or site the engine logs with it. Of a shell
+ * service, tool, page, memory, site, or changed setting the engine logs with it. Of a shell
  * command that is what the AI says it is for, else the programs the engine
  * recognized in it. It opens only when there is more to read: those facts and
  * how long it took, the file or message it was given, with hidden characters

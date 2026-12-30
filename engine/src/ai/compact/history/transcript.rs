@@ -14,7 +14,9 @@ pub(super) const TAIL: usize = 6;
 const EARLIER: usize = 32;
 
 /// Newest first, including within an exchange: the reply, any accepted
-/// corrections in reverse order, then the original question.
+/// corrections in reverse order, then what the turn answered: the user's
+/// question, or the event that started an automatic turn, whose role never
+/// claims to be the user's words.
 #[derive(sqlx::FromRow)]
 pub(super) struct Message {
     pub turn: i64,
@@ -57,7 +59,8 @@ pub(super) async fn imports(
 
 /// Limit *turns* before collecting their potentially large replies. The
 /// first ending must belong to this start, even if another turn succeeded
-/// later. A queued question is named by cursor, not by its place in the log.
+/// later. A queued question is named by cursor, not by its place in the log,
+/// and so is whatever started an automatic turn.
 /// An accepted steer can itself have been queued before the turn started.
 ///
 /// A single reply can reach 4 MiB. Read only its final parts: two adjacent
@@ -65,25 +68,23 @@ pub(super) async fn imports(
 /// more than even a 64 KiB prompt. Bound corrections per turn by their
 /// combined size, newest first. Images and files are counts, never bytes,
 /// names or uploads. [`load`] adds the start of a message that one answers.
-/// On a checkpoint, also sample the first request since the last one if
-/// it would fall outside the bounded page. Use the same eligibility test in
+/// On a checkpoint, also sample the user's first request since the last one
+/// if it would fall outside the bounded page. Use the same eligibility test in
 /// both index directions; don't materialize the whole chat to find its start.
-const TRANSCRIPT: &str = concat!(
-    r#"
+const TRANSCRIPT: &str = r#"
 WITH eligible AS NOT MATERIALIZED (
     SELECT c.turn_id AS turn, t.bot_id, t.actor_id, u.cursor AS question,
-           u.text AS request, u.image_count, u.file_count, u.reply_to, a.cursor AS answer, a.text AS reply
+           CASE u.kind WHEN 'user' THEN 'user' ELSE 'automatic' END AS opener, u.text AS request,
+           u.image_count, u.file_count, u.reply_to, a.cursor AS answer, a.text AS reply
     FROM croffle.ai_context_turns c
     JOIN croffle.sessions s ON s.id = c.session_id
     JOIN croffle.events t ON t.cursor = c.turn_id AND t.session_id = s.id
         AND t.bot_id = s.bot_id AND t.kind = 'ai_started'
-    JOIN LATERAL (
-        SELECT e.cursor, e.text, e.image_count, e.file_count, e.reply_to FROM croffle.events e
-        WHERE e.session_id = s.id AND e.bot_id = t.bot_id AND e.actor_id = t.actor_id
-          AND e.kind = 'user' AND e.cursor < t.cursor
-          AND (t.text = '' OR t.text = e.cursor::text)
-        ORDER BY e.cursor DESC LIMIT 1
-    ) u ON true
+    JOIN croffle.events u ON u.session_id = s.id AND u.cursor = CASE WHEN t.text = '' THEN (
+            SELECT max(e.cursor) FROM croffle.events e
+            WHERE e.session_id = s.id AND e.bot_id = t.bot_id AND e.actor_id = t.actor_id
+              AND e.kind = 'user' AND e.cursor < t.cursor)
+        ELSE t.text::bigint END
     JOIN LATERAL (
         SELECT e.kind, e.cursor, e.text FROM croffle.events e
         WHERE e.session_id = s.id AND e.bot_id = t.bot_id AND e.cursor > t.cursor
@@ -92,15 +93,12 @@ WITH eligible AS NOT MATERIALIZED (
     ) a ON a.kind = 'assistant'
     WHERE c.session_id = $1 AND c.account_id = $2 AND c.turn_id > $3
       AND ($4::bigint IS NULL OR s.bot_id = $4)
-      AND "#,
-    private_chat!(scope),
-    r#"
 ), pairs AS (
     SELECT * FROM eligible ORDER BY turn DESC LIMIT $5 OFFSET $6
 )
 SELECT p.turn, m.position AS event, m.role, m.text, m.images, m.files, m.reply_to FROM pairs p
 CROSS JOIN LATERAL (
-    SELECT p.question AS position, 'user' AS role, p.request AS text, p.image_count::bigint AS images,
+    SELECT p.question AS position, p.opener AS role, p.request AS text, p.image_count::bigint AS images,
            p.file_count::bigint AS files, p.reply_to
     UNION ALL
     SELECT steer.cursor, 'steered', steer.text, steer.image_count::bigint, steer.file_count::bigint,
@@ -131,11 +129,10 @@ CROSS JOIN LATERAL (
 ) m
 UNION ALL
 (SELECT turn, question, 'opening_user', request, image_count::bigint, file_count::bigint, reply_to
- FROM eligible WHERE $4 IS NULL AND turn < (SELECT min(turn) FROM pairs)
+ FROM eligible WHERE $4 IS NULL AND opener = 'user' AND turn < (SELECT min(turn) FROM pairs)
  ORDER BY turn LIMIT 1)
 ORDER BY turn DESC, event DESC
-"#
-);
+"#;
 
 pub(super) async fn load(
     pool: &PgPool,

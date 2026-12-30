@@ -4,6 +4,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value, json};
 
+use super::sources::Source;
 use super::{PlatformDestination, answering, holds};
 use crate::ai::tools::{self, Context, Focus};
 use crate::auth::Auth;
@@ -29,6 +30,13 @@ const OPS: &[&str] = &[
     "info",
     "api",
 ];
+
+/// A request of an automatic reply, for the place of the reply.
+struct Bound<'a> {
+    destination: &'a PlatformDestination,
+    /// What an `upload` posts instead of the `files` of its request.
+    pictures: Vec<Source>,
+}
 
 fn parse(body: Value) -> Result<Map<String, Value>, Fault> {
     match body {
@@ -195,10 +203,10 @@ async fn execute_bound(
     verb: &str,
     op: &str,
     body: Value,
-    destination: Option<&PlatformDestination>,
+    bound: Option<Bound<'_>>,
 ) -> Result<Value, Fault> {
     let mut approval = None;
-    let result = execute_inner(context, focus, verb, op, body, destination, &mut approval).await;
+    let result = execute_inner(context, focus, verb, op, body, bound, &mut approval).await;
     tools::record(
         context,
         approval.map_or(context.device, |allowed| allowed.device),
@@ -215,9 +223,12 @@ async fn execute_inner(
     verb: &str,
     op: &str,
     body: Value,
-    destination: Option<&PlatformDestination>,
+    bound: Option<Bound<'_>>,
     approval_slot: &mut Option<tools::Allowed>,
 ) -> Result<Value, Fault> {
+    let (destination, pictures) = bound.map_or((None, Vec::new()), |bound| {
+        (Some(bound.destination), bound.pictures)
+    });
     if op == "permissions" {
         let mut map = parse(body)?;
         if map
@@ -267,22 +278,24 @@ async fn execute_inner(
         return Err(Fault::Forbidden);
     }
     let (files, reviews) = if op == "upload" {
-        let values = map
-            .get("files")
-            .and_then(Value::as_array)
-            .filter(|v| (1..=10).contains(&v.len()))
-            .ok_or(Fault::Invalid)?;
-        let mut files = Vec::with_capacity(values.len());
-        let mut reviews = Vec::with_capacity(values.len());
-        for value in values {
-            let source: super::sources::Source =
-                serde_json::from_value(value.clone()).map_err(|_| Fault::Invalid)?;
-            if !c.config.permits(context.bot, source.permission()) {
-                return Err(Fault::Forbidden);
-            }
-            reviews.push(source.review()?);
-            files.push(source);
+        let files = if pictures.is_empty() {
+            map.get("files")
+                .and_then(Value::as_array)
+                .filter(|v| (1..=10).contains(&v.len()))
+                .ok_or(Fault::Invalid)?
+                .iter()
+                .map(|value| serde_json::from_value(value.clone()).map_err(|_| Fault::Invalid))
+                .collect::<Result<Vec<Source>, _>>()?
+        } else {
+            pictures
+        };
+        if files
+            .iter()
+            .any(|source| !c.config.permits(context.bot, source.permission()))
+        {
+            return Err(Fault::Forbidden);
         }
+        let reviews: Vec<Value> = files.iter().map(Source::review).collect::<Result<_, _>>()?;
         (Some(files), Some(reviews))
     } else {
         (None, None)
@@ -316,7 +329,7 @@ async fn execute_inner(
         let auth = Auth::new(context.pool.clone());
         let action = if op == "api" {
             format!(
-                "{verb} api {provider}: this uses the full bot-token scope, including non-channel reads and account/workspace data. Allowed humans can request admin or moderator actions, and raw API calls can perform equivalent tasks. Review method/path: {review}"
+                "{verb} api {provider}: this uses the full bot-token scope, including non-channel reads and account/workspace data. Whoever the connection answers can request admin or moderator actions, and raw API calls can perform equivalent tasks. Review method/path: {review}"
             )
         } else {
             format!("{verb} {review}")
@@ -485,37 +498,12 @@ pub(super) async fn platform_action(
     map.remove("thread");
     map.remove("message");
     map.remove("connection_id");
-    let provider = if verb == "/discord" {
-        "discord"
-    } else {
-        "slack"
+    let provider = verb.trim_start_matches('/');
+    let bound = Bound {
+        destination,
+        pictures: Vec::new(),
     };
-    let operation = op_from(provider, &op, &map, Some(destination))?;
-    let id = &destination.connection_id;
-    let c = registry::list(context.pool)
-        .await?
-        .into_iter()
-        .find(|c| &c.id == id)
-        .ok_or(Fault::Forbidden)?;
-    registry::current(context.pool, &c).await?;
-    if c.config.provider != provider
-        || !c.config.permits(
-            context.bot,
-            &crate::channels::platform::permission(provider, &operation)?,
-        )
-    {
-        return Err(Fault::Forbidden);
-    }
-    tools::logged(context, &format!("{verb} {op}")).await?;
-    let value = execute_bound(
-        context,
-        focus,
-        verb,
-        &op,
-        Value::Object(map),
-        Some(destination),
-    )
-    .await?;
+    let value = answer(context, focus, provider, &op, map, bound).await?;
     if op == "read_file" {
         let text = value.to_string();
         if let Some(image) = image_output(&text) {
@@ -523,4 +511,60 @@ pub(super) async fn platform_action(
         }
     }
     Ok(Some(tools::answer(value)?.into()))
+}
+
+/// Posts `pictures` at `destination` as one `upload` under `caption`, with
+/// the permissions and approvals of any other.
+pub(super) async fn show(
+    context: &Context<'_>,
+    focus: &Focus,
+    pictures: Vec<Source>,
+    caption: String,
+    destination: &PlatformDestination,
+) -> Result<(), Fault> {
+    let caption = Map::from_iter([("text".to_owned(), caption.into())]);
+    let bound = Bound {
+        destination,
+        pictures,
+    };
+    answer(
+        context,
+        focus,
+        &destination.provider,
+        "upload",
+        caption,
+        bound,
+    )
+    .await
+    .map(drop)
+}
+
+/// Runs `op` of `provider` at the destination of `bound`, once the connection
+/// there still permits it, and logs it.
+async fn answer(
+    context: &Context<'_>,
+    focus: &Focus,
+    provider: &str,
+    op: &str,
+    map: Map<String, Value>,
+    bound: Bound<'_>,
+) -> Result<Value, Fault> {
+    let operation = op_from(provider, op, &map, Some(bound.destination))?;
+    let id = &bound.destination.connection_id;
+    let c = registry::list(context.pool)
+        .await?
+        .into_iter()
+        .find(|c| &c.id == id)
+        .ok_or(Fault::Forbidden)?;
+    registry::current(context.pool, &c).await?;
+    if c.config.provider != provider
+        || !c
+            .config
+            .permits(context.bot, &platform::permission(provider, &operation)?)
+    {
+        return Err(Fault::Forbidden);
+    }
+    let verb = format!("/{provider}");
+    tools::logged(context, &format!("{verb} {op}")).await?;
+    execute_bound(context, focus, &verb, op, Value::Object(map), Some(bound)).await
 }

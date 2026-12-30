@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
 import type { Engine } from "../connection";
+import type { Item as InboxItem } from "../inbox/api";
 import { openChannelApprovals } from "../shell/navigation";
+import type { AskRequest, Question } from "./asking/types";
+import type { AskingView } from "./asking/useAsking";
 import { ChannelApprovals } from "./ChannelApprovals";
 import { useLocalAction } from "./manageLocal";
 
@@ -16,6 +19,35 @@ const SERVER = {
   url: "https://tracker.example.com/mcp",
   bot_ids: [2],
 };
+
+/** The questions still open, as the page holds them. */
+function asked(...requests: readonly AskRequest[]): AskingView {
+  return {
+    requests,
+    missed: new Set(),
+    reload: vi.fn(() => Promise.resolve()),
+    submit: vi.fn(() => Promise.resolve()),
+  };
+}
+
+function question(
+  id: string,
+  title: string,
+  session: string,
+  changes: Partial<Question> = {},
+): AskRequest {
+  return {
+    request_id: id.repeat(32),
+    session_id: session,
+    bot_id: "2",
+    turn: "20",
+    expires_at_ms: Date.now() + 60 * 60_000,
+    prompt: {
+      title,
+      questions: [{ id: "q", type: "text", title, ...changes }],
+    },
+  };
+}
 
 type Answer = readonly [status: number, body: unknown];
 
@@ -66,10 +98,13 @@ function hold(
 /** Shows the request for `op`, and answers how to log its approval. */
 function showRequest(op: string, approvalId: bigint) {
   const requested = logged("approval_requested", approvalId, me, op);
-  const view = render(<ChannelApprovals engine={engineWith([requested])} />);
+  const view = render(
+    <ChannelApprovals asking={asked()} engine={engineWith([requested])} />,
+  );
   return () => {
     view.rerender(
       <ChannelApprovals
+        asking={asked()}
         engine={engineWith([
           requested,
           logged("approval_approved", approvalId),
@@ -199,7 +234,7 @@ describe("ChannelApprovals", () => {
       }),
     ]);
     const user = userEvent.setup();
-    render(<ChannelApprovals engine={engine} />);
+    render(<ChannelApprovals asking={asked()} engine={engine} />);
 
     const panel = screen.getByRole("complementary", {
       name: "Channel approvals",
@@ -230,12 +265,16 @@ describe("ChannelApprovals", () => {
     );
     const requested = logged("approval_requested", 41n);
     const user = userEvent.setup();
-    const view = render(<ChannelApprovals engine={engineWith([requested])} />);
+    const view = render(
+      <ChannelApprovals asking={asked()} engine={engineWith([requested])} />,
+    );
     await approveSignIn(user);
 
     // The decision is logged before the engine answers with the link.
     const decided = [requested, logged("approval_approved", 41n)];
-    view.rerender(<ChannelApprovals engine={engineWith(decided)} />);
+    view.rerender(
+      <ChannelApprovals asking={asked()} engine={engineWith(decided)} />,
+    );
     expect(panel()).toBeInTheDocument();
     expect(close()).toBeNull();
     await act(async () => {
@@ -267,10 +306,13 @@ describe("ChannelApprovals", () => {
     askToSignIn(() => Promise.resolve([503, { error: "unavailable" }]));
     const requested = logged("approval_requested", 42n);
     const user = userEvent.setup();
-    const view = render(<ChannelApprovals engine={engineWith([requested])} />);
+    const view = render(
+      <ChannelApprovals asking={asked()} engine={engineWith([requested])} />,
+    );
     await approveSignIn(user);
     view.rerender(
       <ChannelApprovals
+        asking={asked()}
         engine={engineWith([requested, logged("approval_approved", 42n)])}
       />,
     );
@@ -361,15 +403,102 @@ describe("ChannelApprovals", () => {
       askToSignIn(() => Promise.reject(new Error("never approved here")));
       const requested = logged("approval_requested", 43n);
       const view = render(
-        <ChannelApprovals engine={engineWith([requested])} />,
+        <ChannelApprovals asking={asked()} engine={engineWith([requested])} />,
       );
       await screen.findByRole("heading", { name: "Sign in to Tracker?" });
       view.rerender(
         <ChannelApprovals
+          asking={asked()}
           engine={engineWith([requested, logged(kind, 43n, 4n)])}
         />,
       );
       expect(panel()).toBeNull();
     },
   );
+
+  const scout = { id: 2, name: "Scout", sessionId: 10n };
+  const online = () => ({ ...engineWith([]), bots: [scout] });
+
+  it("shows and answers a hidden channel's question, not one of a chat", async () => {
+    const mine = question("a", "Which city?", "0");
+    const asking = asked(mine, question("b", "Which color?", "44"));
+    const user = userEvent.setup();
+    render(<ChannelApprovals engine={online()} asking={asking} />);
+    act(openChannelApprovals);
+    expect(panel()).toHaveFocus();
+    expect(panel()).toHaveTextContent("Scout asks");
+    expect(panel()).not.toHaveTextContent("Which color?");
+    await user.type(screen.getByRole("textbox"), "Seoul");
+    await user.click(screen.getByRole("button", { name: "Send answer" }));
+    expect(asking.submit).toHaveBeenCalledExactlyOnceWith({
+      request_id: mine.request_id,
+      status: "answered",
+      answers: { q: { state: "answered", value: "Seoul" } },
+    });
+  });
+
+  it("keeps what was entered while offline and behind Settings", async () => {
+    const asking = asked(question("a", "Which city?", "0"));
+    const user = userEvent.setup();
+    const offline: Engine = { ...online(), status: "offline" };
+    const view = render(<ChannelApprovals engine={offline} asking={asking} />);
+    await user.type(screen.getByRole("textbox"), "Seoul");
+    await user.click(screen.getByRole("button", { name: "Send answer" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not connected");
+    expect(asking.submit).not.toHaveBeenCalled();
+    view.rerender(<ChannelApprovals engine={offline} asking={asking} inbox />);
+    expect(panel()).toBeNull();
+    view.rerender(<ChannelApprovals engine={offline} asking={asking} />);
+    expect(screen.getByRole("textbox")).toHaveValue("Seoul");
+  });
+
+  it("opens only the question chosen in the Inbox, until it is closed", () => {
+    const first = question("a", "Which city?", "0");
+    const opened: Pick<InboxItem, "kind" | "target"> = {
+      kind: "question",
+      target: first.request_id,
+    };
+    const shown = (asking: AskingView) => (
+      <ChannelApprovals
+        engine={online()}
+        asking={asking}
+        inbox
+        opened={opened}
+      />
+    );
+    const other = question("b", "Which color?", "0");
+    const view = render(shown(asked(first, other)));
+    const dialog = screen.getByRole("dialog", { name: "Channel approvals" });
+    expect(screen.getByRole("article")).toHaveFocus();
+    expect(dialog).toHaveTextContent("Which city?");
+    expect(dialog).not.toHaveTextContent("Which color?");
+    view.rerender(shown(asked(other)));
+    expect(dialog).toHaveTextContent(
+      "This question is no longer waiting for an answer.",
+    );
+  });
+
+  it("shows the bot's browser in its own chat for a step only the user can do", async () => {
+    window.history.replaceState(null, "", "/chats/7");
+    const step = question("a", "Solve the CAPTCHA", "0", {
+      type: "single_select",
+      take_control: true,
+      options: [
+        { id: "done", label: "Done" },
+        { id: "skip", label: "Skip" },
+      ],
+    });
+    render(<ChannelApprovals engine={online()} asking={asked(step)} />);
+    await userEvent.click(screen.getByRole("button", { name: "Open browser" }));
+    expect(window.location.pathname).toBe("/chats/10/browser/default");
+  });
+
+  it("offers to load a question that the log tells of again", async () => {
+    const asking = { ...asked(), missed: new Set([0n]) };
+    render(<ChannelApprovals engine={online()} asking={asking} />);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Retry loading the question" }),
+    );
+    expect(asking.reload).toHaveBeenCalledOnce();
+  });
 });

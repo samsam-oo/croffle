@@ -1,7 +1,10 @@
 # 0199 — Provider web search and source reading
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 1, web search in every turn of a chat or channel.
 - Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): also in Discord and Slack answers.
+- Amended in part by [0335](0335-same-tools-and-prompt-for-every-run-of-a-session.md) (proposed): also in automatic turns of the user's own chats.
 - Date: 2026-12-27
 - Deciders: project owner (details pending)
 - Superseded in part by

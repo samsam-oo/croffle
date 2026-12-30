@@ -68,16 +68,17 @@ pub(super) async fn retire(
         .execute(&mut **tx)
         .await?
         .rows_affected();
-    handoff::retire(tx, sessions).await?;
+    handoff::retire(tx, bot, sessions).await?;
 
     // The next pass of `super::job` stops these on their nodes, which needs
     // neither the chat nor the grant that go away here.
     sqlx::query(
         "UPDATE croffle.background_commands SET settled = true, output = NULL, \
              reason = CASE WHEN ended_at IS NULL THEN coalesce(reason, 'access') ELSE reason END \
-         WHERE session_id = ANY($1)",
+         WHERE session_id = ANY($1) OR bot_id = $2",
     )
     .bind(sessions)
+    .bind(bot)
     .execute(&mut **tx)
     .await?;
 

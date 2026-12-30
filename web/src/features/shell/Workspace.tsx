@@ -2568,12 +2568,9 @@ export function Workspace({
       </PaneColumns>
       <ChannelApprovals
         engine={engine}
+        asking={asking}
         inbox={inInbox || inboxRail || settingsTab}
-        target={
-          !settingsTab && inInbox && destination?.kind === "approval"
-            ? destination.target
-            : null
-        }
+        opened={!settingsTab && inInbox ? destination : null}
       />
     </div>
   );

@@ -1,6 +1,8 @@
 # 0269 — One-call sign-in and no automation flag
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 5, `login` in every turn.
 - Amended in part by [0279](0279-channel-messages-with-the-apps-permissions.md) (proposed): also in Discord and Slack, without a form.
 - Date: 2026-12-29
 - Deciders: project owner (details pending review)

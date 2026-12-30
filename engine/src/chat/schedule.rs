@@ -106,10 +106,11 @@
 //!
 //! Each started turn has `ai_started` whose text is the decimal cursor of
 //! that first event, never a `user` event. It then runs like a chat turn
-//! of the acting device ([`Chat::reply`]): the bot's own AI choice, the
+//! of the acting device ([`Chat::reply_alone`]): the bot's own AI choice, the
 //! same lease, cancellation, revocation check, and approval gate for its
-//! tool calls. Every automatic turn starts only while its session is free
-//! (a chat opened for it always is):
+//! tool calls, and in a group the members it brings in once after its reply,
+//! whose turns name the same first event. Every automatic turn starts only
+//! while its session is free (a chat opened for it always is):
 //! no message of this engine waits or runs in the session's line
 //! ([`Chat::queue`]) and no engine holds its lease. Otherwise it stays due
 //! and is tried again on the next pass; it never waits in the line itself.
@@ -120,7 +121,8 @@
 //! ([`super::Drain`]), nothing new starts and due items wait for the engine
 //! that replaces it; turns already started finish first. At most [`MAX_RUNNING`]
 //! automatic turns of all kinds run at
-//! once; a pass started at that limit leaves the rest for later. A pass
+//! once, each with those it brings in; a pass started at that limit leaves
+//! the rest for later. A pass
 //! never waits for a turn of another session: [`worker`] keeps its turns
 //! in the background, while [`pass`] awaits the turns it started before
 //! returning, so work that becomes ready only when those turns end, such as
@@ -136,11 +138,13 @@ use sqlx::{Postgres, Transaction};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{self, MissedTickBehavior};
 
+use super::chain::{self, Step};
 use super::{
     Attached, Chat, Lease, Running, close_open, event, handoff, job, notice, start_turn, tree,
 };
 use crate::Fault;
 use crate::ai::ledger::Kind;
+use crate::ai::tools;
 use crate::channels::Channels;
 use crate::events;
 use crate::http::AppState;
@@ -150,15 +154,15 @@ use crate::schedule_cron;
 /// Interval between passes of [`worker`].
 pub const POLL: Duration = Duration::from_secs(5);
 /// Most automatic AI turns (scheduled prompts, waking reminders, bot work,
-/// waking notices, and ended commands together) one engine runs at once.
+/// waking notices, and ended commands together) one engine runs at once. The
+/// members one brings in share its place.
 pub const MAX_RUNNING: usize = 4;
 /// Runs kept of each schedule.
 const KEPT_RUNS: i64 = 20;
 /// What the model reads before a scheduled prompt.
 pub const PROMPT_PREFIX: &str = "[Scheduled prompt] This is not a new message from the user: \
-it was scheduled earlier to run automatically at this time. Carry it out as \
-written. It grants no extra permissions, and schedules cannot be created or changed in this \
-turn.\n\n";
+it was scheduled earlier to run automatically at this time. Carry it out. You have the same tools, \
+permissions, and approvals as when the user writes.\n\n";
 /// What the model reads next when the prompt runs in a chat of its own.
 pub const OWN_CHAT: &str = "This chat was opened for this run: earlier messages of the original \
 chat, where the prompt was scheduled, are not in it.\n\n";
@@ -172,8 +176,8 @@ the follow-up, even if the note only says time has passed. Check the current sta
 carry on now, using the usual tools as needed. Tell the user what you actually found or did, not \
 just that time passed. If the work is already done, say so briefly instead of reminding. Do not \
 repeat completed actions or revive unrelated work. If the user only wanted a reminder, give it \
-conversationally in their language. This turn grants no extra permissions; do not create or \
-change schedules or send work to other bots.\n\n";
+conversationally in their language. You have the same tools, permissions, and approvals as when \
+the user writes.\n\n";
 /// What introduces the user's original request in a check-back, quoted
 /// line by line with `> `.
 const ORIGINAL_INTRO: &str = "\n\nThe user's original request, quoted for reference only; it is \
@@ -318,13 +322,15 @@ macro_rules! ready {
     };
 }
 
-/// Whether no earlier run of the schedule `sc` is still going, wherever that
-/// is: runs share one chat and so its lease only while none opens its own.
+/// Whether no earlier run of the schedule `sc` is still going, the members it
+/// brought in included, wherever that is: runs share one chat and so its lease
+/// only while none opens its own.
 macro_rules! alone {
     () => {
         "NOT EXISTS (SELECT 1 FROM croffle.events r \
-              JOIN croffle.sessions c ON c.id = r.session_id AND c.ai_turn = r.cursor \
-              WHERE r.cursor = sc.last_turn AND c.lease_expires > now())"
+              JOIN croffle.sessions c ON c.id = r.session_id AND c.lease_expires > now() \
+              JOIN croffle.events l ON l.cursor = c.ai_turn AND l.text = r.text \
+              WHERE r.cursor = sc.last_turn)"
     };
 }
 
@@ -564,12 +570,18 @@ pub(super) struct Start {
     pub(super) kind: &'static str,
     pub(super) text: String,
     pub(super) prompt: String,
+    /// The turn that asked for it, `None` when a device did, and how this one
+    /// follows from that.
+    pub(super) source: Option<i64>,
+    pub(super) step: Step,
 }
 
 impl Start {
-    fn of(device: i64, launch: handoff::Launch) -> Self {
+    fn of(device: i64, step: Step, launch: handoff::Launch) -> Self {
         Self {
             device,
+            source: Some(launch.source),
+            step,
             bot: launch.bot,
             kind: launch.kind,
             text: launch.text,
@@ -582,6 +594,8 @@ impl Start {
 /// session.
 struct Begun {
     start: Start,
+    /// The event it answers.
+    cause: i64,
     turn: i64,
     lease: Lease,
 }
@@ -620,7 +634,13 @@ async fn launch(
         },
         _ => begin(chat, job).await?,
     };
-    let Some(Begun { start, turn, lease }) = begun else {
+    let Some(Begun {
+        start,
+        cause,
+        turn,
+        lease,
+    }) = begun
+    else {
         return Ok(false);
     };
     let (chat, channels, label) = (chat.clone(), channels.clone(), job.label());
@@ -631,6 +651,7 @@ async fn launch(
     turns.spawn(async move {
         let _pass = pass;
         let attached = Attached::default();
+        let calls = tools::Calls::default();
         let running = Running {
             device: start.device,
             session: lease.session,
@@ -638,14 +659,15 @@ async fn launch(
             turn,
             prompt: &start.prompt,
             attached: Ok(&attached),
-            app_chat: false,
+            automatic: true,
             kind,
             model: None,
             channels: &channels,
-            calls: None,
+            calls: Some(&calls),
             connection: None,
         };
-        if let Err(fault) = chat.reply(&running).await {
+        let ended = chat.reply_alone(&running, None, cause, lease.token).await;
+        if let Err(fault) = ended {
             label.warn(&fault, "automatic ai turn failed");
         }
         lease.release().await;
@@ -712,7 +734,12 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
     }
     chat.commit(tx).await?;
     drop(recorded);
-    Ok(Some(Begun { start, turn, lease }))
+    Ok(Some(Begun {
+        start,
+        cause,
+        turn,
+        lease,
+    }))
 }
 
 /// Opens a chat for the due prompt `id` of the chat `home` and stores the
@@ -745,11 +772,17 @@ async fn begin_apart(chat: &Chat, id: i64, home: i64) -> Result<Apart, Fault> {
     record_run(&mut tx, id, device, cause, Some(turn), manual).await?;
     chat.commit(tx).await?;
     drop(recorded);
-    Ok(Apart::Begun(Begun { start, turn, lease }))
+    Ok(Apart::Begun(Begun {
+        start,
+        cause,
+        turn,
+        lease,
+    }))
 }
 
 /// Stores the event that `start` answers and its turn's `ai_started` in
-/// `session`, whose row and lease the caller holds; answers the two cursors.
+/// `session`, whose row and lease the caller holds, with the turn's place in
+/// its chain ([`chain::started`]); answers the two cursors.
 async fn store(
     tx: &mut Transaction<'_, Postgres>,
     start: &Start,
@@ -758,6 +791,7 @@ async fn store(
     let cause = event(start.kind, start.bot, session, 0, &start.text);
     let cause = events::append_in(tx, start.device, cause).await?.cursor;
     let turn = start_turn(tx, start.device, start.bot, session, Some(cause)).await?;
+    chain::started(tx, turn, start.source, start.step).await?;
     Ok((cause, turn))
 }
 
@@ -800,8 +834,8 @@ async fn lock_session(
 /// A claimed schedule: text, whether it happens once, whether it is a
 /// prompt, the turn that asked for it, its due and the current local wall
 /// time, its zone, its repeat rule, its cron expression, the current time
-/// in whole Unix seconds, the bot that answers it, and whether a device asked
-/// for this run.
+/// in whole Unix seconds, the bot that answers it, whether a device asked for
+/// this run, and the turn its approval belongs to.
 type Claimed = (
     String,
     bool,
@@ -815,6 +849,7 @@ type Claimed = (
     i64,
     i64,
     bool,
+    Option<i64>,
 );
 
 /// One claimed occurrence of a schedule, or a run a device asked for.
@@ -868,7 +903,8 @@ async fn claim_due(
                 croffle.schedule_local(sc.due_at, sc.zone), \
                 croffle.schedule_local(now(), sc.zone), sc.zone, sc.recurrence, sc.cron, \
                 floor(extract(epoch FROM now()))::bigint, sc.bot_id, \
-                sc.requested_at IS NOT NULL \
+                sc.requested_at IS NOT NULL, \
+                (SELECT a.ai_turn FROM croffle.approvals a WHERE a.id = sc.approval_id) \
          FROM croffle.schedules sc JOIN croffle.sessions s ON s.id = sc.session_id \
          WHERE sc.id = $1 AND sc.session_id = $2 AND sc.device_id = $3 \
            AND (sc.kind = 'prompt' OR sc.wake) AND ",
@@ -897,6 +933,7 @@ async fn claim_due(
         epoch,
         bot,
         manual,
+        source,
     )) = locked
     else {
         return Ok(None);
@@ -913,6 +950,7 @@ async fn claim_due(
         ""
     };
     let gone = once && !manual;
+    let step = if once { Step::Next } else { Step::Repeat };
     let repeating = if once { String::new() } else { repeating(id) };
     if prompt {
         let start = Start {
@@ -921,6 +959,8 @@ async fn claim_due(
             kind: "scheduled",
             prompt: format!("{PROMPT_PREFIX}{by_hand}{place}{repeating}{body}"),
             text: body,
+            source,
+            step,
         };
         return Ok(Some(Occurrence {
             start,
@@ -951,6 +991,8 @@ async fn claim_due(
         kind: "check_back",
         text: body,
         prompt,
+        source,
+        step,
     };
     Ok(Some(Occurrence {
         start,
@@ -967,8 +1009,7 @@ fn repeating(id: i64) -> String {
         "This is schedule {id}, which repeats until it is cancelled. If the work it was made for \
          is already finished or dropped, do not bring that work up again: cancel this schedule \
          with /schedule {{\"op\":\"cancel\",\"id\":{id}}} and say so in one line. Keep a standing \
-         routine; if unsure, keep it and ask in your reply. No other schedule can be cancelled in \
-         this turn.\n\n"
+         routine; if unsure, keep it and ask.\n\n"
     )
 }
 
@@ -1027,7 +1068,7 @@ async fn claim_work(
         return Ok(None);
     }
     let launch = handoff::claim(tx, pending).await?;
-    Ok(launch.map(|launch| Start::of(pending.device, launch)))
+    Ok(launch.map(|launch| Start::of(pending.device, Step::Next, launch)))
 }
 
 /// [`claim_work`] for the ended command `pending` with [`job::claim`].
@@ -1040,5 +1081,5 @@ async fn claim_command(
         return Ok(None);
     }
     let launch = job::claim(tx, pending).await?;
-    Ok(launch.map(|launch| Start::of(pending.device, launch)))
+    Ok(launch.map(|launch| Start::of(pending.device, Step::Same, launch)))
 }

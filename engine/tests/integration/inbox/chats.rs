@@ -57,6 +57,25 @@ async fn approval(
     .expect("request an approval")
 }
 
+/// Stores the open card `id` of `turn` and its event.
+async fn ask(h: &Harness, d: &Device, (session, bot): (i64, i64), turn: i64, id: &str) {
+    sqlx::query(
+        "INSERT INTO croffle.asking \
+            (request_id, session_id, bot_id, turn, requested_by, title, prompt, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, 'Color', $6, now() + interval '5 minutes')",
+    )
+    .bind(id)
+    .bind(session)
+    .bind(bot)
+    .bind(turn)
+    .bind(d.number)
+    .bind(r#"{"questions":[{"title":"Which private color?"}]}"#)
+    .execute(&h.pool)
+    .await
+    .expect("question");
+    event(h, d, session, bot, "ask_requested", id).await;
+}
+
 #[tokio::test]
 async fn only_the_latest_visible_outcome_per_chat_and_schedule_is_previewed() {
     let h = Harness::start().await;
@@ -239,6 +258,29 @@ async fn a_question_is_addressable_until_answered_and_a_stop_invalidates_the_pol
     h.finish().await;
 }
 
+/// Work for another bot shows nothing here but what waits for the user.
+#[tokio::test]
+async fn a_question_of_any_turn_is_listed() {
+    let h = Harness::start().await;
+    let d = Device::owner(&h).await;
+    let (session, bot) = create_chat(&d, "Scout").await;
+    for (index, cause) in ["assignment", "bot_message", "notice", "scheduled"]
+        .into_iter()
+        .enumerate()
+    {
+        let cause = event(&h, &d, session, bot, cause, "internal").await;
+        let start = event(&h, &d, session, bot, "ai_started", &cause.to_string()).await;
+        running(&h, session, start).await;
+        let id = index.to_string().repeat(32);
+        ask(&h, &d, (session, bot), start, &id).await;
+        let question = only(&d.read(INBOX).await);
+        assert_eq!(question["target"], id);
+        assert_eq!(question["body"], "Which private color?");
+        assert_eq!(question["session"], session.to_string());
+    }
+    h.finish().await;
+}
+
 #[tokio::test]
 async fn upgrade_retires_the_picker_but_keeps_the_account_grants_and_history() {
     let db = TestDb::create().await;
@@ -326,7 +368,7 @@ async fn upgrade_retires_the_picker_but_keeps_the_account_grants_and_history() {
 }
 
 #[tokio::test]
-async fn a_channel_can_surface_only_its_pending_approval_without_its_name_or_action() {
+async fn a_channel_can_surface_only_what_waits_without_its_name_or_words() {
     let h = Harness::start().await;
     let d = Device::owner(&h).await;
     let (_, bot) = create_chat(&d, "Scout").await;
@@ -353,6 +395,27 @@ async fn a_channel_can_surface_only_its_pending_approval_without_its_name_or_act
         assert_eq!(card[field], Value::Null);
     }
     assert!(!response.body.contains("private"));
+
+    let id = "c".repeat(32);
+    ask(&h, &d, (session, bot), start, &id).await;
+    let response = d.read(INBOX).await;
+    let feed: Value = serde_json::from_str(&response.body).expect("feed");
+    let question = entry(&feed, "question");
+    assert_eq!(question["target"], id);
+    assert_eq!(question["session"], "0");
+    assert_eq!(question["pending"], true);
+    assert_eq!(question["body"], "Answer the question.");
+    for field in ["sender", "chat", "action"] {
+        assert_eq!(question[field], Value::Null);
+    }
+    assert!(!response.body.contains("private"));
+    // Once answered there is nothing left to open.
+    sqlx::query("UPDATE croffle.asking SET status = 'answered', closed_at = now()")
+        .execute(&h.pool)
+        .await
+        .expect("answer");
+    let response = d.read(INBOX).await;
+    assert_eq!(only(&response)["kind"], "approval");
     sqlx::query(
         "UPDATE croffle.sessions SET lease_expires = now() - interval '1 minute' WHERE id = $1",
     )

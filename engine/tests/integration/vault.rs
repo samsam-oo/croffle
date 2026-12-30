@@ -40,6 +40,17 @@ const TOKEN: &str = "test-only-provider-token";
 const REFERENCE: &str = "op://example-vault/example-login/example-password";
 const BWS_REFERENCE: &str = "00000000-0000-4000-8000-000000000001";
 const DEVICE_KEYS: &str = "dls_test-only_fixture";
+/// What starts a turn besides the user's message in the app.
+const AUTOMATIC: [&str; 8] = [
+    "scheduled",
+    "check_back",
+    "assignment",
+    "bot_message",
+    "report",
+    "notice",
+    "job_done",
+    "channel",
+];
 const PRIVATE: [&str; 8] = [
     ONCE,
     SAVED,
@@ -689,17 +700,6 @@ async fn stale_edits_and_provider_retargeting_fail_closed() {
             let found = other_search().await;
             assert_eq!(found["items"][0]["id"], current["id"]);
             assert_eq!(found["items"][0]["approval"], "auto");
-            let scheduled = async |prompt: &Value| {
-                finished(setup.spawn_in(other, session, turn, &format!("/secrets {prompt}"))).await
-            };
-            let mut prompt = item_request(&current["id"]);
-            prompt["fields"][0]["target"] = json!("different");
-            assert_eq!(scheduled(&prompt).await, Err(Fault::Forbidden));
-            setup.store_approvals(other, &["computer"]).await;
-            assert_eq!(
-                scheduled(&item_request(&current["id"])).await,
-                Err(Fault::Forbidden)
-            );
 
             let mut expire = json!({"op":"save_item", "epoch":0, "item":current, "values":{}});
             expire["item"]["expires_at"] = json!(1);

@@ -260,9 +260,9 @@ async fn a_reader_that_keeps_failing_leaves_the_form_usable() {
 }
 
 #[tokio::test]
-async fn an_invalid_or_scheduled_proposal_is_refused_before_any_lookup() {
+async fn an_invalid_proposal_is_refused_before_any_lookup() {
     isolated(
-        "catalog::logins::other_logins::proposed_account::an_invalid_or_scheduled_proposal_is_refused_before_any_lookup",
+        "catalog::logins::other_logins::proposed_account::an_invalid_proposal_is_refused_before_any_lookup",
         async |setup| {
             let service = setup.browser.serve();
             let (_, mut link, _) = reader(setup, &[setup.bot]).await;
@@ -289,9 +289,6 @@ async fn an_invalid_or_scheduled_proposal_is_refused_before_any_lookup() {
                 setup.execute(&format!("/secrets {pinned}")).await,
                 Err(Fault::Invalid)
             );
-            let turn = caused(setup, setup.session, &[setup.bot], "scheduled").await[0];
-            let scheduled = setup.spawn(turn, &format!("/secrets {}", proposing()));
-            assert_eq!(finished(scheduled).await, Err(Fault::Forbidden));
             assert_eq!(device(setup, REQUESTS, None).await["requests"], json!([]));
             assert!(flow::uses(setup).await.is_empty());
             idle(&service, &mut link).await;

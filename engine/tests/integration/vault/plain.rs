@@ -150,17 +150,14 @@ async fn reading_needs_an_automatic_grant_for_this_bot_and_site() {
             let denied = activity(setup).await;
             assert_eq!(denied, vec![("denied".to_owned(), false, false); 7]);
 
-            // The same turns as for a search, a channel answer included.
+            // Any turn may, in a channel's conversation too.
             assert_eq!(setup.execute(&reading(SITE, &id)).await, Ok(email()));
             let answer = Answer::start(setup).await;
             assert_eq!(answer.run(&reading(SITE, &id)).await, Ok(email()));
-            for (cause, expected) in [
-                ("assignment", Err(Fault::Forbidden)),
-                ("scheduled", Ok(email())),
-            ] {
+            for cause in ["assignment", "scheduled"] {
                 let turn = caused(setup, setup.session, &[setup.bot], cause).await[0];
                 let call = setup.spawn(turn, &reading(SITE, &id));
-                assert_eq!(finished(call).await, expected, "{cause}");
+                assert_eq!(finished(call).await, Ok(email()), "{cause}");
             }
 
             device(setup, VAULT, Some(&json!({"op":"lock"}))).await;

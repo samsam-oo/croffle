@@ -42,9 +42,8 @@ pub(crate) struct Stream {
     /// The block on the message the user's message answers, put before
     /// `files` (`crate::chat::quote`); empty for none.
     pub reply: Arc<str>,
-    /// Only for a paired user's own app chat: the fallback when the bot
-    /// has no stored approvals. Only these turns may also return pictures.
-    pub app_fallback: Option<ApprovalMode>,
+    /// The mode of a bot without stored approvals.
+    pub approvals: ApprovalMode,
     /// What started the turn, for the usage records.
     pub kind: Kind,
     /// Cursor of the turn's `ai_started`, if it is one of a chat.

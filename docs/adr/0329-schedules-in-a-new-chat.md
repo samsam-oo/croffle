@@ -1,6 +1,9 @@
 # 0329 — Schedules in a new chat
 
 - Status: proposed
+- Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
+  (proposed): item 8, `new_chat` in the chats of channels and connected apps
+  too.
 - Date: 2026-12-30
 - Deciders: project owner
 - Owner direction in chat, 2026-12-30 (summarized from Korean): when
