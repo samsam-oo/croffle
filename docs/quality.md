@@ -39,9 +39,36 @@ Exceptions (suppressions, skipped tests, relaxed settings) need a written
 reason, a narrow scope, an owner, and a removal condition, and must be
 approved by the project owner.
 
+## Which checks a change needs
+
+Accepted ([ADR 0388](adr/0388-run-only-the-checks-a-change-needs.md),
+owner decision 2026-12-31; the examples are drafted):
+
+- **During development**, a change runs only the checks it needs: the type
+  check of what it touches (`cargo check`, `pnpm --dir web run typecheck`),
+  format and lint where its files changed, and the tests that exercise the
+  changed behavior, for example one engine test binary
+  (`cargo test -p croffle-engine --test chats`), one crate's unit tests, or
+  the web tests of the changed module. Run each with the commands in the
+  [gate table](#gate-commands).
+- **Shared code** includes its dependents. A database migration runs every
+  engine test binary (`cargo test -p croffle-engine`), since each test
+  starts from a template built from all migrations. A protobuf or wire type
+  change runs both sides: `cargo test -p croffle-proto`, the engine and node
+  tests that use the changed messages, and the web type check and wire
+  tests.
+- **When deploying**, the full suite runs: `pnpm quality` and the full
+  `cargo test`. CI is unchanged and still runs `pnpm quality` (see **CI**
+  below).
+- Docs-only changes need no code gates (see [Reporting rule](#reporting-rule)).
+
+Nothing here relaxes a gate: no check is faked, skipped, or suppressed, and
+only checks that actually ran are reported.
+
 ## Gate commands
 
-Run every gate from the repository root:
+The runner runs every gate from the repository root. Run it when deploying
+(see [Which checks a change needs](#which-checks-a-change-needs)):
 
 ```sh
 pnpm quality    # runs bash scripts/quality.sh
@@ -730,7 +757,9 @@ prints a summary of the gates that passed. Gates, in order:
   is read-only `contents`, it uses no secrets, and it publishes nothing;
   the bundles stay as artifacts for 14 days. It has never run.
 
-Individual gates for one area can be run with the commands in the table.
+Individual gates for one area can be run with the commands in the table;
+during development, run those a change needs
+([Which checks a change needs](#which-checks-a-change-needs)).
 The design-system lint and its rule tests also run on their own:
 
 ```sh
@@ -1989,7 +2018,9 @@ real-provider verification separately; do not use production data.
 
 - Report only checks that were actually executed, with the command, the
   revision or change scope, and the result.
-- State clearly what was skipped, not verified, or not implemented.
+- State clearly what was skipped, not verified, or not implemented. A change
+  verified with only the checks it needs says so; it does not claim the full
+  suite passed.
 - A command written in this document is not evidence that it passes, or that
   it exists.
 - For docs-only changes, verify links, status values, consistency, and the
