@@ -23,10 +23,13 @@ export function useChatListing(
   onChanged: ((hidden: boolean) => void) | undefined,
 ): ChatListing {
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ readonly error: unknown } | null>(
+    null,
+  );
+  const problem = failure === null ? null : changeProblem(failure.error);
   const hidden = room?.hidden === true;
   const dismiss = () => {
-    setProblem(null);
+    setFailure(null);
   };
   if (
     room === undefined ||
@@ -38,12 +41,12 @@ export function useChatListing(
   }
   const change = () => {
     setBusy(true);
-    setProblem(null);
+    setFailure(null);
     void changeTree({ op: "hide", id: room.id, hidden: !hidden })
       .then(
         () => onChanged?.(!hidden),
         (error: unknown) => {
-          setProblem(changeProblem(error));
+          setFailure({ error });
         },
       )
       .finally(() => {

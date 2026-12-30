@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { botLabels } from "../labels";
 import { leadFirst } from "./recipients";
 
@@ -40,9 +41,11 @@ export function participantLabel(
   lead: number | null,
 ): string {
   if (target === "all") {
-    return "Everyone (@all)";
+    return t("composer.mention.everyone");
   }
-  return target.id === lead ? `${target.label} (lead)` : target.label;
+  return target.id === lead
+    ? t("composer.mention.lead", { name: target.label })
+    : target.label;
 }
 
 /**
@@ -104,12 +107,14 @@ function skipSpace(text: string, from: number): number {
  * Whom a message of a private chat can name: the members of a group, its
  * `lead` first, or the `lead` alone where there are no others, then the other
  * `bots` of the account as guests. Named from `bots` and labelled as
- * everywhere else, numbered over all `bots`.
+ * everywhere else, numbered over all `bots`. In `useMemo` pass the `t` of
+ * `useT` as `say`.
  */
 export function participantsOf(
   lead: number,
   members: readonly number[],
   bots: readonly { readonly id: number; readonly name: string }[],
+  say = t,
 ): readonly Participant[] {
   const direct = members.length < 2;
   const ids = direct ? [lead] : leadFirst(lead, members);
@@ -118,7 +123,7 @@ export function participantsOf(
     ...bots,
     ...ids
       .filter((id) => !names.has(id))
-      .map((id) => ({ id, name: "Unknown bot" })),
+      .map((id) => ({ id, name: say("composer.unknownBot") })),
   ]);
   const named = (id: number): Participant => ({
     id,

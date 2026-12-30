@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
+import { t, useLocale } from "../../i18n";
 import type { Engine } from "../connection";
 import { directLabel, displayLabels, type ChatLabel } from "../labels";
 import { oneLine } from "../roster/summary";
@@ -122,17 +123,19 @@ function thread(
   const message = room.messages.at(-1);
   const author = room.members.find(({ id }) => id === message?.author);
   const speaker = message?.via_bot
-    ? `${roomBotLabel(room.members, message.author, message.author_bot)} (bot)`
+    ? t("people.chat.previewBot", {
+        name: roomBotLabel(room.members, message.author, message.author_bot),
+      })
     : author?.id === me
-      ? "You"
+      ? t("people.you")
       : author && (peer === undefined || bots.length > 0)
         ? memberLabel(author, room.members)
         : undefined;
   const preview =
     message === undefined
       ? room.status === "open"
-        ? "Inviting"
-        : "No messages yet"
+        ? t("people.chat.inviting")
+        : t("people.chat.empty")
       : oneLine(speaker ? `${speaker}: ${message.text}` : message.text);
   return {
     id: room.id,
@@ -182,6 +185,8 @@ export function useThreads(
     markRead,
   }: Pick<Engine, "roomReads" | "markRead"> = {},
 ): SharedThread[] {
+  // The summaries have texts of the app in them.
+  const locale = useLocale();
   const visible = useSyncExternalStore(subscribe, () => !document.hidden);
   const reading = visible ? selected : null;
   const shown =
@@ -204,6 +209,7 @@ export function useThreads(
     contacts,
     reading,
     reads,
+    locale,
     counts: new Map<string, number>(),
     threads: NONE,
   });
@@ -212,7 +218,8 @@ export function useThreads(
     people === last.people &&
     contacts === last.contacts &&
     reading === last.reading &&
-    reads === last.reads
+    reads === last.reads &&
+    locale === last.locale
   )
     return last.threads;
 
@@ -263,6 +270,6 @@ export function useThreads(
   const labels = displayLabels(threads, ({ title }) => title);
   for (const entry of threads)
     entry.title = labels.get(entry.id) ?? entry.title;
-  setLast({ people, contacts, reading, reads, counts, threads });
+  setLast({ people, contacts, reading, reads, locale, counts, threads });
   return threads;
 }

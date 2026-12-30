@@ -1,13 +1,10 @@
 import { LoaderCircle, Sparkles } from "lucide-react";
 import { useState, type KeyboardEvent, type MouseEvent } from "react";
 
+import { t } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { useFloatingList } from "../ai/floatingList";
 import { ListOption } from "./ChatListOptions";
-
-/** What the first press asks of a screen reader's user. */
-const ASK =
-  "Press Organize again to sort loose chats into folders, or Escape to cancel.";
 
 /**
  * Whether a press is one of its own: 0 for a key or assistive technology, 1
@@ -38,10 +35,10 @@ export function OrganizeOption({
         }}
         onKeyDown={ignoreHeldEnter}
       >
-        {asking ? "Confirm organize" : "Organize"}
+        {t(asking ? "roster.organize.confirm" : "roster.organize")}
       </ListOption>
       <p role="status" className="sr-only">
-        {asking ? ASK : null}
+        {asking ? t("roster.organize.ask") : null}
       </p>
     </>
   );
@@ -87,7 +84,13 @@ export function OrganizeButton({
     }
   };
 
-  const label = asking ? "Confirm organize" : busy ? "Organizing…" : "Organize";
+  const label = t(
+    asking
+      ? "roster.organize.confirm"
+      : busy
+        ? "roster.organize.busy"
+        : "roster.organize",
+  );
   return (
     <div
       ref={root}
@@ -140,7 +143,7 @@ export function OrganizeButton({
                 pointer-coarse:pr-2 pointer-coarse:pl-3
               "
             >
-              Organize
+              {t("roster.organize")}
             </span>
           </span>
         </span>
@@ -154,7 +157,7 @@ export function OrganizeButton({
         )}
       </Button>
       <p role="status" className="sr-only">
-        {asking ? ASK : null}
+        {asking ? t("roster.organize.ask") : null}
       </p>
     </div>
   );

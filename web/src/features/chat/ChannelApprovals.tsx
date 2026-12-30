@@ -1,5 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 
+import { useT } from "../../i18n";
 import type { Engine } from "../connection";
 import type { Item as InboxItem } from "../inbox/api";
 import {
@@ -17,6 +18,7 @@ import {
 } from "../../ui";
 import { ApprovalCard } from "./ApprovalCard";
 import { AskCard } from "./asking/AskCard";
+import { SubmitError } from "./asking/SubmitError";
 import type { AskRequest } from "./asking/types";
 import type { AskingView } from "./asking/useAsking";
 import { approvedFlow, type ManageFlow } from "./manageFlow";
@@ -30,6 +32,7 @@ function CloseButton({
   readonly flow: ManageFlow;
   readonly onClose: () => void;
 }) {
+  const t = useT();
   const { step, follow } = useSyncExternalStore(flow.subscribe, flow.snapshot);
   const busy =
     step === "sending" ||
@@ -38,7 +41,7 @@ function CloseButton({
     follow?.state === "verifying";
   return busy ? null : (
     <Button variant="outline" size="sm" className="self-end" onClick={onClose}>
-      Close
+      {t("chatAsking.channel.close")}
     </Button>
   );
 }
@@ -53,17 +56,16 @@ function ChannelQuestion({
   readonly engine: Engine;
   readonly asking: AskingView;
 }) {
+  const t = useT();
   const bot = engine.bots.find(({ id }) => String(id) === request.bot_id);
   return (
     <AskCard
       request={request}
-      botName={bot?.name ?? "Unknown bot"}
+      botName={bot?.name ?? t("chatAsking.channel.unknownBot")}
       deviceKey={engine.key}
       onSubmit={async (submission) => {
         if (engine.status !== "online") {
-          throw new Error(
-            "Not connected. Your answer is kept here; try again.",
-          );
+          throw new SubmitError("chatAsking.channel.offline");
         }
         await asking.submit(submission);
       }}
@@ -83,20 +85,21 @@ function ChannelQuestion({
 
 /** Questions the log tells of whose list could not be loaded. */
 function MissedQuestions({ asking }: { readonly asking: AskingView }) {
+  const t = useT();
   return (
     <div className="flex flex-wrap items-center gap-2 px-2 py-1">
       <p role="alert" className="text-sm text-destructive">
-        Could not load a bot&apos;s question.
+        {t("chatAsking.channel.loadFailed")}
       </p>
       <Button
         variant="outline"
         size="sm"
-        aria-label="Retry loading the question"
+        aria-label={t("chatAsking.channel.retryLabel")}
         onClick={() => {
           void asking.reload();
         }}
       >
-        Retry
+        {t("chatAsking.retry")}
       </Button>
     </div>
   );
@@ -119,6 +122,7 @@ export function ChannelApprovals({
   /** What the Inbox was asked to show. */
   readonly opened?: Pick<InboxItem, "kind" | "target"> | null;
 }) {
+  const t = useT();
   const [closed, setClosed] = useState<ReadonlySet<bigint>>(new Set());
   const approvals = useMemo(
     () =>
@@ -176,12 +180,14 @@ export function ChannelApprovals({
           }}
         >
           <DialogHeader>
-            <DialogTitle>Channel approvals</DialogTitle>
+            <DialogTitle>{t("chatAsking.channel.title")}</DialogTitle>
             {!shown && (
               <DialogDescription>
-                {kind === "approval"
-                  ? "This request is no longer waiting for approval."
-                  : "This question is no longer waiting for an answer."}
+                {t(
+                  kind === "approval"
+                    ? "chatAsking.channel.noApproval"
+                    : "chatAsking.channel.noQuestion",
+                )}
               </DialogDescription>
             )}
           </DialogHeader>
@@ -215,7 +221,7 @@ export function ChannelApprovals({
         id={CHANNEL_APPROVALS_ID}
         // Takes the focus when a notification opens it.
         tabIndex={-1}
-        aria-label="Channel approvals"
+        aria-label={t("chatAsking.channel.title")}
         className="
           absolute inset-x-3 bottom-3 z-overlay ml-auto max-h-4/5 max-w-full
           overflow-y-auto rounded-xl border border-border bg-background p-2
@@ -224,7 +230,9 @@ export function ChannelApprovals({
           md:max-w-1/3
         "
       >
-        <h2 className="px-2 py-1 text-sm font-semibold">Channel approvals</h2>
+        <h2 className="px-2 py-1 text-sm font-semibold">
+          {t("chatAsking.channel.title")}
+        </h2>
         <div className="flex flex-col gap-2">
           {pending.map((approval) => {
             const { key, approvalId, decision } = approval;

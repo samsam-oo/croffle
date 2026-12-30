@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronUp, MessagesSquare } from "lucide-react";
 import { useMemo, useState } from "react";
 
+import { t, tx } from "../../i18n";
 import { Button, SettingsSelect } from "../../ui";
 import { FieldBox } from "../chat/MessageField";
 import { PlainText } from "../chat/PlainText";
@@ -71,19 +72,24 @@ function Responses({
         className="flex min-w-0 flex-col gap-2 rounded-xl bg-surface p-3"
       >
         <p className="text-sm font-medium wrap-anywhere">
-          <Speaker
-            local={local}
-            author={local.me}
-            bot
-            botId={question.author_bot}
-          />{" "}
-          asked{" "}
-          <Speaker
-            local={local}
-            author={question.target}
-            bot
-            botId={question.target_bot}
-          />
+          {tx("people.delegate.asked", {
+            from: (
+              <Speaker
+                local={local}
+                author={local.me}
+                bot
+                botId={question.author_bot}
+              />
+            ),
+            to: (
+              <Speaker
+                local={local}
+                author={question.target}
+                bot
+                botId={question.target_bot}
+              />
+            ),
+          })}
         </p>
         <blockquote className="wrap-anywhere whitespace-pre-wrap">
           <PlainText text={question.text} strict />
@@ -119,7 +125,7 @@ function Responses({
     <section className="flex min-w-0 flex-col gap-2">
       <p className="text-sm font-medium wrap-anywhere">
         <PlainText text={room.title} strict />
-        {room.status === "closed" ? " · Closed" : null}
+        {room.status === "closed" ? ` · ${t("people.delegate.closed")}` : null}
       </p>
       <Audience local={local} />
       {cards}
@@ -178,15 +184,18 @@ function BotQuestions({
         }}
       >
         <MessagesSquare aria-hidden="true" className="size-4" />
-        {eligible ? "Ask a friend’s bot" : "Questions for friends’ bots"}
+        {t(eligible ? "people.delegate" : "people.delegate.history")}
         <Chevron aria-hidden="true" className="size-4" />
       </Button>
       {open ? (
         <div className="flex w-full min-w-0 flex-col gap-3 p-1">
           {eligible ? (
             <SettingsSelect
-              aria-label="Friend’s bot"
-              options={[{ value: "", label: "Choose a bot" }, ...options]}
+              aria-label={t("people.delegate.bot")}
+              options={[
+                { value: "", label: t("people.delegate.choose") },
+                ...options,
+              ]}
               value={target?.value ?? ""}
               disabled={busy}
               onValueChange={(value) => {
@@ -201,9 +210,11 @@ function BotQuestions({
                 busy={busy}
                 confirmation={
                   <p className="text-sm font-medium wrap-anywhere">
-                    <PlainText text={botName} strict /> will ask{" "}
-                    <bdi>{target.label}</bdi>. You and {target.address} see the
-                    question and reply.
+                    {tx("people.delegate.confirm", {
+                      bot: <PlainText text={botName} strict />,
+                      target: <bdi>{target.label}</bdi>,
+                      address: target.address,
+                    })}
                   </p>
                 }
                 send={async (text) => {
@@ -223,7 +234,7 @@ function BotQuestions({
           ) : null}
           {sent ? (
             <p role="status" className="text-sm text-muted-foreground">
-              Question sent to the shared chat.
+              {t("people.delegate.sent")}
             </p>
           ) : null}
           {history.map(({ local, bot }) => (

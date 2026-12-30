@@ -23,7 +23,7 @@ import {
   type Ref,
 } from "react";
 
-import { t } from "../../i18n";
+import { t, useT, type PlainKey } from "../../i18n";
 import { Badge, Button, cn, composes, Input, useShortcuts } from "../../ui";
 import { useFloatingList } from "../ai/floatingList";
 import { ThreadAvatar } from "../people/ThreadAvatar";
@@ -62,10 +62,16 @@ const ICON = {
   message: MessageSquareText,
   older: ChevronDown,
 };
-const FILTERS = ["All", "Unread", "Drafts"] as const;
+const FILTERS = ["all", "unread", "drafts"] as const;
+type Filter = (typeof FILTERS)[number];
+const FILTER_LABELS: Readonly<Record<Filter, PlainKey>> = {
+  all: "roster.search.all",
+  unread: "roster.search.unread",
+  drafts: "roster.search.drafts",
+};
 const LIMIT = 10;
 
-type Mode = (typeof FILTERS)[number] | "Recent places" | null;
+type Mode = Filter | "recent" | null;
 interface View {
   readonly query: string;
   readonly mode: Mode;
@@ -97,7 +103,7 @@ type Option =
       readonly title: string;
     };
 interface Section {
-  readonly heading: string;
+  readonly heading: PlainKey;
   readonly options: readonly Option[];
 }
 
@@ -117,19 +123,23 @@ function sections(
   query: string,
   mode: Mode,
   expanded: boolean,
+  say: typeof t,
 ): Section[] {
-  if (mode === "Unread" || mode === "Drafts") {
+  if (mode === "unread" || mode === "drafts") {
     return [
       {
-        heading: mode === "Unread" ? "Unread chats" : "Drafts",
+        heading:
+          mode === "unread"
+            ? "roster.search.unreadChats"
+            : "roster.search.drafts",
         options: chats.filter((chat) =>
-          mode === "Unread" ? chat.unread > 0 : chat.draft,
+          mode === "unread" ? chat.unread > 0 : chat.draft,
         ),
       },
     ];
   }
-  if (query !== "" && mode !== "Recent places") {
-    return [{ heading: "Search results", options: chats }];
+  if (query !== "" && mode !== "recent") {
+    return [{ heading: "roster.search.results", options: chats }];
   }
 
   const places = new Map(recent.map((page) => [page.key, page]));
@@ -138,13 +148,13 @@ function sections(
     if (page)
       places.set(chat.key, { ...chat, title: page.title, open: page.open });
   }
-  if (mode === "Recent places") {
+  if (mode === "recent") {
     const words = searchKey(query).split(/\s+/u);
     const options = Array.from(places.values()).filter(({ title }) => {
       const name = searchKey(title);
       return words.every((word) => name.includes(word));
     });
-    return [{ heading: mode, options }];
+    return [{ heading: "roster.search.recent", options }];
   }
 
   const groups: Section[] = [];
@@ -157,16 +167,16 @@ function sections(
         kind: "more",
         key: "more",
         next: next.key,
-        title: `Show ${String(first.length - LIMIT)} more`,
+        title: say("roster.search.showMore", { count: first.length - LIMIT }),
       });
     }
-    groups.push({ heading: "Unread and drafts", options });
+    groups.push({ heading: "roster.search.waiting", options });
   }
   const history = Array.from(places.values()).filter(
     (place) => !priority(place),
   );
   if (history.length > 0)
-    groups.push({ heading: "Recent places", options: history });
+    groups.push({ heading: "roster.search.recent", options: history });
 
   // A quiet workspace still offers destinations, even before the first visit.
   const room = LIMIT - first.length - history.length;
@@ -176,7 +186,8 @@ function sections(
       if (!priority(chat) && !places.has(chat.key)) others.push(chat);
       if (others.length === room) break;
     }
-    if (others.length > 0) groups.push({ heading: "Chats", options: others });
+    if (others.length > 0)
+      groups.push({ heading: "roster.chats", options: others });
   }
   return groups;
 }
@@ -188,8 +199,9 @@ function optionLabel(option: Option): string | undefined {
   let label = option.title;
   if (option.detail) label += ` ${option.detail}`;
   if (option.hidden) label += ` ${t("chat.hidden")}`;
-  if (option.draft) label += " Draft";
-  if (option.unread > 0) label += ` ${String(option.unread)} unread`;
+  if (option.draft) label += ` ${t("roster.search.draft")}`;
+  if (option.unread > 0)
+    label += ` ${t("roster.unread", { count: option.unread })}`;
   return label;
 }
 
@@ -245,7 +257,9 @@ function Result({
         </span>
       ) : null}
       {place?.draft ? (
-        <span className="shrink-0 text-xs font-medium text-warning">Draft</span>
+        <span className="shrink-0 text-xs font-medium text-warning">
+          {t("roster.search.draft")}
+        </span>
       ) : null}
       {place && place.unread > 0 ? (
         <Badge className="min-w-5 justify-center rounded-full tabular-nums">
@@ -263,11 +277,15 @@ function Result({
 }
 
 function emptyMessage(mode: Mode, term: string, hasHistory: boolean) {
-  if (mode === "Recent places")
-    return hasHistory ? "No matching places" : "No recent places";
-  if (term !== "" || mode === "Unread" || mode === "Drafts")
-    return "No matching chats";
-  return "No chats yet";
+  if (mode === "recent")
+    return t(
+      hasHistory ? "roster.search.noPlacesMatch" : "roster.search.noPlaces",
+    );
+  return t(
+    term !== "" || mode === "unread" || mode === "drafts"
+      ? "roster.search.none"
+      : "roster.noChats",
+  );
 }
 
 /** The rail's first row keeps its closed height. Only the field's surface grows over the panes. */
@@ -289,11 +307,12 @@ export function WorkspaceSearch({
   /** A newly approved search on this device, including repeated queries. */
   readonly request?: { readonly query: string } | undefined;
 }) {
+  const say = useT();
   const id = useId();
   const [view, setView] = useState<View | null>(null);
   const shown = view !== null;
   const { query, mode, expanded, active } = view ?? INITIAL;
-  const history = mode === "Recent places";
+  const history = mode === "recent";
   const filters = mode !== null && !history;
   const show = useCallback((open: boolean) => {
     setView((current) => (open ? (current ?? INITIAL) : null));
@@ -317,12 +336,12 @@ export function WorkspaceSearch({
     [find, lookup, shown],
   );
   const groups = useMemo(
-    () => (shown ? sections(chats, recent, term, mode, expanded) : []),
-    [chats, recent, term, mode, expanded, shown],
+    () => (shown ? sections(chats, recent, term, mode, expanded, say) : []),
+    [chats, recent, term, mode, expanded, shown, say],
   );
   const messages = useMessageSearch(
     searchMessages,
-    mode === null || mode === "All" ? term : "",
+    mode === null || mode === "all" ? term : "",
   );
   const found: Option[] = [];
   for (const hit of messages.hits) {
@@ -344,7 +363,7 @@ export function WorkspaceSearch({
   const shownGroups = groups.filter((group) => group.options.length > 0);
   const titles = shownGroups.length > 0;
   if (found.length > 0)
-    shownGroups.push({ heading: "Messages", options: found });
+    shownGroups.push({ heading: "roster.messages.title", options: found });
   const options = shownGroups.flatMap((group) => group.options);
   const at =
     active === null
@@ -470,7 +489,7 @@ export function WorkspaceSearch({
         <div
           ref={root}
           role={shown ? "region" : undefined}
-          aria-label={shown ? "Chat search" : undefined}
+          aria-label={shown ? t("roster.search.panel") : undefined}
           onKeyDown={onKeyDown}
           onBlur={onBlur}
           onMouseDown={(event) => {
@@ -507,13 +526,15 @@ export function WorkspaceSearch({
               ref={searchRef}
               compact={!shown}
               type="search"
-              aria-label="Search chats"
+              aria-label={t("roster.search")}
               aria-keyshortcuts={shortcuts.aria("searchChats")}
               aria-autocomplete="list"
               aria-controls={chosen ? id : undefined}
               aria-activedescendant={current}
               data-workspace-shortcuts=""
-              placeholder={history ? "Search recent places" : "Search chats"}
+              placeholder={t(
+                history ? "roster.search.recentField" : "roster.search",
+              )}
               autoComplete="off"
               value={query}
               onFocus={() => {
@@ -559,12 +580,12 @@ export function WorkspaceSearch({
                     rounded-md
                     hover:bg-popover-active
                   "
-                  aria-label="Search filters"
-                  title="Search filters"
+                  aria-label={t("roster.search.filters")}
+                  title={t("roster.search.filters")}
                   aria-expanded={filters}
                   aria-controls={filters ? `${id}-filters` : undefined}
                   onClick={() => {
-                    changeMode(filters ? null : "All");
+                    changeMode(filters ? null : "all");
                   }}
                 >
                   <SlidersHorizontal aria-hidden="true" className="size-5" />
@@ -576,11 +597,11 @@ export function WorkspaceSearch({
                     rounded-md
                     hover:bg-popover-active
                   "
-                  aria-label="Recent places"
-                  title="Recent places"
+                  aria-label={t("roster.search.recent")}
+                  title={t("roster.search.recent")}
                   aria-pressed={history}
                   onClick={() => {
-                    changeMode(history ? null : "Recent places");
+                    changeMode(history ? null : "recent");
                   }}
                 >
                   <Clock aria-hidden="true" className="size-5" />
@@ -604,7 +625,7 @@ export function WorkspaceSearch({
             <div
               id={`${id}-filters`}
               role="group"
-              aria-label="Filter chats"
+              aria-label={t("roster.search.filter")}
               className="
                 flex shrink-0 gap-1 border-b border-foreground/10 px-3 py-2
               "
@@ -620,7 +641,7 @@ export function WorkspaceSearch({
                     changeMode(filter);
                   }}
                 >
-                  {filter}
+                  {t(FILTER_LABELS[filter])}
                 </Button>
               ))}
             </div>
@@ -630,7 +651,7 @@ export function WorkspaceSearch({
               ref={list}
               id={id}
               role="listbox"
-              aria-label="Search results"
+              aria-label={t("roster.search.results")}
               aria-activedescendant={current}
               tabIndex={0}
               className="
@@ -643,7 +664,7 @@ export function WorkspaceSearch({
                 <div
                   key={heading}
                   role="group"
-                  aria-label={heading}
+                  aria-label={t(heading)}
                   className="
                     not-first:mt-2 not-first:border-t
                     not-first:border-foreground/10
@@ -654,7 +675,7 @@ export function WorkspaceSearch({
                       px-3 pt-3 pb-1 text-sm font-medium text-muted-foreground
                     "
                   >
-                    {heading}
+                    {t(heading)}
                   </h3>
                   {rows.map((option) => (
                     <div
@@ -727,10 +748,11 @@ export function WorkspaceSearch({
             >
               <span className="flex items-center gap-1">
                 <ArrowUp className="size-4" />
-                <ArrowDown className="size-4" /> Navigate
+                <ArrowDown className="size-4" /> {t("roster.search.navigate")}
               </span>
               <span className="flex items-center gap-1">
-                <CornerDownLeft className="size-4" /> Select
+                <CornerDownLeft className="size-4" />{" "}
+                {t("roster.search.select")}
               </span>
             </div>
           ) : null}

@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { t } from "../../i18n";
 import {
   Button,
   Dialog,
@@ -46,24 +47,25 @@ function StopSharing({ api, contact, bot }: Props & { readonly bot: Choice }) {
         <Button
           variant="outline"
           size="sm"
-          aria-label={`Stop sharing ${bot.label}`}
+          aria-label={t("people.unshare.of", { bot: bot.label })}
           disabled={api.busy}
         >
-          Stop sharing
+          {t("people.unshare")}
         </Button>
       </DialogTrigger>
       <DialogContent className="wrap-anywhere">
         <DialogHeader>
           <DialogTitle>
-            Stop sharing {bot.label} with {handle(contact.username)}?
+            {t("people.unshare.title", {
+              bot: bot.label,
+              person: handle(contact.username),
+            })}
           </DialogTitle>
-          <DialogDescription>
-            Chats that use this bot will close.
-          </DialogDescription>
+          <DialogDescription>{t("people.unshare.note")}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <DialogClose asChild>
-            <Button variant="secondary">Cancel</Button>
+            <Button variant="secondary">{t("people.cancel")}</Button>
           </DialogClose>
           <Button
             variant="destructive"
@@ -72,7 +74,7 @@ function StopSharing({ api, contact, bot }: Props & { readonly bot: Choice }) {
               void revoke();
             }}
           >
-            Stop sharing
+            {t("people.unshare")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -88,7 +90,9 @@ export function BotAccess({
   const { open, menu } = useBotMenu();
   if (available.length === 0) return null;
   return (
-    <SettingsSection title={`Bots you share with ${handle(contact.username)}`}>
+    <SettingsSection
+      title={t("people.share.with", { person: handle(contact.username) })}
+    >
       <SettingsGroup layout="list">
         {available.map((bot) => {
           const onMenu = (event: MenuEvent) => {

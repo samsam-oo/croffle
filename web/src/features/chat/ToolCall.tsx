@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { Fragment, memo, useRef, useState, type ReactNode } from "react";
 
-import { t, useLocale } from "../../i18n";
+import { t, tx, useLocale, type PlainKey } from "../../i18n";
 import { cn } from "../../ui";
 import type { Shot } from "../screen/shots";
 import { Arrival } from "./Arrival";
@@ -34,8 +34,9 @@ import {
 import {
   agentErrorMessage,
   COMMAND,
-  failed,
+  failedText,
   mcpFailed,
+  phraseText,
   programsOf,
   scopeName,
   shellEnd,
@@ -44,6 +45,7 @@ import {
   toolKind,
   type ToolKind,
 } from "./tool";
+import { changeText } from "./toolDetail";
 import { ToolCount } from "./ToolCount";
 import { useLineGlide } from "./useLineGlide";
 
@@ -165,23 +167,21 @@ function givenOf(tool: Tool, { action }: ToolKind): string | null {
 }
 
 /** What the line says of the call, without what is missing about it. */
-function labelOf({ outcome }: Tool, { phrase }: ToolKind, state: State) {
+function labelOf({ outcome }: Tool, kind: ToolKind, state: State) {
   switch (state) {
     case "running":
-      return `${phrase.doing}…`;
+      return `${phraseText(kind, "doing")}…`;
     case "done":
     case "ended":
-      return phrase.done;
+      return phraseText(kind, "done");
     case "failed":
       // A `result` tells of one that ran, an `error` of one refused.
-      return outcome?.kind === "result" && phrase.failed !== undefined
-        ? phrase.failed
-        : failed(phrase);
+      return failedText(kind, outcome?.kind === "result");
     case "stopped":
     case "interrupted":
     case "unknown":
     case "clipped":
-      return phrase.base;
+      return phraseText(kind, "base");
   }
 }
 
@@ -210,36 +210,41 @@ function stateOf(tool: Tool, kind: ToolKind, clipped: boolean): State {
 }
 
 /** Said after the name when no outcome is known. */
-const SUFFIX: Readonly<Partial<Record<State, string>>> = {
-  stopped: "· stopped",
-  interrupted: "· reply failed",
-  unknown: "· no result",
-  ended: "· outcome unknown",
+const SUFFIX: Readonly<Partial<Record<State, PlainKey>>> = {
+  stopped: "chatTools.suffix.stopped",
+  interrupted: "chatTools.suffix.replyFailed",
+  unknown: "chatTools.suffix.noResult",
+  ended: "chatTools.suffix.unclear",
 };
 
 /** How a call stands, among the facts of an opened one. */
-const STATUS: Readonly<Record<State, string>> = {
-  running: "Running",
-  done: "Done",
-  failed: "Failed",
-  stopped: "Stopped",
-  interrupted: "Reply failed",
-  unknown: "No result",
-  ended: "Outcome unknown",
-  clipped: "Result not loaded",
+const STATUS: Readonly<Record<State, PlainKey>> = {
+  running: "chatTools.state.running",
+  done: "chatTools.state.done",
+  failed: "chatTools.state.failed",
+  stopped: "chatTools.state.stopped",
+  interrupted: "chatTools.state.replyFailed",
+  unknown: "chatTools.state.noResult",
+  ended: "chatTools.state.unclear",
+  clipped: "chatTools.state.clipped",
 };
 
 /** "850 ms", "2.3 s", or "2 min 5 s". */
 function duration(ms: number): string {
   if (ms < 1000) {
-    return ms < 1 ? "<1 ms" : `${String(Math.round(ms))} ms`;
+    return ms < 1
+      ? t("chatTools.time.none")
+      : t("chatTools.time.ms", { ms: String(Math.round(ms)) });
   }
   const tenths = Math.round(ms / 100);
   if (tenths < 600) {
-    return `${(tenths / 10).toFixed(1)} s`;
+    return t("chatTools.time.seconds", { seconds: (tenths / 10).toFixed(1) });
   }
   const seconds = Math.round(ms / 1000);
-  return `${String(Math.floor(seconds / 60))} min ${String(seconds % 60)} s`;
+  return t("chatTools.time.minutes", {
+    minutes: String(Math.floor(seconds / 60)),
+    seconds: String(seconds % 60),
+  });
 }
 
 function Fact({
@@ -328,65 +333,73 @@ function Facts({
   const programs = programsOf(detail);
   return (
     <dl className="flex min-w-0 flex-col gap-1">
-      {action === null ? null : <Fact label="Action">{action}</Fact>}
+      {action === null ? null : (
+        <Fact label={t("chatTools.fact.action")}>{action}</Fact>
+      )}
       {service === undefined ? null : (
-        <Fact label="Service">
+        <Fact label={t("chatTools.fact.service")}>
           <PlainText text={service} strict />
         </Fact>
       )}
       {mcpTool === undefined ? null : (
-        <Fact label="Tool">
+        <Fact label={t("chatTools.fact.tool")}>
           <span className="font-mono">
             <PlainText text={mcpTool} strict />
           </span>
         </Fact>
       )}
-      {memory === undefined ? null : <Fact label="Memory">{memory}</Fact>}
+      {memory === undefined ? null : (
+        <Fact label={t("chatTools.fact.memory")}>{memory}</Fact>
+      )}
       {host === undefined ? null : (
-        <Fact label="Site">
+        <Fact label={t("chatTools.fact.site")}>
           <PlainText text={host} strict />
         </Fact>
       )}
       {query === undefined ? null : (
-        <Fact label="Query">
+        <Fact label={t("chatTools.fact.query")}>
           <PlainText text={query} strict />
         </Fact>
       )}
       {sources === undefined ? null : (
-        <Fact label="Sources">{sources.join(", ")}</Fact>
+        <Fact label={t("chatTools.fact.sources")}>{sources.join(", ")}</Fact>
       )}
-      {page === undefined ? null : <Fact label="Page">{page}</Fact>}
+      {page === undefined ? null : (
+        <Fact label={t("chatTools.fact.page")}>{page}</Fact>
+      )}
       {continued === true ? (
-        <Fact label="Page">Continued from an earlier one</Fact>
+        <Fact label={t("chatTools.fact.page")}>
+          {t("chatTools.fact.continued")}
+        </Fact>
       ) : null}
       {purpose === undefined ? null : (
-        <Fact label="Purpose">
+        <Fact label={t("chatTools.fact.purpose")}>
           <PlainText text={purpose} strict />
         </Fact>
       )}
       {programs === undefined ? null : (
-        <Fact label="Programs">
+        <Fact label={t("chatTools.fact.programs")}>
           <span className="font-mono">
             <PlainText text={programs} strict />
           </span>
         </Fact>
       )}
       {change === undefined ? null : (
-        <Fact label="Change">
-          <PlainText text={change} strict />
+        <Fact label={t("chatTools.fact.change")}>
+          <PlainText text={changeText(change)} strict />
         </Fact>
       )}
       {request === undefined ? null : (
-        <Fact label="Request">
+        <Fact label={t("chatTools.fact.request")}>
           <span className="font-mono whitespace-pre-wrap">
             <PlainText text={request} strict />
           </span>
         </Fact>
       )}
       <PictureFacts tool={tool} accounts={accounts} />
-      <Fact label="Status">{STATUS[state]}</Fact>
+      <Fact label={t("chatTools.fact.status")}>{t(STATUS[state])}</Fact>
       {elapsedMs === undefined ? null : (
-        <Fact label="Time">
+        <Fact label={t("chatTools.fact.time")}>
           <span className="tabular-nums">{duration(elapsedMs)}</span>
         </Fact>
       )}
@@ -470,7 +483,8 @@ export function ToolCall({
     informs(outcome.text, tool.action, kind)
       ? outcome
       : null;
-  const suffix = SUFFIX[state];
+  const ending = SUFFIX[state];
+  const suffix = ending === undefined ? undefined : `· ${t(ending)}`;
   const { detail, elapsedMs } = tool;
   const known =
     detail !== undefined ||
@@ -548,7 +562,7 @@ export function ToolCall({
               action={
                 detail !== undefined && kind.phrase === COMMAND
                   ? null
-                  : kind.phrase.base
+                  : phraseText(kind, "base")
               }
               state={state}
             />
@@ -571,7 +585,9 @@ export function ToolCall({
           {output !== null && kind.untrusted ? (
             <p className="flex items-center gap-2">
               <ShieldAlert aria-hidden="true" className="size-4 shrink-0" />
-              <span className="font-medium">External, untrusted</span>
+              <span className="font-medium">
+                {t("chatTools.outcome.untrusted")}
+              </span>
             </p>
           ) : null}
           {output === null ? null : (
@@ -652,18 +668,17 @@ function ToolList({ tools, accounts, clipped, shots, arrives }: GroupProps) {
  * as only that of the last call counts.
  */
 const NOTES: readonly (readonly [State, (count: number) => string])[] = [
-  ["stopped", (count) => `${String(count)} stopped`],
-  ["interrupted", () => "reply failed"],
-  ["unknown", (count) => `${String(count)} without a result`],
-  ["ended", (count) => `${String(count)} with unknown outcome`],
-  [
-    "clipped",
-    (count) =>
-      `${String(count)} ${count === 1 ? "result" : "results"} not loaded`,
-  ],
+  ["stopped", (count) => t("chatTools.note.stopped", { count })],
+  ["interrupted", () => t("chatTools.suffix.replyFailed")],
+  ["unknown", (count) => t("chatTools.note.noResult", { count })],
+  ["ended", (count) => t("chatTools.note.unclear", { count })],
+  ["clipped", (count) => t("chatTools.note.clipped", { count })],
   [
     "running",
-    (count) => (count === 1 ? "Running…" : `${String(count)} running…`),
+    (count) =>
+      count === 1
+        ? t("chatTools.note.running")
+        : t("chatTools.note.runningMany", { count }),
   ],
 ];
 
@@ -712,8 +727,11 @@ export function ToolCallGroup(props: GroupProps) {
       tools.length === 1 ? t("chat.tools.failed") : t("chat.tools.lastFailed");
     notes.unshift(`· ${failure}`);
   }
-  const noun = tools.length === 1 ? "tool call" : "tool calls";
-  const title = [`${String(tools.length)} ${noun}`, ...notes].join(" ");
+  const count = tools.length;
+  const title = [
+    t("chatTools.calls", { count, shown: String(count) }),
+    ...notes,
+  ].join(" ");
   const lead = tools[0]?.key;
   const line = useRef<HTMLSpanElement>(null);
   useLineGlide(line, title, lead);
@@ -727,7 +745,10 @@ export function ToolCallGroup(props: GroupProps) {
       summary={
         <>
           <span className="shrink-0">
-            <ToolCount key={lead} count={tools.length} /> {noun}
+            {tx("chatTools.calls", {
+              count,
+              shown: <ToolCount key={lead} count={count} />,
+            })}
           </span>
           {notes.map((note) => (
             <Fragment key={note}>

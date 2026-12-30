@@ -1,3 +1,4 @@
+import type { PlainKey } from "../../i18n";
 import { draftAddresses, type Participant } from "./mention";
 import { VERBS } from "./text";
 
@@ -6,13 +7,13 @@ const LOCAL_COMMANDS = ["/context", "/compact"] as const;
 const COMMANDS = [...LOCAL_COMMANDS, ...NODE_COMMANDS] as const;
 export type Command = (typeof COMMANDS)[number];
 
-export const descriptions: Readonly<Record<Command, string>> = {
-  "/context": "Show context usage",
-  "/compact": "Compact chat context",
-  "/run": "Run a shell command",
-  "/read": "Read a file",
-  "/write": "Write a file",
-  "/computer": "Control the computer",
+export const descriptions: Readonly<Record<Command, PlainKey>> = {
+  "/context": "composer.command.context",
+  "/compact": "composer.command.compact",
+  "/run": "composer.command.run",
+  "/read": "composer.command.read",
+  "/write": "composer.command.write",
+  "/computer": "composer.command.computer",
 };
 
 export function isLocalCommand(

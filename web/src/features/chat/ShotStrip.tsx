@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import {
   Button,
   Dialog,
@@ -12,13 +13,13 @@ import type { Shot } from "../screen/shots";
  * over the dimmed page.
  */
 export function ShotStrip({ shot: { title, url } }: { readonly shot: Shot }) {
-  const name = `${title} screenshot`;
+  const name = t("chatTools.shot", { title });
   return (
     <Dialog>
       <DialogTrigger asChild>
         <Button
           variant="ghost"
-          aria-label={`Open ${name}`}
+          aria-label={t("chatTools.shot.open", { title })}
           className="max-w-full self-start p-1"
         >
           {/* A height of its own, so the log does not move as it loads. */}

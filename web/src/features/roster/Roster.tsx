@@ -26,25 +26,24 @@ import {
 import { createPortal } from "react-dom";
 
 import { Kept } from "../chat/kept";
-import { useLocalAction } from "../chat/manageLocal";
+import { localError, useLocalAction } from "../chat/manageLocal";
 import { namesOf, type Recipients } from "../chat/recipients";
 import { useSettled } from "../chat/useMoods";
 import { useJobCounts } from "../jobs/useJobs";
-import {
-  NEW_CHAT_TITLE,
-  type ChatFolder,
-  type ChatRoom,
-  type ChatRoot,
-  type ChatTree,
-  type Engine,
-  type MessageHit,
-  type TreeChange,
+import type {
+  ChatFolder,
+  ChatRoom,
+  ChatRoot,
+  ChatTree,
+  Engine,
+  MessageHit,
+  TreeChange,
 } from "../connection";
 import { ThreadAvatar } from "../people/ThreadAvatar";
 import type { SharedThread } from "../people/threads";
 import { newChatPage } from "../shell/navigation";
 import type { Unsent } from "../shell/unsent";
-import { t, useLocale } from "../../i18n";
+import { t, useLocale, useT } from "../../i18n";
 import {
   Button,
   cn,
@@ -188,16 +187,25 @@ function useRosterRooms(
   return { byThread, visible, missing };
 }
 
-/** What the last change did, and how to take it back. */
+/** What went wrong last, worded by `explain` as it is rendered. */
+interface Problem {
+  readonly error: unknown;
+  readonly explain: (error: unknown) => string;
+}
+
+/**
+ * What the last change did, and how to take it back. The texts are functions,
+ * called as they are rendered, to follow a change of the language.
+ */
 interface Outcome {
-  readonly text: string;
+  readonly text: () => string;
   readonly undo?: {
     readonly change: TreeChange;
     /** How long it is offered, in ms, not counting pauses. */
     readonly shownMs: number;
     /** What to say once it is undone. */
-    readonly done: string;
-    readonly problem: (error: unknown) => string;
+    readonly done: () => string;
+    readonly problem: Problem["explain"];
   };
 }
 
@@ -420,6 +428,7 @@ export function Roster({
   below,
   ...rest
 }: RosterProps) {
+  const say = useT();
   const { status, bots, events, deviceId, changeTree, refresh } = engine;
   const { searchMessages, branches = null } = engine;
   const hasTree = engine.tree !== undefined;
@@ -431,8 +440,9 @@ export function Roster({
   }));
   const asking = useMemo(() => last.asking.of(asks), [asks, last]);
   const summaries = useMemo(
-    () => summarize(events, tree.chats, bots, { deviceId }, last.summaries),
-    [events, tree.chats, bots, deviceId, last],
+    () =>
+      summarize(events, tree.chats, bots, { deviceId }, last.summaries, say),
+    [events, tree.chats, bots, deviceId, last, say],
   );
   const states = useMemo(() => {
     const shown = new Map<number, ChatState>();
@@ -636,9 +646,11 @@ const ChatRow = memo(function ChatRow({
       current={current}
       selectedRef={selectedRef}
       description={[
-        summary?.preview ?? "No messages yet",
-        ...(chat.members.length === 0 ? [] : [`With ${label.aside ?? ""}`]),
-        ...(folder === undefined ? [] : [`In ${folder}`]),
+        summary?.preview ?? t("roster.noMessages"),
+        ...(chat.members.length === 0
+          ? []
+          : [t("roster.with", { bots: label.aside ?? "" })]),
+        ...(folder === undefined ? [] : [t("roster.folder.in", { folder })]),
       ].join(". ")}
       mark={mark}
       source={source}
@@ -706,7 +718,8 @@ const RosterList = memo(function RosterList({
   onCreateBot,
   onReveal,
 }: ListProps) {
-  useLocale();
+  /** `t` for what is kept; what is worded later takes the latest `t` itself. */
+  const say = useT();
   const { bots, changeTree } = engine;
   const online = engine.status === "online";
   const canChange = online && changeTree !== undefined;
@@ -732,7 +745,7 @@ const RosterList = memo(function RosterList({
   const scroller = useRef<HTMLDivElement>(null);
   const firstPin = useRef<HTMLHeadingElement>(null);
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   /** Counts the notices: a new one starts its strip from the beginning. */
   const [noticeId, setNoticeId] = useState(0);
@@ -835,11 +848,10 @@ const RosterList = memo(function RosterList({
 
   /** What to say once `chat` was hidden or shown again. */
   const relistedOutcome = (chat: ChatRoom, hidden: boolean): Outcome => {
-    const title = chatTitle(chat, names);
-    const shown = t("roster.shown", { title });
+    const shown = () => t("roster.shown", { title: chatTitle(chat, names) });
     return hidden
       ? {
-          text: t("roster.hidden", { title }),
+          text: () => t("roster.hidden", { title: chatTitle(chat, names) }),
           undo: {
             change: { op: "hide", id: chat.id, hidden: false },
             shownMs: ARCHIVED_MS,
@@ -887,7 +899,7 @@ const RosterList = memo(function RosterList({
   });
   useLocalAction("folder", (action) => {
     if (!explorer.folders.has(action.folder_id)) {
-      throw new Error("That folder is archived or gone.");
+      throw localError("roster.folder.gone");
     }
     toggle(action.folder_id, action.open);
     onReveal?.();
@@ -896,9 +908,9 @@ const RosterList = memo(function RosterList({
   const faces = useMemo(
     () =>
       new Map(
-        Array.from(closed, (id) => [id, folderFaces(explorer, names, id)]),
+        Array.from(closed, (id) => [id, folderFaces(explorer, names, id, say)]),
       ),
-    [closed, explorer, names],
+    [closed, explorer, names, say],
   );
 
   const roomFolder = (id: string) => {
@@ -975,7 +987,7 @@ const RosterList = memo(function RosterList({
       },
       (error: unknown) => {
         leaving.current = null;
-        setProblem(changeProblem(error));
+        setProblem({ error, explain: changeProblem });
       },
     );
   };
@@ -990,13 +1002,13 @@ const RosterList = memo(function RosterList({
         setOrganizing(false);
         notify(
           id === 0
-            ? { text: "No related chats found" }
+            ? { text: () => t("roster.organize.none") }
             : {
-                text: "Organized chats",
+                text: () => t("roster.organize.done"),
                 undo: {
                   change: { op: "undo_organize", id },
                   shownMs: ORGANIZED_MS,
-                  done: "Organizing undone",
+                  done: () => t("roster.organize.undone"),
                   problem: undoProblem,
                 },
               },
@@ -1004,7 +1016,7 @@ const RosterList = memo(function RosterList({
       },
       (error: unknown) => {
         setOrganizing(false);
-        setProblem(organizeProblem(error));
+        setProblem({ error, explain: organizeProblem });
       },
     );
   };
@@ -1024,7 +1036,7 @@ const RosterList = memo(function RosterList({
       },
       (error: unknown) => {
         setUndoing(false);
-        setProblem(explain(error));
+        setProblem({ error, explain });
       },
     );
   };
@@ -1041,24 +1053,34 @@ const RosterList = memo(function RosterList({
     leaving.current = { key, next: next?.dataset["treeRow"] };
   };
 
-  /** Archives an item shown at row `key`, `title`, offering to undo it. */
+  /** Archives an item shown at row `key`, `titled`, offering to undo it. */
   const archive = (
     kind: "chat" | "folder",
     id: number,
-    title: string,
+    titled: () => string,
     key: RowKey,
   ) => {
     leave(key);
     const change = { op: "archive", kind, id } as const;
     run([{ ...change, archived: true }], {
-      text: `Archived ${title}`,
+      text: () =>
+        t(kind === "chat" ? "roster.archived.chat" : "roster.archived.folder", {
+          title: titled(),
+        }),
       undo: {
         change: { ...change, archived: false },
         shownMs: ARCHIVED_MS,
-        done: `Restored ${title}`,
+        done: () =>
+          t(
+            kind === "chat" ? "roster.restored.chat" : "roster.restored.folder",
+            { title: titled() },
+          ),
         problem: changeProblem,
       },
     });
+  };
+  const archiveChat = (chat: ChatRoom, key: RowKey) => {
+    archive("chat", chat.id, () => chatTitle(chat, names), key);
   };
 
   /** Hides the chat at row `key`, offering to undo it, or shows it again. */
@@ -1090,7 +1112,7 @@ const RosterList = memo(function RosterList({
           onSelect(Number(forked), wide);
         },
         (error: unknown) => {
-          setProblem(forkProblem(error));
+          setProblem({ error, explain: forkProblem });
         },
       )
       .finally(() => {
@@ -1114,8 +1136,7 @@ const RosterList = memo(function RosterList({
     changing === undefined
       ? null
       : () => {
-          const { id } = changing;
-          archive("chat", id, chatTitle(changing, names), chatKey(id));
+          archiveChat(changing, chatKey(changing.id));
           // The focus was not on its row and does not go to the next, which
           // the keys for the next chat would then move.
           if (scroller.current?.contains(document.activeElement) !== true) {
@@ -1151,7 +1172,7 @@ const RosterList = memo(function RosterList({
           relist(chat, chat.hidden !== true, key);
         },
         archive: () => {
-          archive("chat", chat.id, chatTitle(chat, names), key);
+          archiveChat(chat, key);
         },
       }),
     ];
@@ -1171,7 +1192,12 @@ const RosterList = memo(function RosterList({
             label: t("menu.archive"),
             icon: Archive,
             onSelect: () => {
-              archive("folder", folder.id, folder.title, folderKey(folder.id));
+              archive(
+                "folder",
+                folder.id,
+                () => folder.title,
+                folderKey(folder.id),
+              );
             },
           },
         ]
@@ -1225,9 +1251,7 @@ const RosterList = memo(function RosterList({
     rename: ({ id }) => {
       rename("chat", id);
     },
-    archive: (chat, key) => {
-      archive("chat", chat.id, chatTitle(chat, names), key);
-    },
+    archive: archiveChat,
     bind: drag.bind,
   };
   const latest = useRef(now);
@@ -1308,7 +1332,7 @@ const RosterList = memo(function RosterList({
         state={pending ? "asking" : "idle"}
         description={
           item === undefined && folder !== undefined
-            ? `${summary}. In ${folder.title}`
+            ? `${summary}. ${t("roster.folder.in", { folder: folder.title })}`
             : summary
         }
         details={compact ? undefined : { preview: summary, createdAtMs: 0 }}
@@ -1371,7 +1395,9 @@ const RosterList = memo(function RosterList({
         icon={<ChatAvatar {...recipients(chat, names)} large={!compact} />}
         title={heading}
         detail={
-          details === undefined ? aside : (details.preview ?? "No messages yet")
+          details === undefined
+            ? aside
+            : (details.preview ?? t("roster.noMessages"))
         }
       />
     );
@@ -1398,7 +1424,7 @@ const RosterList = memo(function RosterList({
         busy={open ? undefined : explorer.busy.get(folder.id)}
         {...dragOf({ kind: "folder", id: folder.id })}
         actions={folderActions(folder)}
-        groupLabel={`${folder.title} contents`}
+        groupLabel={t("roster.folder.contents", { folder: folder.title })}
         onActivate={() => {
           toggle(folder.id, !open);
         }}
@@ -1424,8 +1450,8 @@ const RosterList = memo(function RosterList({
                 (chat) =>
                   chat.folderId === folder.id && explorer.chats.has(chat.id),
               )
-                ? "Its chats are pinned"
-                : "Empty folder"}
+                ? t("roster.folder.pinned")
+                : t("roster.folder.empty")}
             </li>
           ) : (
             rowsOf(folder.id, children)
@@ -1484,7 +1510,8 @@ const RosterList = memo(function RosterList({
     const to = drafts?.newChat() ?? null;
     if (to !== null) {
       const detail = namesOf(to, names);
-      const label = searchKey(`${NEW_CHAT_TITLE}\n${detail}`);
+      const title = t("roster.newChat");
+      const label = searchKey(`${title}\n${detail}`);
       if (
         searchKey(text)
           .split(/\s+/u)
@@ -1493,7 +1520,7 @@ const RosterList = memo(function RosterList({
         places.push({
           key: `chat:${newChatPage(to)}`,
           kind: "draft",
-          title: NEW_CHAT_TITLE,
+          title,
           detail,
           unread: 0,
           draft: true,
@@ -1555,7 +1582,9 @@ const RosterList = memo(function RosterList({
       key: `message:${String(hit.cursor)}`,
       title: chatTitle(chat, names),
       speaker:
-        hit.role === "user" ? "You" : (names.get(hit.botId) ?? "Unknown bot"),
+        hit.role === "user"
+          ? t("roster.you")
+          : (names.get(hit.botId) ?? t("roster.unknownBot")),
       hidden: chat.hidden === true,
       createdAtMs: hit.createdAtMs,
       snippet: hit.snippet,
@@ -1664,7 +1693,7 @@ const RosterList = memo(function RosterList({
   const pinDivider = (
     <div
       role="separator"
-      aria-label="Pinned chats"
+      aria-label={t("roster.pinnedChats")}
       className={cn(
         `
           pointer-events-none absolute pin-divider bottom-0 border-t
@@ -1700,7 +1729,7 @@ const RosterList = memo(function RosterList({
             pinning ? "bg-muted text-foreground" : "text-muted-foreground",
           )}
         >
-          Pinned
+          {t("roster.pinned")}
         </h3>
         {pinDivider}
       </div>
@@ -1710,7 +1739,7 @@ const RosterList = memo(function RosterList({
   // last 4rem of the scroller. A notice below it takes its own height.
   const newChat = (
     <Tooltip
-      label="New chat"
+      label={t("roster.newChat")}
       shortcut={shortcuts.label("newChat")}
       align={wide ? "start" : "end"}
       placement={wide ? "below" : "above"}
@@ -1740,7 +1769,7 @@ const RosterList = memo(function RosterList({
           )}
         >
           <MessageSquarePlus aria-hidden="true" className="size-4" />
-          {wide ? null : "New chat"}
+          {wide ? null : t("roster.newChat")}
         </Button>
       )}
     </Tooltip>
@@ -1753,7 +1782,7 @@ const RosterList = memo(function RosterList({
 
   return (
     <nav
-      aria-label="Chats"
+      aria-label={t("roster.chats")}
       className="
         relative flex flex-1 flex-col
         lg:min-h-0
@@ -1784,7 +1813,7 @@ const RosterList = memo(function RosterList({
                 before:h-8 before:w-0
               "
             >
-              <span className="pr-2">Chats</span>
+              <span className="pr-2">{t("roster.chats")}</span>
             </h2>
             <div className="relative flex shrink-0 items-center">
               <OrganizeButton
@@ -1795,8 +1824,8 @@ const RosterList = memo(function RosterList({
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="New bot"
-                title="New bot"
+                aria-label={t("roster.newBot")}
+                title={t("roster.newBot")}
                 data-new-bot=""
                 disabled={!online}
                 onClick={onCreateBot}
@@ -1807,8 +1836,8 @@ const RosterList = memo(function RosterList({
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="New folder"
-                title="New folder"
+                aria-label={t("roster.folder.new")}
+                title={t("roster.folder.new")}
                 disabled={!canChange}
                 onClick={newFolder}
                 className="rounded-md"
@@ -1828,7 +1857,7 @@ const RosterList = memo(function RosterList({
               : "contents",
           )}
         >
-          {wide ? <h2 className="sr-only">Chats</h2> : null}
+          {wide ? <h2 className="sr-only">{t("roster.chats")}</h2> : null}
           <WorkspaceHistory
             admin={shared?.admin === true}
             bar={navigationBar}
@@ -1856,10 +1885,10 @@ const RosterList = memo(function RosterList({
               />
               <LiveSearchInput
                 ref={searchRef}
-                aria-label="Search chats"
+                aria-label={t("roster.search")}
                 aria-keyshortcuts={shortcuts.aria("searchChats")}
                 data-workspace-shortcuts=""
-                placeholder="Search chats"
+                placeholder={t("roster.search")}
                 value={query}
                 onChange={(event) => {
                   searchFor(event.target.value);
@@ -1891,7 +1920,7 @@ const RosterList = memo(function RosterList({
           {wide ? (
             <>
               {newChat}
-              <Tooltip label="New bot" align="end" placement="below">
+              <Tooltip label={t("roster.newBot")} align="end" placement="below">
                 {(trigger) => (
                   <Button
                     {...trigger}
@@ -1927,13 +1956,13 @@ const RosterList = memo(function RosterList({
               className="my-2 size-4 shrink-0 text-destructive"
             />
             <p role="alert" className="min-w-0 flex-1 py-2 wrap-break-word">
-              {problem}
+              {problem.explain(problem.error)}
             </p>
             <Button
               variant="ghost"
               size="icon"
-              aria-label="Dismiss error"
-              title="Dismiss error"
+              aria-label={t("roster.dismissError")}
+              title={t("roster.dismissError")}
               onClick={() => {
                 setProblem(null);
               }}
@@ -1975,7 +2004,10 @@ const RosterList = memo(function RosterList({
           {results !== null ? (
             <>
               {titleHits ? (
-                <ul aria-label="Search results" className="flex flex-col">
+                <ul
+                  aria-label={t("roster.search.results")}
+                  className="flex flex-col"
+                >
                   {sharedResults.map((thread) => roomRow(thread))}
                   {results.map((chat) => chatRow(chat, null))}
                 </ul>
@@ -2011,7 +2043,7 @@ const RosterList = memo(function RosterList({
                     pinning && "bg-muted",
                   )}
                 >
-                  <section aria-label="Pinned">
+                  <section aria-label={t("roster.pinned")}>
                     <h3
                       {...drag.bindPin(true)}
                       className={cn(
@@ -2022,9 +2054,12 @@ const RosterList = memo(function RosterList({
                         pinning ? "text-foreground" : "text-muted-foreground",
                       )}
                     >
-                      Pinned
+                      {t("roster.pinned")}
                     </h3>
-                    <ul aria-label="Pinned chats" className="flex flex-col">
+                    <ul
+                      aria-label={t("roster.pinnedChats")}
+                      className="flex flex-col"
+                    >
                       {pinned}
                     </ul>
                   </section>
@@ -2056,7 +2091,10 @@ const RosterList = memo(function RosterList({
                   />
                 )}
                 {loose.length > 0 ? (
-                  <ul aria-label="Open chats" className="flex flex-col">
+                  <ul
+                    aria-label={t("roster.unpinnedChats")}
+                    className="flex flex-col"
+                  >
                     {loose}
                   </ul>
                 ) : pinned.length > 0 || !online || !loaded ? null : (
@@ -2066,7 +2104,7 @@ const RosterList = memo(function RosterList({
                       max-lg:text-lg
                     "
                   >
-                    {bots.length === 0 ? "No bots yet" : "No chats yet"}
+                    {t(bots.length === 0 ? "roster.noBots" : "roster.noChats")}
                   </p>
                 )}
                 {/* With no loose row to drop beside, a full list makes room
@@ -2140,7 +2178,7 @@ const RosterList = memo(function RosterList({
             "
           >
             {outcome === null ? null : (
-              <span title={outcome.text}>{outcome.text}</span>
+              <span title={outcome.text()}>{outcome.text()}</span>
             )}
           </p>
           {outcome?.undo === undefined ? null : (
@@ -2169,14 +2207,14 @@ const RosterList = memo(function RosterList({
                     max-lg:text-base
                   "
                 >
-                  Undo
+                  {t("roster.undo")}
                 </Button>
               )}
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Dismiss"
-                title="Dismiss"
+                aria-label={t("roster.dismiss")}
+                title={t("roster.dismiss")}
                 onClick={() => {
                   setOutcome(null);
                 }}
@@ -2223,14 +2261,14 @@ const RosterList = memo(function RosterList({
                           newFolder();
                         }}
                       >
-                        New folder
+                        {t("roster.folder.new")}
                       </ListOption>
                     </>
                   ) : null
                 }
               />
               <p role="status" className="sr-only">
-                {organizing ? "Organizing…" : null}
+                {organizing ? t("roster.organize.busy") : null}
               </p>
             </>,
             optionsBar,

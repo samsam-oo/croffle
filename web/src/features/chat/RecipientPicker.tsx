@@ -4,11 +4,13 @@ import { useMemo, useState, type ReactNode } from "react";
 import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot, ChatRoom, ChatTree, Engine } from "../connection";
 import { MAX_MEMBERS } from "../connection/tree";
+import { shownTitle } from "../labels";
 import { handle } from "../people/address";
 import { ProfileAvatar } from "../people/ProfileAvatar";
 import { MAX_ROOM_BOTS, type PeopleApi } from "../people/types";
 import { archiveIndex, isUnusedPrimary } from "../roster/explorer";
 import { navigate } from "../shell/navigation";
+import { t } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { ExistingChat } from "./ExistingChat";
 import { PickerChoice, PickerFrame, usePickerSearch } from "./Picker";
@@ -24,8 +26,6 @@ import {
   type Selection,
 } from "./recipients";
 import { SharedStart } from "./SharedStart";
-
-const SEARCH = "Search friends and bots";
 
 /** The lead answers by default. The order of the other bots doesn't matter. */
 function latestPrivateChat(
@@ -71,8 +71,13 @@ function Unavailable({
       disabled={disabled}
       onClick={onRemove}
     >
-      <span className="sr-only">Remove</span> Unavailable{" "}
-      <span className="sr-only">from recipients</span>
+      <span className="sr-only">
+        {t("composer.recipients.unavailable.before")}
+      </span>{" "}
+      {t("composer.recipients.unavailable")}{" "}
+      <span className="sr-only">
+        {t("composer.recipients.unavailable.after")}
+      </span>
       <XIcon aria-hidden="true" className="size-4" />
     </Button>
   );
@@ -213,7 +218,9 @@ export function RecipientPicker({
               owner={
                 bot === null
                   ? handle(friend.username)
-                  : `bot of ${handle(friend.username)}`
+                  : t("composer.recipients.botOf", {
+                      owner: handle(friend.username),
+                    })
               }
               removesBots={
                 bot === null && (friend.bots.length > 0 || removesBots)
@@ -239,21 +246,26 @@ export function RecipientPicker({
 
   const count = (
     <span role="status">
-      {friendCount + 1}/{MAX_FRIENDS + 1} people · {botCount}/{botLimit} bots
+      {t("composer.recipients.count", {
+        people: friendCount + 1,
+        maxPeople: MAX_FRIENDS + 1,
+        bots: botCount,
+        maxBots: botLimit,
+      })}
     </span>
   );
   const rowCount = friends.length + bots.length;
   return (
     <PickerFrame
-      title="New chat"
+      title={t("composer.new")}
       count={count}
-      group="Recipients"
+      group={t("composer.recipients")}
       navigation={navigation}
       wide={wide}
       disabled={disabled}
       rowCount={rowCount}
       canGroup={canGroup}
-      searchLabel={SEARCH}
+      searchLabel={t("composer.recipients.searchLabel")}
       filter={filter}
       onAddressKey={addressKey}
       onBack={onBack}
@@ -289,14 +301,16 @@ export function RecipientPicker({
               role="status"
               className="px-2 py-4 text-center text-base text-muted-foreground"
             >
-              {rowCount === 0
-                ? "No friends or bots yet"
-                : "No matching friends or bots"}
+              {t(
+                rowCount === 0
+                  ? "composer.recipients.none"
+                  : "composer.recipients.noMatch",
+              )}
             </p>
           ) : null}
-          {choices("Friends", persons)}
+          {choices(t("composer.recipients.friends"), persons)}
           {mine.length > 0 ? (
-            <ul aria-label="My bots">
+            <ul aria-label={t("composer.recipients.myBots")}>
               {mine.map(({ id, name }) => {
                 const checked = to.includes(id);
                 const lead = !shared && to.length > 1 && id === to[0];
@@ -316,7 +330,7 @@ export function RecipientPicker({
               })}
             </ul>
           ) : null}
-          {choices("Shared bots", received)}
+          {choices(t("composer.recipients.sharedBots"), received)}
         </>
       }
     >
@@ -347,13 +361,13 @@ export function RecipientPicker({
           {shared || unavailable.length > 0 ? (
             <p role="alert" className="pb-2 text-sm text-destructive">
               {botCount > botLimit
-                ? `Choose up to ${String(MAX_ROOM_BOTS)} bots for a chat with friends.`
-                : "A recipient is no longer available. Remove them to continue."}
+                ? t("composer.recipients.tooManyBots", { max: MAX_ROOM_BOTS })
+                : t("composer.recipients.gone")}
             </p>
           ) : null}
           {existing ? (
             <ExistingChat
-              title={existing.title}
+              title={shownTitle(existing.title)}
               disabled={disabled}
               onOpen={() => {
                 navigate("chat", String(existing.id));
@@ -363,7 +377,7 @@ export function RecipientPicker({
           <div className={cn("grid gap-2", onBack && !shared && "grid-cols-2")}>
             {onBack ? (
               <Button variant="secondary" disabled={disabled} onClick={onBack}>
-                Cancel
+                {t("composer.recipients.cancel")}
               </Button>
             ) : null}
             {shared ? null : (
@@ -374,7 +388,7 @@ export function RecipientPicker({
                   onChoose(to);
                 }}
               >
-                Write message
+                {t("composer.recipients.write")}
               </Button>
             )}
           </div>

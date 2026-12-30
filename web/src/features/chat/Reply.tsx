@@ -1,9 +1,9 @@
 import { ArrowRightLeft, CircleAlert, CircleStop } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { useT } from "../../i18n";
 import type { Bot, Engine } from "../connection";
 import { cn } from "../../ui";
-import { actorName } from "./actors";
 import { bubble } from "./bubble";
 import type { Participant } from "./mention";
 import { MessageTime, type MessageBar } from "./MessageFoot";
@@ -175,6 +175,7 @@ export function Reply({
   readonly barOf?: (() => MessageBar) | undefined;
   readonly onSwipe?: (() => void) | undefined;
 }) {
+  const t = useT();
   const streaming = reply.state === "streaming";
   // Of a reply that failed, all that arrived shows.
   const wordless = reply.text.trim() === "";
@@ -200,21 +201,30 @@ export function Reply({
       {start ? (
         <Sender mine={false} shown={named}>
           {name}
-          {streaming ? <span className="sr-only"> · replying</span> : null}
+          {streaming ? (
+            <span className="sr-only"> · {t("chat.reply.writing")}</span>
+          ) : null}
         </Sender>
       ) : null}
-      {reply.fallbacks.map((fallback, index) => (
-        <p
-          // Fallbacks only ever grow at the end, so the index is stable.
-          key={index}
-          className="flex items-center gap-1 px-1 text-xs text-muted-foreground"
-        >
-          <ArrowRightLeft aria-hidden="true" className="size-4 shrink-0" />
-          Switched to{" "}
-          {accounts?.get(Number(fallback.account)) ??
-            `another ${providerNames[fallback.provider]} account`}
-        </p>
-      ))}
+      {reply.fallbacks.map((fallback, index) => {
+        const account = accounts?.get(Number(fallback.account));
+        return (
+          <p
+            // Fallbacks only ever grow at the end, so the index is stable.
+            key={index}
+            className="
+              flex items-center gap-1 px-1 text-xs text-muted-foreground
+            "
+          >
+            <ArrowRightLeft aria-hidden="true" className="size-4 shrink-0" />
+            {account === undefined
+              ? t("chat.fallback.other", {
+                  provider: providerNames[fallback.provider],
+                })
+              : t("chat.fallback.to", { account })}
+          </p>
+        );
+      })}
       <Words
         reply={reply}
         end={end}
@@ -230,7 +240,11 @@ export function Reply({
           )}
         >
           <CircleStop aria-hidden="true" className="size-4 shrink-0" />
-          Reply stopped by {actorName(reply.actorId, engine)}
+          {t(
+            reply.actorId === engine.deviceId
+              ? "chat.reply.stopped"
+              : "chat.reply.stoppedElsewhere",
+          )}
         </p>
       ) : null}
       {reply.state === "failed" ? (
@@ -244,7 +258,7 @@ export function Reply({
         >
           <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
           <span>
-            <span className="font-medium">Reply failed</span> ·{" "}
+            <span className="font-medium">{t("chat.reply.failed")}</span> ·{" "}
             {replyErrorMessage(reply.code)}
           </span>
         </p>

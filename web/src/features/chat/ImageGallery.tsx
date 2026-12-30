@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 
+import { useT } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { isPendingId, type Engine, type SentImage } from "../connection";
 import { useMessageImages } from "./images";
@@ -36,6 +37,7 @@ export function ImageGallery({
   /** For a message of images alone, whose menu each of them opens. */
   readonly onQuickActions?: ((event: MessageMenuEvent) => void) | undefined;
 }) {
+  const t = useT();
   const group = useRef<HTMLDivElement>(null);
   const tiles = useRef<(HTMLButtonElement | null)[]>([]);
   const [open, setOpen] = useState(false);
@@ -81,7 +83,7 @@ export function ImageGallery({
       >
         {Array.from({ length: count }, (_, index) => {
           const image = urlOf(index);
-          const label = String(index + 1);
+          const number = String(index + 1);
           return (
             <Button
               key={index}
@@ -89,9 +91,10 @@ export function ImageGallery({
                 tiles.current[index] = element;
               }}
               variant="ghost"
-              aria-label={
-                image === null ? `Retry image ${label}` : `Open image ${label}`
-              }
+              aria-label={t(
+                image === null ? "chat.images.retry" : "chat.images.open",
+                { number },
+              )}
               aria-keyshortcuts={
                 onQuickActions === undefined ? undefined : "Shift+F10"
               }
@@ -151,10 +154,10 @@ export function ImageGallery({
         onRetry={() => {
           retry(shown);
         }}
-        alone="Image"
-        description={
-          alone ? "The image of this message" : "The images of this message"
-        }
+        alone={t("chat.images.only")}
+        description={t(
+          alone ? "chat.images.descriptionOne" : "chat.images.description",
+        )}
         onReturnFocus={() => {
           tiles.current[shown]?.focus();
         }}

@@ -9,6 +9,7 @@ import {
 } from "react";
 import { renderSVG } from "uqr";
 
+import { t, tx, type PlainKey } from "../../i18n";
 import { Button, Checkbox, Input } from "../../ui";
 import { pairingToken } from "../connection/protocol";
 import { validUsername } from "./address";
@@ -64,11 +65,13 @@ function DevicePairingCode({ url }: { readonly url: string }) {
   return (
     <>
       <p>
-        In Croffle on your other device, choose <strong>Scan QR code</strong>.
+        {tx("people.pair.scan", {
+          button: <strong>{t("people.pair.scan.button")}</strong>,
+        })}
       </p>
       <img
         src={qr}
-        alt="Device pairing QR code"
+        alt={t("people.pair.qr")}
         draggable={false}
         className="aspect-square w-2/3 self-center rounded-xl"
       />
@@ -105,11 +108,11 @@ export function PairingLink({
   useEffect(() => {
     (heading.current ?? limits.current)?.focus();
   }, []);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<PlainKey | null>(null);
   const url = token === null ? "" : `${window.location.origin}/#pair=${token}`;
   const manual = () => {
     field.current?.select();
-    setNotice("Automatic copy failed. Copy the selected link.");
+    setNotice("people.pair.copyFailed");
   };
   return (
     <div
@@ -127,11 +130,11 @@ export function PairingLink({
             focus:outline-none
           "
         >
-          Pair another device for @{username}
+          {t("people.pair.for", { username })}
         </h3>
       )}
       {token === null ? (
-        <p role="status">Link expired.</p>
+        <p role="status">{t("people.pair.expired")}</p>
       ) : (
         <>
           {invitation ? null : <DevicePairingCode url={url} />}
@@ -143,11 +146,13 @@ export function PairingLink({
               focus:outline-none
             "
           >
-            One use · Expires in 5 minutes
+            {t("people.pair.limits")}
           </p>
           <Input
             ref={field}
-            aria-label={invitation ? "Invitation link" : "Pairing link"}
+            aria-label={t(
+              invitation ? "people.pair.invitation" : "people.pair.link",
+            )}
             readOnly
             value={url}
             autoComplete="off"
@@ -164,16 +169,17 @@ export function PairingLink({
             onClick={() => {
               if ("clipboard" in navigator) {
                 navigator.clipboard.writeText(url).then(() => {
-                  setNotice("Copied.");
+                  setNotice("people.pair.copied");
                 }, manual);
               } else manual();
             }}
           >
-            <Copy aria-hidden="true" className="size-4" /> Copy link
+            <Copy aria-hidden="true" className="size-4" />{" "}
+            {t("people.pair.copy")}
           </Button>
         )}
         <Button variant="secondary" onClick={close}>
-          Done
+          {t("people.pair.done")}
         </Button>
       </div>
       {token !== null && (
@@ -184,7 +190,7 @@ export function PairingLink({
             empty:sr-only
           "
         >
-          {notice}
+          {notice && t(notice)}
         </p>
       )}
     </div>
@@ -213,7 +219,7 @@ function SwitchAccount({
       }}
     >
       <label className="flex w-full flex-col gap-2 font-medium">
-        Other account’s pairing link or token
+        {t("people.switch.link")}
         <Input
           autoComplete="off"
           autoCapitalize="none"
@@ -235,10 +241,10 @@ function SwitchAccount({
       <Checkbox
         checked={consent}
         onCheckedChange={setConsent}
-        label={`Replace the pairing for @${username} on this device`}
+        label={t("people.switch.consent", { username })}
       />
       <Button type="submit" disabled={!consent || "error" in parsed}>
-        Change account
+        {t("people.switch")}
       </Button>
     </form>
   );
@@ -342,7 +348,7 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
             setSwitching(false);
           }}
         >
-          Cancel
+          {t("people.cancel")}
         </Button>
       </>
     );
@@ -350,7 +356,7 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
     <>
       {domain === undefined ? (
         <p role="status" className="text-sm text-muted-foreground">
-          Couldn’t load your friend address.
+          {t("people.address.failed")}
         </p>
       ) : null}
       <form
@@ -367,7 +373,7 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
               ref={picker}
               className="hidden"
               type="file"
-              aria-label="Profile photo"
+              aria-label={t("people.profile.photo")}
               accept="image/jpeg,image/png,image/webp"
               disabled={busy}
               onChange={(event) => {
@@ -388,7 +394,11 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
               }}
             >
               <Camera aria-hidden="true" className="size-4" />
-              {avatar === "" ? "Add photo" : "Change photo"}
+              {t(
+                avatar === ""
+                  ? "people.profile.photo.add"
+                  : "people.profile.photo.change",
+              )}
             </Button>
             {avatar !== "" ? (
               <Button
@@ -399,18 +409,18 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
                   editAvatar("");
                 }}
               >
-                Remove photo
+                {t("people.profile.photo.remove")}
               </Button>
             ) : null}
           </div>
         </div>
         {photo === "invalid" ? (
           <p role="alert" className="text-sm text-destructive">
-            Choose a JPEG, PNG or WebP up to 16 MB.
+            {t("people.profile.photo.invalid")}
           </p>
         ) : null}
         <label className="flex w-full flex-col gap-2 font-medium">
-          Display name
+          {t("people.profile.name")}
           <Input
             disabled={busy}
             autoComplete="off"
@@ -425,18 +435,18 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
         </label>
         {longName ? (
           <p role="alert" className="text-sm text-destructive">
-            Use at most 80 bytes for the display name.
+            {t("people.profile.nameTooLong")}
           </p>
         ) : null}
         <div className="flex w-full flex-col gap-2">
           <label className="flex flex-col gap-2 font-medium">
-            Username
+            {t("people.profile.username")}
             <Input
               disabled={busy}
               value={handle}
               maxLength={34}
               required
-              placeholder="@username"
+              placeholder={t("people.profile.username.placeholder")}
               aria-describedby={hint}
               autoCapitalize="none"
               autoCorrect="off"
@@ -451,11 +461,11 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
           <p id={hint} className="text-sm wrap-anywhere text-muted-foreground">
             {domain && valid
               ? `${username}@${domain}`
-              : "3–32 letters (a–z), digits or underscores"}
+              : t("people.profile.username.hint")}
           </p>
         </div>
         <label className="flex w-full flex-col gap-2 font-medium">
-          Status
+          {t("people.profile.status")}
           <Input
             disabled={busy}
             value={status}
@@ -468,15 +478,13 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
           />
           {longStatus ? (
             <span role="alert" className="text-sm text-destructive">
-              Use at most 280 bytes for your status.
+              {t("people.profile.statusTooLong")}
             </span>
           ) : null}
         </label>
         {stale ? (
           <>
-            <p role="alert">
-              Your profile changed elsewhere. Copy your edits before reloading.
-            </p>
+            <p role="alert">{t("people.profile.changed")}</p>
             <Button
               variant="secondary"
               disabled={busy}
@@ -489,12 +497,12 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
                 setPhoto(null);
               }}
             >
-              Reload profile
+              {t("people.profile.reload")}
             </Button>
           </>
         ) : (
           <Button type="submit" disabled={disabled}>
-            Save profile
+            {t("people.profile.save")}
           </Button>
         )}
       </form>
@@ -506,8 +514,8 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
             void submit(true);
           }}
         >
-          <Smartphone aria-hidden="true" className="size-4" /> Pair another
-          device
+          <Smartphone aria-hidden="true" className="size-4" />{" "}
+          {t("people.pair")}
         </Button>
         <Button
           variant="ghost"
@@ -516,7 +524,8 @@ export function AccountForm({ domain, api, onPair, done }: FormProps) {
             setSwitching(true);
           }}
         >
-          <UserRoundCog aria-hidden="true" className="size-4" /> Change account
+          <UserRoundCog aria-hidden="true" className="size-4" />{" "}
+          {t("people.switch")}
         </Button>
       </div>
     </>

@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { memo, useId, useRef, useState, type ReactNode } from "react";
 
-import { t, useLocale } from "../../i18n";
+import { dateFormat, t, useLocale, type PlainKey } from "../../i18n";
 import {
   Badge,
   Button,
@@ -40,23 +40,23 @@ import type { InboxState } from "./useInbox";
 /** What an item is, marked on its avatar. A plain reply needs no mark. */
 const kinds: Readonly<
   Partial<
-    Record<Item["kind"], { readonly Icon: LucideIcon; readonly label: string }>
+    Record<
+      Item["kind"],
+      { readonly Icon: LucideIcon; readonly label: PlainKey }
+    >
   >
 > = {
-  mention: { Icon: AtSign, label: "Mention" },
-  scheduled: { Icon: Clock, label: "Scheduled result" },
-  question: { Icon: MessageCircleQuestionMark, label: "Question" },
-  failure: { Icon: CircleAlert, label: "Failed task" },
-  approval: { Icon: ShieldAlert, label: "Approval" },
-  friend: { Icon: UserPlus, label: "Friend request" },
-  request: { Icon: LockKeyhole, label: "Private request" },
-  offer: { Icon: MessagesSquare, label: "Follow-up request" },
+  mention: { Icon: AtSign, label: "inbox.kind.mention" },
+  scheduled: { Icon: Clock, label: "inbox.kind.scheduled" },
+  question: { Icon: MessageCircleQuestionMark, label: "inbox.kind.question" },
+  failure: { Icon: CircleAlert, label: "inbox.kind.failure" },
+  approval: { Icon: ShieldAlert, label: "inbox.kind.approval" },
+  friend: { Icon: UserPlus, label: "inbox.kind.friend" },
+  request: { Icon: LockKeyhole, label: "inbox.kind.request" },
+  offer: { Icon: MessagesSquare, label: "inbox.kind.offer" },
 };
 
-const fullDate = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
+const fullDate = dateFormat({ dateStyle: "medium", timeStyle: "short" });
 
 /** What the rows under it have in common. */
 export function ListHeading({ children }: { readonly children: string }) {
@@ -209,7 +209,7 @@ const Summary = memo(function Summary({
           )}
           {type === undefined ? null : (
             <span
-              title={type.label}
+              title={t(type.label)}
               className={cn(
                 `
                   absolute -right-1 -bottom-1 flex h-5 w-5 items-center
@@ -229,8 +229,10 @@ const Summary = memo(function Summary({
       }
       before={
         <span className="sr-only">
-          {read ? null : unread > 1 ? `${String(unread)} unread. ` : "Unread. "}
-          {type === undefined ? null : `${type.label}. `}
+          {read
+            ? null
+            : `${unread > 1 ? t("inbox.unread.count", { count: unread }) : t("inbox.unread")} `}
+          {type === undefined ? null : `${t(type.label)}. `}
         </span>
       }
       name={heading}
@@ -240,7 +242,7 @@ const Summary = memo(function Summary({
         time === null ? null : (
           <time
             dateTime={new Date(at).toISOString()}
-            title={fullDate.format(at)}
+            title={fullDate(at)}
             className="
               ml-auto shrink-0 text-xs font-normal text-muted-foreground
               tabular-nums
@@ -323,7 +325,7 @@ function Decide({
             answer(true);
           }}
         >
-          Approve
+          {t("inbox.approve")}
         </Button>
         <Button
           size="sm"
@@ -338,7 +340,7 @@ function Decide({
             answer(false);
           }}
         >
-          Deny
+          {t("inbox.deny")}
         </Button>
         <p
           ref={status}
@@ -349,7 +351,7 @@ function Decide({
             focus-visible:outline-none
           "
         >
-          {sent ? "Decision sent." : null}
+          {sent ? t("inbox.decisionSent") : null}
         </p>
       </div>
     </div>
@@ -368,14 +370,20 @@ function Befriend({
   /** Null until the user's contacts are known. */
   readonly people: PeopleApi | null;
 }) {
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<{
+    message: string;
+    /** The key of that message, which follows the language. */
+    key: PlainKey | undefined;
+  } | null>(null);
   const answer = (op: "accept" | "reject") => {
     if (people === null) return;
     setProblem(null);
     if (!item.read) state.markRead([item.id]);
     // A refusal can also mean it was answered on another device.
     people
-      .social({ op, user }, setProblem)
+      .social({ op, user }, (message, key) => {
+        setProblem({ message, key });
+      })
       .catch(() => undefined)
       .finally(state.refresh);
   };
@@ -395,7 +403,7 @@ function Befriend({
             answer("accept");
           }}
         >
-          Accept
+          {t("inbox.accept")}
         </Button>
         <Button
           size="sm"
@@ -410,12 +418,12 @@ function Befriend({
             answer("reject");
           }}
         >
-          Decline
+          {t("inbox.decline")}
         </Button>
       </div>
       {problem === null ? null : (
         <p role="alert" className="text-sm wrap-anywhere text-destructive">
-          {problem}
+          {problem.key === undefined ? problem.message : t(problem.key)}
         </p>
       )}
     </div>

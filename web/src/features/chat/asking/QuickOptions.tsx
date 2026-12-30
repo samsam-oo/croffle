@@ -1,3 +1,4 @@
+import { t, useT, type PlainKey } from "../../../i18n";
 import { Badge, Button, cn } from "../../../ui";
 import { PlainText } from "../PlainText";
 import type { Answer, Question } from "./types";
@@ -8,21 +9,21 @@ interface Choice {
   readonly description?: string | undefined;
   readonly answer: Answer;
   /** What the bot leans to, as a word beside the label. */
-  readonly mark: string | null;
+  readonly mark: PlainKey | null;
 }
 
 function choicesOf(question: Question): readonly Choice[] {
   const { recommended, default: preset } = question;
   const markOf = (value: string | boolean) =>
     value === recommended
-      ? "Recommended"
+      ? "chatAsking.choice.recommended"
       : value === preset
-        ? "Suggested"
+        ? "chatAsking.choice.suggested"
         : null;
   return question.type === "boolean"
     ? [true, false].map((value) => ({
         key: String(value),
-        label: value ? "Yes" : "No",
+        label: t(value ? "chatAsking.choice.yes" : "chatAsking.choice.no"),
         answer: { state: "answered", value },
         mark: markOf(value),
       }))
@@ -46,6 +47,7 @@ export function QuickOptions({
   readonly compact?: boolean;
   readonly onAnswer: (answer: Answer) => void;
 }) {
+  const t = useT();
   const choices = choicesOf(question);
   // Descriptions need the width; bare labels sit side by side.
   const stacked = choices.some(({ description }) => description !== undefined);
@@ -80,7 +82,7 @@ export function QuickOptions({
               </span>
             )}
           </span>{" "}
-          {mark === null ? null : <Badge variant="secondary">{mark}</Badge>}
+          {mark === null ? null : <Badge variant="secondary">{t(mark)}</Badge>}
         </Button>
       ))}
     </div>

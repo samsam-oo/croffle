@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, GripVertical } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 
+import { useT } from "../../../i18n";
 import { Button, cn } from "../../../ui";
 import { PlainText } from "../PlainText";
 import { picksOf, type WidgetProps } from "./widget";
@@ -12,6 +13,15 @@ interface Drag {
   /** Vertical centers of the rows when the drag began, in order. */
   readonly centers: readonly number[];
 }
+
+/** What just became of the order, for a screen reader. */
+type Change =
+  | "set"
+  | {
+      readonly option: string;
+      readonly place: string;
+      readonly total: string;
+    };
 
 /** `ids` with the entry at `from` moved to `to`. */
 function moved(ids: readonly string[], from: number, to: number): string[] {
@@ -25,13 +35,14 @@ function moved(ids: readonly string[], from: number, to: number): string[] {
  * The order they come in is no answer until it is changed or confirmed.
  */
 export function RankingInput({ question, answer, onChange }: WidgetProps) {
+  const t = useT();
   const options = question.options ?? [];
   const picks = picksOf(answer);
   const confirmed = picks.length === options.length && picks.length > 0;
   const order = confirmed ? picks : options.map(({ id }) => id);
   const known = new Map(options.map((option) => [option.id, option]));
   const [drag, setDrag] = useState<Drag | null>(null);
-  const [said, setSaid] = useState("");
+  const [said, setSaid] = useState<Change | null>(null);
   const list = useRef<HTMLOListElement>(null);
   /**
    * Rows by place. They are keyed by place, not by option, so the handle
@@ -55,8 +66,11 @@ export function RankingInput({ question, answer, onChange }: WidgetProps) {
 
   const change = (from: number, to: number) => {
     const next = moved(order, from, to);
-    const label = known.get(next[to] ?? "")?.label ?? "";
-    setSaid(`${label} is now ${String(to + 1)} of ${String(next.length)}.`);
+    setSaid({
+      option: known.get(next[to] ?? "")?.label ?? "",
+      place: String(to + 1),
+      total: String(next.length),
+    });
     onChange({ state: "answered", options: next });
   };
   const move = (from: number, up: boolean) => {
@@ -139,7 +153,7 @@ export function RankingInput({ question, answer, onChange }: WidgetProps) {
             >
               <span
                 aria-hidden="true"
-                title="Drag to reorder"
+                title={t("chatAsking.ranking.drag")}
                 className={cn(
                   `
                     flex h-8 w-6 shrink-0 cursor-grab touch-none items-center
@@ -190,8 +204,8 @@ export function RankingInput({ question, answer, onChange }: WidgetProps) {
                   variant="ghost"
                   size="icon"
                   data-move={`${place}-up`}
-                  aria-label={`Move ${label} up`}
-                  title="Move up"
+                  aria-label={t("chatAsking.ranking.upOf", { option: label })}
+                  title={t("chatAsking.ranking.up")}
                   disabled={index === 0}
                   onClick={() => {
                     move(index, true);
@@ -203,8 +217,8 @@ export function RankingInput({ question, answer, onChange }: WidgetProps) {
                   variant="ghost"
                   size="icon"
                   data-move={`${place}-down`}
-                  aria-label={`Move ${label} down`}
-                  title="Move down"
+                  aria-label={t("chatAsking.ranking.downOf", { option: label })}
+                  title={t("chatAsking.ranking.down")}
                   disabled={index === order.length - 1}
                   onClick={() => {
                     move(index, false);
@@ -218,7 +232,11 @@ export function RankingInput({ question, answer, onChange }: WidgetProps) {
         })}
       </ol>
       <p role="status" className="sr-only">
-        {said}
+        {said === null
+          ? null
+          : said === "set"
+            ? t("chatAsking.ranking.set")
+            : t("chatAsking.ranking.moved", said)}
       </p>
       {confirmed ? null : (
         <Button
@@ -226,13 +244,13 @@ export function RankingInput({ question, answer, onChange }: WidgetProps) {
           size="sm"
           className="self-start"
           onClick={() => {
-            setSaid("Order set.");
+            setSaid("set");
             onChange({ state: "answered", options: order });
             // The button goes away with this answer.
             list.current?.focus();
           }}
         >
-          Use this order
+          {t("chatAsking.ranking.use")}
         </Button>
       )}
     </div>

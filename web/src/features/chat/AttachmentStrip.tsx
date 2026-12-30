@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { t } from "../../i18n";
 import { Button, cn } from "../../ui";
 import type { AttachedFile, Attachment } from "./attachments";
 import { ImageViewer } from "./ImageViewer";
@@ -71,7 +72,7 @@ export function AttachmentStrip({
   return (
     <>
       <ul
-        aria-label="Attachments to send"
+        aria-label={t("composer.attach.list")}
         aria-busy={sending}
         className={cn("flex gap-2 overflow-x-auto p-1", className)}
       >
@@ -86,7 +87,9 @@ export function AttachmentStrip({
               }}
               variant="ghost"
               aria-haspopup="dialog"
-              aria-label={`Preview image ${(index + 1).toString()}`}
+              aria-label={t("composer.attach.preview", {
+                number: String(index + 1),
+              })}
               disabled={sending}
               onClick={() => {
                 setShown(id);
@@ -103,7 +106,9 @@ export function AttachmentStrip({
             </Button>
             <RemoveButton
               id={id}
-              label={`Remove image ${(index + 1).toString()}`}
+              label={t("composer.attach.removeImage", {
+                number: String(index + 1),
+              })}
               disabled={sending}
               onRemove={onRemove}
             />
@@ -123,12 +128,14 @@ export function AttachmentStrip({
           >
             <FileLabel
               name={name}
-              note={reading ? "Reading…" : fileSize(data.size)}
+              note={
+                reading ? t("composer.attach.readingFile") : fileSize(data.size)
+              }
               busy={reading}
             />
             <RemoveButton
               id={id}
-              label={`Remove ${name}`}
+              label={t("composer.attach.remove", { name })}
               disabled={sending}
               onRemove={onRemove}
             />
@@ -144,12 +151,12 @@ export function AttachmentStrip({
           setShown(images[index]?.id ?? null);
         }}
         url={images[shownIndex]?.url}
-        alone="Image 1"
-        description={
+        alone={t("composer.attach.image", { number: "1" })}
+        description={t(
           images.length === 1
-            ? "The image to send with this message"
-            : "The images to send with this message"
-        }
+            ? "composer.attach.toSend"
+            : "composer.attach.toSendMany",
+        )}
         onReturnFocus={() => {
           previews.current[shownIndex]?.focus();
         }}

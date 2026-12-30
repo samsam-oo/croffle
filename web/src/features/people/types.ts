@@ -1,3 +1,4 @@
+import type { PlainKey } from "../../i18n";
 import { displayLabels } from "../labels";
 
 export { byteLength as bytes } from "../chat/text";
@@ -134,7 +135,8 @@ export interface PeopleApi {
   roster: (room: string) => Promise<Seat[]>;
   social: (
     action: SocialAction,
-    reportError?: (message: string) => void,
+    /** The message now, and its key, to keep: the language can change. */
+    reportError?: (message: string, key?: PlainKey) => void,
   ) => Promise<void>;
 }
 

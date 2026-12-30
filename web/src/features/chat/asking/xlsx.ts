@@ -6,6 +6,7 @@
  * unpacked is bounded, whatever sizes the archive claims, and a sheet is
  * unpacked only as far as its text is wanted.
  */
+import type { PlainKey } from "../../../i18n";
 import { type XmlHandler, XmlLengthError, XmlReader } from "./xml";
 
 /** Largest workbook of an answer, in bytes. */
@@ -23,14 +24,24 @@ const END_BYTES = 22;
 const MAX_COMMENT = 0xffff;
 const DAY_SECONDS = 86_400;
 
-/** A workbook that cannot be used; the message tells the user why. */
-export class WorkbookError extends Error {}
+/**
+ * A workbook that cannot be used; `problem` tells the user why. A key, as a
+ * worker does not know the language of the app.
+ */
+export class WorkbookError extends Error {
+  readonly problem: PlainKey;
+
+  constructor(problem: PlainKey) {
+    super(problem);
+    this.problem = problem;
+  }
+}
 
 /** An archive that is no workbook at all, such as a Word document. */
 export class NoWorkbookError extends WorkbookError {}
 
-const DAMAGED = "This Excel file could not be read. Save it as CSV instead.";
-const TOO_COMPLEX = "This Excel file is too large. Save part of it as CSV.";
+const DAMAGED = "chatAsking.file.damaged";
+const TOO_COMPLEX = "chatAsking.file.tooComplex";
 
 type Bytes = Uint8Array<ArrayBuffer>;
 
@@ -476,9 +487,7 @@ export async function workbookText(
   budget = MAX_UNPACKED,
 ): Promise<string> {
   if (typeof DecompressionStream === "undefined") {
-    throw new WorkbookError(
-      "This browser cannot read Excel files. Choose a CSV file instead.",
-    );
+    throw new WorkbookError("chatAsking.file.noExcel");
   }
   try {
     const file = new Package(bytes, budget);

@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { Fragment } from "react";
 
-import { useLocale } from "../../i18n";
+import { t, useLocale, type PlainKey } from "../../i18n";
 import { cn } from "../../ui";
 import { Arrival } from "./Arrival";
 import { Disclosure } from "./Disclosure";
@@ -25,23 +25,43 @@ const KINDS: Readonly<
   Record<
     Kind,
     {
-      readonly title: string;
+      readonly title: PlainKey;
       readonly Icon: LucideIcon;
       /** The note is the user's own words, so its start names it. */
       readonly subject: boolean;
     }
   >
 > = {
-  check_back: { title: "Reminder", Icon: Bell, subject: true },
-  reminder: { title: "Reminder", Icon: Bell, subject: false },
-  scheduled: { title: "Scheduled prompt", Icon: Zap, subject: true },
-  assignment: { title: "Delegated task", Icon: Send, subject: false },
+  check_back: {
+    title: "chatTools.automation.reminder",
+    Icon: Bell,
+    subject: true,
+  },
+  reminder: {
+    title: "chatTools.automation.reminder",
+    Icon: Bell,
+    subject: false,
+  },
+  scheduled: {
+    title: "chatTools.automation.scheduled",
+    Icon: Zap,
+    subject: true,
+  },
+  assignment: {
+    title: "chatTools.automation.assignment",
+    Icon: Send,
+    subject: false,
+  },
   bot_message: {
-    title: "Message from another bot",
+    title: "chatTools.automation.botMessage",
     Icon: BotMessageSquare,
     subject: false,
   },
-  report: { title: "Task results", Icon: ClipboardCheck, subject: false },
+  report: {
+    title: "chatTools.automation.report",
+    Icon: ClipboardCheck,
+    subject: false,
+  },
 };
 
 /** Preview up to 48 code points without repeating a short, one-line note. */
@@ -85,11 +105,14 @@ export function AutomationNote({
   readonly arriving: boolean;
 }) {
   useLocale();
-  const { title, Icon, subject: quoted } = KINDS[kind];
+  const { title: titleKey, Icon, subject: quoted } = KINDS[kind];
+  const title = t(titleKey);
   const subject = quoted ? subjectOf(text) : null;
   const suffixes = [
-    ...(isResumed(kind, text) ? ["· resumed after a restart"] : []),
-    ...(failed ? ["· reply failed"] : []),
+    ...(isResumed(kind, text)
+      ? [`· ${t("chatTools.automation.resumed")}`]
+      : []),
+    ...(failed ? [`· ${t("chatTools.suffix.replyFailed")}`] : []),
   ];
   // The whole line, hidden characters spelled out, for a pointer on a cut one.
   const line = [

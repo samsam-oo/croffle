@@ -7,6 +7,7 @@ import {
   type TextareaHTMLAttributes,
 } from "react";
 
+import { t } from "../../i18n";
 import { Button, cn, Textarea, useShortcuts } from "../../ui";
 import { DraftBackdrop } from "./DraftBackdrop";
 import { onLineBreak } from "./fieldEdit";
@@ -178,7 +179,7 @@ export function FormattingButton<T>({
     <Button
       size="icon"
       variant="ghost"
-      aria-label="Formatting"
+      aria-label={t("composer.format")}
       aria-expanded={tools !== null}
       aria-controls={tools?.id}
       onMouseDown={(event) => {
@@ -201,7 +202,7 @@ export function FormattingButton<T>({
 /** Send, or what stands in for it. */
 export function SendButton({
   ref,
-  label = "Send message",
+  label = t("composer.send"),
   shows = "send",
   disabled,
   onClick,

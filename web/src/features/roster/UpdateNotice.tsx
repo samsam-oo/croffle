@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { memo, useId, useSyncExternalStore } from "react";
 
-import { useLocale } from "../../i18n";
+import { t, useLocale } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { useClientUpdate } from "../shell/clientUpdate";
 import type { Unsent } from "../shell/unsent";
@@ -47,10 +47,10 @@ export const UpdateNotice = memo(function UpdateNotice({
       )}
     >
       <div className="min-w-0 flex-1 py-1">
-        <p role="status">{available ? "Croffle was updated" : null}</p>
+        <p role="status">{available ? t("roster.update.available") : null}</p>
         {available && loses ? (
           <p id={lossId} className="text-muted-foreground">
-            Reloading clears unsent messages.
+            {t("roster.update.loses")}
           </p>
         ) : null}
       </div>
@@ -69,13 +69,13 @@ export const UpdateNotice = memo(function UpdateNotice({
               max-lg:text-base
             "
           >
-            Reload
+            {t("roster.update.reload")}
           </Button>
           <Button
             variant="ghost"
             size="icon"
-            aria-label="Dismiss update"
-            title="Dismiss update"
+            aria-label={t("roster.update.dismiss")}
+            title={t("roster.update.dismiss")}
             onClick={dismiss}
           >
             <X aria-hidden="true" className="size-4" />

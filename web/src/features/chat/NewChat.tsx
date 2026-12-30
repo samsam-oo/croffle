@@ -17,6 +17,7 @@ import { DropOverlay } from "./DropOverlay";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
 import { ProfileContext } from "../shell/navigation";
+import { t, useT } from "../../i18n";
 import { Button, cn, Dialog } from "../../ui";
 import { ChatHeader, HeadingPill } from "./ChatHeader";
 import { Composer, type ComposerHandle } from "./Composer";
@@ -93,9 +94,10 @@ function Draft({
   const profiles = useContext(ProfileContext);
   const { bots } = engine;
   const { sending } = draft;
+  const t = useT();
   const participants = useMemo(
-    () => participantsOf(lead.id, to, bots),
-    [to, lead.id, bots],
+    () => participantsOf(lead.id, to, bots, t),
+    [to, lead.id, bots, t],
   );
   // The bot its leading mention names, else the lead; null for several.
   const [addressed, setAddressed] = useState<number | null>(lead.id);
@@ -143,8 +145,8 @@ function Draft({
           lg:bg-input
           lg:hover:bg-secondary
         "
-        aria-label={`Open profile for ${lead.name}`}
-        title="Profile"
+        aria-label={t("composer.new.openProfile", { name: lead.name })}
+        title={t("composer.new.profile")}
         aria-haspopup="dialog"
         disabled={!profiles.online || sending}
         onClick={(event) => {
@@ -152,7 +154,11 @@ function Draft({
           profiles.show(lead.id);
         }}
       >
-        {wide ? <UserRound aria-hidden="true" className="size-4" /> : "Profile"}
+        {wide ? (
+          <UserRound aria-hidden="true" className="size-4" />
+        ) : (
+          t("composer.new.profile")
+        )}
       </Button>
     ) : null;
   const peopleButton = (
@@ -165,8 +171,8 @@ function Draft({
         lg:hover:bg-secondary
         max-lg:pointer-coarse:min-w-12
       "
-      aria-label="Add people"
-      title="Add people"
+      aria-label={t("composer.new.addPeople")}
+      title={t("composer.new.addPeople")}
       aria-haspopup="dialog"
       disabled={sending || busy}
       onClick={(event) => {
@@ -181,7 +187,7 @@ function Draft({
             sm:inline
           "
         >
-          Add people
+          {t("composer.new.addPeople")}
         </span>
       )}
     </Button>
@@ -212,11 +218,11 @@ function Draft({
         {wide ? (
           <div className="pointer-events-auto flex min-w-0">
             <HeadingPill
-              lead="To"
+              lead={t("composer.new.to")}
               avatar={avatar}
               title={shownNames}
               tooltip={
-                step === undefined ? undefined : "Tab while writing: next bot"
+                step === undefined ? undefined : t("composer.new.nextBot")
               }
               popup
               disabled={sending || busy}
@@ -270,21 +276,23 @@ function Draft({
               sending && "lg:sr-only",
             )}
           >
-            New chat
+            {t("composer.new")}
           </h2>
           {wide ? null : (
             <div className="flex min-w-0 items-center gap-2">
               <Button
                 variant="ghost"
                 className="-ml-1 min-w-0 shrink px-1 text-base text-foreground"
-                title={`To ${names}`}
+                title={t("composer.new.toNames", { names })}
                 aria-haspopup="dialog"
                 disabled={sending || busy}
                 onClick={(event) => {
                   chooseBots(event.currentTarget);
                 }}
               >
-                <span className="font-normal text-muted-foreground">To</span>{" "}
+                <span className="font-normal text-muted-foreground">
+                  {t("composer.new.to")}
+                </span>{" "}
                 <BotAvatar name={lead.name} botId={lead.id} />
                 <bdi className="truncate">{shownNames}</bdi>
                 <ChevronDown
@@ -330,9 +338,9 @@ function Draft({
           />
           <p role="status" className="sr-only">
             {sending
-              ? "Starting the chat…"
+              ? t("composer.new.starting")
               : stepped === lead.id
-                ? `To ${names}`
+                ? t("composer.new.toNames", { names })
                 : null}
           </p>
         </div>
@@ -369,7 +377,7 @@ function FirstThread({
   return (
     <div
       role="log"
-      aria-label="New conversation"
+      aria-label={t("composer.new.log")}
       tabIndex={0}
       className="
         relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain
@@ -470,7 +478,7 @@ export function NewChat({
   if (lead === undefined) {
     return (
       <section
-        aria-label="New chat"
+        aria-label={t("composer.new")}
         className="
           relative flex min-h-0 flex-1 flex-col bg-background chat-pane
         "

@@ -1,5 +1,6 @@
 import { History } from "lucide-react";
 
+import { t } from "../../i18n";
 import { Button } from "../../ui";
 import { PlainText } from "./PlainText";
 
@@ -22,7 +23,7 @@ export function ExistingChat({
       onClick={onOpen}
     >
       <History aria-hidden="true" className="size-4 shrink-0" />
-      <span className="shrink-0">Open existing chat</span>
+      <span className="shrink-0">{t("composer.recipients.openExisting")}</span>
       <bdi className="ml-auto truncate font-normal text-foreground">
         <PlainText text={title} strict />
       </bdi>

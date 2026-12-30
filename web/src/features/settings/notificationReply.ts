@@ -12,7 +12,7 @@ import {
 import { answerProblem, isBlank } from "../chat/asking/answers";
 import type { Answer, Question } from "../chat/asking/types";
 import {
-  CLOSED,
+  closedProblem,
   getAsking,
   sendSubmission,
   submitProblem,
@@ -100,7 +100,7 @@ async function openQuestion(
     ({ request_id, session_id }) =>
       request_id === requestId && session_id === target.session_id,
   );
-  if (request === undefined) throw new NotificationProblem(() => CLOSED);
+  if (request === undefined) throw new NotificationProblem(closedProblem);
   const [question, ...others] = request.prompt.questions;
   if (
     question === undefined ||

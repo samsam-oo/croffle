@@ -1,6 +1,7 @@
 import { Globe } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
+import { useT } from "../../../i18n";
 import { Button, Input, cn } from "../../../ui";
 import { PlainText } from "../PlainText";
 import { MAX_OTHER_LENGTH, canSkip } from "./answers";
@@ -52,6 +53,7 @@ export function AskQuestion({
   screenshot,
   onOpenBrowser,
 }: Props) {
+  const t = useT();
   const id = useId();
   const titleId = `${id}-title`;
   const descriptionId = `${id}-description`;
@@ -129,7 +131,9 @@ export function AskQuestion({
           <PlainText text={question.title} />
         </p>
         {question.required === false ? (
-          <span className="text-xs text-muted-foreground">Optional</span>
+          <span className="text-xs text-muted-foreground">
+            {t("chatAsking.question.optional")}
+          </span>
         ) : null}
       </div>
       {question.description === undefined ? null : (
@@ -144,7 +148,9 @@ export function AskQuestion({
       )}
       {question.reason === undefined ? null : (
         <p className="text-xs wrap-anywhere text-muted-foreground">
-          <span className="font-medium text-foreground">Why it matters:</span>{" "}
+          <span className="font-medium text-foreground">
+            {t("chatAsking.question.reason")}
+          </span>{" "}
           <PlainText text={question.reason} />
         </p>
       )}
@@ -156,16 +162,16 @@ export function AskQuestion({
           onClick={onOpenBrowser}
         >
           <Globe aria-hidden="true" className="size-4" />
-          Open browser
+          {t("chatAsking.question.browser")}
         </Button>
       ) : null}
       {way === "delegated" ? (
         <p role="status" className="text-sm wrap-anywhere text-foreground">
-          {botName} will decide this.
+          {t("chatAsking.question.delegated", { bot: botName })}
         </p>
       ) : way === "skipped" ? (
         <p role="status" className="text-sm text-foreground">
-          Skipped
+          {t("chatAsking.question.skipped")}
         </p>
       ) : onQuickAnswer === undefined ? (
         <QuestionInput
@@ -185,7 +191,7 @@ export function AskQuestion({
       way === "skipped" ? null : (
         <p className="text-xs wrap-anywhere text-muted-foreground">
           <span className="font-medium text-foreground">
-            Why {botName} suggests it:
+            {t("chatAsking.question.recommendation", { bot: botName })}
           </span>{" "}
           <PlainText text={question.recommendation_reason} />
         </p>
@@ -202,21 +208,26 @@ export function AskQuestion({
                 toggle(way === "other", { state: "answered", other: "" });
               }}
             >
-              Something else
+              {t("chatAsking.question.other")}
             </Button>
           ) : null}
-          {delegate ? around("delegated", `Let ${botName} decide`) : null}
-          {skip ? around("skipped", "Skip") : null}
+          {delegate
+            ? around(
+                "delegated",
+                t("chatAsking.question.delegate", { bot: botName }),
+              )
+            : null}
+          {skip ? around("skipped", t("chatAsking.question.skip")) : null}
         </div>
       ) : null}
       {answer?.state === "answered" && "other" in answer ? (
         <Input
           // It appears because the user asked to write.
           autoFocus
-          aria-label="Your own answer"
+          aria-label={t("chatAsking.question.otherField")}
           aria-invalid={problem !== null}
           aria-describedby={problem === null ? undefined : problemId}
-          placeholder="Your own answer"
+          placeholder={t("chatAsking.question.otherField")}
           maxLength={MAX_OTHER_LENGTH}
           value={answer.other}
           onChange={(event) => {

@@ -2,6 +2,7 @@
  * The rules a request's answers follow, as the engine checks them: which
  * questions show, what each may be answered with, and what is sent.
  */
+import { t } from "../../../i18n";
 import { byteLength, reveal } from "../text";
 import type { Answer, Answers, Prompt, Question } from "./types";
 
@@ -101,66 +102,78 @@ export function initialDraft(prompt: Prompt): Draft {
   return draft;
 }
 
-const plural = (count: number, noun: string) =>
-  `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
-
 function missing(question: Question): string {
-  const skip = canSkip(question) ? " or skip it" : "";
+  const skip = canSkip(question);
   if (question.options !== undefined && question.type !== "ranking") {
-    return `Choose an answer${skip}.`;
+    return t(
+      skip ? "chatAsking.problem.chooseOrSkip" : "chatAsking.problem.choose",
+    );
   }
   switch (question.type) {
     case "ranking":
-      return `Put the options in order${skip}.`;
+      return t(
+        skip ? "chatAsking.problem.orderOrSkip" : "chatAsking.problem.order",
+      );
     case "file":
-      return `Choose a file${skip}.`;
+      return t(
+        skip ? "chatAsking.problem.fileOrSkip" : "chatAsking.problem.file",
+      );
     case "date_range":
-      return `Choose both dates${skip}.`;
+      return t(
+        skip ? "chatAsking.problem.datesOrSkip" : "chatAsking.problem.dates",
+      );
     default:
-      return `Answer this question${skip}.`;
+      return t(
+        skip ? "chatAsking.problem.answerOrSkip" : "chatAsking.problem.answer",
+      );
   }
 }
 
 /** The engine refuses characters that make text look different from what it is. */
 function hiddenProblem(value: string): string | null {
   return reveal(value).some(({ hidden }) => hidden)
-    ? "Remove the hidden characters, often left by pasting."
+    ? t("chatAsking.problem.hidden")
     : null;
 }
 
 function textProblem(value: string, question: Question): string | null {
   if (question.type === "color") {
-    return /^#[0-9a-f]{6}$/u.test(value)
-      ? null
-      : "Enter # and six characters, each 0 to 9 or a to f.";
+    return /^#[0-9a-f]{6}$/u.test(value) ? null : t("chatAsking.problem.color");
   }
   const { min_length: min, max_length: max } = question.validation ?? {};
   // Code points, as the engine counts them.
   const length = Array.from(value).length;
   if (min !== undefined && length < min) {
-    return `Enter at least ${plural(min, "character")}.`;
+    return t("chatAsking.problem.tooShort", { count: min, min: String(min) });
   }
   if (max !== undefined && length > max) {
-    return `Enter at most ${plural(max, "character")}; this has ${String(length)}.`;
+    return t("chatAsking.problem.tooLong", {
+      count: max,
+      max: String(max),
+      length: String(length),
+    });
   }
   return hiddenProblem(value);
 }
 
 function numberProblem(value: number, question: Question): string | null {
   const { min, max, step } = question.validation ?? {};
-  if (!Number.isFinite(value)) return "Enter a number.";
+  if (!Number.isFinite(value)) return t("chatAsking.problem.number");
   if (min !== undefined && value < min) {
-    return `Enter ${String(min)} or more.`;
+    return t("chatAsking.problem.min", { min: String(min) });
   }
   if (max !== undefined && value > max) {
-    return `Enter ${String(max)} or less.`;
+    return t("chatAsking.problem.max", { max: String(max) });
   }
   if (step !== undefined && step > 0) {
     const steps = (value - (min ?? 0)) / step;
     if (Math.abs(steps - Math.round(steps)) > STEP_TOLERANCE) {
       return min === undefined || min === 0
-        ? `Enter a multiple of ${String(step)}.`
-        : `Enter ${String(min)} plus a multiple of ${String(step)}.`;
+        ? t("chatAsking.problem.step", { step: String(step) })
+        : t("chatAsking.problem.stepFrom", {
+            min: String(min),
+            step: String(step),
+          });
     }
   }
   return null;
@@ -174,7 +187,7 @@ export function answerProblem(
   if (answer === undefined || isBlank(answer)) {
     // Asked for in the user's own words, so not a skipped question.
     if (answer?.state === "answered" && "other" in answer) {
-      return "Write your answer or choose an option.";
+      return t("chatAsking.problem.other");
     }
     return question.required === false ? null : missing(question);
   }
@@ -185,14 +198,14 @@ export function answerProblem(
     if (question.type === "ranking") {
       return count === question.options?.length
         ? null
-        : "Put every option in order.";
+        : t("chatAsking.problem.orderAll");
     }
     const { min_selected: min, max_selected: max } = question.validation ?? {};
     if (min !== undefined && count < min) {
-      return `Choose at least ${String(min)}.`;
+      return t("chatAsking.choice.atLeast", { min: String(min) });
     }
     return max !== undefined && count > max
-      ? `Choose at most ${String(max)}.`
+      ? t("chatAsking.choice.atMost", { max: String(max) })
       : null;
   }
   const { value } = answer;
@@ -202,15 +215,13 @@ export function answerProblem(
   // QuestionInput takes only files the engine accepts; one it has not read,
   // or could not, has no content.
   if ("content" in value) {
-    return value.content === ""
-      ? "This file is not ready. Wait, choose another, or remove it."
-      : null;
+    return value.content === "" ? t("chatAsking.problem.fileNotReady") : null;
   }
-  if (value.start === "" || value.end === "") return "Choose both dates.";
+  if (value.start === "" || value.end === "") {
+    return t("chatAsking.problem.dates");
+  }
   // ISO dates sort as text.
-  return value.start > value.end
-    ? "Choose an end date on or after the start date."
-    : null;
+  return value.start > value.end ? t("chatAsking.problem.endFirst") : null;
 }
 
 /**

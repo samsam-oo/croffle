@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { draftAddresses, type Participant } from "../chat/mention";
 import { botLabels } from "../labels";
 import {
@@ -96,15 +97,17 @@ export function chatParticipants(local: Local): readonly RoomParticipant[] {
   return participants;
 }
 
+/** For a memoized value pass the `t` of `useT` as `say`. */
 export function roomBotLabel(
   members: readonly Member[],
   owner: string,
   botId: number | undefined,
+  say = t,
 ): string {
   return (
     roster(members).all.find(
       (item) => item.owner === owner && item.bot.id === botId,
-    )?.label ?? "Unknown bot"
+    )?.label ?? say("people.speaker.unknownBot")
   );
 }
 

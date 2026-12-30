@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 
+import { useT, type PlainKey } from "../../i18n";
 import { haptic } from "../../ios";
 import type { ChatModels } from "../ai/ChatAiModel";
 import {
@@ -18,18 +19,18 @@ import type { Recipients } from "./recipients";
 export const NEW_SESSION = 0n;
 
 /** Why the chat could not be created; nothing was sent. */
-function createProblem(error: unknown): string {
+function createProblem(error: unknown): PlainKey {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 400:
       case 404:
       case 409:
-        return "Not sent. The engine refused this chat. Check who it is to.";
+        return "composer.new.refused";
       case 429:
-        return "Not sent. Too many requests. Wait a moment and try again.";
+        return "composer.send.limited";
     }
   }
-  return "Not sent. Check the connection and try again.";
+  return "composer.send.failed";
 }
 
 /** The first message, shown while its chat is being created. */
@@ -67,7 +68,7 @@ interface State {
   readonly key: string;
   readonly to: Recipients | null;
   readonly message: FirstMessage | null;
-  readonly problem: string | null;
+  readonly problem: PlainKey | null;
 }
 
 const BLANK = { to: null, message: null, problem: null };
@@ -94,6 +95,7 @@ export function useNewChat({
   readonly models: ChatModels;
   readonly onCreated: (id: number, sent: boolean) => void;
 }): NewChatDraft {
+  const t = useT();
   const { key } = engine;
   const [held, setHeld] = useState<State>({ key, ...BLANK });
   if (held.key !== key) {
@@ -122,7 +124,7 @@ export function useNewChat({
     to: held.to,
     sending: held.message !== null,
     message: held.message,
-    problem: held.problem,
+    problem: held.problem === null ? null : t(held.problem),
     choose,
     send(to, text, override) {
       const { changeTree } = engine;

@@ -1,12 +1,13 @@
 import { ArrowUp } from "lucide-react";
 import { useState } from "react";
 
+import { t } from "../../i18n";
 import { Button } from "../../ui";
 import { answerProblem, isBlank, tooLarge } from "../chat/asking/answers";
 import { TextInput } from "../chat/asking/FieldInputs";
 import { QuickOptions } from "../chat/asking/QuickOptions";
 import type { Answer, AskRequest, Question } from "../chat/asking/types";
-import type { AskingView } from "../chat/asking/useAsking";
+import { submitProblem, type AskingView } from "../chat/asking/useAsking";
 import type { Item } from "./api";
 import type { InboxState } from "./useInbox";
 
@@ -68,6 +69,19 @@ export function inlineQuestion(item: Item, requests: readonly AskRequest[]) {
   };
 }
 
+/** The answer that cannot be sent as it is, or why sending one failed. */
+type Failure = { readonly answer: Answer } | { readonly error: unknown };
+
+function problemText(question: Question, failure: Failure): string {
+  if ("answer" in failure) {
+    return answerProblem(question, failure.answer) ?? t("inbox.answer.tooLong");
+  }
+  const { error } = failure;
+  if (!(error instanceof Error)) return t("inbox.answer.failed");
+  // `submit` keeps the reason, whose text follows the language.
+  return error.cause === undefined ? error.message : submitProblem(error.cause);
+}
+
 export function QuickAnswer({
   requestId,
   question,
@@ -87,25 +101,22 @@ export function QuickAnswer({
 }) {
   const [draft, setDraft] = useState<Answer>();
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
 
   async function send(answer: Answer) {
     const answers = { [question.id]: answer };
-    const invalid = answerProblem(question, answer);
-    if (invalid !== null || tooLarge(answers)) {
-      setProblem(invalid ?? "Shorten your answer and try again.");
+    if (answerProblem(question, answer) !== null || tooLarge(answers)) {
+      setFailure({ answer });
       return;
     }
     setBusy(true);
-    setProblem(null);
+    setFailure(null);
     try {
       await submit({ request_id: requestId, status: "answered", answers });
       if (!item.read) state.markRead([item.id]);
     } catch (error) {
       setBusy(false);
-      setProblem(
-        error instanceof Error ? error.message : "Could not send your answer.",
-      );
+      setFailure({ error });
     } finally {
       // A conflict also closes this question (answered on another device).
       state.refresh();
@@ -133,14 +144,14 @@ export function QuickAnswer({
               presentation="form"
               onChange={(next) => {
                 setDraft(next);
-                setProblem(null);
+                setFailure(null);
               }}
             />
           </div>
           <Button
             type="submit"
             size="icon"
-            aria-label="Send answer"
+            aria-label={t("inbox.answer.send")}
             disabled={isBlank(draft)}
             className="
               mb-1
@@ -161,12 +172,12 @@ export function QuickAnswer({
       )}
       {busy && (
         <p role="status" className="text-xs text-muted-foreground">
-          Sending…
+          {t("inbox.answer.sending")}
         </p>
       )}
-      {problem !== null && (
+      {failure !== null && (
         <p role="alert" className="text-sm wrap-anywhere text-destructive">
-          {problem}
+          {problemText(question, failure)}
         </p>
       )}
     </fieldset>

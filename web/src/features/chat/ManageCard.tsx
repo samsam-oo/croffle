@@ -10,8 +10,9 @@ import {
   type SubmitEvent,
 } from "react";
 
+import { t, tx, useLocale, type PlainKey } from "../../i18n";
 import { inviteLink, isLoopback, PAIR_COMMAND } from "../screen/invite";
-import { secretsProblem, type SecretsProblem } from "../settings/channels";
+import { secretsProblem } from "../settings/channels";
 import { blankSecrets, CopyText, SecretFields } from "../settings/ChannelForms";
 import { ComposioLink } from "../settings/ComposioLink";
 import { HttpNote } from "../settings/HttpNote";
@@ -28,11 +29,9 @@ import {
   usePhoneLayout,
   type ButtonProps,
 } from "../../ui";
-import { actorName } from "./actors";
 import {
   ApprovalFrame,
   Caution,
-  HIDDEN_CHARACTERS,
   type ApprovalEngine,
   type ApprovalTone,
 } from "./ApprovalFrame";
@@ -130,12 +129,14 @@ function ExactRequest({
   const lines = exact.split("\n").length;
   return (
     <>
-      {!whole && lines > LONG_LINES ? <p>{`${String(lines)} lines`}</p> : null}
+      {!whole && lines > LONG_LINES ? (
+        <p>{t("chatManage.request.lines", { lines: String(lines) })}</p>
+      ) : null}
       <pre
         // Focusable, so that the arrow keys scroll it too.
         tabIndex={0}
         role="region"
-        aria-label="Exact request"
+        aria-label={t("chatManage.request.exact")}
         className={cn(
           `
             rounded-lg bg-surface-sunken px-3 py-2 font-mono text-xs
@@ -188,8 +189,8 @@ function RequestSheetButton({
       <DialogExit>
         {shown ? (
           <DetailSheet
-            title="Request details"
-            description="The request exactly as the engine got it."
+            title={t("chatManage.request.details")}
+            description={t("chatManage.request.asReceived")}
             returnFocus={returnFocus}
             onClose={() => {
               setShown(false);
@@ -254,7 +255,7 @@ function RequestDetails({
   ) : null;
   const summary = deciding ? (
     <span className="min-w-0 truncate font-medium text-foreground">
-      Exact request
+      {t("chatManage.request.exact")}
     </span>
   ) : (
     <span
@@ -262,7 +263,7 @@ function RequestDetails({
         flex min-w-0 flex-1 items-center gap-3 pl-5 text-muted-foreground
       "
     >
-      <span className="font-medium">Request</span>
+      <span className="font-medium">{t("chatManage.request.title")}</span>
       {attribution === undefined ? null : (
         <span className="ml-auto min-w-0 text-xs wrap-anywhere">
           {attribution}
@@ -278,7 +279,9 @@ function RequestDetails({
           {cautions.map((caution) => (
             <Caution key={caution}>{caution}</Caution>
           ))}
-          {hasHidden(exact) ? <Caution>{HIDDEN_CHARACTERS}</Caution> : null}
+          {hasHidden(exact) ? (
+            <Caution>{t("chatManage.hidden")}</Caution>
+          ) : null}
         </>
       ) : null}
       {phone ? (
@@ -290,7 +293,11 @@ function RequestDetails({
           variant="ghost"
           size="sm"
           aria-label={
-            deciding ? undefined : `Request details ${attribution ?? ""}`.trim()
+            deciding
+              ? undefined
+              : attribution === undefined
+                ? t("chatManage.request.details")
+                : t("chatManage.request.detailsBy", { attribution })
           }
           className="
             w-full justify-start gap-2 rounded-xl text-left font-normal
@@ -306,7 +313,9 @@ function RequestDetails({
           key={deciding ? "deciding" : "resolved"}
           icon={icon}
           summary={summary}
-          title={deciding ? "Exact request" : "Request"}
+          title={t(
+            deciding ? "chatManage.request.exact" : "chatManage.request.title",
+          )}
         >
           <ExactRequest exact={exact} />
         </Disclosure>
@@ -327,7 +336,17 @@ function useDenied(online: boolean) {
   return [denied, setDenied] as const;
 }
 
-const DENIAL_SENT = "Decision sent.";
+/** Why what the user entered for a request cannot be sent, or null. */
+function entryProblem(
+  field: "api_key" | "code",
+  entered: string,
+): string | null {
+  return field === "api_key"
+    ? keyProblem(entered)
+    : PAGE_CODE.test(entered)
+      ? null
+      : t("chatManage.code.invalid");
+}
 
 /**
  * The credentials only the user can enter, and the decision. What is typed
@@ -353,10 +372,9 @@ function DecisionForm({
     blankSecrets(provider ?? "discord"),
   );
   const [secret, setSecret] = useState("");
-  const [secretsRefused, setSecretsRefused] = useState<SecretsProblem | null>(
-    null,
-  );
-  const [refused, setRefused] = useState<string | null>(null);
+  // Told at each render, for the language: what was refused is still there.
+  const [secretsRefused, setSecretsRefused] = useState(false);
+  const [refused, setRefused] = useState(false);
   const [denied, setDenied] = useDenied(online);
   const input = useRef<HTMLInputElement>(null);
   const busy = step === "sending" || denied;
@@ -373,9 +391,9 @@ function DecisionForm({
     }
     const values: ManageValues = {};
     if (provider !== null) {
-      const problem = secretsProblem(provider, secrets);
-      setSecretsRefused(problem);
-      if (problem !== null) {
+      const wrong = secretsProblem(provider, secrets) !== null;
+      setSecretsRefused(wrong);
+      if (wrong) {
         return;
       }
       values.token = secrets.token;
@@ -385,14 +403,9 @@ function DecisionForm({
     }
     if (single !== null) {
       const entered = secret.trim();
-      const problem =
-        single === "api_key"
-          ? keyProblem(entered)
-          : PAGE_CODE.test(entered)
-            ? null
-            : "Enter the code exactly as shown.";
-      setRefused(problem);
-      if (problem !== null) {
+      const wrong = entryProblem(single, entered) !== null;
+      setRefused(wrong);
+      if (wrong) {
         input.current?.focus();
         return;
       }
@@ -412,11 +425,11 @@ function DecisionForm({
         <SecretFields
           provider={provider}
           value={secrets}
-          problem={secretsRefused}
+          problem={secretsRefused ? secretsProblem(provider, secrets) : null}
           busy={busy}
           onChange={(value) => {
             setSecrets(value);
-            setSecretsRefused(null);
+            setSecretsRefused(false);
           }}
         />
       )}
@@ -426,24 +439,24 @@ function DecisionForm({
           <Field
             {...SECRET_INPUT}
             ref={input}
-            label={
+            label={t(
               single === "api_key"
-                ? "Composio API key"
-                : "Code from the sign-in page"
-            }
-            problem={refused}
+                ? "chatManage.apiKey.label"
+                : "chatManage.code.label",
+            )}
+            problem={refused ? entryProblem(single, secret.trim()) : null}
             value={secret}
             readOnly={busy}
             onChange={(event) => {
               setSecret(event.target.value);
-              setRefused(null);
+              setRefused(false);
             }}
           />
         </>
       )}
       <div className="flex flex-wrap items-center gap-2">
         <p className="mr-auto min-w-0 text-xs text-muted-foreground">
-          {denied ? DENIAL_SENT : requested}
+          {denied ? t("chatManage.decide.sent") : requested}
         </p>
         {/* The pair wraps as one, so Deny and Approve stay side by side. */}
         <div className="ml-auto flex shrink-0 gap-2">
@@ -455,10 +468,14 @@ function DecisionForm({
               onDeny();
             }}
           >
-            Deny
+            {t("chatManage.decide.deny")}
           </Button>
           <Button type="submit" disabled={step !== "ready" || busy || !online}>
-            {step === "sending" ? "Approving…" : "Approve"}
+            {t(
+              step === "sending"
+                ? "chatManage.decide.approving"
+                : "chatManage.decide.approve",
+            )}
           </Button>
         </div>
       </div>
@@ -531,12 +548,13 @@ function SignInTarget({
         {mcpServer !== null ? (
           <ServerAddress>{mcpServer.url}</ServerAddress>
         ) : typeof id === "string" ? (
-          <>
-            {"Name not available · Server ID "}
-            <span className="font-mono">
-              <PlainText text={`${id.slice(0, SHORT_ID)}…`} strict />
-            </span>
-          </>
+          tx("chatManage.signIn.unnamed", {
+            id: (
+              <span className="font-mono">
+                <PlainText text={`${id.slice(0, SHORT_ID)}…`} strict />
+              </span>
+            ),
+          })
         ) : null}
       </p>
       <SummaryRows rows={rows} />
@@ -546,7 +564,9 @@ function SignInTarget({
       {cautions.map((caution) => (
         <Caution key={caution}>{caution}</Caution>
       ))}
-      {seen.some(hasHidden) ? <Caution>{HIDDEN_CHARACTERS}</Caution> : null}
+      {seen.some(hasHidden) ? (
+        <Caution>{t("chatManage.hidden")}</Caution>
+      ) : null}
       <HttpNote />
     </div>
   );
@@ -576,17 +596,19 @@ function SignInDecision({
   // An app from before native sign-ins could only use the approval up.
   const outdated = isTauri() && !nativeMcp();
   const approveName =
-    step === "sending" ? "Starting sign-in…" : "Approve & sign in";
+    step === "sending"
+      ? t("chatManage.signIn.starting")
+      : t("chatManage.signIn.approve");
   return (
     <>
       {outdated ? (
         <p className="text-sm text-foreground">
-          This app cannot open sign-in pages. Update it or use a web browser.
+          {t("chatManage.signIn.outdated")}
         </p>
       ) : null}
       {denied ? (
         <p role="status" className="text-xs text-muted-foreground">
-          {DENIAL_SENT}
+          {t("chatManage.decide.sent")}
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
@@ -594,7 +616,7 @@ function SignInDecision({
           <Button
             variant="ghost"
             size="sm"
-            aria-label="Request details"
+            aria-label={t("chatManage.request.details")}
             aria-expanded={shown}
             aria-controls={shown ? detailsId : undefined}
             // Its text, not its padding, lines up with the text above.
@@ -603,7 +625,7 @@ function SignInDecision({
               setShown(!shown);
             }}
           >
-            Details
+            {t("chatManage.request.detailsShort")}
             <ChevronRight
               aria-hidden="true"
               className={cn(
@@ -628,7 +650,7 @@ function SignInDecision({
               onDeny();
             }}
           >
-            Deny
+            {t("chatManage.decide.deny")}
           </Button>
           {/* Named so while loading too, or Deny would move under a tap. */}
           <Button
@@ -644,8 +666,8 @@ function SignInDecision({
             {!phone
               ? approveName
               : step === "sending"
-                ? "Starting…"
-                : "Approve"}
+                ? t("chatManage.signIn.startingShort")
+                : t("chatManage.decide.approve")}
           </Button>
         </div>
       </div>
@@ -664,7 +686,7 @@ function SignInDecision({
 /** The code a Claude sign-in page shows, sent once. */
 function PageCodeForm({ flow }: { readonly flow: ManageFlow }) {
   const [code, setCode] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
+  const [refused, setRefused] = useState(false);
   return (
     <form
       noValidate
@@ -672,8 +694,8 @@ function PageCodeForm({ flow }: { readonly flow: ManageFlow }) {
       onSubmit={(event) => {
         event.preventDefault();
         const entered = code.trim();
-        if (!PAGE_CODE.test(entered)) {
-          setProblem("Enter the code exactly as shown.");
+        if (entryProblem("code", entered) !== null) {
+          setRefused(true);
           return;
         }
         setCode("");
@@ -683,16 +705,16 @@ function PageCodeForm({ flow }: { readonly flow: ManageFlow }) {
       <HttpNote />
       <Field
         {...SECRET_INPUT}
-        label="Code from the sign-in page"
-        problem={problem}
+        label={t("chatManage.code.label")}
+        problem={refused ? entryProblem("code", code.trim()) : null}
         value={code}
         onChange={(event) => {
           setCode(event.target.value);
-          setProblem(null);
+          setRefused(false);
         }}
       />
       <Button type="submit" size="sm">
-        Submit code
+        {t("chatManage.code.submit")}
       </Button>
     </form>
   );
@@ -738,12 +760,12 @@ function FollowSteps({
       return url === null && code === null ? null : (
         <>
           {code === null ? null : (
-            <CopyText label="Sign-in code" value={code} />
+            <CopyText label={t("chatManage.follow.code")} value={code} />
           )}
           {url === null ? null : (
             <>
-              <PageLink url={url}>Open sign-in page</PageLink>
-              <CopyText label="Sign-in link" value={url} />
+              <PageLink url={url}>{t("chatManage.follow.openPage")}</PageLink>
+              <CopyText label={t("chatManage.follow.link")} value={url} />
             </>
           )}
           {pageCode ? <PageCodeForm flow={flow} /> : null}
@@ -752,79 +774,82 @@ function FollowSteps({
     case "mcp":
       // Without one, the app opened the page itself.
       return url === null ? null : (
-        <PageLink url={url}>{`Continue to ${new URL(url).host}`}</PageLink>
+        <PageLink url={url}>
+          {t("chatManage.follow.continue", { host: new URL(url).host })}
+        </PageLink>
       );
     case "app":
       return url === null ? null : (
         <>
-          <ComposioLink url={url} label={`Continue to ${new URL(url).host}`} />
-          <Hint>When you finish there, tell the bot.</Hint>
+          <ComposioLink
+            url={url}
+            label={t("chatManage.follow.continue", { host: new URL(url).host })}
+          />
+          <Hint>{t("chatManage.follow.tellBot")}</Hint>
         </>
       );
     case "node":
       return token === null ? null : (
         <>
-          <Hint>
-            {`On the computer to add, run ${PAIR_COMMAND} and paste this link.`}
-          </Hint>
+          <Hint>{t("chatManage.follow.pair", { command: PAIR_COMMAND })}</Hint>
           <CopyText
-            label="Pairing link"
+            label={t("chatManage.follow.pairLink")}
             value={inviteLink(window.location.origin, token)}
           />
           {isLoopback(window.location.hostname) ? (
-            <Caution>This link only works on this computer.</Caution>
+            <Caution>{t("chatManage.follow.loopback")}</Caution>
           ) : null}
         </>
       );
   }
 }
 
-function waitingStatus({ kind, url, code }: Follow): string {
+function waitingStatus({ kind, url, code }: Follow): PlainKey {
   switch (kind) {
     case "login":
       return url === null && code === null
-        ? "Getting the sign-in page…"
-        : "Sign in within 10 minutes.";
+        ? "chatManage.wait.page"
+        : "chatManage.wait.signIn";
     case "mcp":
       return url === null
-        ? "Finish in your browser within 10 minutes."
-        : "Sign in from this browser within 10 minutes.";
+        ? "chatManage.wait.inBrowser"
+        : "chatManage.wait.fromHere";
     case "app":
-      return "Sign in within 10 minutes.";
+      return "chatManage.wait.signIn";
     case "node":
-      return "The link works for 5 minutes.";
+      return "chatManage.wait.node";
   }
 }
 
-function followStatus(follow: Follow): string {
+function followStatus(follow: Follow): PlainKey {
   const { kind, state } = follow;
   switch (state) {
     case "waiting":
       return waitingStatus(follow);
     case "verifying":
-      return "Checking the code…";
+      return "chatManage.wait.code";
     case "done":
       return kind === "node"
-        ? "Paired. Approve what it may do in Settings → Nodes."
-        : "Signed in. Tell the bot it can go on.";
+        ? "chatManage.end.paired"
+        : "chatManage.end.signedIn";
     case "failed":
-      return "This did not finish.";
+      return "chatManage.end.failed";
     case "stopped":
       return kind === "login"
-        ? "Sign-in cancelled."
-        : "Hidden. Ask the bot again for a new one.";
+        ? "chatManage.end.cancelled"
+        : "chatManage.end.hidden";
     case "expired":
-      return "Expired. Ask the bot again for a new one.";
+      return "chatManage.end.expired";
   }
 }
 
 /** The end of an MCP sign-in as the card's title has it, and any next step. */
 const MCP_ENDS: Partial<
-  Record<Follow["state"], readonly [state: string, next: string | null]>
+  Record<Follow["state"], readonly [state: PlainKey, next: PlainKey | null]>
 > = {
-  done: ["Signed in.", null],
-  stopped: ["Sign-in cancelled.", null],
-  expired: ["Expired.", "Ask the bot to start the sign-in again."],
+  done: ["chatManage.end.mcpSignedIn", null],
+  stopped: ["chatManage.end.cancelled", null],
+  expired: ["chatManage.end.mcpExpired", "chatManage.end.mcpAgain"],
 };
 
 /**
@@ -861,13 +886,17 @@ function FollowPanel({
         void flow.stop();
       }}
     >
-      {follow.kind === "login" || mcp ? "Cancel sign-in" : "Hide"}
+      {t(
+        follow.kind === "login" || mcp
+          ? "chatManage.follow.cancel"
+          : "chatManage.follow.hide",
+      )}
     </Button>
   );
   return (
     <div
       role="group"
-      aria-label="Only on this device"
+      aria-label={t("chatManage.follow.onlyHere")}
       data-sensitive=""
       className={cn(
         "flex min-w-0 flex-col gap-3",
@@ -880,11 +909,12 @@ function FollowPanel({
           className={cn("text-sm text-foreground", !mcp && "font-medium")}
         >
           {end === undefined ? (
-            followStatus(follow)
+            t(followStatus(follow))
           ) : (
             <>
               {/* The title shows it, but only this line is read out. */}
-              <span className="sr-only">{end[0]}</span> {end[1]}
+              <span className="sr-only">{t(end[0])}</span>{" "}
+              {end[1] === null ? null : t(end[1])}
             </>
           )}
         </p>
@@ -910,42 +940,42 @@ function stateOf(
   clipped: boolean,
   /** This page approved it, and no log will tell it how that went. */
   unlogged: boolean,
-): { readonly title: string; readonly tone: ApprovalTone } {
+): { readonly title: PlainKey; readonly tone: ApprovalTone } {
   if (decision !== null && !decision.approve) {
     return decision.expired
-      ? { title: "Expired", tone: "expired" }
-      : { title: "Denied", tone: "refused" };
+      ? { title: "chatManage.state.expired", tone: "expired" }
+      : { title: "chatManage.state.denied", tone: "refused" };
   }
   if (follow?.kind === "mcp") {
     switch (follow.state) {
       case "waiting":
       case "verifying":
-        return { title: "Pending", tone: "quiet" };
+        return { title: "chatManage.state.pending", tone: "quiet" };
       case "done":
-        return { title: "Signed in", tone: "approved" };
+        return { title: "chatManage.state.signedIn", tone: "approved" };
       case "failed":
-        return { title: "Failed", tone: "refused" };
+        return { title: "chatManage.state.failed", tone: "refused" };
       case "expired":
-        return { title: "Expired", tone: "expired" };
+        return { title: "chatManage.state.expired", tone: "expired" };
       case "stopped":
-        return { title: "Cancelled", tone: "quiet" };
+        return { title: "chatManage.state.cancelled", tone: "quiet" };
     }
   }
   const ran = step === "done";
   if (ran ? problem !== null : outcome?.kind === "error") {
-    return { title: "Failed", tone: "refused" };
+    return { title: "chatManage.state.failed", tone: "refused" };
   }
   if (ran || outcome?.kind === "result") {
-    return { title: "Done", tone: "approved" };
+    return { title: "chatManage.state.done", tone: "approved" };
   }
   if (decision !== null) {
     return unlogged && (step === "ended" || step === "failed")
-      ? { title: "Not confirmed", tone: "refused" }
-      : { title: "Running", tone: "quiet" };
+      ? { title: "chatManage.state.unconfirmed", tone: "refused" }
+      : { title: "chatManage.state.running", tone: "quiet" };
   }
   return clipped
-    ? { title: "Approval requested", tone: "quiet" }
-    : { title: "Approval needed", tone: "waiting" };
+    ? { title: "chatManage.state.requested", tone: "quiet" }
+    : { title: "chatManage.state.needed", tone: "waiting" };
 }
 
 /**
@@ -969,6 +999,8 @@ export function ManageCard({
   /** Its decision may lie past the loaded messages: it offers none. */
   readonly clipped: boolean;
 }) {
+  // Also for the texts of its flow, and where nothing above renders again.
+  useLocale();
   const phone = usePhoneLayout();
   const card = useRef<HTMLElement>(null);
   const [flow] = useState(() =>
@@ -1003,37 +1035,36 @@ export function ManageCard({
     deciding && (starts || (op === "change_mcp_oauth" && review === null));
   const server = review?.mcpServer ?? null;
   const task =
-    clipped || !starts ? (
-      text.label
-    ) : server === null ? (
-      "MCP sign-in"
-    ) : (
-      <>
-        <ServerName>{server.name}</ServerName> sign-in
-      </>
-    );
-  const heading = !signIn ? (
-    title
-  ) : !starts ? (
-    "MCP sign-in"
-  ) : server === null ? (
-    "Sign in to an MCP server?"
-  ) : (
-    <>
-      Sign in to <ServerName>{server.name}</ServerName>?
-    </>
+    clipped || !starts
+      ? text.label
+      : server === null
+        ? t("chatManage.signIn.mcp")
+        : tx("chatManage.signIn.task", {
+            server: <ServerName>{server.name}</ServerName>,
+          });
+  const heading = !signIn
+    ? t(title)
+    : !starts
+      ? t("chatManage.signIn.mcp")
+      : server === null
+        ? t("chatManage.signIn.ask")
+        : tx("chatManage.signIn.askServer", {
+            server: <ServerName>{server.name}</ServerName>,
+          });
+  const own = approval.requestedBy === engine.deviceId;
+  const requested = t(
+    channelRequest
+      ? "chatManage.asked.channel"
+      : approval.byBot
+        ? own
+          ? "chatManage.asked.botForYou"
+          : "chatManage.asked.botForOther"
+        : own
+          ? "chatManage.asked.you"
+          : "chatManage.asked.other",
   );
-  const requester = actorName(approval.requestedBy, engine);
-  const requested = channelRequest
-    ? "Requested via a channel"
-    : approval.byBot
-      ? `Requested by the bot for ${requester}`
-      : `Requested by ${requester}`;
   // Of a sign-in, only who else asked is worth a line.
-  const origin =
-    channelRequest || approval.requestedBy !== engine.deviceId
-      ? requested
-      : null;
+  const origin = channelRequest || !own ? requested : null;
   // The log tells of a success that this device's own answer did not reach.
   const shown = outcome?.kind === "result" && step !== "done" ? null : problem;
 
@@ -1060,9 +1091,18 @@ export function ManageCard({
 
   let status: string | null = null;
   if (decision !== null) {
-    status = decision.expired
-      ? "The reply that asked for it ended"
-      : `${decision.approve ? "Approved" : "Denied"} by ${actorName(decision.actorId, engine)}`;
+    const here = decision.actorId === engine.deviceId;
+    status = t(
+      decision.expired
+        ? "chatManage.decided.ended"
+        : decision.approve
+          ? here
+            ? "chatManage.decided.approvedByYou"
+            : "chatManage.decided.approvedByOther"
+          : here
+            ? "chatManage.decided.deniedByYou"
+            : "chatManage.decided.deniedByOther",
+    );
   }
 
   const body = (
@@ -1072,9 +1112,11 @@ export function ManageCard({
       ) : null}
       {deciding && step === "loading" ? (
         <p role="status" className="text-sm text-muted-foreground">
-          {review === null
-            ? "Loading the exact request…"
-            : "Checking the request…"}
+          {t(
+            review === null
+              ? "chatManage.request.loading"
+              : "chatManage.request.checking",
+          )}
         </p>
       ) : null}
       {outcome?.kind === "error" && shown === null && step !== "done" ? (
@@ -1120,7 +1162,7 @@ export function ManageCard({
       outcome === null &&
       !flow.approved ? (
         <p className="text-sm text-muted-foreground">
-          A sign-in continues only in the page that approved it.
+          {t("chatManage.signIn.elsewhere")}
         </p>
       ) : null}
     </>
@@ -1144,7 +1186,7 @@ export function ManageCard({
             card={card}
             variant="ghost"
             size="icon"
-            aria-label="Request details"
+            aria-label={t("chatManage.request.details")}
             // Its icon ends with the text below, and its height, larger on
             // touch, does not move that text down.
             className="
@@ -1188,8 +1230,7 @@ export function ManageCard({
           <p
             className={cn("text-xs text-muted-foreground", !clipped && "ml-8")}
           >
-            {status ??
-              (clipped ? "See newer messages for its decision" : requested)}
+            {status ?? (clipped ? t("chatManage.decided.newer") : requested)}
           </p>
         )
       }

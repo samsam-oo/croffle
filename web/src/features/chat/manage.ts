@@ -5,234 +5,250 @@
  * to a device that reviews it, and goes nowhere else. A change that ran
  * without one tells there what it changed (toolDetail.ts).
  */
-import { t } from "../../i18n";
+import { t, type PlainKey } from "../../i18n";
 import type { Json } from "../connection/http";
 
 /** One kind of request, by the fixed name the engine logs. */
 interface Operation {
   /** What it does, as a plain request. */
-  readonly label: string;
+  readonly label: PlainKey;
+  /** It only reads. */
+  readonly reads?: true;
   /** What it destroys that the label does not name. */
-  readonly scope?: string;
+  readonly scope?: PlainKey;
   /** More exact labels, by the `op` or `action` of its body. */
-  readonly kinds?: Readonly<Record<string, string>>;
+  readonly kinds?: Readonly<Record<string, PlainKey>>;
 }
 
 const OPERATIONS = {
   bots: {
-    label: "Read the bot list",
+    label: "chatManage.op.bots",
+    reads: true,
   },
   nodes: {
-    label: "Read the nodes",
+    label: "chatManage.op.nodes",
+    reads: true,
   },
   devices: {
-    label: "Read the devices",
+    label: "chatManage.op.devices",
+    reads: true,
   },
   chats: {
-    label: "Read the chat list",
+    label: "chatManage.op.chats",
+    reads: true,
   },
   ai: {
-    label: "Read the AI accounts",
+    label: "chatManage.op.ai",
+    reads: true,
   },
   image_accounts: {
-    get label() {
-      return t("chat.manage.imageAccounts");
-    },
+    label: "chat.manage.imageAccounts",
+    reads: true,
   },
   helper: {
-    label: "Read the helper model",
+    label: "chatManage.op.helper",
+    reads: true,
   },
   approvals: {
-    label: "Read the approval settings",
+    label: "chatManage.op.approvals",
+    reads: true,
   },
   learning: {
-    label: "Read the learning settings",
+    label: "chatManage.op.learning",
+    reads: true,
   },
   telemetry: {
-    label: "Read the telemetry setting",
+    label: "chatManage.op.telemetry",
+    reads: true,
   },
   mcp: {
-    label: "Read the MCP servers",
+    label: "chatManage.op.mcp",
+    reads: true,
   },
   mcp_oauth: {
-    label: "Read the MCP sign-ins",
+    label: "chatManage.op.mcpOauth",
+    reads: true,
   },
   mcp_node: {
-    label: "Read a node's MCP servers",
+    label: "chatManage.op.mcpNode",
+    reads: true,
   },
   integrations: {
-    label: "Read the integrations",
+    label: "chatManage.op.integrations",
+    reads: true,
   },
   channels: {
-    label: "Read the channels",
+    label: "chatManage.op.channels",
+    reads: true,
   },
   history: {
-    label: "Read a chat's history",
+    label: "chatManage.op.history",
+    reads: true,
   },
   models: {
-    label: "Read an account's models",
+    label: "chatManage.op.models",
+    reads: true,
   },
   create_bot: {
-    label: "Create a bot",
+    label: "chatManage.op.createBot",
   },
   delete_bot: {
-    label: "Delete a bot",
-    scope: "Every private chat that includes it is lost.",
+    label: "chatManage.op.deleteBot",
+    scope: "chatManage.op.deleteBot.scope",
   },
   pair_node: {
-    label: "Pair a new node",
+    label: "chatManage.op.pairNode",
   },
   node_scopes: {
-    label: "Change what a node allows",
+    label: "chatManage.op.nodeScopes",
   },
   node_name: {
-    label: "Rename a node",
+    label: "chatManage.op.nodeName",
   },
   revoke_device: {
-    label: "Revoke a device or node",
-    scope: "Schedules it approved are deleted.",
+    label: "chatManage.op.revokeDevice",
+    scope: "chatManage.op.revokeDevice.scope",
   },
   chat: {
-    label: "Change the chat list",
+    label: "chatManage.op.chat",
     kinds: {
-      chat: "Create a chat",
-      folder: "Create a folder",
-      rename: "Rename a chat or folder",
-      reorder: "Reorder the chat list",
-      move: "Move a chat",
-      pin: "Pin or unpin a chat",
-      archive: "Archive or restore a chat or folder",
-      get hide() {
-        return t("chat.manage.hide");
-      },
-      organize: "Sort chats into folders",
-      undo_organize: "Undo sorting chats into folders",
+      chat: "chatManage.op.chat.chat",
+      folder: "chatManage.op.chat.folder",
+      rename: "chatManage.op.chat.rename",
+      reorder: "chatManage.op.chat.reorder",
+      move: "chatManage.op.chat.move",
+      pin: "chatManage.op.chat.pin",
+      archive: "chatManage.op.chat.archive",
+      hide: "chat.manage.hide",
+      organize: "chatManage.op.chat.organize",
+      undo_organize: "chatManage.op.chat.undoOrganize",
     },
   },
   cancel_turn: {
-    label: "Stop a reply",
+    label: "chatManage.op.cancelTurn",
   },
   schedules: {
-    label: "Manage schedules",
-    kinds: { list: "Read schedules", cancel: "Cancel a schedule" },
+    label: "chatManage.op.schedules",
+    kinds: {
+      list: "chatManage.op.schedules.list",
+      cancel: "chatManage.op.schedules.cancel",
+    },
   },
   add_account: {
-    label: "Add an AI account",
+    label: "chatManage.op.addAccount",
   },
   rename_account: {
-    label: "Rename an AI account",
+    label: "chatManage.op.renameAccount",
   },
   remove_account: {
-    label: "Remove an AI account",
+    label: "chatManage.op.removeAccount",
   },
   login: {
-    label: "Sign in to an AI account",
+    label: "chatManage.op.login",
     kinds: {
-      start: "Start signing in to an AI account",
-      poll: "Check an AI account's sign-in",
-      check: "Check an AI account",
-      cancel: "Cancel an AI account's sign-in",
-      submit: "Finish signing in to an AI account",
+      start: "chatManage.op.login.start",
+      poll: "chatManage.op.login.poll",
+      check: "chatManage.op.login.check",
+      cancel: "chatManage.op.login.cancel",
+      submit: "chatManage.op.login.submit",
     },
   },
   set_ai: {
-    label: "Change a bot's models",
+    label: "chatManage.op.setAi",
   },
   set_image_accounts: {
-    get label() {
-      return t("chat.manage.setImageAccounts");
-    },
+    label: "chat.manage.setImageAccounts",
   },
   set_helper: {
-    label: "Change the helper model",
+    label: "chatManage.op.setHelper",
   },
   set_approvals: {
-    label: "Change approval settings",
+    label: "chatManage.op.setApprovals",
   },
   set_learning: {
-    label: "Change what a bot learns",
+    label: "chatManage.op.setLearning",
   },
   set_telemetry: {
-    label: "Change the telemetry setting",
+    label: "chatManage.op.setTelemetry",
   },
   change_mcp: {
-    label: "Change the MCP servers",
+    label: "chatManage.op.changeMcp",
     kinds: {
-      add: "Add an MCP server",
-      assign: "Change which bots use an MCP server",
-      update: "Change an MCP server",
-      remove: "Remove an MCP server",
+      add: "chatManage.op.changeMcp.add",
+      assign: "chatManage.op.changeMcp.assign",
+      update: "chatManage.op.changeMcp.update",
+      remove: "chatManage.op.changeMcp.remove",
     },
   },
   change_mcp_oauth: {
-    label: "Change an MCP sign-in",
+    label: "chatManage.op.changeMcpOauth",
     kinds: {
-      start: "Start signing in to an MCP server",
-      cancel: "Cancel an MCP server's sign-in",
-      disconnect: "Sign out of an MCP server",
+      start: "chatManage.op.changeMcpOauth.start",
+      cancel: "chatManage.op.changeMcpOauth.cancel",
+      disconnect: "chatManage.op.changeMcpOauth.disconnect",
     },
   },
   change_integrations: {
-    label: "Change the integrations",
+    label: "chatManage.op.changeIntegrations",
     kinds: {
-      add_profile: "Add a Composio provider",
-      replace_key: "Replace a Composio API key",
-      remove_profile: "Remove a Composio provider and its app accounts",
-      apps: "Read the apps Composio offers",
-      existing: "Read a Composio provider's sign-ins",
-      import: "Add an existing app account",
-      start: "Start connecting an app account",
-      poll: "Check an app account's sign-in",
-      finish: "Finish connecting an app account",
-      cancel: "Cancel an app account's sign-in",
-      assign: "Change which bots use an app account",
-      rename: "Rename an app account",
-      disconnect: "Disconnect an app account",
+      add_profile: "chatManage.op.changeIntegrations.addProfile",
+      replace_key: "chatManage.op.changeIntegrations.replaceKey",
+      remove_profile: "chatManage.op.changeIntegrations.removeProfile",
+      apps: "chatManage.op.changeIntegrations.apps",
+      existing: "chatManage.op.changeIntegrations.existing",
+      import: "chatManage.op.changeIntegrations.import",
+      start: "chatManage.op.changeIntegrations.start",
+      poll: "chatManage.op.changeIntegrations.poll",
+      finish: "chatManage.op.changeIntegrations.finish",
+      cancel: "chatManage.op.changeIntegrations.cancel",
+      assign: "chatManage.op.changeIntegrations.assign",
+      rename: "chatManage.op.changeIntegrations.rename",
+      disconnect: "chatManage.op.changeIntegrations.disconnect",
     },
   },
   change_channels: {
-    label: "Change the channels",
+    label: "chatManage.op.changeChannels",
     kinds: {
-      save: "Save a channel connection",
-      patch: "Change a channel connection",
-      remove: "Remove a channel connection",
-      test: "Test a channel's rules",
+      save: "chatManage.op.changeChannels.save",
+      patch: "chatManage.op.changeChannels.patch",
+      remove: "chatManage.op.changeChannels.remove",
+      test: "chatManage.op.changeChannels.test",
     },
   },
   connected_apps: {
-    label: "Manage connected apps",
+    label: "chatManage.op.connectedApps",
     kinds: {
-      get: "Read a bot's connected apps and their messages",
-      permissions: "Change what a connected app may do",
-      disconnect: "Disconnect an app from a bot",
-      dismiss: "Dismiss a connected app's message",
-      reply: "Reply to a connected app",
-      send: "Send a message to a connected app",
+      get: "chatManage.op.connectedApps.get",
+      permissions: "chatManage.op.connectedApps.permissions",
+      disconnect: "chatManage.op.connectedApps.disconnect",
+      dismiss: "chatManage.op.connectedApps.dismiss",
+      reply: "chatManage.op.connectedApps.reply",
+      send: "chatManage.op.connectedApps.send",
     },
   },
   local: {
-    label: "Change this app",
+    label: "chatManage.op.local",
     kinds: {
-      theme: "Change the theme here",
-      compact_chats: "Change the chat list's density here",
-      pane_width: "Resize the chat list here",
-      folder: "Open or close a folder here",
-      search_chats: "Search chats here",
-      chat_model: "Pick a chat's model here",
-      open_chats: "Show the chat list here",
-      open_chat: "Open a chat here",
-      open_screen: "Open a node's screen here",
-      open_browser: "Open a bot's browser here",
-      new_chat: "Open a new chat draft here",
-      screen_view: "Resize or move the floating screen here",
-      close_screen: "Close the floating screen here",
-      reconnect_screen: "Reconnect the floating screen here",
-      offer_takeover: "Point to the button that takes control here",
-      return_control: "Give control of the screen back here",
-      draft: "Put a draft in a message field here, without sending it",
-      open_disconnect: "Ask whether to disconnect this device",
-      open_settings: "Open Settings here",
-      close_settings: "Close Settings here",
+      theme: "chatManage.op.local.theme",
+      compact_chats: "chatManage.op.local.compactChats",
+      pane_width: "chatManage.op.local.paneWidth",
+      folder: "chatManage.op.local.folder",
+      search_chats: "chatManage.op.local.searchChats",
+      chat_model: "chatManage.op.local.chatModel",
+      open_chats: "chatManage.op.local.openChats",
+      open_chat: "chatManage.op.local.openChat",
+      open_screen: "chatManage.op.local.openScreen",
+      open_browser: "chatManage.op.local.openBrowser",
+      new_chat: "chatManage.op.local.newChat",
+      screen_view: "chatManage.op.local.screenView",
+      close_screen: "chatManage.op.local.closeScreen",
+      reconnect_screen: "chatManage.op.local.reconnectScreen",
+      offer_takeover: "chatManage.op.local.offerTakeover",
+      return_control: "chatManage.op.local.returnControl",
+      draft: "chatManage.op.local.draft",
+      open_disconnect: "chatManage.op.local.openDisconnect",
+      open_settings: "chatManage.op.local.openSettings",
+      close_settings: "chatManage.op.local.closeSettings",
     },
   },
 } as const satisfies Readonly<Record<string, Operation>>;
@@ -241,6 +257,12 @@ export type ManageOp = keyof typeof OPERATIONS;
 
 export function isManageOp(value: string): value is ManageOp {
   return Object.hasOwn(OPERATIONS, value);
+}
+
+/** Whether a request only reads, whatever its body says. */
+export function readsOnly(op: ManageOp): boolean {
+  const { reads }: Operation = OPERATIONS[op];
+  return reads === true;
 }
 
 /** The request an approval's text names, or null when it is something else. */
@@ -268,7 +290,7 @@ export interface ManageText {
   readonly scope: string | undefined;
 }
 
-/** What a request does, more exactly once it was reviewed. */
+/** What a request does, more exactly once it was reviewed; made to be shown. */
 export function manageText(
   op: ManageOp,
   request: ManageRequest | null,
@@ -276,11 +298,12 @@ export function manageText(
   const { label, scope, kinds }: Operation = OPERATIONS[op];
   const kind = request === null ? "" : bodyKind(request);
   return {
-    label:
+    label: t(
       kinds !== undefined && Object.hasOwn(kinds, kind)
         ? (kinds[kind] ?? label)
         : label,
-    scope,
+    ),
+    scope: scope === undefined ? undefined : t(scope),
   };
 }
 
@@ -307,20 +330,20 @@ export function prettyJson(value: Json, indent = ""): string {
 export function manageFault(code: string): string {
   switch (code) {
     case "invalid":
-      return "The engine refused this request as invalid.";
+      return t("chatManage.fault.invalid");
     case "forbidden":
-      return "Not allowed, or the provider refused it.";
+      return t("chatManage.fault.forbidden");
     case "conflict":
-      return "It was already decided, or something changed first.";
+      return t("chatManage.fault.conflict");
     case "not_found":
-      return "What it is about no longer exists.";
+      return t("chatManage.fault.notFound");
     case "limited":
-      return "Over a limit, or too many requests. Try again later.";
+      return t("chatManage.fault.limited");
     case "unauthorized":
-      return "This device is no longer authorized.";
+      return t("chatManage.fault.unauthorized");
     case "unavailable":
-      return "The engine or the provider could not finish it.";
+      return t("chatManage.fault.unavailable");
     default:
-      return `Failed (${code}).`;
+      return t("chatManage.fault.other", { code });
   }
 }

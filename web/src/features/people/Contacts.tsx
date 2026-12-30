@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   cn,
@@ -39,11 +40,11 @@ interface Props {
 }
 
 const titles = {
-  home: "Friends",
-  profile: "Edit profile",
-  outgoing: "Sent requests",
-  blocked: "Blocked",
-};
+  home: "people.friends",
+  profile: "people.profile.edit",
+  outgoing: "people.requests.sent",
+  blocked: "people.blocked",
+} as const satisfies Readonly<Record<string, PlainKey>>;
 export type Destination = keyof typeof titles | { contact: string };
 type Show = (page: Destination) => void;
 type OpenMenu = (event: MenuEvent, person: Contact) => void;
@@ -160,8 +161,8 @@ function Directory({
           "
         />
         <LiveSearchInput
-          aria-label="Search friends"
-          placeholder="Search friends"
+          aria-label={t("people.friends.search")}
+          placeholder={t("people.friends.search")}
           className="rounded-xl pl-10"
           value={query}
           onChange={(event) => {
@@ -170,7 +171,7 @@ function Directory({
         />
       </div>
       {!key ? (
-        <DirectorySection title="My profile">
+        <DirectorySection title={t("people.profile")}>
           <PersonRow
             profile
             person={api.accounts.me}
@@ -190,7 +191,7 @@ function Directory({
         <DirectorySection
           title={
             <span>
-              Friend requests <span aria-hidden="true">·</span>{" "}
+              {t("people.requests")} <span aria-hidden="true">·</span>{" "}
               <span>{incoming.length}</span>
             </span>
           }
@@ -204,7 +205,9 @@ function Directory({
             >
               <div
                 role="group"
-                aria-label={`Request from ${handle(person.username)}`}
+                aria-label={t("people.requests.from", {
+                  person: handle(person.username),
+                })}
                 className="grid shrink-0 grid-cols-2 gap-2"
               >
                 <Button
@@ -218,7 +221,7 @@ function Directory({
                     respond(person.id, "accept");
                   }}
                 >
-                  Accept
+                  {t("people.accept")}
                 </Button>
                 <Button
                   size="sm"
@@ -232,7 +235,7 @@ function Directory({
                     respond(person.id, "reject");
                   }}
                 >
-                  Decline
+                  {t("people.decline")}
                 </Button>
               </div>
             </ContactRow>
@@ -240,7 +243,13 @@ function Directory({
         </DirectorySection>
       ) : null}
       {friends.length > 0 ? (
-        <DirectorySection title={<>Friends · {friends.length}</>}>
+        <DirectorySection
+          title={
+            <>
+              {t("people.friends")} · {friends.length}
+            </>
+          }
+        >
           {friends.map((person) => (
             <ContactRow
               key={person.id}
@@ -266,7 +275,7 @@ function Directory({
               max-lg:text-lg
             "
           >
-            {key ? "No matching friends" : "No friends yet"}
+            {t(key ? "people.friends.noMatch" : "people.friends.none")}
           </p>
           {key ? (
             <Button
@@ -276,7 +285,7 @@ function Directory({
                 setQuery("");
               }}
             >
-              Clear search
+              {t("people.friends.clearSearch")}
             </Button>
           ) : null}
         </div>
@@ -297,7 +306,7 @@ function Directory({
                   show(relation);
                 }}
               >
-                {titles[relation]} · {counts[relation]}
+                {t(titles[relation])} · {counts[relation]}
               </Button>
             ) : null,
           )}
@@ -335,7 +344,11 @@ function Detail({
     const contacts = api.contacts.filter(({ relation }) => relation === page);
     return contacts.length === 0 ? (
       <p className="text-muted-foreground">
-        {page === "outgoing" ? "No pending requests." : "Nobody is blocked."}
+        {t(
+          page === "outgoing"
+            ? "people.requests.sentNone"
+            : "people.blocked.none",
+        )}
       </p>
     ) : (
       <div>
@@ -355,7 +368,7 @@ function Detail({
       <AccountForm domain={domain} api={api} onPair={onPair} done={home} />
     );
   const contact = api.contacts.find(({ id }) => id === page.contact);
-  if (!contact) return <p>This contact is no longer available.</p>;
+  if (!contact) return <p>{t("people.contact.gone")}</p>;
   return (
     <ContactDetail
       key={`${contact.id}:${contact.relation}`}
@@ -388,7 +401,7 @@ export function Contacts({
   });
   const heading = useRef<HTMLHeadingElement>(null);
   const title =
-    typeof destination === "string" ? titles[destination] : "Contact";
+    typeof destination === "string" ? titles[destination] : "people.contact";
   useEffect(() => {
     if (queued === null) return;
     const timer = window.setTimeout(() => {
@@ -446,7 +459,7 @@ export function Contacts({
           <Button
             variant="ghost"
             size="icon"
-            aria-label="Back to Friends"
+            aria-label={t("people.friends.back")}
             className="max-lg:pane-back"
             onClick={() => {
               show("home");
@@ -468,7 +481,7 @@ export function Contacts({
               : "max-lg:text-lg",
           )}
         >
-          {title}
+          {t(title)}
         </h2>
         {destination === "home" ? (
           <Dialog
@@ -480,7 +493,8 @@ export function Contacts({
           >
             <DialogTrigger asChild>
               <Button size="sm" className="gap-2 rounded-full text-sm">
-                <UserPlus aria-hidden="true" className="size-4" /> Add friend
+                <UserPlus aria-hidden="true" className="size-4" />{" "}
+                {t("people.add")}
               </Button>
             </DialogTrigger>
             {request !== null ? (
@@ -510,7 +524,7 @@ export function Contacts({
           className="flex items-center gap-2 text-sm wrap-anywhere"
         >
           <Check aria-hidden="true" className="size-4 shrink-0" />
-          Request queued for {queued}
+          {t("people.requests.queued", { address: queued })}
         </p>
       ) : null}
       {destination === "home" ? (

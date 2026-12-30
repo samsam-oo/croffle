@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { t, type PlainKey } from "../../../i18n";
 import type { ChatEvent, Engine } from "../../connection";
 import {
   RequestError,
@@ -14,11 +15,10 @@ import {
   type Body,
 } from "../../connection/http";
 import { parseResolved } from "./resolved";
+import { SubmitError } from "./SubmitError";
 import type { AskRequest, QuestionType, Submission } from "./types";
 
 const ROUTE = "/api/asking";
-/** Shown for an answer to a question that no longer waits for one. */
-export const CLOSED = "This question is already closed.";
 /**
  * Largest list read: prompts are the only long part, and each comes from one
  * bounded tool call.
@@ -139,18 +139,27 @@ export async function sendSubmission(
   }
 }
 
-/** Why an answer was not taken, for the user. */
-export function submitProblem(error: unknown): string {
+/** Shown for an answer to a question that no longer waits for one. */
+export function closedProblem(): string {
+  return t("chatAsking.send.closed");
+}
+
+function submitProblemKey(error: unknown): PlainKey {
   switch (error instanceof RequestError ? error.code : "unavailable") {
     case "conflict":
-      return CLOSED;
+      return "chatAsking.send.closed";
     case "invalid":
-      return "The engine refused these answers. Remove any passwords or keys.";
+      return "chatAsking.send.refused";
     case "limited":
-      return "Too many requests. Try again in a moment.";
+      return "chatAsking.send.limited";
     default:
-      return "Could not send your answer. Try again.";
+      return "chatAsking.send.failed";
   }
+}
+
+/** Why an answer was not taken, for the user. */
+export function submitProblem(error: unknown): string {
+  return t(submitProblemKey(error));
 }
 
 /** The IDs of the requests that `events` tell the end of. */
@@ -257,7 +266,7 @@ export function useAsking({
           close();
           void reload();
         }
-        throw new Error(submitProblem(error), { cause: error });
+        throw new SubmitError(submitProblemKey(error), { cause: error });
       }
       close();
     },

@@ -12,7 +12,7 @@ async function read({
     return { text: await workbookText(bytes, limit, MAX_UNPACKED) };
   } catch (error) {
     return error instanceof WorkbookError && !(error instanceof NoWorkbookError)
-      ? { problem: error.message }
+      ? { problem: error.problem }
       : {};
   }
 }

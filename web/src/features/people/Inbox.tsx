@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { t, tx } from "../../i18n";
 import { Button, Textarea } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import {
@@ -130,7 +131,15 @@ function Question({
     }
   }
 
-  if (step === "saved") return <p role="status">Decision saved.</p>;
+  if (step === "saved") return <p role="status">{t("people.review.saved")}</p>;
+  const requester = (
+    <Speaker
+      local={local}
+      author={item.requester}
+      bot={item.via_bot}
+      botId={item.author_bot}
+    />
+  );
   return (
     <ApprovalFrame
       ref={card}
@@ -141,32 +150,25 @@ function Question({
           botId={roomBotPhotoId(local, local.me, item.target_bot)}
         />
       }
-      title={
-        <>
+      title={tx("people.review.question", {
+        bot: (
           <bdi>
             <PlainText text={bot} strict />
-          </bdi>{" "}
-          · How should I answer?
-        </>
-      }
+          </bdi>
+        ),
+      })}
       summary={
         <p className="text-sm wrap-anywhere text-muted-foreground">
-          <Speaker
-            local={local}
-            author={item.requester}
-            bot={item.via_bot}
-            botId={item.author_bot}
-          />{" "}
-          {directReview ? (
-            "shared this question for review."
-          ) : (
-            <>
-              asked in{" "}
-              <bdi>
-                <PlainText text={local.room.title} strict />
-              </bdi>
-            </>
-          )}
+          {directReview
+            ? tx("people.review.shared", { who: requester })
+            : tx("people.review.askedIn", {
+                who: requester,
+                room: (
+                  <bdi>
+                    <PlainText text={local.room.title} strict />
+                  </bdi>
+                ),
+              })}
         </p>
       }
     >
@@ -182,24 +184,26 @@ function Question({
           setMode(mode === "bot" ? "direct" : "bot");
         }}
       >
-        {mode === "bot" ? "Answer directly" : "Back to bot reply"}
+        {t(
+          mode === "bot" ? "people.review.direct" : "people.review.toBotReply",
+        )}
       </Button>
       <Audience local={local} />
       <ReviewField
         key={mode}
-        label={
+        label={t(
           mode === "direct"
             ? directReview
-              ? "Your reply"
-              : "Your reply to everyone"
+              ? "people.review.yourReply"
+              : "people.review.yourReplyAll"
             : directReview
-              ? "Bot reply"
-              : "Bot reply to everyone"
-        }
+              ? "people.review.botReply"
+              : "people.review.botReplyAll",
+        )}
         value={text}
         change={mode === "direct" ? setDirect : setReply}
         disabled={locked}
-        error={long ? "Shorten this to 4,096 bytes or less." : null}
+        error={long ? t("people.tooLong") : null}
       />
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button
@@ -209,7 +213,7 @@ function Question({
             void submit(true);
           }}
         >
-          Decline
+          {t("people.decline")}
         </Button>
         <Button
           disabled={locked || invalid}
@@ -217,7 +221,11 @@ function Question({
             void submit(false);
           }}
         >
-          {mode === "direct" ? "Send as myself" : "Allow once"}
+          {t(
+            mode === "direct"
+              ? "people.review.sendMine"
+              : "people.review.allow",
+          )}
         </Button>
       </div>
     </ApprovalFrame>
@@ -236,7 +244,7 @@ export function Inbox({
   if (questions.length === 0) {
     return (
       <p role="status" className="text-sm text-muted-foreground">
-        No private questions waiting.
+        {t("people.review.none")}
       </p>
     );
   }

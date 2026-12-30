@@ -9,6 +9,7 @@ import {
 } from "react";
 import { renderSVG } from "uqr";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   BottomSheetContent,
   Button,
@@ -77,7 +78,7 @@ function FriendPanel({
           <Button
             variant="ghost"
             size="icon"
-            aria-label="Close"
+            aria-label={t("common.close")}
             className="
               col-start-1 row-start-1 mr-2 self-center justify-self-end
               pointer-coarse:mr-0
@@ -102,7 +103,7 @@ export function FriendAddress({
   const address = `${me.username}@${domain}`;
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <Tooltip label="My QR code" align="end">
+      <Tooltip label={t("people.address.qr")} align="end">
         {(trigger) => (
           <DialogTrigger asChild>
             <Button {...trigger} variant="ghost" size="icon">
@@ -113,7 +114,7 @@ export function FriendAddress({
       </Tooltip>
       {open ? (
         <FriendPanel
-          title="My QR code"
+          title={t("people.address.qr")}
           close={() => {
             setOpen(false);
           }}
@@ -145,26 +146,33 @@ function ShareAddress({
     const svg = renderSVG(link, { border: 4, ecc: "M" });
     return `data:image/svg+xml,${encodeURIComponent(svg)}`;
   }, [link]);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<PlainKey | null>(null);
   const [manual, setManual] = useState("");
   async function copy(value: string) {
-    setNotice("");
+    setNotice(null);
     try {
       await navigator.clipboard.writeText(value);
       setManual("");
-      setNotice(value === address ? "Address copied." : "Friend link copied.");
+      setNotice(
+        value === address
+          ? "people.address.copied"
+          : "people.address.linkCopied",
+      );
     } catch {
       setManual(value);
-      setNotice("Automatic copy failed. Copy the selected text.");
+      setNotice("people.address.copyFailed");
     }
   }
   async function share() {
-    setNotice("");
+    setNotice(null);
     try {
-      await navigator.share({ title: "Add a friend on Croffle", url: link });
+      await navigator.share({
+        title: t("people.address.shareTitle"),
+        url: link,
+      });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
-      setNotice("Could not share. Copy the friend link instead.");
+      setNotice("people.address.shareFailed");
     }
   }
   return (
@@ -182,7 +190,7 @@ function ShareAddress({
       </div>
       <img
         src={qr}
-        alt={`Friend link for ${address}`}
+        alt={t("people.address.linkOf", { address })}
         className="aspect-square w-2/3 self-center rounded-xl"
       />
       <FriendActions>
@@ -193,17 +201,19 @@ function ShareAddress({
             void copy(address);
           }}
         >
-          <Copy aria-hidden="true" className="size-4 shrink-0" /> Copy address
+          <Copy aria-hidden="true" className="size-4 shrink-0" />{" "}
+          {t("people.address.copy")}
         </Button>
         <Button
           variant="secondary"
-          aria-label="Copy friend link"
+          aria-label={t("people.address.copyFriendLink")}
           className="min-w-0 rounded-xl px-2 whitespace-normal"
           onClick={() => {
             void copy(link);
           }}
         >
-          <Link aria-hidden="true" className="size-4 shrink-0" /> Copy link
+          <Link aria-hidden="true" className="size-4 shrink-0" />{" "}
+          {t("people.address.copyLink")}
         </Button>
         {"share" in navigator ? (
           <Button
@@ -212,14 +222,15 @@ function ShareAddress({
               void share();
             }}
           >
-            <Share2 aria-hidden="true" className="size-4" /> Share link
+            <Share2 aria-hidden="true" className="size-4" />{" "}
+            {t("people.address.share")}
           </Button>
         ) : null}
       </FriendActions>
       {manual ? (
         <Input
           key={manual}
-          aria-label="Copy manually"
+          aria-label={t("people.address.copyManually")}
           value={manual}
           readOnly
           autoFocus
@@ -235,7 +246,7 @@ function ShareAddress({
           empty:sr-only
         "
       >
-        {notice}
+        {notice && t(notice)}
       </p>
     </div>
   );
@@ -259,16 +270,16 @@ export function FriendRequest({
   const hint = useId();
   const [input, setInput] = useState(initial);
   const [touched, setTouched] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<PlainKey | null>(null);
   const username = friendInput(input);
   const invalid = touched && input.trim() !== "" && username === null;
   const remote =
     username?.includes("@") && !(domain && username.endsWith(`@${domain}`));
   const note = !online ? (
-    <p role="alert">Reconnect to send a friend request.</p>
+    <p role="alert">{t("people.add.offline")}</p>
   ) : error || invalid ? (
     <p role="alert" className="text-destructive">
-      {error || "Enter a username, name@example.com or a complete friend link."}
+      {t(error ?? "people.add.hint")}
     </p>
   ) : null;
   // Dismissing a pending request must never close a subsequent dialog.
@@ -280,34 +291,41 @@ export function FriendRequest({
     };
   }, []);
   return (
-    <FriendPanel title="Add friend" close={close}>
+    <FriendPanel title={t("people.add")} close={close}>
       <form
         className="flex flex-col gap-4"
         onSubmit={(event) => {
           event.preventDefault();
           if (username === null || api.busy) return;
-          setError("");
-          api.social({ op: "request", username }, setError).then(
-            () => {
-              if (mounted.current) sent(remote ? username : null);
-            },
-            () => undefined,
-          );
+          setError(null);
+          api
+            .social(
+              { op: "request", username },
+              (_, key = "people.problem.unconfirmed") => {
+                setError(key);
+              },
+            )
+            .then(
+              () => {
+                if (mounted.current) sent(remote ? username : null);
+              },
+              () => undefined,
+            );
         }}
       >
         <div className="flex flex-col gap-2">
           <Input
-            aria-label="Username"
+            aria-label={t("people.profile.username")}
             disabled={api.busy}
             value={input}
             required
-            placeholder="Username or name@example.com"
+            placeholder={t("people.add.placeholder")}
             aria-describedby={note === null ? undefined : hint}
             autoCapitalize="none"
             autoCorrect="off"
             autoComplete="off"
             spellCheck={false}
-            aria-invalid={invalid || error !== ""}
+            aria-invalid={invalid || error !== null}
             className="rounded-xl"
             onPaste={() => {
               setTouched(true);
@@ -317,7 +335,7 @@ export function FriendRequest({
             }}
             onChange={(event) => {
               const value = event.target.value;
-              setError("");
+              setError(null);
               setInput(
                 value.includes("#") ? (friendInput(value) ?? value) : value,
               );
@@ -341,14 +359,15 @@ export function FriendRequest({
               navigate("chat", "people/join");
             }}
           >
-            <DoorOpen aria-hidden="true" className="size-4" /> Join room
+            <DoorOpen aria-hidden="true" className="size-4" />{" "}
+            {t("people.room.join")}
           </Button>
           <Button
             type="submit"
             className="min-w-0 rounded-xl px-2 whitespace-normal"
             disabled={api.busy || username === null}
           >
-            Send request
+            {t("people.add.send")}
           </Button>
         </FriendActions>
       </form>

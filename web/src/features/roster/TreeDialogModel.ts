@@ -7,10 +7,10 @@ const CONTROL = /\p{Cc}/u;
 
 /** Why a trimmed title cannot be saved, or null when it can. */
 export function titleProblem(title: string): string | null {
-  if (title.length === 0) return "Enter a name.";
+  if (title.length === 0) return t("roster.name.empty");
   if (Array.from(title).length > MAX_TITLE_CHARS)
-    return `Use at most ${String(MAX_TITLE_CHARS)} characters.`;
-  if (CONTROL.test(title)) return "Use letters, digits, and punctuation only.";
+    return t("roster.name.long", { max: MAX_TITLE_CHARS });
+  if (CONTROL.test(title)) return t("roster.name.characters");
   return null;
 }
 
@@ -27,19 +27,19 @@ export function changeProblem(error: unknown): string {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 400:
-        return "The engine refused this. Remove any keys or passwords from the name.";
+        return t("roster.change.refused");
       case 401:
       case 403:
-        return "This device may not change chats. Pair it again and retry.";
+        return t("roster.change.denied");
       case 404:
-        return "This item no longer exists.";
+        return t("roster.change.gone");
       case 409:
-        return "The list may have changed. Check it and try again.";
+        return t("roster.change.outdated");
       case 429:
-        return "Too many changes. Wait a moment and try again.";
+        return t("roster.change.limited");
     }
   }
-  return "Could not save the change. Check the connection and try again.";
+  return t("roster.change.failed");
 }
 
 /**
@@ -51,9 +51,9 @@ export function organizeProblem(error: unknown): string {
   if (error instanceof RequestError) {
     switch (error.status) {
       case 409:
-        return "No account connected. Check Helper model in Settings > General.";
+        return t("roster.organize.noAccount");
       case 503:
-        return "Could not organize chats. Check Helper model in Settings > General.";
+        return t("roster.organize.failed");
     }
   }
   return changeProblem(error);
@@ -81,6 +81,6 @@ export function forkProblem(error: unknown): string {
 /** A short reason why an Organize was not undone. */
 export function undoProblem(error: unknown): string {
   return error instanceof RequestError && error.status === 409
-    ? "This can no longer be undone."
+    ? t("roster.organize.notUndone")
     : changeProblem(error);
 }

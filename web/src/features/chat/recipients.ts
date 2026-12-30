@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
 import type { Contact, SharedBot } from "../people/types";
@@ -28,7 +29,7 @@ export function namesOf(
   ids: Recipients,
   labels: ReadonlyMap<number, string>,
 ): string {
-  return ids.map((id) => labels.get(id) ?? "Unknown bot").join(", ");
+  return ids.map((id) => labels.get(id) ?? t("composer.unknownBot")).join(", ");
 }
 
 /** `to` without the bots that are gone; null when none is left. */

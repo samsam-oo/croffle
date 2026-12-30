@@ -1,7 +1,7 @@
 import { Lightbulb } from "lucide-react";
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 
-import { useLocale } from "../../i18n";
+import { t, useLocale } from "../../i18n";
 import {
   Button,
   Dialog,
@@ -21,6 +21,7 @@ import {
   LEARNING,
   loadIdeaBatches,
   subscribeIdeaChanges,
+  type IdeaAction,
   type IdeaBatch,
   type LearningPolicy,
 } from "../ai/learningPolicy";
@@ -162,7 +163,7 @@ const AvailableIdeas = memo(function AvailableIdeas({
     <Dialog>
       {first !== undefined ? (
         <div>
-          <ListHeading>Ideas</ListHeading>
+          <ListHeading>{t("inbox.ideas")}</ListHeading>
           <DialogTrigger asChild>
             <Button
               variant="ghost"
@@ -173,11 +174,7 @@ const AvailableIdeas = memo(function AvailableIdeas({
             >
               <RowLayout
                 avatar={<RowMark icon={Lightbulb} />}
-                name={
-                  count === 1
-                    ? "Review 1 idea"
-                    : `Review ${String(count)} ideas`
-                }
+                name={t("inbox.ideas.review", { count })}
                 beside={first.name}
                 quiet
               >
@@ -194,14 +191,14 @@ const AvailableIdeas = memo(function AvailableIdeas({
             max-lg:text-base
           "
         >
-          Loading ideas…
+          {t("inbox.ideas.loading")}
         </p>
       ) : (
         fallback
       )}
       <DialogContent aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>Ideas</DialogTitle>
+          <DialogTitle>{t("inbox.ideas")}</DialogTitle>
         </DialogHeader>
         <Review
           engineKey={engineKey}
@@ -234,7 +231,10 @@ function Review({
   const [policies, setPolicies] = useState<
     ReadonlyMap<number, LearningPolicy> | "loading" | "failed"
   >("loading");
-  const [notice, setNotice] = useState<string | null>(null);
+  /** What was done with an idea of the bot `name`, or that it was too late. */
+  const [notice, setNotice] = useState<
+    { readonly name: string; readonly action: IdeaAction } | "stale" | null
+  >(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
@@ -261,14 +261,20 @@ function Review({
 
   return (
     <>
-      {notice !== null && <p role="status">{notice}</p>}
-      {failed && <Problem onRetry={refresh}>Could not refresh ideas.</Problem>}
+      {notice !== null && (
+        <p role="status">
+          {notice === "stale"
+            ? staleIdea()
+            : `${notice.name}: ${confirmed(notice.action)}`}
+        </p>
+      )}
+      {failed && <Problem onRetry={refresh}>{t("inbox.ideas.failed")}</Problem>}
       {groups.length === 0 ? (
-        !failed && <p role="status">No ideas to review.</p>
+        !failed && <p role="status">{t("inbox.ideas.empty")}</p>
       ) : policies === "loading" ? (
-        <p role="status">Loading ideas…</p>
+        <p role="status">{t("inbox.ideas.loading")}</p>
       ) : policies === "failed" ? (
-        <Problem onRetry={retry}>Could not load bot time zones.</Problem>
+        <Problem onRetry={retry}>{t("inbox.ideas.zonesFailed")}</Problem>
       ) : (
         groups.map(({ id, name, batch, canSnooze }) => {
           const zone = policies.get(id)?.dream_zone;
@@ -290,9 +296,7 @@ function Review({
                 {name}
               </h3>
               {zone === undefined ? (
-                <Problem onRetry={retry}>
-                  Could not load this bot’s time zone.
-                </Problem>
+                <Problem onRetry={retry}>{t("inbox.ideas.zoneFailed")}</Problem>
               ) : (
                 <Suggestions
                   key={batch.expires}
@@ -303,10 +307,10 @@ function Review({
                     setNotice(null);
                     await applyIdea(engineKey, id, idea, batch.expires, action);
                     remove(id, batch.expires, idea);
-                    setNotice(`${name}: ${confirmed(action)}`);
+                    setNotice({ name, action });
                   }}
                   onStale={() => {
-                    setNotice(staleIdea());
+                    setNotice("stale");
                     remove(id, batch.expires);
                     refresh();
                   }}

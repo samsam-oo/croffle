@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { selectionFeedback } from "../../haptics";
+import { t } from "../../i18n";
 import {
   Badge,
   BottomSheetContent,
@@ -87,7 +88,7 @@ export function PickerChoice({
           <span aria-hidden="true" className="w-12 shrink-0 text-right">
             {lead ? (
               <Badge id={noteId} variant="secondary">
-                Lead
+                {t("composer.recipients.lead")}
               </Badge>
             ) : null}
           </span>
@@ -100,7 +101,7 @@ export function PickerChoice({
               text-muted-foreground
             "
           >
-            {removesBots ? "Removes their bots too" : null}
+            {removesBots ? t("composer.recipients.removesBots") : null}
           </span>
         ) : null}
         <span
@@ -302,7 +303,11 @@ export function PickerFrame({
             aria-label={searchLabel}
             aria-controls={listId}
             placeholder={
-              selectedOnly ? "Search all" : wide ? searchLabel : "Search"
+              selectedOnly
+                ? t("composer.recipients.searchAll")
+                : wide
+                  ? searchLabel
+                  : t("composer.recipients.search")
             }
             autoComplete="off"
             spellCheck={false}
@@ -330,7 +335,7 @@ export function PickerFrame({
             <Button
               variant="ghost"
               size="icon"
-              aria-label="Clear search"
+              aria-label={t("composer.recipients.clearSearch")}
               className="absolute right-1"
               disabled={disabled}
               onClick={continueSearch}
@@ -349,7 +354,7 @@ export function PickerFrame({
             searchFor(selectedOnly ? "" : null);
           }}
         >
-          Selected
+          {t("composer.recipients.selected")}
         </Button>
       </div>
       <div

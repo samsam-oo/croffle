@@ -51,10 +51,13 @@ export function useChatMenu({
   const { open: openActions, menu } = useQuickActions();
   const wide = useWide();
   const [renaming, setRenaming] = useState<number | null>(null);
-  const [failure, setProblem] = useState<string | null>(null);
-  const problem = failure ?? listing.problem;
+  const [failure, setFailure] = useState<{
+    readonly why: (error: unknown) => string;
+    readonly error: unknown;
+  } | null>(null);
+  const problem = failure?.why(failure.error) ?? listing.problem;
   const clear = () => {
-    setProblem(null);
+    setFailure(null);
     listing.dismiss();
   };
   const forking = useRef(false);
@@ -62,7 +65,7 @@ export function useChatMenu({
   const change = (step: TreeChange) => {
     clear();
     changeTree?.(step).catch((error: unknown) => {
-      setProblem(changeProblem(error));
+      setFailure({ why: changeProblem, error });
     });
   };
   const fork = (id: number) => {
@@ -72,7 +75,7 @@ export function useChatMenu({
     void branches
       .fork(BigInt(id), 0n)
       .then(onFork, (error: unknown) => {
-        setProblem(forkProblem(error));
+        setFailure({ why: forkProblem, error });
       })
       .finally(() => {
         forking.current = false;
@@ -123,7 +126,7 @@ export function useChatMenu({
                   listing.change === null
                     ? undefined
                     : () => {
-                        setProblem(null);
+                        setFailure(null);
                         listing.change?.();
                       },
                 archive:

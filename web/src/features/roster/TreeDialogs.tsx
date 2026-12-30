@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 
+import { t } from "../../i18n";
 import type { ChatTree, Engine, TreeChange } from "../connection";
+import { shownTitle } from "../labels";
 import { useWide } from "../shell/useWide";
 import {
   Button,
@@ -38,7 +40,9 @@ type Done = (id: number) => void;
  */
 function useChange(engine: Pick<Engine, "changeTree">) {
   const [pending, setPending] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failed, setFailed] = useState<
+    "unsupported" | { readonly error: unknown } | null
+  >(null);
   const open = useRef(true);
   useEffect(() => {
     open.current = true;
@@ -48,11 +52,11 @@ function useChange(engine: Pick<Engine, "changeTree">) {
   }, []);
   const send = (change: TreeChange, done: Done) => {
     if (engine.changeTree === undefined) {
-      setFailure("This engine cannot change chats.");
+      setFailed("unsupported");
       return;
     }
     setPending(true);
-    setFailure(null);
+    setFailed(null);
     void engine.changeTree(change).then(
       (id) => {
         if (open.current) done(id);
@@ -60,10 +64,16 @@ function useChange(engine: Pick<Engine, "changeTree">) {
       (error: unknown) => {
         if (!open.current) return;
         setPending(false);
-        setFailure(changeProblem(error));
+        setFailed({ error });
       },
     );
   };
+  const failure =
+    failed === null
+      ? null
+      : failed === "unsupported"
+        ? t("roster.change.unsupported")
+        : changeProblem(failed.error);
   return { pending, failure, send };
 }
 
@@ -146,7 +156,7 @@ function Footer({
       >
         <DialogClose asChild>
           <Button variant="secondary" disabled={creation && pending}>
-            Cancel
+            {t("roster.dialog.cancel")}
           </Button>
         </DialogClose>
         <Button
@@ -177,7 +187,7 @@ function Gone({
       </DialogHeader>
       <DialogFooter>
         <DialogClose asChild>
-          <Button variant="secondary">Close</Button>
+          <Button variant="secondary">{t("roster.dialog.close")}</Button>
         </DialogClose>
       </DialogFooter>
     </DialogContent>
@@ -194,15 +204,16 @@ function FolderForm({
 }) {
   const wide = useWide();
   const [title, setTitle] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
+  /** The title last submitted, until it is changed. */
+  const [tried, setTried] = useState<string | null>(null);
   const { pending, failure, send } = useChange(engine);
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = title.trim();
-    const found = titleProblem(trimmed);
-    setProblem(found);
-    if (found === null) send({ op: "folder", title: trimmed }, onClose);
+    setTried(trimmed);
+    if (titleProblem(trimmed) === null)
+      send({ op: "folder", title: trimmed }, onClose);
   };
 
   return (
@@ -213,7 +224,9 @@ function FolderForm({
       aria-busy={pending || undefined}
     >
       <DialogHeader>
-        <DialogTitle className="max-lg:text-xl">New folder</DialogTitle>
+        <DialogTitle className="max-lg:text-xl">
+          {t("roster.folder.new")}
+        </DialogTitle>
       </DialogHeader>
       <form
         noValidate
@@ -225,22 +238,28 @@ function FolderForm({
       >
         <TitleField
           creation
-          label="Folder name"
+          label={t("roster.dialog.nameFolder")}
           value={title}
-          problem={problem}
+          problem={tried === null ? null : titleProblem(tried)}
           onChange={(next) => {
             setTitle(next);
-            setProblem(null);
+            setTried(null);
           }}
         />
         <Footer
           creation
           failure={failure}
           pending={pending}
-          submit="Create folder"
+          submit={t("roster.dialog.createFolder")}
         />
       </form>
     </CreationDialogContent>
+  );
+}
+
+function renameTitle(kind: "chat" | "folder"): string {
+  return t(
+    kind === "chat" ? "roster.dialog.renameChat" : "roster.dialog.renameFolder",
   );
 }
 
@@ -259,15 +278,15 @@ function RenameForm({
   readonly onDone: Done;
 }) {
   const [title, setTitle] = useState(current);
-  const [problem, setProblem] = useState<string | null>(null);
+  /** The title last submitted, until it is changed. */
+  const [tried, setTried] = useState<string | null>(null);
   const { pending, failure, send } = useChange(engine);
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = title.trim();
-    const found = titleProblem(trimmed);
-    setProblem(found);
-    if (found !== null) return;
+    setTried(trimmed);
+    if (titleProblem(trimmed) !== null) return;
     if (trimmed === current) {
       onDone(id);
       return;
@@ -278,19 +297,27 @@ function RenameForm({
   return (
     <DialogContent aria-describedby={undefined}>
       <DialogHeader>
-        <DialogTitle>Rename {kind}</DialogTitle>
+        <DialogTitle>{renameTitle(kind)}</DialogTitle>
       </DialogHeader>
       <form noValidate onSubmit={submit} className="flex flex-col gap-5">
         <TitleField
-          label={kind === "chat" ? "Chat name" : "Folder name"}
+          label={t(
+            kind === "chat"
+              ? "roster.dialog.nameChat"
+              : "roster.dialog.nameFolder",
+          )}
           value={title}
-          problem={problem}
+          problem={tried === null ? null : titleProblem(tried)}
           onChange={(next) => {
             setTitle(next);
-            setProblem(null);
+            setTried(null);
           }}
         />
-        <Footer failure={failure} pending={pending} submit="Rename" />
+        <Footer
+          failure={failure}
+          pending={pending}
+          submit={t("roster.dialog.rename")}
+        />
       </form>
     </DialogContent>
   );
@@ -307,15 +334,19 @@ function RenameDialog({
   readonly tree: ChatTree;
   readonly onClose: () => void;
 }) {
-  const current =
+  const stored =
     dialog.kind === "chat"
       ? tree.chats.find((chat) => chat.id === dialog.id)?.title
       : tree.folders.find((folder) => folder.id === dialog.id)?.title;
-  if (current === undefined)
+  if (stored === undefined)
     return (
       <Gone
-        title={`Rename ${dialog.kind}`}
-        text={`This ${dialog.kind} is no longer available.`}
+        title={renameTitle(dialog.kind)}
+        text={t(
+          dialog.kind === "chat"
+            ? "roster.dialog.goneChat"
+            : "roster.dialog.goneFolder",
+        )}
       />
     );
   return (
@@ -323,7 +354,7 @@ function RenameDialog({
       engine={engine}
       kind={dialog.kind}
       id={dialog.id}
-      current={current}
+      current={dialog.kind === "chat" ? shownTitle(stored) : stored}
       onDone={onClose}
     />
   );

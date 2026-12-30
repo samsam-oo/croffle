@@ -22,7 +22,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { useLocale } from "../../i18n";
+import { useLocale, useT } from "../../i18n";
 import { cn, tableSource } from "../../ui";
 import { followOwn } from "../shell/navigation";
 import { CodeBlock, Writing } from "./CodeBlock";
@@ -198,6 +198,16 @@ function hrefOf(node: Link | LinkReference, context: Context): string | null {
   }
   const definition = context.definitions.get(node.identifier);
   return definition === undefined ? null : safeHref(definition.url);
+}
+
+/** Of an item of a task list. What draws it is cached, not its language. */
+function TaskState({ done }: { readonly done: boolean }) {
+  const t = useT();
+  return (
+    <span className="sr-only">
+      {t(done ? "chat.task.done" : "chat.task.open")}{" "}
+    </span>
+  );
 }
 
 function link(href: string, content: ReactNode): ReactNode {
@@ -434,7 +444,7 @@ function render(
           ) : (
             <Square aria-hidden="true" className="mt-1 size-4 shrink-0" />
           )}
-          <span className="sr-only">{node.checked ? "Done: " : "To do: "}</span>
+          <TaskState done={node.checked} />
           <div className="min-w-0 space-y-1">
             {children(node, context, false)}
           </div>

@@ -1,6 +1,7 @@
 import { FileText, Upload, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 
+import { useT, type PlainKey } from "../../../i18n";
 import { Button, cn, Input } from "../../../ui";
 import { Problem } from "../../settings/Problem";
 import { Disclosure } from "../Disclosure";
@@ -17,11 +18,15 @@ import { valueOf, type WidgetProps } from "./widget";
  * `answerProblem` holds back: a chosen file never goes out as a skipped one.
  */
 export function FileInput({ question, answer, onChange }: WidgetProps) {
+  const t = useT();
   const hintId = useId();
   const input = useRef<HTMLInputElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const [reading, setReading] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  /** What `readFile` says of a file is a text already. */
+  const [problem, setProblem] = useState<
+    PlainKey | { readonly text: string } | null
+  >(null);
   /** Counts what was chosen, so only the last file read becomes the answer. */
   const chosen = useRef(0);
   // The card may have changed other answers while a file was read.
@@ -39,6 +44,10 @@ export function FileInput({ question, answer, onChange }: WidgetProps) {
   const value = valueOf(answer);
   const file =
     typeof value === "object" && "content" in value ? value : undefined;
+  const name =
+    file?.count === undefined
+      ? (file?.name ?? "")
+      : t("chatAsking.file.count", { count: file.count });
 
   const choose = (files: readonly File[]) => {
     const [first] = files;
@@ -50,14 +59,13 @@ export function FileInput({ question, answer, onChange }: WidgetProps) {
     const many = files.length > 1;
     onChange({
       state: "answered",
-      value: {
-        name: many ? `${String(files.length)} files` : first.name,
-        content: "",
-      },
+      value: many
+        ? { name: "", content: "", count: files.length }
+        : { name: first.name, content: "" },
     });
     if (many) {
       setReading(false);
-      setProblem("Choose one file only.");
+      setProblem("chatAsking.file.oneOnly");
       return;
     }
     setProblem(null);
@@ -68,7 +76,7 @@ export function FileInput({ question, answer, onChange }: WidgetProps) {
       }
       setReading(false);
       if (typeof read === "string") {
-        setProblem(read);
+        setProblem({ text: read });
       } else {
         report.current({ state: "answered", value: read });
       }
@@ -93,21 +101,23 @@ export function FileInput({ question, answer, onChange }: WidgetProps) {
             />
             <div className="flex min-w-0 flex-1 flex-col">
               <span className="text-base wrap-anywhere text-foreground">
-                <PlainText text={file.name} strict />
+                <PlainText text={name} strict />
               </span>
               <span className="text-xs text-muted-foreground">
                 {file.content !== ""
-                  ? `${String(Math.ceil(byteLength(file.content) / 1024))} KB of text`
+                  ? t("chatAsking.file.size", {
+                      size: String(Math.ceil(byteLength(file.content) / 1024)),
+                    })
                   : reading
-                    ? "Reading…"
-                    : "Not ready to send"}
+                    ? t("chatAsking.file.reading")
+                    : t("chatAsking.file.notReady")}
               </span>
             </div>
             <Button
               variant="ghost"
               size="icon"
-              aria-label={`Remove ${file.name}`}
-              title="Remove"
+              aria-label={t("chatAsking.file.removeNamed", { name })}
+              title={t("chatAsking.file.remove")}
               onClick={() => {
                 chosen.current += 1;
                 setReading(false);
@@ -141,31 +151,37 @@ export function FileInput({ question, answer, onChange }: WidgetProps) {
           }}
         >
           <Upload aria-hidden="true" className="size-4" />
-          {file === undefined ? "Choose file" : "Choose another file"}
+          {t(
+            file === undefined
+              ? "chatAsking.file.choose"
+              : "chatAsking.file.another",
+          )}
         </Button>
         <p id={hintId} className="text-xs text-muted-foreground">
-          Text, CSV, or Excel (.xlsx), up to 16 KB of text
+          {t("chatAsking.file.kinds")}
         </p>
       </div>
       <p role="status" className="sr-only">
-        {reading ? "Reading the file…" : null}
+        {reading ? t("chatAsking.file.readingFile") : null}
       </p>
-      <Problem>{problem}</Problem>
+      <Problem>
+        {typeof problem === "string" ? t(problem) : (problem?.text ?? null)}
+      </Problem>
       {file === undefined || file.content === "" ? null : (
         <Disclosure
           icon={<FileText aria-hidden="true" className="size-4 shrink-0" />}
           summary={
             <span className="min-w-0 truncate font-medium text-foreground">
-              Text the bot gets
+              {t("chatAsking.file.text")}
             </span>
           }
-          title="Text the bot gets"
+          title={t("chatAsking.file.text")}
         >
           <pre
             // Focusable, so that the arrow keys scroll it too.
             tabIndex={0}
             role="region"
-            aria-label="Text the bot gets"
+            aria-label={t("chatAsking.file.text")}
             className="
               exact-request overflow-y-auto rounded-lg bg-surface-sunken px-3
               py-2 font-mono text-xs wrap-break-word whitespace-pre-wrap

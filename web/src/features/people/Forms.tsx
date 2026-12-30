@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { t, tx } from "../../i18n";
 import { Button, Checkbox, Input, SettingsSelect } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import type { Bot } from "../connection";
@@ -45,7 +46,7 @@ export function RoomForm({
       }}
     >
       <label className="flex w-full flex-col gap-2 font-medium">
-        One-use invite
+        {t("people.invite")}
         <Input
           value={input}
           autoComplete="off"
@@ -64,7 +65,7 @@ export function RoomForm({
       </label>
       {invalid ? (
         <p role="alert" className="text-sm text-destructive">
-          Paste a complete room invite, not a device pairing link.
+          {t("people.invite.invalid")}
         </p>
       ) : null}
       {origin !== null ? (
@@ -73,26 +74,30 @@ export function RoomForm({
             flex w-full flex-col gap-2 rounded-xl bg-surface-raised p-3
           "
         >
-          <p className="text-sm text-muted-foreground">Room host</p>
+          <p className="text-sm text-muted-foreground">
+            {t("people.room.host")}
+          </p>
           <bdi dir="ltr" className="font-mono wrap-anywhere">
             {origin}
           </bdi>
         </div>
       ) : null}
       <p className="wrap-anywhere">
-        Everyone sees your name (
-        <bdi>
-          <PlainText text={profile.name} strict />
-        </bdi>
-        ), account ID, {bot !== null ? "bot and " : "and "}messages.
+        {tx(bot === null ? "people.room.visible" : "people.room.visibleBot", {
+          name: (
+            <bdi>
+              <PlainText text={profile.name} strict />
+            </bdi>
+          ),
+        })}
       </p>
       <div className="flex w-full flex-wrap items-center gap-2">
-        <span className="font-medium">Bring a bot</span>
+        <span className="font-medium">{t("people.room.bot")}</span>
         <SettingsSelect
-          aria-label="Bring a bot"
+          aria-label={t("people.room.bot")}
           value={bot ?? ""}
           options={[
-            { value: "", label: "No bot" },
+            { value: "", label: t("people.room.bot.none") },
             ...bots.map(({ id, name }) => ({
               value: id,
               label: labels.get(id) ?? name,
@@ -110,11 +115,11 @@ export function RoomForm({
           checked={trusted}
           disabled={busy}
           onCheckedChange={setTrusted}
-          label="I trust this host and agree to share with this room"
+          label={t("people.room.agree")}
         />
       ) : null}
       <Button type="submit" disabled={disabled}>
-        Join room
+        {t("people.room.join")}
       </Button>
     </form>
   );

@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { t } from "../../i18n";
 import { Button } from "../../ui";
 import { ExactText } from "../chat/ApprovalFrame";
 import { FieldHint, FieldInput, FormattingButton } from "../chat/MessageField";
@@ -78,14 +79,14 @@ export function BriefField({
         ref={panel}
         tabIndex={-1}
         role="group"
-        aria-label="Review private brief"
+        aria-label={t("people.brief.reviewing")}
         className="
           flex w-full min-w-0 flex-col gap-2 rounded-xl bg-surface p-3
           focus-visible:outline-2 focus-visible:outline-ring
         "
       >
         {confirmation}
-        <p className="text-sm font-medium">Private brief</p>
+        <p className="text-sm font-medium">{t("people.brief")}</p>
         <ExactText>{text}</ExactText>
         <div className="flex flex-wrap justify-end gap-2">
           <Button
@@ -95,7 +96,7 @@ export function BriefField({
               setStep("editing");
             }}
           >
-            Edit brief
+            {t("people.brief.edit")}
           </Button>
           <Button
             disabled={disabled}
@@ -103,7 +104,7 @@ export function BriefField({
               void confirm();
             }}
           >
-            {sending ? "Asking…" : "Confirm and ask"}
+            {t(sending ? "people.brief.asking" : "people.brief.confirm")}
           </Button>
         </div>
       </div>
@@ -112,7 +113,7 @@ export function BriefField({
 
   return (
     <form
-      aria-label="Private brief"
+      aria-label={t("people.brief")}
       onSubmit={(event) => {
         event.preventDefault();
         field.settle();
@@ -123,12 +124,12 @@ export function BriefField({
       <FieldInput
         field={field}
         text={text}
-        aria-label="Private brief"
+        aria-label={t("people.brief")}
         aria-describedby={
           describedBy === undefined ? hintId : `${describedBy} ${hintId}`
         }
         aria-invalid={long}
-        placeholder="Private brief"
+        placeholder={t("people.brief")}
         autoComplete="off"
         autoFocus={autoFocus || step === "editing"}
         // A truncated paste must still exceed the byte limit, not send a prefix.
@@ -145,7 +146,7 @@ export function BriefField({
           event.preventDefault();
         }}
       >
-        Review
+        {t("people.brief.review")}
       </Button>
       <FieldHint
         id={hintId}
@@ -153,9 +154,7 @@ export function BriefField({
         alert={long}
         inline
       >
-        {long
-          ? "Shorten this to 4,096 bytes or less."
-          : "Enter to review, Shift+Enter for a new line."}
+        {t(long ? "people.tooLong" : "people.brief.hint")}
       </FieldHint>
     </form>
   );

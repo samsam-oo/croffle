@@ -1,6 +1,7 @@
 import { ArrowDown } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { useT } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { Arrival } from "./Arrival";
 import type { MessageLogView } from "./useMessageLog";
@@ -117,6 +118,7 @@ export function EmptyLog({
   readonly greeting?: ReactNode;
   readonly title?: ReactNode;
 }) {
+  const t = useT();
   return (
     <div className="flex flex-1 items-center justify-center">
       <div className="flex max-w-full flex-col items-center gap-3 text-center">
@@ -125,7 +127,7 @@ export function EmptyLog({
           {title === undefined ? null : (
             <p className="truncate text-base font-medium">{title}</p>
           )}
-          <p className="text-sm text-muted-foreground">No messages yet</p>
+          <p className="text-sm text-muted-foreground">{t("chat.log.empty")}</p>
         </div>
       </div>
     </div>
@@ -176,6 +178,7 @@ export function JumpToLatest({
   /** Called on the way, before the log takes the focus. */
   readonly onJump?: () => void;
 }) {
+  const t = useT();
   return (
     <Arrival arriving={arriving} className="flex">
       <Button
@@ -190,7 +193,7 @@ export function JumpToLatest({
         }}
       >
         <ArrowDown aria-hidden="true" className="size-4" />
-        Jump to latest
+        {t("chat.log.jump")}
       </Button>
     </Arrival>
   );

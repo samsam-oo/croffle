@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { leadFirst } from "../chat/recipients";
 import type {
   Bot,
@@ -8,7 +9,7 @@ import type {
   TreeChange,
 } from "../connection";
 import { canMoveFolder, PRIMARY_TITLE } from "../connection/tree";
-import { directLabel, type ChatLabel } from "../labels";
+import { directLabel, shownTitle, type ChatLabel } from "../labels";
 import type { SharedThread } from "../people/threads";
 import { searchKey } from "./TreeDialogModel";
 
@@ -36,10 +37,20 @@ export function keyItem(key: string | undefined): ChatRoot | null {
 const sameItem = (a: ChatRoot, b: ChatRoot) =>
   a.kind === b.kind && a.id === b.id;
 
-/** A local chat's bot IDs and names in the same order, its lead first. */
-export function recipients(chat: ChatRoom, names: ReadonlyMap<number, string>) {
+/**
+ * A local chat's bot IDs and names in the same order, its lead first. What
+ * keeps them gives its own `say`, from `useT`, here and below.
+ */
+export function recipients(
+  chat: ChatRoom,
+  names: ReadonlyMap<number, string>,
+  say = t,
+) {
   const botIds = leadFirst(chat.botId, chat.members);
-  return { botIds, names: botIds.map((id) => names.get(id) ?? "Unknown bot") };
+  return {
+    botIds,
+    names: botIds.map((id) => names.get(id) ?? say("roster.unknownBot")),
+  };
 }
 
 /**
@@ -49,19 +60,21 @@ export function recipients(chat: ChatRoom, names: ReadonlyMap<number, string>) {
 export function chatLabel(
   chat: ChatRoom,
   names: ReadonlyMap<number, string>,
+  say = t,
 ): ChatLabel {
-  const bots = recipients(chat, names).names.join(", ");
+  const bots = recipients(chat, names, say).names.join(", ");
   return chat.members.length > 0
-    ? { heading: chat.title, aside: bots }
-    : directLabel(bots, chat.title);
+    ? { heading: shownTitle(chat.title, say), aside: bots }
+    : directLabel(bots, chat.title, say);
 }
 
 /** What a chat is called where only one name fits. */
 export function chatTitle(
   chat: ChatRoom,
   names: ReadonlyMap<number, string>,
+  say = t,
 ): string {
-  return chatLabel(chat, names).heading;
+  return chatLabel(chat, names, say).heading;
 }
 
 /**
@@ -377,6 +390,7 @@ function* facesIn(
   explorer: Explorer,
   names: ReadonlyMap<number, string>,
   folderId: number,
+  say: typeof t,
 ): Iterable<Face> {
   const bot = (name: string, botId: number | undefined): Face => ({
     key: botId === undefined ? `n:${name}` : `b:${String(botId)}`,
@@ -385,13 +399,13 @@ function* facesIn(
   });
   for (const item of explorer.items(folderId)) {
     if (item.kind === "folder") {
-      yield* facesIn(explorer, names, item.id);
+      yield* facesIn(explorer, names, item.id, say);
       continue;
     }
     if (item.kind === "chat") {
       const chat = explorer.chats.get(item.id);
       if (chat === undefined) continue;
-      const to = recipients(chat, names);
+      const to = recipients(chat, names, say);
       for (const [at, name] of to.names.entries())
         yield bot(name, to.botIds[at]);
       continue;
@@ -416,9 +430,10 @@ export function folderFaces(
   explorer: Explorer,
   names: ReadonlyMap<number, string>,
   folderId: number,
+  say = t,
 ): readonly Face[] {
   const found = new Map<string, Face>();
-  for (const face of facesIn(explorer, names, folderId)) {
+  for (const face of facesIn(explorer, names, folderId, say)) {
     found.set(face.key, face);
     if (found.size === FACES) break;
   }

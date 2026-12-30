@@ -1,6 +1,7 @@
 import { Bell } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Choice,
@@ -25,7 +26,7 @@ import { Problem } from "../settings/Problem";
 /** Load only when a control is opened. Neither reading nor saving opts in. */
 function usePreferences(key: string) {
   const [value, setValue] = useState<AlertPreferences | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
   const [saving, setSaving] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -35,7 +36,7 @@ function usePreferences(key: string) {
         if (current) setValue(result);
       },
       () => {
-        if (current) setProblem("Could not load notification settings.");
+        if (current) setProblem("inbox.alerts.loadFailed");
       },
     );
     return () => {
@@ -52,9 +53,7 @@ function usePreferences(key: string) {
         setSaving(false);
       },
       () => {
-        setProblem(
-          "Could not save this change. Check your connection and try again.",
-        );
+        setProblem("inbox.alerts.saveFailed");
         setSaving(false);
       },
     );
@@ -71,11 +70,11 @@ function usePreferences(key: string) {
             : undefined
         }
       >
-        {problem}
+        {t(problem)}
       </Problem>
     ) : value === null ? (
       <p role="status" className="text-sm text-muted-foreground">
-        Loading notification settings…
+        {t("inbox.alerts.loading")}
       </p>
     ) : null;
   return { value, save, saving, status };
@@ -84,22 +83,17 @@ function usePreferences(key: string) {
 const categories = [
   {
     id: "important",
-    label: "Important activity",
+    label: "inbox.alerts.important",
   },
   {
     id: "replies",
-    label: "Replies",
+    label: "inbox.alerts.replies",
   },
   {
     id: "scheduled",
-    label: "Scheduled replies",
+    label: "inbox.alerts.scheduled",
   },
 ] as const;
-
-const phoneAfter = PHONE_AFTER.map((minutes) => ({
-  value: minutes,
-  label: minutes === 1 ? "1 minute" : `${String(minutes)} minutes`,
-}));
 
 export function NotificationCategories({
   engineKey,
@@ -114,10 +108,10 @@ export function NotificationCategories({
           {categories.map(({ id, label }) => (
             <SettingsRow
               key={id}
-              label={label}
+              label={t(label)}
               control={
                 <Switch
-                  label={label}
+                  label={t(label)}
                   checked={value[id]}
                   disabled={saving}
                   onCheckedChange={(on) => {
@@ -128,13 +122,16 @@ export function NotificationCategories({
             />
           ))}
           <SettingsRow
-            label="Notify phone after"
-            description="When you stop using your computer."
+            label={t("inbox.alerts.phoneAfter")}
+            description={t("inbox.alerts.phoneAfter.hint")}
             control={
               <SettingsSelect
-                aria-label="Notify phone after"
+                aria-label={t("inbox.alerts.phoneAfter")}
                 value={value.phone_after}
-                options={phoneAfter}
+                options={PHONE_AFTER.map((count) => ({
+                  value: count,
+                  label: t("inbox.alerts.phoneAfter.minutes", { count }),
+                }))}
                 disabled={saving}
                 onValueChange={(picked) => {
                   const minutes = PHONE_AFTER.find((n) => String(n) === picked);
@@ -151,9 +148,9 @@ export function NotificationCategories({
 }
 
 const modes = [
-  { mode: "default", label: "Default" },
-  { mode: "always", label: "Always" },
-  { mode: "muted", label: "Muted" },
+  { mode: "default", label: "inbox.alerts.mode.default" },
+  { mode: "always", label: "inbox.alerts.mode.always" },
+  { mode: "muted", label: "inbox.alerts.mode.muted" },
 ] as const;
 
 interface ChatProps {
@@ -173,7 +170,7 @@ function ChatChoices({ engineKey, chat }: ChatProps) {
               key={mode}
               type="radio"
               name={name}
-              label={label}
+              label={t(label)}
               checked={(value.chats.get(chat) ?? "default") === mode}
               disabled={saving}
               onCheckedChange={() => {
@@ -195,7 +192,7 @@ export function ChatNotifications(props: ChatProps) {
         <Button
           variant="ghost"
           size="icon"
-          aria-label="Chat notifications"
+          aria-label={t("inbox.alerts.chat")}
           className="
             lg:bg-input
             lg:hover:bg-secondary
@@ -212,7 +209,7 @@ export function ChatNotifications(props: ChatProps) {
       </DialogTrigger>
       <DialogContent aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>Chat notifications</DialogTitle>
+          <DialogTitle>{t("inbox.alerts.chat")}</DialogTitle>
         </DialogHeader>
         <ChatChoices key={props.engineKey} {...props} />
       </DialogContent>

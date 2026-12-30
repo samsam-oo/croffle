@@ -8,6 +8,7 @@
  */
 import { useEffect, useEffectEvent } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { MAX_MEMBERS } from "../connection/tree";
 
 const CORNERS = [
@@ -224,12 +225,21 @@ function parseAction(body: unknown): LocalAction | null {
   return action;
 }
 
+/**
+ * Why an action cannot be done here. Its message is made when it is read, so
+ * a card that keeps the error tells it in the language the app has then.
+ */
+export function localError(key: PlainKey): Error {
+  return Object.defineProperty(new Error(), "message", { get: () => t(key) });
+}
+
 /** The part of the app that carries out each action, while it shows. */
 const handlers = new Map<LocalOp, (action: LocalAction) => Promise<void>>();
 
 /**
  * Carries out the action `op` while the caller is mounted. `run` throws an
- * `Error`, in words for the user, when it cannot, and then changes nothing.
+ * `Error`, in words for the user (`localError`), when it cannot, and then
+ * changes nothing.
  */
 export function useLocalAction<Op extends LocalOp>(
   op: Op,
@@ -256,11 +266,11 @@ export function useLocalAction<Op extends LocalOp>(
 export async function applyLocal(body: unknown): Promise<void> {
   const action = parseAction(body);
   if (action === null) {
-    throw new Error("This version of Croffle does not know this action.");
+    throw localError("chatManage.local.unknown");
   }
   const handler = handlers.get(action.op);
   if (handler === undefined) {
-    throw new Error("Nothing open on this page can do that now.");
+    throw localError("chatManage.local.unavailable");
   }
   await handler(action);
 }

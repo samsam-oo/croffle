@@ -1,6 +1,7 @@
 import { ChevronRight, Pencil } from "lucide-react";
 import { useId, type ReactNode } from "react";
 
+import { t } from "../../i18n";
 import { Button, cn, menuTrigger, type MenuEvent } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { handle } from "./address";
@@ -71,7 +72,7 @@ export function PersonRow({
     <div className="flex min-h-16 min-w-0 flex-1 gap-3">
       <Button
         variant="ghost"
-        aria-label={profile ? "Edit profile" : undefined}
+        aria-label={profile ? t("people.profile.edit") : undefined}
         aria-describedby={profile ? identity : undefined}
         className="
           min-w-0 flex-1 gap-3 rounded-xl px-0 py-2 text-left text-foreground

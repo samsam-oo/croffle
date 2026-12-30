@@ -111,14 +111,14 @@ export function MessageRows({
   const label = moreLabel(search, messages.length);
   if (messages.length === 0 && label === null) return null;
   return (
-    <section ref={section} aria-label="Messages">
+    <section ref={section} aria-label={t("roster.messages.title")}>
       <h3
         className="
           roster-label text-xs font-medium text-muted-foreground
           max-lg:text-base
         "
       >
-        Messages
+        {t("roster.messages.title")}
       </h3>
       <ul className="flex flex-col">
         {messages.map((message) => (

@@ -9,6 +9,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { useT } from "../../i18n";
 import {
   Badge,
   Button,
@@ -187,6 +188,7 @@ function DetailsPage({
   readonly onSwiped: () => void;
   readonly onSlideEnd: () => void;
 }) {
+  const t = useT();
   const page = useRef<HTMLElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const revealed = usePageRevealed();
@@ -258,7 +260,7 @@ function DetailsPage({
       hidden={swiped}
       inert={leaving}
       aria-hidden={leaving || undefined}
-      aria-label="Chat details"
+      aria-label={t("chat.menu.details")}
       className={cn(
         `
           absolute inset-0 z-overlay scroll-pt-16 overflow-y-auto
@@ -281,7 +283,7 @@ function DetailsPage({
           ref={back}
           variant="ghost"
           size="icon"
-          aria-label="Back to chat"
+          aria-label={t("chat.details.back")}
           className="max-lg:pane-back"
           onClick={onBack}
         >
@@ -293,7 +295,7 @@ function DetailsPage({
             max-lg:min-h-10
           "
         >
-          Chat details
+          {t("chat.menu.details")}
         </h2>
       </header>
       <div
