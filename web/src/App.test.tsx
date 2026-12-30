@@ -6828,6 +6828,7 @@ describe("the page in the address", () => {
     });
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.queryByText(/\b(date|pwd)\b/u)).toBeNull();
+    const entries = window.history.length;
     await user.click(item);
     const dialog = await screen.findByRole("dialog", {
       name: "Channel approvals",
@@ -6837,9 +6838,10 @@ describe("the page in the address", () => {
     expect(card).toHaveTextContent("date");
     expect(dialog).not.toHaveTextContent("pwd");
     expect(address()).toBe("/chats/inbox");
-    await travel(-1);
+    await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(item).toBeVisible();
+    expect(window.history.length).toBe(entries);
     expect(engine.decide).not.toHaveBeenCalled();
   });
 
@@ -6928,6 +6930,33 @@ describe("the page in the address", () => {
     expect(pushed).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps in-app Forward available after opening Settings by shortcut and closing it", async () => {
+    stubViewport(true);
+    const user = userEvent.setup();
+    openAt("/chats/21");
+    await user.click(chatRow("Inbox", "General"));
+    const entries = window.history.length;
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    await waitFor(() => {
+      expect(address()).toBe("/chats/21");
+    });
+    expect(screen.getByRole("button", { name: "Go forward" })).toBeEnabled();
+
+    await user.keyboard("{Control>},{/Control}");
+    const settings = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(within(settings).getByRole("button", { name: "Devices" }));
+    expect(address()).toBe("/settings/devices");
+    await user.keyboard("{Escape}");
+    expect(settings).not.toBeInTheDocument();
+    expect(address()).toBe("/chats/21");
+    expect(window.history.length).toBe(entries);
+    await user.click(screen.getByRole("button", { name: "Go forward" }));
+    await waitFor(() => {
+      expect(address()).toBe("/chats/12");
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("leaves a deleted bot's open group without opening another conversation", async () => {
     const user = userEvent.setup();
     fake.set(makeEngine({ tree: TEAM_TREE }));
@@ -7001,9 +7030,12 @@ describe("the page in the address", () => {
     }
   });
 
-  it("keeps the chat behind Settings, also through a reload", async () => {
+  it("keeps the chat behind Settings through a reload without revisiting the dialog", async () => {
+    stubViewport(true);
     const user = userEvent.setup();
-    const page = openAt("/chats/21");
+    window.history.replaceState(null, "", "/chats/12");
+    window.history.pushState(null, "", "/chats/21");
+    const page = render(<App />);
     await openDevices(user);
     expect(address()).toBe("/settings/devices");
 
@@ -7017,10 +7049,11 @@ describe("the page in the address", () => {
     expect(openRows()).toEqual([chatRow("Research", "Plans")]);
 
     await travel(-1);
-    expect(
-      await screen.findByRole("dialog", { name: "Settings" }),
-    ).toBeInTheDocument();
-    expect(address()).toBe("/settings/devices");
+    expect(address()).toBe("/chats/12");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await travel(1);
+    expect(address()).toBe("/chats/21");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("closes linked Settings on desktop and shows the chat used last", async () => {
@@ -7302,10 +7335,13 @@ describe("the page in the address", () => {
       expect(messageField()).toHaveValue("for later");
     });
 
-    it("stays behind Settings, also through a reload", async () => {
+    it("stays behind temporary desktop Settings through a reload", async () => {
+      stubViewport(true);
       const user = userEvent.setup();
       const link = "/chats/new?bots=2,1";
-      const page = openAt("/chats/new?from=mail&bots=2,1");
+      window.history.replaceState(null, "", "/chats/12");
+      window.history.pushState(null, "", "/chats/new?from=mail&bots=2,1");
+      const page = render(<App />);
       expect(address()).toBe(link);
       await openDevices(user);
       expect(address()).toBe("/settings/devices");
@@ -7318,13 +7354,12 @@ describe("the page in the address", () => {
       expect(recipients("Inbox, Research")).toBeInTheDocument();
 
       await travel(-1);
-      expect(
-        await screen.findByRole("dialog", { name: "Settings" }),
-      ).toBeInTheDocument();
-      expect(address()).toBe("/settings/devices");
+      expect(address()).toBe("/chats/12");
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
       await travel(1);
       expect(address()).toBe(link);
       expect(recipients("Inbox, Research")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     });
 
     it("holds the bots of a message on its way, then names the chat created", async () => {
@@ -7655,9 +7690,12 @@ describe("the page in the address", () => {
       expect(pushed).toHaveBeenCalledTimes(2);
     });
 
-    it("stays behind Settings, also through a reload", async () => {
+    it("stays behind temporary desktop Settings through a reload", async () => {
+      stubViewport(true);
       const user = userEvent.setup();
-      const page = openAt(MESSAGE);
+      window.history.replaceState(null, "", "/chats/12");
+      window.history.pushState(null, "", MESSAGE);
+      const page = render(<App />);
       const linked = linkedMessages();
       await openDevices(user);
       expect(address()).toBe("/settings/devices");
@@ -7672,11 +7710,13 @@ describe("the page in the address", () => {
       expect(openRows()).toEqual([chatRow("Research", "Plans")]);
 
       await travel(-1);
-      expect(address()).toBe("/settings/devices");
-      expect(linked.current).toEqual({ general: null, plans: CURSOR });
+      expect(address()).toBe("/chats/12");
+      expect(linked.current).toEqual({ general: null, plans: null });
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
       await travel(1);
       expect(address()).toBe(MESSAGE);
       expect(linked.current).toEqual({ general: null, plans: CURSOR });
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
     });
 
     it.each([

@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { NO_NOTIFICATIONS } from "../../test/notifications";
 import type { Bot, Device } from "../connection";
 import type { Computer } from "../shell/computer";
+import { navigate } from "../shell/navigation";
 import * as api from "./channels";
 import { SettingsDialog } from "./SettingsDialog";
 import type { Telemetry } from "./useTelemetry";
@@ -309,6 +310,7 @@ describe("channel links", () => {
   const issues = `${list}/${ISSUES.id}`;
 
   it("names the open channel and its tab, through Back and Forward", async () => {
+    stubPhone();
     const user = userEvent.setup();
     openAt(list);
     await user.click(await teamRow());
@@ -364,8 +366,10 @@ describe("channel links", () => {
     expect(await teamRow()).toHaveFocus();
     expect(address()).toBe(list);
 
-    // The section in the rail leads there too.
-    await travel(-1);
+    // Reopening the copied address still allows the rail to leave it.
+    act(() => {
+      navigate("settings", `channels/${TEAM.id}/setup`);
+    });
     expect(tab("Setup")).toHaveAttribute("aria-selected", "true");
     await user.click(
       within(
@@ -476,6 +480,7 @@ describe("channel links", () => {
   });
 
   it("names the kind of a new channel, and takes no token to another", async () => {
+    stubPhone();
     const user = userEvent.setup();
     openAt(`${list}/new/slack`);
     const dialog = within(
@@ -603,7 +608,7 @@ describe("links to other details", () => {
       shown: { role: "textbox", name: "Label" },
     },
   ])(
-    "keeps /settings/$root/$detail through Back, Forward, and a reload",
+    "keeps /settings/$root/$detail through explicit navigation and a reload",
     async ({ root, detail, opener, shown }) => {
       const { role, ...options } = shown;
       const user = userEvent.setup();
@@ -617,10 +622,12 @@ describe("links to other details", () => {
       expect(await screen.findByRole(role, options)).toBeVisible();
       expect(address()).toBe(`/settings/${root}/${detail}`);
 
-      await travel(-1);
+      act(() => {
+        navigate("settings", root, "replace");
+      });
       expect(address()).toBe(`/settings/${root}`);
       expect(screen.queryByRole(role, options)).not.toBeInTheDocument();
-      await travel(1);
+      await user.click(button);
       expect(address()).toBe(`/settings/${root}/${detail}`);
       expect(await screen.findByRole(role, options)).toBeVisible();
 
@@ -634,6 +641,7 @@ describe("links to other details", () => {
   );
 
   it("opens the rename form of a linked account, and Back its actions", async () => {
+    stubPhone();
     const user = userEvent.setup();
     const page = openAt("/settings/ai-accounts/3");
     await user.click(
@@ -657,6 +665,7 @@ describe("links to other details", () => {
   });
 
   it("moves from one device to the next, and Back", async () => {
+    stubPhone();
     const user = userEvent.setup();
     openAt("/settings/devices/9");
     const phone = await screen.findByRole("button", {
@@ -681,6 +690,7 @@ describe.each(["desktop", "phone"])("a device and its node on a %s", (kind) => {
     if (kind === "phone") stubPhone();
     const user = userEvent.setup();
     openAt("/settings/devices/7");
+    const entries = window.history.length;
     await user.click(
       await screen.findByRole("button", { name: "Open node studio.local" }),
     );
@@ -704,7 +714,14 @@ describe.each(["desktop", "phone"])("a device and its node on a %s", (kind) => {
     });
     expect(device).toHaveAttribute("aria-expanded", "true");
 
-    await travel(-1);
+    if (kind === "phone") {
+      await travel(-1);
+    } else {
+      expect(window.history.length).toBe(entries);
+      await user.click(
+        screen.getByRole("button", { name: "Open node studio.local" }),
+      );
+    }
     expect(address()).toBe("/settings/nodes/8");
     expect(
       within(await screen.findByRole("dialog", { name: title })).getByRole(
@@ -716,7 +733,7 @@ describe.each(["desktop", "phone"])("a device and its node on a %s", (kind) => {
   });
 });
 
-it("goes Back and Forward through local access and closes only the editor on Escape", async () => {
+it("reopens local access and closes only its editor on Escape", async () => {
   const user = userEvent.setup();
   const root = document.documentElement;
   const computer: Computer = {
@@ -769,9 +786,9 @@ it("goes Back and Forward through local access and closes only the editor on Esc
   await user.click(await local.findByRole("button", change));
   expect(address()).toBe(`${list}/8/scopes`);
   expect(local.getByRole("button", apply)).toBeVisible();
-  await travel(-1);
+  await user.keyboard("{Escape}");
   await expectList();
-  await travel(1);
+  await user.click(local.getByRole("button", change));
   expect(await local.findByRole("button", apply)).toBeVisible();
   await user.keyboard("{Escape}");
   await expectList();
@@ -827,7 +844,9 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
     "closes $opener with $how into the list, and Back leaves the list",
     async ({ how, ...surface }) => {
       const user = userEvent.setup();
-      openAt("/chats/21");
+      window.history.replaceState(null, "", "/chats/20");
+      window.history.pushState(null, "", "/chats/21");
+      render(<Harness />);
       await user.click(screen.getByRole("button", { name: "Settings" }));
       await user.click(await screen.findByRole("button", { name: "Nodes" }));
       await user.click(screen.getByRole("button", { name: surface.opener }));
@@ -840,12 +859,10 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
 
       // Nothing the dialog added is left behind the list.
       await travel(-1);
-      expect(address()).toBe(
-        kind === "phone" ? "/settings" : "/settings/general",
-      );
+      expect(address()).toBe(kind === "phone" ? "/settings" : "/chats/20");
       expectNoDialog(surface);
       await travel(1);
-      expect(address()).toBe(list);
+      expect(address()).toBe(kind === "phone" ? list : "/chats/21");
       expectNoDialog(surface);
       expect(engine.changes).toEqual([]);
     },
@@ -867,7 +884,7 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
       expect(address()).toBe("/chats/21");
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       await travel(1);
-      expect(address()).toBe(list);
+      expect(address()).toBe(kind === "phone" ? list : "/");
       expectNoDialog(details);
       expectNoDialog(access);
     },
@@ -911,7 +928,9 @@ describe.each(["desktop", "phone"])("adding an MCP server on a %s", (kind) => {
       if (kind === "phone") stubPhone();
       const list = "/settings/integrations";
       const user = userEvent.setup();
-      openAt("/chats/21");
+      window.history.replaceState(null, "", "/chats/20");
+      window.history.pushState(null, "", "/chats/21");
+      render(<Harness />);
       await user.click(screen.getByRole("button", { name: "Settings" }));
       await user.click(
         await screen.findByRole("button", { name: "Integrations" }),
@@ -937,11 +956,9 @@ describe.each(["desktop", "phone"])("adding an MCP server on a %s", (kind) => {
 
       // Nothing the dialog added is left behind the list.
       await travel(-1);
-      expect(address()).toBe(
-        kind === "phone" ? "/settings" : "/settings/general",
-      );
+      expect(address()).toBe(kind === "phone" ? "/settings" : "/chats/20");
       await travel(1);
-      expect(address()).toBe(list);
+      expect(address()).toBe(kind === "phone" ? list : "/chats/21");
       expect(
         screen.queryByRole("dialog", { name: "Add MCP server" }),
       ).not.toBeInTheDocument();
@@ -976,8 +993,8 @@ describe.each([
     const sharedPage = "/settings/integrations";
     // A direct link still closes to its own root, including legacy /mcp.
     const list = `/settings/${root}`;
-    /** Where Settings opens: a phone on its list, a desktop on a page. */
-    const start = kind === "phone" ? "/settings" : "/settings/general";
+    /** Phone Back returns to Settings; desktop Back skips temporary Settings. */
+    const start = kind === "phone" ? "/settings" : "/chats/21";
 
     function row() {
       return screen.findByRole("button", {
@@ -1023,12 +1040,23 @@ describe.each([
       );
       expect(address()).toBe(`${list}/${next}`);
 
-      // The sections share one entry: the list comes next, not the access.
-      await travel(-1);
-      expect(address()).toBe(list);
-      expectNoDialog();
-      expect(await row()).toBeVisible();
-      await travel(1);
+      if (kind === "phone") {
+        // Phone sections share one entry: Back returns to the list.
+        await travel(-1);
+        expect(address()).toBe(list);
+        expectNoDialog();
+        expect(await row()).toBeVisible();
+        await travel(1);
+      } else {
+        await user.click(
+          (await inDialog()).getByRole("button", { name: "Close" }),
+        );
+        await expectList();
+        await user.click(await row());
+        await user.click(
+          (await inDialog()).getByRole("button", { name: section }),
+        );
+      }
       expect(address()).toBe(`${list}/${next}`);
       expect(
         (await inDialog()).getByRole("button", { name: section }),
@@ -1052,7 +1080,9 @@ describe.each([
 
     it("closes into the list it was opened from, one Back from Settings", async () => {
       const user = userEvent.setup();
-      openAt("/settings");
+      window.history.replaceState(null, "", "/chats/21");
+      window.history.pushState(null, "", "/settings");
+      render(<Harness />);
       await user.click(await screen.findByRole("button", { name: title }));
       expect(address()).toBe(sharedPage);
       await user.click(await row());
@@ -1068,15 +1098,19 @@ describe.each([
       await travel(-1);
       expect(address()).toBe(start);
       expectNoDialog();
-      expect(screen.getByRole("button", { name: title })).toBeVisible();
+      if (kind === "phone") {
+        expect(screen.getByRole("button", { name: title })).toBeVisible();
+      }
       await travel(1);
-      expect(address()).toBe(sharedPage);
+      expect(address()).toBe(kind === "phone" ? sharedPage : "/");
       expectNoDialog();
     });
 
     it("goes back once when closed twice before the browser answers", async () => {
       const user = userEvent.setup();
-      openAt("/chats/21");
+      window.history.replaceState(null, "", "/chats/20");
+      window.history.pushState(null, "", "/chats/21");
+      render(<Harness />);
       await user.click(screen.getByRole("button", { name: "Settings" }));
       await user.click(await screen.findByRole("button", { name: title }));
       await user.click(await row());
@@ -1087,9 +1121,9 @@ describe.each([
 
       // A second step back still on its way would show in one of these.
       await travel(-1);
-      expect(address()).toBe(start);
+      expect(address()).toBe(kind === "phone" ? start : "/chats/20");
       await travel(1);
-      expect(address()).toBe(sharedPage);
+      expect(address()).toBe(kind === "phone" ? sharedPage : "/chats/21");
       expectNoDialog();
     });
 
@@ -1112,13 +1146,15 @@ describe.each([
       expect(address()).toBe("/chats/21");
       expectNoDialog();
       await travel(1);
-      expect(address()).toBe(list);
+      expect(address()).toBe(kind === "phone" ? list : "/");
       expectNoDialog();
     });
 
     it("closes into the list in place after a reload", async () => {
       const user = userEvent.setup();
-      const page = openAt("/settings");
+      window.history.replaceState(null, "", "/chats/21");
+      window.history.pushState(null, "", "/settings");
+      const page = render(<Harness />);
       await user.click(await screen.findByRole("button", { name: title }));
       await user.click(await row());
       expect(address()).toBe(`${list}/${detail}`);
@@ -1133,11 +1169,13 @@ describe.each([
       // The list the dialog was opened from is still behind the one that
       // took the dialog's place: closing went nowhere.
       await travel(-1);
-      expect(address()).toBe(sharedPage);
+      expect(address()).toBe(kind === "phone" ? sharedPage : start);
       expectNoDialog();
-      await travel(-1);
-      expect(address()).toBe(start);
-      expectNoDialog();
+      if (kind === "phone") {
+        await travel(-1);
+        expect(address()).toBe(start);
+        expectNoDialog();
+      }
     });
   },
 );

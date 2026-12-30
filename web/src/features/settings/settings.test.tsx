@@ -3060,7 +3060,7 @@ describe("settings links", () => {
     ).toBeVisible();
   });
 
-  it("names a setting opened from a search until its page is chosen, also through Back", async () => {
+  it("names a linked setting until its page is chosen without adding history", async () => {
     const user = userEvent.setup();
     render(<Harness bots={BOTS} />);
     const dialog = await openSettings(user);
@@ -3079,19 +3079,14 @@ describe("settings links", () => {
     expect(window.location.pathname).toBe("/settings/general");
     expect(theme).not.toHaveAttribute("data-settings-highlight");
 
-    window.history.back();
-    await waitFor(() => {
-      expect(theme).toHaveAttribute("data-settings-highlight");
-    });
-    expect(window.location.pathname).toBe("/settings/general/items/theme");
-
-    // The same result again shows it again, without another entry.
+    // The same result shows it again, without another entry.
     const entries = window.history.length;
     await user.type(search, "dark mode");
     expect(search).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(theme).toContainElement(document.activeElement as HTMLElement);
     expect(window.location.pathname).toBe("/settings/general/items/theme");
+    expect(theme).toHaveAttribute("data-settings-highlight");
     expect(window.history.length).toBe(entries);
   });
 
@@ -3216,7 +3211,7 @@ describe("settings links", () => {
     expect(botTab(dialog, "General")).toHaveAttribute("aria-selected", "true");
   });
 
-  it("names the chosen tab of a bot's page, and follows Back and Forward", async () => {
+  it("names each chosen bot tab without adding workspace history", async () => {
     server.ai = { accounts: [], bots: [{ bot_id: 2, steps: [UNBOUND] }] };
     server.approvals = {
       bots: [{ bot_id: 2, approvals: uniform("auto") }],
@@ -3249,7 +3244,7 @@ describe("settings links", () => {
     );
     // Neither does choosing it again, nor is that another entry.
     await user.click(botTab(dialog, "Access"));
-    expect(window.history.length).toBe(entries + 1);
+    expect(window.history.length).toBe(entries);
 
     // Another part of the same tab has an address of its own.
     await user.click(
@@ -3271,7 +3266,7 @@ describe("settings links", () => {
     expect(botTab(dialog, "Channels")).toHaveFocus();
     await user.keyboard("{End}");
     await shows("Apps", `${page}/connected-apps`);
-    expect(window.history.length).toBe(entries + 4);
+    expect(window.history.length).toBe(entries);
 
     // Another bot starts on its first tab.
     await user.click(
@@ -3280,26 +3275,13 @@ describe("settings links", () => {
     await shownRegion("Helper");
     await shows("General", "/settings/bot-settings/1");
 
-    for (const [tab, path] of [
-      ["Apps", `${page}/connected-apps`],
-      ["Channels", `${page}/channels`],
-      ["Access", `${page}/permissions`],
-      ["Access", `${page}/approvals`],
-      ["General", page],
-    ] as const) {
-      window.history.back();
-      await waitFor(() => {
-        expect(window.location.pathname).toBe(path);
-      });
-      await shows(tab, path);
-      expect(await shownRegion("Second")).toBeVisible();
-    }
-
-    window.history.forward();
-    await waitFor(() => {
-      expect(window.location.pathname).toBe(`${page}/approvals`);
-    });
+    await user.click(
+      within(sections(dialog)).getByRole("button", { name: "Second" }),
+    );
+    await shows("General", page);
+    await openTab(user, dialog, "Access");
     await shows("Access", `${page}/approvals`);
+    expect(window.history.length).toBe(entries);
     expect(writes()).toEqual([]);
   });
 
@@ -3349,31 +3331,29 @@ describe("settings links", () => {
     expect(window.location.pathname).toBe("/");
   });
 
-  it("walks the pages with Back and Forward, down to closed", async () => {
+  it("dismisses temporary pages on browser Back and does not reopen them on Forward", async () => {
+    window.history.replaceState(null, "", "/chats/20");
+    window.history.pushState(null, "", "/chats/21");
     const user = userEvent.setup();
     render(<Harness bots={BOTS} />);
+    const entries = window.history.length;
     const dialog = await openSettings(user);
-    expect(window.location.pathname).toBe("/settings/general");
     await user.click(
       within(sections(dialog)).getByRole("button", { name: "Integrations" }),
     );
     expect(window.location.pathname).toBe("/settings/integrations");
-    const entries = window.history.length;
-
-    window.history.back();
-    expect(await shownRegion("General")).toBeVisible();
-    expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+    expect(window.history.length).toBe(entries);
 
     window.history.back();
     await waitFor(() => {
       expect(dialog).not.toBeInTheDocument();
+      expect(window.location.pathname).toBe("/chats/20");
     });
-    expect(window.location.pathname).toBe("/");
-
-    window.history.go(2);
-    await screen.findByRole("dialog", { name: "Settings" });
-    expect(await shownRegion("Integrations")).toBeVisible();
-    expect(window.history.length).toBe(entries);
+    window.history.forward();
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/chats/21");
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("goes back from a page to the list on phones, on the entry used", async () => {

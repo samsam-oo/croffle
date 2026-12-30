@@ -2986,6 +2986,11 @@ async function travel(delta: 1 | -1) {
 
 describe("MCP servers by address", () => {
   it("opens a server's sign-in, starts nothing, and follows Back and Forward", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     engine.servers = [stored(1, "Docs", [1]), stored(2, "Tracker", [1])];
     const address = `/settings/mcp/${engine.servers[1]?.id ?? ""}`;
     window.history.replaceState(null, "", "/settings/mcp");
@@ -3138,6 +3143,11 @@ describe("MCP servers by address", () => {
   });
 
   it("stays where the user went while a server was added", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     engine.servers = [stored(1, "Docs", [1])];
     const address = `/settings/mcp/${engine.servers[0]?.id ?? ""}/access`;
     openAt("/settings/mcp");

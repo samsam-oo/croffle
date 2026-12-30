@@ -4809,6 +4809,7 @@ async function checkSettings(
       `${label}: the node list offers Withdraw, Revoke, or scopes to choose`,
     );
     const inList = () => new URL(page.url()).pathname === "/settings/nodes";
+    const entries = await page.evaluate(() => globalThis.history.length);
     const details = await openNodeDialog(page, entry, "Details", label, {
       keyboard: true,
     });
@@ -4842,13 +4843,12 @@ async function checkSettings(
     await nodeDialogClosed(access, `${label}: Cancel in a node's access`);
     check(inList(), `${label}: a canceled form stays in the address`);
 
-    // The closed dialogs left no entry behind: Back leaves the list.
-    await page.goBack();
-    await nodes.waitFor({ state: "hidden", timeout: STEP_TIMEOUT_MS });
-    await page.goForward();
-    await visible(nodes);
-    await visible(entry);
-    check(inList(), `${label}: Forward does not return to the node list`);
+    // Desktop Settings and its nested dialogs never add browser entries.
+    check(
+      (await page.evaluate(() => globalThis.history.length)) === entries,
+      `${label}: node dialogs added browser history`,
+    );
+    check(inList(), `${label}: closing a node dialog left its list`);
   }
 
   const paired = await settings.show("Devices");

@@ -5310,6 +5310,11 @@ describe("accounts", () => {
   });
 
   it("opens an account's actions and name field by address, but never its removal", async () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
     window.history.replaceState(null, "", "/settings/ai-accounts/5/edit");
     const user = userEvent.setup();
     showAi({ page: "ai-accounts" });
