@@ -30,6 +30,20 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **App RPC foundation, not REST removal yet** (owner-directed 2026-12-31;
+  protocol details drafted in proposed
+  [ADR 0375](docs/adr/0375-typed-rpc-and-rest-retirement.md)): phase 1 adds
+  typed binary protobuf at `/rpc`, with request deadlines, cancellation,
+  a separately usable resumable log subscription and bounded file chunks.
+  Web read marks and chat-file upload/list/download move to it without REST
+  fallback. The main app still uses `/ws` for live events, and every existing
+  REST route remains. Node `/node` RPC and native privileges are unchanged;
+  standalone-node pairing and native Rust HTTP callers await phase 2.
+  [The inventory](docs/adr/0375-typed-rpc-and-rest-retirement.md#5-route-inventory-and-concrete-replacement-plan)
+  separates remaining calls from static/OAuth/webhook/health exceptions.
+  Implementation scope is not a claim of passing checks or real-device use.
+  Phase 2 requires a separate coordinator instruction after integration.
+
 - **Public domain for the Compose stack** (owner-approved 2026-12-31, details
   drafted in proposed
   [ADR 0372](docs/adr/0372-public-domain-in-the-compose-stack.md)): with
@@ -4131,6 +4145,7 @@ These items are not decided. Do not treat any of them as a requirement.
 
 | Item | State | Notes |
 |---|---|---|
+| App RPC and REST retirement | proposed | Owner-directed 2026-12-31: move communication to RPC, remove REST and provide real-time reliability. [0375](docs/adr/0375-typed-rpc-and-rest-retirement.md) drafts a separate versioned protobuf socket, bounded calls, replay, credited files and a two-phase cutover; only read marks and chat files migrate in phase 1, not the production log or all clients. Open: acceptance of protocol defaults, pre-auth pairing/version bootstrap, peer-engine exchange transition and lifetime upload-receipt growth. |
 | Vault and secure forms | proposed | Owner direction, 2026-12-28 ([0237](docs/adr/0237-vault-and-secure-forms.md)): work without a running PC, never sync external stores, and allow a secure request with no save control or optional saving by consent. Routes, limits and approval details are draft choices. |
 | Vault lock and browser approvals | proposed | [0238](docs/adr/0238-vault-lock-and-browser-approvals.md): protect a bot's default browser even after a one-time submission, lock per workspace and rotate the Vault key separately from the engine key. See 0242 for the proposed change to item 3. |
 | Vault provider browsing and device approval | proposed | [0240](docs/adr/0240-vault-provider-browsing-and-device-approval.md): let paired users find 1Password fields on demand without importing entries. Replace reusable templates with per-item fields. Remove Vault passkey approval, not the lock, grants or per-use consent. Amends 0237 and 0238. |

@@ -39,6 +39,66 @@ Exceptions (suppressions, skipped tests, relaxed settings) need a written
 reason, a narrow scope, an owner, and a removal condition, and must be
 approved by the project owner.
 
+## App RPC phase 1
+
+The scope and route/caller inventory are in proposed
+[ADR 0375](adr/0375-typed-rpc-and-rest-retirement.md). These are verification
+requirements, not claims that checks have passed. Phase 1 keeps every REST
+handler and the main `/ws` stream; tests must not assert that all app
+communication has already migrated.
+
+Focused verification before the coordinator's integration checks:
+
+```sh
+# Use the shared Cargo target directory and one Cargo process at a time.
+export CARGO_TARGET_DIR=/path/to/shared/cargo-target
+flock /tmp/croffle-cargo.lock cargo test -p croffle-proto --locked rpc
+# DATABASE_URL must point to an isolated local test database/cluster.
+flock /tmp/croffle-cargo.lock cargo test -p croffle-engine --test server --locked rpc::
+pnpm --dir web run codegen
+pnpm --dir web exec vitest run src/features/connection/rpc.test.ts
+```
+
+Set `CARGO_TARGET_DIR` to the actual shared target path for the checkout;
+the example is not a required filesystem layout. Run affected read/file
+caller tests alongside the transport tests, and the existing `/ws`,
+HTTP-file, chat-read and migration regression cases where their shared
+helpers changed. Rust integration tests require `DATABASE_URL`; a command
+without it is not evidence of database behavior. Code generation updates
+ignored generated TypeScript, not a checked-in parallel wire model.
+
+Review and cover:
+
+- Required subprotocol, binary/canonical/size rejection, initial auth timeout,
+  node-key refusal, account isolation and revocation; no secrets or payloads
+  in error/log output. `/rpc` must use the ingress/origin/no-query guards;
+  the Vite development proxy must support its WebSocket upgrade too.
+- ID matching/increasing IDs, interleaved calls, per-call and original-total
+  deadlines, best-effort cancel, late replies and stale sockets, call/upload
+  limits, slow consumers and bounded sends. A timeout is not proof of rollback.
+- Replay from 0 and after a cursor, future-cursor conflict, hidden-event
+  filtering/checkpoints, reconnect without lost/duplicate applied events,
+  and cancellation/revocation of a live subscription. The API is separately
+  usable; the app must not open a redundant second production log.
+- Read-mark idempotency and events, chat versus room validation, future
+  position conflict on RPC, unchanged legacy REST clamping and cross-device
+  unread updates.
+- Credited multi-chunk upload at the original/extracted boundary, invalid
+  offsets/sizes/UTF-8/signatures, per-socket and process-wide upload limits,
+  cancellation/disconnect cleanup, transactional lost-reply deduplication,
+  changed inputs conflicting, device-scoped tokens, receipt survival after
+  attachment/expiry and cascade on revoke. Migration `0181` follows a
+  numbering gap: the runner must apply it without dummy migrations.
+- File visibility, range offsets/total lengths, reconstruction of original
+  bytes, inert download behavior, existing native restrictions, caller error
+  handling, no REST fallback and key/engine-switch teardown. Read/file caller
+  tests must exercise the RPC boundary, not merely return a mocked success
+  for an unchanged HTTP request.
+
+No real native app, node, proxy deployment or public network is validated by
+these local cases. Phase 2 adds the remaining callers, push views and route
+retirement verification only after its separate authorization.
+
 ## Gate commands
 
 Run every gate from the repository root:

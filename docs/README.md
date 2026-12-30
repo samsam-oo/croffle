@@ -1,5 +1,11 @@
 # Documentation index
 
+The [phase 1 app RPC foundation](adr/0375-typed-rpc-and-rest-retirement.md)
+adds `/rpc` and migrates read marks and chat files. It does **not** remove
+REST routes or replace the main app's `/ws` log yet. The record includes the
+full route inventory, node/native caller plan and narrow HTTP exceptions;
+wire defaults remain proposed, and no verification result is asserted there.
+
 croffle is pre-alpha. The milestone M1 skeleton (engine health check with a
 local-network address policy, protobuf pipeline, web shell, local Compose
 stack, quality runner), the M2 engine core (pairing, shared event log,
@@ -270,6 +276,7 @@ implemented. Start with [CONTEXT.md](../CONTEXT.md).
 | [Standalone CLI](../README.md#self-hosted-nodes) | Install `croffle`, review [home folder access](security.md#m3-nodes) before upgrading, pair a node, manage its [background service](../README.md#background-service), and distinguish [channel commands](ai-engines.md#channel-tools) from [engine operator commands](../README.md#pairing-and-operator-commands). |
 | [AGENTS.md](../AGENTS.md) | Working rules for agents and contributors, including commit rules. |
 | [quality.md](quality.md) | Shared quality contract, gate commands, and the first-view review every new or changed UI gets (proposed). |
+| [App RPC and route inventory](adr/0375-typed-rpc-and-rest-retirement.md) | Owner-directed REST retirement, proposed wire/security defaults, phase 1 read/file migration, remaining native/node/web calls and HTTP exceptions. |
 | [security.md](security.md) | Threat-model notes, security rules, and M1 to M7 boundaries, MCP servers, also through a node, their OAuth sign-in, integrations, channel connections, connected apps, and notifications included (living skeleton). |
 | [documents.md](documents.md) | [Import a bot and chats](documents.md#import-a-bot), [bot profile and memory browser](documents.md#bot-profile), bot documents and the shared USER profile: the `POST /api/bots/profile`, `POST /api/documents` and `/doc` reference, where something belongs, the built-in memory skill and guides, the agent's `/history`, `/task`, `/thread` (notes for one chat), `/ask` (questions to the user), `/skill`, `/nodes`, `/schedule` (with `POST /api/schedules`), `/bots`, `/notify` (facts for another chat), `/room call`, `/mcp`, and `/manage` (the AI setting up croffle itself, with its permission per bot), search, the embedding service, Capture, Consolidation, [Dream](documents.md#dream), and Skill Learning with their settings per bot, upgrades, cost, and verification limits. |
 | [channels.md](channels.md) | Discord and Slack bots and webhooks: setup, per-bot tool permissions, attachment uploads and downloads, memory and profile, who is speaking, what the bot learns from Discord, raw API scope and approval behavior, who may talk to a bot and where, answer/context rules, and the agent's `/discord`, `/slack`, and `/webhook` tools (proposed). |
@@ -639,6 +646,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0367](adr/0367-a-new-browser-view.md) | A new browser view | proposed; design approved as pictures, beside the chat on a desktop and no phone-sized page owner-directed 2026-12-30; messages, limits, menu and all other details drafted; amends 0043, 0079, 0082 and 0305 in part; not verified on real phones or in the native apps |
 | [0371](adr/0371-four-engine-test-binaries.md) | Four engine test binaries | proposed; splitting the tests by area and keeping the engine crate whole owner-directed 2026-12-30; the four areas and the shared helpers drafted |
 | [0372](adr/0372-public-domain-in-the-compose-stack.md) | Public domain in the Compose stack | proposed; automatic HTTPS on a public domain and the published browser image through `.env` alone, with unchanged defaults, owner-approved 2026-12-31; the profile `public`, the check of the name and a volume of its own drafted. Settles an open question of 0006 for Compose |
+| [0375](adr/0375-typed-rpc-and-rest-retirement.md) | Typed RPC and retirement of the app REST API | proposed; RPC/REST-removal direction owner-directed 2026-12-31, endpoint/schema/limits and two-phase plan drafted. Phase 1 migrates web read marks and chat files, keeps production `/ws` and every REST handler, inventories all routes and native/node callers; HTTP bootstrap and peer exchange decisions remain open |
 
 ## Adding an ADR
 
