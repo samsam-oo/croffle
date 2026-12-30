@@ -1148,12 +1148,15 @@ describe("node list", () => {
       { id: 9, scopes: 0, online: true, name: "Studio" },
     ]);
     const { rerender } = render(<NodesPage engine={engine} />);
-    const connected = within(
+    const connectedList = within(
       screen.getByRole("region", { name: "Connected computers" }),
-    );
-    const pending = within(
+    ).getByRole("list", { name: "Connected computers" });
+    const pendingList = within(
       screen.getByRole("region", { name: "Pending approval" }),
-    );
+    ).getByRole("list", { name: "Pending approval" });
+    expect(screen.getAllByRole("list")).toEqual([pendingList, connectedList]);
+    const connected = within(connectedList);
+    const pending = within(pendingList);
     expect(connected.getByRole("group", { name: "Studio (1)" })).toBeVisible();
     expect(
       connected.getByRole("group", { name: "studio.example" }),
@@ -1450,7 +1453,7 @@ describe("node list", () => {
     await waitFor(() => {
       expect(document.body).not.toHaveFocus();
       expect(document.activeElement).toContainElement(
-        screen.getByRole("list", { name: "Nodes" }),
+        screen.getByRole("list", { name: "Connected computers" }),
       );
     });
   });

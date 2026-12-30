@@ -3082,7 +3082,9 @@ async function settingsTab(page) {
  */
 function nodeEntry(nodes) {
   return nodes
-    .getByRole("list", { name: /^(?:Nodes|Connected computers)$/u })
+    .getByRole("list", {
+      name: /^(?:Pending approval|Connected computers)$/u,
+    })
     .first()
     .getByRole("listitem");
 }

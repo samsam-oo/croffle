@@ -1166,10 +1166,7 @@ export function NodesPage({
                   tabIndex={-1}
                   className="outline-none"
                 >
-                  <ul
-                    aria-label={t(index === 0 ? "nodes.title" : title)}
-                    className="flex flex-col"
-                  >
+                  <ul aria-label={t(title)} className="flex flex-col">
                     {rows}
                   </ul>
                 </div>
