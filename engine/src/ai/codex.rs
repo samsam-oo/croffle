@@ -27,7 +27,8 @@
 //!
 //! The pictures of a user message are `image` items with `data:` URLs
 //! before its text, in `turn/start` and `turn/steer` alike. A turn of an app
-//! chat ([`Turn::app_chat`](super::Turn)) may also generate images, with
+//! chat, an automatic one too ([`Turn::app_chat`](super::Turn)), may also
+//! generate images, with
 //! [`IMAGES_GUIDE`] on when to do so as the entry [`IMAGES`] of
 //! `additionalContext`; every other run switches that off ([`NO_IMAGES`]).
 //! Each finished `imageGeneration` item becomes one gallery

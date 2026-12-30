@@ -206,10 +206,12 @@ the sign-in prompt is unverified until the
   original. Not tried with a real CLI.
 - **Image generation.** Codex can create and edit images itself. This is on
   only in turns that answer a message sent in the app, by bots brought into a
-  group's answer included, and Codex is told
-  to use it only when you explicitly ask for it. It stays off for schedules and
-  other automatic turns, connected apps, channels, reviews, and the helper
-  model. It can edit only images already in the conversation, counts against
+  group's answer included, and in automatic turns of such chats (proposed
+  [ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md)),
+  and Codex is told
+  to use it only when you explicitly ask for it. It stays off for
+  connected apps and channels, automatic turns in their chats included,
+  reviews, and the helper model. It can edit only images already in the conversation, counts against
   the account's own image limits, and Codex keeps a copy under
   `generated_images/` in that account's profile directory. Claude Code has no
   image generation. From either CLI one account's attempt takes at most 24
@@ -330,11 +332,10 @@ development container without credentials and are fixed in M7
   served over the stream-json control channel as `mcp__croffle__croffle`.
   The only built-ins enabled and allowed are `WebSearch` and `WebFetch`
   [where allowed](#provider-web-search); otherwise `--tools=` leaves
-  all built-ins off. A scheduled or other automatic turn that goes on in the
-  session of a chat with these tools lists them too, but is refused them
-  (`--disallowedTools=WebFetch(domain:*)`, and neither in `--allowedTools`):
-  another list of tools would miss the provider's prompt cache for the whole
-  chat ([ADR 0335](adr/0335-same-start-for-every-run-of-a-claude-session.md),
+  all built-ins off. Automatic turns in the user's own chats get the same as
+  the user's own turns: another list of tools would miss the provider's prompt
+  cache for the whole chat
+  ([ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md),
   proposed). The next turn adds `--resume <session id>`.
   Every run, resumed or not,
   adds the built-in
@@ -382,12 +383,15 @@ login, navigation or interaction, ask for `/browser` in plain language.
 There is no automatic switch between them.
 
 - Only a paired user's message in a direct chat or private group of
-  their own bots qualifies, or a person's message in Discord or Slack on a
+  their own bots qualifies, a scheduled or other automatic turn in such a chat
+  (proposed
+  [ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md)),
+  or a person's message in Discord or Slack on a
   connection with app tools on (proposed
   [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md)). Shared
   rooms, a friend's bot, webhooks and other platform bots,
-  connected apps, scheduled or other automatic work, isolated runs,
-  reviews, lookups, compaction and helper runs do not. The app shows no steps
+  connected apps, automatic turns in the chats of channels and connected
+  apps, isolated runs, reviews, lookups, compaction and helper runs do not. The app shows no steps
   of an answer in Discord or Slack.
 - Each acting bot needs **Computer use** on Auto (the default) at launch.
   Changing it does not reconfigure a running reply, even if you steer it.
@@ -856,8 +860,8 @@ exchange.
   reserved for that operation. Claude Code gets `/compact` on a separate
   copy (`--fork-session`), not the live session. The copy starts with the
   tools and system prompt of the chat, so that the provider's prompt cache
-  still holds it, but may use no tool
-  ([ADR 0335](adr/0335-same-start-for-every-run-of-a-claude-session.md),
+  still holds it, but may use no tool, the web tools included
+  ([ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md),
   proposed). The engine switches
   only to a confirmed fork, then supplies recent exchanges on the next
   turn, not another summary. What the CLI itself retains is up to it.

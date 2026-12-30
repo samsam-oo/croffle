@@ -583,6 +583,8 @@ impl Start {
 struct Begun {
     start: Start,
     turn: i64,
+    /// [`Running::own`].
+    own: bool,
     lease: Lease,
 }
 
@@ -620,7 +622,13 @@ async fn launch(
         },
         _ => begin(chat, job).await?,
     };
-    let Some(Begun { start, turn, lease }) = begun else {
+    let Some(Begun {
+        start,
+        turn,
+        own,
+        lease,
+    }) = begun
+    else {
         return Ok(false);
     };
     let (chat, channels, label) = (chat.clone(), channels.clone(), job.label());
@@ -639,6 +647,7 @@ async fn launch(
             prompt: &start.prompt,
             attached: Ok(&attached),
             app_chat: false,
+            own,
             kind,
             model: None,
             channels: &channels,
@@ -700,7 +709,7 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
     if matches!(job, Job::Schedule { .. }) {
         tree::unhide(&mut tx, session, start.device).await?;
     }
-    let (cause, turn) = store(&mut tx, &start, session).await?;
+    let (cause, turn, own) = store(&mut tx, &start, session).await?;
     match job {
         Job::Schedule { id, .. } => {
             mark_started(&mut tx, *id, turn).await?;
@@ -712,7 +721,12 @@ async fn begin(chat: &Chat, job: &Job) -> Result<Option<Begun>, Fault> {
     }
     chat.commit(tx).await?;
     drop(recorded);
-    Ok(Some(Begun { start, turn, lease }))
+    Ok(Some(Begun {
+        start,
+        turn,
+        own,
+        lease,
+    }))
 }
 
 /// Opens a chat for the due prompt `id` of the chat `home` and stores the
@@ -740,25 +754,37 @@ async fn begin_apart(chat: &Chat, id: i64, home: i64) -> Result<Apart, Fault> {
     let session = tree::scheduled_chat(&mut tx, home, link, &title, device).await?;
     let (recorded, slot) = chat.queue(session)?.into_parts();
     let lease = Lease::on_created(&mut tx, &chat.pool, session, slot).await?;
-    let (cause, turn) = store(&mut tx, &start, session).await?;
+    let (cause, turn, own) = store(&mut tx, &start, session).await?;
     mark_started(&mut tx, id, turn).await?;
     record_run(&mut tx, id, device, cause, Some(turn), manual).await?;
     chat.commit(tx).await?;
     drop(recorded);
-    Ok(Apart::Begun(Begun { start, turn, lease }))
+    Ok(Apart::Begun(Begun {
+        start,
+        turn,
+        own,
+        lease,
+    }))
 }
 
 /// Stores the event that `start` answers and its turn's `ai_started` in
-/// `session`, whose row and lease the caller holds; answers the two cursors.
+/// `session`, whose row and lease the caller holds; answers the two cursors
+/// and [`Running::own`]. A chat keeps the two marks read for that for good.
 async fn store(
     tx: &mut Transaction<'_, Postgres>,
     start: &Start,
     session: i64,
-) -> Result<(i64, i64), Fault> {
+) -> Result<(i64, i64, bool), Fault> {
     let cause = event(start.kind, start.bot, session, 0, &start.text);
     let cause = events::append_in(tx, start.device, cause).await?.cursor;
     let turn = start_turn(tx, start.device, start.bot, session, Some(cause)).await?;
-    Ok((cause, turn))
+    let own = sqlx::query_scalar(
+        "SELECT NOT channel_only AND NOT connected_app FROM croffle.sessions WHERE id = $1",
+    )
+    .bind(session)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok((cause, turn, own))
 }
 
 /// Locks the device that approved schedule `id`; `None` when the schedule is

@@ -688,48 +688,161 @@ async fn idle_claude_forks_then_replays_only_six_completed_exchanges_once() {
     env.finish(&[]).await;
 }
 
-/// The provider caches a session by the tools and the system prompt before
-/// it. So a scheduled turn and a `/compact` fork list what the user's own
-/// turns do, the web tools they must not use included.
-#[tokio::test(flavor = "multi_thread")]
-async fn every_run_on_a_claude_session_lists_the_same_tools_and_system_prompt() {
-    let env = Env::start().await;
-    let (account, _) = env.signed_in("claude", "Claude", TOKEN_A).await;
-    env.choose(env.bot, &[("claude", account, "")]).await;
-    let opening = || {
-        let mut args = env.fakes.lines("argv-claude-alpha");
-        args.retain(|arg| {
-            ["--tools=", "--mcp-config=", "--system-prompt-snapshot="]
-                .iter()
-                .any(|flag| arg.starts_with(flag))
-        });
-        assert_eq!(args.len(), 3, "{args:?}");
-        args.push(env.fakes.record("skill-claude-alpha"));
-        args
-    };
-    let mut openings = Vec::new();
-    for manual in [&["computer"][..], &[]] {
-        crate::chat::store_approvals(&env.pool, env.device, env.bot, manual).await;
-        env.fakes.plan("claude", TOKEN_A, "reply");
-        env.say("a question").await.assert_reply("Hello from alpha");
-        let own = opening();
-        due_prompt(&env, "on time").await;
-        assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
-        assert!(prompt(&env, "claude").contains("on time"));
-        assert_eq!(opening(), own);
-        openings.push(own);
-    }
-    assert_ne!(openings[0], openings[1], "no web tools with approvals");
+/// Runs a scheduled prompt that is due now to its end.
+async fn on_time(env: &Env, provider: &str) {
+    due_prompt(env, "on time").await;
+    assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
+    assert!(prompt(env, provider).contains("on time"));
+}
 
+/// What settles the tools and the guidance the last run of `provider` got:
+/// its arguments, but for the session and settings that change nothing about
+/// them, and the guidance itself.
+fn offer(env: &Env, provider: &str) -> Vec<String> {
+    let mut offer = env.fakes.lines(&format!("argv-{provider}-alpha"));
+    offer.retain(|arg| !arg.starts_with("--resume=") && !arg.starts_with("--settings="));
+    offer.push(last_line(env, &format!("web-{provider}-alpha")));
+    offer.push(if provider == "claude" {
+        env.fakes.record("skill-claude-alpha")
+    } else {
+        let turn: Value =
+            serde_json::from_str(&env.fakes.record("turn-codex-alpha")).expect("CLI request");
+        turn["params"]["additionalContext"].to_string()
+    });
+    offer
+}
+
+/// The provider caches a session by the tools and the system prompt before
+/// it. A turn nobody's message started gets those of the user's own turns,
+/// web search and pictures included, and a `/compact` fork lists them too but
+/// may use none.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_run_on_a_session_gets_the_same_tools_and_guidance() {
+    let env = Env::start().await;
+    for (provider, reply) in [
+        ("codex", "Hello from alpha\n\nBye."),
+        ("claude", "Hello from alpha"),
+    ] {
+        let (account, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
+        env.choose(env.bot, &[(provider, account, "")]).await;
+        env.fakes.plan(provider, TOKEN_A, "reply");
+        for manual in [&["computer"][..], &[]] {
+            crate::chat::store_approvals(&env.pool, env.device, env.bot, manual).await;
+            env.say("a question").await.assert_reply(reply);
+            let own = offer(&env, provider);
+            on_time(&env, provider).await;
+            assert_eq!(offer(&env, provider), own);
+        }
+        assert_eq!(
+            env.fakes.lines(&format!("web-{provider}-alpha")),
+            ["disabled", "disabled", "live", "live"]
+        );
+    }
+
+    let turn = offer(&env, "claude");
     env.fakes.plan("claude", TOKEN_A, "hot");
     env.say("more").await.assert_reply("answer seven");
     env.fakes.open_gate();
     completed(&env, "fork").await;
-    assert_eq!(Some(opening()), openings.pop());
-    assert_eq!(
-        env.fakes.lines("web-claude-alpha"),
-        ["disabled", "disabled", "live", "refused", "live", "refused"]
-    );
+    let fork = offer(&env, "claude");
+    for flag in ["--tools=", "--mcp-config=", "--system-prompt-snapshot="] {
+        let listed = |args: &[String]| args.iter().find(|arg| arg.starts_with(flag)).cloned();
+        assert!(listed(&fork).is_some(), "{flag}");
+        assert_eq!(listed(&fork), listed(&turn));
+    }
+    assert_eq!(fork.last(), turn.last(), "the memory skill");
+    assert_eq!(last_line(&env, "web-claude-alpha"), "refused");
+    env.finish(&[]).await;
+}
+
+/// What the CLI searches and draws in a turn nobody's message started is
+/// kept in the chat like in any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_turn_searches_the_web_and_answers_with_pictures() {
+    const PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mP4z8AAAAMBAQD3A0FDAAAAAElFTkSuQmCC";
+    let env = Env::start().await;
+    for provider in ["codex", "claude"] {
+        let (account, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
+        env.choose(env.bot, &[(provider, account, "")]).await;
+        let kept = async |plan: &str, kind: &str| -> Vec<(String, i32)> {
+            env.fakes.plan(provider, TOKEN_A, plan);
+            let before: i64 = sqlx::query_scalar("SELECT max(cursor) FROM croffle.events")
+                .fetch_one(&env.pool)
+                .await
+                .expect("latest event");
+            on_time(&env, provider).await;
+            sqlx::query_as(
+                "SELECT text, image_count FROM croffle.events \
+                 WHERE cursor > $1 AND session_id = $2 AND kind = $3 ORDER BY cursor",
+            )
+            .bind(before)
+            .bind(env.session)
+            .bind(kind)
+            .fetch_all(&env.pool)
+            .await
+            .expect("read events")
+        };
+        let steps = kept("web", "ai_tool").await;
+        let steps: Vec<&str> = steps.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(
+            steps,
+            [
+                r#"/web search {"query":"lunar calendar","sources":["example.com","example.org"]}"#,
+                r#"/web read {"sources":["example.com"]}"#,
+                "/web search",
+            ],
+            "{provider}"
+        );
+        env.fakes.pictures("", &[PICTURE]);
+        assert_eq!(
+            kept("pictures", "assistant_images").await,
+            [(String::new(), 1)],
+            "{provider}"
+        );
+    }
+    env.finish(&[
+        "web-path-marker",
+        "web-title-marker",
+        "web-body-marker",
+        "web-prompt-marker",
+        "web-error-marker",
+    ])
+    .await;
+}
+
+/// In the chats of a connected app and of a channel others start the work.
+/// What comes back to them later gets neither web search nor pictures, as
+/// the messages of the app do not.
+#[tokio::test(flavor = "multi_thread")]
+async fn automatic_turns_in_chats_of_apps_and_channels_get_no_native_tools() {
+    let mut env = Env::start().await;
+    for provider in ["codex", "claude"] {
+        let (account, _) = env.signed_in(provider, "Alpha", TOKEN_A).await;
+        env.choose(env.bot, &[(provider, account, "")]).await;
+        env.fakes.plan(provider, TOKEN_A, "reply");
+        for channel in [false, true] {
+            env.session = sqlx::query_scalar(
+                "INSERT INTO croffle.sessions \
+                     (bot_id, is_primary, title, channel_only, connected_app) \
+                 VALUES ($1, false, 'Others', $2, NOT $2) RETURNING id",
+            )
+            .bind(env.bot)
+            .bind(channel)
+            .fetch_one(&env.pool)
+            .await
+            .expect("add the chat");
+            on_time(&env, provider).await;
+            assert_eq!(
+                last_line(&env, &format!("web-{provider}-alpha")),
+                "disabled",
+                "{provider}, channel: {channel}"
+            );
+            if provider == "codex" {
+                let args = env.fakes.lines("argv-codex-alpha");
+                assert!(args.iter().any(|arg| arg == "image_generation"), "{args:?}");
+            }
+        }
+    }
     env.finish(&[]).await;
 }
 

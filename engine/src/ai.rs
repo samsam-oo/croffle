@@ -114,8 +114,9 @@
 //! The user's message may carry pictures, and so may steering: every
 //! attempt of the turn gives them to its CLI as image input before the
 //! text. The block on its files (module `files`) stands right before the
-//! text and is never taken for the user's words. In a turn a paired app
-//! device started in a chat of the app ([`steer::Stream`]), pictures the model itself produces are handed on
+//! text and is never taken for the user's words. In a turn in the user's own
+//! chats in the app, an automatic one too ([`steer::Stream::native`]),
+//! pictures the model itself produces are handed on
 //! with [`Piece::Images`]: images Codex generated and image blocks of
 //! Claude Code's own messages, never what the CLI echoes of the user's
 //! pictures or of tool results. An attempt hands on at most
@@ -123,10 +124,10 @@
 //! or JPEG within the limits of a chat is left out. Any other turn drops
 //! them all, and only such a turn lets Codex generate images.
 //!
-//! Provider web search and source reading are available only in a paired
-//! user's app chat and in a channel turn ([`Ai::run_channel`]), with
-//! automatic Computer use at launch. Other turns on the provider session of
-//! such an app chat only list them ([`Turn::web_refused`]). The CLI does not
+//! Provider web search and source reading are available only in the user's
+//! own chats in the app, in automatic turns as in those that answer a
+//! message, and in a channel turn ([`Ai::run_channel`]), with
+//! automatic Computer use at launch. The CLI does not
 //! wait for approval, so a [`Piece::Web`] reports a completed operation,
 //! never a request to execute one (module `web`).
 //!
@@ -648,7 +649,7 @@ impl Ai {
             images: Arc::default(),
             files: Arc::default(),
             app_chat: false,
-            fallback: None,
+            native: None,
             kind: Kind::Chat,
             turn: None,
         };
@@ -678,7 +679,7 @@ impl Ai {
             images: Arc::default(),
             files: Arc::default(),
             app_chat: false,
-            fallback: None,
+            native: None,
             kind: Kind::Channel,
             turn: None,
         };
@@ -812,7 +813,7 @@ impl Ai {
             inbox,
             images,
             app_chat,
-            fallback,
+            native,
             turn: started,
             ..
         } = stream;
@@ -915,7 +916,7 @@ impl Ai {
                 let mut turn = Turn::new(&text, model, remote, &tx, self.settings.idle);
                 turn.inbox = inbox.as_ref();
                 turn.attach(&images);
-                turn.app_chat = app_chat;
+                turn.app_chat = native.is_some();
                 turn.effort = effort;
                 turn.fast = attempt.fast;
                 turn.group = matches!(source, Source::Group(_));
@@ -924,15 +925,10 @@ impl Ai {
                 turn.channel = matches!(source, Source::Channel(_));
                 let web_fallback = match source {
                     Source::Channel(approvals) => Some(approvals),
-                    _ => fallback,
+                    _ => native,
                 };
-                let person = app_chat || turn.channel;
-                if let Some(fallback) = web_fallback
-                    && (person || resume.private && !turn.detached)
-                {
-                    let enabled = web::enabled(pool, bot, fallback).await?;
-                    turn.web = enabled && person;
-                    turn.web_refused = enabled && !person;
+                if let Some(fallback) = web_fallback {
+                    turn.web = web::enabled(pool, bot, fallback).await?;
                 }
                 let run = async {
                     if resume.app && resume.keep_warm && !recovering {
@@ -1424,15 +1420,12 @@ struct Turn<'a> {
     prompt: &'a str,
     /// The pictures of the user's message; see [`Turn::attach`].
     images: &'a [Picture],
-    /// A turn of an app chat ([`steer::Stream`]): the model's own pictures
-    /// are handed on, and Codex may generate some.
+    /// A turn in the user's own chats, also an automatic one
+    /// ([`steer::Stream::native`]): the model's own pictures are handed on,
+    /// and Codex may generate some.
     app_chat: bool,
     /// Allow native public web search and source reading for this launch.
     web: bool,
-    /// Refuse them, but have Claude Code list them: the turn shares its
-    /// provider session with turns that may use them, and another list of
-    /// tools would miss the provider's cache of the whole session.
-    web_refused: bool,
     /// Empty for the CLI's default model.
     model: &'a str,
     /// `None` for the CLI's default effort; a level as the CLI names it.
@@ -1506,7 +1499,6 @@ impl<'a> Turn<'a> {
             images: &[],
             app_chat: false,
             web: false,
-            web_refused: false,
             model,
             effort: None,
             fast: false,

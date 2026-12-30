@@ -19,8 +19,8 @@
 //! calls and results are paired by [`web`] and reported as tool steps, not
 //! chat text. The provider caches a request by its start, the tools and the
 //! system prompt, so every run on one saved session starts alike
-//! ([`opening`]): a turn that may not use the web lists these tools for the
-//! sake of the turns that may, and refuses them ([`REFUSE_WEB`]).
+//! ([`opening`]): a [`compact`] run lists these tools too, and refuses them
+//! ([`REFUSE_WEB`]).
 //! Filesystem settings, slash commands, and every MCP server
 //! except one are switched off, so the CLI has no shell (and cannot run the
 //! `croffle` helper command). It reaches nodes and the linked channel rooms
@@ -109,14 +109,13 @@ const INIT: &str = "croffle-init";
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 
 /// Also used for model discovery: no built-ins.
-pub(super) const ARGS: [&str; 13] = args(false, false);
+pub(super) const ARGS: [&str; 13] = args(false);
 const NO_COMMANDS: &str = "--disable-slash-commands";
 
-/// `--tools` selects built-ins, here the web tools if `listed`;
-/// `--allowedTools` alone would only grant permission, to those only if
-/// `web`. Never enable the default set. Ignore filesystem settings
+/// `--tools` selects built-ins; `--allowedTools` alone would only grant
+/// permission. Never enable the default set. Ignore filesystem settings
 /// and hooks, and refuse any other permission request without prompting.
-const fn args(listed: bool, web: bool) -> [&'static str; 13] {
+const fn args(web: bool) -> [&'static str; 13] {
     [
         "-p",
         "--verbose",
@@ -128,7 +127,7 @@ const fn args(listed: bool, web: bool) -> [&'static str; 13] {
         "--setting-sources=",
         NO_COMMANDS,
         "--permission-mode=dontAsk",
-        if listed {
+        if web {
             "--tools=WebSearch,WebFetch"
         } else {
             "--tools="
@@ -634,12 +633,11 @@ fn canonical(text: &str) -> bool {
 /// tool, and the memory skill for an app chat turn. They settle the tools
 /// and the system prompt every request starts with, and so whether it finds
 /// the session in the provider's cache. A `/compact` run (`compacting`)
-/// therefore takes those of the session's turns; it only may use no tool,
-/// and needs slash commands.
+/// therefore takes those of the session's turns, the web tools if they have
+/// them ([`Turn::web`]); it only may use no tool, and needs slash commands.
 fn opening(command: &mut Command, turn: &Turn<'_>, compacting: bool) {
     let tool = turn.has_tool();
-    let fixed = args(turn.web || turn.web_refused, turn.web);
-    command.args(fixed.into_iter().filter(|arg| {
+    command.args(args(turn.web).into_iter().filter(|arg| {
         if arg.starts_with("--allowedTools=") {
             tool && !compacting
         } else {
@@ -648,7 +646,7 @@ fn opening(command: &mut Command, turn: &Turn<'_>, compacting: bool) {
     }));
     if tool {
         command.arg(MCP_CONFIG);
-        if turn.web_refused {
+        if compacting && turn.web {
             command.arg(REFUSE_WEB);
         }
     }
@@ -835,15 +833,14 @@ mod tests {
     }
 
     /// What a request starts with settles whether the provider finds the
-    /// session in its cache, so a turn without the web and a `/compact` list
-    /// the same as a turn with it, and only refuse more.
+    /// session in its cache, so a `/compact` lists the same as the turns
+    /// before it, and only refuses more.
     #[test]
-    fn runs_on_one_session_differ_only_in_what_they_allow() {
+    fn a_compaction_differs_from_a_turn_only_in_what_it_allows() {
         let (tx, _rx) = mpsc::channel(1);
-        let args = |web: bool, refused: bool, compacting: bool| -> Vec<String> {
+        let args = |web: bool, compacting: bool| -> Vec<String> {
             let mut turn = Turn::new("hi", "", Some(SESSION), &tx, crate::ai::IDLE);
             turn.web = web;
-            turn.web_refused = refused;
             let mut command = Command::new("claude");
             opening(&mut command, &turn, compacting);
             command
@@ -852,28 +849,27 @@ mod tests {
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect()
         };
-        let own = args(true, false, false);
-        let differing = |run: &[String]| -> Vec<String> {
-            let removed = own.iter().filter(|arg| !run.contains(arg));
-            let added = run.iter().filter(|arg| !own.contains(arg));
+        let differing = |web: bool| -> Vec<String> {
+            let (turn, compaction) = (args(web, false), args(web, true));
+            let removed = turn.iter().filter(|arg| !compaction.contains(arg));
+            let added = compaction.iter().filter(|arg| !turn.contains(arg));
             removed.chain(added).cloned().collect()
         };
-        let allowed = "--allowedTools=mcp__croffle__croffle,WebSearch,WebFetch";
         assert_eq!(
-            differing(&args(false, true, false)),
+            differing(true),
             [
-                allowed,
-                "--allowedTools=mcp__croffle__croffle",
+                "--disable-slash-commands",
+                "--allowedTools=mcp__croffle__croffle,WebSearch,WebFetch",
+                "--replay-user-messages",
                 "--disallowedTools=WebFetch(domain:*)"
             ]
         );
         assert_eq!(
-            differing(&args(false, true, true)),
+            differing(false),
             [
                 "--disable-slash-commands",
-                allowed,
-                "--replay-user-messages",
-                "--disallowedTools=WebFetch(domain:*)"
+                "--allowedTools=mcp__croffle__croffle",
+                "--replay-user-messages"
             ]
         );
     }

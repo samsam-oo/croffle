@@ -152,8 +152,8 @@
 //! When the images cannot be read back, the turn fails.
 //!
 //! Only turns that answer a message a device sent in the app, follow-ups
-//! included, take images from the provider: never an automatic turn or one
-//! for a connected app. They are stored as one `assistant_images` event
+//! included, and automatic turns in the user's own chats ([`Running::own`])
+//! take images from the provider: never a turn for a connected app. They are stored as one `assistant_images` event
 //! with their number and empty text, in order with the tool calls of the
 //! turn: after the reply text before them, with an `ai_boundary` where that
 //! text grew, both in the transaction that stores the images. They are no
@@ -994,6 +994,7 @@ impl Chat {
                     prompt: prompt(text, uploads),
                     attached: attached.as_ref().map_err(|fault| *fault),
                     app_chat: connection.is_none(),
+                    own: connection.is_none(),
                     kind: connection.map_or(ledger::Kind::Chat, |_| ledger::Kind::Connected),
                     model,
                     channels,
@@ -1200,7 +1201,7 @@ impl Chat {
                 images,
                 files,
                 app_chat: running.app_chat,
-                fallback: Some(self.approval_mode),
+                native: running.own.then_some(self.approval_mode),
                 kind: running.kind,
                 turn: Some(running.turn),
             },
@@ -1373,7 +1374,7 @@ impl Chat {
                             steps.push_back((Step::Web { label, failed }, reply.units));
                             calls.beside(self.flush(running, reply)).await
                         }
-                        Some(Piece::Images(_)) if !running.app_chat => Ok(()),
+                        Some(Piece::Images(_)) if !running.own => Ok(()),
                         Some(Piece::Images(pictures)) => {
                             // As before a call.
                             flush_at = None;
@@ -2290,9 +2291,13 @@ struct Running<'a> {
     /// which fails the turn.
     attached: Result<&'a Attached, Fault>,
     /// Whether it answers a message a device sent in the app, so that it may
-    /// answer with images and use `/manage`: not an automatic turn or one for
-    /// a connected app.
+    /// ask and use `/manage`: not an automatic turn or one for a connected
+    /// app.
     app_chat: bool,
+    /// Whether it may use the CLI's own web search and answer with images: a
+    /// message a device sent in the app, or an automatic turn in a chat of
+    /// the app that is neither a channel's nor a connected app's.
+    own: bool,
     /// What started it, for the usage records.
     kind: ledger::Kind,
     /// Model, effort, or Fast mode for this message instead of its first

@@ -709,16 +709,15 @@ case "$effort" in
 esac
 case "$tag" in alpha) session=@CLAUDE_ALPHA@ ;; *) session=@CLAUDE_BRAVO@ ;; esac
 # The only allowed addition to the croffle server is the pair of web
-# tools, which a turn that may not use them has to refuse. A lookup may have
-# the server, but like a review has no helper.
+# tools, which a fork has to refuse. A lookup may have the server, but like a
+# review has no helper.
 web=disabled
 case "$tools $allowed $refused" in
 '--tools=  '|'--tools= --allowedTools=mcp__croffle__croffle ') ;;
 '--tools=WebSearch,WebFetch --allowedTools=mcp__croffle__croffle,WebSearch,WebFetch ')
   [ -n "$CROFFLE_HELPER_SESSION" ] || exit 3
   web=live ;;
-'--tools=WebSearch,WebFetch --allowedTools=mcp__croffle__croffle 1'|'--tools=WebSearch,WebFetch  1')
-  web=refused ;;
+'--tools=WebSearch,WebFetch  1') web=refused ;;
 *) exit 3 ;;
 esac
 # A one-shot review runs without the croffle server and keeps no session.
