@@ -108,6 +108,16 @@ tied to a single bot: one node holds separate sessions for several bots.
   shows it again; schedules don't. Hidden work between two bots has a chat of its
   own. "Hide chats of apps and bots" is off by default. Migration `0162`.
 
+- **Forks, edits and taking messages back** (owner-directed 2026-12-30 with
+  approved pictures; details drafted in proposed
+  [0364](docs/adr/0364-fork-a-chat.md) and
+  [0365](docs/adr/0365-edit-and-take-back-messages.md)): a chat can be copied up
+  to a message into a new one, and a message edited or the chat rewound to it,
+  with undo until something new is said. Nothing is deleted: `croffle.events` is
+  now a view of `croffle.event_records` without what was taken back. Files and
+  sent messages stay. The bot goes on in a new CLI session. Migrations `0167`,
+  `0168`. Needs only a new engine. Not tried with a real AI model or phone.
+
 - **[Vault and secure forms](README.md#vault-and-secure-forms)** (proposed
   [0237](docs/adr/0237-vault-and-secure-forms.md),
   [0238](docs/adr/0238-vault-lock-and-browser-approvals.md),
