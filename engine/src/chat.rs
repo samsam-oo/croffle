@@ -343,6 +343,7 @@ pub mod schedule;
 pub(crate) mod search;
 mod title;
 pub(crate) mod tree;
+pub(crate) mod waits;
 
 use calls::Calls;
 use connected::Connection;

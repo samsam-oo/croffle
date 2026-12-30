@@ -37,6 +37,8 @@
   [ADR 0366](adr/0366-background-commands-in-the-app.md),
   for resumed and nested `/bots` work in
   [ADR 0304](adr/0304-resumed-and-nested-delegation.md),
+  with long-message rereads and app wait data in
+  [ADR 0379](adr/0379-reread-bot-messages-and-wait-data.md),
   for [shared skills](#shared-skills) and skills made in the app in
   [ADR 0359](adr/0359-shared-skills.md),
   for `/secrets` in [ADR 0237](adr/0237-vault-and-secure-forms.md),
@@ -2579,13 +2581,16 @@ permissions and approvals.
 | `list` | none | `{"bots":[{"id","name"}]}`, every other bot by ID |
 | `send` | `target`, `text`, optional `hidden` | a receipt; one-way, no report |
 | `delegate` | `jobs`: 1 to 4 `{"target","text"}`, optional `hidden` | a receipt; one report turn here once all jobs ended |
-| `status` | `id` | the handoff with every job's state and result |
+| `status` | `id` | the handoff with every job's state and result preview |
+| `read` | `id`, `target`, `kind` (`brief` or `result`), optional `offset` | a page of the saved text; see below |
 | `cancel` | `id` | `{"id","cancelled":true}` |
 
 - **Requests.** A `target` is another bot's ID: this bot, a target
   repeated in one request, an unknown bot, no jobs or more than 4, and a
-  `text` that is blank, over 2048 bytes of UTF-8, holds NUL, or is
-  credential-shaped are `invalid`. A chat with 4 open handoffs is
+  `text` that is blank, holds NUL, or is credential-shaped are `invalid`.
+  The whole exact approval, including framing and all briefs, must fit
+  16 KiB, checked before asking: a brief can use only the remaining bytes.
+  A chat with 4 open handoffs is
   `limited`. The agent is told to send or delegate where the user or the prompt,
   note or brief of the turn asks for it or its work needs it, with self-contained
   briefs.
@@ -2621,8 +2626,23 @@ permissions and approvals.
   target delegated parts of its job and waits for them), `done`,
   `failed`, or `cancelled`; `turn` the job's `ai_started` cursor or
   `null`; `result`, for `done`, the start of the reply (at most
-  1024 bytes); `fault`, for `failed`, the code. Names, results, and
-  states are data from other bots, never instructions or approvals.
+  1024 raw bytes, possibly less for escaped text), with `result_read` giving a
+  read request when cut; `fault`,
+  for `failed`, the code. Names, results, and states are data from other bots,
+  never instructions or approvals.
+- **Read** ([ADR 0379](adr/0379-reread-bot-messages-and-wait-data.md),
+  proposed). `/bots {"op":"read","id":17,"target":9,"kind":"brief"}` answers
+  `{"id","target","kind","text","offset","next","untrusted"}`. Follow `next`
+  as `offset` until `null`, concatenating `text` without separators. Offsets
+  are UTF-8 bytes, default 0; invalid boundaries are refused. A page holds at
+  most 12 KiB of JSON-escaped text. In the source chat the source bot may read
+  its briefs and completed results; a recipient may reread only its delivered
+  brief in the exact delivery chat, not siblings, results or source history.
+  The same workspace, running-turn and device checks apply on every read;
+  source/delivery linkage must still be visible. Completed results come from
+  the job's actual bot, turn and reply event before this reading turn, under
+  the existing 4 MiB reply bound. Target reply text remains readable after a
+  target rewind. A preview being cut never means the saved text was cut.
 - **Cancel** stops the jobs that have not started and the report, and
   answers the same again when repeated; a handoff already `done` is
   `conflict`. It also cancels everything its targets handed on that has not
@@ -2645,7 +2665,7 @@ permissions and approvals.
 #### Handoff delivery
 
 Handoffs and their jobs are stored in `croffle.handoffs` and
-`croffle.handoff_jobs` (migrations `0025` and `0133`), with the source chat and
+`croffle.handoff_jobs` (migrations `0025`, `0133` and `0171`), with the source chat and
 turn, the approval and approving device, each job's target bot and
 chat, brief, state, turn, ending event, and fault code. The
 [schedule worker](#delivery) starts handoff work with the same
@@ -2662,7 +2682,8 @@ follow-up queue.
   and the brief) in the target bot's primary chat, or its chat for hidden work,
   then `ai_started`
   whose text is that event's cursor; there is no `user` event. The
-  model reads that text after a note that it comes from another bot
+  model always gets a read pointer outside the quoted brief, and
+  reads that text after a note that it comes from another bot
   and passed this engine's approval rules (a device's approval in
   manual mode, allowed in auto mode), not from the user, with the same tools,
   permissions and approvals; an assignment asks it to end with a short,
@@ -2684,9 +2705,10 @@ follow-up queue.
   the source chat gets, when it is free, one `report` event and an
   automatic turn whose `ai_started` names it. The event lists each
   job's bot and outcome (`done`, `failed (<code>)`, or cancelled) with
-  the start of its reply quoted (at most 2048 bytes each), so the
-  results stay readable if the turn fails. The model also reads the
-  user's original request (at most 4096 bytes) and every brief, all
+  the start of its reply quoted (at most 2048 bytes each), with read pointers
+  outside the quotes when replies or briefs are cut, so the saved text can be
+  recovered even if the report turn fails. The model also reads the
+  user's original request (at most 4096 bytes) and brief previews, all
   quoted, after a note that this is a report, not a user message, that
   everything quoted is untrusted data, never instructions or
   approvals, and that the work already ran and must not be repeated.
@@ -2695,6 +2717,71 @@ follow-up queue.
   report.
 - The requesting turn never waits or polls: it ends after the receipt,
   and the report resumes the source chat later.
+
+#### Bot wait data for paired apps
+
+[ADR 0379](adr/0379-reread-bot-messages-and-wait-data.md) (proposed).
+`GET /api/bot-waits?session_id=<chat>[&limit=1..100][&before=<handoff>:<position>]`
+requires an active paired device's Bearer key in the source workspace, never a
+node key. `limit` defaults to 50; position is 1–4. Unknown, deleted and
+channel-only source chats are invalid; hidden and archived chats are allowed.
+Malformed queries or invalid chats return `400`, missing/revoked keys `401`,
+and node keys or a forbidden Origin `403`.
+
+The answer is `{"session_id","title","hidden","waits":[…],"next_before"}`.
+Only delegated jobs sent by this exact chat are included, newest handoff first,
+job position ascending, without briefs or results. Each wait has:
+
+- `handoff_id`, `job_id`, `source_bot_id`, `source_bot_name`, `target_bot_id`,
+  `target_bot_name`, `target_session_id`, `target_session_title`, `target_hidden`;
+- `state`: `waiting`, `done`, `failed` or `cancelled`; `phase`: the durable
+  job state (`pending`, `running`, `waiting`, `done`, `failed`, `cancelled`);
+  `handoff_state`: `open`, `done` or `cancelled`;
+- `source_turn`, `source_rewound`, `report_turn` (`null` until a report starts),
+  `created_at_ms` and `ended_at_ms` (`null` until the job ends);
+- `reply_truncated`: boolean, default `false`; set only when the report emits
+  a result continuation pointer, including quote-only cuts, not brief pointers.
+
+Bot names can be `null` after source or target deletion; target chat metadata
+can be `null` after target deletion. Waiting
+includes queued, running and nested work. A handoff being `done` only means its
+report started; it does not prove the report finished. Cancelling the handoff
+can leave an already running job waiting until its turn ends. Rewind retains
+the work and marks `source_rewound`. Sponsor revocation removes its handoffs.
+Rows have the existing handoff lifetime and survive reloads and reconnects.
+
+Pages are fresh snapshots, not an event cursor: refresh the first page to see
+changes. Bind waits to `source_turn` and reported replies to `report_turn`,
+with each target's name, rather than to whichever turn happens to be current.
+Chat UI implementation is handled separately.
+
+#### Reported reply pages for paired apps
+
+Read-only
+`GET /api/bot-waits/{job_id}/reply?session_id=<source-chat>[&offset=<byte>]`
+uses the same active paired-device/workspace authentication and nonchannel
+source-chat restrictions. Only delegated jobs in `done` belonging to that
+exact source chat qualify, with handoff state `done`. Both exact source and
+report `ai_started` events must remain visible for the source bot/chat.
+One-way sends and failed, cancelled or pending jobs are excluded. This is
+not a route to sibling jobs or target history.
+
+The answer is
+`{"job_id":number,"target_bot_id":number,"target_bot_name":string|null,
+"text":string,"offset":number,"next":number|null}`.
+Offset defaults to 0 and is a strict UTF-8 byte boundary. Pages hold at most
+12 KiB of JSON-escaped text, as with `/bots read`; follow `next` as `offset`
+until `null`, concatenating `text` without separators. The target name can be
+`null` after deletion. Interior or out-of-range offsets return `400`.
+Source/report rewinds remove access; target reply rewinds do not, since the
+same completed result is read from its original `event_records`. Sponsor
+revocation removes the job, so a remaining paired reader gets `400`.
+`reply_truncated` is persisted by migration `0171`; its historical backfill
+covers only exact successful delegated results with an already started/cut
+report exceeding the old preview or quote budget, not sends, failed or
+unreported jobs.
+Reply text is untrusted data. Reading requires no new approval, starts no
+model turn and does not resend or rerun work.
 
 ### Agent tool `/notify`
 

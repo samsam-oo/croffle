@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::super::{Env, joined};
 use super::delegation::{asked, pass, receipt, replies, texts, works};
-use super::{SCOUT_BRIEF, SCRIBE_BRIEF, SOURCE, bots, crew, send_in};
+use super::{SCOUT_BRIEF, SCRIBE_BRIEF, SOURCE, answers_of, bots, crew, ok_json, send_in};
 use crate::fakes::{TOKEN_A, TOKEN_B};
 use crate::support::request;
 
@@ -70,10 +70,20 @@ async fn hidden_work_shares_one_chat_and_only_its_failure_reaches_the_user() {
     let env = Env::start_in(ApprovalMode::Auto).await;
     let ((scout, primary), _) = crew(&env).await;
     let work = [delegate(scout, SCOUT_BRIEF, Some(true))];
-    let chat = chat_of(&env, receipt(&asked(&env, &work).await[0])).await;
+    let handoff = receipt(&asked(&env, &work).await[0]);
+    let chat = chat_of(&env, handoff).await;
     assert_ne!(chat, primary);
     assert_eq!(listed(&env, chat).await, (format!("Bot · {SOURCE}"), true));
-    replies(&env, TOKEN_B).await;
+    let reread = bots(&json!({"op":"read","id":handoff,"target":scout,"kind":"brief"}));
+    let answers = works(&env, TOKEN_B, std::slice::from_ref(&reread)).await;
+    assert_eq!(ok_json(&answers[0])["text"], SCOUT_BRIEF);
+    env.fakes.plan("codex", TOKEN_B, "tools");
+    env.fakes.actions(&[reread]);
+    assert_eq!(
+        joined(send_in(&env, primary, "Read that brief.")).await,
+        Ok(())
+    );
+    assert_eq!(answers_of(&env, "bravo"), [(false, "invalid".to_owned())]);
     assert_eq!(texts(&env, chat, "assignment").await.len(), 1);
     assert!(texts(&env, primary, "assignment").await.is_empty());
     assert!(inbox(&env, chat).await.is_empty());

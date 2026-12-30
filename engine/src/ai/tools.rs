@@ -800,7 +800,7 @@ async fn structured(
         "/files" => &["list", "read"],
         "/task" => &["create", "list", "read", "update", "complete"],
         "/schedule" => &["now", "create", "list", "cancel", "upgrade"],
-        "/bots" => &["list", "send", "delegate", "status", "cancel"],
+        "/bots" => &["list", "send", "delegate", "status", "cancel", "read"],
         "/notify" => &["list", "send"],
         "/friends" => &["list", "ask"],
         "/skill" => &[

@@ -171,7 +171,9 @@ async fn a_cut_job_and_a_cut_report_run_once_more() {
     let id = receipt(&asked(&env, &[delegate(scout, SCOUT_BRIEF)]).await[0]);
 
     let first = cut(&env, scout_session, TOKEN_B).await;
-    replies(&env, TOKEN_B).await;
+    let reread = bots(&json!({"op":"read","id":id,"target":scout,"kind":"brief"}));
+    let answers = works(&env, TOKEN_B, &[reread]).await;
+    assert_eq!(ok_json(&answers[0])["text"], SCOUT_BRIEF);
     let assignments = texts(&env, scout_session, "assignment").await;
     let brief = format!(
         "Assigned by bot {SOURCE} (#{}); the result goes back to its chat.\n\n{SCOUT_BRIEF}",
@@ -190,12 +192,18 @@ async fn a_cut_job_and_a_cut_report_run_once_more() {
     let reported = cut(&env, env.session, TOKEN_A).await;
     let (open, .., report) = handoff(&env, id).await;
     assert_eq!((open.as_str(), report), ("open", None));
-    replies(&env, TOKEN_A).await;
+    let rereads = [
+        bots(&json!({"op":"read","id":id,"target":scout,"kind":"brief"})),
+        bots(&json!({"op":"read","id":id,"target":scout,"kind":"result"})),
+    ];
+    let answers = works(&env, TOKEN_A, &rereads).await;
+    assert_eq!(ok_json(&answers[0])["text"], SCOUT_BRIEF);
+    assert_eq!(ok_json(&answers[1])["text"], HANDED_ON);
     let reports = texts(&env, env.session, "report").await;
     assert_eq!(reports.len(), 2);
     assert_eq!(reports[1], format!("{RESUMED}{}", reports[0]));
     assert!(
-        reports[0].ends_with(quoted(BRAVO_REPLY).trim_end()),
+        reports[0].ends_with(quoted(HANDED_ON).trim_end()),
         "{}",
         reports[0]
     );
@@ -453,8 +461,14 @@ async fn nested_work_reports_up_level_by_level() {
 
     // Scribe's report turn finishes its job; what it reports on is over.
     let cancel = bots(&json!({"op": "cancel", "id": third}));
-    let answers = works(&env, TOKEN_A, &[cancel]).await;
-    assert_eq!(answers, [(false, "conflict".to_owned())]);
+    let assignment = bots(&json!({"op":"read","id":second,"target":scribe.0,"kind":"brief"}));
+    let sent = bots(&json!({"op":"read","id":third,"target":ranger.0,"kind":"brief"}));
+    let result = bots(&json!({"op":"read","id":third,"target":ranger.0,"kind":"result"}));
+    let answers = works(&env, TOKEN_A, &[cancel, assignment, sent, result]).await;
+    assert_eq!(answers[0], (false, "conflict".to_owned()));
+    assert_eq!(ok_json(&answers[1])["text"], SCRIBE_BRIEF);
+    assert_eq!(ok_json(&answers[2])["text"], RANGER_BRIEF);
+    assert_eq!(ok_json(&answers[3])["text"], BRAVO_REPLY);
     let prompt = prompt_of(&env, "alpha");
     let report = &texts(&env, scribe.1, "report").await[0];
     framed(&prompt, report);

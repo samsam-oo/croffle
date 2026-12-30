@@ -44,6 +44,7 @@
 //! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
 //! [`crate::chat`]), `GET /api/jobs`, `GET /api/jobs/{id}` and
 //! `POST /api/jobs/{id}/stop` (see [`chat::job::api`]),
+//! `GET /api/bot-waits` and `GET /api/bot-waits/{job_id}/reply` (see `chat/waits.rs`),
 //! `GET`/`POST /api/schedules` (see [`ai::tools::schedule`]),
 //! `POST /api/skills` (see `ai/tools/skill/device.rs`),
 //! `POST /api/manage` (see `ai/tools/manage.rs`),
@@ -101,8 +102,10 @@
 //! [`MAX_CONNECT_BYTES`], and `/oauth/register` and `/oauth/token`, bounded
 //! by [`MAX_OAUTH_BYTES`]. Routes take no query string (credentials never
 //! travel in URLs), except `GET /api/usage`, whose query names a time zone, a
-//! period, and lists, `GET /api/jobs`, whose query names a chat, and two that
-//! OAuth requires. No query is ever logged.
+//! period, and lists, `GET /api/jobs`, whose query names a chat,
+//! `GET /api/bot-waits`, whose query selects a sender chat and page,
+//! `GET /api/bot-waits/{job_id}/reply`, whose query selects a sender chat and
+//! reply byte offset, and two that OAuth requires. No query is ever logged.
 //! The two of OAuth are the redirect target, whose one-time `state` and
 //! authorization code arrive in its query, and `/oauth/authorize`, whose
 //! query holds an outside app's sign-in request. A page of the web UI takes
@@ -912,6 +915,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/jobs",
             get(account(chat::job::api::get)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/bot-waits",
+            get(account(chat::waits::get)).fallback(method_not_allowed),
+        )
+        .route(
+            "/api/bot-waits/{job_id}/reply",
+            get(account(chat::waits::get_reply)).fallback(method_not_allowed),
         )
         .route_layer(middleware::from_fn(origin_guard));
     let machines = Router::new()

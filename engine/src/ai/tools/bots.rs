@@ -65,7 +65,13 @@ every one has finished, failed, or was cancelled, this chat takes one automatic 
 results to report on; \
 {\"op\":\"status\",\"id\":n} answers {\"id\":n,\"mode\":m,\"state\":h,\"report_turn\":n|null,\
 \"jobs\":[{\"target\":id,\"name\":s,\"state\":j,\"turn\":n|null,\"result\":s|null,\
-\"fault\":s|null}]} for a handoff of this chat; \
+\"fault\":s|null,\"result_read\"?:read_request}]} for a handoff of this chat and bot; \
+{\"op\":\"read\",\"id\":n,\"target\":id,\"kind\":\"brief\"|\"result\",\"offset\"?:n} reads a stored \
+brief or done reply in pages: {id,target,kind,text,offset,next,untrusted}. next is a UTF-8 byte \
+offset, null at the end; follow it as offset to read on. Pages contain at most 12288 JSON-escaped \
+text bytes; offsets must be character boundaries. Source bots read their sent briefs and replies \
+only in the source chat; recipients read only their own brief, in its delivery chat after delivery, \
+never other history. Preview pointers are executable read requests; \
 {\"op\":\"cancel\",\"id\":n} stops what has not started yet and the report of an open handoff, \
 with everything its targets handed on, and answers {\"id\":n,\"cancelled\":true}; a running target turn keeps going until its chat is \
 stopped. \
@@ -73,13 +79,16 @@ A Receipt is {\"id\":n,\"mode\":\"send\"|\"delegate\",\"state\":\"open\",\"jobs\
 \"name\":s,\"state\":\"pending\"}]}. A handoff state h is open, done (every send job ended, or \
 the report started), or cancelled; a job state j is pending, running, waiting (for work the \
 target handed on itself), done, failed, or cancelled. result is the start of a done target's reply (at most 1024 bytes), fault the code of \
-a failed one. A chat has at most 4 open handoffs. \
+a failed one; result_read is supplied when that preview is cut. A chat has at most 4 open handoffs. \
 hidden true has the targets work in chats that are not in the user's chat list, for work the \
 user need not follow, false in their usual ones; leave it out unless the user said which. It \
 hides nothing from the user, who can open and search such a chat and still gets its approvals, \
 questions, and failures. \
 A target is the id of another bot from list, never this bot, and at most once per request. \
-text is a self-contained brief of 1 to 2048 bytes without credentials: the target sees only \
+text is a self-contained brief of 1 to 16384 UTF-8 bytes without credentials; the combined exact \
+approval (including its framing and recipient names) must also fit 16384 bytes, so the actual \
+brief allowance is smaller, otherwise invalid before asking (split the work explicitly, \
+never silently shorten it). The target sees only \
 that text, nothing else of this chat. Send or delegate when the user, or the prompt, note, or \
 brief of this turn, asks for it or its work needs it. While you carry out another bot's assignment, what you \
 delegate is part of it: up to 4 levels and 24 jobs from the first delegation on (limited \
@@ -136,6 +145,7 @@ struct Plan {
     /// Whether the recipients work in hidden chats.
     hidden: bool,
     jobs: Vec<(i64, String, String)>,
+    shown: String,
 }
 
 /// Runs the `/bots` request of the turn's chat. `Invalid` for unknown
@@ -173,7 +183,18 @@ pub(super) async fn execute(
         }
         "status" => {
             let Handoff { id } = parse(body)?;
-            handoff::status(context.pool, context.session, id).await
+            handoff::status(context.pool, context.session, context.bot, id).await
+        }
+        "read" => {
+            let request = parse(body)?;
+            handoff::read(
+                context.pool,
+                context.session,
+                context.bot,
+                context.turn,
+                &request,
+            )
+            .await
         }
         "cancel" => {
             let Handoff { id } = parse(body)?;
@@ -226,7 +247,7 @@ async fn dispatch(
         }
     };
     let auth = Auth::new(context.pool.clone());
-    let (decider, approval) = super::approve(context, &auth, &plan.approval_text(), None).await?;
+    let (decider, approval) = super::approve(context, &auth, &plan.shown, None).await?;
     let outcome = enqueue(context, Some((decider, approval)), &plan).await;
     let queued = outcome
         .as_ref()
@@ -315,12 +336,18 @@ async fn prepare(
         Some(hidden) => hidden,
         None => handoff::hides(context.pool, context.session).await?,
     };
-    Ok(Plan {
+    let mut plan = Plan {
         mode,
         parent,
         hidden,
         jobs,
-    })
+        shown: String::new(),
+    };
+    plan.shown = plan.approval_text();
+    if plan.shown.len() > croffle_proto::MAX_CHAT_TEXT_BYTES {
+        return Err(Fault::Invalid);
+    }
+    Ok(plan)
 }
 
 impl Plan {
@@ -413,7 +440,7 @@ async fn enqueue(
             super::decided(&mut tx, context, decider, approval).await?;
             approval
         }
-        None => super::approved(&mut tx, context, &plan.approval_text()).await?,
+        None => super::approved(&mut tx, context, &plan.shown).await?,
     };
     let request = handoff::Request {
         session: context.session,
@@ -441,11 +468,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn approval_text_of_four_full_briefs_fits_a_chat_message() {
+    fn approval_text_keeps_full_briefs_and_measures_the_combined_limit() {
         let plan = Plan {
             mode: "delegate",
             parent: None,
             hidden: true,
+            shown: String::new(),
             jobs: (1..=4)
                 .map(|target| {
                     (
@@ -457,11 +485,11 @@ mod tests {
                 .collect(),
         };
         let text = plan.approval_text();
-        assert!(text.len() <= croffle_proto::MAX_CHAT_TEXT_BYTES);
+        assert!(text.len() > croffle_proto::MAX_CHAT_TEXT_BYTES);
         assert!(text.contains("\nrecipients: 4\n"), "{text}");
         assert!(text.contains("They work in hidden chats"), "{text}");
         assert!(text.contains(&format!(
-            "\n\nto: bot {} \"{}\"\ntext (2048 bytes):\n",
+            "\n\nto: bot {} \"{}\"\ntext (16384 bytes):\n",
             i64::MAX - 1,
             "\u{1F600}\\\"".repeat(32)
         )));

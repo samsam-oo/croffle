@@ -30,6 +30,24 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Long bot messages and waiting data** (owner-directed 2026-12-31; details
+  drafted in proposed
+  [0379](docs/adr/0379-reread-bot-messages-and-wait-data.md)): the whole exact
+  approval, including framing and all briefs, fits 16 KiB; full briefs are
+  stored and replies stay in existing events. Read pages remain 12 KiB of
+  JSON-escaped text. Cut previews include `/bots read` pointers so recipients
+  reread their delivered brief and senders their briefs and finished results,
+  without opening another chat's history. Migration `0171`.
+  `GET /api/bot-waits` gives paired apps delegated-job states from one source
+  chat, hidden/archived included, with no brief or result and a
+  `reply_truncated` flag set when a report preview is cut. Paired read-only
+  `GET /api/bot-waits/{job_id}/reply` pages a delegated completed reply for
+  the exact source chat only while source and report `ai_started` remain
+  visible. Waits bind to `source_turn`, replies to `report_turn` with each
+  target's name. Stored handoffs survive reloads; a report starting is not a
+  finished report. Chat UI is handled separately, not built in this branch.
+  Real AI and app integration unverified.
+
 - **Public domain for the Compose stack** (owner-approved 2026-12-31, details
   drafted in proposed
   [ADR 0372](docs/adr/0372-public-domain-in-the-compose-stack.md)): with
