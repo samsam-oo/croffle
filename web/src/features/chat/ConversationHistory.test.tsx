@@ -127,6 +127,10 @@ function history(change: Partial<chatHistory.ChatHistoryWindow>) {
     jumpToLatest: vi.fn(),
     revision: 0n,
     ...fake.current,
+    olderCursor:
+      change.events === undefined
+        ? (fake.current?.olderCursor ?? null)
+        : (change.events[0]?.cursor ?? null),
     ...change,
   };
   fake.current = loaded;
@@ -354,6 +358,38 @@ describe("Conversation history", () => {
     fireEvent.scroll(log());
     expect(readingTop()).toBe(ROW + 10);
     expect(loaded.loadOlder).toHaveBeenCalledTimes(2);
+  });
+
+  it("reveals an expensive older page without restarting entrance or moving the message being read", () => {
+    vi.useFakeTimers();
+    const current = messages(101, 110);
+    const loaded = history({ events: current, older: true });
+    const engine = engineWith(current);
+    const { rerender } = render(<Conversation engine={engine} bot={bot} />);
+    scrollTo(20);
+    const retained = firstShown();
+    expect(retained).toHaveTextContent("message 101");
+    const before = retained?.getBoundingClientRect().top;
+
+    const earlier = messages(61, 100);
+    for (const event of earlier) {
+      event.text = event.text.padEnd(4000, ".");
+    }
+    const oldest = "message 61".padEnd(4000, ".");
+    history({ events: [...earlier, ...current], newer: true });
+    rerender(<Conversation engine={engine} bot={bot} />);
+    // Paging away from the live tail must not bypass the render budget.
+    expect(screen.queryByText(oldest)).toBeNull();
+    expect(firstShown()).toBe(retained);
+    expect(retained?.getBoundingClientRect().top).toBe(before);
+    for (let frame = 0; frame < 20; frame += 1) {
+      fireEvent.wheel(log());
+      void act(() => vi.advanceTimersByTime(16));
+      expect(firstShown()).toBe(retained);
+      expect(retained?.getBoundingClientRect().top).toBe(before);
+    }
+    expect(screen.getByText(oldest)).toBeInTheDocument();
+    expect(loaded.loadOlder).toHaveBeenCalledTimes(1);
   });
 
   it("scrolls past the first message while waiting and fills that space at the latest reading position", async () => {

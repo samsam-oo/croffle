@@ -4,7 +4,7 @@ export interface Anchor {
   readonly offset: number;
 }
 
-/** Entries remembered from the top of the view, in case the first is replaced. */
+/** Successors kept as well, in case the entries in view are replaced. */
 const COUNT = 4;
 
 /** Where `entry` is laid out in the window, wherever a glide draws it. */
@@ -40,12 +40,18 @@ export function captureAnchors(
     }
   }
   const origin = top - scroller.scrollTop;
+  const bottom = top + scroller.clientHeight;
   const anchors: Anchor[] = [];
-  for (let index = low; index < Math.min(count, low + COUNT); index += 1) {
+  let successors = 0;
+  for (let index = low; index < count; index += 1) {
     const entry = entries.item(index);
     const key = keys[index];
     if (entry !== null && key !== undefined) {
-      anchors.push({ key, offset: placeOf(entry) - origin });
+      const place = placeOf(entry);
+      anchors.push({ key, offset: place - origin });
+      if (place >= bottom && ++successors === COUNT) {
+        break;
+      }
     }
   }
   return anchors;
@@ -64,7 +70,7 @@ export function anchorShift(
     if (entry !== null) {
       const origin = scroller.getBoundingClientRect().top - scroller.scrollTop;
       const shift = placeOf(entry) - origin - anchor.offset;
-      return Math.abs(shift) >= 0.5 ? shift : 0;
+      return Math.abs(shift) >= 1 / 64 ? shift : 0;
     }
   }
   return 0;
@@ -80,9 +86,15 @@ export function restoreAnchors(
   entries: HTMLCollection,
   keys: readonly string[],
   anchors: readonly Anchor[],
-): void {
-  const shift = anchorShift(scroller, entries, keys, anchors);
-  if (shift !== 0) {
-    scroller.scrollTop += shift;
-  }
+  remainder = 0,
+): number {
+  const shift = anchorShift(scroller, entries, keys, anchors) + remainder;
+  if (shift === 0) return 0;
+  const before = scroller.scrollTop;
+  scroller.scrollTop += shift;
+  // Browsers can round scrollTop to whole pixels. Carry that fraction across
+  // consecutive joins instead of making each rounded position the new goal.
+  // Clamping at an edge is different: no unscrollable distance is carried.
+  const left = shift - (scroller.scrollTop - before);
+  return Math.abs(left) < 1 ? left : 0;
 }

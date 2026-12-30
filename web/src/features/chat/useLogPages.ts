@@ -44,6 +44,9 @@ export function useLogPages({
   const [stalled, setStalled] = useState(false);
   // The events shown when more was last asked for: one view asks only once.
   const asked = useRef<readonly ChatEvent[] | null>(null);
+  // Live appends may replace the array without advancing its older edge.
+  const askedOlder = useRef<bigint | null | undefined>(undefined);
+  const head = history.olderCursor;
   // A correction alone must not ask again, even when a page adds no height.
   const armed = useRef({ older: true, newer: true });
   const { newer, older, loading } = history;
@@ -51,6 +54,7 @@ export function useLogPages({
   const reset = useCallback(() => {
     heading.current = "fill";
     asked.current = null;
+    askedOlder.current = undefined;
     armed.current = { older: true, newer: true };
   }, []);
   const resumed = useCallback(() => {
@@ -79,7 +83,8 @@ export function useLogPages({
         joining ||
         waiting ||
         history.loading !== null ||
-        asked.current === history.events
+        (asked.current === history.events &&
+          (heading.current !== "older" || askedOlder.current === head))
       ) {
         return;
       }
@@ -108,7 +113,8 @@ export function useLogPages({
         direction !== null &&
         history.older &&
         history.failed !== "older" &&
-        (direction === "fill" || armed.current.older) &&
+        (direction === "fill" ||
+          (armed.current.older && askedOlder.current !== head)) &&
         nearStart(element, runway, direction === "older")
       ) {
         if (direction === "fill") {
@@ -118,12 +124,13 @@ export function useLogPages({
           }
         } else {
           asked.current = history.events;
+          askedOlder.current = head;
           armed.current.older = false;
           history.loadOlder();
         }
       }
     },
-    [history, joining, waiting],
+    [history, joining, waiting, head],
   );
 
   const settled = useCallback(
@@ -179,7 +186,7 @@ export function useLogPages({
           // in is enough. Never require a trip back down to rearm.
           if (!short) {
             armed.current.older =
-              history.loading !== "older" && asked.current !== history.events;
+              history.loading !== "older" && askedOlder.current !== head;
           }
           heading.current = "older";
         } else if (moved > 0 && gap < EDGE && armed.current.newer) {
@@ -200,6 +207,7 @@ export function useLogPages({
       stalled,
       joining,
       pageAtEdge,
+      head,
     ],
   );
 
@@ -211,6 +219,7 @@ export function useLogPages({
       armed.current = { older: true, newer: true };
       asked.current = history.events;
       if (direction === "older") {
+        askedOlder.current = head;
         history.loadOlder();
       } else {
         history.loadNewer();
@@ -223,6 +232,7 @@ export function useLogPages({
       } else if (heading.current === "fill" && !history.full) {
         history.loadOlder("fill");
       } else {
+        askedOlder.current = head;
         history.loadOlder();
       }
     },

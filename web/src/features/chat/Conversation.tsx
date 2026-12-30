@@ -1124,6 +1124,12 @@ const Entries = memo(function Entries({
           <Entry
             {...shared}
             {...row}
+            clipped={
+              shared.clipped.has(item.key) ||
+              row.tools.some((tool) => shared.clipped.has(tool.key))
+                ? shared.clipped
+                : NONE_CLIPPED
+            }
             approving={item.type === "approval" ? approving : null}
             resending={pending?.state === "failed" ? resending : null}
             arrivals={
@@ -1437,7 +1443,7 @@ export function Conversation({
   );
   const { items: logged, clipped } = useMemo(() => {
     if (!history.newer) {
-      return { items: loaded, clipped: NONE_CLIPPED };
+      return { items: loaded, clipped: kept.clipped.of(NONE_CLIPPED) };
     }
     const archive = settleArchive(loaded, live);
     return {
@@ -1687,7 +1693,9 @@ export function Conversation({
     shown: rows,
     earlier: joining,
     showEarlier,
-  } = useLatestRows(loadedRows, bot.sessionId, goal !== null || history.newer);
+  } = useLatestRows(loadedRows, bot.sessionId, goal !== null, (row) =>
+    "text" in row.item ? row.item.text.length : 0,
+  );
   // Each names the exact call or approval it came from, whose cursor is its
   // key here; one without its message shows nowhere. Out of sight, the chat
   // names no session, so it gets none and drops those it had.

@@ -159,6 +159,8 @@ export interface ChatHistoryWindow {
   readonly events: readonly ChatEvent[];
   /** Older events exist above `events`. */
   readonly older: boolean;
+  /** Cursor loadOlder requests before, including events hidden from the rows. */
+  readonly olderCursor: bigint | null;
   /** Newer events exist below `events`; false at the live tail. */
   readonly newer: boolean;
   readonly loading: Direction | null;
@@ -1452,6 +1454,7 @@ export function useChatHistory(
   return {
     events: view.events,
     older: view.older,
+    olderCursor: view.lower,
     newer: paged && state.newer,
     full: view.full,
     loading:
