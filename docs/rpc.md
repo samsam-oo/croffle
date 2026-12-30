@@ -23,8 +23,22 @@ The schemas in [`rpc.proto`](../proto/croffle/v1/rpc.proto) and the codecs,
 [`engine/src/rpc.rs`](../engine/src/rpc.rs) and direct domain dispatch in
 [`engine/src/rpc/domain.rs`](../engine/src/rpc/domain.rs) define the
 implementation, rather than endpoint-shaped labels in older feature docs.
-No production request supplies an arbitrary URL, HTTP verb or headers.
-No JSON message is sent on the app RPC wire.
+`domain.rs` matches the closed enum and directly invokes existing
+HTTP-shaped domain handlers; it performs no network request or HTTP route
+matching. The adapter locally constructs axum `Request`/`Body` values with
+reconstructed JSON or binary bodies, endpoint-specific metadata and the
+admitted handshake context. Only validated method metadata becomes the
+corresponding internal headers or typed target arguments. The four
+query-bearing methods below reconstruct a validated URI query for existing
+domain parsers, not a caller-provided dispatch URI. Callers cannot select
+dispatch by path, URL or HTTP verb, or supply arbitrary headers.
+
+Domain calls use structured protobuf values through `RpcInvoke`/
+`RpcReply`, not separate protobuf argument/result messages for every domain
+method. Existing domain handlers retain their method-specific validation
+and response/status shapes. This differs from the distinct typed
+read-mark/file/action messages listed below. JSON reconstruction/encoding
+is local to the adapter; no JSON message is sent on the app RPC wire.
 
 - Complete frames are at most 65,536 bytes. Authenticate first on ID 0
   within ten seconds; a device key selects its workspace. Node keys do not
@@ -53,9 +67,10 @@ No JSON message is sent on the app RPC wire.
   domain completion; cancel/disconnect/timeout releases it.
 - `RpcReply` has numeric domain `status`, `etag`, `browser`, `mime`, native
   `cookie`, total `size`, `offset` and `data`. `browser` reports default
-  browser availability for `NodesList`. Non-image data is encoded
-  `RpcValue`; images use raw bytes with `mime`; unchanged 304 has empty
-  data. Native cookies never expose browser HttpOnly proof to JavaScript.
+  browser availability for `NodesList`. Structured data is encoded
+  `RpcValue`; successful image downloads and binary `NodeBotImport`
+  responses use raw bytes with `mime`; unchanged 304 has empty data. Native
+  cookies never expose browser HttpOnly proof to JavaScript.
   Every frame repeats consistent metadata. Output begins at offset zero,
   each frame has exactly `min(49152, remaining)` bytes, and a zero-size
   reply is one empty frame. Replies are at most 128 MiB with a process-wide

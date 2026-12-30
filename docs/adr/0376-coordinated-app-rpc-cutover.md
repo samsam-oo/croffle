@@ -28,15 +28,23 @@ that the coordinated implementation passes its checks.
 1. **One app control and log transport.** Keep `GET /rpc`, subprotocol
    `croffle.rpc.v1`, with authenticated binary canonical protobuf. Move the
    production log, `SendChat` and `Decide` onto it; remove `/ws` and paired
-   app REST routes, including those used by native Rust. Do not keep a hidden
-   HTTP dispatcher, arbitrary path/verb forwarding, JSON wire messages or a
-   REST retry path. The [active inventory](../rpc.md) records the concrete
-   methods and retained HTTP surfaces.
+   app REST routes, including those used by native Rust. Dispatch in
+   [`engine/src/rpc/domain.rs`](../../engine/src/rpc/domain.rs) selects
+   existing HTTP-shaped domain handlers directly by enum, without a network
+   request or HTTP route matching. It locally constructs axum `Request`/
+   `Body` values, endpoint-specific metadata, reconstructed JSON or binary
+   bodies and validated URI queries from admitted handshake context and
+   checked method arguments. Callers cannot select dispatch paths/verbs or
+   supply arbitrary headers. There are no JSON wire messages or REST retry paths. The
+   [active inventory](../rpc.md) records the concrete methods and retained
+   HTTP surfaces.
 2. **Finite domain dispatch.** Add `RpcInvoke`/`RpcReply` selected by the
-   closed `RpcMethod` enum, not caller-provided route names. `RpcValue`
-   encodes domain input/output values in protobuf; JSON serialization can
-   remain an internal domain-adapter boundary, not the wire format. Preserve
-   exact signed/unsigned 64-bit integers, object order, validation, domain
+   closed `RpcMethod` enum, not caller-provided route names. Domain arguments
+   and results use structured protobuf `RpcValue`, not a distinct protobuf
+   request/reply message for each domain method; existing domain handlers
+   validate their method-specific shapes. JSON reconstruction is the local
+   adapter boundary, not the wire format. Preserve exact signed/unsigned
+   64-bit integers, object order, validation, domain
    statuses, structured refusals, visibility and permissions. Existing typed
    read marks and credited chat-file methods remain distinct.
 3. **Keep resource and failure boundaries.** The frame bound remains
