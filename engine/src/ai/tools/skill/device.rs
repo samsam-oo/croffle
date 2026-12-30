@@ -37,6 +37,9 @@ enum Request {
     List {
         offset: i64,
         limit: i64,
+        #[serde(default)]
+        include_private: bool,
+        q: Option<String>,
     },
     Read {
         id: i64,
@@ -51,7 +54,9 @@ enum Request {
         title: String,
         summary: String,
         content: String,
-        shared: bool,
+        shared: Option<bool>,
+        visibility: Option<Visibility>,
+        bot_ids: Option<Vec<i64>>,
         enabled: bool,
         bot_id: Option<i64>,
     },
@@ -84,13 +89,66 @@ enum Request {
         id: i64,
         version: i64,
     },
+    Visibility {
+        id: i64,
+        version: i64,
+        visibility: Visibility,
+        bot_ids: Option<Vec<i64>>,
+    },
 }
+
+/// The owner always retains access; selected is a closed set, even when empty.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Visibility {
+    Owner,
+    Selected,
+    All,
+}
+
+impl Visibility {
+    fn shared(self) -> bool {
+        !matches!(self, Self::Owner)
+    }
+
+    /// Reject ambiguous legacy/new requests rather than silently widening.
+    fn recipients(self, ids: Option<Vec<i64>>) -> Result<Option<Vec<i64>>, Fault> {
+        match (self, ids) {
+            (Self::Selected, Some(mut ids)) if ids.len() <= 256 => {
+                ids.sort_unstable();
+                if ids.iter().any(|id| *id <= 0) || ids.windows(2).any(|pair| pair[0] == pair[1]) {
+                    return Err(Fault::Invalid);
+                }
+                Ok(Some(ids))
+            }
+            (Self::Owner | Self::All, None) => Ok(None),
+            _ => Err(Fault::Invalid),
+        }
+    }
+}
+
+/// Skills API/profile answers describe the actual audience. The API boolean
+/// is true for selected too; its stored boolean is false so old engines fail closed.
+macro_rules! audience {
+    ($d:literal) => {
+        concat!(
+            "'visibility', CASE WHEN ",
+            $d,
+            ".skill_bot_ids IS NOT NULL THEN 'selected' WHEN ",
+            $d,
+            ".shared THEN 'all' ELSE 'owner' END, 'bot_ids', ",
+            $d,
+            ".skill_bot_ids"
+        )
+    };
+}
+pub(crate) use audience;
 
 /// SQL condition that document `d` is a skill a device reaches.
 macro_rules! reached {
     () => {
         concat!(
-            "(d.shared OR EXISTS (SELECT 1 FROM croffle.bots b WHERE b.id = d.bot_id)) AND ",
+            "(d.shared OR d.skill_bot_ids IS NOT NULL OR EXISTS (SELECT 1 FROM croffle.bots b WHERE b.id = d.bot_id)) AND ",
             skill!()
         )
     };
@@ -110,9 +168,10 @@ macro_rules! view {
             "jsonb_build_object('id', d.id, 'version', d.version, 'title', d.title, \
              'summary', d.summary, 'enabled', EXISTS (\
              SELECT 1 FROM croffle.skill_activations a WHERE a.bot_id = d.bot_id \
-             AND a.document_id = d.id AND a.version = d.version), 'shared', d.shared, \
-             'bot_id', (SELECT b.id FROM croffle.bots b WHERE b.id = d.bot_id), \
-             'updated_at', ",
+             AND a.document_id = d.id AND a.version = d.version), 'shared', (d.shared OR d.skill_bot_ids IS NOT NULL), \
+             'bot_id', (SELECT b.id FROM croffle.bots b WHERE b.id = d.bot_id), ",
+            audience!("d"),
+            ", 'updated_at', ",
             updated!(),
             ")"
         )
@@ -129,15 +188,18 @@ macro_rules! past {
 }
 
 const LIST: &str = concat!(
-    "SELECT jsonb_build_object('total', (SELECT count(*) FROM croffle.documents d \
-     WHERE d.shared AND ",
-    skill!(),
-    "), 'items', COALESCE((SELECT jsonb_agg(p.skill ORDER BY p.name, p.id) FROM (\
-     SELECT ",
+    "WITH matching AS MATERIALIZED (SELECT d.id FROM croffle.documents d \
+     WHERE ($3::boolean OR d.shared OR d.skill_bot_ids IS NOT NULL) AND ",
+    reached!(),
+    " AND ($4::text IS NULL OR strpos(lower(d.title), lower($4)) > 0 \
+       OR strpos(lower(d.summary), lower($4)) > 0 OR strpos(lower(d.content), lower($4)) > 0 \
+       OR EXISTS (SELECT 1 FROM croffle.bots b WHERE croffle.document_reachable(d, b.id) \
+           AND strpos(lower(b.name), lower($4)) > 0))) \
+     SELECT jsonb_build_object('total', (SELECT count(*) FROM matching), \
+     'items', COALESCE((SELECT jsonb_agg(p.skill ORDER BY p.name, p.id) FROM (SELECT ",
     view!(),
-    " AS skill, lower(d.title) AS name, d.id FROM croffle.documents d WHERE d.shared AND ",
-    skill!(),
-    " ORDER BY lower(d.title), d.id LIMIT $2 OFFSET $1) p), '[]'::jsonb))"
+    " AS skill, lower(d.title) AS name, d.id FROM matching m JOIN croffle.documents d USING (id) \
+     ORDER BY lower(d.title), d.id LIMIT $2 OFFSET $1) p), '[]'::jsonb))"
 );
 
 const READ: &str = concat!(
@@ -203,9 +265,25 @@ pub(crate) async fn execute(
     lock_devices(&mut tx, &[device]).await?;
     let mut gone = false;
     let (id, changed) = match request {
-        Request::List { offset, limit } => {
+        Request::List {
+            offset,
+            limit,
+            include_private,
+            q,
+        } => {
             page(offset, limit)?;
-            let listed = sqlx::query_scalar(LIST).bind(offset).bind(limit);
+            let query = q.as_deref().map(str::trim);
+            if q.as_deref()
+                .is_some_and(|q| q.chars().any(char::is_control))
+                || query.is_some_and(|q| !(1..=256).contains(&q.chars().count()))
+            {
+                return Err(Fault::Invalid);
+            }
+            let listed = sqlx::query_scalar(LIST)
+                .bind(offset)
+                .bind(limit)
+                .bind(include_private)
+                .bind(query);
             return Ok(listed.fetch_one(&mut *tx).await?);
         }
         Request::Read { id, version } => {
@@ -226,20 +304,30 @@ pub(crate) async fn execute(
             summary,
             content,
             shared,
+            visibility,
+            bot_ids,
             enabled,
             bot_id,
         } => {
+            let visibility = match (shared, visibility) {
+                (Some(_), Some(_)) => return Err(Fault::Invalid),
+                (_, Some(visibility)) => visibility,
+                (Some(true), None) => Visibility::All,
+                (Some(false), None) => Visibility::Owner,
+                (None, None) => return Err(Fault::Invalid),
+            };
+            let recipients = visibility.recipients(bot_ids)?;
             fits(Some(&summary), Some(&content))?;
             let draft = draft(&title, &summary, &content)?;
-            let bot = owner(&mut tx, bot_id, shared).await?;
+            let bot = owner(&mut tx, bot_id, matches!(visibility, Visibility::All)).await?;
             let id = documents::write_skill(&mut tx, bot, Actor::Device(device), draft).await?;
-            if shared {
-                documents::share_skill(&mut tx, id, None).await?;
+            if visibility.shared() {
+                set_visibility(&mut tx, id, visibility, recipients.as_deref()).await?;
             }
             if enabled {
                 bind(&mut tx, (bot, id, 1), None, device).await?;
             }
-            (id, Some(if shared { 0 } else { bot }))
+            (id, Some(if visibility.shared() { 0 } else { bot }))
         }
         Request::Update {
             id,
@@ -286,6 +374,44 @@ pub(crate) async fn execute(
             // Every other bot loses it.
             (id, skill.shared.then_some(0))
         }
+        Request::Visibility {
+            id,
+            version,
+            visibility,
+            bot_ids,
+        } => {
+            let skill = lock(&mut tx, id, version).await?;
+            let recipients = visibility.recipients(bot_ids)?;
+            let changed = skill.shared != visibility.shared() || skill.skill_bot_ids != recipients;
+            if changed {
+                // Revocation must work even after an oversized /doc edit.
+                let expands = match visibility {
+                    Visibility::Owner => false,
+                    Visibility::All => !skill.shared || skill.skill_bot_ids.is_some(),
+                    Visibility::Selected if skill.shared && skill.skill_bot_ids.is_none() => false,
+                    Visibility::Selected => {
+                        recipients.as_deref().unwrap_or_default().iter().any(|bot| {
+                            *bot != skill.bot
+                                && !skill
+                                    .skill_bot_ids
+                                    .as_deref()
+                                    .unwrap_or_default()
+                                    .contains(bot)
+                        })
+                    }
+                };
+                if expands {
+                    enableable(&skill)?;
+                }
+                if !visibility.shared() {
+                    // Keep the original owner and the existing local-name conflict rule.
+                    unshare(&mut tx, &skill, None).await?;
+                } else {
+                    set_visibility(&mut tx, id, visibility, recipients.as_deref()).await?;
+                }
+            }
+            (id, changed.then_some(0))
+        }
         Request::Delete { id, version } => {
             let skill = lock(&mut tx, id, version).await?;
             let edit = json!({"op": "edit", "id": id, "version": version, "status": "archived"});
@@ -314,6 +440,51 @@ pub(crate) async fn execute(
         events.notify();
     }
     Ok(answer)
+}
+
+/// Caller holds the document and device locks. Validate active recipients in
+/// this workspace and lock them until commit; invalid grants roll back all work.
+async fn set_visibility(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    visibility: Visibility,
+    recipients: Option<&[i64]>,
+) -> Result<(), Fault> {
+    if let Some(ids) = recipients {
+        let found: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM croffle.bots WHERE id = ANY($1) ORDER BY id FOR SHARE",
+        )
+        .bind(ids)
+        .fetch_all(&mut **tx)
+        .await?;
+        if found.as_slice() != ids {
+            return Err(Fault::Invalid);
+        }
+    }
+    if visibility.shared() {
+        // A shared procedure cannot link to its owner's private notes.
+        sqlx::query("DELETE FROM croffle.document_links WHERE source_id = $1 OR target_id = $1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query("UPDATE croffle.documents SET shared = $2, skill_bot_ids = $3 WHERE id = $1")
+        .bind(id)
+        .bind(matches!(visibility, Visibility::All))
+        .bind(recipients)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .is_some_and(|e| e.constraint() == Some("documents_shared_title"))
+            {
+                Fault::Conflict
+            } else {
+                Fault::from(error)
+            }
+        })?;
+    Ok(())
 }
 
 fn page(offset: i64, limit: i64) -> Result<(), Fault> {

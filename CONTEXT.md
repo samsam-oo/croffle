@@ -98,7 +98,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   make, edit, turn on and share skills, in the profile and under Settings → Skills;
   bots do it with `/skill`, which asks only with "Skills" on Manual. On Auto one
   bot can so [put a procedure into all](docs/security.md#shared-skills). Skill
-  Learning never changes shared ones. Not verified with real AI models.
+  Learning never changes shared ones. The engine/API now also support
+  owner-only, chosen existing bots of the workspace (owner included), or all
+  including future bots ([0381](docs/adr/0381-skills-for-chosen-bots.md),
+  proposed; owner-directed 2026-12-31, details drafted). Grants govern ID
+  reads and changes, prompt indexes, profiles and learning. Legacy app saves
+  do not widen chosen audiences; older engines see them as owner-only.
+  Choosing recipients needs separate client support; this change is engine/API only.
+  Not verified with real AI models.
 
 - **Background commands in the app** (owner-directed 2026-12-30 with an approved
   picture; Stop and names decided by the owner; details drafted in proposed

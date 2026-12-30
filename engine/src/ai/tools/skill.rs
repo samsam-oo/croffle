@@ -19,9 +19,11 @@
 //! prompts through [`index`]; its body is read on demand. A skill grants no
 //! permission and no approval.
 //!
-//! A shared skill (`documents.shared`) is one that every bot of the account
-//! uses, bots made later included. It is the same document as before, with one
-//! activation for all, and any bot reads, edits, enables, and disables it.
+//! A shared skill is one its owner and selected existing bots use, or all bots
+//! including future ones (ADR 0381). The latter alone sets `documents.shared`;
+//! selected stores a non-NULL `skill_bot_ids` with that boolean false so older
+//! engines fail closed. It is the same document and one activation, and only
+//! eligible bots read, edit, enable or disable it.
 //! `promote` makes a bot's skill shared, and a `create` may make a shared one,
 //! enabled at once. Both are approved like `enable`, with the exact text and
 //! that it applies to every bot. `demote` makes it one bot's again and, like
@@ -75,7 +77,9 @@ where the engine requires one; \
 {\"op\":\"demote\",\"id\":n,\"version\":n,\"bot\"?:n} makes a shared one the skill of one bot \
 alone, by default the one it came from. \
 Other ops answer a Skill {id,version,title,summary,enabled,approved_version}, with shared true \
-for a shared one: what you change there changes for every bot. overridden true means that this \
+for a shared one: visibility owner/selected/all and bot_ids describe who receives it; what you \
+change there changes for its whole audience. A selected skill's promote is a no-op: only the \
+user's explicit visibility API changes it to all. overridden true means that this \
 bot's own enabled skill of that title is used instead. A title another shared skill has is \
 conflict. Titles are 1 to \
 180 characters on one line, summaries 1 to 512 bytes, content 1 byte to 8 KiB for create, \
@@ -121,12 +125,12 @@ macro_rules! skill {
 macro_rules! overridden {
     ($bot:literal) => {
         concat!(
-            "(d.shared AND EXISTS (SELECT 1 FROM croffle.documents o \
+            "((d.shared OR d.skill_bot_ids IS NOT NULL) AND EXISTS (SELECT 1 FROM croffle.documents o \
              JOIN croffle.skill_activations oa ON oa.bot_id = o.bot_id \
              AND oa.document_id = o.id AND oa.version = o.version \
              WHERE o.bot_id = ",
             $bot,
-            " AND NOT o.shared AND o.status <> 'archived' \
+            " AND NOT o.shared AND o.skill_bot_ids IS NULL AND o.status <> 'archived' \
              AND o.metadata @> '{\"kind\":\"skill\"}'::jsonb AND lower(o.title) = lower(d.title)))"
         )
     };
@@ -138,7 +142,7 @@ pub(crate) use overridden;
 macro_rules! skills {
     ($content:literal, $updated:literal) => {
         concat!(
-            "SELECT d.id, d.bot_id AS bot, d.shared, ",
+            "SELECT d.id, d.bot_id AS bot, (d.shared OR d.skill_bot_ids IS NOT NULL) AS shared, d.skill_bot_ids, ",
             overridden!("$1"),
             " AS overridden, d.version, d.title, d.summary, ",
             $content,
@@ -147,7 +151,7 @@ macro_rules! skills {
             " AS updated_at FROM croffle.documents d \
              LEFT JOIN croffle.skill_activations a \
              ON a.bot_id = d.bot_id AND a.document_id = d.id \
-             WHERE (d.bot_id = $1 OR d.shared) AND ",
+             WHERE croffle.document_reachable(d, $1) AND ",
             skill!()
         )
     };
@@ -227,6 +231,8 @@ struct Skill {
     /// The bot it belongs to; of a shared one, the bot it came from.
     bot: i64,
     shared: bool,
+    /// A closed recipient set; NULL on a shared skill means all future bots too.
+    skill_bot_ids: Option<Vec<i64>>,
     /// Whether the asking bot uses a skill of its own instead.
     overridden: bool,
     version: i64,
@@ -260,6 +266,10 @@ impl Skill {
             "summary": self.summary,
             "enabled": self.enabled(),
             "approved_version": self.approved,
+            "visibility": if !self.shared { "owner" } else if self.skill_bot_ids.is_some() {
+                "selected"
+            } else { "all" },
+            "bot_ids": self.skill_bot_ids,
         });
         for (name, holds) in [("shared", self.shared), ("overridden", self.overridden)] {
             if holds {
@@ -553,6 +563,7 @@ async fn create_shared(context: &super::Context<'_>, request: Create) -> Result<
         id: 0,
         bot: context.bot,
         shared: true,
+        skill_bot_ids: None,
         overridden: false,
         version: 1,
         title: request.title.trim().to_owned(),
@@ -572,7 +583,7 @@ async fn create_shared(context: &super::Context<'_>, request: Create) -> Result<
 async fn free(pool: &PgPool, title: &str) -> Result<(), Fault> {
     let taken: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM croffle.documents \
-         WHERE shared AND status <> 'archived' AND lower(title) = lower($1))",
+         WHERE (shared OR skill_bot_ids IS NOT NULL) AND status <> 'archived' AND lower(title) = lower($1))",
     )
     .bind(title)
     .fetch_one(pool)
@@ -706,7 +717,10 @@ async fn apply(
         (context.bot, id)
     } else {
         let now = lock_skill(&mut tx, context.bot, skill.id, skill.version).await?;
-        if now.shared != skill.shared {
+        if now.bot != skill.bot
+            || now.shared != skill.shared
+            || now.skill_bot_ids != skill.skill_bot_ids
+        {
             return Err(Fault::Conflict);
         }
         if !binds {
@@ -752,6 +766,11 @@ async fn bind(
     approval: Option<i64>,
     decider: i64,
 ) -> Result<(), Fault> {
+    // Older engines approve selected storage as owner-only. The database
+    // refuses their binding; this transaction has checked the actual scope.
+    sqlx::query("SELECT set_config('croffle.skill_scope_aware', 'on', true)")
+        .execute(&mut **tx)
+        .await?;
     sqlx::query(
         "INSERT INTO croffle.skill_activations \
          (bot_id, document_id, version, approval_id, approved_by) \
@@ -799,7 +818,7 @@ async fn unshare(
             .ok_or(Fault::Invalid)?;
         let taken: bool = sqlx::query_scalar(concat!(
             "SELECT EXISTS (SELECT 1 FROM croffle.documents d WHERE d.bot_id = $1 \
-             AND NOT d.shared AND lower(d.title) = lower($2) AND ",
+             AND NOT d.shared AND d.skill_bot_ids IS NULL AND lower(d.title) = lower($2) AND ",
             skill!(),
             ")"
         ))
@@ -897,6 +916,13 @@ fn approval_text(skill: &Skill, change: &Change) -> String {
              text: once enabled, its title and summary are shown to this bot's AI in every chat \
              and it may follow the body. It grants no permissions; any later change disables it."
         ),
+        Change::Enable if skill.skill_bot_ids.is_some() => format!(
+            "/skill enable: selected skill {id} version {version}. It applies only to owner bot {} \
+             and existing bots {:?}, not future bots. Approve only this exact text; any later \
+             edit disables it. It grants no permissions.",
+            skill.bot,
+            skill.skill_bot_ids.as_deref().unwrap_or_default()
+        ),
         Change::Enable => format!(
             "/skill enable: shared skill {id} version {version}. It applies to every bot of this \
              account, bots made later included. Approve only this exact text: once enabled, its \
@@ -993,11 +1019,11 @@ pub(in crate::ai) async fn index(pool: &PgPool, bot: i64) -> Result<String, Faul
          FROM croffle.skill_activations a \
          JOIN croffle.documents d \
          ON d.bot_id = a.bot_id AND d.id = a.document_id AND d.version = a.version \
-         WHERE (d.bot_id = $1 OR d.shared) AND ",
+         WHERE croffle.document_reachable(d, $1) AND ",
         skill!(),
         " AND NOT ",
         overridden!("$1"),
-        " ORDER BY d.shared, d.id LIMIT $2"
+        " ORDER BY (d.shared OR d.skill_bot_ids IS NOT NULL), d.id LIMIT $2"
     ))
     .bind(bot)
     .bind(MAX_INDEXED)
@@ -1188,6 +1214,66 @@ mod tests {
         db.drop().await;
     }
 
+    #[tokio::test]
+    async fn selected_skill_visibility_filters_the_prompt_index_and_keeps_owner_access() {
+        let db = Database::create().await;
+        let device = db.pair().await;
+        let mut bots = Vec::new();
+        for name in ["Owner", "Chosen", "Future"] {
+            let bot: i64 = sqlx::query_scalar(
+                "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
+            )
+            .bind(name)
+            .bind(device)
+            .fetch_one(&db.pool)
+            .await
+            .expect("bot");
+            bots.push(bot);
+        }
+        let id: i64 = sqlx::query_scalar(
+            "WITH d AS (INSERT INTO croffle.documents \
+             (bot_id, title, summary, content, metadata, skill_bot_ids) \
+             SELECT $1, 'Selected', 's', 'c', '{\"kind\":\"skill\"}', $2 \
+             WHERE set_config('croffle.skill_scope_aware', 'on', true) = 'on' RETURNING id, bot_id), \
+             a AS (INSERT INTO croffle.skill_activations (bot_id, document_id, version, approved_by) \
+             SELECT bot_id, id, 1, $3 FROM d) SELECT id FROM d")
+            .bind(bots[0]).bind(vec![bots[1]]).bind(device)
+            .fetch_one(&db.pool).await.expect("enabled selected");
+        for bot in &bots[..2] {
+            let text = index(&db.pool, *bot).await.expect("index");
+            let entries: Value = serde_json::from_str(&text).expect("entries");
+            assert_eq!(entries[0]["id"], id);
+        }
+        assert_eq!(index(&db.pool, bots[2]).await.expect("future"), "");
+        sqlx::query("UPDATE croffle.documents SET skill_bot_ids = '{}' WHERE id = $1")
+            .bind(id)
+            .execute(&db.pool)
+            .await
+            .expect("revoke");
+        assert_eq!(index(&db.pool, bots[1]).await.expect("revoked"), "");
+        assert!(!index(&db.pool, bots[0]).await.expect("owner").is_empty());
+        sqlx::query("UPDATE croffle.documents SET skill_bot_ids = $2 WHERE id = $1")
+            .bind(id)
+            .bind(vec![bots[1]])
+            .execute(&db.pool)
+            .await
+            .expect("grant again");
+        let own: i64 = sqlx::query_scalar(
+            "WITH d AS (INSERT INTO croffle.documents (bot_id, title, summary, content, metadata) \
+             VALUES ($1, 'selected', 'own', 'own', '{\"kind\":\"skill\"}') RETURNING id, bot_id), \
+             a AS (INSERT INTO croffle.skill_activations (bot_id, document_id, version, approved_by) \
+             SELECT bot_id, id, 1, $2 FROM d) SELECT id FROM d")
+            .bind(bots[1]).bind(device).fetch_one(&db.pool).await.expect("local override");
+        let entries: Value =
+            serde_json::from_str(&index(&db.pool, bots[1]).await.expect("override"))
+                .expect("index JSON");
+        assert_eq!(
+            entries,
+            json!([{"id": own, "version": 1, "title": "selected", "summary": "own"}])
+        );
+        db.drop().await;
+    }
+
     fn skill(id: i64, title: &str, summary: &str) -> (i64, i64, String, String) {
         (id, 2, title.to_owned(), summary.to_owned())
     }
@@ -1239,6 +1325,7 @@ mod tests {
             id: i64::MAX,
             bot: 1,
             shared: false,
+            skill_bot_ids: None,
             overridden: false,
             version: i64::MAX,
             title: "가".repeat(MAX_TITLE_CHARS),
@@ -1255,6 +1342,8 @@ mod tests {
             record_text(&skill, Origin::Imported),
         ];
         skill.shared = true;
+        texts.push(approval_text(&skill, &Change::Enable));
+        skill.skill_bot_ids = Some((1..=256).map(|n| i64::MAX - n).collect());
         texts.push(approval_text(&skill, &Change::Enable));
         for text in texts {
             assert!(text.len() <= croffle_proto::MAX_CHAT_TEXT_BYTES);

@@ -133,7 +133,7 @@ the assistant to skip an approval, a check, or a question to the user.
 - To improve an existing skill, set improves to its id and write the complete new text, keeping \
 everything in it that still holds. If a draft already improves that skill, improve the draft. \
 Only a skill listed with its content can be improved. Never propose one whose state is archived: \
-the user put it away. One whose state is shared belongs to every bot: propose neither it nor a \
+the user put it away. One whose state is shared belongs to its owner's permitted audience: propose neither it nor a \
 change of it.
 - Write in the user's language: title at most 100 characters on one line, summary at most 400 \
 bytes saying when to use it, content Markdown of at most 6000 bytes.
@@ -508,7 +508,7 @@ async fn save(
         }),
         Place::Create { title, improves } => {
             let taken: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM croffle.documents d WHERE (d.bot_id = $1 OR d.shared) \
+                "SELECT EXISTS (SELECT 1 FROM croffle.documents d WHERE croffle.document_reachable(d, $1) \
                  AND d.metadata @> '{\"kind\":\"skill\"}'::jsonb AND lower(d.title) = lower($2))",
             )
             .bind(claim.bot)
@@ -941,10 +941,10 @@ struct Skill {
 async fn skills(pool: &PgPool, bot: i64) -> Result<Vec<Skill>, Fault> {
     Ok(sqlx::query_as(
         "SELECT d.id, d.version, d.title, d.summary, \
-             CASE WHEN NOT d.shared AND octet_length(d.content) <= $2 THEN d.content END \
+             CASE WHEN NOT d.shared AND d.skill_bot_ids IS NULL AND octet_length(d.content) <= $2 THEN d.content END \
                  AS content, \
-             d.status = 'archived' AS archived, d.shared, \
-             NOT d.shared AND COALESCE(d.metadata @> '{\"learned\":true}'::jsonb \
+             d.status = 'archived' AS archived, (d.shared OR d.skill_bot_ids IS NOT NULL) AS shared, \
+             NOT d.shared AND d.skill_bot_ids IS NULL AND COALESCE(d.metadata @> '{\"learned\":true}'::jsonb \
                  AND d.metadata->'reviewed' = to_jsonb(d.version), false) \
                  AND NOT EXISTS (SELECT 1 FROM croffle.skill_activations a \
                      WHERE a.bot_id = d.bot_id AND a.document_id = d.id) AS draft, \
@@ -953,11 +953,11 @@ async fn skills(pool: &PgPool, bot: i64) -> Result<Vec<Skill>, Fault> {
                  WHERE l.source_id = d.id AND o.metadata @> '{\"kind\":\"skill\"}'::jsonb) \
                  AS improves \
          FROM (SELECT o.*, row_number() OVER ( \
-                 PARTITION BY o.shared ORDER BY o.updated_at DESC, o.id DESC) AS nth \
+                 PARTITION BY (o.shared OR o.skill_bot_ids IS NOT NULL) ORDER BY o.updated_at DESC, o.id DESC) AS nth \
              FROM croffle.documents o JOIN croffle.bot_contexts c ON c.bot_id = o.bot_id \
-             WHERE (o.bot_id = $1 OR o.shared) AND o.metadata @> '{\"kind\":\"skill\"}'::jsonb \
+             WHERE croffle.document_reachable(o, $1) AND o.metadata @> '{\"kind\":\"skill\"}'::jsonb \
                AND o.id NOT IN (c.soul_document_id, c.memory_document_id)) d \
-         WHERE d.nth <= $3 ORDER BY d.shared DESC, d.nth",
+         WHERE d.nth <= $3 ORDER BY (d.shared OR d.skill_bot_ids IS NOT NULL) DESC, d.nth",
     )
     .bind(bot)
     .bind(MAX_BODY_BYTES)
@@ -1165,6 +1165,63 @@ fn place(proposal: &Proposal, skills: &[Skill]) -> Result<Option<Place>, Fault> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn selected_skill_visibility_limits_learning_to_reachable_summaries() {
+        let db = crate::channels::testing::Database::create().await;
+        let device = db.pair().await;
+        let mut bots = Vec::new();
+        for name in ["Owner", "Chosen", "Other"] {
+            let bot: i64 = sqlx::query_scalar(
+                "INSERT INTO croffle.bots (name, created_by) VALUES ($1, $2) RETURNING id",
+            )
+            .bind(name)
+            .bind(device)
+            .fetch_one(&db.pool)
+            .await
+            .expect("bot");
+            bots.push(bot);
+        }
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.documents (bot_id, title, summary, content, metadata, skill_bot_ids) \
+             VALUES ($1, 'Closed procedure', 'Summary', 'Private body', \
+                     '{\"kind\":\"skill\",\"learned\":true,\"reviewed\":1}', $2) RETURNING id")
+            .bind(bots[0]).bind(vec![bots[1]]).fetch_one(&db.pool).await.expect("skill");
+        for bot in &bots[..2] {
+            let listed = skills(&db.pool, *bot).await.expect("reachable skills");
+            let selected = listed
+                .iter()
+                .find(|skill| skill.id == id)
+                .expect("selected summary");
+            assert_eq!(selected.summary, "Summary");
+            assert!(selected.shared);
+            assert!(!selected.draft);
+            assert!(
+                selected.content.is_none(),
+                "learning must never receive a shared body"
+            );
+        }
+        assert!(
+            skills(&db.pool, bots[2])
+                .await
+                .expect("other")
+                .iter()
+                .all(|skill| skill.id != id)
+        );
+        sqlx::query("UPDATE croffle.documents SET skill_bot_ids = '{}' WHERE id = $1")
+            .bind(id)
+            .execute(&db.pool)
+            .await
+            .expect("revoke");
+        assert!(
+            skills(&db.pool, bots[1])
+                .await
+                .expect("revoked")
+                .iter()
+                .all(|skill| skill.id != id)
+        );
+        db.drop().await;
+    }
 
     fn work(name: &str) -> Kind {
         Kind::Work(name.to_owned())

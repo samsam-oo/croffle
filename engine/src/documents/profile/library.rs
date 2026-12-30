@@ -76,7 +76,7 @@ macro_rules! visible {
             SELECT d.*, d.id = x.memory_document_id AS memory,
                    d.id <> x.memory_document_id AND d.metadata @> '{"kind":"skill"}' AS skill
             FROM croffle.documents d JOIN croffle.bot_contexts x ON x.bot_id = $1
-            WHERE (d.bot_id = $1 OR d.shared) AND d.status <> 'archived'
+            WHERE croffle.document_reachable(d, $1) AND d.status <> 'archived'
               AND d.id <> x.soul_document_id
               AND CASE WHEN d.id = x.memory_document_id THEN d.content ~ '\S'
                        ELSE coalesce(d.metadata->>'kind', '') NOT IN ('task', 'archive') END
@@ -107,7 +107,7 @@ macro_rules! entries {
             page AS (
                 SELECT d.id, d.title, d.summary, d.tags, d.status, d.version, d.updated_at,
                        r.exact, r.points, d.content, lower(d.content) AS body, NULL::text AS chunk,
-                       d.memory, d.skill, d.bot_id, d.shared, "#, overridden!("$1"), r#" AS overridden
+                       d.memory, d.skill, d.bot_id, d.shared, d.skill_bot_ids, "#, overridden!("$1"), r#" AS overridden
                 FROM results r JOIN visible d USING (id)
             )
             SELECT jsonb_build_object('total', (SELECT count(*) FROM found), 'items', coalesce((
@@ -119,7 +119,8 @@ macro_rules! entries {
                     'enabled', p.skill AND EXISTS (
                         SELECT 1 FROM croffle.skill_activations a WHERE a.bot_id = p.bot_id
                             AND a.document_id = p.id AND a.version = p.version),
-                    'shared', p.shared, 'overridden', p.overridden,
+                    'shared', (p.shared OR p.skill_bot_ids IS NOT NULL), 'overridden', p.overridden,
+                    "#, crate::ai::tools::skill::device::audience!("p"), r#",
                     'links', CASE WHEN p.skill THEN '[]'::jsonb ELSE to_jsonb(ARRAY(
                         SELECT l.target_id FROM croffle.document_links l
                         JOIN visible v ON v.id = l.target_id AND NOT v.skill
@@ -178,7 +179,7 @@ async fn target(
                  WHEN d.id = x.memory_document_id THEN 'memory' \
                  WHEN d.metadata->>'kind' = 'skill' THEN 'skill' ELSE 'note' END \
                  FROM croffle.documents d JOIN croffle.bot_contexts x ON x.bot_id = $1 \
-                 WHERE d.id = $2 AND (d.bot_id = $1 OR d.shared OR d.bot_id IS NULL) \
+                 WHERE d.id = $2 AND (croffle.document_reachable(d, $1) OR d.bot_id IS NULL) \
                  AND d.status <> 'archived' AND d.id <> x.soul_document_id \
                  AND (d.id = x.memory_document_id OR coalesce(d.metadata->>'kind', '') \
                       NOT IN ('task', 'archive')) ",
@@ -262,7 +263,7 @@ const REVISIONS: &str = concat!(
         UNION ALL
         SELECT d.id, d.version, d.updated_at, d.title, d.bot_id IS NULL OR d.id = x.memory_document_id
         FROM croffle.documents d JOIN croffle.bot_contexts x ON x.bot_id = $1
-        WHERE d.id = $2 AND (d.bot_id = $1 OR d.shared OR d.bot_id IS NULL)
+        WHERE d.id = $2 AND (croffle.document_reachable(d, $1) OR d.bot_id IS NULL)
     ), revisions AS (
         SELECT id, version, title,
                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
@@ -439,16 +440,24 @@ pub(super) async fn execute(
     let mut doc = super::doc(value, skill);
     filter_links(tx, bot, &mut doc).await?;
     if skill {
-        let (shared, enabled, owner): (bool, bool, Option<i64>) = sqlx::query_as(
-            "SELECT d.shared, EXISTS (SELECT 1 FROM croffle.skill_activations a \
+        let (shared, enabled, owner, recipients): (bool, bool, Option<i64>, Option<Vec<i64>>) = sqlx::query_as(
+            "SELECT (d.shared OR d.skill_bot_ids IS NOT NULL), EXISTS (SELECT 1 FROM croffle.skill_activations a \
                  WHERE a.bot_id = d.bot_id AND a.document_id = d.id AND a.version = d.version), \
-                 (SELECT b.id FROM croffle.bots b WHERE b.id = d.bot_id) \
+                 (SELECT b.id FROM croffle.bots b WHERE b.id = d.bot_id), d.skill_bot_ids \
              FROM croffle.documents d WHERE d.id = $1",
         )
         .bind(doc["id"].as_i64())
         .fetch_one(&mut **tx)
         .await?;
         doc["shared"] = shared.into();
+        doc["visibility"] = json!(if !shared {
+            "owner"
+        } else if recipients.is_some() {
+            "selected"
+        } else {
+            "all"
+        });
+        doc["bot_ids"] = json!(recipients);
         doc["enabled"] = (current && enabled).into();
         doc["bot_id"] = owner.into();
     }

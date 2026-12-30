@@ -429,6 +429,11 @@ every bot you have, those you make later too; **Use for one bot only** takes it 
 with the same name, it uses that one. Editing a shared skill or turning it off
 counts for every bot. See [shared skills](docs/documents.md#shared-skills)
 (proposed [ADR 0359](docs/adr/0359-shared-skills.md)).
+The engine also supports a skill for its owner plus **chosen existing bots**
+through the [Skills API](docs/documents.md#skills-api)
+(proposed [ADR 0381](docs/adr/0381-skills-for-chosen-bots.md)). That choice is
+not in the current app. Chosen sharing never includes bots created later;
+existing app text saves and enable switches keep that audience unchanged.
 
 **Forget** archives a note or clears the current text of **Core memory**
 or **About you**. It does not erase chat, sources or earlier versions,

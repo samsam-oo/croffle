@@ -456,6 +456,25 @@ impl Setup {
         skills.map(|skill| skill["id"].clone()).collect()
     }
 
+    /// The paired user's scope choice, without a second approval.
+    async fn select_skill(&self, id: i64, version: i64, bots: &[i64]) -> Value {
+        let response = crate::support::request_with_body(
+            self.harness.addr(),
+            "POST",
+            "/api/skills",
+            &[
+                "Content-Type: application/json",
+                &format!("Authorization: Bearer {}", self.device.key),
+            ],
+            &json!({"op": "visibility", "id": id, "version": version,
+                    "visibility": "selected", "bot_ids": bots})
+            .to_string(),
+        )
+        .await;
+        assert_eq!(response.status, 200, "{response:?}");
+        serde_json::from_str(&response.body).expect("scope answer")
+    }
+
     async fn documents(&self) -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM croffle.documents")
             .fetch_one(self.pool())
@@ -633,6 +652,113 @@ async fn an_approval_for_one_bot_ends_when_the_skill_is_shared() {
     let decided = setup.chat.decide(setup.other.id, approval, true).await;
     assert_eq!(decided, Ok(None));
     assert_eq!(answered(task).await.expect("enabled")["shared"], true);
+    setup.harness.finish().await;
+}
+
+/// Every read/use/mutation path checks the current recipient set, including a
+/// guessed ID. Revocation affects enabled skills without changing their text.
+#[tokio::test]
+async fn selected_skill_visibility_scopes_agent_reads_mutations_and_revocation() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let chosen = setup.chat_of("Chosen").await;
+    let stranger = setup.chat_of("Stranger").await;
+    let id = setup.draft().await;
+    setup
+        .skill(json!({"op": "enable", "id": id, "version": 1}))
+        .await
+        .expect("enable");
+    setup.select_skill(id, 1, &[chosen.0]).await;
+    assert_eq!(setup.used(chosen).await, [json!(id)]);
+    assert!(setup.used(stranger).await.is_empty());
+    let read = setup
+        .skill_in(chosen, json!({"op": "read", "id": id}))
+        .await
+        .expect("granted");
+    assert_eq!(read["content"], BODY);
+    assert_eq!(read["visibility"], "selected");
+    for request in [
+        json!({"op": "read", "id": id}),
+        json!({"op": "enable", "id": id, "version": 1}),
+        json!({"op": "disable", "id": id, "version": 1}),
+        json!({"op": "update", "id": id, "version": 1, "content": "No"}),
+        json!({"op": "promote", "id": id, "version": 1}),
+        json!({"op": "demote", "id": id, "version": 1}),
+    ] {
+        assert_eq!(setup.skill_in(stranger, request).await, Err(Fault::Invalid));
+    }
+    for request in [
+        json!({"op": "read", "id": id}),
+        json!({"op": "history", "id": id}),
+        json!({"op": "edit", "id": id, "version": 1, "content": "No"}),
+        json!({"op": "link", "id": id, "version": 1, "target_id": 1}),
+    ] {
+        assert_eq!(
+            answered(setup.spawn_in(stranger.0, stranger.1, stranger.2, &doc(request))).await,
+            Err(Fault::Invalid)
+        );
+    }
+    // Chosen bots retain existing shared-skill editing rights; edits still disable.
+    let changed = setup
+        .skill_in(
+            chosen,
+            json!({"op": "update", "id": id, "version": 1, "content": "Changed"}),
+        )
+        .await
+        .expect("granted update");
+    assert_eq!(changed["version"], 2);
+    assert_eq!(changed["enabled"], false);
+    setup.select_skill(id, 2, &[]).await;
+    assert_eq!(
+        setup
+            .skill_in(chosen, json!({"op": "read", "id": id}))
+            .await,
+        Err(Fault::Invalid)
+    );
+    assert_eq!(
+        setup
+            .skill(json!({"op": "read", "id": id}))
+            .await
+            .expect("owner")["content"],
+        "Changed"
+    );
+    setup.harness.finish().await;
+}
+
+/// A pending approval of selected recipients is not an approval of a different
+/// selected set, even though shared=true and the document version stay the same.
+#[tokio::test]
+async fn selected_skill_visibility_changes_invalidate_pending_approvals() {
+    let setup = Setup::start().await;
+    let chosen = setup.chat_of("Chosen").await;
+    let id = setup.draft().await;
+    setup.select_skill(id, 1, &[chosen.0]).await;
+    let (task, approval) = setup.enabling(id, 1, 0).await;
+    let text = setup.requested(approval).await;
+    assert!(text.contains("existing bots"));
+    assert!(text.contains(&chosen.0.to_string()));
+    setup.select_skill(id, 1, &[]).await;
+    assert_eq!(
+        setup.chat.decide(setup.other.id, approval, true).await,
+        Ok(None)
+    );
+    assert_eq!(answered(task).await, Err(Fault::Conflict));
+    assert_eq!(setup.binding(id).await, None);
+
+    setup.select_skill(id, 1, &[chosen.0]).await;
+    let task = setup.spawn_in(
+        chosen.0,
+        chosen.1,
+        chosen.2,
+        &skill(json!({"op": "enable", "id": id, "version": 1})),
+    );
+    let approval = setup.pending(chosen.2, approval).await;
+    setup.select_skill(id, 1, &[]).await;
+    assert_eq!(
+        setup.chat.decide(setup.other.id, approval, true).await,
+        Ok(None)
+    );
+    assert_eq!(answered(task).await, Err(Fault::Invalid));
+    assert_eq!(setup.binding(id).await, None);
     setup.harness.finish().await;
 }
 

@@ -140,7 +140,7 @@ pub(super) async fn nearest(
                     c.embedding::vector(384) <=> $2::real[]::vector(384) AS distance
              FROM croffle.document_chunks AS c
              JOIN croffle.documents AS d ON d.id = c.document_id
-             WHERE d.bot_id = $1 AND NOT d.shared AND c.embedding_model = $3
+             WHERE d.bot_id = $1 AND NOT d.shared AND d.skill_bot_ids IS NULL AND c.embedding_model = $3
                AND (NOT $5 OR (",
         dream_topic!(),
         "))
