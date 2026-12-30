@@ -53,5 +53,6 @@ mod telemetry;
 #[path = "../../src/test_database.rs"]
 mod test_database;
 mod titles;
+mod usage;
 mod viewer;
 mod web;

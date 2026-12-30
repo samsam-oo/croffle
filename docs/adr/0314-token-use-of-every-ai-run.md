@@ -9,6 +9,8 @@
   the columns, and keeping rows without a limit. OpenMausBot is a methodology
   reference only, as in [0001](0001-product-scope-and-architecture.md); no code
   is taken from it.
+- Amended in part by [0357](0357-a-usage-page.md) (proposed): the calls a CLI
+  makes beside the conversation count too, and there is an API and a page.
 
 ## Context
 

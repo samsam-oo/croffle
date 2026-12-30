@@ -214,8 +214,9 @@ impl Ai {
         let record = Record::start(
             pool,
             origin,
-            (profile.id, profile.provider),
-            (model, turn.effort),
+            (self, &profile),
+            (model, turn.effort, fast),
+            None,
             &turn.meter,
         );
         let run = tokio::time::timeout(limit, async {

@@ -7,6 +7,7 @@ const WINDOW: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
 #[derive(Debug, sqlx::FromRow)]
 struct Run {
+    id: i64,
     kind: String,
     outcome: String,
     bot_id: Option<i64>,
@@ -24,6 +25,7 @@ struct Run {
     context_tokens: Option<i64>,
     window_tokens: Option<i64>,
     tool_calls: i64,
+    complete: Option<bool>,
     in_order: bool,
 }
 
@@ -65,6 +67,34 @@ async fn runs(env: &Env, count: usize) -> Vec<Run> {
     }
 }
 
+/// The parts of `run` in order: beside the conversation or not, the model,
+/// and [`Run::tokens`].
+async fn parts(env: &Env, run: &Run) -> Vec<(bool, String, [Option<i64>; 5])> {
+    type Row = (
+        bool,
+        String,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT side, model, input_tokens, cache_write_tokens, cache_read_tokens, \
+                output_tokens, reasoning_tokens \
+         FROM croffle.ai_usage_parts WHERE run_id = $1 AND NOT fast AND NOT long ORDER BY part",
+    )
+    .bind(run.id)
+    .fetch_all(&env.pool)
+    .await
+    .expect("read usage parts");
+    rows.into_iter()
+        .map(|(side, model, input, write, read, output, reasoning)| {
+            (side, model, [input, write, read, output, reasoning])
+        })
+        .collect()
+}
+
 fn started(turn: &Turn) -> Option<i64> {
     let started = turn.events.iter().find(|event| event.kind == "ai_started");
     started.map(|event| event.cursor)
@@ -102,7 +132,70 @@ async fn claude_runs_add_up_their_calls_once() {
         assert_eq!(run.context_tokens, Some(2280), "the last call alone");
         assert_eq!(run.window_tokens, Some(200_000));
         assert_eq!(run.tool_calls, 0);
+        // The CLI's own totals lack the cache, so nothing can be compared.
+        assert_eq!(run.complete, Some(false));
+        let all = (false, "fake".to_owned(), run.tokens());
+        assert_eq!(parts(&env, run).await, [all]);
     }
+    env.finish(&[]).await;
+}
+
+/// What the CLI used beside the conversation counts once, in the run that
+/// used it, although its totals go on over every process of the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_claude_run_counts_only_its_own_side_calls() {
+    let env = Env::start().await;
+    let (account, _) = env.signed_in("claude", "Claude", TOKEN_A).await;
+    env.choose(env.bot, &[("claude", account, "")]).await;
+    env.fakes.plan("claude", TOKEN_A, "metered-side");
+    env.say("first").await.assert_reply("metered reply");
+    env.say("second").await.assert_reply("metered reply");
+    for run in runs(&env, 2).await {
+        assert_eq!((run.calls, run.complete), (Some(2), Some(true)));
+        assert_eq!(
+            run.tokens(),
+            [Some(363), Some(300), Some(3000), Some(133), None]
+        );
+        let main = [Some(30), Some(300), Some(3000), Some(100), None];
+        let side = [Some(333), Some(0), Some(0), Some(33), None];
+        assert_eq!(
+            parts(&env, &run).await,
+            [
+                (false, "fake".to_owned(), main),
+                (true, "claude-haiku-4-5".to_owned(), side)
+            ]
+        );
+    }
+    env.finish(&[]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_run_counts_the_compaction_its_total_leaves_out() {
+    let env = Env::start().await;
+    let (account, _) = env.signed_in("codex", "Codex", TOKEN_A).await;
+    env.choose(env.bot, &[("codex", account, "gpt-fake")]).await;
+    env.fakes.plan("codex", TOKEN_A, "metered-compact");
+    env.say("first").await.assert_reply("metered reply");
+    env.say("second").await.assert_reply("metered reply");
+    let runs = runs(&env, 2).await;
+    assert_eq!((runs[0].calls, runs[0].complete), (Some(2), Some(true)));
+    assert_eq!(
+        runs[0].tokens(),
+        [Some(240), None, Some(1060), Some(90), Some(15)]
+    );
+    let part = |side, tokens| (side, "fake".to_owned(), tokens);
+    assert_eq!(
+        parts(&env, &runs[0]).await,
+        [
+            part(false, [Some(140), None, Some(260), Some(40), Some(10)]),
+            part(true, [Some(100), None, Some(800), Some(50), Some(5)]),
+        ]
+    );
+    // The resumed thread goes on in the same file.
+    let second = [Some(100), None, Some(700), Some(80), Some(8)];
+    assert_eq!((runs[1].calls, runs[1].complete), (Some(1), Some(true)));
+    assert_eq!(runs[1].tokens(), second);
+    assert_eq!(parts(&env, &runs[1]).await, [part(false, second)]);
     env.finish(&[]).await;
 }
 
@@ -155,6 +248,7 @@ async fn failed_and_cancelled_runs_are_recorded_and_unknown_use_stays_unknown() 
         assert_eq!(run.account_id, Some(account));
         assert_eq!(run.turn_id, started(&turn));
         assert_eq!(run.tokens(), [None; 5]);
+        assert!(parts(&env, run).await.is_empty());
         assert_eq!((run.calls, run.context_tokens), (None, None));
     }
 
@@ -175,6 +269,7 @@ async fn failed_and_cancelled_runs_are_recorded_and_unknown_use_stays_unknown() 
         cancelled.tokens(),
         [Some(10), Some(100), Some(1000), Some(1), None]
     );
+    assert_eq!(cancelled.complete, Some(false));
 
     // A removed account leaves its records behind, without itself.
     assert_eq!(env.remove(alpha).await.status, 200);
@@ -192,6 +287,7 @@ async fn a_run_that_hits_its_time_limit_is_recorded_as_failed() {
     env.say("hello").await.assert_failed("unavailable");
     let run = runs(&env, 1).await.pop().expect("a record");
     assert_eq!((run.outcome.as_str(), run.calls), ("failed", Some(1)));
+    assert_eq!(run.complete, Some(false));
     env.finish(&[]).await;
 }
 

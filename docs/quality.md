@@ -996,6 +996,13 @@ understand a screen stays unverified until people are tested with it.
   arrive from a tab opened by a link with and without `noopener`,
   `window.open`, a form and `new_tab`, and again after Chromium closed by
   itself and after it was killed. The old tabs must not load again.
+- For [token use](adr/0357-a-usage-page.md), run a new version of either CLI
+  against a local stand-in for the vendor's API, with a made-up key and an empty
+  profile, never a real account. Give every answer other counts. The calls
+  beside the conversation must be counted once: a compaction during a turn, on
+  request and in a resumed session, reading and searching the web, and a reply
+  cut short by steering. For Claude Code check `modelUsage` and `cost-state`, for
+  Codex `token_usage_record` and `compacted` in the thread's log.
 - For [masked secrets and one-time codes](adr/0272-masked-secrets-and-one-time-codes-in-chat.md),
   fill synthetic values and let the page show them as text, in its address,
   title and a dialog, in another tab and on a later page. Check that

@@ -4,6 +4,7 @@ import {
   Blocks,
   Cable,
   CalendarClock,
+  ChartColumn,
   Globe,
   Keyboard,
   KeyRound,
@@ -73,6 +74,7 @@ import { NODE_STATES } from "../shell/nodeStates";
 import { SCHEDULES_ID } from "../schedules/ScheduleParts";
 import { SchedulesPage } from "../schedules/SchedulesPage";
 import type { ThemeChoice } from "../theme/theme";
+import { USAGE_ID, UsagePage } from "../usage/UsagePage";
 import { VaultPage } from "../vault/VaultPage";
 import { AppearancePage } from "./AppearancePage";
 import { ARCHIVE_ID, ArchivePage } from "./ArchivePage";
@@ -220,6 +222,20 @@ const PAGES: readonly {
         title: "settings.item.aiAccounts",
         keywords:
           "sign in login add rename remove check claude codex chatgpt cli",
+      },
+    ],
+  },
+  {
+    id: USAGE_ID,
+    title: "settings.page.usage",
+    group: null,
+    icon: ChartColumn,
+    items: [
+      {
+        id: USAGE_ID,
+        title: "settings.item.usage",
+        keywords:
+          "usage tokens cost cache spend price model statistics 토큰 비용 사용량",
       },
     ],
   },
@@ -1091,6 +1107,18 @@ export function SettingsDialog({
             bots={bots}
             tree={tree}
             botId={botId}
+          />
+        );
+      case USAGE_ID:
+        // As with the schedules.
+        if (place?.section !== id) return null;
+        return (
+          <UsagePage
+            key={engineKey}
+            engineKey={engineKey}
+            online={online}
+            events={events}
+            bots={bots}
           />
         );
       case "integrations":

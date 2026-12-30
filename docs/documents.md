@@ -2179,6 +2179,37 @@ such a bot never runs.
   stays in the chat; a finished reply to a scheduled prompt can still
   [notify you](../README.md#notifications-optional) like any other reply.
 
+#### `GET /api/usage`
+
+What the page Settings > Usage shows
+([ADR 0357](adr/0357-a-usage-page.md), proposed): sums of the
+[usage records](ai-engines.md#token-use) of the account, for an active paired
+device (a node key gets `403`). The query has
+
+- `zone`, required: an IANA time zone, in which days begin and end;
+- `from` and `to`: the first and last day, `YYYY-MM-DD`, each optional. A run
+  counts on the day it started;
+- `by`: any of `day`, `bot`, `model` and `kind`, separated by commas.
+
+Anything else is `400`. The answer is
+`{"prices_as_of","total":R,"unpriced":[…],"days"?,"bots"?,"models"?,"kinds"?}`,
+each list only if `by` asks for it. R is
+`{"runs","incomplete","input","cache_write","cache_read","output","reasoning","cost","unpriced"}`:
+
+- `incomplete` counts the runs that did not report everything;
+- a token count is `null` if no run reported it. `input` leaves the cache out,
+  and `output` includes `reasoning`;
+- `cost` is an estimate in US dollars at list price, `null` if nothing has a
+  price. `unpriced` tells that some tokens have none and are missing from it. The
+  list `unpriced` beside `total` names their models, `""` being unknown.
+
+An entry of a list is R with `day`; with `id`, `name` and `deleted` of the bot,
+`id` and `name` being `null` for croffle's own runs; with `provider` and `model`;
+or with `kind`, one of [those of a run](ai-engines.md#token-use) or `side`: the
+calls beside the conversation of all runs, with `runs` 0. Days without runs are
+left out. `If-None-Match` with the answer's `ETag` gives `304` until there is a new
+record, a bot has another name or the prices have changed.
+
 #### `GET /api/schedules`
 
 What the page Settings > Schedules shows

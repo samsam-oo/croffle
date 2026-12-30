@@ -94,6 +94,7 @@ mod web;
 mod window;
 
 pub(super) use fork::compact;
+pub(super) use spend::{Baseline, Models, settle};
 pub(super) use window::{AutoCompact, SETTING as AUTOCOMPACT, VAR as AUTOCOMPACT_VAR};
 
 /// Name of the SDK-type MCP server and of its only tool.

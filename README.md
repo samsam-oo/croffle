@@ -2432,6 +2432,24 @@ message, a link or a picture.
 - While you control a bot's computer or browser, the right click goes there.
 - The app window cannot save pictures; use a browser for that.
 
+#### Usage
+
+Settings → **Usage** shows how many tokens your bots used today, in the last 7
+or 30 days, or since the engine began to record it: new input, writes to and reads
+from the provider's cache, output, and the number of runs, with bars by day and
+tables by bot, model and kind. Everything croffle runs counts, also chat titles,
+reviews, and the summaries the AI makes when a chat gets long. A deleted bot keeps
+its name here. The page updates while it is open.
+
+**The cost is an estimate**, at the providers' list prices on the date shown. It is
+not what you are charged: a subscription has no price per token, and fees such as
+those for web searches and generated images are not included. A model without a
+known price is named and left out. "Unknown" means that the AI CLI reported no
+number, not that it used nothing.
+
+This is proposed ([ADR 0357](docs/adr/0357-a-usage-page.md)), and the numbers have
+not been compared with a real account.
+
 #### Keyboard shortcuts
 
 **Settings → Shortcuts** lists them and changes them for this browser or app:
@@ -2534,6 +2552,7 @@ pages you opened. Each address starts with your engine's own, for example
 | `/chats/new?bots=7,3` | A new chat with bots 7 and 3 chosen, 1 to 64 of them, each once; the first is the lead. |
 | `/chats` | The chat list, on a phone. |
 | `/settings/general` | General, the first Settings page. |
+| `/settings/usage` | [Usage](#usage) of the AI by day, bot, model and kind. |
 | `/settings/vault` | [Vault](#vault-and-secure-forms) for this workspace. |
 | `/settings/schedules` | [Schedules](#schedules) of all bots; `/settings/schedules/bots/2` shows only those of bot number 2. |
 | `/settings/schedules/7` | Schedule number 7; `/settings/schedules/7/edit` opens its form and `/settings/schedules/new` an empty one. |

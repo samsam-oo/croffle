@@ -942,8 +942,10 @@ impl Ai {
                     unstamp().await;
                     std::future::pending::<std::convert::Infallible>().await
                 };
-                let account = (profile.id, profile.provider);
-                let record = Record::start(pool, origin, account, (model, effort), &turn.meter);
+                let settings = (model, effort, turn.fast);
+                let account = (self, &profile);
+                let record =
+                    Record::start(pool, origin, account, settings, turn.resume, &turn.meter);
                 let outcome = tokio::select! {
                     outcome = tokio::time::timeout(self.settings.max, run) => outcome,
                     never = compacted => match never {},
