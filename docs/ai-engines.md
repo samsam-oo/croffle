@@ -166,13 +166,13 @@ the sign-in prompt is unverified until the
   image input gets a placeholder. CLI output lines stay capped at
   2 MiB, except that after an image in a turn, in either direction, or once
   Codex announced a generated one, later lines of that turn
-  may reach 12 MiB, since the CLIs echo the image; longer ones fail the
-  attempt as `unavailable`. The image reaches the vendor unfiltered
-  and stays in the CLI's session transcript in the account's profile
-  directory; the
-  event log records only "Screen observed" or "Screen observation
-  failed". The same image also goes live, unfiltered and unstored, to the
-  devices that have the chat open
+  may reach 13 MiB, since the CLIs echo the image; longer ones fail the
+  attempt as `unavailable`, or, while Codex draws, only that picture as too
+  large. The image reaches the vendor unfiltered and stays in the CLI's
+  session transcript in the account's profile directory; the event log
+  records only "Screen observed" or "Screen observation failed". The same
+  image also goes live, unfiltered and unstored, to the devices that have the
+  chat open
   ([ADR 0086](adr/0086-continue-work-in-the-same-window-and-tab.md) item
   10, proposed); it is stored only if the AI then sends it with `/images`
   ([ADR 0157](adr/0157-show-a-screenshot-the-ai-just-took-in-the-chat.md),
@@ -191,9 +191,9 @@ the sign-in prompt is unverified until the
   does not show. A picture that the CLI reports as part of its answer appears
   in the chat at that place; screenshots, tool results, and echoes of your own
   images do not. With [`/images`](documents.md#agent-tool-images) the agent
-  shows pictures on purpose, also a screenshot it just took. Images you send
-  stay in the CLI's session
-  transcript. Not tried with a real CLI.
+  shows pictures on purpose, also a screenshot it just took or an image file
+  on a node. Images you send stay in the CLI's session transcript. Not tried
+  with a real CLI.
 - **Files in chat.** Text, code, CSV, `.xlsx` and PDF files of a message
   ([ADR 0318](adr/0318-files-in-chat.md), proposed) stand as text in a
   `<croffle-files>` block right before the words of the message, the same for
@@ -211,19 +211,8 @@ the sign-in prompt is unverified until the
   the ID under which [`/history`](documents.md#agent-tool-history) reads the
   rest. It also comes after a fallback, in a message that steers a running
   reply, and for every bot that answers. Not tried with a real CLI.
-- **Image generation.** Codex can create and edit images itself. This is on
-  in every turn of a chat or channel, whatever started it (proposed
-  [ADR 0335](adr/0335-same-tools-and-prompt-for-every-run-of-a-session.md) and
-  [ADR 0336](adr/0336-every-turn-has-the-same-abilities.md)),
-  and Codex is told
-  to use it only when you, or the prompt or brief of the turn, explicitly ask for
-  it. In Discord and Slack its pictures are posted with the answer. It stays off
-  for reviews and the helper model. It can edit only images already in the conversation, counts against
-  the account's own image limits, and Codex keeps a copy under
-  `generated_images/` in that account's profile directory. Claude Code has no
-  image generation. From either CLI one account's attempt takes at most 24
-  pictures and 32 MiB; a picture that is no PNG or JPEG or over 4 MiB is left
-  out and the reply goes on. Not tried with a real account.
+- **Image generation.** Every bot can make pictures, Claude bots too, through a
+  connected Codex account ([below](#image-generation)).
 
 ### Protocols
 
@@ -272,7 +261,9 @@ development container without credentials and are fixed in M7
   Codex offers dynamic tools only inside its code-mode `exec` tool, an
   isolated JavaScript dispatcher that calls `tools.croffle({action})`.
   On start and resume the thread config sets `web_search` to `live`
-  [where allowed](#provider-web-search) and `disabled` otherwise.
+  [where allowed](#provider-web-search) and `disabled` otherwise. The CLI's
+  image tool is on only in turns that [draw by themselves](#image-generation);
+  every other run gets `--disable image_generation`, on resume too.
   Sub-agents and model listing stay off; code mode, a clock, and a
   few message and wait tools remain, so
   this is a restricted configuration, not a hard sandbox. Every
@@ -415,6 +406,71 @@ There is no automatic switch between them.
   model and network. Live searches, reads and citations are unverified.
   See [privacy and network risks](security.md#provider-web-search).
 
+### Image generation
+
+Ask a bot in plain words for a picture, or for a change to one in the chat. The
+pictures come from OpenAI through a connected Codex account, whichever provider
+the bot itself runs on. No API key is needed
+([ADR 0358](adr/0358-images-from-nodes-and-every-bot.md), proposed; not tried
+with a real account).
+
+**Who makes them** is set per bot under Settings → Bots → the bot → General →
+**Image generation**:
+
+| Accounts for pictures | Which ones, in this order |
+| --- | --- |
+| **Automatic**, the default | The Codex accounts of the bot's model order, then every other Codex account, oldest first |
+| **Choose accounts** | Exactly the ones in your list. If you remove them all from croffle, the bot makes no pictures until you choose again |
+| **Off** | None |
+
+You choose accounts and not a model, because the Codex CLI fixes the image model
+(`gpt-image-2`), its quality and its size. The account needs a ChatGPT plan with
+image generation.
+
+- **The next account** is tried only when the one before is signed out, has used
+  up its image allowance or has no image tool, or when its run failed before
+  drawing began. It is not tried after a refusal, a timeout or a picture that is
+  too large. The step in the chat names each account passed over and why. An
+  account whose allowance is used up is skipped until the time OpenAI gives, or for
+  5 minutes. Signing it in again ends that.
+- **Two ways, one result.** If the answering account is the first in this order,
+  Codex draws with its own tool and sees the pictures of the conversation. Every
+  other turn uses [`/images`](documents.md#generate-a-picture): the engine starts
+  the drawing account's CLI for one short run that gets the prompt and up to 5
+  reference pictures, and nothing else of the chat. That run takes at most 10
+  minutes. A bot whose own tool failed may try this way once.
+- **In the chat** "Making a picture…" stands where the picture will be.
+- **Only when asked.** Bots are told to draw only when you, or the prompt, note or
+  brief of the turn, explicitly ask for it. Nobody is asked for an approval.
+- **It uses that account's allowance** and leaves a copy under `generated_images/`
+  in its profile directory. What goes to OpenAI is in
+  [security.md](security.md#generated-pictures).
+- **Limits.** A chat takes PNG and JPEG of at most 4 MiB. A larger picture, up to 9.5
+  MiB, is made smaller, and the step says so. One account's attempt at a reply takes at
+  most 24 pictures and 32 MiB from its CLI.
+- **In Discord and Slack** the picture is posted in the conversation, if the bot may
+  [upload chat images](channels.md#per-bot-tool-permissions) there. A webhook's turn and
+  a friend's room have no place for one. Where a picture is missing, the answer there
+  says so. Reviews and the helper model never draw.
+
+If no picture comes, the chat says why. The codes are those of the
+[event](#outcome-of-a-picture). When Codex drew with its own tool, a refusal reads as
+`failed`, because the CLI tells the reason only to its model:
+
+| Reason | What to do |
+| --- | --- |
+| `off` | Turn pictures on for this bot |
+| `no_account` | Connect a Codex account under **AI Accounts** |
+| `none_chosen` | The chosen accounts were removed: choose others, or Automatic |
+| `signed_out` | Sign the account in again |
+| `limited` | Wait until its allowance is back, or add another account to the list |
+| `unsupported` | The account has no image tool, as with a free plan. Use another |
+| `refused` | OpenAI or the model declined. Ask for something else |
+| `timed_out` | Try again, or ask for something simpler |
+| `too_large` | The picture did not fit into a chat even after it was made smaller. Try again |
+| `unfinished` | The reply ended before the picture was done. Ask again |
+| `failed` | Something else, such as no connection. Ask the bot what happened, or try again |
+
 ### Channel tools
 
 Posting to and reading from a linked Slack, Discord, or Telegram room is
@@ -488,8 +544,9 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
 - A reply ends with a failure when its CLI is silent for 2 minutes or
   one account's attempt runs longer than 1 hour; time spent waiting for
   an approval or for the answer to a [question](documents.md#agent-tool-ask),
-  or while Codex reports that it is generating an image, does
-  not count as silence. There is no size cap below 4 MiB
+  or while a [picture is being made](#image-generation), does
+  not count as silence. A picture the engine has made by another account takes
+  at most 10 minutes. There is no size cap below 4 MiB
   per reply; long replies are stored as several events.
 - **Several calls at once.** Calls the CLI sends together run at the same
   time when they cannot affect each other, such as reads or changes on
@@ -920,7 +977,7 @@ helper runs and compactions too
 | Column | Meaning |
 | --- | --- |
 | `started_at`, `ended_at` | When the run started and ended |
-| `kind` | `chat`, `group`, `guest`, `connected` (an app), `scheduled`, `automatic` (work and messages between bots, notices, ended background commands), `channel`, `people`, `capture`, `learning`, `dream`, `helper` or `compaction` |
+| `kind` | `chat`, `group`, `guest`, `connected` (an app), `scheduled`, `automatic` (work and messages between bots, notices, ended background commands), `channel`, `people`, `capture`, `learning`, `dream`, `helper`, `compaction` or `image` (a run that made a [picture](#image-generation) for another turn, with that turn's bot, chat and `turn_id`) |
 | `outcome` | `ok`, `failed` (also at the run's time limit), or `cancelled` for one stopped from outside |
 | `bot_id`, `session_id`, `turn_id`, `account_id` | Where it belongs; empty where it belongs to none, and `account_id` also once the account is removed. `turn_id` is the cursor of `ai_started` |
 | `provider`, `model`, `effort` | As chosen; for the CLI's default the model it named and no effort |
@@ -1412,12 +1469,14 @@ when you press Enter or leave it
    name. Up to six appear first based on recent and frequent chats;
    "Show more" reveals the rest (proposed
    [ADR 0168](adr/0168-settings-navigation.md)). Each bot has four tabs: "General"
-   ("Model order", "Asking" (step 7), and "Automatic learning" (step 8)),
+   ("Model order", "Image generation" ([who makes its
+   pictures](#image-generation)), "Asking" (step 7), and "Automatic
+   learning" (step 8)),
    "Access" (approvals and "Manage Croffle", step 6), "Channels" (what the
    bot may do on a Discord or Slack connection, step 6), and "Apps"
    (connected accounts, connected apps, and the app inbox). On a phone "Back
    to settings" returns to the page list. Searching Settings for "Model order",
-   "Approvals", "Asking", or "Automatic learning" opens the
+   "Image generation", "Approvals", "Asking", or "Automatic learning" opens the
    open chat's bot (else the first) at that section, on its tab. "Model
    order" applies to that bot only and is tried top to bottom
    ([ADR 0034](adr/0034-ordered-account-and-model-steps.md) and
@@ -1579,7 +1638,8 @@ when you press Enter or leave it
    every bot that names it is dropped (the other steps keep their order
    and settings), and a bot whose list becomes empty gets the "Choose an
    account" card above (it cannot answer until you choose one) rather
-   than silently using every other account. Removal is refused
+   than silently using every other account. The account also leaves the
+   lists of [accounts for pictures](#image-generation). Removal is refused
    while the account is in use (a
    reply, check, or sign-in); try again once it is idle. If the directory
    cannot be deleted, the row stays so the files are not orphaned.
@@ -1887,13 +1947,14 @@ croffle tool calls interleave with these:
 | --- | --- | --- |
 | `ai_boundary` | the decimal UTF-16 length of the reply before the call | right before a call runs, after the text released so far is stored, when the reply has grown since the turn's last boundary |
 | `ai_tool` | the exact command; for `/run` only `/shell <op>`, with `tests`, `build`, `lint`, `status`, `diff`, `search`, `list`, or `command` ([0088](adr/0088-shell-commands-kept-out-of-the-shared-log.md), proposed), and where known its [purpose and programs](#purpose-of-a-command) ([0285](adr/0285-purpose-and-programs-of-shell-commands.md), proposed); for JSON tools such as `/mcp`, `/memory`, and `/browser` only the operation, for these three and `/doc context` with a few [safe details](#details-in-a-tool-label) | any command in the default auto mode, or in manual mode one the classifier does not mark risky |
+| `ai_tool` | `/images generate` | a [picture](#image-generation) is being made, by `/images` or by Codex itself; the app shows it as running until its outcome |
 | `approval_requested` | the exact command | a risky command in manual mode; waits for a device |
 | `approval_approved`, `approval_denied` | | the decision; `approval_denied` with `expired` when the turn ended first |
 | `ask_requested` | the request's ID, 32 lowercase hex characters | the bot asks the user with `/ask` and waits ([0116](adr/0116-the-ai-asks-the-user-with-ask.md), proposed); the question itself is read with `GET /api/asking` |
 | `ask_resolved` | JSON `{"request_id","status","title","summary"}`; `status` is `answered`, `cancelled`, `expired`, or `interrupted`, `summary` is empty unless answered and never holds a file's content | the question closed, once for each `ask_requested`; `/ask` writes no `ai_tool`, `result`, or `error` |
 | `result` | the node's output; for a `/run` logged as `/shell <op>` only `Command succeeded`, `Command failed`, or `Command finished` (no recognized exit status); for a `/computer` input to a window only `Window input done` or `error: action failed` ([0086](adr/0086-continue-work-in-the-same-window-and-tab.md), proposed); for JSON tools a fixed text such as `ok`, or `MCP tool failed` when an MCP tool reports a failure of its own | the command ran |
 | `ai_screen` | `<ai_started cursor>:<node id>`, both decimal; for the default browser `<ai_started cursor>:browser`, for one on a node `<ai_started cursor>:<node id>:browser` | right after the task of a `/computer` input or screen observation, or of a `/browser` action, was written to that node's link or to the browser service, before its `result` or `error` ([0071](adr/0071-nodes-in-settings-and-a-floating-screen.md) and, for the browser, [0082](adr/0082-one-screen-for-computer-and-browser.md), both proposed) |
-| `error` | a fault code | the command failed |
+| `error` | a fault code; for `/images` also JSON, [below](#outcome-of-a-picture) | the command failed |
 
 Calls of one turn may run at the same time, so their outcomes can come in
 any order, and a `result` or `error` need not follow its own `ai_tool`
@@ -1905,6 +1966,24 @@ whose step is not loaded shows nothing until that step is.
 
 `/job` calls are logged as `/job start`, `/job list`, `/job read` or
 `/job stop`, then `ok` or a fault code.
+
+<a id="outcome-of-a-picture"></a>The outcome of `/images generate` is JSON
+([0358](adr/0358-images-from-nodes-and-every-bot.md), proposed), with accounts by
+their ID:
+
+- `result` `{"account":3,"reduced":true,"passed":[{"account":1,"why":"limited"}]}`,
+  stored together with the `assistant_images` event of the picture, which only an answer
+  outside the app does not have. `reduced` is there only when the picture was made
+  smaller, `passed` only when accounts were passed over.
+- `error` `{"why":"refused","account":3}`, also with `passed`. `why` is one of the
+  [reasons](#image-generation), and `account` is missing when none was tried.
+
+`/images send` with a file from a node that cannot be shown ends with `error`
+`{"why":"…"}`: `format` (no PNG or JPEG), `too_large`, `broken`, `no_file` or
+`node_offline`. Any other failure of either is a plain fault code, for example when a
+reference of a picture cannot be used. The prompt, the path, an address and what the
+provider said are in none of them. If a reference needed an approval, its `result` `ok`
+comes first, and `/images generate` follows as a step of its own.
 
 `ai_screen` names the node the call went to, also when the command named
 none, except for the default browser, which has no node; its `bot_id` is

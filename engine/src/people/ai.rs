@@ -436,10 +436,20 @@ fn checked(text: &str) -> Result<(), Fault> {
     check_text(text, MAX_TEXT).map_err(|_| Fault::Unavailable)
 }
 
-fn parse(raw: &str) -> Result<Answer, Fault> {
+/// The answer of a turn that wrote `raw`. A reply without room for what it says
+/// of a picture that is `lost` goes without that.
+fn parse((raw, lost): &turn::Said) -> Result<Answer, Fault> {
     let (text, offer) = match decode(raw)? {
-        Choice::Reply { text } => {
+        Choice::Reply { mut text } => {
             checked(&text)?;
+            if let Some(loss) = lost {
+                let korean = text.chars().any(|c| matches!(c, '가'..='힣'));
+                let note = loss.note(korean);
+                if text.len() + 2 + note.len() <= MAX_TEXT {
+                    text.push_str("\n\n");
+                    text.push_str(note);
+                }
+            }
             (text, None)
         }
         Choice::Decline { language } => (language.phrases().1.to_owned(), None),
@@ -507,15 +517,37 @@ pub(super) async fn delegate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::tools::Loss;
+
+    fn said(raw: &str) -> Result<Answer, Fault> {
+        parse(&(raw.to_owned(), None))
+    }
+
+    #[test]
+    fn a_reply_tells_of_a_picture_that_is_not_there() {
+        let lost = |raw: &str| {
+            let answer = parse(&(raw.to_owned(), Some(Loss::Nowhere))).expect("answer");
+            answer.text
+        };
+        let text = lost(r#"{"kind":"reply","text":"다 그렸어요."}"#);
+        let note = Loss::Nowhere.note(true);
+        assert_eq!(text, format!("다 그렸어요.\n\n{note}"));
+        // Nothing is added to words that give nothing away.
+        let text = lost(r#"{"kind":"decline","language":"en"}"#);
+        assert_eq!(text, DECLINE);
+        let whole = "a".repeat(MAX_TEXT);
+        let raw = json!({"kind": "reply", "text": whole}).to_string();
+        assert_eq!(lost(&raw), whole);
+    }
 
     #[test]
     fn a_private_proposal_never_supplies_the_public_words() {
         let answer =
-            parse(r#"{"kind":"offer","language":"ko","draft":"A private fact"}"#).expect("offer");
+            said(r#"{"kind":"offer","language":"ko","draft":"A private fact"}"#).expect("offer");
         assert_eq!(answer.text, "대신 물어볼까요?");
         let proposal = answer.offer.expect("available for review");
         assert_eq!(proposal.draft, "A private fact");
-        let answer = parse(r#"{"kind":"decline","language":"ko"}"#).expect("decline");
+        let answer = said(r#"{"kind":"decline","language":"ko"}"#).expect("decline");
         assert!(answer.offer.is_none());
     }
 
@@ -531,7 +563,7 @@ mod tests {
             r#"{"kind":"reply","text":"\u0020"}"#,
             r#"{"kind":"offer","language":"en","draft":"\u0042earer fake123456789012"}"#,
         ] {
-            assert!(parse(raw).is_err());
+            assert!(said(raw).is_err());
         }
         assert!(wording(r#"["private"]"#).is_err());
         assert!(wording(r#"{"text":"\u0042earer fake123456789012"}"#).is_err());

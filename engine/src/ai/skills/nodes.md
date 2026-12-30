@@ -59,8 +59,8 @@ killed.
 
 - Never move a larger file in pieces with `/run`, `/read`, or `/write`, as text
   or base64, and never call actions in a loop without a small fixed number of
-  calls. Say that it is too large instead. A screenshot needs none of this: show
-  it with `/images` (guide `images`).
+  calls. Say that it is too large instead. A picture needs none of this: show a
+  PNG or JPEG file of a node, or a screenshot, with `/images` (guide `images`).
 - Do only what the request needs. Look before you change, and never delete,
   send data out, use elevated privileges, or touch credentials unless the user
   asked for exactly that.

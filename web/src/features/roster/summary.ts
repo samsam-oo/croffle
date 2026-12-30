@@ -211,7 +211,9 @@ function stateOf(items: readonly Item[]): ChatState {
     return busyStates[activity];
   }
   // A notice from another chat changes nothing about how this one stands.
-  const last = items.findLast((item) => item.type !== "notice");
+  const last = items.findLast(
+    (item) => item.type !== "notice" && item.type !== "picture",
+  );
   const outcome =
     last?.type === "outcome"
       ? last

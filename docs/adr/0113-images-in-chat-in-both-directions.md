@@ -4,6 +4,10 @@
 - Amended in part by [0336](0336-every-turn-has-the-same-abilities.md)
   (proposed): Codex's image generation and `/images` also in channels and chats
   of connected apps.
+- Amended in part by [0358](0358-images-from-nodes-and-every-bot.md)
+  (proposed): items 8 and 10, pictures made by every bot through the Codex
+  accounts chosen for it, Codex's own tool only where the answering account is
+  the first of them, and `/images` with image files from a node.
 - Date: 2026-12-22
 - Deciders: project owner
 - Note: on 2026-12-22 the owner asked (summarized from Korean) to be able

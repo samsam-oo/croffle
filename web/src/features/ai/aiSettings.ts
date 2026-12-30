@@ -13,6 +13,7 @@ import { APPROVALS, type ApprovalPolicy } from "./approvalPolicy";
 import { ASKING, type AskingMode } from "./askingMode";
 import { BotAutosave } from "./botAutosave";
 import { HelperAutosave } from "./helperModel";
+import { IMAGES, type ImagePolicy } from "./imagePolicy";
 import { LEARNING, type LearningPolicy } from "./learningPolicy";
 import { type KeptModels, forgetModels } from "./models";
 import { PERMISSIONS, type PermissionPolicy } from "./permissionPolicy";
@@ -32,6 +33,7 @@ export class AiSettings {
   readonly permissions: PolicyAutosave<PermissionPolicy>;
   readonly asking: PolicyAutosave<AskingMode>;
   readonly learning: PolicyAutosave<LearningPolicy>;
+  readonly images: PolicyAutosave<ImagePolicy>;
   readonly helper: HelperAutosave;
   /** The models its pages last showed, for `useModels`. */
   readonly models: KeptModels = new Map();
@@ -49,6 +51,7 @@ export class AiSettings {
     this.permissions = new PolicyAutosave(engineKey, PERMISSIONS);
     this.asking = new PolicyAutosave(engineKey, ASKING);
     this.learning = new PolicyAutosave(engineKey, LEARNING);
+    this.images = new PolicyAutosave(engineKey, IMAGES);
     this.helper = new HelperAutosave(engineKey);
   }
 

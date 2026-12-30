@@ -19,14 +19,14 @@ import {
   request,
   type Json,
 } from "../connection/http";
+import type { PlainKey } from "../../i18n";
+import { same } from "../chat/kept";
 import { errorCode } from "./names";
 
-/**
- * One word, or a flat object of plain values with the same fields for every
- * bot.
- */
+/** One word, or a flat object of plain values and lists of IDs. */
 export type Policy =
-  string | Readonly<Record<string, string | number | boolean>>;
+  | string
+  | Readonly<Record<string, string | number | boolean | readonly number[]>>;
 
 /** Where one kind of policy is read and written. */
 export interface PolicyRoute<T extends Policy> {
@@ -80,16 +80,9 @@ export async function savePolicy<T extends Policy>(
   );
 }
 
-function samePolicy(a: Policy, b: Policy): boolean {
-  if (typeof a === "string" || typeof b === "string") {
-    return a === b;
-  }
-  return Object.keys(a).every((name) => a[name] === b[name]);
-}
-
 /** `policy`, or null when it is what `base` already holds. */
 function prune<T extends Policy>(policy: T | null, base: T): T | null {
-  return policy === null || samePolicy(policy, base) ? null : policy;
+  return policy === null || same(policy, base) ? null : policy;
 }
 
 export type SaveState =
@@ -98,7 +91,7 @@ export type SaveState =
   | { readonly kind: "saved" }
   /** Another device's change replaced unsaved local work. */
   | { readonly kind: "replaced" }
-  | { readonly kind: "failed"; readonly message: string };
+  | { readonly kind: "failed"; readonly message: PlainKey };
 
 export interface PolicyEdit<T extends Policy> {
   /** The policy changed here that the engine has not confirmed, or null. */
@@ -135,14 +128,14 @@ export function shownPolicy<T extends Policy>(
   return edit?.dirty ?? edit?.sending ?? snapshot.stored?.get(botId) ?? null;
 }
 
-function message(error: unknown): string {
+function message(error: unknown): PlainKey {
   switch (errorCode(error)) {
     case "invalid":
-      return "Not saved: the engine refused this choice.";
+      return "ai.policy.refused";
     case "limited":
-      return "Not saved: too many changes. Retry in a moment.";
+      return "ai.policy.limited";
     default:
-      return "Not saved: the engine is unreachable.";
+      return "ai.policy.unreachable";
   }
 }
 
@@ -220,7 +213,7 @@ export class PolicyAutosave<T extends Policy> {
         edits.set(botId, edit);
         continue;
       }
-      const remote = !samePolicy(now, before);
+      const remote = !same(now, before);
       const local = prune(edit.dirty, now);
       edits.set(botId, {
         dirty: remote ? null : local,

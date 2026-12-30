@@ -1,4 +1,6 @@
+import { t } from "../../i18n";
 import { isManageOp, manageText } from "./manage";
+import { ofImages, pictureEnd, pictureReason } from "./pictures";
 import {
   errorMessage,
   parseCall,
@@ -19,6 +21,8 @@ export interface Phrase {
   readonly base: string;
   /** "Tests failed": when it ran and failed; else "Couldn't …" says it. */
   readonly failed?: string;
+  /** The whole "Couldn't …", where the base alone does not make it. */
+  readonly refused?: string;
 }
 
 /** What a tool call is, parsed from its `ai_tool` text for display only. */
@@ -453,9 +457,6 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
   room: {
     call: phrase("Bringing in others", "Brought in others", "Bring in others"),
   },
-  images: {
-    send: phrase("Sending images", "Sent images", "Send images"),
-  },
   files: {
     list: phrase("Looking up files", "Looked up files", "Look up files"),
     read: phrase("Reading a file", "Read a file", "Read a file"),
@@ -605,12 +606,36 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
 
 const UNKNOWN = phrase("Running action", "Ran action", "Run action");
 
+/** A step of `/images`. */
+function pictured(op: string): Phrase | undefined {
+  switch (op) {
+    case "send":
+      return {
+        doing: t("chat.picture.send.doing"),
+        done: t("chat.picture.send.done"),
+        base: t("chat.picture.send"),
+        refused: t("chat.picture.send.failed"),
+      };
+    case "generate":
+      return {
+        doing: t("chat.picture.make.doing"),
+        done: t("chat.picture.make.done"),
+        base: t("chat.picture.make"),
+        refused: t("chat.picture.failed"),
+      };
+    default:
+      return undefined;
+  }
+}
+
 /** A `/manage` request that ran without an approval. */
 function managed(op: string): Phrase | undefined {
   if (!isManageOp(op)) {
     return undefined;
   }
-  return manageText(op, null).label.startsWith("Read ")
+  // The one read whose label is not in English everywhere.
+  return op === "image_accounts" ||
+    manageText(op, null).label.startsWith("Read ")
     ? phrase(
         "Checking Croffle settings",
         "Checked Croffle settings",
@@ -701,7 +726,9 @@ export function toolKind(text: string): ToolKind {
       ? known[op]
       : family === "manage"
         ? managed(op)
-        : undefined;
+        : family === "images"
+          ? pictured(op)
+          : undefined;
   const agent = named !== undefined;
   return {
     ...plain,
@@ -813,8 +840,15 @@ export function shellErrorMessage(code: string): string {
   return Object.hasOwn(FAULTS, code) ? errorMessage(code) : "";
 }
 
-/** Why an agent operation failed, from its fault code; unknown codes stay visible. */
-export function agentErrorMessage(code: string): string {
+/**
+ * Why an agent operation, `action` as logged or approved, failed, from its
+ * fault code; unknown codes stay visible.
+ */
+export function agentErrorMessage(code: string, action = ""): string {
+  if (ofImages(action)) {
+    const { why } = pictureEnd({ kind: "error", text: code });
+    return pictureReason(why ?? "");
+  }
   switch (code) {
     case "invalid":
       return "Rejected as invalid.";
@@ -835,5 +869,8 @@ export function agentErrorMessage(code: string): string {
 
 /** "Couldn't check time". */
 export function failed(phrase: Phrase): string {
-  return `Couldn't ${phrase.base.charAt(0).toLowerCase()}${phrase.base.slice(1)}`;
+  return (
+    phrase.refused ??
+    `Couldn't ${phrase.base.charAt(0).toLowerCase()}${phrase.base.slice(1)}`
+  );
 }

@@ -3,6 +3,7 @@
  * reading its JSON. Whatever these words leave out is named, so no setting
  * goes unnoticed; the exact request is there beside them.
  */
+import { t } from "../../i18n";
 import { APPROVAL_LABELS } from "../ai/approvalPolicy";
 import type { Engine } from "../connection";
 import type { Json } from "../connection/http";
@@ -21,6 +22,7 @@ import { scopeLabels } from "../settings/connect";
 import { commandText } from "../settings/mcp";
 import { deviceName } from "../shell/DevicesList";
 import type { ManageRequest } from "./manage";
+import { pictureAccount } from "./pictures";
 
 export interface Summary {
   readonly rows: readonly (readonly [name: string, value: string])[];
@@ -447,7 +449,11 @@ export function manageSummary(
     devices,
     deviceId,
     tree,
-  }: Pick<Engine, "bots" | "nodes" | "devices" | "deviceId" | "tree">,
+    accounts = new Map(),
+  }: Pick<Engine, "bots" | "nodes" | "devices" | "deviceId" | "tree"> & {
+    /** What each AI account is called, by its ID, where that is known. */
+    readonly accounts?: ReadonlyMap<number, string>;
+  },
 ): Summary {
   const labels = botLabels(bots);
   const botOf = (value: Json | undefined) =>
@@ -569,6 +575,22 @@ export function manageSummary(
           ]);
         }
         break;
+      case "images": {
+        const { mode, accounts: chosen } = fieldsOf(value) ?? {};
+        rows.push([
+          t("chat.manage.pictures"),
+          mode === "auto"
+            ? t("chat.manage.pictures.auto")
+            : mode === "off"
+              ? t("chat.manage.pictures.off")
+              : itemsOf(chosen).length > 0
+                ? itemsOf(chosen)
+                    .map((account) => pictureAccount(Number(account), accounts))
+                    .join(t("chat.manage.pictures.then"))
+                : "See the exact request",
+        ]);
+        break;
+      }
       case "steps":
         rows.push([
           "Models",

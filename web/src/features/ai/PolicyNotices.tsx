@@ -1,3 +1,4 @@
+import { t, type PlainKey } from "../../i18n";
 import { Button, SettingsGroup, SettingsRow } from "../../ui";
 import type { Policy, SaveState } from "./policyAutosave";
 import type { PolicySettings } from "./usePolicies";
@@ -12,12 +13,12 @@ export interface PolicyTexts {
   readonly missing: string;
 }
 
-const STATUS: Readonly<Record<SaveState["kind"], string>> = {
-  idle: "",
-  saving: "Saving…",
-  saved: "Saved.",
-  replaced: "Changed on another device.",
-  failed: "",
+const STATUS: Readonly<Record<SaveState["kind"], PlainKey | null>> = {
+  idle: null,
+  saving: "ai.policy.saving",
+  saved: "ai.policy.saved",
+  replaced: "ai.policy.replaced",
+  failed: null,
 };
 
 /** The outcome of the bot's newest change, announced as it changes. */
@@ -28,10 +29,11 @@ export function PolicyStatus<T extends Policy>({
   readonly settings: PolicySettings<T>;
   readonly botId: number;
 }) {
-  const state = settings.snapshot.edits.get(botId)?.state.kind ?? "idle";
+  const status =
+    STATUS[settings.snapshot.edits.get(botId)?.state.kind ?? "idle"];
   return (
     <span role="status" className="text-sm text-muted-foreground">
-      {STATUS[state]}
+      {status === null ? "" : t(status)}
     </span>
   );
 }
@@ -55,10 +57,10 @@ export function PolicyNotices<T extends Policy>({
     <Button
       size="sm"
       variant="secondary"
-      aria-label={`Retry loading ${texts.name}`}
+      aria-label={t("ai.policy.retryLoading", { name: texts.name })}
       onClick={store.load}
     >
-      Retry
+      {t("ai.policy.retry")}
     </Button>
   );
   if (snapshot.stored === null) {
@@ -69,7 +71,7 @@ export function PolicyNotices<T extends Policy>({
             unloadable ? (
               <span role="alert">{texts.unavailable}</span>
             ) : (
-              "Loading…"
+              t("common.loading")
             )
           }
           control={unloadable ? loadRetry : null}
@@ -91,17 +93,17 @@ export function PolicyNotices<T extends Policy>({
           ) : null}
           {failed === null ? null : (
             <SettingsRow
-              label={<span role="alert">{failed}</span>}
+              label={<span role="alert">{t(failed)}</span>}
               control={
                 <Button
                   size="sm"
                   variant="secondary"
-                  aria-label={`Retry saving ${texts.name}`}
+                  aria-label={t("ai.policy.retrySaving", { name: texts.name })}
                   onClick={() => {
                     store.retry(botId);
                   }}
                 >
-                  Retry
+                  {t("ai.policy.retry")}
                 </Button>
               }
             />

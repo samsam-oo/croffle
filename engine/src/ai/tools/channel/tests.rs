@@ -249,6 +249,7 @@ impl Engine {
         Call(tokio::spawn(async move {
             let context = Context {
                 pool: &state.pool,
+                ai: &state.ai,
                 events: &state.events,
                 nodes: &state.nodes,
                 channels: &state.channels,

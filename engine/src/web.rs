@@ -530,6 +530,7 @@ fn is_settings_item(section: &str, item: &str) -> bool {
                     view,
                     None | Some(
                         "model-order"
+                            | "images"
                             | "approvals"
                             | "permissions"
                             | "asking"
@@ -973,6 +974,7 @@ mod tests {
             format!("integrations/app_{HEX}/access"),
             format!("integrations/app_{HEX}/edit"),
             "bot-settings/2/model-order".to_owned(),
+            "bot-settings/2/images".to_owned(),
             "bot-settings/2/approvals".to_owned(),
             "bot-settings/2/permissions".to_owned(),
             "bot-settings/2/asking".to_owned(),

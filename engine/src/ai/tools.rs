@@ -93,13 +93,17 @@
 //!   not wait either with MCP setup on Auto. `/manage <op>` and `ok` or a
 //!   fault code are logged, with what a change without an approval changed.
 //! - `/images` with a JSON object of 1 to 6 pictures, the turn's last
-//!   screenshot among them if it names that, and a caption, shown to
+//!   screenshot among them if it names that, or files on a node, and a
+//!   caption, shown to
 //!   the user in the chat (see [`images`]). It is logged as `/images send`,
 //!   and only its success adds the `assistant_images` event with the caption
 //!   and the number of pictures. Where the bot's policy sets commands to
-//!   [`ApprovalMode::Manual`], one that needs a download instead shows the
-//!   host of each picture and the caption for approval. No event holds a URL
-//!   or image data.
+//!   [`ApprovalMode::Manual`], one that needs a download, or a file whose
+//!   `/read` would wait, instead shows the
+//!   host or file of each picture and the caption for approval. No event holds
+//!   a URL or image data. With `"op":"generate"` a picture is made by an account
+//!   chosen for the bot; it is logged as `/images generate`, and its outcome
+//!   names that account or the reason there is none.
 //! - `/secrets` for live 1Password and Dashlane metadata, direct fills and
 //!   same-origin submissions in the default browser, typing a saved field
 //!   into a node's desktop, and reading a saved item's fields that are no
@@ -259,6 +263,7 @@ use tokio::sync::watch;
 use tokio::time::{self, MissedTickBehavior};
 
 use crate::Fault;
+use crate::ai::Ai;
 use crate::auth::{Auth, Kind};
 use crate::channels::Channels;
 use crate::config::ApprovalMode;
@@ -300,7 +305,7 @@ pub(crate) use channel::{PlatformDestination, platform_action, post_drawn};
 
 pub use browser::{BROWSE_FAILED, BROWSED};
 pub use focus::Focus;
-pub(crate) use images::post as post_images;
+pub(crate) use images::{Drawing, Loss, post as post_images};
 pub use room::Calls;
 pub use shell::{COMMAND_FAILED, COMMAND_FINISHED, COMMAND_SUCCEEDED};
 pub(crate) use streak::stop_from_env as repeat_stop;
@@ -352,6 +357,8 @@ const DOC_OPS: [&str; 7] = [
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
     pub pool: &'a PgPool,
+    /// Makes the pictures `/images` is asked to generate.
+    pub ai: &'a Ai,
     pub events: &'a Events,
     pub nodes: &'a Hub,
     pub channels: &'a Channels,
@@ -444,7 +451,10 @@ pub async fn execute(
         return asking::execute(context, body).await.map(Into::into);
     }
     if let Some(body) = images::split(action) {
-        return images::execute(context, focus, body).await.map(Into::into);
+        // It may hold a whole run of another AI.
+        return Box::pin(images::execute(context, focus, body))
+            .await
+            .map(Into::into);
     }
     if action.trim().is_empty() || action.len() > MAX_CHAT_TEXT_BYTES || action.contains('\0') {
         return Err(Fault::Invalid);
@@ -1661,6 +1671,17 @@ pub(super) async fn record(
         ),
         Err(fault) => ("error", fault.code()),
     };
+    ended(context, device, approval, kind, text).await
+}
+
+/// [`record`] for an outcome whose event `kind` and `text` are given.
+async fn ended(
+    context: &Context<'_>,
+    device: i64,
+    approval: i64,
+    kind: &str,
+    text: &str,
+) -> Result<(), Fault> {
     active(context, device).await?;
     context
         .events

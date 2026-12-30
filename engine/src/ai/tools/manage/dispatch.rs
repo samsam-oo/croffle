@@ -95,7 +95,7 @@ const MAX_LABEL: usize = 4096;
 /// The fields whose text the event log keeps: names the app shows and choices
 /// from a list. Any other text is left out, such as an address, a program,
 /// a message, directions, or who a person is.
-const LOGGED: [&str; 21] = [
+const LOGGED: [&str; 22] = [
     "op",
     "action",
     "kind",
@@ -107,6 +107,7 @@ const LOGGED: [&str; 21] = [
     "provider",
     "model",
     "effort",
+    "mode",
     "app",
     "scopes",
     "dream_zone",
@@ -126,6 +127,7 @@ enum Op {
     Devices,
     Chats,
     Ai,
+    ImageAccounts,
     Helper,
     Approvals,
     Learning,
@@ -151,6 +153,7 @@ enum Op {
     Models,
     Login,
     SetAi,
+    SetImageAccounts,
     SetHelper,
     SetApprovals,
     SetLearning,
@@ -169,6 +172,7 @@ const OPS: &[(&str, Op)] = &[
     ("devices", Op::Devices),
     ("chats", Op::Chats),
     ("ai", Op::Ai),
+    ("image_accounts", Op::ImageAccounts),
     ("helper", Op::Helper),
     ("approvals", Op::Approvals),
     ("learning", Op::Learning),
@@ -194,6 +198,7 @@ const OPS: &[(&str, Op)] = &[
     ("models", Op::Models),
     ("login", Op::Login),
     ("set_ai", Op::SetAi),
+    ("set_image_accounts", Op::SetImageAccounts),
     ("set_helper", Op::SetHelper),
     ("set_approvals", Op::SetApprovals),
     ("set_learning", Op::SetLearning),
@@ -216,6 +221,7 @@ impl Op {
                 | Self::Devices
                 | Self::Chats
                 | Self::Ai
+                | Self::ImageAccounts
                 | Self::Helper
                 | Self::Approvals
                 | Self::Learning
@@ -591,6 +597,7 @@ impl Plan {
                 | Op::Devices
                 | Op::Chats
                 | Op::Ai
+                | Op::ImageAccounts
                 | Op::Helper
                 | Op::Approvals
                 | Op::Learning
@@ -624,6 +631,7 @@ impl Plan {
                 | Op::RemoveAccount
                 | Op::Login
                 | Op::SetAi
+                | Op::SetImageAccounts
                 | Op::SetHelper
                 | Op::SetApprovals
                 | Op::SetLearning
@@ -686,6 +694,7 @@ impl Plan {
                 Ok(tree)
             }
             Op::Ai => value(data::listing(pool).await?),
+            Op::ImageAccounts => value(data::every_images(pool).await?),
             Op::Helper => value(data::helper(pool).await?),
             Op::Approvals => value(data::every_approvals(state).await?),
             Op::Learning => value(data::every_learning(pool).await?),
@@ -912,6 +921,7 @@ impl Plan {
             Op::RemoveAccount => data::remove(state, request).await,
             Op::Login => login::handle(state, request).await,
             Op::SetAi => data::settings(state, request).await,
+            Op::SetImageAccounts => data::set_images(state, request).await,
             Op::SetHelper => data::set_helper(state, request).await,
             Op::SetApprovals => data::set_approvals(state, request).await,
             Op::SetLearning => data::set_learning(state, request).await,
@@ -931,6 +941,7 @@ impl Plan {
             | Op::Devices
             | Op::Chats
             | Op::Ai
+            | Op::ImageAccounts
             | Op::Helper
             | Op::Approvals
             | Op::Learning

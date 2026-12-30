@@ -754,11 +754,20 @@ struct Answer {
     data: Vec<u8>,
 }
 
-/// Only bot previews expose the distinction between these file failures.
+/// Why a node file was not read. Only bot previews and pictures from a node
+/// ([`Hub::bot_file`]) tell these apart.
 #[derive(Debug, PartialEq, Eq)]
-enum FileError {
+pub(crate) enum FileError {
     Fault(Fault),
     TooLarge,
+    /// Nothing is there, or something that is no file.
+    Missing,
+    /// No path a node takes: absolute, with `..`, or otherwise malformed.
+    BadPath,
+    /// The node keeps the file from bots or cannot open it itself.
+    Closed,
+    /// The node is not linked, or offers no files.
+    Offline,
     InvalidDatabase,
     Expired,
 }
@@ -770,10 +779,16 @@ impl From<Fault> for FileError {
 }
 
 impl FileError {
-    fn fault(self) -> Fault {
+    pub(crate) fn fault(self) -> Fault {
         match self {
             Self::Fault(fault) => fault,
-            Self::TooLarge | Self::InvalidDatabase | Self::Expired => Fault::Unavailable,
+            Self::TooLarge
+            | Self::Missing
+            | Self::BadPath
+            | Self::Closed
+            | Self::Offline
+            | Self::InvalidDatabase
+            | Self::Expired => Fault::Unavailable,
         }
     }
 }
@@ -804,6 +819,17 @@ impl Answer {
                 | "bot import manifest exceeds 512 KiB"
                 | "bot import exceeds 16384 directory entries"
                 | "bot import exceeds 4096 files" => FileError::TooLarge,
+                "not found" | "not a directory" | "not a regular file" => FileError::Missing,
+                "invalid path"
+                | "absolute paths are not allowed"
+                | "parent directory references are not allowed" => FileError::BadPath,
+                "permission denied"
+                | "symlinks are not allowed"
+                | "files with several hard links are not allowed"
+                | "files scope is not granted on this node" => FileError::Closed,
+                text if text.starts_with("hidden files, settings, keys, and programs") => {
+                    FileError::Closed
+                }
                 _ => Fault::Unavailable.into(),
             });
         }
@@ -1047,28 +1073,42 @@ impl Hub {
         permitted(db, node, scope, Some(bot)).await
     }
 
-    /// Reads raw bytes from a node root in bounded chunks. The node must
-    /// remain active, approved for `FILES`, and connected for the full read.
-    pub(crate) async fn channel_file(
+    /// The bytes of the file at `path` on `node`, for `bot` and `device`, in
+    /// bounded chunks; `TooLarge` past `limit` bytes, which are never read. The
+    /// path is one that `/read` takes. The device must stay active, and the node
+    /// open to the bot with [`FILES`] and connected, for the full read.
+    pub(crate) async fn bot_file(
         &self,
         pool: &PgPool,
-        device: i64,
+        (device, bot): (i64, i64),
         node: i64,
         path: &str,
-    ) -> Result<Vec<u8>, Fault> {
-        Auth::new(pool.clone()).check(device, Kind::Device).await?;
-        let conn = self.file_link(pool, node).await?;
-        let bytes = self
-            .file_chunks(node, conn, FileSource::Path(path), 10 * 1024 * 1024)
-            .await
-            .map_err(FileError::fault)?;
-        self.allowed(pool, node, FILES).await?;
-        self.current(node, conn, FILES)?;
+        limit: usize,
+    ) -> Result<Vec<u8>, FileError> {
+        let auth = Auth::new(pool.clone());
+        auth.check(device, Kind::Device).await?;
+        self.allowed_for(pool, node, FILES, bot).await?;
+        let conn = self.file_conn(node).map_err(|_| FileError::Offline)?;
+        let source = FileSource::Path(path);
+        let read = self.file_chunks(node, conn, source, limit).await;
+        self.current(node, conn, FILES)
+            .map_err(|_| FileError::Offline)?;
+        let bytes = read?;
+        auth.check(device, Kind::Device).await?;
+        self.allowed_for(pool, node, FILES, bot).await?;
+        // The link may have gone while the grant was read.
+        self.current(node, conn, FILES)
+            .map_err(|_| FileError::Offline)?;
         Ok(bytes)
     }
 
     async fn file_link(&self, pool: &PgPool, node: i64) -> Result<u64, Fault> {
         self.allowed(pool, node, FILES).await?;
+        self.file_conn(node)
+    }
+
+    /// The link of `node` that may take file tasks now.
+    fn file_conn(&self, node: i64) -> Result<u64, Fault> {
         self.table()
             .links
             .get(&node)
@@ -1118,7 +1158,13 @@ impl Hub {
                 .send_on(node, Some(conn), FILES, "tools/call", Some(params))
                 .await?;
             let (_, chunk, size) = sent.answer(TASK_TIMEOUT).await?.file()?;
-            if size > limit as u64 || file_size.is_some_and(|previous| previous != size) {
+            if size > limit as u64 {
+                return Err(match source {
+                    FileSource::Path(_) => FileError::TooLarge,
+                    FileSource::BotImport { .. } => Fault::Invalid.into(),
+                });
+            }
+            if file_size.is_some_and(|previous| previous != size) {
                 return Err(Fault::Invalid.into());
             }
             file_size = Some(size);

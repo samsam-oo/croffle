@@ -54,8 +54,9 @@
 //!   approval;
 //! - `ai_tool` and `result` or `error` together for each provider-reported
 //!   web operation, with the same reply boundaries and tool budget;
-//! - `assistant_images` for images the provider itself answers with, as
-//!   [Images](#images) describes;
+//! - `assistant_images` for images the provider itself answers with, and
+//!   `ai_tool` `/images generate` with its outcome for each one a Codex turn
+//!   makes with its own tool, as [Images](#images) describes;
 //! - `ai_steered` once the adapter took a queued message into the running
 //!   turn (see [Queued messages](#queued-messages)), after the reply text
 //!   before it is flushed as before a tool call: `<user cursor>:<offset>`,
@@ -158,6 +159,13 @@
 //! stores the images. They are no ending: `assistant` still follows, empty
 //! when the reply is images alone. None are stored once the turn was cancelled
 //! or its device revoked.
+//!
+//! An image that Codex makes with its own tool is a step of the turn in the
+//! same order, with the events of `/images` `generate` ([`tools::Drawing`]):
+//! `ai_tool` `/images generate` once it begins, after the reply text before it,
+//! then `error` with the reason, or `result` with the account that made it and,
+//! in the same transaction, its `assistant_images`. Both outcomes name the
+//! first by `call_id`. A turn that ends before leaves it without an outcome.
 //!
 //! # Files
 //!
@@ -274,7 +282,7 @@
 //! work ([`handoff`]). A legacy notification-only
 //! reminder still posts `reminder` without starting a turn.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
@@ -294,7 +302,8 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use crate::Fault;
 use crate::ai::compact::Completion;
 use crate::ai::data::{self, BotModel};
-use crate::ai::tools::{self, Access, Context, asking};
+use crate::ai::draw::Drawn;
+use crate::ai::tools::{self, Access, Context, Drawing, asking};
 use crate::ai::{Ai, ModelOverride, Piece, Steered, ledger, steer};
 use crate::api;
 use crate::auth::{Auth, Kind};
@@ -1198,7 +1207,9 @@ impl Chat {
             .unzip();
         // Every future of the run, the CLI and its inbox included, is
         // dropped on return.
-        let end = self.drive(running, &mut reply, inbox).await;
+        // On the heap, as is the run itself: a turn lies under many calls, and
+        // a worker thread has only 2 MiB of stack for all of them.
+        let end = Box::pin(self.drive(running, &mut reply, inbox)).await;
         // Nothing may be offered to the turn once its run is over.
         drop(open);
         let completion = reply.completion.take();
@@ -1220,8 +1231,8 @@ impl Chat {
 
     /// Runs the adapter for `running`, storing its streamed text in `reply`
     /// and as `ai_delta` events, starting its tool calls in order, each as
-    /// soon as those before it let it ([`Calls`]), and storing its images
-    /// and web operations in order with them, each after its `ai_boundary`,
+    /// soon as those before it let it ([`Calls`]), and storing its images,
+    /// those it makes included, and web operations in order with them, each after its `ai_boundary`,
     /// and marking each message it took from `inbox` with `ai_steered`,
     /// until it finishes or the turn has to stop.
     async fn drive(
@@ -1239,7 +1250,7 @@ impl Chat {
             Err(fault) => return End::Failed(fault),
         };
         let (sender, mut pieces) = mpsc::channel(PIECE_QUEUE);
-        let run = self.ai.run_interactive(
+        let mut run = Box::pin(self.ai.run_interactive(
             &self.pool,
             running.bot,
             running.session,
@@ -1255,8 +1266,7 @@ impl Chat {
                 kind: running.kind,
                 turn: Some(running.turn),
             },
-        );
-        tokio::pin!(run);
+        ));
         let deadline = time::sleep(MAX_TURN);
         tokio::pin!(deadline);
         // Check before polling the adapter at all. Keep later checks in the
@@ -1290,6 +1300,8 @@ impl Chat {
         let mut limits = Limits::new(Instant::now());
         // Everything the turn awaits below while they run goes on beside them.
         let mut calls = Calls::default();
+        // The images the CLI is making, by its own names.
+        let mut drawings: HashMap<String, Drawing> = HashMap::new();
         let mut outcome: Option<Result<Option<Completion>, Fault>> = None;
         let mut open = true;
         loop {
@@ -1331,6 +1343,26 @@ impl Chat {
                         {
                             Ok(()) => {}
                             Err(Fault::Unauthorized) => return End::Revoked,
+                            Err(fault) => return End::Failed(fault),
+                        }
+                    }
+                    Step::Drawing { id } => {
+                        match calls.beside(self.drawing(running, reply, at)).await {
+                            Ok(Ok(drawing)) => {
+                                drawings.insert(id, drawing);
+                            }
+                            Ok(Err(end)) => return end,
+                            Err(fault) => return End::Failed(fault),
+                        }
+                    }
+                    Step::Drawn { id, made } => {
+                        let drawing = drawings.remove(&id);
+                        match calls
+                            .beside(self.drawn(running, reply, at, drawing, &made))
+                            .await
+                        {
+                            Ok(None) => {}
+                            Ok(Some(end)) => return end,
                             Err(fault) => return End::Failed(fault),
                         }
                     }
@@ -1424,6 +1456,19 @@ impl Chat {
                             steps.push_back((Step::Web { label, failed }, reply.units));
                             calls.beside(self.flush(running, reply)).await
                         }
+                        Some(Piece::Drawing { id }) => {
+                            // As before a call.
+                            flush_at = None;
+                            reply.pause();
+                            steps.push_back((Step::Drawing { id }, reply.units));
+                            calls.beside(self.flush(running, reply)).await
+                        }
+                        Some(Piece::Drawn { id, made }) => {
+                            flush_at = None;
+                            reply.pause();
+                            steps.push_back((Step::Drawn { id, made }, reply.units));
+                            calls.beside(self.flush(running, reply)).await
+                        }
                         Some(Piece::Images(pictures)) => {
                             // As before a call.
                             flush_at = None;
@@ -1493,6 +1538,7 @@ impl Chat {
             }
             let context = Context {
                 pool: &self.pool,
+                ai: &self.ai,
                 events: &self.events,
                 nodes: &self.nodes,
                 channels: running.channels,
@@ -1605,6 +1651,56 @@ impl Chat {
         };
         let gallery = events::append_in(&mut tx, running.device, gallery).await?;
         images::save(&mut tx, gallery.cursor, pictures).await?;
+        self.commit(tx).await?;
+        Ok(None)
+    }
+
+    /// Logs that the CLI began to make an image at the reply offset `at`, after
+    /// the `ai_boundary` before it when the reply grew since the last one.
+    /// Stores nothing and returns the end when `running` has to stop.
+    async fn drawing(
+        &self,
+        running: &Running<'_>,
+        reply: &mut Reply,
+        at: usize,
+    ) -> Result<Result<Drawing, End>, Fault> {
+        let mut tx = self.pool.begin().await?;
+        let locked = concat!(live_turn!(), " FOR SHARE OF s");
+        if let Some(end) = stopped(&mut *tx, locked, running).await? {
+            return Ok(Err(end));
+        }
+        reply.mark(&mut tx, running, at).await?;
+        let (device, bot, session) = (running.device, running.bot, running.session);
+        let drawing = Drawing::begin(&mut tx, device, bot, session).await?;
+        self.commit(tx).await?;
+        Ok(Ok(drawing))
+    }
+
+    /// Stores how the image `drawing` ended and, once it is made, the image.
+    /// The rest is as for [`Chat::drawing`], which this makes up for when
+    /// the CLI never said that it began.
+    async fn drawn(
+        &self,
+        running: &Running<'_>,
+        reply: &mut Reply,
+        at: usize,
+        drawing: Option<Drawing>,
+        made: &Drawn,
+    ) -> Result<Option<End>, Fault> {
+        let mut tx = self.pool.begin().await?;
+        let locked = concat!(live_turn!(), " FOR SHARE OF s");
+        if let Some(end) = stopped(&mut *tx, locked, running).await? {
+            return Ok(Some(end));
+        }
+        reply.mark(&mut tx, running, at).await?;
+        let drawing = match drawing {
+            Some(drawing) => drawing,
+            None => {
+                let (device, bot, session) = (running.device, running.bot, running.session);
+                Drawing::begin(&mut tx, device, bot, session).await?
+            }
+        };
+        drawing.end(&mut tx, made, Some("")).await?;
         self.commit(tx).await?;
         Ok(None)
     }
@@ -2394,6 +2490,14 @@ enum Step {
         failed: bool,
     },
     Images(Vec<Picture>),
+    /// The CLI began to make an image, which it calls `id`.
+    Drawing {
+        id: String,
+    },
+    Drawn {
+        id: String,
+        made: Drawn,
+    },
 }
 
 type ToolCall<'a> = Pin<Box<dyn Future<Output = Result<ToolOutput, Fault>> + Send + 'a>>;

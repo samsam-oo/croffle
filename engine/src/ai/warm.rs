@@ -34,6 +34,7 @@ struct Key {
     attempt: Attempt,
     remote: String,
     web: bool,
+    painter: Option<i64>,
 }
 
 impl Key {
@@ -48,6 +49,7 @@ impl Key {
             && self.attempt.effort.as_deref() == turn.effort
             && self.attempt.fast == turn.fast
             && self.web == turn.web
+            && self.painter == turn.painter
             && turn.resume == Some(self.remote.as_str())
     }
 }
@@ -151,7 +153,8 @@ impl Pool {
 
 impl Ai {
     /// The caller has saved the completed turn, checked the preference and
-    /// resolved Fast mode. A failed start never changes that turn's result.
+    /// resolved Fast mode, web access and whether the CLI makes pictures
+    /// itself. A failed start never changes that turn's result.
     pub(super) fn prepare_next(
         &self,
         profile: &Profile,
@@ -159,7 +162,7 @@ impl Ai {
         session: i64,
         attempt: &Attempt,
         remote: &str,
-        web: bool,
+        (web, painter): (bool, Option<i64>),
     ) {
         let Ok(slot) = self.settings.spares.clone().try_acquire_owned() else {
             return;
@@ -177,6 +180,7 @@ impl Ai {
         let (tx, _) = mpsc::channel(1);
         let mut turn = Turn::new("", &attempt.model, Some(remote), &tx, self.settings.idle);
         turn.web = web;
+        turn.painter = painter;
         turn.effort = attempt.effort.as_deref();
         turn.fast = attempt.fast;
         let child = match profile.provider {
@@ -192,6 +196,7 @@ impl Ai {
                 attempt: attempt.clone(),
                 remote: remote.to_owned(),
                 web,
+                painter,
             };
             self.warm.put(key, child, helper, slot, expires);
         }
@@ -269,6 +274,7 @@ mod tests {
             session: 8,
             remote: "remote".to_owned(),
             web: false,
+            painter: None,
             attempt: Attempt {
                 account_id: profile.id,
                 provider: profile.provider,
@@ -304,6 +310,10 @@ mod tests {
         turn.web = false;
         assert!(!matches(&turn));
         turn.web = true;
+        // The picture setting changed since the spare was started.
+        turn.painter = Some(5);
+        assert!(!matches(&turn));
+        turn.painter = None;
         turn.fast = false;
         assert!(!matches(&turn));
         turn.fast = true;

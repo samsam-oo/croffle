@@ -961,6 +961,7 @@ async fn nodes_to_choose_from_are_those_open_to_the_bot() {
     }
     let context = Context {
         pool: &state.pool,
+        ai: &state.ai,
         events: &state.events,
         nodes: &state.nodes,
         channels: &state.channels,

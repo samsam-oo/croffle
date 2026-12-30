@@ -1003,6 +1003,16 @@ understand a screen stays unverified until people are tested with it.
   request and in a resumed session, reading and searching the web, and a reply
   cut short by steering. For Claude Code check `modelUsage` and `cost-state`, for
   Codex `token_usage_record` and `compacted` in the thread's log.
+- For [pictures](adr/0358-images-from-nodes-and-every-bot.md), run a new Codex
+  version against a local stand-in for OpenAI's API in the same way. Check that
+  `--disable image_generation` removes the image tool, also in a resumed thread.
+  With `features.code_mode.direct_only_tool_namespaces` set to `["image_gen"]` the
+  tool must be outside the code-mode script, and a picture that takes over 30
+  seconds must arrive before the turn ends. The shell tools must stay off with it.
+  A run that only draws must offer no tool but that one: check the other keys of
+  `draw_only` in `engine/src/ai/codex.rs`. Compare the `imageGeneration` items of a
+  finished, a refused and a limited picture, and the error the model is told, with
+  what the engine reads.
 - For [masked secrets and one-time codes](adr/0272-masked-secrets-and-one-time-codes-in-chat.md),
   fill synthetic values and let the page show them as text, in its address,
   title and a dialog, in another tab and on a later page. Check that

@@ -243,6 +243,7 @@ impl Caller {
     fn context(self, state: &AppState) -> Context<'_> {
         Context {
             pool: &state.pool,
+            ai: &state.ai,
             events: &state.events,
             nodes: &state.nodes,
             channels: &state.channels,

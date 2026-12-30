@@ -1696,7 +1696,9 @@ images of up to 4 MiB go as they are; larger ones and other formats your
 browser can open, such as WebP and, on Apple devices, HEIC, become JPEG on
 your device first. More on [files](#files-in-a-message) below. A bot can show
 images in the chat too, also several at
-once; ask it to. Click any image, before or after sending, to enlarge it over
+once and image files from a node; ask it to. It can also
+[make a picture](docs/ai-engines.md#image-generation), through a connected Codex
+account. Click any image, before or after sending, to enlarge it over
 the dimmed app, at its own size or smaller to fit. Pinch, use the wheel or
 trackpad, or press "Zoom in" and "Zoom out" to zoom, and drag to move a zoomed
 image. When the message you are writing, a sent message, or a bot's gallery
@@ -1704,7 +1706,8 @@ has several, the arrow buttons or the Left, Right, Home, and End keys show the
 others of that message. Click or tap once, on the image or beside it, press
 the X, or press Escape to close it. Images are stored
 in the engine's database with the message, every paired device can see them,
-and images you send go to the AI vendor of each bot that answers.
+and images you send go to the AI vendor of each bot that answers, and to OpenAI
+when a bot uses them to make a picture.
 Continuing an imported chat doesn't resend its old images. croffle does not check
 what is in them and does not remove a photo's metadata, such as where it was
 taken, and there is no way yet to delete one. This works in the

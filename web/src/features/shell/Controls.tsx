@@ -29,6 +29,7 @@ export function Controls({
   permissionsRevision,
   askingRevision,
   learningRevision,
+  imagesRevision,
   mcpRevision,
   integrationsRevision,
   channelsRevision,
@@ -46,6 +47,7 @@ export function Controls({
   readonly permissionsRevision: bigint;
   readonly askingRevision: bigint;
   readonly learningRevision: bigint;
+  readonly imagesRevision: bigint;
   readonly mcpRevision: bigint;
   readonly integrationsRevision: bigint;
   readonly channelsRevision: bigint;
@@ -92,6 +94,7 @@ export function Controls({
           permissionsRevision={permissionsRevision}
           askingRevision={askingRevision}
           learningRevision={learningRevision}
+          imagesRevision={imagesRevision}
           mcpRevision={mcpRevision}
           integrationsRevision={integrationsRevision}
           channelsRevision={channelsRevision}

@@ -39,6 +39,7 @@ const KIND_TITLES: ReadonlyMap<string, PlainKey> = new Map([
   ["learning", "usage.kind.learning"],
   ["dream", "usage.kind.dream"],
   ["helper", "usage.kind.helper"],
+  ["image", "usage.kind.image"],
   ["compaction", "usage.kind.compaction"],
   [SIDE, "usage.kind.side"],
 ]);

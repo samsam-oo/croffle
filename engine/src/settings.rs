@@ -6,6 +6,7 @@
 //! | `telemetry`    | `bool`; absent means the question was never answered         | any active device      |
 //! | `ai.default`   | provider name (`"codex"`, `"claude"`), or `null` for none     | any active device¹     |
 //! | `bot.<id>.ai`  | [`BotAi`] steps, never none; absent means the bot follows `ai.default` | any active device |
+//! | `bot.<id>.images` | [`Painters`]: which accounts make the bot's pictures; absent means [`Painters::Auto`] | any active device |
 //! | `bot.<id>.approvals` | [`Approvals`]: all ten modes default to `auto` | any active device |
 //! | `bot.<id>.learning` | [`Learning`]: what the bot learns on its own; absent means [`Learning::default`] | any active device |
 //! | `bot.<id>.asking` | [`Asking`]: how often the bot asks the user; absent means [`Asking::Balanced`] | any active device |
@@ -78,11 +79,11 @@
 //! event log; so nobody waits for a session or device under
 //! [`permissions_in`].
 //!
-//! Writers of the AI choices (`ai.default` and `bot.<id>.ai`) serialize on
-//! a transaction-scoped lock, taken by [`put`] before it stores one. A
-//! decision that depends on several of them takes it first with
-//! [`lock_ai`] and then reads them with [`current`]: no value it read
-//! changes before its transaction ends.
+//! Writers of the AI choices (`ai.default`, `bot.<id>.ai`, and
+//! `bot.<id>.images`) serialize on a transaction-scoped lock, taken by
+//! [`put`] before it stores one. A decision that depends on several of them
+//! takes it first with [`lock_ai`] and then reads them, for example with
+//! [`current`]: no value it read changes before its transaction ends.
 //!
 //! [`seed_ai`] stores the initial `ai.default` of a fresh database without a
 //! device and without an event: bootstrapping a value is not a change, so
@@ -120,6 +121,11 @@ pub const MAX_STEPS: usize = 512;
 /// as `jsonb` text, which the table checks against the same bound
 /// (migration `0019`).
 const MAX_BOT_AI_BYTES: usize = 128 * 1024;
+/// Most accounts chosen for a bot's pictures.
+pub const MAX_PAINTERS: usize = 32;
+/// Largest stored `bot.<id>.images`, in bytes: [`MAX_PAINTERS`] accounts of the
+/// longest ID fit, also as `jsonb` text.
+const MAX_IMAGES_BYTES: usize = 1024;
 const MAX_ROOMS_BYTES: usize = 2 * 1024;
 /// Largest stored `ai.helper`, in bytes: the longest account ID and model
 /// fit.
@@ -282,6 +288,39 @@ impl BotAi {
             guard::check(&step.model)?;
             step.effort.as_deref().map_or(Ok(()), guard::check)
         })
+    }
+}
+
+/// Which accounts make the pictures a bot is asked for, stored under
+/// [`images_key`]. The model that draws is fixed by the CLI, so only accounts
+/// are chosen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Painters {
+    /// The Codex accounts of the bot's model order, then every other one.
+    #[default]
+    Auto,
+    /// Only these, first to last. Empty once every chosen account was
+    /// removed: that never turns into another choice by itself.
+    Chosen { accounts: Vec<i64> },
+    /// None: the bot makes no pictures.
+    Off,
+}
+
+impl Painters {
+    /// `Invalid` unless the chosen accounts are positive, each named once, and
+    /// at most [`MAX_PAINTERS`]. None at all is valid here, as a removal
+    /// leaves it. Whether they exist is the caller's to check.
+    pub fn validate(&self) -> Result<(), Fault> {
+        let Self::Chosen { accounts } = self else {
+            return Ok(());
+        };
+        let mut seen = HashSet::with_capacity(accounts.len());
+        if accounts.len() <= MAX_PAINTERS && accounts.iter().all(|&id| id > 0 && seen.insert(id)) {
+            Ok(())
+        } else {
+            Err(Fault::Invalid)
+        }
     }
 }
 
@@ -715,6 +754,11 @@ pub fn bot_key(bot: i64) -> String {
     format!("bot.{bot}.ai")
 }
 
+/// Key of the accounts that make bot `bot`'s pictures.
+pub fn images_key(bot: i64) -> String {
+    format!("bot.{bot}.images")
+}
+
 /// Key of bot `bot`'s approvals.
 pub fn approvals_key(bot: i64) -> String {
     format!("bot.{bot}.approvals")
@@ -743,6 +787,7 @@ enum Key {
     AiHelper,
     FirstSignIn,
     BotAi(i64),
+    BotImages(i64),
     BotApprovals(i64),
     BotLearning(i64),
     BotAsking(i64),
@@ -765,6 +810,8 @@ impl Key {
                 let rest = name.strip_prefix("bot.").ok_or(Fault::Invalid)?;
                 let key = if let Some(id) = rest.strip_suffix(".ai") {
                     positive_id(id).map(Self::BotAi)
+                } else if let Some(id) = rest.strip_suffix(".images") {
+                    positive_id(id).map(Self::BotImages)
                 } else if let Some(id) = rest.strip_suffix(".approvals") {
                     positive_id(id).map(Self::BotApprovals)
                 } else if let Some(id) = rest.strip_suffix(".learning") {
@@ -785,6 +832,7 @@ impl Key {
     fn bot(self) -> i64 {
         match self {
             Self::BotAi(bot)
+            | Self::BotImages(bot)
             | Self::BotApprovals(bot)
             | Self::BotLearning(bot)
             | Self::BotAsking(bot)
@@ -800,6 +848,7 @@ impl Key {
             }
             Self::AiHelper => MAX_HELPER_BYTES,
             Self::BotAi(_) => MAX_BOT_AI_BYTES,
+            Self::BotImages(_) => MAX_IMAGES_BYTES,
             Self::BotApprovals(_) => MAX_APPROVALS_BYTES,
             Self::BotLearning(_) => MAX_LEARNING_BYTES,
             Self::BotPermissions(_) => MAX_PERMISSIONS_BYTES,
@@ -829,6 +878,11 @@ impl Key {
                 let ai: BotAi = typed(value)?;
                 ai.validate()?;
                 canonical(&ai)?
+            }
+            Self::BotImages(_) => {
+                let painters = typed_painters(value)?;
+                painters.validate()?;
+                canonical(&painters)?
             }
             Self::BotApprovals(_) => canonical(&typed::<Approvals>(value)?)?,
             Self::BotLearning(_) => canonical(&typed_learning(value)?)?,
@@ -874,6 +928,17 @@ fn typed_learning(value: &Value) -> Result<Learning, Fault> {
     Ok(learning)
 }
 
+/// Only an object with no field its mode does not have, which serde does not
+/// check for a mode without fields.
+fn typed_painters(value: &Value) -> Result<Painters, Fault> {
+    let painters: Painters = typed(value)?;
+    if canonical(&painters)? == *value {
+        Ok(painters)
+    } else {
+        Err(Fault::Invalid)
+    }
+}
+
 /// Only an object: a derived struct would also read `[true]` as a grant.
 fn typed_permissions(value: &Value) -> Result<Permissions, Fault> {
     if !value.is_object() {
@@ -915,8 +980,8 @@ fn valid_room(room: &str) -> bool {
 /// credential-shaped value; `Unauthorized` unless `device` is an active
 /// paired device (`Forbidden` for a node). `channels` may be written only
 /// by the sponsor it names (`Forbidden` otherwise), and `bot.<id>.ai`,
-/// `bot.<id>.approvals`, `bot.<id>.learning`, `bot.<id>.asking`, and
-/// `bot.<id>.permissions` only for an existing bot.
+/// `bot.<id>.images`, `bot.<id>.approvals`, `bot.<id>.learning`,
+/// `bot.<id>.asking`, and `bot.<id>.permissions` only for an existing bot.
 /// `ai.first_sign_in` is the engine's own and `Invalid` here.
 ///
 /// A `bot.<id>.learning` that turns `memory`, `dream`, or `skills` restarts
@@ -935,7 +1000,7 @@ pub async fn put(
         return Err(Fault::Invalid);
     }
     let value = parsed.validate(value)?;
-    if matches!(parsed, Key::AiDefault | Key::BotAi(_)) {
+    if matches!(parsed, Key::AiDefault | Key::BotAi(_) | Key::BotImages(_)) {
         lock_ai(tx).await?;
     }
     if parsed == Key::Mcp {
@@ -950,6 +1015,7 @@ pub async fn put(
             return Err(Fault::Forbidden);
         }
         Key::BotAi(bot)
+        | Key::BotImages(bot)
         | Key::BotApprovals(bot)
         | Key::BotLearning(bot)
         | Key::BotAsking(bot)
@@ -1360,6 +1426,39 @@ fn effective_learning(stored: Option<Value>) -> Result<Learning, Fault> {
     typed_learning(&value).map_err(|_| Fault::Unavailable)
 }
 
+/// Which accounts make the pictures of `bot`: its stored choice, else the
+/// default. `Unavailable` for a stored value that is not valid.
+pub async fn painters(db: impl PgExecutor<'_>, bot: i64) -> Result<Painters, Fault> {
+    let stored = sqlx::query_scalar("SELECT value FROM croffle.settings WHERE key = $1")
+        .bind(images_key(bot))
+        .fetch_optional(db)
+        .await?;
+    effective_painters(stored)
+}
+
+/// Which accounts make every bot's pictures in ID order, as [`painters`]
+/// answers it for each, in one query.
+pub async fn every_painters(pool: &PgPool) -> Result<Vec<(i64, Painters)>, Fault> {
+    let rows: Vec<(i64, Option<Value>)> = sqlx::query_as(
+        "SELECT b.id, s.value FROM croffle.bots b \
+         LEFT JOIN croffle.settings s ON s.key = 'bot.' || b.id || '.images' \
+         ORDER BY b.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|(bot, stored)| Ok((bot, effective_painters(stored)?)))
+        .collect()
+}
+
+/// The `stored` choice, else the default; `Unavailable` for a stored value
+/// that is not valid.
+fn effective_painters(stored: Option<Value>) -> Result<Painters, Fault> {
+    stored.map_or(Ok(Painters::default()), |value| {
+        typed_painters(&value).map_err(|_| Fault::Unavailable)
+    })
+}
+
 /// How often `bot` asks the user: its stored choice, else the default.
 /// `Unavailable` for a stored value that is not valid.
 pub async fn asking(db: impl PgExecutor<'_>, bot: i64) -> Result<Asking, Fault> {
@@ -1557,6 +1656,10 @@ mod tests {
         assert_eq!(Key::parse("channels"), Ok(Key::Channels));
         assert_eq!(Key::parse("bot.1.ai"), Ok(Key::BotAi(1)));
         assert_eq!(Key::parse(&bot_key(i64::MAX)), Ok(Key::BotAi(i64::MAX)));
+        assert_eq!(
+            Key::parse(&images_key(i64::MAX)),
+            Ok(Key::BotImages(i64::MAX))
+        );
         assert_eq!(Key::parse("bot.1.approvals"), Ok(Key::BotApprovals(1)));
         assert_eq!(
             Key::parse(&approvals_key(i64::MAX)),
@@ -1584,6 +1687,11 @@ mod tests {
             "bot.1",
             "bot.9223372036854775808.ai",
             "bot.x.ai",
+            "bot.0.images",
+            "bot.01.images",
+            "bot.1.images.x",
+            "bot.1.image",
+            "bot.images",
             "bot.0.approvals",
             "bot.01.approvals",
             "bot.-1.approvals",
@@ -1631,6 +1739,58 @@ mod tests {
         assert_eq!(effective_asking(None), Ok(Asking::Balanced));
         assert_eq!(
             effective_asking(Some(json!("always"))),
+            Err(Fault::Unavailable)
+        );
+    }
+
+    #[test]
+    fn picture_accounts_have_exactly_the_fields_of_their_mode() {
+        let key = Key::BotImages(1);
+        let chosen = |accounts: Value| json!({"mode": "chosen", "accounts": accounts});
+        let longest: Vec<i64> = (0..MAX_PAINTERS as i64).map(|n| i64::MAX - n).collect();
+        let largest = chosen(json!(longest));
+        // `jsonb` adds a space after each `:` and `,`.
+        let text = largest.to_string();
+        let jsonb_text = text.len() + text.matches([':', ',']).count();
+        assert!(jsonb_text <= MAX_IMAGES_BYTES, "{jsonb_text}");
+        for value in [
+            json!({"mode": "auto"}),
+            json!({"mode": "off"}),
+            chosen(json!([5, 3])),
+            // What the removal of every chosen account leaves.
+            chosen(json!([])),
+            largest,
+        ] {
+            assert_eq!(key.validate(&value), Ok(value.clone()), "{value}");
+        }
+        let too_many: Vec<i64> = (1..=MAX_PAINTERS as i64 + 1).collect();
+        for bad in [
+            json!(null),
+            json!("auto"),
+            json!(["auto"]),
+            json!(["chosen", [1]]),
+            json!({}),
+            json!({"accounts": [1]}),
+            json!({"mode": "Auto"}),
+            json!({"mode": "auto", "accounts": []}),
+            json!({"mode": "off", "accounts": [1]}),
+            json!({"mode": "chosen"}),
+            json!({"mode": "chosen", "accounts": [1], "model": ""}),
+            chosen(json!(null)),
+            chosen(json!(1)),
+            chosen(json!(["1"])),
+            chosen(json!([1.5])),
+            chosen(json!([0])),
+            chosen(json!([-1])),
+            chosen(json!([3, 5, 3])),
+            chosen(json!(too_many)),
+        ] {
+            assert_eq!(key.validate(&bad), Err(Fault::Invalid), "{bad}");
+        }
+        assert_eq!(effective_painters(None), Ok(Painters::Auto));
+        // Damaged: never read as another choice.
+        assert_eq!(
+            effective_painters(Some(json!({"mode": "chosen"}))),
             Err(Fault::Unavailable)
         );
     }

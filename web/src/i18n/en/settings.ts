@@ -52,6 +52,7 @@ export default {
   "settings.item.server": "Current server",
   "settings.item.devices": "Paired devices",
   "settings.item.modelOrder": "Model order",
+  "settings.item.images": "Image generation",
   "settings.item.approvals": "Approvals",
   "settings.item.permissions": "Permissions",
   "settings.item.deleteBot": "Delete bot",

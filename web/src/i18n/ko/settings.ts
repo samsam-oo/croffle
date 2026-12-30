@@ -52,6 +52,7 @@ export default {
   "settings.item.server": "현재 서버",
   "settings.item.devices": "연결된 기기",
   "settings.item.modelOrder": "모델 순서",
+  "settings.item.images": "이미지 생성",
   "settings.item.approvals": "승인",
   "settings.item.permissions": "권한",
   "settings.item.deleteBot": "봇 삭제",

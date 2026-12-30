@@ -400,9 +400,6 @@ export function truncatedNote(
       : t("chat.files.cutSome", { count: cut.length });
 }
 
-/** Images from the web to show in the chat, which waits for approval. */
-const IMAGES_SEND = /^\/images send(?=\s|$)/u;
-
 /** A bot's write through a connection in Settings that waits for approval. */
 const CONNECTION_WRITE =
   /^\/(?:(discord|slack) (send|reply|react|unreact)|webhook send)(?=\s|$)/u;
@@ -415,15 +412,12 @@ const connectionLabels: Readonly<Record<string, string>> = {
 };
 
 /**
- * What an `approval_requested` text asks to send through a connection, or as
- * images to this chat, and where; null when it is something else.
+ * What an `approval_requested` text asks to send through a connection, and
+ * where; null when it is something else.
  */
 export function parseConnectionWrite(
   text: string,
 ): { readonly label: string; readonly where: string } | null {
-  if (IMAGES_SEND.test(text)) {
-    return { label: "Get images from the web", where: "and send them here" };
-  }
   const match = CONNECTION_WRITE.exec(text);
   if (match === null) {
     return null;

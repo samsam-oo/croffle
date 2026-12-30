@@ -1,3 +1,5 @@
+use std::sync::{Arc, OnceLock};
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
@@ -9,6 +11,7 @@ use super::super::{Context, Focus, images};
 use crate::channels::platform::{File, MAX_BYTES};
 use crate::images::Picture;
 use crate::mcp::transport;
+use crate::nodes::FileError;
 use crate::{Fault, guard, risk};
 
 /// One independently checked source of a channel upload.
@@ -54,9 +57,10 @@ enum Kind {
         index: usize,
     },
     Screenshot(i64),
-    /// One of an `/images` request, a PNG or JPEG file once it is loaded.
-    Shown(images::Source),
-    /// One the model itself produced.
+    /// One of an `/images` request, a PNG or JPEG file once it is loaded, and
+    /// where to tell why it was not.
+    Shown(images::Source, Arc<OnceLock<String>>),
+    /// One the model itself produced, or had made.
     Drawn(Picture),
 }
 
@@ -71,9 +75,11 @@ impl<'de> Deserialize<'de> for Source {
 }
 
 impl Source {
-    /// The pictures of an `/images` request, in order.
-    pub(super) fn shown(pictures: Vec<images::Source>) -> Vec<Self> {
-        Self::numbered(pictures.into_iter().map(Kind::Shown))
+    /// The pictures of an `/images` request, in order. `told` gets why one could
+    /// not be loaded, where there is more to say than a fault.
+    pub(super) fn shown(pictures: Vec<images::Source>, told: &Arc<OnceLock<String>>) -> Vec<Self> {
+        let pictures = pictures.into_iter();
+        Self::numbered(pictures.map(|picture| Kind::Shown(picture, Arc::clone(told))))
     }
 
     /// Pictures the model itself produced, in order.
@@ -177,13 +183,13 @@ impl Source {
         match &self.kind {
             Kind::Text(_) | Kind::Base64(_) => "files.source.inline",
             Kind::Url(_) => "files.source.url",
-            Kind::Node { .. } => "files.source.node",
+            Kind::Node { .. } | Kind::Shown(images::Source::File { .. }, _) => "files.source.node",
             Kind::Image { .. }
             | Kind::Screenshot(_)
-            | Kind::Shown(images::Source::Screenshot(_))
+            | Kind::Shown(images::Source::Screenshot(_) | images::Source::Chat { .. }, _)
             | Kind::Drawn(_) => "files.source.image",
-            Kind::Shown(images::Source::Inline(..)) => "files.source.inline",
-            Kind::Shown(images::Source::Remote(_)) => "files.source.url",
+            Kind::Shown(images::Source::Inline(..), _) => "files.source.inline",
+            Kind::Shown(images::Source::Remote(_), _) => "files.source.url",
         }
     }
 
@@ -202,16 +208,22 @@ impl Source {
             Kind::Node { node, path } => json!({
                 "type": "node", "node": node, "path_sha256": digest(path.as_bytes())
             }),
+            Kind::Shown(images::Source::File { node, path }, _) => {
+                json!({ "type": "node", "node": node, "path": path })
+            }
             Kind::Image { event, index } => {
                 json!({ "type": "image", "event": event, "index": index })
             }
-            Kind::Screenshot(cursor) | Kind::Shown(images::Source::Screenshot(cursor)) => {
+            Kind::Shown(images::Source::Chat { event, index }, _) => {
+                json!({ "type": "image", "event": event, "index": index })
+            }
+            Kind::Screenshot(cursor) | Kind::Shown(images::Source::Screenshot(cursor), _) => {
                 json!({ "type": "screenshot", "cursor": cursor })
             }
-            Kind::Shown(images::Source::Inline(_, data)) => {
+            Kind::Shown(images::Source::Inline(_, data), _) => {
                 json!({ "type": "image", "sha256": digest(data), "size": data.len() })
             }
-            Kind::Shown(source @ images::Source::Remote(_)) => {
+            Kind::Shown(source @ images::Source::Remote(_), _) => {
                 json!({ "type": "url", "host": source.shown() })
             }
             Kind::Drawn(picture) => {
@@ -234,15 +246,26 @@ impl Source {
             Kind::Base64(encoded) => STANDARD.decode(encoded).map_err(|_| Fault::Invalid)?,
             Kind::Url(url) => download(url).await?,
             Kind::Node { node, path } => {
-                context
+                let reader = (device, context.bot);
+                let read = context
                     .nodes
-                    .channel_file(context.pool, device, node, &path)
-                    .await?
+                    .bot_file(context.pool, reader, node, &path, MAX_BYTES);
+                read.await.map_err(|error| match error {
+                    FileError::TooLarge => Fault::Limited,
+                    error => error.fault(),
+                })?
             }
             Kind::Image { event, index } => chat_image(context, event, index).await?,
             Kind::Screenshot(cursor) => focus.screenshot(cursor)?,
-            Kind::Shown(source) => {
-                let mut loaded = images::load(focus, vec![source]).await?;
+            Kind::Shown(source, told) => {
+                let loaded = images::load(context, focus, device, vec![source]).await;
+                let mut loaded = loaded.map_err(|failure| {
+                    let fault = failure.fault();
+                    if let Some(text) = failure.told() {
+                        let _ = told.set(text);
+                    }
+                    fault
+                })?;
                 return Ok(picture(&self.name, loaded.pop().ok_or(Fault::Invalid)?));
             }
             Kind::Drawn(drawn) => return Ok(picture(&self.name, drawn)),
@@ -369,8 +392,10 @@ async fn chat_image(context: &Context<'_>, event: i64, index: usize) -> Result<V
 mod tests {
     use super::*;
     use crate::ai::tools::Context;
+    use crate::auth::{Auth, Kind};
     use crate::channels::testing::Database;
     use crate::http::AppState;
+    use crate::node_wire::FILES;
     use axum::Router;
     use axum::extract::State;
     use axum::http::{StatusCode, header};
@@ -549,6 +574,7 @@ mod tests {
         .await;
         let context = Context {
             pool: &state.pool,
+            ai: &state.ai,
             events: &state.events,
             nodes: &state.nodes,
             channels: &state.channels,
@@ -631,6 +657,7 @@ mod tests {
         let state = AppState::new(pool);
         let context = Context {
             pool: &state.pool,
+            ai: &state.ai,
             events: &state.events,
             nodes: &state.nodes,
             channels: &state.channels,
@@ -645,6 +672,49 @@ mod tests {
         let shot = source(json!({"name":"screen.png", "screenshot":123})).expect("screenshot");
         let loaded = shot.load(&context, &Focus::default(), 1).await;
         assert_eq!(loaded.err(), Some(Fault::Conflict));
+    }
+
+    #[tokio::test]
+    async fn a_node_that_is_not_open_to_the_bot_gives_no_file() {
+        let database = Database::create().await;
+        let state = AppState::new(database.pool.clone());
+        let device = database.pair().await;
+        let session = state.chat.create(device, "Bot").await.expect("session");
+        let bot = state.chat.session_bot(device, session).await.expect("bot");
+        let auth = Auth::new(state.pool.clone());
+        let token = auth.issue(Kind::Node).await.expect("issue a token");
+        let node = auth
+            .redeem(&token, Kind::Node, std::net::IpAddr::from([127, 0, 0, 3]))
+            .await
+            .expect("pair a node")
+            .id;
+        let context = Context {
+            pool: &state.pool,
+            ai: &state.ai,
+            events: &state.events,
+            nodes: &state.nodes,
+            channels: &state.channels,
+            device,
+            session,
+            bot,
+            turn: 1,
+            approval_mode: crate::config::ApprovalMode::Auto,
+            calls: None,
+            call: None,
+        };
+        // Not linked either, which only shows to a bot that may use it.
+        for (bots, fault) in [(vec![bot], Fault::Unavailable), (vec![], Fault::Forbidden)] {
+            let nodes = &state.nodes;
+            nodes
+                .set_scopes(&state.pool, device, node, FILES, 0, Some(Some(bots)))
+                .await
+                .expect("open the node");
+            let file = json!({"name":"a.txt", "node":node, "path":"a.txt"});
+            let file = source(file).expect("a node file");
+            let loaded = file.load(&context, &Focus::default(), device).await;
+            assert_eq!(loaded.err(), Some(fault));
+        }
+        database.drop().await;
     }
 
     #[test]
