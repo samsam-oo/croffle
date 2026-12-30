@@ -186,6 +186,10 @@ pub(super) struct Resume {
     remote: Option<String>,
     context: Option<Vec<i64>>,
     pending: Option<String>,
+    /// The bot's own direct chat, whose app turns go on in this session.
+    pub(super) private: bool,
+    /// An app turn there.
+    #[sqlx(skip)]
     pub(super) app: bool,
     pub(super) keep_warm: bool,
     recall: bool,
@@ -199,12 +203,12 @@ impl Resume {
         account: i64,
         app_chat: bool,
     ) -> Result<Self, Fault> {
-        Ok(sqlx::query_as(concat!(
+        let mut resume: Self = sqlx::query_as(concat!(
             "SELECT a.remote, a.context, a.pending, COALESCE(p.keep_warm, true) AS keep_warm, \
                     COALESCE(p.recall, true) AS recall, \
-                    $4 AND s.bot_id = $3 AND s.ai_turn IS NOT NULL AND ",
+                    s.bot_id = $3 AND s.ai_turn IS NOT NULL AND ",
             private_chat!(scope),
-            " AS app \
+            " AS private \
              FROM croffle.sessions s \
              LEFT JOIN croffle.ai_sessions a ON a.session_id = s.id AND a.account_id = $2 \
              LEFT JOIN croffle.chat_context_settings p ON p.bot_id = s.bot_id \
@@ -213,9 +217,10 @@ impl Resume {
         .bind(session)
         .bind(account)
         .bind(bot)
-        .bind(app_chat)
         .fetch_one(pool)
-        .await?)
+        .await?;
+        resume.app = app_chat && resume.private;
+        Ok(resume)
     }
 
     pub(super) fn detached(&self) -> bool {
@@ -481,6 +486,7 @@ impl Completion {
                 session,
                 &self.attempt,
                 (turn, used, self.reading.window),
+                fallback,
             );
         if keep
             && !imminent

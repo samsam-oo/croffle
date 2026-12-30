@@ -3893,8 +3893,9 @@ a CLI carries into the next reply, not retention of the event log.
   output. The secret guard recognizes only some credential shapes.
   Packaging previous text as untrusted data cannot prevent a model
   following a malicious instruction or a false summary. This information
-  grants no permissions or approvals. Compaction itself runs no croffle
-  tool. Normal checks still apply to the next reply.
+  grants no permissions or approvals. Compaction itself runs no tool: the
+  Claude Code copy lists those of the chat, but none is allowed and no call
+  reaches the engine's gate. Normal checks still apply to the next reply.
 - **Process lifetime.** Keep Warm prepares a new, one-use CLI for the
   same workspace, bot, chat, AI profile, provider session and runtime
   choices. It has a fresh helper credential but no listening helper
@@ -4092,7 +4093,11 @@ or keep every secret out of the log.
   answers to [people in Discord or Slack](#people-in-channels) with app tools on
   qualify, and only with the acting bot's effective Computer use on Auto
   ([scope and fallback](ai-engines.md#provider-web-search)). Manual
-  disables the provider tools. They do not pass through the engine's
+  disables the provider tools. With Claude Code, automatic turns and
+  `/compact` runs of such a chat list the tools and are refused them by the
+  CLI's permission rules, not by their absence
+  ([ADR 0335](adr/0335-same-start-for-every-run-of-a-claude-session.md),
+  proposed). The tools do not pass through the engine's
   `/browser` gate. A policy change cannot withdraw them from a running
   reply. Stop the reply to cut it short, not to recall requests.
 - **Network.** Queries can disclose private context to search services.

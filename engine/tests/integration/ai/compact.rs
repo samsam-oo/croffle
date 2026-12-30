@@ -58,6 +58,26 @@ fn once(text: &str, fragment: &str) {
     assert_eq!(text.matches(fragment).count(), 1, "{fragment:?} in {text}");
 }
 
+/// Adds a prompt for the chat that is due now.
+async fn due_prompt(env: &Env, body: &str) {
+    sqlx::query(
+        "WITH a AS (INSERT INTO croffle.approvals \
+             (session_id, requested_by, action, state, decided_by, decided_at) \
+             VALUES ($1, $2, '/schedule', 'approved', $2, now()) RETURNING id) \
+         INSERT INTO croffle.schedules (session_id, device_id, approval_id, kind, body, \
+             due_at, zone, recurrence, bot_id) \
+         SELECT $1, $2, id, 'prompt', $4, \
+             date_trunc('second', now()) - interval '1 second', 'UTC', 'once', $3 FROM a",
+    )
+    .bind(env.session)
+    .bind(env.device)
+    .bind(env.bot)
+    .bind(body)
+    .execute(&env.pool)
+    .await
+    .expect("add a due prompt");
+}
+
 /// Gives the bot one active skill and one service.
 async fn give_lists(env: &Env) {
     let skill = json!({
@@ -565,21 +585,7 @@ async fn lists_return_once_after_every_native_compaction() {
     returned("compacted in a stopped turn").await;
 
     // A scheduled turn stores its session on another path.
-    sqlx::query(
-        "WITH a AS (INSERT INTO croffle.approvals \
-             (session_id, requested_by, action, state, decided_by, decided_at) \
-             VALUES ($1, $2, '/schedule', 'approved', $2, now()) RETURNING id) \
-         INSERT INTO croffle.schedules (session_id, device_id, approval_id, kind, body, \
-             due_at, zone, recurrence, bot_id) \
-         SELECT $1, $2, id, 'prompt', 'on time', \
-             date_trunc('second', now()) - interval '1 second', 'UTC', 'once', $3 FROM a",
-    )
-    .bind(env.session)
-    .bind(env.device)
-    .bind(env.bot)
-    .execute(&env.pool)
-    .await
-    .expect("add a due prompt");
+    due_prompt(&env, "on time").await;
     env.fakes.plan("codex", TOKEN_A, "auto-native");
     assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
     let text = prompt(&env, "codex");
@@ -679,6 +685,51 @@ async fn idle_claude_forks_then_replays_only_six_completed_exchanges_once() {
     let text = prompt(&env, "claude");
     assert!(!text.contains("질문"));
     lists(&text, false);
+    env.finish(&[]).await;
+}
+
+/// The provider caches a session by the tools and the system prompt before
+/// it. So a scheduled turn and a `/compact` fork list what the user's own
+/// turns do, the web tools they must not use included.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_run_on_a_claude_session_lists_the_same_tools_and_system_prompt() {
+    let env = Env::start().await;
+    let (account, _) = env.signed_in("claude", "Claude", TOKEN_A).await;
+    env.choose(env.bot, &[("claude", account, "")]).await;
+    let opening = || {
+        let mut args = env.fakes.lines("argv-claude-alpha");
+        args.retain(|arg| {
+            ["--tools=", "--mcp-config=", "--system-prompt-snapshot="]
+                .iter()
+                .any(|flag| arg.starts_with(flag))
+        });
+        assert_eq!(args.len(), 3, "{args:?}");
+        args.push(env.fakes.record("skill-claude-alpha"));
+        args
+    };
+    let mut openings = Vec::new();
+    for manual in [&["computer"][..], &[]] {
+        crate::chat::store_approvals(&env.pool, env.device, env.bot, manual).await;
+        env.fakes.plan("claude", TOKEN_A, "reply");
+        env.say("a question").await.assert_reply("Hello from alpha");
+        let own = opening();
+        due_prompt(&env, "on time").await;
+        assert_eq!(schedule::pass(&env.chat, &Channels::default()).await, Ok(1));
+        assert!(prompt(&env, "claude").contains("on time"));
+        assert_eq!(opening(), own);
+        openings.push(own);
+    }
+    assert_ne!(openings[0], openings[1], "no web tools with approvals");
+
+    env.fakes.plan("claude", TOKEN_A, "hot");
+    env.say("more").await.assert_reply("answer seven");
+    env.fakes.open_gate();
+    completed(&env, "fork").await;
+    assert_eq!(Some(opening()), openings.pop());
+    assert_eq!(
+        env.fakes.lines("web-claude-alpha"),
+        ["disabled", "disabled", "live", "refused", "live", "refused"]
+    );
     env.finish(&[]).await;
 }
 

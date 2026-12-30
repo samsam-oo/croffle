@@ -125,7 +125,8 @@
 //!
 //! Provider web search and source reading are available only in a paired
 //! user's app chat and in a channel turn ([`Ai::run_channel`]), with
-//! automatic Computer use at launch. The CLI does not
+//! automatic Computer use at launch. Other turns on the provider session of
+//! such an app chat only list them ([`Turn::web_refused`]). The CLI does not
 //! wait for approval, so a [`Piece::Web`] reports a completed operation,
 //! never a request to execute one (module `web`).
 //!
@@ -646,7 +647,8 @@ impl Ai {
             inbox: None,
             images: Arc::default(),
             files: Arc::default(),
-            app_fallback: None,
+            app_chat: false,
+            fallback: None,
             kind: Kind::Chat,
             turn: None,
         };
@@ -675,7 +677,8 @@ impl Ai {
             inbox: None,
             images: Arc::default(),
             files: Arc::default(),
-            app_fallback: None,
+            app_chat: false,
+            fallback: None,
             kind: Kind::Channel,
             turn: None,
         };
@@ -712,7 +715,7 @@ impl Ai {
         model: Option<&ModelOverride>,
         stream: steer::Stream,
     ) -> Result<Option<compact::Completion>, Fault> {
-        let app_chat = stream.app_fallback.is_some();
+        let app_chat = stream.app_chat;
         if prompt.len() > MAX_PROMPT {
             return Err(Fault::Invalid);
         }
@@ -808,7 +811,8 @@ impl Ai {
             tx,
             inbox,
             images,
-            app_fallback,
+            app_chat,
+            fallback,
             turn: started,
             ..
         } = stream;
@@ -818,7 +822,6 @@ impl Ai {
             session: Some(session),
             turn: started,
         };
-        let app_chat = app_fallback.is_some();
         let query = compact::recall::Query::new(query);
         // Claimed once, and only when a model is about to get them.
         let noticed = OnceCell::new();
@@ -921,10 +924,15 @@ impl Ai {
                 turn.channel = matches!(source, Source::Channel(_));
                 let web_fallback = match source {
                     Source::Channel(approvals) => Some(approvals),
-                    _ => app_fallback,
+                    _ => fallback,
                 };
-                if let Some(fallback) = web_fallback {
-                    turn.web = web::enabled(pool, bot, fallback).await?;
+                let person = app_chat || turn.channel;
+                if let Some(fallback) = web_fallback
+                    && (person || resume.private && !turn.detached)
+                {
+                    let enabled = web::enabled(pool, bot, fallback).await?;
+                    turn.web = enabled && person;
+                    turn.web_refused = enabled && !person;
                 }
                 let run = async {
                     if resume.app && resume.keep_warm && !recovering {
@@ -1421,6 +1429,10 @@ struct Turn<'a> {
     app_chat: bool,
     /// Allow native public web search and source reading for this launch.
     web: bool,
+    /// Refuse them, but have Claude Code list them: the turn shares its
+    /// provider session with turns that may use them, and another list of
+    /// tools would miss the provider's cache of the whole session.
+    web_refused: bool,
     /// Empty for the CLI's default model.
     model: &'a str,
     /// `None` for the CLI's default effort; a level as the CLI names it.
@@ -1494,6 +1506,7 @@ impl<'a> Turn<'a> {
             images: &[],
             app_chat: false,
             web: false,
+            web_refused: false,
             model,
             effort: None,
             fast: false,

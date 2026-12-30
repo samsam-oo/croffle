@@ -13,8 +13,9 @@ use super::super::history::{self, Checkpoint};
 use crate::Fault;
 use crate::ai::data::{self, Attempt, Profile, Provider};
 use crate::ai::ledger::{Origin, Record};
-use crate::ai::{Ai, claude, codex, login};
+use crate::ai::{Ai, claude, codex, login, web};
 use crate::chat::Chat;
+use crate::config::ApprovalMode;
 
 const JOB_LIMIT: Duration = Duration::from_secs(75);
 const NATIVE_LIMIT: Duration = Duration::from_secs(35);
@@ -24,10 +25,13 @@ pub(super) struct Work {
     pool: PgPool,
     session: i64,
     account: i64,
+    /// Mode of a bot without stored approvals.
+    fallback: ApprovalMode,
 }
 
 #[derive(sqlx::FromRow)]
 struct Stored {
+    bot_id: i64,
     last_turn: i64,
     remote: String,
     last_model: String,
@@ -60,7 +64,7 @@ enum Publication {
 macro_rules! eligible {
     () => {
         concat!(
-            "SELECT s.id FROM croffle.sessions s WHERE ",
+            "SELECT s.id, s.bot_id FROM croffle.sessions s WHERE ",
             private_chat!(),
             " AND s.ai_turn IS NULL \
               AND (($3::bigint IS NOT NULL AND s.lease = $3 AND s.lease_expires > now()) \
@@ -72,12 +76,19 @@ macro_rules! eligible {
 }
 
 impl Work {
-    pub(super) fn new(ai: &Ai, pool: &PgPool, session: i64, account: i64) -> Self {
+    pub(super) fn new(
+        ai: &Ai,
+        pool: &PgPool,
+        session: i64,
+        account: i64,
+        fallback: ApprovalMode,
+    ) -> Self {
         Self {
             ai: ai.clone(),
             pool: pool.clone(),
             session,
             account,
+            fallback,
         }
     }
 
@@ -134,7 +145,7 @@ impl Work {
             "WITH eligible AS (",
             eligible!(),
             ") \
-             SELECT last_turn, remote, last_model, last_effort, last_fast, compact_kind, \
+             SELECT e.bot_id, last_turn, remote, last_model, last_effort, last_fast, compact_kind, \
                     before_tokens, after_tokens, summary, through_turn \
              FROM croffle.ai_sessions a JOIN eligible e ON e.id = a.session_id \
              WHERE account_id = $2 AND pending IS NULL AND last_turn IS NOT NULL \
@@ -174,7 +185,7 @@ impl Work {
             if (profile.provider == Provider::Claude || token.is_some())
                 && let Ok(Ok(result)) = timeout(
                     NATIVE_LIMIT,
-                    self.native(&profile, &attempt, &stored.remote),
+                    self.native(&profile, &attempt, &stored.remote, stored.bot_id),
                 )
                 .await
             {
@@ -212,6 +223,7 @@ impl Work {
         profile: &Profile,
         attempt: &Attempt,
         remote: &str,
+        bot: i64,
     ) -> Result<Publication, Fault> {
         if !login::signed_in(&self.ai, &self.pool, profile).await? {
             return Err(Fault::Unauthorized);
@@ -220,6 +232,7 @@ impl Work {
         let effort = attempt.effort.as_deref();
         let fast = attempt.fast && self.ai.supports_fast(profile, model).await;
         let command = self.ai.build(profile, None, Some((model, fast)))?;
+        let web = web::enabled(&self.pool, bot, self.fallback).await?;
         let meter = Arc::default();
         let account = (profile.id, profile.provider);
         let record = Record::start(
@@ -230,7 +243,7 @@ impl Work {
             &meter,
         );
         let outcome = match profile.provider {
-            Provider::Claude => claude::compact(command, remote, model, effort, fast, &meter)
+            Provider::Claude => claude::compact(command, remote, model, effort, fast, &meter, web)
                 .await
                 .map(Publication::Fork),
             Provider::Codex => codex::compact(command, remote, model, effort, fast, &meter)

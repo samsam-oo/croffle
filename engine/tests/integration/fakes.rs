@@ -678,12 +678,15 @@ effort=-
 fast=-
 tools=
 allowed=
+refused=
 want=
 for arg in "$@"; do
   if [ -n "$want" ]; then effort=$arg; want=; continue; fi
   case "$arg" in
   --tools=*) tools=$arg ;;
   --allowedTools=*) allowed=$arg ;;
+  '--disallowedTools=WebFetch(domain:*)') refused=1 ;;
+  --disallowedTools*) exit 2 ;;
   --effort) want=1; effort= ;;
   --effort=*) effort=${arg#--effort=} ;;
   --settings=*)
@@ -706,13 +709,16 @@ case "$effort" in
 esac
 case "$tag" in alpha) session=@CLAUDE_ALPHA@ ;; *) session=@CLAUDE_BRAVO@ ;; esac
 # The only allowed addition to the croffle server is the pair of web
-# tools. A lookup may have the server, but like a review has no helper.
+# tools, which a turn that may not use them has to refuse. A lookup may have
+# the server, but like a review has no helper.
 web=disabled
-case "$tools $allowed" in
-'--tools= '|'--tools= --allowedTools=mcp__croffle__croffle') ;;
-'--tools=WebSearch,WebFetch --allowedTools=mcp__croffle__croffle,WebSearch,WebFetch')
+case "$tools $allowed $refused" in
+'--tools=  '|'--tools= --allowedTools=mcp__croffle__croffle ') ;;
+'--tools=WebSearch,WebFetch --allowedTools=mcp__croffle__croffle,WebSearch,WebFetch ')
   [ -n "$CROFFLE_HELPER_SESSION" ] || exit 3
   web=live ;;
+'--tools=WebSearch,WebFetch --allowedTools=mcp__croffle__croffle 1'|'--tools=WebSearch,WebFetch  1')
+  web=refused ;;
 *) exit 3 ;;
 esac
 # A one-shot review runs without the croffle server and keeps no session.
@@ -721,9 +727,12 @@ case "$args" in
 *' --fork-session '*)
   [ "$plan" = hot ] && [ -n "$resume" ] || exit 3
   case "$settings" in *'"disableAllHooks":true'*) ;; *) exit 3 ;; esac
-  case "$args" in *' --mcp-config='*|*' --no-session-persistence '*|*' --allowedTools='*) exit 3 ;; esac
+  # The tools of the chat's turns, none of them allowed.
+  case "$args" in *' --mcp-config='*) ;; *) exit 3 ;; esac
+  case "$args" in *' --no-session-persistence '*|*' --allowedTools='*|*' --disable-slash-commands '*) exit 3 ;; esac
   fork=1
-  review= ;;
+  review=
+  remember "$@" ;;
 *' --mcp-config='*) [ -n "$allowed" ] || exit 3; review=; remember "$@" ;;
 *)
   review=1
@@ -789,6 +798,7 @@ if [ -n "$fork" ]; then
   case "$line" in *'"content":"/compact '[!\"[:space:]]*) ;; *) exit 3 ;; esac
   noted fork
   printf '%s\n' "$resume" >> "$REC/fork-claude-$tag"
+  printf '%s\n' "$web" >> "$REC/web-claude-$tag"
   # Keep the original reading observable even on a slow test worker.
   while [ ! -f "$REC/gate" ]; do sleep 0.05; done
   session=5e1f0c7a-7c1e-4000-8000-0000000000f2

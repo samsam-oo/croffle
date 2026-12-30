@@ -330,7 +330,12 @@ development container without credentials and are fixed in M7
   served over the stream-json control channel as `mcp__croffle__croffle`.
   The only built-ins enabled and allowed are `WebSearch` and `WebFetch`
   [where allowed](#provider-web-search); otherwise `--tools=` leaves
-  all built-ins off. The next turn adds `--resume <session id>`.
+  all built-ins off. A scheduled or other automatic turn that goes on in the
+  session of a chat with these tools lists them too, but is refused them
+  (`--disallowedTools=WebFetch(domain:*)`, and neither in `--allowedTools`):
+  another list of tools would miss the provider's prompt cache for the whole
+  chat ([ADR 0335](adr/0335-same-start-for-every-run-of-a-claude-session.md),
+  proposed). The next turn adds `--resume <session id>`.
   Every run, resumed or not,
   adds the built-in
   [memory skill](documents.md#built-in-memory-skill) with
@@ -849,7 +854,11 @@ exchange.
   not add a second summary or replay the chat. For a manual request
   Codex gets `thread/compact/start` on the existing thread while it is
   reserved for that operation. Claude Code gets `/compact` on a separate
-  copy (`--fork-session`), not the live session. The engine switches
+  copy (`--fork-session`), not the live session. The copy starts with the
+  tools and system prompt of the chat, so that the provider's prompt cache
+  still holds it, but may use no tool
+  ([ADR 0335](adr/0335-same-start-for-every-run-of-a-claude-session.md),
+  proposed). The engine switches
   only to a confirmed fork, then supplies recent exchanges on the next
   turn, not another summary. What the CLI itself retains is up to it.
 - **Fresh session.** If native compaction isn't available, croffle can

@@ -17,6 +17,7 @@ use crate::Fault;
 use crate::ai::Ai;
 use crate::ai::data::{Attempt, Provider};
 use crate::chat::Chat;
+use crate::config::ApprovalMode;
 
 const MAX_RUNNING: usize = 2;
 const MAX_TRACKED: usize = 64;
@@ -96,13 +97,14 @@ impl Jobs {
         session: i64,
         attempt: &Attempt,
         reading: (i64, i64, Option<i64>),
+        fallback: ApprovalMode,
     ) -> bool {
         let (turn, used, window) = reading;
         let set = ai.settings.autocompact.tokens(&attempt.model);
         let Some(delay) = delay(attempt.provider, used, window, set) else {
             return false;
         };
-        let work = work::Work::new(ai, pool, session, attempt.account_id);
+        let work = work::Work::new(ai, pool, session, attempt.account_id, fallback);
         self.spawn(
             session,
             attempt.account_id,
@@ -124,7 +126,7 @@ impl Jobs {
         account: i64,
     ) -> Result<(), Fault> {
         let (tx, rx) = oneshot::channel();
-        let work = work::Work::new(ai, pool, session, account);
+        let work = work::Work::new(ai, pool, session, account, chat.approval_default());
         self.spawn(session, account, None, work.manual(chat.clone(), tx))?;
         rx.await.map_err(|_| Fault::Unavailable)?
     }

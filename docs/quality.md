@@ -1270,6 +1270,13 @@ invented people, projects and codes only, never real chats.
   Questions that need the model, chats asked about in other words and known
   false matches are reported, not asserted. The numbers describe this set,
   not real use.
+- **Prompt cache.** `engine/tests/integration/ai/compact.rs` checks that a
+  user's turn, a scheduled turn and a `/compact` fork of one Claude session
+  list the same tools and system prompt, with Computer use on Auto and on
+  Manual, and unit tests in `ai/claude.rs` that they differ only in what they
+  allow ([ADR 0335](adr/0335-same-start-for-every-run-of-a-claude-session.md),
+  proposed). The fake CLI has no cache; hits need the usage records of real
+  runs.
 - **Automatic recall.** `engine/tests/integration/ai/compact.rs` covers
   imported, restored and primary chats, dates, a chat not recalling itself,
   another bot and a group getting nothing, escaping, the block's limits and

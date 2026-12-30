@@ -17,7 +17,11 @@
 //!
 //! Only a web-enabled chat gets built-ins: WebSearch and WebFetch. Their
 //! calls and results are paired by [`web`] and reported as tool steps, not
-//! chat text. Filesystem settings, slash commands, and every MCP server
+//! chat text. The provider caches a request by its start, the tools and the
+//! system prompt, so every run on one saved session starts alike
+//! ([`opening`]): a turn that may not use the web lists these tools for the
+//! sake of the turns that may, and refuses them ([`REFUSE_WEB`]).
+//! Filesystem settings, slash commands, and every MCP server
 //! except one are switched off, so the CLI has no shell (and cannot run the
 //! `croffle` helper command). It reaches nodes and the linked channel rooms
 //! only through the `croffle` tool of an SDK-type MCP server that this module
@@ -39,8 +43,9 @@
 //! the environment of every run ([`AutoCompact`]).
 //!
 //! A prepared process receives nothing until [`run_child`]. Only the
-//! separate, tool-free [`compact`] process may run a slash command: one
-//! literal `/compact`, on a fork, never on the stored session itself.
+//! separate [`compact`] process, which lists the tools of the chat but may
+//! use none, may run a slash command: one literal `/compact`, on a fork,
+//! never on the stored session itself.
 //!
 //! A chat turn may be steered ([`super::steer`]) once its first prompt
 //! runs (the first `system`/`init` line): the input goes to the CLI as one
@@ -103,13 +108,15 @@ const INIT: &str = "croffle-init";
 /// closes, so the CLI can finish writing the session before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 
-/// Also used for model discovery and `/compact`: no built-ins.
-pub(super) const ARGS: [&str; 13] = args(false);
+/// Also used for model discovery: no built-ins.
+pub(super) const ARGS: [&str; 13] = args(false, false);
+const NO_COMMANDS: &str = "--disable-slash-commands";
 
-/// `--tools` selects built-ins; `--allowedTools` alone would only grant
-/// permission. Never enable the default set. Ignore filesystem settings
+/// `--tools` selects built-ins, here the web tools if `listed`;
+/// `--allowedTools` alone would only grant permission, to those only if
+/// `web`. Never enable the default set. Ignore filesystem settings
 /// and hooks, and refuse any other permission request without prompting.
-const fn args(web: bool) -> [&'static str; 13] {
+const fn args(listed: bool, web: bool) -> [&'static str; 13] {
     [
         "-p",
         "--verbose",
@@ -119,9 +126,9 @@ const fn args(web: bool) -> [&'static str; 13] {
         "stream-json",
         "--include-partial-messages",
         "--setting-sources=",
-        "--disable-slash-commands",
+        NO_COMMANDS,
         "--permission-mode=dontAsk",
-        if web {
+        if listed {
             "--tools=WebSearch,WebFetch"
         } else {
             "--tools="
@@ -135,6 +142,10 @@ const fn args(web: bool) -> [&'static str; 13] {
     ]
 }
 
+/// Refuses listed web tools. Without permission the CLI refuses WebSearch,
+/// but still lets WebFetch read the sites on a list of its own. A rule for
+/// all of a tool would take it off the list, one for every domain does not.
+const REFUSE_WEB: &str = "--disallowedTools=WebFetch(domain:*)";
 const MCP_CONFIG: &str =
     r#"--mcp-config={"mcpServers":{"croffle":{"type":"sdk","name":"croffle"}}}"#;
 /// Echoes each user message as the CLI takes it, including the task
@@ -619,25 +630,41 @@ fn canonical(text: &str) -> bool {
         })
 }
 
-/// Adds the flags of `turn`: the fixed ones (with the `croffle` server if
-/// it has the tool, and the memory skill for an app chat turn), then its model,
+/// Adds the fixed flags of `turn`: with the `croffle` server if it has the
+/// tool, and the memory skill for an app chat turn. They settle the tools
+/// and the system prompt every request starts with, and so whether it finds
+/// the session in the provider's cache. A `/compact` run (`compacting`)
+/// therefore takes those of the session's turns; it only may use no tool,
+/// and needs slash commands.
+fn opening(command: &mut Command, turn: &Turn<'_>, compacting: bool) {
+    let tool = turn.has_tool();
+    let fixed = args(turn.web || turn.web_refused, turn.web);
+    command.args(fixed.into_iter().filter(|arg| {
+        if arg.starts_with("--allowedTools=") {
+            tool && !compacting
+        } else {
+            !(compacting && *arg == NO_COMMANDS)
+        }
+    }));
+    if tool {
+        command.arg(MCP_CONFIG);
+        if turn.web_refused {
+            command.arg(REFUSE_WEB);
+        }
+    }
+    if !turn.isolated && !compacting {
+        command.arg(REPLAY);
+    }
+    if turn.app_context() {
+        command.args(skill(turn));
+    }
+}
+
+/// Adds the flags of `turn`: the [`opening`], then its model,
 /// effort, Fast mode, and session, each only when set. Fast mode comes as
 /// flag settings, which `--setting-sources=` leaves in place.
 fn configure(command: &mut Command, turn: &Turn<'_>, warm: bool) {
-    if turn.has_tool() {
-        command.args(args(turn.web)).arg(MCP_CONFIG);
-    } else {
-        command.args(
-            ARGS.iter()
-                .filter(|arg| !arg.starts_with("--allowedTools=")),
-        );
-    }
-    if !turn.isolated {
-        command.arg(REPLAY);
-        if turn.app_context() {
-            command.args(skill(turn));
-        }
-    }
+    opening(command, turn, false);
     if turn.unsaved() {
         command.arg("--no-session-persistence");
     }
@@ -805,6 +832,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What a request starts with settles whether the provider finds the
+    /// session in its cache, so a turn without the web and a `/compact` list
+    /// the same as a turn with it, and only refuse more.
+    #[test]
+    fn runs_on_one_session_differ_only_in_what_they_allow() {
+        let (tx, _rx) = mpsc::channel(1);
+        let args = |web: bool, refused: bool, compacting: bool| -> Vec<String> {
+            let mut turn = Turn::new("hi", "", Some(SESSION), &tx, crate::ai::IDLE);
+            turn.web = web;
+            turn.web_refused = refused;
+            let mut command = Command::new("claude");
+            opening(&mut command, &turn, compacting);
+            command
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        let own = args(true, false, false);
+        let differing = |run: &[String]| -> Vec<String> {
+            let removed = own.iter().filter(|arg| !run.contains(arg));
+            let added = run.iter().filter(|arg| !own.contains(arg));
+            removed.chain(added).cloned().collect()
+        };
+        let allowed = "--allowedTools=mcp__croffle__croffle,WebSearch,WebFetch";
+        assert_eq!(
+            differing(&args(false, true, false)),
+            [
+                allowed,
+                "--allowedTools=mcp__croffle__croffle",
+                "--disallowedTools=WebFetch(domain:*)"
+            ]
+        );
+        assert_eq!(
+            differing(&args(false, true, true)),
+            [
+                "--disable-slash-commands",
+                allowed,
+                "--replay-user-messages",
+                "--disallowedTools=WebFetch(domain:*)"
+            ]
+        );
     }
 
     /// Every app chat turn, new or resumed, carries this build's skill with
