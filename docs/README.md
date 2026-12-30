@@ -22,9 +22,10 @@ a check script, but completing a real sign-in is unverified; the
 "Connect AI" card and the AI status in the chat header are since removed,
 and a bot's default model is set in Settings, when the bot is created, or
 with "Select model" in a chat while the bot has none that can answer),
-and Settings (a page list on phones, a side rail on wider screens,
-search, shared page parts held by lint, and saving
-each change as it is made), a per-conversation model picker in direct
+and Settings (a grouped page list on phones, a wide non-modal screen with a
+side rail on larger screens, search, shared page parts held by lint, and saving
+each change as it is made; owner-confirmed design with unspecified details in
+proposed [ADR 0384](adr/0384-settings-as-a-wide-screen.md)), a per-conversation model picker in direct
 chats (in the header on wide screens, under the message field on phones),
 an ordered "Model order" per bot (each step
 one account with its own model, effort, and, on a few models, Fast mode, "Auto" by
@@ -72,7 +73,7 @@ optional nested folders shown as cards, search in titles and messages, pins,
 renaming, and archiving
 with an archive icon and an "Undo" notice floating above "Settings", all
 kept in the engine, archived bot chats restored before they
-open from Settings → Other → Archived chats, a new private chat that is a draft
+open from Settings → Archived chats, a new private chat that is a draft
 until its first message, starts with every bot of an
 open group chat, and opens to a new bot on the
 page that created it, titles made in the
@@ -260,6 +261,14 @@ and private requests, plus
 public hosting and real AI behavior unverified)
 are the current code. Everything else described here is planned, not
 implemented. Start with [CONTEXT.md](../CONTEXT.md).
+
+The confirmed Settings design separates Notifications from General, brings
+one-bot, chosen-bot and all-bot skills into Skill management, and adds archive
+details and filters. Archive message search is opt-in, showing only a short
+snippet of the newest matching message before restoration. Automatic topic
+folders, security-key-read alerts, chosen-bot skills and archive metadata/search
+need matching engine support; design confirmation does not establish a
+verification result. See [0384](adr/0384-settings-as-a-wide-screen.md).
 
 ## Documents
 
@@ -639,6 +648,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0367](adr/0367-a-new-browser-view.md) | A new browser view | proposed; design approved as pictures, beside the chat on a desktop and no phone-sized page owner-directed 2026-12-30; messages, limits, menu and all other details drafted; amends 0043, 0079, 0082 and 0305 in part; not verified on real phones or in the native apps |
 | [0371](adr/0371-four-engine-test-binaries.md) | Four engine test binaries | proposed; splitting the tests by area and keeping the engine crate whole owner-directed 2026-12-30; the four areas and the shared helpers drafted |
 | [0372](adr/0372-public-domain-in-the-compose-stack.md) | Public domain in the Compose stack | proposed; automatic HTTPS on a public domain and the published browser image through `.env` alone, with unchanged defaults, owner-approved 2026-12-31; the profile `public`, the check of the name and a volume of its own drafted. Settles an open question of 0006 for Compose |
+| [0384](adr/0384-settings-as-a-wide-screen.md) | Settings as a wide screen | proposed; desktop and mobile design, non-modal Settings closing back to the same chat, an explicit choice of all current bots staying chosen bots, and archive message search only after opt-in with a short snippet owner-confirmed 2026-12-31; unspecified details remain proposed. Notifications separate from General, Skill management, visible shortcut reset and archive details; amends 0026, 0057, 0074, 0168, 0202, 0355 and 0359 in part. No verification result recorded |
 
 ## Adding an ADR
 

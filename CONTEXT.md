@@ -95,7 +95,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   drafted in proposed [0359](docs/adr/0359-shared-skills.md)): a shared skill
   reaches every bot of the account, later ones too, and stays when its original
   bot is deleted. A bot's own active skill of the same name wins. The app can now
-  make, edit, turn on and share skills, in the profile and under Settings → Skills;
+  make, edit, turn on and share skills in the profile. Settings → Skill management
+  brings together one-bot, chosen-bot and all-bot skills (proposed
+  [0384](docs/adr/0384-settings-as-a-wide-screen.md); chosen-bot sharing needs
+  matching engine support);
   bots do it with `/skill`, which asks only with "Skills" on Manual. On Auto one
   bot can so [put a procedure into all](docs/security.md#shared-skills). Skill
   Learning never changes shared ones. Not verified with real AI models.
@@ -538,7 +541,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   turn or learning from them. Both creation routes return the fresh,
   unarchived primary chat's `session_id`. Migration `0122` archives
   earlier imports once, even chats continued since import. Choose
-  **Restore** in Settings → Other → Archived chats to continue one
+  **Restore** in Settings → Archived chats to continue one
   with the same bounded context. Restores persist across restarts
   (proposed [0251](docs/adr/0251-archive-imported-chats.md)).
   Without restoring anything, the bot can
@@ -609,7 +612,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   **Leave chat** in Chat details needs no confirmation and returns to
   Chats on success. It ends a two-person chat for both; in larger groups
   only you and your bots leave. You keep earlier history.
-  Closed shared chats disappear from Chats. Settings → Other → Archived
+  Closed shared chats disappear from Chats. Settings → Archived
   chats offers **View history** for up to 32 closed shared chats, chosen
   by creation date rather than closure date. They can't be restored
   ([0221](docs/adr/0221-closed-shared-chats.md), proposed).
@@ -1088,31 +1091,33 @@ tied to a single bot: one node holds separate sessions for several bots.
   stops. Escape stops the reply, or the whole batch in a group, with or
   without a draft and keeps the draft, unless an input method is composing
   or Escape belongs to something open or to another control.
-- Settings window in the web client (owner direction, 2026-12-20;
-  defaults in the proposed
-  [0026](docs/adr/0026-settings-window-and-autosave.md)): a dialog on
-  wide screens and a separate tab below 64rem. With the side rail
-  (proposed [0168](docs/adr/0168-settings-navigation.md)), General opens first
-  with Appearance, Privacy, Notifications, and Helper model. AI Accounts
-  and Integrations follow; Integrations combines MCP servers, Apps, and
-  App provider on one page. Then come Bots, Connections,
-  Administration (Members and Federation, owner and admins only), and Other
-  (Archived chats). Search by setting name or keyword opens and
-  highlights the setting. The same "Search settings" box at the top
-  finds every bot by displayed name, even those behind "Show more".
-  Enter on an exact name opens that bot. Search terms stay out of the
-  URL. On a phone the page list comes first; "Back to settings" returns
-  to it. Changing the search starts at the top of the results. On
-  phones, page descriptions span the width below the title and action,
-  and long selected values wrap. Every page uses the same shared page,
-  section, group, and row parts with dedicated settings metrics, and a
-  design lint rule keeps Settings pages on them. There is no Save,
-  Discard, or Done:
-  switches, choices, and account order are saved at once, text fields on
-  Enter or when focus leaves them, failures are shown on the page with a
-  retry, and removing an account or revoking a device still asks
-  first. AI accounts sit in a per-account "Actions for <name>" menu.
-  No engine or API change.
+- Settings in the web client (owner-confirmed design, 2026-12-31;
+  unspecified details in proposed
+  [0384](docs/adr/0384-settings-as-a-wide-screen.md), amending
+  [0026](docs/adr/0026-settings-window-and-autosave.md),
+  [0168](docs/adr/0168-settings-navigation.md) and
+  [0202](docs/adr/0202-mobile-tabs-and-new-chat.md)): a wide screen, not a
+  modal, with a rail and page; closing returns to the same chat. General
+  opens first with Appearance, chat organization, Privacy and Helper model.
+  Automatic topic folders start on and leave chats the user moved alone.
+  Notifications is separate; security-key-read alerts start off and never
+  include the key value. Archived and Hidden chats sit together, as do Bot
+  settings, Skill management, AI Accounts, Usage and Schedules. Choosing every
+  current bot for a skill remains a chosen selection; only “All bots” includes
+  future bots. Archive search matches titles, bots and folders by default;
+  message search is opt-in and shows a short snippet of the newest matching
+  message, not a transcript. Private chats still need restoring to open in full.
+  Connections and Administration retain their account and device conditions;
+  Members and Federation remain owner/admin-only. Integrations still combines
+  MCP servers, Apps and App provider. Search by setting name, keyword or bot
+  name opens and highlights its target without putting search terms in the
+  URL. Phones show the grouped list first, then a page and its detail, with
+  a way back. Every page keeps the shared headings, sections, tonal groups,
+  rows and controls, held by design lint. Existing autosave, inline failures
+  and retry, confirmations, permissions and device conditions stay in force.
+  Automatic topic folders, security-key-read alerts, chosen-bot skills and
+  archive metadata/search need matching engine support. This UI decision
+  defines no API or transport contract and records no verification result.
 - Select menus in the web client (asked for by the user, 2026-12-22;
   details drafted in the proposed
   [0105](docs/adr/0105-custom-select-menus.md)): every select, in Settings
@@ -1166,6 +1171,11 @@ tied to a single bot: one node holds separate sessions for several bots.
     `channels`, `connected-apps`, or `app-inbox`) and opens the tab that
     holds it, and `/settings/<page>/items/<item>` a setting opened from
     "Search settings", by its fixed ID and never the typed search;
+  - `/settings/notifications` is a separate page, with item links
+    `reply-finished` and `security-key-read`;
+    `/settings/general/items/reply-finished` still reaches the moved setting.
+    General gains `auto-topic`. `/settings/skills` opens Skill management,
+    retaining its existing skill detail and new-skill links (0384);
   - `/chats/new?bots=7,3` names the bots of a new chat by number, 1 to 64
     different ones separated by commas, the lead first. The plain
     `/chats/new` stays valid. This is the only query parameter of a page;
@@ -1195,7 +1205,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   only in a browser paired with the same engine at the same origin. It
   carries no title, message, or draft, so an unsent new chat stays in the
   page where it was typed. An archived chat is not opened by its link; it
-  is restored first in Settings → Other → Archived chats. No API change.
+  is restored first in Settings → Archived chats. No API change.
 - Message links in the web client (asked for by the user, 2026-12-22):
   "Copy message link" in a message's quick actions copies
   `<origin>/chats/<chat number>/messages/<cursor>`, for user and bot text
@@ -2385,7 +2395,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   `0095_organize_topics.sql` stores chat keywords for reuse. Organize excludes
   bots' replies, tool output, channel text, commands, connected apps'
   messages and text the secret guard refuses. All archived bot chats
-  are listed, to restore, in Settings → Other → Archived chats.
+  are listed, to restore, in Settings → Archived chats.
   Migration `0039_flat_chats.sql` keeps every chat, member, and history
   and flattens the folders; `0040_chat_organized.sql` stores the last
   Organize for its undo; `0048_independent_chats.sql` drops the group
@@ -3491,7 +3501,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0131](docs/adr/0131-automatic-notification-previews.md); quick actions,
   user direction, 2026-12-24, proposed
   [0139](docs/adr/0139-notification-quick-actions.md)):
-  Settings → General → Notifications → "Notify this device" is off by
+  Settings → Notifications → "Notify this device" is off by
   default per paired device. Only turning it on can request system
   permission; a denial points to system or site settings and a retry.
   Under 0172, a new opt-in starts with important activity only. Ordinary
@@ -4542,7 +4552,7 @@ These items are not decided. Do not treat any of them as a requirement.
 - **chat folder**: An optional folder in "Chats" that holds subfolders
   and private chats or shared rooms without changing their context.
   **Archiving** a private chat or folder hides it and its contents until
-  restored in Settings → Other → Archived chats; a schedule that runs in a
+  restored in Settings → Archived chats; a schedule that runs in a
   hidden chat brings that chat back
   ([0295](docs/adr/0295-schedules-bring-archived-chats-back.md), proposed).
   Nothing is deleted and

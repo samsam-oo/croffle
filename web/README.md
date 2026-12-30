@@ -59,10 +59,13 @@ the lead bot. **Back to chat** returns to the same draft and reading
 position without losing the Inbox return path or message target
 ([ADR 0220](../docs/adr/0220-chat-details.md), proposed).
 
-`/settings` shows the Settings list above the bar. A detail page replaces both until
-**Back to settings**. With room for a rail and page, both sit above the bar.
-At 64rem and up, Settings stays a dialog
-([ADR 0202](../docs/adr/0202-mobile-tabs-and-new-chat.md), proposed).
+`/settings` shows the grouped Settings list above the bar. A detail page replaces
+both until **Back to settings**. With room for a rail and page, both sit above the
+bar. At 64rem and up, Settings is a wide, non-modal screen with a rail, not a
+dialog; Close returns to the same chat. The owner confirmed the desktop and
+mobile design; unspecified details remain proposed in
+[ADR 0384](../docs/adr/0384-settings-as-a-wide-screen.md), amending
+[ADR 0202](../docs/adr/0202-mobile-tabs-and-new-chat.md).
 
 Without a saved Compact Mode choice, the chat list shows message previews at
 every width ([ADR 0300](../docs/adr/0300-calm-floating-chat-layout.md),
@@ -356,14 +359,28 @@ before and after the calls in order. An open chat normally holds up to
 streaming reply count only toward a second limit of 720 events in all.
 Older pending approvals and the starts of running replies stay in reach.
 
-Settings → General → Notifications → Replies and questions turns on alerts for this
-paired device: when a bot finishes a reply, asks a question, or needs an
-approval. Only turning them on asks for permission. If denied, allow
-notifications in the system or site settings and choose "Try again".
+Settings → Notifications retains this paired device's opt-in, reply and important
+activity choices. Only turning on device notifications asks for permission.
+If denied, allow notifications in the system or site settings and choose "Try again".
 Alerts automatically show the bot and, in groups, the chat, with up to
 120 plain-text characters of the reply or question. These can appear on
 the lock screen and in notification history. Click an alert to open its
 chat on the same pairing.
+
+Notifications is separate from General. Its security-key-read alert starts off,
+never includes the key value, and leaves access records and other alerts unchanged
+when disabled. `/settings/notifications` and its `reply-finished` and
+`security-key-read` item links open it; the older
+`/settings/general/items/reply-finished` link still works. General gains
+`auto-topic` for automatic topic folders, on by default.
+
+**Skill management** at `/settings/skills` lists skills for one bot, chosen bots
+and all bots, not just shared skills. Existing skill detail and new-skill links
+remain valid. Choosing every current bot remains a chosen selection; only
+**All bots** includes future bots. Archive search matches titles, bots and folders
+by default; message search is opt-in and shows a short snippet of the newest
+matching message, not a transcript. Existing permissions, device conditions and
+confirmation flows remain in force.
 
 An approval alert says "Approval needed" and names the bot, not the action.
 Its only button is "Review", with "Dismiss" in Web Push where supported; it

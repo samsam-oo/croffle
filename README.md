@@ -121,8 +121,10 @@ M7 also
 fixes the login for the pinned CLIs and adds a script that starts and
 cancels the real logins in a locally built image, which passed once
 against the M7 image; completing a real sign-in is still unverified.
-Settings has its own tab on phones and a window with a side rail on wide
-screens. Both offer search and save each change as you make it (proposed
+Settings has its own tab on phones and a wide, non-modal screen with a side
+rail on larger screens. Closing returns to the same chat. Both offer search
+and save each change as you make it (owner-confirmed design, with details in
+proposed [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md); earlier
 [ADR 0026](docs/adr/0026-settings-window-and-autosave.md) and
 [ADR 0202](docs/adr/0202-mobile-tabs-and-new-chat.md)). A model is
 "Auto" (the CLI's own default) unless Settings sets one, and a small
@@ -402,8 +404,8 @@ The gateway sees the device's push token, alert kind and timing. Set
 `CROFFLE_GATEWAY_URL=` explicitly in **Environment** to disable gateway
 sends without affecting Web Push.
 
-After pairing, turn on **Settings → General → Notifications → Notify this
-device** on each device you want to alert and allow notifications if asked.
+After pairing, turn on **Settings → Notifications → Notify this device**
+on each device you want to alert and allow notifications if asked.
 Neither deploying nor pairing opts you in. See [Notifications](#notifications-optional)
 for alert choices and platform requirements.
 
@@ -421,14 +423,18 @@ conversation when available, or correct the text. **About you** is shared
 by all your bots. Sharing a bot with a friend does not give them this
 profile, though the bot can reveal private details in a reply.
 
-**Skills** holds procedures the bot follows for a kind of work. Choose
-**New skill** to write one, for **This bot only** or for **All bots**, or open one to
-turn it on or off, edit it or delete it. **Use for all bots** shares a skill with
-every bot you have, those you make later too; **Use for one bot only** takes it back.
-**Settings → Skills** lists the shared ones. If a bot has an active skill of its own
-with the same name, it uses that one. Editing a shared skill or turning it off
-counts for every bot. See [shared skills](docs/documents.md#shared-skills)
-(proposed [ADR 0359](docs/adr/0359-shared-skills.md)).
+**Skills** holds procedures a bot follows for a kind of work.
+**Settings → Skill management** brings together skills for one bot, chosen bots
+and all bots. Search by title, summary, content or an eligible bot's name;
+open a skill to read its content and versions, edit, delete, turn it on or off,
+or change which bots use it. Activation and sharing are separate choices.
+Choosing every current bot still means **Chosen bots**; only **All bots**
+includes bots created later. The original bot retains access while it exists.
+If it was deleted, assign another owner. Bots sharing a skill use the same
+content and activation state. A bot's active own skill of the same name still
+wins, and a skill grants no permission. See
+[shared skills](docs/documents.md#shared-skills) and proposed
+[ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md).
 
 **Forget** archives a note or clears the current text of **Core memory**
 or **About you**. It does not erase chat, sources or earlier versions,
@@ -1035,8 +1041,8 @@ clears them.
 
 **Imported chats on upgrade:** migration `0122` archives all previously
 imported conversations once, even ones you continued in croffle. Nothing
-is deleted. In **Settings → Other → Archived chats**, choose **Restore**
-beside a conversation to bring it back to **Chats**. Restarting the
+is deleted. In **Settings → Archived chats**, open a conversation's details
+and choose **Restore** to bring it back to **Chats**. Restarting the
 engine won't archive it again.
 
 **Review recall before chatting.** In new and ongoing private app chats,
@@ -1335,7 +1341,7 @@ like tabs, in an order you set and your devices share (proposed
   8 KiB is kept intact but stays off until you shorten it and enable it.
 
   Each selected conversation starts as a separate
-  **archived** private chat. To continue one, go to **Settings → Other →
+  **archived** private chat. To continue one, go to **Settings →
   Archived chats**, choose **Restore**, then open it in **Chats**.
   To ask about an old project in **New chat**, just mention its name
   in a private message to that bot. croffle looks for matching words in
@@ -1386,10 +1392,10 @@ like tabs, in an order you set and your devices share (proposed
   pinned or archived chats, channel-only chats and chats you moved yourself.
   "Undo" reverses both filing and ordering,
   even if only the order changed. Use it before the notice disappears.
-- **Archive** removes a private bot chat and its messages from the list
-  and search without deleting them. Use the archive icon on its row or, on a
+- **Archive** removes a private bot chat and its messages from the main list
+  and ordinary chat search without deleting them. Use the archive icon on its row or, on a
   phone or touch screen, "Archive" in "Actions for <title>". "Undo" in the
-  notice, shown for 2.5 seconds, or Settings → Other → Archived chats brings
+  notice, shown for 2.5 seconds, or Settings → Archived chats brings
   it back; until then it cannot be opened.
   Archiving a folder hides its whole branch, including shared rooms,
   until you restore the folder. It doesn't close those rooms or hide
@@ -1405,7 +1411,7 @@ like tabs, in an order you set and your devices share (proposed
   the unread counts, and its replies no longer alert you or show in the Inbox.
   Approvals, questions, failures and reminders there still reach you, but not the
   results of scheduled prompts.
-  Hiding is no secret: **Settings → Other → Hidden chats** lists these chats,
+  Hiding is no secret: **Settings → Hidden chats** lists these chats,
   search finds them, and you can open and read them. **Show**, or a message you
   write there, brings a chat back. Unlike archived chats they stay hidden when a
   schedule runs. **Hide chats of apps and bots** on that page keeps new chats of
@@ -2464,16 +2470,22 @@ provider access and real site sign-ins are unverified.
 
 #### Settings
 
-Settings opens on **General**. On a phone you see the page list first;
+Settings opens on **General** in a wide screen, not a modal. Close returns to
+the chat you were in. On a phone you see the grouped page list first;
 "Back to settings" returns to it. Use "Search settings" (Ctrl+F or ⌘F)
-to jump to a setting by name.
+to jump to a setting by name. The owner confirmed this design; unspecified
+details remain proposed in [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md).
 
-- **General** has Appearance, Privacy, Notifications, and Helper model.
+- **General** has Appearance, chat organization, Privacy and Helper model.
   Appearance has the theme and the **Language** of this browser or app:
-  System, English or 한국어. So far only the frame of Settings and Appearance
-  are in Korean; the rest of the app is still in English.
+  System, English or 한국어. Automatic topic folders for new chats start on;
+  they leave chats you moved yourself alone. This is separate from Organize.
+- **Notifications** has device opt-in, permission help and alert choices.
+  Security-key-read alerts start off, never include the key value, and do not
+  affect access records or other alerts when disabled.
 - **Shortcuts** lists the [keyboard shortcuts](#keyboard-shortcuts) and changes
-  them.
+  them, with a visible Reset beside changed bindings and a changed-only filter.
+- **Skill management** lists skills for one bot, chosen bots and all bots.
 - **AI Accounts** is where you sign in to your AI providers.
 - **Integrations** has MCP servers, Apps, and App provider on one page.
 - **[Vault](#vault-and-secure-forms)** has items, providers,
@@ -2484,7 +2496,11 @@ to jump to a setting by name.
 - **Connections** includes Nodes, Devices, Channels and Server where available.
 - **Administration** has [Members](#local-accounts) and
   [Federation](#hosting-a-shared-room) for the owner and admins only.
-- **Other** has Archived chats and [Hidden chats](#hidden-chats).
+- **Chats** has Archived chats and [Hidden chats](#hidden-chats). Archived chats
+  offers kind, bot and date filters, with details and Restore. Search matches
+  titles, bots and folders unless you turn on message search; then a short
+  snippet shows the newest matching message. The full private chat still needs
+  restoring before opening. Closed shared chats offer read-only history instead.
 
 Choose a bot under **Bots** to open its four tabs:
 
@@ -2606,7 +2622,9 @@ not been compared with a real account.
 #### Keyboard shortcuts
 
 **Settings → Shortcuts** lists them and changes them for this browser or app:
-press the keys you want, clear them, or go back to the usual ones, which are:
+press the keys you want, clear them, or use the visible **Reset** beside a
+changed binding. Search or show only changed bindings, or reset all at once.
+The usual keys are:
 
 | Action | Mac | Other systems |
 |---|---|---|
@@ -2710,10 +2728,12 @@ pages you opened. Each address starts with your engine's own, for example
 | `/settings/vault` | [Vault](#vault-and-secure-forms) for this workspace. |
 | `/settings/schedules` | [Schedules](#schedules) of all bots; `/settings/schedules/bots/2` shows only those of bot number 2. |
 | `/settings/schedules/7` | Schedule number 7; `/settings/schedules/7/edit` opens its form and `/settings/schedules/new` an empty one. |
-| `/settings/skills` | The skills that all bots share; `/settings/skills/7` opens skill number 7 and `/settings/skills/new` an empty form. |
+| `/settings/skills` | Skill management for one bot, chosen bots and all bots; `/settings/skills/7` opens skill number 7 and `/settings/skills/new` an empty form. |
+| `/settings/notifications` | Device notification settings. |
+| `/settings/notifications/items/reply-finished` | Reply notification choices; use `security-key-read` for security-key-read alerts. |
 | `/settings/bot-settings/2` | Bot number 2 under Bots, on its General tab. |
 | `/settings/bot-settings/2/approvals` | One part of that page, on its tab: `model-order`, `asking`, or `learning` (General), `approvals` or `permissions` (Access), `channels` (Channels), `connected-apps` or `app-inbox` (Apps). |
-| `/settings/general/items/reports` | Search opens and marks the setting without putting your search text in the address. Other General items are `theme`, `language`, `reply-finished` ("Replies and questions"), and `helper-model`. |
+| `/settings/general/items/reports` | Search opens and marks the setting without putting your search text in the address. Other General items are `theme`, `language`, `auto-topic` and `helper-model`. The older `reply-finished` link still opens its setting under Notifications. |
 | `/settings/integrations/items/mcp` | MCP servers under Integrations. Use `integrations` for Apps or `app-provider` for App provider in place of `mcp`. |
 | `/settings/nodes/3` | Settings → Connections → Nodes with "Details" of node number 3 open. |
 | `/settings/nodes/3/scopes` | Opens the access form under "This computer" for the desktop app's own node. For other nodes, opens "Edit access" or, while approval is pending, "Review". Opening the link neither approves nor starts the node. |
@@ -2722,9 +2742,9 @@ pages you opened. Each address starts with your engine's own, for example
 | `/settings` | The list of Settings pages, on a phone. |
 
 Earlier links to individual pages and settings still open the corresponding
-section, including `/settings/notifications` and `/settings/mcp`.
+section, including `/settings/general/items/reply-finished` and `/settings/mcp`.
 
-On wide screens, Settings opens over your chat, and closing it brings
+On wide screens, Settings replaces the chat workspace, and closing it brings
 that chat back. On a phone, Settings is a separate screen. A back swipe
 from its list returns to the previous screen. A Settings link names only
 the setting or page, not the chat you came from.
@@ -2760,7 +2780,7 @@ different chat with that number. The address never holds a message, a
 draft, or anything you typed in a form, so text you have not sent or
 saved stays in the window where you
 typed it. A link to an archived chat does not open it: restore the chat
-first in Settings → Other → Archived chats.
+first in Settings → Archived chats.
 
 **Link to a message.** Right-click a message, yours or a bot's, and
 choose "Copy link". On a touch screen, touch and hold the message
@@ -3597,7 +3617,7 @@ The Chats list and app icon count unread messages separately.
 ### Notifications (optional)
 
 **Notifications start off on each device.** To get alerts, turn on
-**Settings → General → Notifications → Notify this device** and allow
+**Settings → Notifications → Notify this device** and allow
 notifications if asked. Opening croffle or Settings does not ask, and
 the AI cannot turn them on for you.
 
