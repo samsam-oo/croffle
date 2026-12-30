@@ -221,6 +221,7 @@ export function PaneColumns({
   wide,
   inbox = false,
   slides = false,
+  covered = false,
   conversation,
   rosterId,
   children,
@@ -231,6 +232,8 @@ export function PaneColumns({
   readonly inbox?: boolean;
   /** Whether the Inbox slides to and from that place. */
   readonly slides?: boolean;
+  /** Settings occupies the grid; its background dividers stay out of use. */
+  readonly covered?: boolean;
   readonly conversation?: RefObject<HTMLElement | null>;
   readonly rosterId: string;
   readonly children: ReactNode;
@@ -272,11 +275,14 @@ export function PaneColumns({
     };
   }, [wide]);
 
-  const rosterDivider = useDivider(1, wide);
+  const rosterDivider = useDivider(1, wide && !covered);
   const chosen = rosterDivider.width ?? preferred;
   const measured = wide && room !== null && room.width > 0 ? room : null;
   // Known before a window docks, so that it goes right to its place.
-  const screenDivider = useDivider(-1, wide && dock.window !== null);
+  const screenDivider = useDivider(
+    -1,
+    wide && !covered && dock.window !== null,
+  );
   const beside =
     measured === null
       ? null
@@ -372,6 +378,8 @@ export function PaneColumns({
       {/* Widen toward the chat, not over the roster scrollbar. */}
       {wide ? (
         <Divider
+          inert={covered}
+          aria-hidden={covered || undefined}
           aria-label={t(inbox ? "shell.resize.inbox" : "shell.resize.list")}
           aria-controls={rosterId}
           className="col-start-2 -ml-1 w-3 justify-self-start"
@@ -381,6 +389,8 @@ export function PaneColumns({
       {/* In the gap beside the chat, and for a finger a little over its end. */}
       {docked ? (
         <Divider
+          inert={covered}
+          aria-hidden={covered || undefined}
           aria-label={t("screen.resizeDocked")}
           aria-controls={dock.window}
           className="

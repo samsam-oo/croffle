@@ -132,6 +132,8 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
     return json(200, { enabled: true, connections: engine.channels });
   }
   switch (path) {
+    case "/api/chat/auto-organize":
+      return json(200, { enabled: true });
     case "/api/channels":
       await engine.hold;
       return engine.down
@@ -533,8 +535,8 @@ describe("channel links", () => {
     await user.click(screen.getByRole("button", { name: "Back to settings" }));
     expect(address()).toBe("/settings");
     expect(screen.getByRole("button", { name: "Channels" })).toHaveFocus();
-    await user.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
     expect(address()).toBe("/chats/21");
   });
 });
@@ -608,6 +610,11 @@ describe("links to other details", () => {
       const { role, ...options } = shown;
       const user = userEvent.setup();
       const page = openAt(`/settings/${root}`);
+      if (root === "nodes") {
+        await user.click(
+          await screen.findByRole("button", { name: "studio.local" }),
+        );
+      }
       const button = await screen.findByRole("button", { name: opener });
       await waitFor(() => {
         expect(button).toBeEnabled();
@@ -763,7 +770,7 @@ it("goes Back and Forward through local access and closes only the editor on Esc
       expect(local.getByRole("button", change)).toHaveFocus();
     });
     expect(local.queryByRole("button", apply)).not.toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
   }
 
   await user.click(await local.findByRole("button", change));
@@ -805,7 +812,7 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
       expectNoDialog(surface);
       expect(address()).toBe(list);
     });
-    expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
     await waitFor(() => {
       expect(
         screen.getByRole("button", { name: surface.opener }),
@@ -830,6 +837,9 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
       openAt("/chats/21");
       await user.click(screen.getByRole("button", { name: "Settings" }));
       await user.click(await screen.findByRole("button", { name: "Nodes" }));
+      await user.click(
+        await screen.findByRole("button", { name: "studio.local" }),
+      );
       await user.click(screen.getByRole("button", { name: surface.opener }));
       const dialog = await screen.findByRole("dialog", { name: surface.title });
       expect(address()).toBe(surface.link);
@@ -876,6 +886,9 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
   it("closes one layer with each Escape: the name, Revoke, then Details", async () => {
     const user = userEvent.setup();
     openAt(list);
+    await user.click(
+      await screen.findByRole("button", { name: "studio.local" }),
+    );
     await user.click(await screen.findByRole("button", { name: "Details" }));
     const dialog = await screen.findByRole("dialog", { name: details.title });
 
@@ -933,7 +946,7 @@ describe.each(["desktop", "phone"])("adding an MCP server on a %s", (kind) => {
         expect(address()).toBe(list);
         expect(add).toHaveFocus();
       });
-      expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+      expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
 
       // Nothing the dialog added is left behind the list.
       await travel(-1);
@@ -999,7 +1012,7 @@ describe.each([
         expectNoDialog();
         expect(address()).toBe(path);
       });
-      expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+      expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
       const opener = await row();
       await waitFor(() => {
         expect(opener).toHaveFocus();

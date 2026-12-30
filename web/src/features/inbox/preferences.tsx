@@ -1,7 +1,13 @@
-import { Bell } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import {
+  Bell,
+  CalendarClock,
+  CircleAlert,
+  MessageCircle,
+  Smartphone,
+} from "lucide-react";
+import { useId, type ReactNode } from "react";
 
-import { t, type PlainKey } from "../../i18n";
+import { t, useT } from "../../i18n";
 import {
   Button,
   Choice,
@@ -12,137 +18,165 @@ import {
   DialogTrigger,
   SettingsGroup,
   SettingsRow,
+  SettingsSection,
   SettingsSelect,
   Switch,
 } from "../../ui";
 import {
   PHONE_AFTER,
   alertPreferences,
+  subscribeAlertPreferences,
   type AlertChange,
   type AlertPreferences,
 } from "../settings/api";
 import { Problem } from "../settings/Problem";
+import type { ChatEvent } from "../connection";
+import { usePreference } from "../settings/usePreference";
 
 /** Load only when a control is opened. Neither reading nor saving opts in. */
-function usePreferences(key: string) {
-  const [value, setValue] = useState<AlertPreferences | null>(null);
-  const [problem, setProblem] = useState<PlainKey | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    let current = true;
-    void alertPreferences(key).then(
-      (result) => {
-        if (current) setValue(result);
-      },
-      () => {
-        if (current) setProblem("inbox.alerts.loadFailed");
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [key, attempt]);
-
-  function save(change: AlertChange) {
-    setSaving(true);
-    setProblem(null);
-    void alertPreferences(key, change).then(
-      (result) => {
-        setValue(result);
-        setSaving(false);
-      },
-      () => {
-        setProblem("inbox.alerts.saveFailed");
-        setSaving(false);
-      },
-    );
-  }
-  const status =
-    problem !== null ? (
-      <Problem
-        onRetry={
-          value === null
-            ? () => {
-                setProblem(null);
-                setAttempt((n) => n + 1);
-              }
-            : undefined
-        }
-      >
-        {t(problem)}
-      </Problem>
-    ) : value === null ? (
-      <p role="status" className="text-sm text-muted-foreground">
-        {t("inbox.alerts.loading")}
-      </p>
-    ) : null;
-  return { value, save, saving, status };
+function usePreferences(key: string, online = true, revision = 0n) {
+  const t = useT();
+  const preference = usePreference<AlertPreferences, AlertChange>(
+    key,
+    online,
+    revision,
+    alertPreferences,
+    subscribeAlertPreferences,
+  );
+  const status = !online ? (
+    <p role="status" className="px-4 text-sm text-muted-foreground">
+      {t("settings.offline")}
+    </p>
+  ) : preference.failed !== null ? (
+    <Problem onRetry={preference.retry}>
+      {t(
+        preference.failed.change === undefined
+          ? "inbox.alerts.loadFailed"
+          : "inbox.alerts.saveFailed",
+      )}
+    </Problem>
+  ) : preference.stale ? (
+    <p role="status" className="px-4 text-sm text-muted-foreground">
+      {t("inbox.alerts.loading")}
+    </p>
+  ) : null;
+  return {
+    value: preference.value,
+    save: preference.choose,
+    saving: preference.disabled,
+    status,
+  };
 }
 
 const categories = [
   {
     id: "important",
     label: "inbox.alerts.important",
+    icon: CircleAlert,
   },
   {
     id: "replies",
     label: "inbox.alerts.replies",
+    icon: MessageCircle,
   },
   {
     id: "scheduled",
     label: "inbox.alerts.scheduled",
+    icon: CalendarClock,
   },
 ] as const;
 
 export function NotificationCategories({
   engineKey,
+  online = true,
+  events,
+  children,
 }: {
   readonly engineKey: string;
+  readonly online?: boolean;
+  readonly events?: readonly ChatEvent[] | undefined;
+  readonly children?: ReactNode;
 }) {
-  const { value, save, saving, status } = usePreferences(engineKey);
+  const t = useT();
+  const revision =
+    events?.findLast((event) => event.kind === "settings_changed")?.cursor ??
+    0n;
+  const { value, save, saving, status } = usePreferences(
+    engineKey,
+    online,
+    revision,
+  );
   return (
     <>
-      {value !== null && (
+      <SettingsSection
+        title={t("notifications.categories")}
+        description={t("notifications.categories.hint")}
+      >
         <SettingsGroup>
-          {categories.map(({ id, label }) => (
+          {children}
+          {value !== null &&
+            categories.map(({ id, label, icon: Icon }) => (
+              <SettingsRow
+                key={id}
+                leading={
+                  <Icon
+                    className="
+                      size-5 shrink-0
+                      max-lg:hidden
+                    "
+                  />
+                }
+                label={t(label)}
+                control={
+                  <Switch
+                    label={t(label)}
+                    checked={value[id]}
+                    disabled={saving}
+                    onCheckedChange={(on) => {
+                      save({ [id]: on });
+                    }}
+                  />
+                }
+              />
+            ))}
+          {status}
+        </SettingsGroup>
+      </SettingsSection>
+      {value !== null && (
+        <SettingsSection title={t("notifications.phone")}>
+          <SettingsGroup>
             <SettingsRow
-              key={id}
-              label={t(label)}
+              label={t("inbox.alerts.phoneAfter")}
+              description={t("inbox.alerts.phoneAfter.hint")}
+              leading={
+                <Smartphone
+                  className="
+                    size-5 shrink-0
+                    max-lg:hidden
+                  "
+                />
+              }
               control={
-                <Switch
-                  label={t(label)}
-                  checked={value[id]}
+                <SettingsSelect
+                  aria-label={t("inbox.alerts.phoneAfter")}
+                  value={value.phone_after}
+                  options={PHONE_AFTER.map((count) => ({
+                    value: count,
+                    label: t("inbox.alerts.phoneAfter.minutes", { count }),
+                  }))}
                   disabled={saving}
-                  onCheckedChange={(on) => {
-                    save({ [id]: on });
+                  onValueChange={(picked) => {
+                    const minutes = PHONE_AFTER.find(
+                      (n) => String(n) === picked,
+                    );
+                    if (minutes !== undefined) save({ phone_after: minutes });
                   }}
                 />
               }
             />
-          ))}
-          <SettingsRow
-            label={t("inbox.alerts.phoneAfter")}
-            description={t("inbox.alerts.phoneAfter.hint")}
-            control={
-              <SettingsSelect
-                aria-label={t("inbox.alerts.phoneAfter")}
-                value={value.phone_after}
-                options={PHONE_AFTER.map((count) => ({
-                  value: count,
-                  label: t("inbox.alerts.phoneAfter.minutes", { count }),
-                }))}
-                disabled={saving}
-                onValueChange={(picked) => {
-                  const minutes = PHONE_AFTER.find((n) => String(n) === picked);
-                  if (minutes !== undefined) save({ phone_after: minutes });
-                }}
-              />
-            }
-          />
-        </SettingsGroup>
+          </SettingsGroup>
+        </SettingsSection>
       )}
-      {status}
     </>
   );
 }

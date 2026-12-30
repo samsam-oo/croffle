@@ -2973,6 +2973,10 @@ async function assertNoHorizontalOverflow(page, stage) {
  * the entry fade and slide, have ended; endless ones are not awaited.
  */
 async function settled(dialog, stage) {
+  if ((await dialog.getAttribute("role")) === "region") {
+    await animationsEnded(dialog, stage);
+    return;
+  }
   const overlay = await dialog.evaluate(
     (element) => element.closest('[data-slot="dialog-overlay"]') !== null,
   );
@@ -3016,36 +3020,38 @@ async function assertDialogFits(dialog, stage) {
 /** The Settings entries other than the individual bots. */
 const SETTINGS_SECTIONS = [
   "General",
+  "Notifications",
+  "Shortcuts",
+  "Archived chats",
+  "Hidden chats",
+  "Bot settings",
+  "Skill management",
   "AI Accounts",
-  "Integrations",
-  "Vault",
+  "Usage",
   "Schedules",
-  "Skills",
+  "Integrations",
   "Nodes",
   "Devices",
   "Channels",
+  "Vault",
   "Members",
   "Federation",
-  "Archived chats",
-  "Hidden chats",
 ];
 /** Below this width Settings shows its section list and one page in turn. */
 const SETTINGS_SPLIT_WIDTH = 768;
 
-/** Some checks resize the same open page from the dialog to the tab and back. */
+/** Settings is a non-modal region at every viewport size. */
 function settingsSurface(page) {
-  const name = { name: "Settings", exact: true };
-  return page.getByRole("dialog", name).or(page.getByRole("region", name));
+  return page.getByRole("region", { name: "Settings", exact: true });
 }
 
 async function visibleSettings(page) {
   const surface = await visible(settingsSurface(page));
   const mobile = (page.viewportSize() ?? DESKTOP).width < 1024;
-  await visible(
-    page.getByRole(mobile ? "region" : "dialog", {
-      name: "Settings",
-      exact: true,
-    }),
+  await countIs(
+    "Settings dialogs",
+    page.getByRole("dialog", { name: "Settings", exact: true }),
+    0,
   );
   if (mobile) {
     await countIs(
@@ -3076,7 +3082,8 @@ async function settingsTab(page) {
  */
 function nodeEntry(nodes) {
   return nodes
-    .getByRole("list", { name: "Nodes", exact: true })
+    .getByRole("list", { name: /^(?:Nodes|Connected computers)$/u })
+    .first()
     .getByRole("listitem");
 }
 
@@ -3099,6 +3106,8 @@ async function openNodeDialog(
   stage,
   { keyboard = false } = {},
 ) {
+  const disclosure = entry.getByRole("button", { expanded: false });
+  if ((await disclosure.count()) > 0) await disclosure.click();
   const opener = await visible(
     entry.getByRole("button", { name: button, exact: true }),
   );
@@ -3299,14 +3308,14 @@ async function openSettings(page) {
     nav.getByRole("button", { name: title, exact: true });
   const region = (title) =>
     dialog.getByRole("region", { name: title, exact: true });
-  const bots = nav.getByRole("list", { name: "Bots", exact: true });
+  const bots = dialog.getByRole("list", { name: "Recent bots", exact: true });
   const botEntry = (name) => bots.getByRole("button", { name, exact: true });
   /** The page shown, a section or a bot, or null for the narrow list. */
   let shown = null;
   /** Whether `shown` is a bot's page. */
   let shownBot = false;
   /** The list entry of the page shown. */
-  const shownEntry = () => (shownBot ? botEntry(shown) : entry(shown));
+  const shownEntry = () => (shownBot ? entry("Bot settings") : entry(shown));
   const backs = async (stage) => {
     check(
       (await dialog
@@ -3362,7 +3371,7 @@ async function openSettings(page) {
     );
     shown = "General";
   }
-  await visible(bots);
+  if (!narrow) await visible(bots);
   return {
     dialog,
     narrow,
@@ -3387,96 +3396,89 @@ async function openSettings(page) {
       shownBot = false;
       return shownPage;
     },
-    /** Shows the page of the bot `name` directly under Bots. */
+    /** Opens a recent bot on desktop, or chooses from the full roster on phones. */
     async bot(name) {
-      if (shown === name && shownBot) {
-        return region(name);
-      }
-      const left = shownBot ? botEntry(shown) : null;
+      if (shown === name && shownBot) return region(name);
       await toList();
-      const child = await visible(botEntry(name));
       if (narrow) {
-        // The arrow keys walk directly into the next group.
-        const children = bots.getByRole("button");
-        const count = await children.count();
-        await entry("Skills").focus();
-        for (let moves = 0; moves < count && !(await focused(child));) {
-          await page.keyboard.press("ArrowDown");
-          moves += 1;
-          if (moves === 1) {
-            check(
-              await focused(children.first()),
-              "ArrowDown from Skills does not reach the first bot",
-            );
-          }
-        }
+        await entry("Bot settings").focus();
+        await page.keyboard.press("ArrowDown");
         check(
-          await focused(child),
-          `the arrow keys do not reach ${name} under Bots`,
+          await focused(entry("Skill management")),
+          "ArrowDown from Bot settings does not reach Skill management",
         );
-        if (await focused(children.last())) {
-          await page.keyboard.press("ArrowDown");
-          check(
-            await focused(entry("Nodes")),
-            "ArrowDown from the last bot does not reach Nodes",
-          );
-          await page.keyboard.press("ArrowUp");
-          check(
-            await focused(child),
-            "ArrowUp from Nodes does not return to the last bot",
-          );
-        }
+        await page.keyboard.press("ArrowUp");
         await page.keyboard.press("Enter");
+        const picker = await visible(
+          dialog.getByRole("combobox", { name: "Choose bot", exact: true }),
+        );
+        await pickOption(picker, name);
       } else {
-        await child.click();
+        await (await visible(botEntry(name))).click();
       }
       const botPage = await visible(region(name));
       shown = name;
       shownBot = true;
       await backs(`${name}'s page`);
       check(
-        (await botPage
-          .getByRole("list", { name: "Bots", exact: true })
-          .count()) === 0,
-        `${name}'s page lists the bots`,
+        (await selectedLabel(
+          dialog.getByRole("combobox", { name: "Choose bot", exact: true }),
+        )) === name,
+        `the bot picker does not show ${name}`,
       );
       if (narrow) {
         await nav.waitFor({ state: "hidden", timeout: STEP_TIMEOUT_MS });
       } else {
         check(
-          (await child.getAttribute("aria-current")) === "page",
-          `the Settings list does not mark ${name} as shown`,
+          (await entry("Bot settings").getAttribute("aria-current")) ===
+            "page" &&
+            (await botEntry(name).getAttribute("aria-current")) === "page",
+          `Settings does not mark ${name} and Bot settings as shown`,
         );
-        if (left !== null) {
-          check(
-            (await left.getAttribute("aria-current")) === null,
-            `the Settings list still marks the bot it left as shown`,
-          );
-        }
       }
       return botPage;
     },
     /** All of the demo's bots are visible without opening a disclosure. */
     async assertBots(names, stage) {
       await toList();
-      await countIs(
-        `${stage}: the entries under Bots`,
-        bots.getByRole("listitem"),
-        names.length,
-      );
-      for (const name of names) {
-        await visible(botEntry(name));
+      if (narrow) {
+        await entry("Bot settings").click();
+        shown = names[0];
+        shownBot = true;
+        const offered = await optionLabels(
+          dialog.getByRole("combobox", { name: "Choose bot", exact: true }),
+        );
+        await assertChoices(() => Promise.resolve(offered), names, stage);
+        await back();
+      } else {
+        await countIs(
+          `${stage}: the recent bot shortcuts`,
+          bots.getByRole("listitem"),
+          Math.min(names.length, 4),
+        );
+        for (const name of names.slice(0, 4)) await visible(botEntry(name));
+        const offered = await optionLabels(
+          dialog.getByRole("combobox", { name: "All bots", exact: true }),
+        );
+        check(
+          names.every((name) => offered.includes(name)),
+          `${stage}: All bots omits a bot`,
+        );
       }
     },
     /** Clearing search reveals the chat's bot, marked as shown on desktop. */
     async assertFound(stage, name = LEAD) {
-      await visible(nav);
-      const child = await visible(botEntry(name));
+      await visible(region(name));
+      check(
+        (await selectedLabel(
+          dialog.getByRole("combobox", { name: "Choose bot", exact: true }),
+        )) === name,
+        `${stage}: the bot picker does not retain ${name}`,
+      );
       if (!narrow) {
-        await visible(region(name));
         check(
-          (await child.getAttribute("aria-current")) === "page",
-          `${stage}: the Settings list does not mark ${name} as shown`,
+          (await entry("Bot settings").getAttribute("aria-current")) === "page",
+          `${stage}: Bot settings is not marked as shown`,
         );
       }
     },
@@ -4688,19 +4690,7 @@ async function checkSettings(
   );
   check(!(await reports.isChecked()), `${label}: Settings shows reports as on`);
 
-  const notifications = part("Notifications");
-  await visible(notifications.getByText(/while this tab is open/));
-  const alerts = await visible(
-    notifications.getByRole("switch", {
-      name: "Notify this device",
-    }),
-  );
-  check(
-    (await alerts.isEnabled()) && !(await alerts.isChecked()),
-    `${label}: tab notifications must be opt-in`,
-  );
-
-  const helper = part("Helper model");
+  const helper = part("Chat organization");
   const labels = [
     ...new Set(
       steps
@@ -4721,6 +4711,27 @@ async function checkSettings(
     `${label}: Helper model is not on Automatic alone`,
   );
   await fits(`${label}: General`);
+
+  const notifications = await settings.show("Notifications");
+  await visible(notifications.getByText(/while this tab is open/));
+  const alerts = await visible(
+    notifications.getByRole("switch", { name: "Notify this device" }),
+  );
+  check(
+    (await alerts.isEnabled()) && !(await alerts.isChecked()),
+    `${label}: tab notifications must be opt-in`,
+  );
+  const security = await visible(
+    notifications.getByRole("switch", {
+      name: "Security · key-read alerts",
+      exact: true,
+    }),
+  );
+  check(
+    !(await security.isChecked()),
+    `${label}: security key-read alerts must be opt-in`,
+  );
+  await fits(`${label}: Notifications`);
 
   await settings.assertBots([LEAD], label);
   const bot = await botPage(settings);
@@ -4994,7 +5005,10 @@ async function checkSettings(
       name: "Search results",
       exact: true,
     });
-    for (const title of ["Archived chats", "Helper model"]) {
+    for (const [title, region] of [
+      ["Archived chats", "Archived chats"],
+      ["Helper model", "Chat organization"],
+    ]) {
       await page.keyboard.press("ControlOrMeta+f");
       await until(`Ctrl/Cmd-F focusing the search for ${title}`, () =>
         focused(field),
@@ -5006,7 +5020,7 @@ async function checkSettings(
         )
       ).click();
       const opened = await visible(
-        dialog.getByRole("region", { name: title, exact: true }).first(),
+        dialog.getByRole("region", { name: region, exact: true }).first(),
       );
       await until(`focus on ${title} found by search`, () => within(opened));
     }
@@ -6382,7 +6396,7 @@ async function helperSaved(page, helper, stage, action) {
 async function checkHelperModel(page, tag, shots) {
   let settings = await openSettings(page);
   let helper = (await settings.show("General")).getByRole("region", {
-    name: "Helper model",
+    name: "Chat organization",
     exact: true,
   });
   let { account, model } = helperFields(helper);
@@ -6434,7 +6448,7 @@ async function checkHelperModel(page, tag, shots) {
 
   settings = await openSettings(page);
   helper = (await settings.show("General")).getByRole("region", {
-    name: "Helper model",
+    name: "Chat organization",
     exact: true,
   });
   ({ account, model } = helperFields(helper));

@@ -1,5 +1,6 @@
 import {
   Archive,
+  Bell,
   Bot as BotIcon,
   Blocks,
   Cable,
@@ -16,12 +17,14 @@ import {
   Settings,
   Users,
   Vault,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ComponentProps,
@@ -35,15 +38,9 @@ import {
   Badge,
   Button,
   cn,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-  DialogTrigger,
   SettingsPage,
   SettingsShell,
   Tooltip,
-  useHeld,
   usePhoneLayout,
   useShortcuts,
   useWorkspaceShortcut,
@@ -56,7 +53,13 @@ import { HELPER_ID } from "../ai/HelperPage";
 import { BotAvatar } from "../bots/BotAvatar";
 import { useBotMenu } from "../bots/useBotMenu";
 import { useLocalAction } from "../chat/manageLocal";
-import type { Bot, ChatEvent, ChatTree, TreeChange } from "../connection";
+import type {
+  Bot,
+  ChatEvent,
+  ChatTree,
+  Engine,
+  TreeChange,
+} from "../connection";
 import { botLabels } from "../labels";
 import type { PeopleApi } from "../people/types";
 import type { DevicesList } from "../shell/DevicesList";
@@ -79,7 +82,6 @@ import { SKILLS_ID, SkillsPage } from "../skills/SkillsPage";
 import type { ThemeChoice } from "../theme/theme";
 import { USAGE_ID, UsagePage } from "../usage/UsagePage";
 import { VaultPage } from "../vault/VaultPage";
-import { AppearancePage } from "./AppearancePage";
 import { ARCHIVE_ID, ArchivePage } from "./ArchivePage";
 import { BotChannelPermissions } from "./BotChannelPermissions";
 import { BotIntegrations } from "./BotIntegrations";
@@ -109,6 +111,7 @@ import {
 } from "./detailRoute";
 import { DevicesPage } from "./DevicesPage";
 import { FEDERATION_ID, FederationPage } from "./FederationPage";
+import { GeneralPage } from "./GeneralPage";
 import { HIDDEN_BY_DEFAULT_ID, HIDDEN_ID, HiddenPage } from "./HiddenPage";
 import { INTEGRATIONS_TARGET, IntegrationsPage } from "./IntegrationsPage";
 import { MCP_TARGET, McpPage } from "./McpPage";
@@ -120,7 +123,6 @@ import {
   type NodesEngine,
 } from "./NodesPage";
 import { NotificationsPage } from "./NotificationsPage";
-import { PrivacyPage } from "./PrivacyPage";
 import { rankSettingsBots } from "./rankSettingsBots";
 import { SERVER_ID, ServerPage } from "./ServerPage";
 import {
@@ -133,6 +135,7 @@ import type { Notifications } from "./useNotifications";
 import type { Telemetry } from "./useTelemetry";
 
 const GENERAL = "general";
+const NOTIFICATIONS = "notifications";
 const BOT_SETTINGS = "bot-settings";
 const ADMINISTRATION = "settings.group.administration";
 
@@ -149,15 +152,15 @@ function namedItems(items: readonly PageItem[], t: typeof Translate) {
 }
 
 /**
- * Every Settings page, in rail order. The rail, the search, and the mobile
- * list all read this one list; each item ID is the element a search result
+ * Every Settings page. PAGES puts these in rail order for the rail, search,
+ * and mobile list; each item ID is the element a search result
  * scrolls to and highlights, and its address names it, as in
  * `/settings/general/items/theme`; the engine serves the same addresses
  * (see `web.rs`). Bots lists a page per bot in the menu; its items are
  * those of a bot's page (see BOT_ITEMS). Read it through
  * `settingsPages`, which leaves out what this page cannot do.
  */
-const PAGES: readonly {
+const PAGE_DEFINITIONS: readonly {
   id: string;
   title: PlainKey;
   group: PlainKey | null;
@@ -168,7 +171,7 @@ const PAGES: readonly {
   {
     id: GENERAL,
     title: "settings.page.general",
-    group: null,
+    group: "settings.group.preferences",
     icon: Settings,
     items: [
       {
@@ -189,10 +192,10 @@ const PAGES: readonly {
           "privacy telemetry analytics diagnostics statistics crash usage",
       },
       {
-        id: "reply-finished",
-        title: "settings.item.notify",
+        id: "auto-topic",
+        title: "settings.item.autoTopic",
         keywords:
-          "push notifications notify alert phone iphone ios mac macos windows taskbar badge browser tab permission reply replies finished done question ask answer needed approval approve request review gateway inbox important activity scheduled mentions",
+          "automatic topic folders organize organization chat conversation new default 자동 주제 폴더 대화 정리",
       },
       {
         id: HELPER_ID,
@@ -203,9 +206,29 @@ const PAGES: readonly {
     ],
   },
   {
+    id: NOTIFICATIONS,
+    title: "settings.page.notifications",
+    group: "settings.group.preferences",
+    icon: Bell,
+    items: [
+      {
+        id: "reply-finished",
+        title: "settings.item.notify",
+        keywords:
+          "push notifications notify alert phone iphone ios mac macos windows taskbar badge browser tab permission reply replies finished done question ask answer needed approval approve request review gateway inbox important activity scheduled mentions 알림 답장 완료 승인 질문",
+      },
+      {
+        id: "security-key-read",
+        title: "settings.item.securityKeyRead",
+        keywords:
+          "security vault secret key value read access alert notification password token 보안 금고 키값 비밀 읽기 알림",
+      },
+    ],
+  },
+  {
     id: SHORTCUTS_ID,
     title: "settings.page.shortcuts",
-    group: null,
+    group: "settings.group.preferences",
     icon: Keyboard,
     items: [
       {
@@ -219,7 +242,7 @@ const PAGES: readonly {
   {
     id: "ai-accounts",
     title: "settings.page.aiAccounts",
-    group: null,
+    group: "settings.group.aiBots",
     icon: KeyRound,
     items: [
       {
@@ -233,7 +256,7 @@ const PAGES: readonly {
   {
     id: USAGE_ID,
     title: "settings.page.usage",
-    group: null,
+    group: "settings.group.aiBots",
     icon: ChartColumn,
     items: [
       {
@@ -247,7 +270,7 @@ const PAGES: readonly {
   {
     id: "integrations",
     title: "settings.page.integrations",
-    group: null,
+    group: "settings.group.connections",
     icon: Blocks,
     items: [
       {
@@ -272,7 +295,7 @@ const PAGES: readonly {
   {
     id: "vault",
     title: "settings.page.vault",
-    group: null,
+    group: "settings.group.connections",
     icon: Vault,
     items: [
       {
@@ -308,7 +331,7 @@ const PAGES: readonly {
   {
     id: SCHEDULES_ID,
     title: "settings.page.schedules",
-    group: null,
+    group: "settings.group.aiBots",
     icon: CalendarClock,
     items: [
       {
@@ -322,21 +345,21 @@ const PAGES: readonly {
   {
     id: SKILLS_ID,
     title: "settings.page.skills",
-    group: null,
+    group: "settings.group.aiBots",
     icon: Puzzle,
     items: [
       {
         id: SKILLS_ID,
         title: "settings.item.skills",
         keywords:
-          "shared common every all bots procedure instructions steps how to promote demote 스킬 공용 모든 봇 절차 방법",
+          "shared skills skill management common every all bots chosen sharing scope procedure instructions steps how to promote demote 스킬 관리 공유 공용 모든 봇 선택한 봇 절차 방법",
       },
     ],
   },
   {
     id: BOT_SETTINGS,
-    title: "settings.group.bots",
-    group: "settings.group.bots",
+    title: "settings.page.botSettings",
+    group: "settings.group.aiBots",
     icon: BotIcon,
     items: [],
   },
@@ -429,7 +452,7 @@ const PAGES: readonly {
   {
     id: ARCHIVE_ID,
     title: "settings.page.archived",
-    group: "settings.group.other",
+    group: "settings.group.chats",
     icon: Archive,
     items: [
       {
@@ -443,7 +466,7 @@ const PAGES: readonly {
   {
     id: HIDDEN_ID,
     title: "settings.page.hidden",
-    group: "settings.group.other",
+    group: "settings.group.chats",
     icon: EyeOff,
     items: [
       {
@@ -460,6 +483,31 @@ const PAGES: readonly {
     ],
   },
 ];
+
+/** Navigation hierarchy shared by desktop, mobile, and search. */
+const PAGE_ORDER: readonly string[] = [
+  GENERAL,
+  NOTIFICATIONS,
+  SHORTCUTS_ID,
+  ARCHIVE_ID,
+  HIDDEN_ID,
+  BOT_SETTINGS,
+  SKILLS_ID,
+  "ai-accounts",
+  USAGE_ID,
+  SCHEDULES_ID,
+  "integrations",
+  NODES_ID,
+  "devices",
+  CHANNELS_ID,
+  "vault",
+  SERVER_ID,
+  MEMBERS_ID,
+  FEDERATION_ID,
+];
+const PAGES = PAGE_DEFINITIONS.toSorted(
+  (a, b) => PAGE_ORDER.indexOf(a.id) - PAGE_ORDER.indexOf(b.id),
+);
 
 /**
  * The pages there are here: Server only in an app that can change it, and
@@ -539,15 +587,12 @@ const BOT_ITEMS: readonly PageItem[] = [
 const LIST = "list";
 /** Comes before the ID of a setting in the address of a page's setting. */
 const ITEMS = "items";
-/** The pages that take or show secrets themselves, not in a dialog. */
-const SECRET_PAGES: readonly string[] = ["vault", "integrations", CHANNELS_ID];
 const NO_BOT_ENTRIES = [] as const;
 
 /** Each former standalone page had exactly one searchable setting. */
 const FORMER_PAGES: ReadonlyMap<string, string> = new Map([
   ["appearance", "theme"],
   ["privacy", "reports"],
-  ["notifications", "reply-finished"],
   [HELPER_ID, HELPER_ID],
   [MCP_TARGET, MCP_TARGET],
 ]);
@@ -580,6 +625,16 @@ function parsePlace(
     return { section: SCHEDULES_ID, subpage: null, item: null };
   }
   const [section = "", second, third, ...rest] = value.split("/");
+  // Keep the former General notification link, without offering it twice
+  // in search or treating the Notifications page as a former General page.
+  if (
+    section === GENERAL &&
+    second === ITEMS &&
+    third === "reply-finished" &&
+    rest.length === 0
+  ) {
+    return { section: NOTIFICATIONS, subpage: null, item: third };
+  }
   const formerItem = FORMER_PAGES.get(section);
   if (formerItem !== undefined) {
     if (
@@ -687,6 +742,27 @@ function LocalNodeStatus() {
   );
 }
 
+function CheckingAccessStatus({ notice }: { readonly notice: ReactNode }) {
+  const t = useT();
+  return (
+    <>
+      <p role="status" className="text-sm text-muted-foreground">
+        {t("settings.checkingAccess")}
+      </p>
+      {notice}
+    </>
+  );
+}
+
+function CheckingAccessPage({ notice }: { readonly notice: ReactNode }) {
+  const t = useT();
+  return (
+    <SettingsPage title={t("settings.title")}>
+      <CheckingAccessStatus notice={notice} />
+    </SettingsPage>
+  );
+}
+
 /**
  * The engine's settings and this browser's appearance, one page at a time
  * beside a searchable rail. Every change applies on its own; only removing
@@ -729,6 +805,7 @@ export function SettingsDialog({
   deviceProps,
   tree,
   changeTree,
+  searchMessages,
   online,
 }: {
   readonly disconnect?: ReactNode;
@@ -771,6 +848,7 @@ export function SettingsDialog({
   /** The engine's chat tree, for the chats put away; undefined until loaded. */
   readonly tree: ChatTree | undefined;
   readonly changeTree: ((change: TreeChange) => Promise<number>) | undefined;
+  readonly searchMessages?: Engine["searchMessages"];
   /** Whether the engine is reachable, so a chat can be brought back. */
   readonly online: boolean;
 }) {
@@ -778,6 +856,7 @@ export function SettingsDialog({
   const shortcuts = useShortcuts();
   const keyboard = useHasKeyboard();
   const mobile = useContext(MobileNavigation);
+  const phone = usePhoneLayout();
   const renderPane = useContext(SettingsPane);
   const route = useRouteParam("settings");
   useEffect(() => {
@@ -832,12 +911,72 @@ export function SettingsDialog({
     }
   }, [denied, route]);
   const open = place !== undefined && engineKey !== "";
-  // Keep this opening's stores and route but never stack two modal focus traps.
+  // Keep this opening's stores and route while another profile is open.
   const profiles = useContext(ProfileContext);
   const { open: openBotMenu, menu: botMenu } = useBotMenu();
-  const visible = open && (profiles === null || profiles.active === null);
-  /** The page shown, also of the window that has just closed. */
-  const shownSection = useHeld(place?.section, !visible);
+  const visible =
+    open && !denied && (profiles === null || profiles.active === null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const rememberOpener = () => {
+    openerRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+  };
+  useEffect(() => {
+    if (!visible) return;
+    const trigger = triggerRef.current;
+    // The portal reports visibility before the host unparks this surface.
+    const frame = window.requestAnimationFrame(() => {
+      const body = document.querySelector<HTMLElement>(
+        '[data-slot="settings-body"]',
+      );
+      if (body === null) return;
+      // A jump may have tried to focus while the host was still parked.
+      // Repeat its focus after unpark, rather than replacing it with the title.
+      const highlighted = body.querySelector<HTMLElement>(
+        "[data-settings-highlight]",
+      );
+      if (
+        highlighted === null &&
+        document.activeElement !== body &&
+        body.contains(document.activeElement)
+      ) {
+        return;
+      }
+      const target =
+        highlighted?.querySelector<HTMLElement>(
+          'button:not(:disabled):not([data-settings-link]), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href]:not([data-settings-link]), [tabindex]:not([tabindex="-1"])',
+        ) ??
+        highlighted ??
+        (body.dataset["settingsStart"] === "page"
+          ? body.querySelector<HTMLElement>('[data-slot="settings-page-title"]')
+          : phone
+            ? body
+            : body.querySelector<HTMLElement>('input[type="search"]'));
+      (target ?? body).focus({ preventScroll: true });
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+      // Unpark the chat first, without stealing a shortcut's destination
+      // or focus from a profile temporarily covering Settings.
+      window.requestAnimationFrame(() => {
+        if (currentRoute().settings !== null) return;
+        const active = document.activeElement;
+        if (
+          active instanceof HTMLElement &&
+          active !== document.body &&
+          active.isConnected
+        ) {
+          return;
+        }
+        const opener = openerRef.current;
+        const target = opener?.isConnected === true ? opener : trigger;
+        target?.focus({ preventScroll: true });
+      });
+    };
+  }, [visible, phone, waiting]);
   const [wasOpen, setWasOpen] = useState(open);
   /**
    * What the AI pages of this opening loaded, so moving between pages does
@@ -867,6 +1006,7 @@ export function SettingsDialog({
   const pendingLabel =
     pending === 0 ? null : t("settings.pendingNodes", { count: pending });
   const showPending = () => {
+    if (!open) rememberOpener();
     navigate("settings", NODES_ID);
   };
   // Until the engine's bots and chats loaded, a bot may still turn up, and
@@ -894,6 +1034,7 @@ export function SettingsDialog({
     "settings",
     route === null
       ? () => {
+          rememberOpener();
           navigate("settings", LIST);
         }
       : null,
@@ -902,6 +1043,7 @@ export function SettingsDialog({
     "shortcuts",
     route === null && keyboard
       ? () => {
+          rememberOpener();
           navigate("settings", SHORTCUTS_ID);
         }
       : null,
@@ -918,6 +1060,7 @@ export function SettingsDialog({
     if (about !== null && !bots.some((bot) => bot.id === about)) {
       throw new Error(t("settings.noSuchBot"));
     }
+    if (!open) rememberOpener();
     navigate("settings", target);
   });
   useLocalAction("close_settings", () => {
@@ -937,8 +1080,15 @@ export function SettingsDialog({
 
   // The roster can change before the delete reply, or on another device.
   // A stale link must never put a different bot under the same controls.
-  const phone = usePhoneLayout();
-  const pageBot = place?.section === BOT_SETTINGS ? place.subpage : null;
+  const pageBot =
+    place?.section !== BOT_SETTINGS
+      ? null
+      : (place.subpage ??
+        (loading
+          ? null
+          : (botEntries.find(({ id }) => id === botId)?.id ??
+            botEntries[0]?.id ??
+            null)));
   const activeBot =
     pageBot === null ? undefined : botEntries.find(({ id }) => id === pageBot);
   const botGone = open && !loading && pageBot !== null && !activeBot;
@@ -946,14 +1096,10 @@ export function SettingsDialog({
     if (botGone) leaveBotPage(route, phone);
   }, [botGone, route, phone]);
 
-  const checking = mobile && waiting ? place.section : null;
   const sections = useMemo<readonly SettingsShellSection[]>(
     () =>
       settingsPages(keyboard)
-        .filter(
-          (page) =>
-            page.group !== ADMINISTRATION || admin || page.id === checking,
-        )
+        .filter((page) => page.group !== ADMINISTRATION || admin)
         .map((page) => ({
           ...page,
           title: t(page.title),
@@ -985,7 +1131,6 @@ export function SettingsDialog({
       admin,
       botEntries,
       botId,
-      checking,
       count,
       keyboard,
       loading,
@@ -1016,17 +1161,27 @@ export function SettingsDialog({
         );
         if (id === "ai-accounts") return ai;
         return (
-          <SettingsPage title={t("settings.page.general")}>
-            <AppearancePage theme={theme} onChooseTheme={onChooseTheme} />
-            <PrivacyPage telemetry={telemetry} />
-            <NotificationsPage
-              notifications={notifications}
-              engineKey={engineKey}
-            />
+          <GeneralPage
+            theme={theme}
+            onChooseTheme={onChooseTheme}
+            telemetry={telemetry}
+            events={events}
+            online={online}
+            engineKey={engineKey}
+          >
             {ai}
-          </SettingsPage>
+          </GeneralPage>
         );
       }
+      case NOTIFICATIONS:
+        return (
+          <NotificationsPage
+            notifications={notifications}
+            engineKey={engineKey}
+            online={online}
+            events={events}
+          />
+        );
       case SHORTCUTS_ID:
         return <ShortcutsPage />;
       case BOT_SETTINGS: {
@@ -1184,21 +1339,26 @@ export function SettingsDialog({
         );
       case "integrations":
         return (
-          <SettingsPage title={t("settings.page.integrations")} inOrder>
-            <McpPage
-              engineKey={engineKey}
-              nodes={nodesEngine.nodes}
-              online={nodesEngine.status === "online"}
-              bots={bots}
-              revision={mcpRevision}
-              botId={botId}
-            />
+          <SettingsPage
+            title={t("settings.page.integrations")}
+            description={t("integrations.description")}
+            inOrder
+          >
             <IntegrationsPage
               engineKey={engineKey}
               bots={bots}
               revision={integrationsRevision}
               botId={botId}
-            />
+            >
+              <McpPage
+                engineKey={engineKey}
+                nodes={nodesEngine.nodes}
+                online={nodesEngine.status === "online"}
+                bots={bots}
+                revision={mcpRevision}
+                botId={botId}
+              />
+            </IntegrationsPage>
           </SettingsPage>
         );
       case CHANNELS_ID:
@@ -1214,6 +1374,7 @@ export function SettingsDialog({
       case ARCHIVE_ID:
         return (
           <ArchivePage
+            engineKey={engineKey}
             bots={bots}
             tree={tree}
             changeTree={changeTree}
@@ -1229,6 +1390,7 @@ export function SettingsDialog({
             events={events}
             tree={tree}
             changeTree={changeTree}
+            searchMessages={searchMessages}
             online={online}
           />
         );
@@ -1238,17 +1400,10 @@ export function SettingsDialog({
   };
 
   return (
-    <Dialog
-      open={!mobile && visible}
-      // Narrower, the same Settings go on in a tab at once. A page with
-      // secrets clears them at once.
-      instant={mobile || SECRET_PAGES.includes(shownSection ?? "")}
-      onOpenChange={(next) => {
-        navigate("settings", next ? LIST : null);
-      }}
-    >
+    <>
       {mobile ? (
         <NavigationButton
+          ref={triggerRef}
           icon={Settings}
           label={t("settings.title")}
           current={open}
@@ -1256,7 +1411,10 @@ export function SettingsDialog({
           description={pendingLabel}
           indicator={pending}
           onClick={() => {
-            if (!open) navigate("settings", LIST);
+            if (!open) {
+              rememberOpener();
+              navigate("settings", LIST);
+            }
           }}
         />
       ) : (
@@ -1266,16 +1424,21 @@ export function SettingsDialog({
           align="start"
         >
           {(trigger) => (
-            <DialogTrigger asChild>
-              <Button
-                {...trigger}
-                variant="ghost"
-                size="icon"
-                aria-keyshortcuts={shortcuts.aria("settings")}
-              >
-                <Settings aria-hidden="true" className="size-4" />
-              </Button>
-            </DialogTrigger>
+            <Button
+              {...trigger}
+              ref={triggerRef}
+              variant="ghost"
+              size="icon"
+              aria-keyshortcuts={shortcuts.aria("settings")}
+              onClick={() => {
+                if (!open) {
+                  rememberOpener();
+                  navigate("settings", LIST);
+                }
+              }}
+            >
+              <Settings aria-hidden="true" className="size-4" />
+            </Button>
           )}
         </Tooltip>
       )}
@@ -1301,14 +1464,43 @@ export function SettingsDialog({
         </Tooltip>
       )}
       {/* Gone at once when closed, so it never names a page after that. */}
-      {visible && waiting && !mobile ? (
-        <DialogContent closeLabel={t("common.close")}>
-          <DialogTitle>{t("settings.title")}</DialogTitle>
-          <DialogDescription>{t("settings.checkingAccess")}</DialogDescription>
-          {peopleNotice}
-        </DialogContent>
-      ) : visible ? (
-        renderPane(
+      {renderPane(
+        visible && waiting ? (
+          <div
+            aria-busy="true"
+            data-slot="settings-body"
+            data-settings-start="page"
+            tabIndex={-1}
+            className="
+              flex min-h-0 flex-1 flex-col overflow-y-auto bg-background
+            "
+            onKeyDown={(event) => {
+              if (
+                event.key === "Escape" &&
+                !event.defaultPrevented &&
+                event.target instanceof Node &&
+                event.currentTarget.contains(event.target)
+              ) {
+                event.preventDefault();
+                navigate("settings", null);
+              }
+            }}
+          >
+            <div className="flex justify-end p-4">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={t("common.close")}
+                onClick={() => {
+                  navigate("settings", null);
+                }}
+              >
+                <X aria-hidden="true" className="size-4" />
+              </Button>
+            </div>
+            <CheckingAccessPage notice={peopleNotice} />
+          </div>
+        ) : visible ? (
           <SettingsShell
             inline={mobile}
             onExit={() => {
@@ -1338,13 +1530,14 @@ export function SettingsDialog({
                 {botMenu}
               </>
             }
-            place={denied ? null : place}
+            place={place}
             onPlaceChange={showPlace}
           >
             {pageFor}
-          </SettingsShell>,
-        )
-      ) : null}
-    </Dialog>
+          </SettingsShell>
+        ) : null,
+        visible,
+      )}
+    </>
   );
 }

@@ -78,7 +78,7 @@ function useExit(open: boolean, instant = false) {
  * `onOpenChange`). Radix provides the focus trap, Escape and outside-click
  * dismissal, hiding the rest of the page from assistive technology, and focus
  * return to the trigger; tokens.css locks page scrolling while a
- * `DialogContent` or `SettingsDialogContent` is open.
+ * `DialogContent` is open.
  *
  * Once closed, the layer plays its exit and only then unmounts. All of that
  * ends right away though, as if it were gone: it is `inert`, the focus is
@@ -920,43 +920,6 @@ function ImageDialogPanel({
         </div>
       </div>
     </Panel>
-  );
-}
-
-/**
- * The Settings window variant of the dialog panel, used only by
- * `SettingsShell`: 1120×800 within 92% of the viewport width and 88% of its
- * height from `md` up, and a full-screen sheet below `md`, whose panes clear
- * the safe areas themselves so that their colors reach the screen's edges. It
- * does not scroll itself; its panes do. It has no built-in close button,
- * because the shell places one per layout.
- */
-export function SettingsDialogContent({
-  children,
-  ...props
-}: Omit<ComponentProps<typeof DialogPrimitive.Content>, "className">) {
-  return (
-    <DialogScrim
-      className="
-        animate-fade-in overflow-hidden bg-overlay
-        md:edge-bottom md:p-4
-        motion-safe:state-closed:animate-fade-out
-      "
-    >
-      <Panel
-        data-variant="settings"
-        className="
-          relative z-modal app-viewport flex w-full min-w-0 animate-fade-in
-          flex-col overflow-hidden bg-background text-foreground
-          md:m-auto md:settings-window md:animate-dialog-in md:rounded-2xl
-          md:shadow-md
-          md:motion-safe:state-closed:animate-dialog-out
-        "
-        {...props}
-      >
-        {children}
-      </Panel>
-    </DialogScrim>
   );
 }
 

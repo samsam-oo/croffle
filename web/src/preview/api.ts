@@ -21,6 +21,7 @@ import type {
   VaultOverview,
 } from "../features/vault/api";
 import { aiState, saveBotAi } from "./ai";
+import { archived } from "./archived";
 import { inbox } from "./inbox";
 import { jobs } from "./jobs";
 import { MANAGED, MANAGER, NODE_TOKEN, managedChats } from "./manage";
@@ -52,6 +53,75 @@ function hiddenChats(body: BodyInit | null | undefined): unknown {
     hideByDefault = (JSON.parse(body) as { by_default: boolean }).by_default;
   }
   return { by_default: hideByDefault };
+}
+
+/** Settings choices in the DEV frame only, reset by a reload. */
+const enabledPreferences: Record<string, boolean> = {
+  "/api/chat/auto-organize": true,
+  "/api/notifications/security": false,
+};
+
+function enabledPreference(
+  method: string,
+  path: string,
+  body: BodyInit | null | undefined,
+): unknown {
+  if (method === "POST") {
+    if (typeof body !== "string") return refusal(400, "invalid");
+    const value: unknown = JSON.parse(body);
+    if (
+      value === null ||
+      typeof value !== "object" ||
+      !("enabled" in value) ||
+      typeof value.enabled !== "boolean"
+    )
+      return refusal(400, "invalid");
+    enabledPreferences[path] = value.enabled;
+  } else if (method !== "GET") {
+    return undefined;
+  }
+  return { enabled: enabledPreferences[path] };
+}
+
+const alertChoices = {
+  important: true,
+  replies: true,
+  scheduled: true,
+  phone_after: 3,
+  chats: {} as Record<string, "always" | "muted">,
+};
+
+/** Device alert preferences, including the per-chat controls elsewhere in UI. */
+function alerts(method: string, body: BodyInit | null | undefined): unknown {
+  if (method === "POST") {
+    if (typeof body !== "string") return refusal(400, "invalid");
+    const change = JSON.parse(body) as {
+      important?: boolean;
+      replies?: boolean;
+      scheduled?: boolean;
+      phone_after?: number;
+      chat?: string;
+      mode?: "always" | "muted" | "default";
+    };
+    for (const key of ["important", "replies", "scheduled"] as const) {
+      if (typeof change[key] === "boolean") alertChoices[key] = change[key];
+    }
+    if (
+      change.phone_after !== undefined &&
+      [1, 3, 5, 10].includes(change.phone_after)
+    ) {
+      alertChoices.phone_after = change.phone_after;
+    }
+    if (change.chat !== undefined) {
+      if (change.mode === "default")
+        Reflect.deleteProperty(alertChoices.chats, change.chat);
+      else if (change.mode === "always" || change.mode === "muted")
+        alertChoices.chats[change.chat] = change.mode;
+    }
+  } else if (method !== "GET") {
+    return undefined;
+  }
+  return alertChoices;
 }
 
 /** Ideas last a day. */
@@ -1426,6 +1496,25 @@ export function installFixtureApi(): void {
       url.pathname === "/api/vault/requests"
     )
       return lookUp(init?.body);
+    if (
+      url.origin === window.location.origin &&
+      (Object.hasOwn(enabledPreferences, url.pathname) ||
+        url.pathname === "/api/inbox/alerts" ||
+        (method === "POST" && url.pathname === "/api/chat/archived"))
+    ) {
+      const result = Object.hasOwn(enabledPreferences, url.pathname)
+        ? enabledPreference(method, url.pathname, init?.body)
+        : url.pathname === "/api/inbox/alerts"
+          ? alerts(method, init?.body)
+          : archived(init?.body);
+      return Promise.resolve(
+        result instanceof Response
+          ? result
+          : result === undefined
+            ? refusal(503, "unavailable")
+            : Response.json(result),
+      );
+    }
     // The list asks for it while the preview is still mounting.
     if (url.origin === window.location.origin && url.pathname === "/api/inbox")
       return Promise.resolve().then(() =>

@@ -491,6 +491,14 @@ export function modalOpen(): boolean {
   return document.querySelector(MODAL) !== null;
 }
 
+/** Wide Settings covers the workspace; its phone tab keeps navigation keys. */
+function workspaceCovered(): boolean {
+  const settings = document.querySelector('[data-slot="settings-body"]');
+  return (
+    modalOpen() || settings?.closest("[data-workspace-settings-tab]") === null
+  );
+}
+
 /** Fields that keep their keys, unless marked with `OPT_IN`. */
 const EDITABLE = "input, textarea, select, [contenteditable]";
 
@@ -507,7 +515,7 @@ function reachesWorkspace(target: EventTarget | null): boolean {
   return (
     (field === null || field.matches(OPT_IN)) &&
     (element?.closest(REMOTE) ?? null) === null &&
-    !modalOpen()
+    !workspaceCovered()
   );
 }
 
@@ -553,13 +561,15 @@ const actions = new Map<WorkspaceShortcut, Set<() => void>>();
  * where it does nothing.
  */
 export function workspaceAction(name: WorkspaceShortcut): (() => void) | null {
-  return modalOpen() ? null : ([...(actions.get(name) ?? [])].at(-1) ?? null);
+  return workspaceCovered()
+    ? null
+    : ([...(actions.get(name) ?? [])].at(-1) ?? null);
 }
 
 /**
  * Runs `action` on the shortcut, anywhere in the workspace, with the digit
  * pressed for one of several places (`numberedChat`), else 0. While `action`
- * is null, a modal dialog or menu is open, or the focus is in a field
+ * is null, wide Settings, a modal dialog or menu is open, or the focus is in a field
  * without `data-workspace-shortcuts`, the key press is left alone. It
  * listens last, on the window, so whatever handles or stops the press before
  * (a remote screen or browser under control) keeps it. A held key acts once.

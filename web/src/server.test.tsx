@@ -204,9 +204,8 @@ describe("an app that can change its server", () => {
       const user = userEvent.setup();
       open({ status: "offline" });
       await user.click(screen.getByRole("button", { name: "Settings" }));
-      const role = layout === "phone" ? "region" : "dialog";
       const settings = within(
-        await screen.findByRole(role, { name: "Settings" }),
+        await screen.findByRole("region", { name: "Settings" }),
       );
       await user.click(settings.getByRole("button", { name: "Server" }));
       const page = settings.getByRole("region", { name: "Server" });
@@ -587,7 +586,7 @@ describe("the node on this computer", () => {
 
   async function openSettings(user: UserEvent) {
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    return within(await screen.findByRole("dialog", { name: "Settings" }));
+    return within(await screen.findByRole("region", { name: "Settings" }));
   }
 
   /** What the app does when the node changes its state. */
@@ -637,7 +636,7 @@ describe("the node on this computer", () => {
     ).toBeEnabled();
     expect(settings.getByRole("group", { name: "Studio" })).toBeVisible();
     expect(window.location.pathname).toBe("/settings/nodes");
-    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("does not expose an unknown local state in Settings", async () => {
@@ -658,7 +657,7 @@ describe("the node on this computer", () => {
     open({ status: "offline", nodes: [studio] });
     showFromMenu();
     const settings = within(
-      await screen.findByRole("dialog", { name: "Settings" }),
+      await screen.findByRole("region", { name: "Settings" }),
     );
     expect(window.location.pathname).toBe("/settings/nodes");
     expect(
@@ -667,6 +666,7 @@ describe("the node on this computer", () => {
     expect(commands()).toEqual([]);
 
     const remote = settings.getByRole("group", { name: "Studio" });
+    await user.click(within(remote).getByRole("button", { name: "Studio" }));
     await user.click(within(remote).getByRole("button", { name: "Details" }));
     const details = await screen.findByRole("dialog", {
       name: "Details · Studio",
@@ -680,7 +680,7 @@ describe("the node on this computer", () => {
     expect(
       settings.getByRole("region", { name: "This computer" }),
     ).toBeVisible();
-    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("keeps pairing in view when the desktop menu is used before pairing", () => {

@@ -16,6 +16,8 @@ import {
 /** Largest response body read, including a bounded notification preview. */
 const MAX_BODY_CHARS = 4096;
 const ALERTS = "/api/inbox/alerts";
+const AUTO_ORGANIZE = "/api/chat/auto-organize";
+const SECURITY_NOTIFICATIONS = "/api/notifications/security";
 
 export interface TelemetryState {
   enabled: boolean;
@@ -85,8 +87,12 @@ async function request(
       ? {
           keepalive:
             body?.["view"] === null || body?.["input_ms_ago"] !== undefined,
-          signal: AbortSignal.timeout(10_000),
         }
+      : {}),
+    ...(path === ALERTS ||
+    path === AUTO_ORGANIZE ||
+    path === SECURITY_NOTIFICATIONS
+      ? { signal: AbortSignal.timeout(10_000) }
       : {}),
   });
   // Up to 4096 per-conversation overrides.
@@ -171,6 +177,34 @@ export async function hiddenByDefault(
   return flag(value["by_default"]);
 }
 
+/** Account-wide automatic filing; the server supplies the default. */
+export async function autoOrganize(
+  key: string,
+  enabled?: boolean,
+): Promise<boolean> {
+  const value = await request(
+    enabled === undefined ? "GET" : "POST",
+    AUTO_ORGANIZE,
+    key,
+    enabled === undefined ? undefined : { enabled },
+  );
+  return flag(value["enabled"]);
+}
+
+/** Key-read alerts do not change this device's notification registration. */
+export async function securityNotifications(
+  key: string,
+  enabled?: boolean,
+): Promise<boolean> {
+  const value = await request(
+    enabled === undefined ? "GET" : "POST",
+    SECURITY_NOTIFICATIONS,
+    key,
+    enabled === undefined ? undefined : { enabled },
+  );
+  return flag(value["enabled"]);
+}
+
 /** Sends one fixed report kind and nothing else; the reply is not needed. */
 export async function report(key: string, kind: ReportKind): Promise<void> {
   await request("POST", "/api/telemetry/report", key, { kind });
@@ -223,10 +257,37 @@ export type AlertChange =
   | { readonly chat: string; readonly mode: Mode | "default" }
   | { readonly legacy: boolean };
 
+interface AlertListener {
+  readonly key: string;
+  readonly accept: (value: AlertPreferences) => void;
+  write: number;
+}
+
+const alertListeners = new Set<AlertListener>();
+let alertWrite = 0;
+
+/** Confirmed local writes, including a device's legacy opt-in migration. */
+export function subscribeAlertPreferences(
+  key: string,
+  accept: (value: AlertPreferences) => void,
+): () => void {
+  const listener: AlertListener = { key, accept, write: 0 };
+  alertListeners.add(listener);
+  return () => {
+    alertListeners.delete(listener);
+  };
+}
+
 export async function alertPreferences(
   key: string,
   change?: AlertChange,
 ): Promise<AlertPreferences> {
+  const write = change === undefined ? 0 : ++alertWrite;
+  if (write !== 0) {
+    for (const listener of alertListeners) {
+      if (listener.key === key) listener.write = write;
+    }
+  }
   const value = await request(
     change === undefined ? "GET" : "POST",
     ALERTS,
@@ -254,13 +315,22 @@ export async function alertPreferences(
   }
   const phoneAfter = PHONE_AFTER.find((n) => n === value["phone_after"]);
   if (phoneAfter === undefined) throw new ServiceError("invalid");
-  return {
+  const preferences: AlertPreferences = {
     important: flag(value["important"]),
     replies: flag(value["replies"]),
     scheduled: flag(value["scheduled"]),
     phone_after: phoneAfter,
     chats,
   };
+  if (write !== 0) {
+    for (const listener of alertListeners) {
+      if (listener.key === key && listener.write <= write) {
+        listener.write = write;
+        listener.accept(preferences);
+      }
+    }
+  }
+  return preferences;
 }
 
 export async function setAlertView(

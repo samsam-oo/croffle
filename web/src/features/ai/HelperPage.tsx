@@ -1,4 +1,5 @@
-import { useSyncExternalStore, type ReactNode } from "react";
+import { Sparkles } from "lucide-react";
+import { useContext, useSyncExternalStore, type ReactNode } from "react";
 
 import { t, type PlainKey } from "../../i18n";
 import {
@@ -8,6 +9,7 @@ import {
   SettingsSection,
   SettingsSelect,
 } from "../../ui";
+import { OrganizationContext } from "../settings/organizationContext";
 import type { AiSettings } from "./aiSettings";
 import type * as api from "./api";
 import type { SaveState } from "./botAutosave";
@@ -48,6 +50,7 @@ export function HelperPage({
   /** The newest load of the accounts failed. */
   readonly failed: boolean;
 }) {
+  const organization = useContext(OrganizationContext);
   const store = settings.helper;
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
 
@@ -77,6 +80,17 @@ export function HelperPage({
   if (accounts === null || choice === null) {
     choices = (
       <SettingsRow
+        id={organization !== null && loadFailed ? HELPER_ID : undefined}
+        leading={
+          organization === null ? undefined : (
+            <Sparkles
+              className="
+                size-5 shrink-0
+                max-lg:hidden
+              "
+            />
+          )
+        }
         label={
           loadFailed ? (
             <span role="alert">{t("ai.helper.unavailable")}</span>
@@ -98,13 +112,30 @@ export function HelperPage({
     choices = (
       <>
         <SettingsRow
-          label={t("ai.account")}
+          id={organization === null ? undefined : HELPER_ID}
+          leading={
+            organization === null ? undefined : (
+              <Sparkles
+                className="
+                  size-5 shrink-0
+                  max-lg:hidden
+                "
+              />
+            )
+          }
+          label={t(organization === null ? "ai.account" : "ai.helper")}
           description={
             accountId === null ? (
               offered.length === 0 ? (
                 t("ai.helper.noAccounts")
-              ) : undefined
-            ) : usable ? undefined : (
+              ) : organization === null ? undefined : (
+                t("ai.organize.helperHint")
+              )
+            ) : usable ? (
+              organization === null ? undefined : (
+                t("ai.organize.helperHint")
+              )
+            ) : (
               <span role="alert">
                 {chosen === undefined
                   ? t("ai.helper.removed")
@@ -206,8 +237,9 @@ export function HelperPage({
 
   return (
     <SettingsSection
-      id={HELPER_ID}
-      title={t("ai.helper")}
+      id={organization === null ? HELPER_ID : undefined}
+      title={t(organization === null ? "ai.helper" : "ai.organize")}
+      description={organization === null ? undefined : t("ai.organize.note")}
       busy={(accounts === null || choice === null) && !loadFailed}
       action={
         <span role="status" className="text-sm text-muted-foreground">
@@ -216,6 +248,7 @@ export function HelperPage({
       }
     >
       <SettingsGroup>
+        {organization}
         {choices}
         {stale ? (
           <SettingsRow

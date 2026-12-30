@@ -2,6 +2,22 @@ import type { Area } from "../messages";
 
 export default {
   "notifications.title": "알림",
+  "notifications.about": "이 기기에서 받을 알림을 선택하세요.",
+  "notifications.device": "이 기기",
+  "notifications.categories": "받을 알림",
+  "notifications.categories.hint":
+    "채팅별 알림은 각 대화의 알림 메뉴에서 바꿀 수 있어요.",
+  "notifications.phone": "휴대폰으로 알리기",
+  "notifications.security": "보안 · 키 읽기 알림",
+  "notifications.security.hint": "봇이 금고의 키를 읽으면 알려 드려요.",
+  "notifications.security.audit":
+    "키 값은 표시하지 않아요. 꺼도 감사 기록은 남아요.",
+  "notifications.preview.action": "알림 미리보기",
+  "notifications.preview.title": "미리보기 · 알림",
+  "notifications.preview.body":
+    "실제로 전송한 알림이 아닌 이 화면의 미리보기예요.",
+  "notifications.preview.hint":
+    "권한을 요청하거나 백그라운드 전송을 테스트하지 않아요.",
   "notifications.notify": "이 기기에 알림",
   "notifications.checking": "확인 중",
   "notifications.unknown": "지금은 알 수 없어요.",

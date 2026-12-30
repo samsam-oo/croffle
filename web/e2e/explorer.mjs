@@ -28,7 +28,7 @@
  * goes back to its folder unpinned. Archive on a row closes the open chat
  * and Undo brings it back; until an archived chat or folder is restored
  * nothing of it shows: no row or search result. Settings → Archived chats
- * lists both by title with Restore and no way to open them; Restore puts
+ * lists both by title with selectable details and Restore; Restore puts
  * them back in place with their messages and pins. Search then finds chats
  * by title and bot and says when nothing matches. The hint of a hovered New
  * chat stands clear of New bot beside it. Organize and New folder are among
@@ -592,14 +592,16 @@ function dialog(page, name) {
 
 /**
  * Opens Settings from the app controls at its page Archived chats. Returns
- * the dialog, that page, and the archived items on it.
+ * the Settings region, that page, and the archived items on it.
  */
 async function archivedChats(page) {
   await page
     .getByRole("group", { name: "App controls", exact: true })
     .getByRole("button", { name: "Settings", exact: true })
     .click();
-  const settings = await visible(dialog(page, "Settings"));
+  const settings = await visible(
+    page.getByRole("region", { name: "Settings", exact: true }),
+  );
   await settings
     .getByRole("navigation", { name: "Settings sections", exact: true })
     .getByRole("button", { name: "Archived chats", exact: true })
@@ -861,7 +863,9 @@ export async function signInClaude(page) {
     exact: true,
   });
   await opener.click();
-  const settings = await visible(dialog(page, "Settings"));
+  const settings = await visible(
+    page.getByRole("region", { name: "Settings", exact: true }),
+  );
   await settings
     .getByRole("region", { name: "AI Accounts", exact: true })
     .getByRole("button", { name: "Sign in with Claude", exact: true })
@@ -1194,14 +1198,22 @@ export async function checkChatExplorer(page, kit) {
   await none("an archived folder", row(nav, "Ideas"));
   await none("a chat of an archived folder", row(nav, "Trip plans"));
 
-  // Settings lists both, by title, with Restore and nothing that opens
-  // them; restored, each is back in its place with its messages.
+  // Settings exposes metadata, not the transcript; restoring the selected
+  // item puts it back in its place with its messages.
   const archived = await archivedChats(page);
   const { settings } = archived;
   await until("the archived folder and chat", async () => {
     return (await archived.items.count()) === 2;
   });
-  const [folderItem, chatItem] = [archived.items.nth(0), archived.items.nth(1)];
+  const folderItem = archived.items.filter({
+    has: page.getByRole("button", { name: "Details: Ideas", exact: true }),
+  });
+  const chatItem = archived.items.filter({
+    has: page.getByRole("button", {
+      name: "Details: Packing list",
+      exact: true,
+    }),
+  });
   await visible(folderItem.getByText("Ideas", { exact: true }));
   await visible(folderItem.getByText("Folder · 1 chat", { exact: true }));
   await visible(chatItem.getByText("Packing list", { exact: true }));
@@ -1209,9 +1221,19 @@ export async function checkChatExplorer(page, kit) {
     chatItem.getByText(`Chat · ${LEAD} · In Travel`, { exact: true }),
   );
   await none("a link in the archived chats", archived.shown.getByRole("link"));
+  await chatItem
+    .getByRole("button", { name: "Details: Packing list", exact: true })
+    .click();
+  const details = await visible(
+    archived.shown.getByRole("complementary", {
+      name: "Archived item details",
+      exact: true,
+    }),
+  );
+  await visible(restore(details, "Packing list"));
   await none(
-    "a way to open an archived chat",
-    archived.shown.getByRole("button", { name: startsWith("Packing list") }),
+    "a history action for a private archived chat",
+    details.getByRole("button", { name: /^View history/ }),
   );
   await none(
     "an archived chat's messages in Settings",
@@ -1224,6 +1246,9 @@ export async function checkChatExplorer(page, kit) {
   await until("the restored chat to leave Archived chats", async () => {
     return (await archived.items.count()) === 1;
   });
+  await folderItem
+    .getByRole("button", { name: "Details: Ideas", exact: true })
+    .click();
   await restore(archived.shown, "Ideas").click();
   await visible(
     archived.shown.getByText("No archived chats.", { exact: true }),

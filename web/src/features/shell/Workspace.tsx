@@ -120,6 +120,28 @@ import { PaneColumns } from "./PaneColumns";
 import { unsentOf, UnsentTexts } from "./unsent";
 import { useWide } from "./useWide";
 
+/** Report the portal's actual visibility after render, never a raw route. */
+function SettingsPresence({
+  open,
+  onOpenChange,
+  children,
+}: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly children: ReactNode;
+}) {
+  useLayoutEffect(() => {
+    onOpenChange(open);
+  }, [open, onOpenChange]);
+  useLayoutEffect(
+    () => () => {
+      onOpenChange(false);
+    },
+    [onOpenChange],
+  );
+  return children;
+}
+
 /** Which pane a narrow screen shows; wide screens show both. */
 type View = "list" | "chat";
 type Surface = View | "inbox" | "friends" | "settings";
@@ -928,6 +950,7 @@ export function Workspace({
   const wide = useWide();
   const phone = usePhoneLayout();
   const [settingsPane, setSettingsPane] = useState<HTMLDivElement | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const rosterId = useId();
   const rail = useRef<HTMLDivElement>(null);
   const selectedRow = useRef<HTMLButtonElement>(null);
@@ -968,10 +991,10 @@ export function Workspace({
   const profiles = useProfileNavigation(bots, status === "online");
   const profileBot = profiles.active;
   const settings = useRouteParam("settings");
-  const settingsTab = !wide && settings !== null;
+  const settingsTab = !wide && settingsOpen;
   const covered = useCovered(workspace);
   const details = useChatDetailsHistory();
-  const uncovered = !covered && settings === null && profileBot === null;
+  const uncovered = !covered && !settingsOpen && profileBot === null;
   const people = usePeople(
     engine,
     route,
@@ -1233,7 +1256,7 @@ export function Workspace({
     }
   }, [wide, friends, contactDetail]);
   // Behind the list of a narrow screen the chat stays mounted, only hidden.
-  const chatVisible = wide || (!settingsTab && shown === "chat");
+  const chatVisible = !settingsOpen && (wide || shown === "chat");
   const chatOpen = chatVisible && !rootActive;
   // The chat in the pane, unless something else stands in its place.
   const selectedId =
@@ -1252,10 +1275,10 @@ export function Workspace({
     if (profileBot !== null)
       return t("shell.title.profile", { name: profileBot.name });
     if (detailsOpen) return t("shell.title.details");
-    return settings === null
+    return !settingsOpen || settings === null
       ? null
       : settingsPageTitle(settings, bots, admin, t);
-  }, [admin, profileBot, settings, bots, detailsOpen, t]);
+  }, [admin, profileBot, settings, settingsOpen, bots, detailsOpen, t]);
   const pageTitle =
     overlayTitle ??
     (!chatVisible
@@ -1322,6 +1345,7 @@ export function Workspace({
   // Leave the normal tab order intact. A report can also arrive while a
   // covered control already has focus; uncover it on the next key then.
   function uncover(event: React.SyntheticEvent<HTMLDivElement>) {
+    if (settingsOpen) return;
     const strip = banner.current;
     const target = event.target;
     if (
@@ -1369,8 +1393,9 @@ export function Workspace({
   }, [settled, here]);
 
   // Consume a mouse selection on the next navigation, even if the chat
-  // disappeared or has no writable field. Never wait for a later update.
+  // disappeared or has no writable field. A Settings exit first unparks it.
   useLayoutEffect(() => {
+    if (settingsOpen) return;
     const target = composerTarget.current;
     composerTarget.current = null;
     if (target === null || target !== route || target !== page) return;
@@ -1380,7 +1405,7 @@ export function Workspace({
       field.setSelectionRange(end, end);
       field.focus({ preventScroll: true });
     }
-  }, [page, route]);
+  }, [page, route, settingsOpen]);
 
   // Otherwise focus follows a change of the narrow view, never the first one.
   useEffect(() => {
@@ -1392,6 +1417,7 @@ export function Workspace({
     if (
       wide ||
       focusView === "settings" ||
+      (before === "settings" && !searching.current) ||
       before === null ||
       before === focusView
     ) {
@@ -1419,7 +1445,8 @@ export function Workspace({
   useEffect(() => {
     const before = listed.current;
     listed.current = { wide, inboxRail };
-    if (!wide || !before.wide || before.inboxRail === inboxRail) return;
+    if (settingsOpen || !wide || !before.wide || before.inboxRail === inboxRail)
+      return;
     const searched = searching.current;
     searching.current = false;
     if (searched) focusSearch(search.current);
@@ -1429,7 +1456,7 @@ export function Workspace({
         : (selectedRow.current ?? rail.current);
       target?.focus({ preventScroll: true });
     }
-  }, [wide, inboxRail]);
+  }, [wide, inboxRail, settingsOpen]);
 
   // Inbox and Friends move to another pane as the layout changes. What had the
   // focus is gone or hidden then, so their new pane takes it.
@@ -1515,13 +1542,13 @@ export function Workspace({
   const friendsShown =
     rootTab === "friends" || (arrival.overFriends && (sliding || sweeping));
   const railCovered = !wide && focusView !== "list";
-  const railHidden = railCovered || inboxRail;
+  const railHidden = railCovered || inboxRail || settingsOpen;
   /** The chat pane is off to the side, under no other. */
   const chatAside = !wide && (shown !== "chat" || rootActive);
-  const chatCovered = chatAside || settingsTab;
+  const chatCovered = chatAside || settingsOpen;
   useParked(rail, railHidden);
-  useParked(friendsPane, friendsShown && (!friendsActive || settingsTab));
-  useParked(inboxPane, rootTab === "inbox" && (!inboxActive || settingsTab));
+  useParked(friendsPane, friendsShown && (!friendsActive || settingsOpen));
+  useParked(inboxPane, settingsOpen || (rootTab === "inbox" && !inboxActive));
   useParked(chatPane, chatCovered);
   // A detail covers the bar, one of the tabs does not.
   const beneath = () =>
@@ -2109,7 +2136,7 @@ export function Workspace({
       onFocusCapture={uncover}
       onKeyDownCapture={uncover}
     >
-      {problem.message !== null || problem.showServer ? (
+      {!settingsOpen && (problem.message !== null || problem.showServer) ? (
         <div
           ref={banner}
           data-slot="workspace-problem"
@@ -2157,6 +2184,7 @@ export function Workspace({
         wide={wide}
         inbox={inboxRail}
         slides={sweeping}
+        covered={settingsOpen}
         conversation={chatPane}
         rosterId={rosterId}
       >
@@ -2164,6 +2192,8 @@ export function Workspace({
             stays put when either pane scrolls or slides over the other. */}
         <div
           data-slot="workspace-list"
+          inert={wide && settingsOpen}
+          aria-hidden={(wide && settingsOpen) || undefined}
           data-full-height={settingsTab && fullHeight ? "" : undefined}
           className="
             col-start-1 row-span-full flex min-h-0 min-w-0 flex-col edge-top
@@ -2309,7 +2339,8 @@ export function Workspace({
               >
                 <div
                   ref={inboxPane}
-                  aria-hidden={inboxLeaving || undefined}
+                  inert={settingsOpen}
+                  aria-hidden={settingsOpen || inboxLeaving || undefined}
                   className="
                     pointer-events-auto inbox-over flex min-h-0 rail-inbox
                     flex-col bg-sidebar
@@ -2370,10 +2401,18 @@ export function Workspace({
                 )}
                 {wide ? null : inboxButton}
                 <SettingsPane
-                  value={(body) =>
+                  value={(body, open) =>
                     settingsPane === null
                       ? null
-                      : createPortal(body, settingsPane)
+                      : createPortal(
+                          <SettingsPresence
+                            open={open}
+                            onOpenChange={setSettingsOpen}
+                          >
+                            {body}
+                          </SettingsPresence>,
+                          settingsPane,
+                        )
                   }
                 >
                   <ClosedChats value={closedThreads}>
@@ -2401,7 +2440,8 @@ export function Workspace({
           <div
             ref={friendsPane}
             role={friendsActive ? "main" : undefined}
-            aria-hidden={!friendsActive || settingsTab || undefined}
+            inert={settingsOpen}
+            aria-hidden={!friendsActive || settingsOpen || undefined}
             tabIndex={-1}
             className="
               isolate col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col
@@ -2425,7 +2465,8 @@ export function Workspace({
           <div
             ref={inboxPane}
             role={inboxActive ? "main" : undefined}
-            aria-hidden={!inboxActive || settingsTab || undefined}
+            inert={settingsOpen}
+            aria-hidden={!inboxActive || settingsOpen || undefined}
             tabIndex={-1}
             className="
               inbox-over isolate col-start-1 row-start-1 flex min-h-0 min-w-0
@@ -2441,6 +2482,7 @@ export function Workspace({
         ) : null}
         <main
           ref={chatPane}
+          inert={settingsOpen}
           aria-hidden={chatCovered || leaving || undefined}
           tabIndex={-1}
           className={cn(
@@ -2590,12 +2632,17 @@ export function Workspace({
             </PanePages>
           </Hold>
         </main>
-        {/* Keep the previous pane in place under a swipe out of Settings. */}
+        {/* Outside every parked pane, so the portal remains interactive. */}
         <div
           ref={setSettingsPane}
-          hidden={!settingsTab}
+          data-slot="workspace-settings"
+          data-workspace-settings-tab={!wide ? "" : undefined}
+          hidden={!settingsOpen}
           className={cn(
-            settingsTab && "isolate col-start-1 row-start-1 min-h-0 min-w-0",
+            settingsOpen && "isolate col-start-1 row-start-1 min-h-0 min-w-0",
+            wide &&
+              settingsOpen &&
+              "z-overlay col-span-full row-span-full flex flex-col bg-sidebar",
             settingsTab && fullHeight && "z-sticky",
             settingsTab &&
               (bar ? "flex flex-col" : "row-span-2 grid grid-rows-subgrid"),
@@ -2614,8 +2661,8 @@ export function Workspace({
       <ChannelApprovals
         engine={engine}
         asking={asking}
-        inbox={inInbox || inboxRail || settingsTab}
-        opened={!settingsTab && inInbox ? destination : null}
+        inbox={inInbox || inboxRail || settingsOpen}
+        opened={!settingsOpen && inInbox ? destination : null}
       />
     </div>
   );

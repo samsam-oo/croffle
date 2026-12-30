@@ -392,7 +392,7 @@ function openRows() {
 /** Opens Settings on its Devices page, the one place that lists devices. */
 async function openDevices(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "Settings" }));
-  const dialog = await screen.findByRole("dialog", { name: "Settings" });
+  const dialog = await screen.findByRole("region", { name: "Settings" });
   await user.click(within(dialog).getByRole("button", { name: "Devices" }));
   return dialog;
 }
@@ -2880,7 +2880,6 @@ describe("Friends", () => {
     const invite = await screen.findByRole("button", {
       name: "Invite member",
     });
-    const settings = within(await phoneSettings());
     await waitFor(() => {
       expect(invite).toBeEnabled();
     });
@@ -2890,9 +2889,15 @@ describe("Friends", () => {
     });
     role = "member";
     fireEvent(document, new Event("visibilitychange"));
-    await settings.findByRole("button", { name: "Devices" });
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/settings");
+    });
+    // Access checking temporarily replaces the settings navigation surface.
+    const settings = within(await phoneSettings());
+    expect(
+      await settings.findByRole("button", { name: "Devices" }),
+    ).toBeVisible();
     expect(field).not.toBeInTheDocument();
-    expect(window.location.pathname).toBe("/settings");
     expect(settings.queryByRole("button", { name: "Members" })).toBeNull();
   });
 
@@ -3977,6 +3982,12 @@ describe("HTTP tab notifications", () => {
       if (path === "/api/notifications/binding") {
         return Promise.resolve(Response.json({ binding }));
       }
+      if (path === "/api/notifications/security") {
+        return Promise.resolve(Response.json({ enabled: false }));
+      }
+      if (path === "/api/chat/auto-organize") {
+        return Promise.resolve(Response.json({ enabled: true }));
+      }
       if (path === "/api/inbox") {
         return Promise.resolve(Response.json({ items: [] }));
       }
@@ -4066,7 +4077,10 @@ describe("HTTP tab notifications", () => {
     expect(requests).toEqual([]);
 
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const dialog = await screen.findByRole("region", { name: "Settings" });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Notifications" }),
+    );
     await user.click(
       within(dialog).getByRole("switch", {
         name: "Notify this device",
@@ -4143,7 +4157,10 @@ describe("HTTP tab notifications", () => {
     });
     expect(await screen.findByText(reply.body)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const dialog = await screen.findByRole("region", { name: "Settings" });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Notifications" }),
+    );
     await user.click(
       within(dialog).getByRole("switch", {
         name: "Notify this device",
@@ -4280,7 +4297,7 @@ describe("workspace shortcuts", () => {
     expect(window.location.pathname).toBe("/chats/11");
     expect(document.title).toBe("Research — Croffle");
     await user.keyboard("{Meta>},{/Meta}");
-    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const dialog = await screen.findByRole("region", { name: "Settings" });
     expect(document.title).toBe("General — Settings — Croffle");
 
     // Open, it stays on its page, and nothing opens behind it.
@@ -4292,6 +4309,88 @@ describe("workspace shortcuts", () => {
     expect(window.location.pathname).toBe("/chats/11");
     expect(document.title).toBe("Research — Croffle");
     expect(messageField()).toHaveValue("for later");
+  });
+
+  it.each(["Close", "Escape"])(
+    "opens wide Settings without exposing the background chat and restores its draft and focus with %s",
+    async (dismiss) => {
+      stubViewport(true);
+      window.history.replaceState(null, "", "/chats/21");
+      const user = userEvent.setup();
+      const engine = makeEngine({ error: "A pending server problem" });
+      fake.set(engine);
+      render(<App />);
+      expect(screen.getByText("A pending server problem")).toHaveAttribute(
+        "role",
+        "alert",
+      );
+      const composer = messageField() as HTMLTextAreaElement;
+      await user.type(composer, "keep this draft");
+      composer.setSelectionRange(5, 9);
+
+      await user.keyboard("{Control>},{/Control}");
+      const settings = await screen.findByRole("region", { name: "Settings" });
+      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+      expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+      expect(screen.queryByRole("navigation", { name: "Chats" })).toBeNull();
+      expect(screen.queryByText("A pending server problem")).toBeNull();
+      expect(composer).toBeInTheDocument();
+      expect(composer).toHaveValue("keep this draft");
+      expect(composer.closest("main")).toHaveAttribute("aria-hidden", "true");
+      expect(composer.closest("main")).toHaveAttribute("inert");
+      await user.click(
+        within(settings).getByRole("button", { name: "Devices" }),
+      );
+
+      if (dismiss === "Escape") await user.keyboard("{Escape}");
+      else
+        await user.click(
+          within(settings).getByRole("button", { name: "Close" }),
+        );
+
+      await waitFor(() => {
+        expect(settings).not.toBeInTheDocument();
+        expect(messageField()).toBe(composer);
+        expect(composer).toHaveFocus();
+      });
+      expect(window.location.pathname).toBe("/chats/21");
+      expect(openRows()).toEqual([chatRow("Research", "Plans")]);
+      expect(composer).toHaveValue("keep this draft");
+      expect(composer.selectionStart).toBe(5);
+      expect(composer.selectionEnd).toBe(9);
+      expect(composer.closest("main")).not.toHaveAttribute("aria-hidden");
+      expect(composer.closest("main")).not.toHaveAttribute("inert");
+      expect(screen.getByText("A pending server problem")).toHaveAttribute(
+        "role",
+        "alert",
+      );
+      expect(engine.send).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a pending problem off the phone's Settings header and shows it on return", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    fake.set(makeEngine({ error: "A pending server problem" }));
+    render(<App />);
+    expect(screen.getByText("A pending server problem")).toHaveAttribute(
+      "role",
+      "alert",
+    );
+
+    await user.click(phoneButton("Settings"));
+    const settings = await phoneSettings();
+    expect(screen.queryByText("A pending server problem")).toBeNull();
+    await user.click(within(settings).getByRole("button", { name: "Devices" }));
+    await user.click(
+      within(settings).getByRole("button", { name: "Back to settings" }),
+    );
+    await user.click(phoneButton("Chats"));
+
+    expect(screen.getByText("A pending server problem")).toHaveAttribute(
+      "role",
+      "alert",
+    );
   });
 
   it("searches chats with Ctrl+K from a draft, replacing the last search", async () => {
@@ -5542,7 +5641,7 @@ describe("a swipe back in the iOS app", () => {
     expect(fake.get().send).not.toHaveBeenCalled();
   });
 
-  it("leaves Settings one step at a time and returns to the previous tab", async () => {
+  it("returns from a Settings detail and keeps the root tab until another tab is chosen", async () => {
     stubViewport(false);
     const user = userEvent.setup();
     render(<App />);
@@ -5563,6 +5662,9 @@ describe("a swipe back in the iOS app", () => {
     swipeFromEdge(settings, RETURNED);
     expectCurrentTab("Settings");
     swipeFromEdge(settings, ACROSS);
+    expect(window.location.pathname).toBe("/settings");
+    expectCurrentTab("Settings");
+    await user.click(phoneButton("Open Inbox"));
     expect(window.location.pathname).toBe("/chats/inbox");
     expectCurrentTab("Open Inbox");
     swipeFromEdge(screen.getByRole("main"), ACROSS);
@@ -6889,7 +6991,7 @@ describe("the page in the address", () => {
       "/settings/devices?from=mail",
     );
     render(<App />);
-    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const dialog = await screen.findByRole("region", { name: "Settings" });
     expect(address()).toBe("/settings/devices");
 
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
@@ -7009,7 +7111,7 @@ describe("the page in the address", () => {
 
     page.unmount();
     render(<App />);
-    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const dialog = await screen.findByRole("region", { name: "Settings" });
     expect(address()).toBe("/settings/devices");
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(dialog).not.toBeInTheDocument();
@@ -7018,7 +7120,7 @@ describe("the page in the address", () => {
 
     await travel(-1);
     expect(
-      await screen.findByRole("dialog", { name: "Settings" }),
+      await screen.findByRole("region", { name: "Settings" }),
     ).toBeInTheDocument();
     expect(address()).toBe("/settings/devices");
   });
@@ -7028,7 +7130,7 @@ describe("the page in the address", () => {
     const user = userEvent.setup();
     openAt("/settings/general");
 
-    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const dialog = await screen.findByRole("region", { name: "Settings" });
     // What stands in behind it never takes the address of the page open.
     expect(address()).toBe("/settings/general");
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
@@ -7312,14 +7414,14 @@ describe("the page in the address", () => {
 
       page.unmount();
       render(<App />);
-      const dialog = await screen.findByRole("dialog", { name: "Settings" });
+      const dialog = await screen.findByRole("region", { name: "Settings" });
       await user.click(within(dialog).getByRole("button", { name: "Close" }));
       expect(address()).toBe(link);
       expect(recipients("Inbox, Research")).toBeInTheDocument();
 
       await travel(-1);
       expect(
-        await screen.findByRole("dialog", { name: "Settings" }),
+        await screen.findByRole("region", { name: "Settings" }),
       ).toBeInTheDocument();
       expect(address()).toBe("/settings/devices");
       await travel(1);
@@ -7665,7 +7767,7 @@ describe("the page in the address", () => {
 
       page.unmount();
       render(<App />);
-      const dialog = await screen.findByRole("dialog", { name: "Settings" });
+      const dialog = await screen.findByRole("region", { name: "Settings" });
       expect(linked.current).toEqual({ general: null, plans: CURSOR });
       await user.click(within(dialog).getByRole("button", { name: "Close" }));
       expect(address()).toBe(MESSAGE);
@@ -7726,6 +7828,9 @@ describe("the page in the address", () => {
         screen.getByRole("button", { name: "Open archived chats" }),
       );
       expect(address()).toBe("/settings/archived-chats");
+      await user.click(
+        await screen.findByRole("button", { name: `Details: ${name}` }),
+      );
       const restore = await screen.findByRole("button", {
         name: `Restore ${name}`,
       });
@@ -8143,7 +8248,7 @@ describe("devices", () => {
     await user.click(within(confirm).getByRole("button", { name: "Revoke" }));
 
     expect(engine.revoke).toHaveBeenCalledExactlyOnceWith(8);
-    expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
     expect(
       within(list).getByRole("button", { name: "Revoke Unnamed device" }),
     ).toBeInTheDocument();
@@ -8161,6 +8266,7 @@ describe("devices", () => {
     await user.click(pane.getByRole("button", { name: "1 pending node" }));
     expect(window.location.pathname).toBe("/settings/nodes");
     expect(phoneNavigation()).toBeNull();
+    await user.click(pane.getByRole("button", { name: "Unnamed node" }));
     expect(pane.getByRole("button", { name: "Review" })).toBeEnabled();
   });
 

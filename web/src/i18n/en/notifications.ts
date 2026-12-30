@@ -2,6 +2,23 @@ import type { Area } from "../messages";
 
 export default {
   "notifications.title": "Notifications",
+  "notifications.about": "Choose the notifications you receive on this device.",
+  "notifications.device": "This device",
+  "notifications.categories": "Notifications to receive",
+  "notifications.categories.hint":
+    "Change alerts for one chat from its bell menu.",
+  "notifications.phone": "Notify your phone",
+  "notifications.security": "Security · key-read alerts",
+  "notifications.security.hint":
+    "Notify you when a bot reads a key from the Vault.",
+  "notifications.security.audit":
+    "Key values are never shown. Audit records are kept even when alerts are off.",
+  "notifications.preview.action": "Notification preview",
+  "notifications.preview.title": "Preview · notification",
+  "notifications.preview.body":
+    "This is a local preview, not a delivered notification.",
+  "notifications.preview.hint":
+    "This does not request permission or test background delivery.",
   "notifications.notify": "Notify this device",
   "notifications.checking": "Checking",
   "notifications.unknown": "Not known right now.",

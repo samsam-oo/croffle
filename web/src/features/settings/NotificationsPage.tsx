@@ -1,15 +1,20 @@
-import type { ReactNode } from "react";
+import { Bell, BellRing, ShieldCheck } from "lucide-react";
+import { useState, type ReactNode } from "react";
 
 import { t, useT, type PlainKey } from "../../i18n";
 import {
   Badge,
   Button,
   SettingsGroup,
+  SettingsPage,
   SettingsRow,
   SettingsSection,
   Switch,
 } from "../../ui";
 import { NotificationCategories } from "../inbox/preferences";
+import type { ChatEvent } from "../connection";
+import { AccountPreference } from "./AccountPreference";
+import { securityNotifications } from "./api";
 import { Problem } from "./Problem";
 import type { Notifications } from "./useNotifications";
 
@@ -170,32 +175,114 @@ function retry({
 export function NotificationsPage({
   notifications,
   engineKey,
+  online,
+  events,
 }: {
   readonly notifications: Notifications;
   readonly engineKey: string;
+  readonly online: boolean;
+  readonly events: readonly ChatEvent[] | undefined;
 }) {
   const t = useT();
+  const [preview, setPreview] = useState(false);
   const { description, control } = deviceChoice(notifications);
   const problem = problemText(notifications);
   return (
-    <SettingsSection title={t("notifications.title")}>
-      <SettingsGroup>
-        <SettingsRow
-          id="reply-finished"
-          label={t("notifications.notify")}
-          description={description}
-          control={control}
+    <SettingsPage
+      title={t("notifications.title")}
+      description={t("notifications.about")}
+      action={
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            setPreview((shown) => !shown);
+          }}
+          aria-expanded={preview}
+        >
+          <BellRing aria-hidden="true" className="size-4" />
+          {t("notifications.preview.action")}
+        </Button>
+      }
+    >
+      {preview && (
+        <SettingsSection
+          title={t("notifications.preview.title")}
+          description={t("notifications.preview.hint")}
+        >
+          <SettingsGroup>
+            <SettingsRow
+              label={t("notifications.preview.body")}
+              control={
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setPreview(false);
+                  }}
+                >
+                  {t("notifications.dismiss")}
+                </Button>
+              }
+            />
+          </SettingsGroup>
+        </SettingsSection>
+      )}
+      <SettingsSection title={t("notifications.device")}>
+        <SettingsGroup>
+          <SettingsRow
+            id="reply-finished"
+            leading={
+              <span
+                className="
+                  flex h-10 w-10 shrink-0 items-center justify-center rounded-xl
+                  bg-background
+                "
+              >
+                <Bell aria-hidden="true" className="size-5" />
+              </span>
+            }
+            label={t("notifications.notify")}
+            description={description}
+            control={control}
+          />
+        </SettingsGroup>
+        <Problem onRetry={retry(notifications)}>
+          {problem === null ? null : t(problem)}
+        </Problem>
+      </SettingsSection>
+      <NotificationCategories
+        key={engineKey}
+        engineKey={engineKey}
+        online={online}
+        events={events}
+      >
+        <AccountPreference
+          engineKey={engineKey}
+          online={online}
+          events={events}
+          setting="notifications.security"
+          request={securityNotifications}
+          id="security-key-read"
+          leading={
+            <ShieldCheck
+              className="
+                size-5 shrink-0
+                max-lg:hidden
+              "
+            />
+          }
+          label={t("notifications.security")}
+          description={
+            <>
+              {t("notifications.security.hint")}
+              <span className="mt-2 block">
+                {t("notifications.security.audit")}
+              </span>
+            </>
+          }
         />
-      </SettingsGroup>
-      <Problem onRetry={retry(notifications)}>
-        {problem === null ? null : t(problem)}
-      </Problem>
-      {notifications.on &&
-        notifications.online &&
-        notifications.switching === null &&
-        notifications.problem === null && (
-          <NotificationCategories key={engineKey} engineKey={engineKey} />
-        )}
-    </SettingsSection>
+      </NotificationCategories>
+    </SettingsPage>
   );
 }

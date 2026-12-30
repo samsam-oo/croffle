@@ -27,20 +27,26 @@ function Page({ online = true }: { readonly online?: boolean }) {
     <NotificationsPage
       notifications={useNotifications(KEY, online)}
       engineKey={KEY}
+      online={online}
+      events={undefined}
     />
   );
 }
 
 beforeEach(() => {
-  vi.stubGlobal("fetch", () =>
+  vi.stubGlobal("fetch", (path: string) =>
     Promise.resolve(
-      Response.json({
-        important: true,
-        replies: false,
-        scheduled: false,
-        phone_after: 3,
-        chats: {},
-      }),
+      Response.json(
+        path === "/api/notifications/security"
+          ? { enabled: false }
+          : {
+              important: true,
+              replies: false,
+              scheduled: false,
+              phone_after: 3,
+              chats: {},
+            },
+      ),
     ),
   );
   vi.mocked(browserPushSupported).mockReset().mockReturnValue(true);
@@ -103,7 +109,7 @@ describe("HTTPS Web Push", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Could not check Web Push",
     );
-    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", ALERTS)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     const control = await screen.findByRole("switch", ALERTS);
     expect(enableBrowserPush).not.toHaveBeenCalled();
@@ -117,7 +123,7 @@ describe("HTTPS Web Push", () => {
   it("shows unsupported browsers how to get notifications instead", async () => {
     vi.mocked(browserPushSupported).mockReturnValue(false);
     render(<Page />);
-    expect(await screen.findByRole("switch")).toBeDisabled();
+    expect(await screen.findByRole("switch", ALERTS)).toBeDisabled();
     expect(screen.getByRole("alert")).toHaveTextContent("Home Screen");
     expect(checkBrowserPush).not.toHaveBeenCalled();
     expect(enableBrowserPush).not.toHaveBeenCalled();

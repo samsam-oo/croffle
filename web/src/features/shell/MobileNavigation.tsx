@@ -12,10 +12,10 @@ import { Badge, Button, cn, type ButtonProps } from "../../ui";
 /** The same controls stay mounted in the rail and in the bottom bar. */
 export const MobileNavigation = createContext(false);
 
-/** A stable home for Settings outside the bar, even when the bar is hidden. */
-export const SettingsPane = createContext<(body: ReactNode) => ReactNode>(
-  (body) => body,
-);
+/** A stable home outside the bar; only a visible, valid page covers the app. */
+export const SettingsPane = createContext<
+  (body: ReactNode, open: boolean) => ReactNode
+>((body) => body);
 
 const SolidUserRound = createLucideIcon({
   name: "solid-user-round",

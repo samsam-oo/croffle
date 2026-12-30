@@ -29,6 +29,7 @@ import {
   validFolderMoves,
 } from "../features/connection/tree";
 import { addBotAi } from "./ai";
+import { connectArchived } from "./archived";
 import { branchesOf, fork, type BranchLog } from "./branches";
 import { ASK, connectInbox, type InboxDemo } from "./inbox";
 import {
@@ -105,7 +106,81 @@ const FOLDERS: readonly ChatFolder[] = [
   { id: 2, title: "Launch", archived: false },
   { id: 3, title: "2025 cleanup", archived: true },
   { id: 4, title: "Monitoring", parentId: 1, archived: false },
+  { id: 5, title: "여행 계획", archived: false },
+  { id: 6, title: "카페 준비", archived: false },
+  { id: 7, title: "회고", archived: false },
+  { id: 8, title: "여름 여행", archived: true },
 ];
+/** Korean sample conversations for the confirmed archive design, DEV only. */
+const ARCHIVE_SAMPLES = [
+  {
+    id: 100,
+    bot: 2,
+    title: "교토 3박 4일 동선",
+    folder: 5,
+    days: 2,
+    prompt: "교토 여행 동선을 정리해 줘.",
+    reply: "첫날은 숙소 근처를 걷고, 둘째 날은 동쪽 사찰을 둘러보세요.",
+  },
+  {
+    id: 101,
+    bot: 4,
+    title: "겨울 메뉴 아이디어",
+    folder: 6,
+    days: 3,
+    prompt: "추운 날에 어울리는 새 메뉴를 추천해 줘.",
+    reply: "여행 중 맛본 흑임자 라테를 겨울 메뉴로 준비해 보면 어때요?",
+  },
+  {
+    id: 102,
+    bot: 3,
+    title: "주간 회고 · 12월 3주",
+    folder: 7,
+    days: 8,
+    prompt: "이번 주에 잘한 일과 다음 주에 바꿀 일을 정리하자.",
+    reply:
+      "회의 시간을 줄였고, 다음 주에는 문서 검토 시간을 먼저 잡기로 했어요.",
+  },
+  {
+    id: 103,
+    bot: 4,
+    title: "디자인 피드백",
+    folder: 2,
+    days: 9,
+    prompt: "새 화면의 안내 문구와 여백을 검토해 줘.",
+    reply:
+      "핵심 동작을 먼저 보여 주고 보조 안내는 아래로 옮기면 더 읽기 쉬워요.",
+  },
+  {
+    id: 104,
+    bot: 4,
+    title: "브랜드 소개 문구 다듬기",
+    folder: 6,
+    days: 33,
+    prompt: "가게 소개를 짧고 따뜻한 말로 다듬어 줘.",
+    reply: "‘잠깐 쉬어 가는 여행 같은 한 잔’이라는 소개를 제안해요.",
+  },
+  {
+    id: 105,
+    bot: 2,
+    title: "제주 숙소 비교",
+    folder: 8,
+    days: 65,
+    prompt: "여름 여행에 묵을 숙소 두 곳을 비교해 줘.",
+    reply: "바닷가 숙소는 전망이 좋고, 시내 숙소는 대중교통을 이용하기 편해요.",
+  },
+  {
+    id: 106,
+    bot: 3,
+    title: "지난 프로젝트 정리",
+    folder: 8,
+    days: 95,
+    prompt: "완료한 프로젝트에서 다시 참고할 내용을 남겨 줘.",
+    reply:
+      "일정, 결정한 이유, 다음에 개선할 점을 문서 세 개로 나눠 정리했어요.",
+  },
+] as const;
+
 /**
  * Every bot's primary chat, Sage's still unused, then the rest: two pinned
  * ones, an archived one, a hidden one, one titled by its first message, those
@@ -129,6 +204,9 @@ const CHATS: readonly ChatRoom[] = [
   room(22, 1, "Release week", { folderId: 2 }),
   room(JOBS_CHAT, JOBS_BOT, JOBS_TITLE, { folderId: 2 }),
   room(24, 4, "Nightly link check", { folderId: 1, hidden: true }),
+  ...ARCHIVE_SAMPLES.map(({ id, bot, title, folder }) =>
+    room(id, bot, title, { folderId: folder, archived: folder !== 8 }),
+  ),
 ];
 
 /** Every chat and folder as last arranged. */
@@ -147,6 +225,8 @@ const ORDER: readonly ChatRoot[] = [
   { kind: "chat", id: 22 },
   { kind: "chat", id: JOBS_CHAT },
   { kind: "chat", id: 24 },
+  ...[5, 6, 7, 8].map((id) => ({ kind: "folder" as const, id })),
+  ...ARCHIVE_SAMPLES.map(({ id }) => ({ kind: "chat" as const, id })),
 ];
 
 /** Where Organize files each chat that is still loose, by folder title. */
@@ -683,6 +763,16 @@ const OLD = 1n;
 const DELETED = 2n;
 
 const SCRIPT: readonly (readonly [bigint, readonly Line[]])[] = [
+  ...ARCHIVE_SAMPLES.map(
+    ({ id, prompt, reply, days }): readonly [bigint, readonly Line[]] => [
+      BigInt(id),
+      [
+        ["user", prompt, SELF, undefined, 10 * MINUTE - (days + 14) * DAY],
+        ["ai_started"],
+        ["assistant", reply, SELF, undefined, 14 * DAY],
+      ],
+    ],
+  ),
   ...MANAGED.map(({ id, ask, request }): readonly [bigint, readonly Line[]] => [
     BigInt(id),
     [
@@ -1661,6 +1751,15 @@ export function useFixtureEngine(): Engine {
   useLayoutEffect(() => connectManaged(demo.managed), [demo]);
   useLayoutEffect(() => connectInbox(demo.inbox), [demo]);
   useLayoutEffect(() => connectJobs(demo.jobs), [demo]);
+  useLayoutEffect(
+    () =>
+      connectArchived(
+        () => readTree(demo.get()),
+        () => demo.get().events,
+        BOTS,
+      ),
+    [demo],
+  );
 
   return useMemo(
     () => ({

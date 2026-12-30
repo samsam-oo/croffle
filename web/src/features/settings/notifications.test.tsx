@@ -5,6 +5,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
   type RenderHookResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -87,6 +88,7 @@ const engine = {
   replies: false,
   scheduled: false,
   important: true,
+  security: false,
   phoneAfter: 3 as unknown,
   chats: new Map<string, string>(),
 };
@@ -127,6 +129,13 @@ function answerEngine(path: string, init: RequestInit): Response {
   }
   if (engine.down) {
     return new Response(`{"error":"unavailable"}`, { status: 503 });
+  }
+  if (path === "/api/notifications/security") {
+    if (typeof init.body === "string") {
+      const change = JSON.parse(init.body) as { enabled: boolean };
+      engine.security = change.enabled;
+    }
+    return Response.json({ enabled: engine.security });
   }
   if (path === "/api/notifications/binding" && init.method === "GET") {
     return Response.json({ binding: engine.binding });
@@ -191,6 +200,8 @@ function Page({
     <NotificationsPage
       notifications={useNotifications(deviceKey, online)}
       engineKey={deviceKey}
+      online={online}
+      events={undefined}
     />
   );
 }
@@ -222,6 +233,7 @@ beforeEach(() => {
     replies: false,
     scheduled: false,
     important: true,
+    security: false,
     phoneAfter: 3,
     chats: new Map(),
   });
@@ -372,7 +384,6 @@ describe("turning notifications on and off", () => {
     const control = await toggle();
     expect(control).not.toBeChecked();
     expect(phone.asked).toEqual(["renew"]);
-    expect(fetch).toHaveBeenCalledOnce();
 
     await user.click(control);
     await waitFor(() => {
@@ -605,7 +616,8 @@ describe("turning notifications on and off", () => {
     turnedOn();
     engine.down = true;
     render(<Page />);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
+    const device = within(screen.getByRole("region", { name: "This device" }));
+    expect(await device.findByRole("alert")).toHaveTextContent(
       "Could not check",
     );
     await user.click(screen.getByRole("button", { name: "Turn off" }));
@@ -614,7 +626,7 @@ describe("turning notifications on and off", () => {
     });
 
     engine.down = false;
-    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    await user.click(await device.findByRole("button", { name: "Try again" }));
     await waitFor(async () => {
       expect(await toggle()).toBeEnabled();
     });
@@ -747,7 +759,9 @@ describe("without push delivery", () => {
     engine.gateway = null;
     render(<Page />);
     expect(await screen.findByText("Not set up")).toBeVisible();
-    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("switch", { name: "Notify this device" }),
+    ).not.toBeInTheDocument();
     expect(phone.asked).toEqual([]);
   });
 
@@ -862,10 +876,12 @@ describe("Inbox preferences", () => {
     localStorage.setItem("croffle.tab-notifications", "true");
     const view = render(<Page />);
     const replies = await screen.findByRole("switch", { name: "Replies" });
-    expect(replies).toBeChecked();
-    expect(
-      screen.getByRole("switch", { name: "Scheduled replies" }),
-    ).toBeChecked();
+    await waitFor(() => {
+      expect(replies).toBeChecked();
+      expect(
+        screen.getByRole("switch", { name: "Scheduled replies" }),
+      ).toBeChecked();
+    });
     await userEvent.click(replies);
     await waitFor(() => {
       expect(replies).not.toBeChecked();
@@ -1241,9 +1257,10 @@ describe("the Android app", () => {
     engine.gateway = null;
     render(<Page />);
     expect(await screen.findByText("Not set up")).toBeVisible();
-    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("switch", { name: "Notify this device" }),
+    ).not.toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalled();
-    expect(fetch).toHaveBeenCalledOnce();
   });
 });
 

@@ -106,6 +106,7 @@ export function Controls({
           deviceProps={deviceProps}
           tree={engine.tree}
           events={engine.events}
+          searchMessages={engine.searchMessages}
           changeTree={engine.changeTree}
           online={engine.status === "online"}
         />
