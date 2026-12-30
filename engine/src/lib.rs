@@ -39,6 +39,7 @@ pub mod notifications;
 pub mod outbound;
 pub mod people;
 pub mod risk;
+pub mod rpc;
 mod schedule_cron;
 mod screenshots;
 pub mod script;

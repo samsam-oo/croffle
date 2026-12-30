@@ -11,7 +11,8 @@
 //! `GET /api/nodes` and
 //! `POST /api/nodes/{id}/scopes`, `POST /api/nodes/{id}/bot-import`
 //! and `POST /api/nodes/{id}/name` (see
-//! [`crate::nodes`]), `GET /ws` (see [`crate::socket`]),
+//! [`crate::nodes`]), `GET /ws` (see [`crate::socket`]) and `GET /rpc`
+//! (see [`crate::rpc`]),
 //! `GET /api/nodes/{id}/screen` (see [`crate::viewer`]),
 //! `GET /api/browser/{bot}` and `GET /api/nodes/{id}/browser/{bot}` (see
 //! [`crate::browser`]),
@@ -901,6 +902,10 @@ pub fn router(state: AppState) -> Router {
                 .fallback(method_not_allowed),
         )
         .route("/ws", get(socket::upgrade).fallback(method_not_allowed))
+        .route(
+            "/rpc",
+            get(crate::rpc::upgrade).fallback(method_not_allowed),
+        )
         .merge(connect::routes())
         .route_layer(middleware::from_fn(guard));
     // Take a query, which `guard` refuses.

@@ -89,6 +89,52 @@ pub(crate) async fn post(State(state): State<AppState>, request: Request) -> Res
     }
 }
 
+/// Typed read marks share the existing monotone write and event transaction.
+/// Unlike the legacy REST adapter, RPC refuses a future position: retrying
+/// an accepted mark must never mark messages that arrived after that mark.
+pub(crate) async fn rpc(state: &AppState, device: i64, mark: v1::RpcMarkRead) -> Result<(), Fault> {
+    state.auth.check(device, Kind::Device).await?;
+    let seen = match mark {
+        v1::RpcMarkRead {
+            chat,
+            cursor,
+            room,
+            count,
+        } if chat > 0 && cursor > 0 && room.is_empty() && count == 0 => {
+            if chat > MAX_NUMBER || cursor > MAX_NUMBER {
+                return Err(Fault::Invalid);
+            }
+            if cursor > state.events.latest().await? {
+                return Err(Fault::Conflict);
+            }
+            Seen::Chat(SeenChat { chat, cursor })
+        }
+        v1::RpcMarkRead {
+            chat: 0,
+            cursor: 0,
+            room,
+            count,
+        } if !room.is_empty() && count > 0 => {
+            if !people::valid_id(&room) || count > MAX_NUMBER {
+                return Err(Fault::Invalid);
+            }
+            let messages: Option<i64> = sqlx::query_scalar(
+                "SELECT jsonb_array_length(timeline->'messages')::bigint \
+                 FROM croffle.people_rooms WHERE id = $1 AND NOT direct_owner",
+            )
+            .bind(&room)
+            .fetch_optional(&state.pool)
+            .await?;
+            if count > messages.ok_or(Fault::Invalid)? {
+                return Err(Fault::Conflict);
+            }
+            Seen::Room(SeenRoom { room, count })
+        }
+        _ => return Err(Fault::Invalid),
+    };
+    record(state, device, seen).await
+}
+
 /// A write that moves one mark, or no row when another device was faster,
 /// and the text of its event.
 type Move = (Query<'static, Postgres, PgArguments>, String);
