@@ -30,6 +30,57 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- App languages (proposed, [ADR 0350](docs/adr/0350-app-languages.md)): the
+  app starts in the system's language, Korean or else English, and Settings →
+  General → Appearance → Language changes it at once on this device, without a
+  reload. Texts are in `web/src/i18n`. So far only the frame of Settings and
+  Appearance are translated; engine texts, native menus and the loading screen
+  stay English. Not verified on real devices.
+
+- Sign-ins outlive a browser restart
+  ([ADR 0351](docs/adr/0351-sign-ins-outlive-a-browser-restart.md), proposed;
+  details drafted): a bot's browser, the default one or a node's, keeps session
+  cookies when it closes after 10 minutes or restarts. Its old tabs still don't
+  come back. Needs a new browser image and node.
+
+- Right-click menus and shortcuts (proposed, [ADR
+  0355](docs/adr/0355-a-menu-on-every-right-click-and-shortcuts-to-change.md)):
+  croffle's own menu opens on every right click, the menu key and Shift+F10, by
+  what is under the pointer; the apps never show their webview's. This replaces
+  the "Quick actions" and right-click notes of 2026-12-20. Settings → Shortcuts
+  lists and changes the keyboard shortcuts on this device, among them new ones
+  for moving between chats, Inbox, pin, archive, model, screen and stop. In
+  control of a live browser a right click goes to its page. Not verified in the
+  real apps or on phones.
+
+- **Titles first, tables to copy, failures of the last call**
+  ([ADR 0356](docs/adr/0356-titles-first-table-copy-and-last-failure.md),
+  proposed; owner-directed 2026-12-30, details drafted). One-to-one chats go by
+  their title, then the bot or person, in the list, header, search, Inbox,
+  Schedules and browser tab. Tables in messages have a copy button that writes
+  HTML and tab-separated text. A bundle of tool calls looks failed only if its
+  last call failed. Web only. Not tried with the real Slack or on a phone; the
+  end-to-end selectors were changed but not run.
+
+- **Replies and message times** (owner-directed 2026-12-30 with approved
+  pictures; details drafted in proposed
+  [0362](docs/adr/0362-reply-to-a-message.md) and
+  [0363](docs/adr/0363-when-messages-were-sent.md)): Reply, also by swiping left,
+  replaces "Quote reply". The quote leads to the original and is read from it
+  each time; the bot gets it as untrusted data. Messages show when the engine
+  stored them. In friends' rooms Reply needs a room without members from another
+  server, as the exchange is unchanged. Needs only a new engine. Not tried with a
+  real AI model or phone.
+
+- A new browser view (proposed, [ADR 0367](docs/adr/0367-a-new-browser-view.md)):
+  the bot's live screen is one window with tabs, address and buttons. On a
+  desktop the large view stands beside the chat, with a width kept on the
+  device, and covers it where there is no room; on a phone every button is at
+  the bottom and the tabs are cards. Looking at another tab does not move the
+  bot. In control the window is tinted. The page is never resized for a phone,
+  since the bot shares it. Older browser services and nodes show other tabs only
+  in control. Not verified on real phones or in the native apps.
+
 - **[Vault and secure forms](README.md#vault-and-secure-forms)** (proposed
   [0237](docs/adr/0237-vault-and-secure-forms.md),
   [0238](docs/adr/0238-vault-lock-and-browser-approvals.md),
@@ -896,7 +947,11 @@ tied to a single bot: one node holds separate sessions for several bots.
     `claude.ai/oauth/authorize` link; Codex's profile directory created
     before its login), and a manual script that starts and cancels the
     real logins in a locally built image.
-- Quick actions in the web client (2026-12-20): right-clicking, or the
+- Quick actions in the web client (2026-12-20; since the proposed
+  [0355](docs/adr/0355-a-menu-on-every-right-click-and-shortcuts-to-change.md)
+  one menu opens everywhere, also in text fields and on selected text, and since
+  [0362](docs/adr/0362-reply-to-a-message.md) "Reply" takes the place of "Quote
+  reply"; the rest of this item is from before): right-clicking, or the
   context-menu key or Shift+F10 on a focused row or message, opens one
   small "Quick actions" menu; on a message, so does touching and holding
   it (asked for by the user, 2026-12-22; not checked on a real phone), in
@@ -943,7 +998,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   under the same rules (owner direction, 2026-12-29; proposed
   [0306](docs/adr/0306-one-chat-component.md)): one component draws the log,
   the messages and the message field of every kind of chat. Their Quick
-  actions are "Copy message", "Quote reply" and, on touch, "Select text". A
+  actions are "Copy message", "Reply" (0362, proposed) and, on touch, "Select text". A
   room keeps its unsent message while the page is open. Private briefs and
   private requests stay exact text.
   The composer's Bold, Italic, Strikethrough, Inline code, and
@@ -1171,8 +1226,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   shape, color and accessories of a pastry instead. Since the proposed
   [0328](docs/adr/0328-bots-show-how-they-feel.md) (look approved by the owner,
   2026-12-30) the pastries are matte, have one of six personalities, from the name
-  or chosen, and show what the bot is doing. They move only in the chat header,
-  beside the reply being written and in the profile. Status text and icons stay.
+  or chosen, and show what the bot is doing. They move in the chat header,
+  beside the reply being written, in the profile and, while the bot is at work
+  in that chat, in the chat list
+  ([0352](docs/adr/0352-motion-that-carries-on.md), proposed). Status text and icons stay.
   Not verified in Safari or on real phones.
 - Model choice (owner direction, 2026-12-20; defaults in the proposed
   [0029](docs/adr/0029-per-conversation-model-choice.md)): a bot's
@@ -1929,7 +1986,9 @@ tied to a single bot: one node holds separate sessions for several bots.
   [0304](docs/adr/0304-resumed-and-nested-delegation.md)): calls of one
   reply that cannot affect each other run at the same time, not in Discord
   and Slack replies. With `/job` a bot starts a command on a node that
-  goes on after its turn, for up to 60 minutes, and the chat takes one
+  goes on after its turn, for up to 24 hours or the 1 to 168
+  hours the bot asks for ([0353](docs/adr/0353-background-commands-for-days.md),
+  proposed), and the chat takes one
   automatic turn when it ends unread. Work between bots that an engine
   restart cut starts once more, and a delegated job may delegate parts of
   itself.
@@ -3662,7 +3721,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   and its node set up again, and the earlier device is revoked by hand. iPhone,
   Windows, and Linux keep their credential stores. In the apps, on phones and
   Linux since the proposed [0297](docs/adr/0297-light-dark-and-system-on-every-device.md),
-  the theme, Compact Mode, and the chat list's width survive a restart, per
+  the theme, Compact Mode, the chat list's width, the language and changed
+  shortcuts survive a restart, per
   server, in the app's own `preferences.json`; the webview stays private and
   nothing else of the page is stored. Being built; not verified on real macOS
   or Windows.
@@ -4032,6 +4092,10 @@ These items are not decided. Do not treat any of them as a requirement.
 | Live Dashlane logins | proposed | [0245](docs/adr/0245-live-dashlane-logins.md): connect a dedicated account for live lookup and one-use secure forms, never saved links or unattended submission. Extends 0239, 0243 and 0244. |
 | Vault over local HTTP | proposed | [0246](docs/adr/0246-vault-over-local-http.md): allow paired devices to use Vault over HTTP from local addresses under 0015. Amends only device transport in 0237 item 1. |
 | All bots for the Vault | proposed | User direction, 2026-12-30: an "All" for Bot access in Vault that includes bots created later, not a button that selects the current ones. [0334](docs/adr/0334-all-bots-for-the-vault.md) drafts `bots: null` for connections and saved items, and that an item with a connection can be on "All" only if the connection is. Extends 0145; amends 0237, 0243 and 0245 in part. Open: acceptance. |
+| Motion that carries on | proposed | Owner direction, 2026-12-30: characters that hop in the chat list too while they work, no cut when a character changes what it does, and an Inbox that sweeps over from left to right. [0352](docs/adr/0352-motion-that-carries-on.md) drafts that only thinking and working move in the list, Done for 4 seconds, only the bots at work in a group, what a crowd of moving pictures leaves out, and the Inbox sliding within the rail on wide screens and over Chats or Friends on phones. Amends 0268, 0327 and 0328 in part. Not tried in Safari or on a real phone. |
+| Background commands for days | proposed | Directed by the owner on 2026-12-30 ([0353](docs/adr/0353-background-commands-for-days.md)): background commands can run for more than an hour. Drafted, not owner-approved: `hours` of 1 to 168 with a default of 24, the limit on the approval card, a node remembering an ended command for a day, and one hour with a note to the bot on nodes from before this. Not verified with a real older node or a real AI CLI |
+| Markdown while you write | proposed | Owner direction, 2026-12-30: the message field should look like Markdown too, with bullets and the like. [0354](docs/adr/0354-markdown-while-you-write.md) drafts the rest: the field stays a plain `textarea` under a layer that draws the same characters in place, so what is sent is unchanged; Shift+Enter goes on with a list or quote and ends it at an empty item; Tab and Shift+Tab move an item, amending 0298 in part. Implemented in the web app. Not verified with a real input method, on a phone, or with a screen reader. |
+| A Usage page | proposed | Owner direction, 2026-12-30: a tab for token use in Settings, by bot, model and day, that also counts separate calls such as compactions, counts each message once and shows cache reads and writes apart, with the cost marked as an estimate at list price. [0357](docs/adr/0357-a-usage-page.md) drafts `GET /api/usage`, parts of each run by model, speed and prompt length (migration `0160`), side calls from Claude Code's `modelUsage` and Codex's thread log, a dated price table in the code, and unknown counts and prices named instead of shown as 0. Amends 0314 in part. Open: acceptance, how long to keep rows, and a comparison with a real account. |
 | Vault readers per workspace | proposed | Owner direction, 2026-12-28: each local account connects installed 1Password and Dashlane with its own credentials, items and bot grants. No sharing operator-configured programs. [0247](docs/adr/0247-vault-readers-per-workspace.md) amends 0239 item 3. |
 | Automatic secure login | proposed | Owner direction, 2026-12-28: skip the permission prompt on Computer use Auto for a single matching login. [0248](docs/adr/0248-automatic-secure-login.md) proposes the private chat, grant and matching rules; schedules still require an explicit saved item. |
 | 1Password usernames and item edits | proposed | [0257](docs/adr/0257-onepassword-usernames-and-item-edits.md): show Login usernames to paired users and authorized bots. Only paired users can edit originals, with a fresh no-passkey confirmation. Amends 0240, 0243 and 0244. |
@@ -4141,7 +4205,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Hold phone alerts while using a computer | proposed | Owner direction, 2026-12-29: like KakaoTalk, the phone stays quiet while the computer is in use and is alerted after a few minutes without input there, 3 by default. [0308](docs/adr/0308-hold-phone-alerts-while-using-a-computer.md) drafts the rest: reports of recent input, confirmation by input instead of read marks, holds in the database, and approvals waiting too. Supersedes 0107 items 6 and 10 in part. Open: acceptance, real devices, and bot pictures in notifications as later work. |
 | Skill and service lists only when they change | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot (methodology reference only). [0312](docs/adr/0312-skill-and-service-lists-only-when-they-change.md) drafts that a CLI session gets `<croffle-skills>` and `<croffle-services>` once, then only after a change, a compaction or a failed turn that left it unclear. The latest block counts. No migration. Open: acceptance and use with real models. |
 | Repeated command failures in unattended turns | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0313](docs/adr/0313-repeated-command-failures-in-unattended-turns.md): in turns no person's message started, the same command failing the same way on the same node is noted to the bot at 5 in a row and ends the reply at 20 with `runaway`; `CROFFLE_UNATTENDED_REPEAT_STOP` takes 2 to 1000 or `off`. Drafted: which turns count, what proves the same failure, `/job`, the wording and the reused code. Extends 0156 and 0158. Open: acceptance, whether the app should name the reason, and use with real CLIs. Also in turns of bots, webhooks and friends (0336). |
-| Token use of every AI run | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0314](docs/adr/0314-token-use-of-every-ai-run.md) drafts one row per CLI run in `croffle.ai_usage` (migration `0139`) with its kind, outcome and token counts, no content, unknown counts empty, read with SQL only. Open: acceptance, how long to keep rows, a view in the app, and counts of real CLIs. |
+| Token use of every AI run | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0314](docs/adr/0314-token-use-of-every-ai-run.md) drafts one row per CLI run in `croffle.ai_usage` (migration `0139`) with its kind, outcome and token counts, no content, unknown counts empty, read with SQL and since the proposed 0357 on a Usage page. Open: acceptance, how long to keep rows, and counts of real CLIs. |
 | Bounded MCP results that can be queried | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0315](docs/adr/0315-bounded-mcp-results-with-queries.md): one `/mcp call` answer has at most 8,000 characters, cut at whole records. Drafted: the engine holds the whole result in memory for an hour, for that bot and chat alone, and `/mcp query` reads the rest without calling the server again. Open: acceptance, and real MCP servers and AI CLIs. |
 | Compact Claude turns at a set size | proposed | Owner direction, 2026-12-29: cut token use, the same as OpenMausBot. [0316](docs/adr/0316-compact-claude-turns-at-a-set-size.md): Claude Code compacts during a turn at a window of 200,000 tokens, or 1,000,000 for Opus 5.6 and the `[1m]` picks. Drafted: the environment variable instead of the flag, `CROFFLE_CLAUDE_AUTOCOMPACT`, and idle delays counted from the smaller window. Codex is left to its CLI. Amends 0191 in part. Open: acceptance, a real CLI, and `[1m]` names, which cannot be chosen yet. |
 | Send and React on, and no limits, in new channel connections | proposed | Owner direction, 2026-12-30: Send, React and the like on by default, limits at "No limit" first and set as n messages in n minutes. [0332](docs/adr/0332-channel-send-and-limit-defaults.md) drafts the bounds (1000 messages, 1440 minutes), the grants for the answering bot alone, the same default for incoming webhooks, stored connections left as they are, and 5 answers a minute for other bots as before. With Everyone on, nothing bounds the cost until a limit is set. Open: acceptance. Amends 0076, 0097 and 0122 in part. |
@@ -4278,7 +4342,7 @@ These items are not decided. Do not treat any of them as a requirement.
 | Tool call lists closed until opened | proposed | Asked for by the user on 2026-12-22 ([0108](docs/adr/0108-tool-call-lists-closed-until-opened.md)): every list of tool calls closed by default, and one opened by hand closed again after leaving the chat and coming back. Drafted, not owner-approved: what counts as leaving, namely another or a new chat, the chat list on a narrow screen, Settings, and the app or tab in the background, but not losing only the focus; and the user's choice holding while the chat stays in view, continued from 0096. Display only. Supersedes 0096 item 2 and 0100 item 6 in part. That pictures of steps stay visible superseded by 0154 (proposed). |
 | AI screenshots inside their tool call | proposed | Directed by the user on 2026-12-24 ([0154](docs/adr/0154-ai-screenshots-inside-their-tool-call.md)): a screenshot the AI takes no longer shows openly in the chat, but inside the tooling once that is opened, even if it takes opening twice. Drafted, not owner-approved: a closed line in the approval card for an approved call, and pictures hidden again when a list or step is closed. Display only; who receives the pictures, how long a page keeps them, images in chat, and approvals unchanged. Supersedes 0086 item 10 and 0108 item 4 in part and amends 0081 items 3 and 4. |
 | Several tool calls at once | proposed | Owner direction, 2026-12-29: run read-only tools in parallel and allow several `croffle` calls of one reply at once (OpenMausBot is a methodology reference only). [0302](docs/adr/0302-parallel-tool-calls.md) drafts, not owner-approved: lanes per node, screen, browser, platform and tool, at most 8 calls at once and 3 per node, and `call_id` on outcomes (migration `0132`). Every gate stays per call. In the app each step shows its own result and time in any order, and several show as running at once; outcomes without `call_id`, from older logs, are matched by order as before. Extends 0021, 0116 and 0158. Open: the numbers and lanes, Discord and Slack replies, and use with real CLIs. |
-| Background commands | proposed | Directed by the owner on 2026-12-29 ([0303](docs/adr/0303-background-commands.md)): a bot runs a command on a node while its turn goes on. Drafted, not owner-approved: the `/job` tool, 60 minutes per command, 4 at a time per bot and 8 per node, one automatic turn when a command ends unread, shown in the app as a one-line note, stopping when access is withdrawn, and the table `croffle.background_commands` (migration `0134`). Extends 0039 and 0045. Open: a list with Stop in the app, the limits, and channels. |
+| Background commands | proposed | Directed by the owner on 2026-12-29 ([0303](docs/adr/0303-background-commands.md)): a bot runs a command on a node while its turn goes on. Drafted, not owner-approved: the `/job` tool, 60 minutes per command (since 0353 up to 7 days), 4 at a time per bot and 8 per node, one automatic turn when a command ends unread, shown in the app as a one-line note, stopping when access is withdrawn, and the table `croffle.background_commands` (migration `0134`). Extends 0039 and 0045. Open: a list with Stop in the app, the limits, and channels. |
 | Resumed and nested delegation | proposed | Directed by the owner on 2026-12-29 ([0304](docs/adr/0304-resumed-and-nested-delegation.md)): delegated work resumes after an engine restart, and a bot that received delegated work may delegate again. Drafted, not owner-approved: one more start with a note, which the app shows too, at most 4 levels and 24 jobs per tree, no bot the work came through, the `waiting` state, the inherited sponsor, cancelling whole subtrees, and nested reports without notes, push or inbox (migration `0133`). Amends 0045 items 5 to 7. Open: the limits, and whether the app shows the tree. |
 | Stop replies that run away with tool calls | proposed | Directed by the user on 2026-12-24 ([0156](docs/adr/0156-stop-replies-that-run-away-with-tool-calls.md)), after one reply made 138 `/run` calls in 24 seconds: stop runaway replies whatever the cause. Drafted: refuse excess calls without a tool event, end with `ai_failed` `runaway`, count refusals toward 200 attempts per reply, and exclude denials from faults. Limits and display timing superseded in part by 0158. Open: a way to continue a long reply that was ended. |
 | Tool call bursts and chat rendering | proposed | The user wants both excessive calls and chat stutter fixed ([0158](docs/adr/0158-tool-call-bursts-and-chat-rendering.md)). Drafted, not owner-approved: 8 calls at once across tools, one more every 2 seconds; end on the third refusal, fourth consecutive fault or 201st attempt. Render rows only in open lists and group consecutive live tool updates about every 200 ms without delaying urgent events. Superseded in part by 0283 for native web operations. Open: the timing and limits, especially for legitimate quick batches. |
@@ -4832,7 +4896,8 @@ These items are not decided. Do not treat any of them as a requirement.
   form a tree of at most 4 levels; the job is **waiting** until those have
   ended ([0304](docs/adr/0304-resumed-and-nested-delegation.md), proposed).
 - **background command**: A shell command a bot starts on a node with
-  `/job`. It goes on after the turn, for up to 60 minutes, and ends with
+  `/job`. It goes on after the turn, for up to 24 hours or the 1 to 168 hours the bot
+  asks for ([0353](docs/adr/0353-background-commands-for-days.md), proposed), and ends with
   the croffle program on that node. Not a **handoff** job
   ([0303](docs/adr/0303-background-commands.md), proposed).
 - **notice**: A fact that the AI of a private direct or group chat told another
