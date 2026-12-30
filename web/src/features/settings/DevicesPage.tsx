@@ -1,11 +1,13 @@
+import { ArrowUpRight } from "lucide-react";
 import { useRef, useState, type ComponentProps } from "react";
 
 import { useT } from "../../i18n";
-import { Button, SettingsPage } from "../../ui";
+import { Button, SettingsGroup, SettingsPage, SettingsSection } from "../../ui";
 import { RequestError } from "../connection/http";
 import { PairingLink } from "../people/AccountForms";
 import type { PeopleApi } from "../people/types";
 import { DevicesList } from "../shell/DevicesList";
+import { navigate } from "../shell/navigation";
 import { ConnectionDialog } from "./ConnectionDialog";
 import { Problem } from "./Problem";
 
@@ -49,7 +51,7 @@ export function DevicesPage({
   return (
     <SettingsPage
       title={t("settings.page.devices")}
-      description={unavailable}
+      description={unavailable ?? t("nodes.devices.description")}
       action={
         <Button
           ref={returnFocus}
@@ -77,6 +79,21 @@ export function DevicesPage({
       }
     >
       <DevicesList {...deviceProps} id="devices" />
+      <SettingsSection>
+        <SettingsGroup layout="list">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              navigate("settings", "nodes");
+            }}
+            className="self-start"
+          >
+            {t("nodes.title")}
+            <ArrowUpRight aria-hidden="true" className="size-4" />
+          </Button>
+        </SettingsGroup>
+      </SettingsSection>
       {typeof pairing === "object" && pairing !== null && me !== undefined ? (
         <ConnectionDialog
           instant

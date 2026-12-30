@@ -67,9 +67,9 @@ function row(name: string): HTMLElement {
   return screen.getByRole("group", { name });
 }
 
-/** The whole list, also behind a dialog. */
+/** Both node groups, also behind a dialog. */
 function listBehind(): HTMLElement {
-  return screen.getByRole("list", { name: "Nodes", hidden: true });
+  return screen.getByRole("region", { name: "Nodes", hidden: true });
 }
 
 /** What each button of a row opens, by the start of its title. */
@@ -94,6 +94,9 @@ async function openDialog(
   name: string,
   button: Opener,
 ): Promise<HTMLElement> {
+  const toggle = within(row(name)).getByRole("button", { name });
+  if (toggle.getAttribute("aria-expanded") === "false")
+    await user.click(toggle);
   await user.click(opener(name, button));
   return dialogOf(name, button);
 }
@@ -228,6 +231,9 @@ describe("node grants", () => {
       { id: 3, scopes: 23, effective: 23, supported: 31, online: true },
     ]);
     render(<NodesPage engine={engine} />);
+    await user.click(
+      within(row("Unnamed node")).getByRole("button", { name: "Unnamed node" }),
+    );
     expect(allowedScopes(row("Unnamed node"))).toEqual([
       "Shell",
       "Files",
@@ -442,14 +448,14 @@ describe("node bots", () => {
     [[2], "1 bot"],
   ])("sums up the bots %j of an approved node", (botIds, text) => {
     render(<NodesPage engine={fakeEngine([{ ...studio, bot_ids: botIds }])} />);
-    expect(allowedBots()).toHaveTextContent(text);
+    expect(row("Studio")).toHaveTextContent(text);
   });
 
   it("changes the bots alone, and sends them only when they changed", async () => {
     const user = userEvent.setup();
     const engine = fakeEngine([{ ...studio, bot_ids: [2] }]);
     render(<NodesPage engine={engine} />);
-    await user.click(button("Edit access"));
+    await openDialog(user, "Studio", "Edit access");
     expect(box("All")).not.toBeChecked();
     expect(box("Maple")).toBeChecked();
     expect(button("Save access")).toBeDisabled();
@@ -479,7 +485,7 @@ describe("node bots", () => {
     const user = userEvent.setup();
     const engine = fakeEngine([studio]);
     render(<NodesPage engine={engine} />);
-    await user.click(button("Edit access"));
+    await openDialog(user, "Studio", "Edit access");
     await user.click(box("Maple"));
     expect(box("All")).not.toBeChecked();
     expect(box("Maple")).not.toBeChecked();
@@ -500,8 +506,8 @@ describe("node bots", () => {
     const user = userEvent.setup();
     const engine = fakeEngine([{ ...studio, bot_ids: [2, 9] }]);
     render(<NodesPage engine={engine} />);
-    expect(allowedBots()).toHaveTextContent("2 bots");
-    await user.click(button("Edit access"));
+    expect(row("Studio")).toHaveTextContent("2 bots");
+    await openDialog(user, "Studio", "Edit access");
     await user.click(box("Atlas"));
     await user.click(button("Save access"));
     expect(lastGrant(engine)).toEqual([3, 7, [2, 3, 9]]);
@@ -511,7 +517,7 @@ describe("node bots", () => {
     const user = userEvent.setup();
     const engine = fakeEngine([{ ...studio, bot_ids: [2] }]);
     const { rerender } = render(<NodesPage engine={engine} />);
-    await user.click(button("Edit access"));
+    await openDialog(user, "Studio", "Edit access");
     await user.click(box("Juniper"));
 
     rerender(
@@ -530,7 +536,7 @@ describe("node bots", () => {
       />,
     );
     await listShown();
-    await user.click(button("Edit access"));
+    await openDialog(user, "Studio", "Edit access");
     expect(box("Juniper")).not.toBeChecked();
     expect(box("Maple")).not.toBeChecked();
     expect(box("Atlas")).toBeChecked();
@@ -547,7 +553,7 @@ describe("node bots", () => {
     );
     const engine = fakeEngine([studio], { grant });
     render(<NodesPage engine={engine} />);
-    await user.click(button("Edit access"));
+    await openDialog(user, "Studio", "Edit access");
     await user.click(box("All"));
     await user.click(box("Maple"));
     await user.click(button("Save access"));
@@ -614,7 +620,7 @@ describe("node bots", () => {
     const limited = { ...studio, bot_ids: [2] };
     const engine = fakeEngine([limited]);
     const { rerender } = render(<NodesPage engine={engine} />);
-    await user.click(button("Details"));
+    await openDialog(user, "Studio", "Details");
     await user.click(button("Withdraw"));
     await user.click(button("Withdraw scopes"));
     expect(lastGrant(engine)).toEqual([3, 0, undefined]);
@@ -858,6 +864,9 @@ describe("a node linked with the device that set it up", () => {
     const user = userEvent.setup();
     render(<NodesPage engine={linked(studio, BROWSER.id)} />);
     expect(screen.queryByRole("region", { name: "This computer" })).toBeNull();
+    await user.click(
+      within(row("Studio")).getByRole("button", { name: "Studio" }),
+    );
     expect(opener("Studio", "Details")).toBeVisible();
     await openDialog(user, "Studio", "Edit access");
     expect(window.location.pathname).toBe(`${LIST}/3/scopes`);
@@ -1130,7 +1139,7 @@ describe("a node linked with the device that set it up", () => {
 });
 
 describe("node list", () => {
-  it("puts pending nodes first and acts on the right one of equal names", async () => {
+  it("separates connected and pending nodes and acts on the right one of equal names", async () => {
     // Numbered in the engine's order, so approving one renames neither.
     const user = userEvent.setup();
     const engine = fakeEngine([
@@ -1139,16 +1148,23 @@ describe("node list", () => {
       { id: 9, scopes: 0, online: true, name: "Studio" },
     ]);
     const { rerender } = render(<NodesPage engine={engine} />);
-    const [pending, approved, other] = within(
-      screen.getByRole("list", { name: "Nodes" }),
-    ).getAllByRole("listitem") as [HTMLElement, HTMLElement, HTMLElement];
-    for (const [item, name] of [
-      [pending, "Studio (2)"],
-      [approved, "Studio (1)"],
-      [other, "studio.example"],
-    ] as const) {
-      expect(within(item).getByRole("group", { name })).toBeVisible();
-    }
+    const connected = within(
+      screen.getByRole("region", { name: "Connected computers" }),
+    );
+    const pending = within(
+      screen.getByRole("region", { name: "Pending approval" }),
+    );
+    expect(connected.getByRole("group", { name: "Studio (1)" })).toBeVisible();
+    expect(
+      connected.getByRole("group", { name: "studio.example" }),
+    ).toBeVisible();
+    expect(
+      connected.queryByRole("group", { name: "Studio (2)" }),
+    ).not.toBeInTheDocument();
+    expect(pending.getByRole("group", { name: "Studio (2)" })).toBeVisible();
+    expect(
+      pending.queryByRole("group", { name: "Studio (1)" }),
+    ).not.toBeInTheDocument();
 
     await openDialog(user, "Studio (2)", "Review");
     await user.click(screen.getByRole("button", { name: "Approve node" }));
@@ -1213,7 +1229,7 @@ describe("node list", () => {
     expect(document.body.innerHTML).not.toMatch(/9081[78]/);
   });
 
-  it("keeps each row to two buttons, whatever is open", async () => {
+  it("keeps grants and removal in their own dialogs", async () => {
     const user = userEvent.setup();
     const engine = fakeEngine(
       [
@@ -1225,17 +1241,6 @@ describe("node list", () => {
     render(<NodesPage engine={engine} />);
     const expectPlainList = () => {
       const list = within(listBehind());
-      for (const [name, second] of [
-        ["Studio", "Edit access"],
-        ["Attic", "Review"],
-      ] as const) {
-        const buttons = within(
-          list.getByRole("group", { name, hidden: true }),
-        ).getAllByRole("button", { hidden: true });
-        expect(buttons).toHaveLength(2);
-        expect(buttons[0]).toHaveAccessibleName("Details");
-        expect(buttons[1]).toHaveAccessibleName(second);
-      }
       for (const role of ["checkbox", "textbox"]) {
         expect(list.queryByRole(role, { hidden: true })).toBeNull();
       }
@@ -1365,10 +1370,7 @@ describe("node list", () => {
         )}
       />,
     );
-    // The list says only what is out of the ordinary.
-    expect(
-      within(row("studio.example")).queryByText("Online"),
-    ).not.toBeInTheDocument();
+    expect(row("studio.example")).toHaveTextContent("Online");
     expect(screen.queryByText("192.0.2.4")).not.toBeInTheDocument();
     const seen = await openDialog(user, "studio.example", "Details");
     expect(within(seen).getByText("Online")).toBeVisible();

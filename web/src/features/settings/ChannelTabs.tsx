@@ -68,7 +68,10 @@ export function ChannelTabs<T extends string>({
         document.getElementById(tabId(base, tab.id))?.focus();
       }}
       className={cn(
-        "flex gap-0.5 rounded-lg bg-input p-0.5",
+        `
+          inline-flex max-w-full gap-0.5 rounded-full bg-input p-1
+          max-sm:w-full
+        `,
         wraps && "flex-wrap",
       )}
     >
@@ -88,10 +91,7 @@ export function ChannelTabs<T extends string>({
               onChange(id);
             }}
             className={cn(
-              `
-                flex-auto px-2 text-sm
-                sm:flex-1
-              `,
+              `flex-auto rounded-full px-4 text-sm`,
               !wraps && "min-w-0",
               selected &&
                 `
@@ -142,7 +142,7 @@ export function ChannelPanel({
       id={`${base}-panel-${id}`}
       aria-labelledby={tabId(base, id)}
       hidden={!active}
-      className="flex flex-col gap-5"
+      className="flex min-w-0 flex-col gap-6"
     >
       {children}
     </div>

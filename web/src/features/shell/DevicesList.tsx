@@ -303,9 +303,7 @@ function DeviceIcon({
           flex h-8 w-8 shrink-0 items-center justify-center rounded-md
           sm:h-10 sm:w-10 sm:rounded-lg
         `,
-        current
-          ? "bg-success/10 text-success"
-          : "bg-secondary text-secondary-foreground",
+        current ? "text-foreground" : "text-muted-foreground",
       )}
     >
       <DeviceGlyph device={device} />
@@ -348,7 +346,7 @@ function Heading({
         >
           <span
             className="
-              text-base font-semibold wrap-break-word
+              text-sm font-semibold wrap-break-word
               max-sm:basis-full
             "
           >
@@ -460,14 +458,14 @@ function DeviceRow({
     }
   }, [open]);
   return (
-    <li ref={row} className="rounded-xl bg-surface-raised">
+    <li ref={row} className="rounded-2xl">
       <Button
         variant="ghost"
         aria-expanded={shown}
         aria-controls={shown ? details : undefined}
         data-settings-opened={open ? "" : undefined}
         className="
-          w-full justify-start gap-3 rounded-xl p-3 text-left font-normal
+          w-full justify-start gap-3 rounded-2xl px-5 py-4 text-left font-normal
           whitespace-normal text-foreground
           hover:bg-secondary hover:text-foreground
           active:bg-accent
@@ -760,7 +758,7 @@ export function DevicesList({
         ref={list}
         tabIndex={-1}
         aria-label={t("shell.device.list")}
-        className="flex flex-col gap-2 outline-none"
+        className="flex flex-col outline-none"
       >
         {ordered.map((device) => {
           const label = labels.get(device.id) ?? deviceName(device);
@@ -792,10 +790,11 @@ export function DevicesList({
   }
 
   return (
-    <SettingsSection>
-      <SettingsGroup id={id} layout="list">
-        {rows}
-      </SettingsGroup>
+    <SettingsSection
+      title={t("nodes.devices.connected")}
+      description={t("nodes.devices.explanation")}
+    >
+      <SettingsGroup id={id}>{rows}</SettingsGroup>
       <ConfirmRevoke
         target={pending}
         node={

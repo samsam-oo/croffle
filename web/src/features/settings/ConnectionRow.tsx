@@ -70,7 +70,7 @@ export function ConnectionRow({
         .join(", ")}
       onClick={onOpen}
       className="
-        w-full min-w-0 justify-start gap-3 rounded-xl px-3 py-2 text-left
+        w-full min-w-0 justify-start gap-3 rounded-2xl px-5 py-4 text-left
         font-normal whitespace-normal text-foreground
       "
     >
@@ -78,14 +78,14 @@ export function ConnectionRow({
         aria-hidden="true"
         className="
           flex h-8 w-8 shrink-0 items-center justify-center rounded-md
-          bg-secondary text-muted-foreground
+          text-muted-foreground
         "
       >
         <Icon className="size-4" />
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="min-w-0 flex-1 truncate text-base font-medium">
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">
             {name}
           </span>
           <span
@@ -98,7 +98,7 @@ export function ConnectionRow({
         </span>
         <span
           className="
-            flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground
+            flex min-w-0 items-baseline gap-2 text-sm text-muted-foreground
           "
         >
           {warning === null ? (

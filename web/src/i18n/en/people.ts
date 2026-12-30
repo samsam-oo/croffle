@@ -2,6 +2,9 @@ import type { Area } from "../messages";
 
 export default {
   "people.message": "Message",
+  "people.members.description": "Manage the people and roles on this server.",
+  "people.federation.description":
+    "Let friends on other Croffle servers join shared conversations.",
   "people.accept": "Accept",
   "people.decline": "Decline",
   "people.cancelRequest": "Cancel request",

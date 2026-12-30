@@ -296,6 +296,9 @@ function handle(path: string, init: RequestInit): Response | Promise<Response> {
     return json(401, { error: "unauthorized" });
   }
   const method = init.method ?? "GET";
+  if (method === "GET" && path === "/api/chat/auto-organize") {
+    return json(200, { enabled: true });
+  }
   if (method === "GET" && path === "/api/ai") {
     server.loads += 1;
     if (server.unreadable) {
@@ -530,12 +533,12 @@ async function selectModelClosed() {
 
 /** The page `name` of the open Settings. */
 async function settingsPage(name: string) {
-  const settings = await screen.findByRole("dialog", { name: "Settings" });
+  const settings = await screen.findByRole("region", { name: "Settings" });
   return within(settings).findByRole("region", { name });
 }
 
 async function closeSettings(user: UserEvent) {
-  const settings = screen.getByRole("dialog", { name: "Settings" });
+  const settings = screen.getByRole("region", { name: "Settings" });
   await user.click(within(settings).getByRole("button", { name: "Close" }));
 }
 

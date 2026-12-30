@@ -2,6 +2,13 @@ import type { Area } from "../messages";
 
 export default {
   "nodes.title": "노드",
+  "nodes.connected": "연결된 컴퓨터",
+  "nodes.description": "봇이 사용할 컴퓨터와 접근 범위를 관리해요.",
+  "nodes.devices.description": "내 작업 공간에 접근할 수 있는 기기를 확인해요.",
+  "nodes.devices.connected": "연결된 기기",
+  "nodes.devices.explanation":
+    "연결을 해제하면 이 작업 공간을 더 이상 열 수 없어요. 봇이 사용하는 컴퓨터의 권한은 노드에서 관리해요.",
+  "nodes.server.description": "이 앱이 연결하는 Croffle 서버를 관리해요.",
   "nodes.offline": "노드를 바꾸려면 엔진에 연결해 주세요.",
   "nodes.loading": "노드 목록을 불러오고 있어요.",
   "nodes.empty": "아직 노드가 없어요",

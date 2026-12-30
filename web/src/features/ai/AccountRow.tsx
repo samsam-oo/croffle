@@ -1,10 +1,11 @@
 import {
-  Ellipsis,
+  ChevronDown,
+  CircleAlert,
+  CircleCheck,
   LogIn,
   Pencil,
   RefreshCw,
   Trash2,
-  UserRound,
 } from "lucide-react";
 import {
   useEffect,
@@ -20,7 +21,7 @@ import { haptic } from "../../ios";
 import { Button, Input, cn } from "../../ui";
 import type * as api from "./api";
 import type { Step } from "./login";
-import { statusName } from "./names";
+import { PROVIDER_NAMES, statusName } from "./names";
 
 /** What a row shows besides itself: its actions, the rename, the removal. */
 export type RowView = "actions" | "rename" | "confirm" | null;
@@ -40,9 +41,9 @@ const PENDING: Partial<Readonly<Record<Step, PlainKey>>> = {
 
 function statusLine(account: api.Account): string {
   const status = statusName(account.status);
-  return account.accountLabel === null
-    ? status
-    : `${status} · ${account.accountLabel}`;
+  return [PROVIDER_NAMES[account.provider], status, account.accountLabel]
+    .filter((part) => part !== null)
+    .join(" · ");
 }
 
 /**
@@ -212,6 +213,7 @@ export function AccountRow({
   const refocus = useRef(false);
   const { label } = account;
   const signedOut = account.status === "signed_out";
+  const StatusIcon = account.status === "signed_in" ? CircleCheck : CircleAlert;
 
   useLayoutEffect(() => {
     if (view === null && refocus.current) {
@@ -259,20 +261,15 @@ export function AccountRow({
       onKeyDown={escape}
       className="flex flex-col"
     >
-      <div
-        className="
-          flex settings-row items-center gap-2 px-3 py-1
-          max-lg:flex-wrap max-lg:py-2
-        "
-      >
+      <div className="flex settings-row flex-wrap items-center gap-3 px-5 py-4">
         <span
           aria-hidden="true"
           className="
             flex h-8 w-8 shrink-0 items-center justify-center rounded-full
-            bg-secondary text-secondary-foreground
+            text-muted-foreground
           "
         >
-          <UserRound className="size-4" />
+          <StatusIcon className="size-4" />
         </span>
         <div
           className="
@@ -294,8 +291,8 @@ export function AccountRow({
           ) : (
             <span
               className="
-                text-lg font-medium wrap-anywhere text-foreground
-                lg:truncate lg:text-base
+                text-sm font-medium wrap-anywhere text-foreground
+                lg:truncate
               "
             >
               {label}
@@ -304,7 +301,7 @@ export function AccountRow({
           <span
             className="
               flex min-w-0 items-center gap-2 text-sm text-muted-foreground
-              max-lg:items-start max-lg:text-base
+              max-lg:items-start
             "
           >
             <span
@@ -363,7 +360,13 @@ export function AccountRow({
               }
             }}
           >
-            <Ellipsis aria-hidden="true" className="size-4" />
+            <ChevronDown
+              aria-hidden="true"
+              className={cn(
+                "size-4 transition-transform duration-150 ease-standard",
+                view !== null && "rotate-180",
+              )}
+            />
           </Button>
         </div>
       </div>

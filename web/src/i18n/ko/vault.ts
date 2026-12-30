@@ -2,6 +2,7 @@ import type { Area } from "../messages";
 
 export default {
   "vault.title": "금고",
+  "vault.description": "민감한 정보를 보관하고 봇이 사용할 범위를 정해요.",
   "vault.builtIn": "기본 제공 금고",
   "vault.engine": "엔진",
   "vault.node": "노드 {id}",

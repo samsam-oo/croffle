@@ -2,6 +2,7 @@ import type { Area } from "../messages";
 
 export default {
   "schedules.title": "Schedules",
+  "schedules.description": "Review what your bots will do at a set time.",
   "schedules.schedule": "Schedule",
   "schedules.offline": "Connect to the engine to change schedules.",
   "schedules.bot": "Bot",

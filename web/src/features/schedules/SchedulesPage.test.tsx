@@ -82,6 +82,9 @@ beforeEach(() => {
     write: null,
   });
   vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+    if (path === "/api/chat/auto-organize" && init.method !== "POST") {
+      return Promise.resolve(Response.json({ enabled: true }));
+    }
     if (path !== "/api/schedules") {
       return Promise.resolve(new Response(null, { status: 404 }));
     }

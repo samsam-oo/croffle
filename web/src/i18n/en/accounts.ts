@@ -2,6 +2,10 @@ import type { Area } from "../messages";
 
 export default {
   "accounts.title": "AI Accounts",
+  "accounts.description": "Connect signed-in AI accounts to your bots' models.",
+  "accounts.connected": "Connected accounts",
+  "accounts.description.order":
+    "Connect more than one account from the same provider. Choose each bot's models and account order in Bot settings.",
   "accounts.add": "Add account",
   "accounts.empty": "No accounts yet.",
   "accounts.stale": "Could not refresh the AI accounts.",

@@ -1,4 +1,4 @@
-import { MessageSquare, type LucideIcon } from "lucide-react";
+import { ChevronDown, MessageSquare, type LucideIcon } from "lucide-react";
 import {
   useId,
   useLayoutEffect,
@@ -10,6 +10,7 @@ import {
 import { useT, type t as Translate } from "../../i18n";
 import {
   Button,
+  cn,
   SettingsGroup,
   SettingsSection,
   useQuickActions,
@@ -25,6 +26,9 @@ export interface PutAwayItem {
   readonly title: string;
   /** What tells it apart from others with its title. */
   readonly detail: string;
+  readonly lead?: ReactNode;
+  /** A matching message, only while searching. */
+  readonly snippet?: string | undefined;
   /** Brings it back to the chat list. */
   readonly change: TreeChange;
   /** Opens it where it is, if it can be. */
@@ -77,8 +81,8 @@ interface Wording {
 }
 
 /**
- * What is out of the chat list, by title and detail, never by its messages,
- * each with a button that brings it back in place.
+ * Hidden chats, with their identifying details and actions on demand.
+ * Search can show a matching snippet without opening the conversation.
  */
 export function PutAwayChats({
   id,
@@ -87,21 +91,23 @@ export function PutAwayChats({
   wording,
   changeTree,
   online,
-  children = null,
+  tools,
+  description,
 }: {
   /** The DOM id Settings search jumps to. */
   readonly id: string;
   readonly title?: string | undefined;
+  readonly tools?: ReactNode;
+  readonly description?: ReactNode;
   /** Undefined until loaded. */
   readonly items: readonly PutAwayItem[] | undefined;
   readonly wording: Wording;
   readonly changeTree: ((change: TreeChange) => Promise<number>) | undefined;
   /** Whether the engine is reachable, so a change can be sent. */
   readonly online: boolean;
-  /** Further rows, which nothing brings back; null without any. */
-  readonly children?: ReactNode;
 }) {
   const t = useT();
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   /** Changes in flight, by item key. */
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
   /** The error of each item's last change that failed, by item key. */
@@ -136,7 +142,9 @@ export function PutAwayChats({
       return;
     }
     const buttons =
-      listRef.current?.querySelectorAll<HTMLElement>("[data-bring-back]") ?? [];
+      listRef.current?.querySelectorAll<HTMLElement>(
+        "[data-put-away-toggle]",
+      ) ?? [];
     const next = buttons[Math.min(at, buttons.length - 1)];
     next?.focus();
     if (next === undefined || document.activeElement !== next) {
@@ -173,8 +181,9 @@ export function PutAwayChats({
   };
 
   const rows = items?.map((item, at) => {
-    const { key, title, detail, open } = item;
+    const { key, title, detail, open, lead, snippet } = item;
     const busy = pending.has(key);
+    const shown = expanded.has(key);
     const onMenu = (event: MenuEvent) => {
       openMenu(event, () => [
         ...(open === undefined
@@ -201,7 +210,7 @@ export function PutAwayChats({
     };
     const text = (
       <>
-        <span className="text-base font-medium wrap-break-word text-foreground">
+        <span className="text-sm font-medium wrap-break-word text-foreground">
           {title}
         </span>{" "}
         <span
@@ -216,7 +225,7 @@ export function PutAwayChats({
       <li
         key={key}
         className="
-          rounded-xl bg-surface-raised
+          rounded-2xl
           data-held:select-none
         "
         onContextMenu={onMenu}
@@ -225,40 +234,72 @@ export function PutAwayChats({
       >
         <div
           className="
-            flex settings-row flex-wrap items-center gap-x-4 gap-y-2 px-3 py-1
+            flex settings-row flex-wrap items-center gap-x-4 gap-y-2 px-5 py-4
           "
         >
-          {open === undefined ? (
-            <div className="flex min-w-0 flex-1 basis-24 flex-col gap-0.5">
-              {text}
-            </div>
-          ) : (
-            <Button
-              variant="ghost"
-              onClick={open}
-              className="
-                -ml-2 min-w-0 flex-1 basis-24 flex-col items-start gap-0.5
-                rounded-lg px-2 py-1 text-left font-normal whitespace-normal
-              "
-            >
-              {text}
-            </Button>
-          )}
+          {lead}
           <Button
-            size="sm"
-            variant="secondary"
-            data-bring-back=""
-            aria-label={wording.buttonOf(title)}
-            aria-describedby={`${detailId}-${key}`}
-            disabled={!canChange || busy}
+            variant="ghost"
+            data-put-away-toggle=""
+            aria-expanded={shown}
+            aria-controls={shown ? `${detailId}-${key}-actions` : undefined}
             onClick={() => {
-              bringBack(item, at);
+              setExpanded((current) => {
+                const next = new Set(current);
+                if (shown) next.delete(key);
+                else next.add(key);
+                return next;
+              });
             }}
-            className="ml-auto"
+            className="
+              -ml-2 min-w-0 flex-1 basis-24 flex-col items-start gap-0.5
+              rounded-lg px-2 py-1 text-left font-normal whitespace-normal
+            "
           >
-            {busy ? wording.busy : wording.button}
+            {text}
           </Button>
+          <ChevronDown
+            aria-hidden="true"
+            className={cn(
+              `
+                size-4 shrink-0 text-muted-foreground transition-transform
+                duration-150 ease-standard
+              `,
+              shown && "rotate-180",
+            )}
+          />
         </div>
+        {snippet === undefined ? null : (
+          <p className="px-5 pb-3 text-sm wrap-break-word text-muted-foreground">
+            {snippet}
+          </p>
+        )}
+        {shown ? (
+          <div
+            id={`${detailId}-${key}-actions`}
+            className="flex flex-wrap items-center gap-2 px-5 pb-4"
+          >
+            {open === undefined ? null : (
+              <Button size="sm" variant="secondary" onClick={open}>
+                <MessageSquare aria-hidden="true" className="size-4" />
+                {t("menu.openChat")}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="secondary"
+              data-bring-back=""
+              aria-label={wording.buttonOf(title)}
+              aria-describedby={`${detailId}-${key}`}
+              disabled={!canChange || busy}
+              onClick={() => {
+                bringBack(item, at);
+              }}
+            >
+              {busy ? wording.busy : wording.button}
+            </Button>
+          </div>
+        ) : null}
         {problems.has(key) ? (
           <p role="alert" className="px-3 pb-2 text-sm text-destructive">
             {wording.failed(title, changeProblem(problems.get(key)))}
@@ -273,19 +314,23 @@ export function PutAwayChats({
       id={id}
       title={title}
       // Search waits for the list, unless it cannot load while offline.
-      busy={items === undefined && online && children === null}
+      busy={items === undefined && online}
       description={
-        canChange || none ? undefined : (
-          <span role="status">{wording.connect}</span>
-        )
+        <>
+          {description}
+          {canChange || none ? null : (
+            <span role="status">{wording.connect}</span>
+          )}
+        </>
       }
     >
       <SettingsGroup layout="list">
-        {none && children === null ? (
+        {tools}
+        {none ? (
           <p
             className="
-              flex settings-row items-center rounded-xl bg-surface-raised px-3
-              text-sm text-muted-foreground
+              flex settings-row items-center rounded-2xl bg-surface-raised px-5
+              py-4 text-sm text-muted-foreground
             "
           >
             {items === undefined ? t("common.loading") : wording.empty}
@@ -294,10 +339,9 @@ export function PutAwayChats({
           <ul
             ref={listRef}
             aria-label={wording.list}
-            className="flex flex-col gap-2"
+            className="flex flex-col rounded-2xl bg-surface-raised"
           >
             {rows}
-            {children}
           </ul>
         )}
         <p role="status" className="sr-only">

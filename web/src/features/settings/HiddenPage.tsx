@@ -1,19 +1,35 @@
-import { Eye } from "lucide-react";
+import { Eye, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useT, type t as Translate } from "../../i18n";
 import {
+  Button,
+  Input,
   SettingsGroup,
   SettingsPage,
   SettingsRow,
   SettingsSection,
   Switch,
 } from "../../ui";
-import type { Bot, ChatEvent, ChatTree, TreeChange } from "../connection";
+import { BotAvatar } from "../bots/BotAvatar";
+import type {
+  Bot,
+  ChatEvent,
+  ChatTree,
+  Engine,
+  MessageHit,
+  TreeChange,
+} from "../connection";
 import { useJobCounts } from "../jobs/useJobs";
 import { botLabels } from "../labels";
 import { chatTitle, isUnusedPrimary } from "../roster/explorer";
-import { navigate } from "../shell/navigation";
+import {
+  moreLabel,
+  searchNote,
+  useMessageSearch,
+} from "../roster/messageSearch";
+import { searchKey } from "../roster/TreeDialogModel";
+import { messagePage, navigate } from "../shell/navigation";
 import { hiddenByDefault } from "./api";
 import { Problem } from "./Problem";
 import { chatDetail, PutAwayChats, type PutAwayItem } from "./PutAwayChats";
@@ -42,6 +58,9 @@ function hiddenIn(
       return {
         key: String(chat.id),
         title: chatTitle(chat, names),
+        lead: (
+          <BotAvatar name={names.get(chat.botId) ?? ""} botId={chat.botId} />
+        ),
         // No row of the chat list tells what runs here.
         detail:
           running === undefined
@@ -164,6 +183,7 @@ export function HiddenPage({
   events = NO_EVENTS,
   tree,
   changeTree,
+  searchMessages,
   online,
 }: {
   readonly engineKey: string;
@@ -172,15 +192,55 @@ export function HiddenPage({
   /** The engine's chat tree; undefined until loaded. */
   readonly tree: ChatTree | undefined;
   readonly changeTree: ((change: TreeChange) => Promise<number>) | undefined;
+  readonly searchMessages?: Engine["searchMessages"];
   /** Whether the engine is reachable, so a change can be sent. */
   readonly online: boolean;
 }) {
   const t = useT();
   const jobs = useJobCounts();
+  const [query, setQuery] = useState("");
+  const messages = useMessageSearch(online ? searchMessages : undefined, query);
   const items = useMemo(
     () => (tree === undefined ? undefined : hiddenIn(tree, bots, jobs, t)),
     [tree, bots, jobs, t],
   );
+  const words = searchKey(query).split(/\s+/u).filter(Boolean);
+  const matches = new Map<number, MessageHit>();
+  for (const hit of messages.hits) {
+    if (!matches.has(hit.sessionId)) matches.set(hit.sessionId, hit);
+  }
+  const filtered = items?.flatMap((item) => {
+    const key = searchKey(`${item.title} ${item.detail}`);
+    const titleMatch = words.every((word) => key.includes(word));
+    const hit = matches.get(Number(item.key));
+    return titleMatch || hit !== undefined
+      ? [
+          {
+            ...item,
+            snippet: hit?.snippet,
+            ...(hit === undefined
+              ? {}
+              : {
+                  open: () => {
+                    navigate(
+                      "workspace",
+                      messagePage(BigInt(hit.sessionId), hit.cursor),
+                    );
+                  },
+                }),
+          },
+        ]
+      : [];
+  });
+  const note =
+    query.trim() === ""
+      ? null
+      : searchNote(
+          messages,
+          (filtered?.length ?? 0) > 0,
+          filtered?.filter((item) => item.snippet !== undefined).length ?? 0,
+        );
+  const more = moreLabel(messages, filtered?.length ?? 0);
   const revision = useMemo(
     () =>
       events.findLast(
@@ -191,7 +251,10 @@ export function HiddenPage({
   );
 
   return (
-    <SettingsPage title={t("settings.page.hidden")}>
+    <SettingsPage
+      title={t("settings.page.hidden")}
+      description={t("bots.hidden.description")}
+    >
       <HiddenByDefault
         engineKey={engineKey}
         online={online}
@@ -199,12 +262,57 @@ export function HiddenPage({
       />
       <PutAwayChats
         id={HIDDEN_ID}
-        items={items}
+        title={t("bots.hidden.count", { count: items?.length ?? 0 })}
+        items={filtered}
+        description={t("bots.hidden.explanation")}
+        tools={
+          <div className="flex flex-col gap-2">
+            <div className="relative">
+              <Search
+                aria-hidden="true"
+                className="
+                  pointer-events-none absolute top-3 left-4 size-4
+                  text-muted-foreground
+                "
+              />
+              <Input
+                type="search"
+                aria-label={t("bots.hidden.search")}
+                placeholder={t("bots.hidden.search")}
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.currentTarget.value);
+                }}
+                className="rounded-full pl-10"
+              />
+            </div>
+            {note === null ? null : (
+              <p role="status" className="px-1 text-sm text-muted-foreground">
+                {note}
+              </p>
+            )}
+            {more === null || messages.more === null ? null : (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={messages.state === "searching"}
+                onClick={messages.more}
+                className="self-start"
+              >
+                {more}
+              </Button>
+            )}
+          </div>
+        }
         changeTree={changeTree}
         online={online}
         wording={{
           list: t("settings.hidden.list"),
-          empty: t("settings.hidden.empty"),
+          empty: t(
+            query.trim() === ""
+              ? "settings.hidden.empty"
+              : "bots.hidden.noMatches",
+          ),
           connect: t("settings.hidden.connect"),
           icon: Eye,
           menu: t("menu.showInList"),

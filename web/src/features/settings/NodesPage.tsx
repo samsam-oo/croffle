@@ -1,4 +1,10 @@
-import { Bot as BotIcon, Monitor, Unlink, WifiOff } from "lucide-react";
+import {
+  Bot as BotIcon,
+  ChevronDown,
+  Monitor,
+  Unlink,
+  WifiOff,
+} from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -563,22 +569,28 @@ function NodeRow({
   readonly remember: (button: HTMLButtonElement | null) => void;
 }) {
   const pending = node.scopes === 0;
+  const [expanded, setExpanded] = useState(open !== null);
+  if (open !== null && !expanded) setExpanded(true);
   return (
-    <div
-      role="group"
-      aria-label={label}
-      className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2"
-    >
-      <div
+    <div role="group" aria-label={label} className="flex min-w-0 flex-col">
+      <Button
+        variant="ghost"
+        aria-label={label}
+        aria-expanded={expanded}
+        onClick={() => {
+          setExpanded(!expanded);
+        }}
         className="
-          flex min-w-0 items-start gap-2
-          max-sm:basis-full
-          sm:basis-1/2
+          w-full justify-start gap-3 rounded-2xl px-5 py-4 text-left
+          whitespace-normal
         "
       >
-        <Monitor aria-hidden="true" className="mt-0.5 size-6 shrink-0" />
+        <Monitor
+          aria-hidden="true"
+          className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+        />
         <div className="flex min-w-0 flex-col gap-1">
-          <p className="text-lg font-semibold wrap-anywhere text-foreground">
+          <p className="text-sm font-semibold wrap-anywhere text-foreground">
             <bdi>{label}</bdi>
           </p>
           <span
@@ -588,83 +600,102 @@ function NodeRow({
             "
           >
             <NodeApproval pending={pending} />
-            {disabled || node.online ? null : (
+            {pending || disabled ? null : (
+              <span>
+                {t(node.online ? "nodes.state.online" : "nodes.state.offline")}
+                {" · "}
+                {scopeNames(node.scopes).join(", ")}
+                {node.bot_ids === undefined
+                  ? ""
+                  : ` · ${botCount(node.bot_ids?.length ?? null)}`}
+              </span>
+            )}
+            {disabled || node.online || !pending ? null : (
               <span className="inline-flex items-center gap-1">
                 <WifiOff aria-hidden="true" className="size-4" />
                 {t("nodes.state.offline")}
               </span>
             )}
+            {absent === "" ? null : (
+              <span className="text-warning">
+                {t("nodes.absent", { names: absent })}
+              </span>
+            )}
           </span>
         </div>
-      </div>
-      {pending ? null : (
-        <div
-          className="
-            flex min-w-0 basis-full flex-col gap-2
-            sm:order-last sm:pl-8
-          "
-        >
-          <AccessGroup
-            label={t("nodes.permissions")}
-            name={t("nodes.permissions.allowed")}
-          >
-            <ScopeTags scopes={node.scopes} />
-          </AccessGroup>
-          {absent === "" ? null : (
-            <p className="text-xs text-warning">
-              {t("nodes.absent", { names: absent })}
-            </p>
+        <ChevronDown
+          aria-hidden="true"
+          className={cn(
+            `
+              ml-auto size-4 shrink-0 text-muted-foreground transition-transform
+              duration-150 ease-standard
+            `,
+            expanded && "rotate-180",
           )}
-          {node.bot_ids === undefined ? null : (
-            <AccessGroup
-              label={t("nodes.bots.access")}
-              name={t("nodes.bots.allowed")}
-            >
-              <span
-                className="
-                  flex items-center gap-1 text-xs text-muted-foreground
-                "
+        />
+      </Button>
+      {expanded ? (
+        <div className="flex min-w-0 flex-col gap-3 px-5 pb-4">
+          {pending ? null : (
+            <div className="flex min-w-0 flex-col gap-2">
+              <AccessGroup
+                label={t("nodes.permissions")}
+                name={t("nodes.permissions.allowed")}
               >
-                <BotIcon aria-hidden="true" className="size-4 shrink-0" />
-                {botCount(node.bot_ids?.length ?? null)}
-              </span>
-            </AccessGroup>
+                <ScopeTags scopes={node.scopes} />
+              </AccessGroup>
+              {node.bot_ids === undefined ? null : (
+                <AccessGroup
+                  label={t("nodes.bots.access")}
+                  name={t("nodes.bots.allowed")}
+                >
+                  <span
+                    className="
+                      flex items-center gap-1 text-xs text-muted-foreground
+                    "
+                  >
+                    <BotIcon aria-hidden="true" className="size-4 shrink-0" />
+                    {botCount(node.bot_ids?.length ?? null)}
+                  </span>
+                </AccessGroup>
+              )}
+            </div>
           )}
-        </div>
-      )}
-      <div
-        className="
-          grid min-w-0 auto-cols-fr grid-flow-col gap-2
-          max-sm:w-full
-          sm:ml-auto sm:flex sm:flex-wrap
-        "
-      >
-        <Button
-          ref={open === "details" ? remember : undefined}
-          variant="ghost"
-          size="sm"
-          className="max-sm:bg-input max-sm:text-foreground"
-          aria-haspopup="dialog"
-          onClick={() => {
-            onOpen("details");
-          }}
-        >
-          {t("nodes.details")}
-        </Button>
-        {remote ? (
-          <Button
-            ref={open === "scopes" ? remember : undefined}
-            variant={pending ? "default" : "secondary"}
-            size="sm"
-            aria-haspopup="dialog"
-            onClick={() => {
-              onOpen("scopes");
-            }}
+          <div
+            className="
+              grid min-w-0 auto-cols-fr grid-flow-col gap-2
+              max-sm:w-full
+              sm:ml-auto sm:flex sm:flex-wrap
+            "
           >
-            {t(pending ? "nodes.access.review" : "nodes.access.edit")}
-          </Button>
-        ) : null}
-      </div>
+            <Button
+              ref={open === "details" ? remember : undefined}
+              variant="ghost"
+              size="sm"
+              className="max-sm:bg-input max-sm:text-foreground"
+              aria-haspopup="dialog"
+              onClick={() => {
+                onOpen("details");
+              }}
+            >
+              {t("nodes.details")}
+            </Button>
+            {remote ? (
+              <Button
+                ref={open === "scopes" ? remember : undefined}
+                variant={pending ? "default" : "secondary"}
+                size="sm"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  onOpen("scopes");
+                }}
+              >
+                {t(pending ? "nodes.access.review" : "nodes.access.edit")}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -928,7 +959,7 @@ function NodeDialogs({
 }
 
 /**
- * The paired nodes, those waiting for approval first: adding one, approving
+ * The paired nodes, grouped by whether they are approved: adding one, approving
  * it, changing or withdrawing what it may do and for which bots, its details,
  * and revoking it. The list only sums a node up; the rest opens over it, one
  * node at a time, as the address names it (see `useSettingsSheet`). The list
@@ -1111,47 +1142,71 @@ export function NodesPage({
       );
     }
 
+    const groups = [
+      { title: "nodes.pending" as const, rows: waiting },
+      { title: "nodes.connected" as const, rows: approved },
+    ].filter(({ rows }) => rows.length > 0);
+    const offline = online ? undefined : (
+      <span role="status">{t("nodes.offline")}</span>
+    );
     const rest = (
       <>
-        <SettingsSection
-          id={desktop ? undefined : NODES_ID}
-          busy={!loaded && online && error === null}
-          description={
-            online ? undefined : <span role="status">{t("nodes.offline")}</span>
-          }
-        >
-          <Problem>{error}</Problem>
-          <SettingsGroup layout="list">
-            <div ref={list} tabIndex={-1} className="outline-none">
-              {waiting.length + approved.length > 0 ? (
-                <ul
-                  aria-label={t("nodes.title")}
-                  className="flex flex-col gap-6"
-                >
-                  {waiting}
-                  {approved}
-                </ul>
-              ) : nodes.length === 0 && online && error === null ? (
+        {groups.length > 0 ? (
+          groups.map(({ title, rows }, index) => (
+            <SettingsSection
+              key={title}
+              id={!desktop && index === 0 ? NODES_ID : undefined}
+              title={t(title)}
+              description={index === 0 ? offline : undefined}
+            >
+              {index === 0 ? <Problem>{error}</Problem> : null}
+              <SettingsGroup>
                 <div
-                  role="status"
-                  className="
-                    flex flex-col items-center gap-2 px-6 py-8 text-center
-                    text-sm text-muted-foreground
-                  "
+                  ref={index === 0 ? list : undefined}
+                  tabIndex={-1}
+                  className="outline-none"
                 >
-                  <Monitor aria-hidden="true" className="size-6" />
-                  {loaded ? (
-                    <p className="text-base font-semibold text-foreground">
-                      {t(desktop ? "nodes.empty.paired" : "nodes.empty")}
-                    </p>
-                  ) : (
-                    <p>{t("nodes.loading")}</p>
-                  )}
+                  <ul
+                    aria-label={t(index === 0 ? "nodes.title" : title)}
+                    className="flex flex-col"
+                  >
+                    {rows}
+                  </ul>
                 </div>
-              ) : null}
-            </div>
-          </SettingsGroup>
-        </SettingsSection>
+              </SettingsGroup>
+            </SettingsSection>
+          ))
+        ) : (
+          <SettingsSection
+            id={desktop ? undefined : NODES_ID}
+            busy={!loaded && online && error === null}
+            description={offline}
+          >
+            <Problem>{error}</Problem>
+            <SettingsGroup>
+              <div ref={list} tabIndex={-1} className="outline-none">
+                {nodes.length === 0 && online && error === null ? (
+                  <div
+                    role="status"
+                    className="
+                      flex flex-col items-center gap-2 px-6 py-8 text-center
+                      text-sm text-muted-foreground
+                    "
+                  >
+                    <Monitor aria-hidden="true" className="size-6" />
+                    {loaded ? (
+                      <p className="text-base font-semibold text-foreground">
+                        {t(desktop ? "nodes.empty.paired" : "nodes.empty")}
+                      </p>
+                    ) : (
+                      <p>{t("nodes.loading")}</p>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            </SettingsGroup>
+          </SettingsSection>
+        )}
         {dialogs}
       </>
     );
@@ -1159,7 +1214,11 @@ export function NodesPage({
   };
 
   return (
-    <SettingsPage title={t("nodes.title")} action={<AddNode engine={engine} />}>
+    <SettingsPage
+      title={t("nodes.title")}
+      description={t("nodes.description")}
+      action={<AddNode engine={engine} />}
+    >
       {desktop ? (
         <ThisComputer
           id={NODES_ID}

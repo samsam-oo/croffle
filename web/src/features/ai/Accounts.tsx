@@ -10,7 +10,7 @@ import * as api from "./api";
 import { nextLabel } from "./connect";
 import { problemKey, type Step } from "./login";
 import { LoginDialog } from "./LoginDialog";
-import { PROVIDER_NAMES, signInAction } from "./names";
+import { signInAction } from "./names";
 
 /** The page's title, also shown while the accounts load. */
 export function accountsTitle(): string {
@@ -316,18 +316,18 @@ export function Accounts({
   };
 
   const locked = pending !== null || signing !== null;
-  const groups = PROVIDERS.map((provider) => ({
-    provider,
-    list: accounts.filter((account) => account.provider === provider),
-  })).filter((group) => group.list.length > 0);
+  const ordered = PROVIDERS.flatMap((provider) =>
+    accounts.filter((account) => account.provider === provider),
+  );
 
   return (
     <SettingsPage
       title={accountsTitle()}
+      description={t("accounts.description")}
       action={
         <Button
           ref={addButton}
-          variant="secondary"
+          size="sm"
           aria-expanded={adding}
           onClick={() => {
             if (adding) {
@@ -357,7 +357,7 @@ export function Accounts({
           }}
         />
       ) : null}
-      {groups.length === 0 ? (
+      {ordered.length === 0 ? (
         <EmptyState
           disabled={locked}
           onStart={(provider) => {
@@ -365,15 +365,15 @@ export function Accounts({
           }}
         />
       ) : null}
-      {groups.map(({ provider, list }, index) => (
+      {ordered.length > 0 ? (
         <SettingsSection
-          key={provider}
-          id={index === 0 ? TARGET : undefined}
-          title={PROVIDER_NAMES[provider]}
+          id={TARGET}
+          title={t("accounts.connected")}
+          description={t("accounts.description.order")}
         >
           <SettingsGroup>
             <ul className="flex flex-col">
-              {list.map((account) => (
+              {ordered.map((account) => (
                 <li key={account.id}>
                   <AccountRow
                     account={account}
@@ -417,7 +417,7 @@ export function Accounts({
             </ul>
           </SettingsGroup>
         </SettingsSection>
-      ))}
+      ) : null}
       {signing === null ? null : (
         <LoginDialog
           engineKey={engineKey}

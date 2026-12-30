@@ -102,9 +102,11 @@ function Tile({
   readonly details?: readonly string[];
 }) {
   return (
-    <div className="flex min-w-0 flex-col">
+    <div className="flex min-w-0 flex-col gap-1">
       <dt className="text-sm text-muted-foreground">{title}</dt>
-      <dd className="text-xl font-semibold tabular-nums">{value}</dd>
+      <dd className="text-2xl font-semibold tracking-tight tabular-nums">
+        {value}
+      </dd>
       {details?.map((detail) => (
         <dd key={detail} className="text-xs text-muted-foreground tabular-nums">
           {detail}
@@ -160,7 +162,7 @@ function Totals({
       <SettingsGroup>
         <dl
           className="
-            grid grid-cols-2 gap-x-4 gap-y-3 px-3 py-2
+            grid grid-cols-2 gap-x-6 gap-y-6 px-5 py-5
             sm:grid-cols-3
           "
         >
@@ -258,6 +260,7 @@ export function UsagePage({
   return (
     <SettingsPage
       title={t("settings.page.usage")}
+      description={t("usage.description")}
       tabs={
         <ChannelTabs
           base={base}

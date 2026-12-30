@@ -118,7 +118,10 @@ export function AiSection({
   }
   if (state === null) {
     return (
-      <SettingsPage title={accountsTitle()}>
+      <SettingsPage
+        title={accountsTitle()}
+        description={t("accounts.description")}
+      >
         <SettingsSection>
           <SettingsGroup>
             <SettingsRow

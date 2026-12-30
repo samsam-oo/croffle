@@ -52,6 +52,7 @@ export function MembersPage({
   return (
     <SettingsPage
       title={t("settings.page.members")}
+      description={t("people.members.description")}
       action={
         <Button
           size="sm"
@@ -67,7 +68,7 @@ export function MembersPage({
       }
     >
       <SettingsSection id={MEMBERS_ID}>
-        <SettingsGroup layout="list">
+        <SettingsGroup>
           {detail === null ? notice : null}
           {others.length === 0 ? (
             <p className="text-muted-foreground">

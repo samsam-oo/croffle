@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { EventSchema } from "../../generated/croffle/v1/envelope_pb";
-import type { ChatEvent, ChatRoom, ChatTree } from "../connection";
+import type { ChatEvent, ChatRoom, ChatTree, Engine } from "../connection";
 import { ArchivePage } from "./ArchivePage";
 import { HiddenPage } from "./HiddenPage";
 
@@ -43,6 +43,9 @@ beforeEach(() => {
   saved.length = 0;
   window.history.replaceState(null, "", "/settings/hidden-chats");
   vi.stubGlobal("fetch", (path: string, init: RequestInit) => {
+    if (path === "/api/chat/archived") {
+      return Promise.resolve(Response.json({ chats: [], next: null }));
+    }
     expect(path).toBe("/api/chat/hidden");
     if (typeof init.body === "string") {
       const body = JSON.parse(init.body) as { by_default: boolean };
@@ -53,7 +56,11 @@ beforeEach(() => {
   });
 });
 
-function page(changeTree = vi.fn(), events: readonly ChatEvent[] = []) {
+function page(
+  changeTree = vi.fn(),
+  events: readonly ChatEvent[] = [],
+  searchMessages?: Engine["searchMessages"],
+) {
   return (
     <HiddenPage
       engineKey="key"
@@ -61,6 +68,7 @@ function page(changeTree = vi.fn(), events: readonly ChatEvent[] = []) {
       events={events}
       tree={TREE}
       changeTree={changeTree}
+      searchMessages={searchMessages}
       online
     />
   );
@@ -72,10 +80,13 @@ it("lists hidden chats, also in an archived folder, to open or show again", asyn
   render(page(changeTree));
 
   const list = within(screen.getByRole("list", { name: "Hidden" }));
-  expect(list.getAllByRole("listitem").map((item) => item.textContent)).toEqual(
-    ["Put away Chat · Research · In OldShow", "Nightly Chat · ResearchShow"],
-  );
+  expect(list.getAllByRole("listitem")).toHaveLength(2);
+  expect(list.getByText("Put away")).toBeInTheDocument();
+  expect(list.getByText("Nightly")).toBeInTheDocument();
+  expect(list.queryByText("Plans")).not.toBeInTheDocument();
+  expect(list.queryByText("Done")).not.toBeInTheDocument();
 
+  await user.click(list.getByRole("button", { name: /^Put away/u }));
   await user.click(
     list.getByRole("button", { name: "Show Put away in chat list" }),
   );
@@ -89,14 +100,88 @@ it("lists hidden chats, also in an archived folder, to open or show again", asyn
   ).toBeInTheDocument();
 
   await user.click(list.getByRole("button", { name: /^Nightly/u }));
+  const nightlyRow = list.getByText("Nightly").closest("li");
+  if (nightlyRow === null) throw new Error("Missing hidden chat row");
+  const nightly = within(nightlyRow);
+  await user.click(nightly.getByRole("button", { name: "Open chat" }));
   expect(window.location.pathname).toBe("/chats/21");
 });
 
-it("keeps hidden chats off the archive and out of what a folder returns", () => {
-  render(<ArchivePage bots={BOTS} tree={TREE} changeTree={undefined} online />);
+it("keeps hidden chats off the archive and out of what a folder returns", async () => {
+  render(
+    <ArchivePage
+      engineKey="key"
+      bots={BOTS}
+      tree={TREE}
+      changeTree={undefined}
+      online
+    />,
+  );
   expect(
-    screen.getAllByRole("listitem").map((item) => item.textContent),
-  ).toEqual(["Old FolderRestore", "Done Chat · ResearchRestore"]);
+    screen.getByRole("button", { name: "Details: Old" }),
+  ).toBeInTheDocument();
+  expect(
+    await screen.findByRole("button", { name: "Details: Done" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Nightly")).not.toBeInTheDocument();
+  expect(screen.queryByText("Put away")).not.toBeInTheDocument();
+});
+
+it("searches hidden titles and bots, then includes only hidden message hits", async () => {
+  const user = userEvent.setup();
+  const searchMessages = vi
+    .fn<NonNullable<Engine["searchMessages"]>>()
+    .mockResolvedValue({
+      hits: [
+        {
+          cursor: 5n,
+          sessionId: 20,
+          botId: 1,
+          role: "assistant",
+          createdAtMs: 0,
+          snippet: "Visible conversation result",
+        },
+        {
+          cursor: 6n,
+          sessionId: 21,
+          botId: 1,
+          role: "assistant",
+          createdAtMs: 0,
+          snippet: "A matching deployment message",
+        },
+      ],
+      next: null,
+      partial: false,
+    });
+  render(page(undefined, [], searchMessages));
+  const input = screen.getByRole("searchbox", {
+    name: "Search titles, bots and messages",
+  });
+  await user.type(input, "Put");
+  expect(screen.getByText("Put away")).toBeInTheDocument();
+  expect(screen.queryByText("Nightly")).not.toBeInTheDocument();
+  await user.clear(input);
+  await user.type(input, "Research");
+  expect(screen.getByText("Put away")).toBeInTheDocument();
+  expect(screen.getByText("Nightly")).toBeInTheDocument();
+  await user.clear(input);
+  await user.type(input, "deployment");
+  expect(
+    await screen.findByText("A matching deployment message"),
+  ).toBeInTheDocument();
+  expect(searchMessages).toHaveBeenLastCalledWith(
+    "deployment",
+    null,
+    expect.any(AbortSignal),
+  );
+  expect(screen.getByText("Nightly")).toBeInTheDocument();
+  expect(screen.queryByText("Put away")).not.toBeInTheDocument();
+  expect(
+    screen.queryByText("Visible conversation result"),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /^Nightly/u }));
+  await user.click(screen.getByRole("button", { name: "Open chat" }));
+  expect(window.location.pathname).toBe("/chats/21/messages/6");
 });
 
 it("saves the choice for apps and bots and follows another device", async () => {

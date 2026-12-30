@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { openOptions, pickOption } from "../../test/select";
 import {
-  Dialog,
   Input,
   SettingsJumpContext,
   SettingsShell,
@@ -388,6 +387,8 @@ function handle(path: string, init: RequestInit): Response {
     (entry) => entry.id === body?.["account_id"],
   );
   switch (`${method} ${path}`) {
+    case "GET /api/chat/auto-organize":
+      return json(200, { enabled: true });
     case "GET /api/ai":
       return json(200, { accounts: server.accounts, bots: server.bots });
     case "POST /api/ai/accounts": {
@@ -2598,28 +2599,25 @@ describe("bot AI effort and Fast mode", () => {
     const settings = new AiSettings(KEY);
     const user = userEvent.setup();
     render(
-      <Dialog defaultOpen>
-        <SettingsShell sections={sections}>
-          {(_id, subpageId) => (
-            <AiSection
-              settings={settings}
-              bots={BOTS}
-              revision={0n}
-              approvalsRevision={0n}
-              askingRevision={0n}
-              learningRevision={0n}
-              imagesRevision={0n}
-              permissionsRevision={0n}
-              botId={subpageId}
-              page="bot-settings"
-            />
-          )}
-        </SettingsShell>
-      </Dialog>,
+      <SettingsShell sections={sections}>
+        {(_id, subpageId) => (
+          <AiSection
+            settings={settings}
+            bots={BOTS}
+            revision={0n}
+            approvalsRevision={0n}
+            askingRevision={0n}
+            learningRevision={0n}
+            imagesRevision={0n}
+            permissionsRevision={0n}
+            botId={subpageId}
+            page="bot-settings"
+          />
+        )}
+      </SettingsShell>,
     );
 
-    const menu = screen.getByRole("navigation", { name: "Settings sections" });
-    const bots = within(menu).getByRole("list", { name: "Bots" });
+    const bots = screen.getByRole("list", { name: "Recent bots" });
     await user.click(within(bots).getByRole("button", { name: "Second" }));
     await screen.findByRole("region", { name: "Second" });
     expectDetail("Second");
@@ -2673,7 +2671,7 @@ describe("bot AI effort and Fast mode", () => {
     await user.keyboard("{Escape}");
     expect(queryChoices("Effort", 1)).not.toBeInTheDocument();
     expect(effortButton(1)).toHaveFocus();
-    expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
     expect(saved()).toEqual([]);
 
     await user.keyboard("{Enter}");
@@ -2704,7 +2702,7 @@ describe("bot AI effort and Fast mode", () => {
     expectDetail("Second");
     await findAccount(1);
     expect(shownSteps()).toEqual([[HOME, AUTO_LABEL]]);
-    expect(screen.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "Settings" })).toBeVisible();
     await user.click(within(bots).getByRole("button", { name: "Helper" }));
     await screen.findByRole("region", { name: "Helper" });
     expectDetail("Helper");
@@ -4985,23 +4983,26 @@ describe("accounts", () => {
     ]);
   });
 
-  it("groups accounts by provider", async () => {
+  it("identifies each account's provider and opens actions for the chosen account", async () => {
+    const user = userEvent.setup();
     showAi({ page: "ai-accounts" });
 
-    const codex = await screen.findByRole("region", { name: "Codex" });
-    const claude = screen.getByRole("region", { name: "Claude Code" });
-    expect(
-      within(codex).getByRole("group", { name: "Account Work" }),
-    ).toBeInTheDocument();
-    expect(
-      within(codex).getByRole("group", { name: "Account Spare" }),
-    ).toBeInTheDocument();
-    expect(
-      within(codex).queryByRole("group", { name: "Account Home" }),
-    ).not.toBeInTheDocument();
-    expect(
-      within(claude).getByRole("group", { name: "Account Home" }),
-    ).toHaveTextContent("Not checked");
+    const accounts = within(
+      await screen.findByRole("region", { name: "Connected accounts" }),
+    );
+    const work = accounts.getByRole("group", { name: "Account Work" });
+    const spare = accounts.getByRole("group", { name: "Account Spare" });
+    const home = accounts.getByRole("group", { name: "Account Home" });
+    expect(work).toHaveTextContent("Codex");
+    expect(spare).toHaveTextContent("Codex");
+    expect(home).toHaveTextContent("Claude Code · Not checked");
+
+    await openAction(user, "Home", "Rename");
+    expect(within(home).getByRole("textbox", { name: "New name" })).toHaveValue(
+      "Home",
+    );
+    expect(within(work).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(within(spare).queryByRole("textbox")).not.toBeInTheDocument();
   });
 
   it("sends a Claude page code once from a masked field", async () => {

@@ -595,10 +595,8 @@ function AccountRow({
     >
       <div
         className="
-          flex settings-row flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2
-          md:px-4 md:py-3
+          flex settings-row flex-wrap items-center gap-x-2 gap-y-2 px-5 py-4
           lg:flex-nowrap
-          pointer-coarse:gap-y-0 pointer-coarse:py-1
         "
       >
         <div className="flex min-w-0 flex-1 basis-1/2 flex-col">
@@ -726,15 +724,14 @@ function ProfileRow({
     >
       <div
         className="
-          flex settings-row flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2
-          md:px-4 md:py-3
+          flex settings-row flex-wrap items-center gap-x-2 gap-y-2 px-5 py-4
         "
       >
         <div className="flex min-w-0 flex-1 basis-1/2 flex-col">
-          <span className="text-base font-medium wrap-break-word">
+          <span className="text-sm font-medium wrap-break-word">
             {profile.name}
           </span>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-sm text-muted-foreground">
             {`${kind} · ${t("integrations.provider.accounts", { count })}`}
           </span>
         </div>
@@ -839,6 +836,7 @@ export function IntegrationsPage({
   bots,
   revision,
   botId,
+  children,
 }: {
   readonly engineKey: string;
   /** The engine's live bot roster. */
@@ -847,6 +845,8 @@ export function IntegrationsPage({
   readonly revision: bigint;
   /** The bot the chat shows, checked first for a new account. */
   readonly botId: number | undefined;
+  /** Other connection sections, between app accounts and their providers. */
+  readonly children?: ReactNode;
 }) {
   const limitId = useId();
   const phone = usePhoneLayout();
@@ -1319,6 +1319,7 @@ export function IntegrationsPage({
         </SettingsGroup>
         {problem}
       </SettingsSection>
+      {children}
       <SettingsSection
         id="app-provider"
         title={t("integrations.provider.title")}

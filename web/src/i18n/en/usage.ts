@@ -2,6 +2,8 @@ import type { Area } from "../messages";
 
 export default {
   "usage.period": "Period",
+  "usage.description":
+    "Review your bots' token use and estimated cost at list price.",
   "usage.period.today": "Today",
   "usage.period.week": "7 days",
   "usage.period.month": "30 days",

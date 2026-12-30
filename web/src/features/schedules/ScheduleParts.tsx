@@ -105,7 +105,7 @@ export function ScheduleRow({
       aria-haspopup="dialog"
       onClick={onOpen}
       className="
-        w-full min-w-0 justify-start gap-3 rounded-xl px-3 py-2 text-left
+        w-full min-w-0 justify-start gap-3 rounded-2xl px-5 py-4 text-left
         font-normal whitespace-normal text-foreground
         max-sm:items-start
       "
@@ -113,7 +113,7 @@ export function ScheduleRow({
       <BotAvatar name={botName(places, bot_id)} botId={bot_id} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-baseline gap-3">
-          <span className="min-w-0 flex-1 truncate text-base font-medium">
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">
             {firstLine(text)}
           </span>
           {grouped && paused ? null : (

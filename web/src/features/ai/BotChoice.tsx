@@ -18,6 +18,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "../../ui";
+import { BotAvatar } from "../bots/BotAvatar";
 import type { Bot } from "../connection";
 import { botLabels } from "../labels";
 import {
@@ -411,6 +412,24 @@ export function BotChoice({
   return (
     <SettingsPage
       title={labels.get(bot.id) ?? bot.name}
+      description={t("bots.settings.description")}
+      scope={
+        <div className="flex min-w-0 items-center gap-4 py-1">
+          <BotAvatar
+            name={labels.get(bot.id) ?? bot.name}
+            botId={bot.id}
+            size="xl"
+          />
+          <div className="flex min-w-0 flex-col gap-1">
+            <span className="text-sm font-semibold wrap-break-word">
+              {labels.get(bot.id) ?? bot.name}
+            </span>
+            <span className="text-sm text-muted-foreground">
+              {t("bots.settings.workspace")}
+            </span>
+          </div>
+        </div>
+      }
       action={
         <span role="status" className="text-sm text-muted-foreground">
           {status}
@@ -430,7 +449,6 @@ export function BotChoice({
       <ChannelPanel base={base} id="general" active={tab === "general"}>
         {opened.has("general") ? (
           <>
-            <ProfileEntry botId={bot.id} />
             <ModelOrder
               settings={settings}
               state={state}
@@ -456,6 +474,7 @@ export function BotChoice({
               engineKey={settings.engineKey}
               botId={bot.id}
             />
+            <ProfileEntry botId={bot.id} />
             {tab === "general" ? deletion : null}
           </>
         ) : null}

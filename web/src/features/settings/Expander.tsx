@@ -40,20 +40,22 @@ export function Expander({
           setOpen(!shown);
         }}
         className="
-          w-full justify-start gap-3 rounded-xl px-3 text-left text-base
-          text-foreground
+          w-full justify-start gap-3 rounded-2xl px-5 py-4 text-left text-sm
+          whitespace-normal text-foreground
         "
       >
-        <span className="shrink-0">{label}</span>
-        <span
-          id={valueId}
-          className="
-            ml-auto min-w-0 text-right text-sm font-normal text-muted-foreground
-            max-sm:wrap-break-word max-sm:whitespace-normal
-            sm:truncate
-          "
-        >
-          {value}
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="font-medium">{label}</span>
+          {value === undefined ? null : (
+            <span
+              id={valueId}
+              className="
+                text-sm font-normal wrap-break-word text-muted-foreground
+              "
+            >
+              {value}
+            </span>
+          )}
         </span>
         <ChevronDown
           aria-hidden="true"
@@ -72,7 +74,7 @@ export function Expander({
           role="group"
           aria-label={label}
           className="
-            mx-3 mt-1 mb-2 flex flex-col rounded-lg bg-surface-sunken py-1
+            mx-3 mb-3 flex min-w-0 flex-col rounded-xl bg-surface-sunken py-1
           "
         >
           {children}

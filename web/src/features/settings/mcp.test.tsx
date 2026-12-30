@@ -134,6 +134,9 @@ async function handle(path: string, init: RequestInit): Promise<Response> {
       ? (JSON.parse(init.body) as Record<string, unknown>)
       : null;
   engine.calls.push({ method, path, body });
+  if (method === "GET" && path === "/api/chat/auto-organize") {
+    return json(200, { enabled: true });
+  }
   if (path === "/api/mcp/oauth") {
     return signInRoute(method, body);
   }
@@ -3609,7 +3612,7 @@ describe("MCP servers in Settings", () => {
       />,
     );
     await user.click(screen.getByRole("button", { name: "Settings" }));
-    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const dialog = await screen.findByRole("region", { name: "Settings" });
     await user.type(
       within(dialog).getByRole("searchbox", { name: "Search settings" }),
       "mcp",
@@ -3648,7 +3651,7 @@ describe("MCP servers in Settings", () => {
         expect(add).toHaveFocus();
       });
       expect(form).not.toBeInTheDocument();
-      expect(screen.getByRole("dialog", { name: "Settings" })).toBe(dialog);
+      expect(screen.getByRole("region", { name: "Settings" })).toBe(dialog);
     }
     expect(changes()).toEqual([]);
   });

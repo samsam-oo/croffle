@@ -131,6 +131,7 @@ export function SchedulesPage({
   return (
     <SettingsPage
       title={t("schedules.title")}
+      description={t("schedules.description")}
       action={empty ? undefined : add}
       scope={
         schedules !== null && filterable ? (

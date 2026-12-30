@@ -1,4 +1,4 @@
-import { ChevronRight, Plus } from "lucide-react";
+import { ChevronRight, MessagesSquare, Plus, Webhook } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -61,6 +61,10 @@ function ChannelRow({
 }) {
   const detailId = useId();
   const status = statusText(connection, config);
+  const Icon =
+    config.provider === "discord" || config.provider === "slack"
+      ? MessagesSquare
+      : Webhook;
   return (
     <Button
       variant="ghost"
@@ -72,10 +76,14 @@ function ChannelRow({
       aria-describedby={detailId}
       onClick={onOpen}
       className="
-        w-full justify-start gap-3 rounded-xl bg-surface-raised p-3 text-left
+        w-full justify-start gap-3 rounded-2xl px-5 py-4 text-left
         whitespace-normal
       "
     >
+      <Icon
+        aria-hidden="true"
+        className="size-4 shrink-0 text-muted-foreground"
+      />
       {/* The state sits under the summary, or at the right on a wide screen. */}
       <span
         className="
@@ -89,7 +97,7 @@ function ChannelRow({
             sm:flex-1
           "
         >
-          <span className="truncate text-base text-foreground">
+          <span className="truncate text-sm font-medium text-foreground">
             {config.name}
           </span>
           <span
@@ -260,6 +268,7 @@ export function ChannelsPage({
   return (
     <SettingsPage
       title={t("channels.title")}
+      description={t("channels.description")}
       action={
         <Dialog
           instant
@@ -306,12 +315,16 @@ export function ChannelsPage({
       <Announcer note={note} />
       <SettingsSection
         id={CHANNELS_ID}
+        title={t("channels.connected")}
         busy={channels === null && !loadFailed}
         description={
-          hint === null ? undefined : <span id={hintId}>{hint}</span>
+          <>
+            <span>{t("channels.access.note")}</span>
+            {hint === null ? null : <span id={hintId}>{hint}</span>}
+          </>
         }
       >
-        <SettingsGroup layout={connections.length === 0 ? undefined : "list"}>
+        <SettingsGroup>
           {channels === null ? (
             <p className="px-3 py-2 text-sm text-muted-foreground">
               {loadFailed
@@ -323,10 +336,7 @@ export function ChannelsPage({
               {t("channels.list.empty")}
             </p>
           ) : (
-            <ul
-              aria-label={t("channels.title")}
-              className="flex flex-col gap-2"
-            >
+            <ul aria-label={t("channels.title")} className="flex flex-col">
               {connections.map((connection) => {
                 const config =
                   drafts.get(connection.id)?.config ?? connection.config;
