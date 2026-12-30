@@ -106,6 +106,26 @@ restored.
    session through the API and socket as before; archiving still only
    hides and deletes nothing.
 
+## Current engine API
+
+The owner's 2026-12-31 request for detailed archived-chat discovery is now
+implemented as a separate read-only `POST /api/chat/archived`; its drafted
+contract is beside Message search in [security.md](../security.md).
+Unlike the old metadata-only row proposal in item 3, this API includes bot
+names, folder paths, dates, message counts and the tree's message previews,
+and searches title/bot/folder substrings with filters, sorts and bounded pages.
+Per the owner's later clarification, message text and matching snippets need
+`search_messages:true`; the latest-message preview field remains available.
+An `archived_by_folder` filter selects or excludes inherited archives, and
+archive dates sort in either direction.
+It lists archived private chats themselves, including those archived only
+through an ancestor, rather than folders or only outermost archive markers.
+Hidden chats, channel-only chats, retired records and retracted messages are
+excluded. Migration `0179` records future archive-marker dates; older unknown
+dates remain unknown. This is engine-only: no new visual design was built,
+and the app's restore-before-opening behavior, existing restore operation and
+active search are unchanged. The API details are not separately owner-approved.
+
 ## Alternatives considered
 
 - Keeping the "Archive" section in the explorer, as drafted in 0047:

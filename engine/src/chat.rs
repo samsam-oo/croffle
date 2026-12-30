@@ -271,7 +271,9 @@
 //!
 //! The first `user` message with text of a chat created as "New chat", once
 //! stored, has the engine's helper model name that chat in the background,
-//! as the `title` module describes; no reply waits for it.
+//! as the `title` module describes; no reply waits for it. The account-wide
+//! `chats.auto_organize` switch defaults on and controls both that title and
+//! conservative local filing of this chat, never a whole-list Organize.
 //!
 //! # Automatic turns
 //!
@@ -320,6 +322,8 @@ use crate::nodes::{Hub, ToolOutput};
 use crate::risk;
 use crate::settings;
 
+pub(crate) mod archived;
+pub(crate) mod auto_organize;
 mod branch;
 mod calls;
 pub(crate) mod chain;

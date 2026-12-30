@@ -121,9 +121,9 @@ macro_rules! role {
 macro_rules! reachable {
     ($bot:literal, $user:literal) => {
         concat!(
-            "(d.bot_id = ",
+            "(croffle.document_reachable(d, ",
             $bot,
-            " OR d.shared OR (d.bot_id IS NULL AND ",
+            ") OR (d.bot_id IS NULL AND ",
             $user,
             "::boolean))"
         )
@@ -161,7 +161,9 @@ macro_rules! document {
             utc!("d.created_at"),
             ", 'updated_at', ",
             utc!("d.updated_at"),
-            ") || CASE WHEN d.shared THEN '{\"shared\": true}'::jsonb ELSE '{}'::jsonb END"
+            ") || CASE WHEN d.shared OR d.skill_bot_ids IS NOT NULL THEN jsonb_build_object('shared', true, ",
+            crate::ai::tools::skill::device::audience!("d"),
+            ") ELSE '{}'::jsonb END"
         )
     };
 }
@@ -303,8 +305,9 @@ pub(super) async fn read<'e>(
                 role!(),
                 ", 'created_at', ",
                 utc!("d.created_at"),
-                ") || CASE WHEN d.shared THEN '{\"shared\": true}'::jsonb \
-                 ELSE '{}'::jsonb END FROM croffle.document_versions v \
+                ") || CASE WHEN d.shared OR d.skill_bot_ids IS NOT NULL THEN jsonb_build_object('shared', true, ",
+                crate::ai::tools::skill::device::audience!("d"),
+                ") ELSE '{}'::jsonb END FROM croffle.document_versions v \
                  WHERE v.document_id = d.id AND v.version = $3) END \
                  FROM croffle.documents d WHERE d.id = $1 AND ",
                 reachable!("$2", "$4")
@@ -335,7 +338,7 @@ pub(super) async fn read<'e>(
                  SELECT v.version, v.snapshot->>'title', v.snapshot->>'status', \
                  v.snapshot->>'updated_at', ",
                 utc!("v.created_at"),
-                ", v.actor_id, CASE WHEN (d.bot_id IS NOT NULL AND NOT d.shared) OR EXISTS (\
+                ", v.actor_id, CASE WHEN (d.bot_id IS NOT NULL AND NOT d.shared AND d.skill_bot_ids IS NULL) OR EXISTS (\
                  SELECT 1 FROM croffle.events e WHERE e.cursor = v.ai_turn AND e.bot_id = $2) \
                  THEN v.ai_turn END FROM croffle.document_versions v \
                  WHERE v.document_id = d.id) a \
@@ -388,8 +391,8 @@ pub(crate) async fn share(
         .execute(&mut **tx)
         .await?;
     sqlx::query(
-        "UPDATE croffle.documents SET shared = $2::bigint IS NULL, bot_id = COALESCE($2, bot_id) \
-         WHERE id = $1",
+        "UPDATE croffle.documents SET shared = $2::bigint IS NULL, \
+         skill_bot_ids = NULL, bot_id = COALESCE($2, bot_id) WHERE id = $1",
     )
     .bind(id)
     .bind(owner)
@@ -913,7 +916,7 @@ async fn lock(
         "SELECT d.version, ",
         role!(),
         ", d.title, d.summary, d.tags, d.aliases, d.status, d.metadata, \
-         COALESCE(d.content = $3, true), d.shared \
+         COALESCE(d.content = $3, true), (d.shared OR d.skill_bot_ids IS NOT NULL) \
          FROM croffle.documents d WHERE d.id = $1 AND ",
         reachable!("$2", "$4"),
         " FOR NO KEY UPDATE"
@@ -991,7 +994,7 @@ async fn check_targets(
         return Ok(());
     }
     let found: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM croffle.documents WHERE id = ANY($1) AND bot_id = $2 AND NOT shared",
+        "SELECT count(*) FROM croffle.documents WHERE id = ANY($1) AND bot_id = $2 AND NOT shared AND skill_bot_ids IS NULL",
     )
     .bind(targets)
     .bind(bot)

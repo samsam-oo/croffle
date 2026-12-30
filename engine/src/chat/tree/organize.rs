@@ -79,6 +79,7 @@ use crate::http::AppState;
 use crate::mcp::oauth;
 use crate::{Fault, events, guard};
 
+pub(in crate::chat) mod automatic;
 mod folders;
 mod order;
 mod related;

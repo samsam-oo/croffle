@@ -4,6 +4,7 @@
 //! | key            | value                                                         | writer                 |
 //! |----------------|---------------------------------------------------------------|------------------------|
 //! | `telemetry`    | `bool`; absent means the question was never answered         | any active device      |
+//! | `notifications.security` | `bool`: Vault use notices; absent means `false` | any active device |
 //! | `ai.default`   | provider name (`"codex"`, `"claude"`), or `null` for none     | any active device¹     |
 //! | `bot.<id>.ai`  | [`BotAi`] steps, never none; absent means the bot follows `ai.default` | any active device |
 //! | `bot.<id>.images` | [`Painters`]: which accounts make the bot's pictures; absent means [`Painters::Auto`] | any active device |
@@ -14,6 +15,7 @@
 //! | `ai.helper`    | [`Helper`]: the account and model of helper runs; absent means Automatic | any active device |
 //! | `ai.first_sign_in` | `true` once an AI account was first signed in; else absent | the engine only²   |
 //! | `chats.hidden` | `bool`: whether chats that apps and bots start are hidden by default (`chat/hidden.rs`); absent means `false` | any active device |
+//! | `chats.auto_organize` | `bool`: first-message titles and filing (`chat/auto_organize.rs`); absent means `true` | any active device |
 //! | `channels`     | [`Rooms`]: the sponsoring device and the linked room IDs      | the sponsor itself     |
 //! | `mcp`          | [`McpServers`]: the registered MCP servers and their bots     | any active device³     |
 //!
@@ -785,7 +787,7 @@ pub fn permissions_key(bot: i64) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Key {
     Telemetry,
-    HiddenChats,
+    Switch,
     AiDefault,
     AiHelper,
     FirstSignIn,
@@ -804,7 +806,9 @@ impl Key {
     fn parse(name: &str) -> Result<Self, Fault> {
         match name {
             "telemetry" => Ok(Self::Telemetry),
-            hidden::KEY => Ok(Self::HiddenChats),
+            crate::notifications::security::KEY => Ok(Self::Switch),
+            hidden::KEY => Ok(Self::Switch),
+            crate::chat::auto_organize::KEY => Ok(Self::Switch),
             "ai.default" => Ok(Self::AiDefault),
             HELPER => Ok(Self::AiHelper),
             FIRST_SIGN_IN => Ok(Self::FirstSignIn),
@@ -848,7 +852,7 @@ impl Key {
     fn max_bytes(self) -> usize {
         match self {
             Self::Telemetry
-            | Self::HiddenChats
+            | Self::Switch
             | Self::AiDefault
             | Self::FirstSignIn
             | Self::BotAsking(_) => MAX_SMALL_BYTES,
@@ -871,9 +875,7 @@ impl Key {
         }
         guard::check(&text)?;
         let canonical = match self {
-            Self::Telemetry | Self::HiddenChats => {
-                Value::Bool(value.as_bool().ok_or(Fault::Invalid)?)
-            }
+            Self::Telemetry | Self::Switch => Value::Bool(value.as_bool().ok_or(Fault::Invalid)?),
             Self::AiDefault => canonical(&typed::<Option<Provider>>(value)?)?,
             Self::AiHelper => {
                 let helper: Helper = typed(value)?;
@@ -1658,6 +1660,9 @@ mod tests {
     #[test]
     fn only_registered_keys_in_canonical_spelling_parse() {
         assert_eq!(Key::parse("telemetry"), Ok(Key::Telemetry));
+        assert_eq!(Key::parse("notifications.security"), Ok(Key::Switch));
+        assert_eq!(Key::parse("chats.hidden"), Ok(Key::Switch));
+        assert_eq!(Key::parse(crate::chat::auto_organize::KEY), Ok(Key::Switch));
         assert_eq!(Key::parse("ai.default"), Ok(Key::AiDefault));
         assert_eq!(Key::parse("ai.helper"), Ok(Key::AiHelper));
         assert_eq!(Key::parse("ai.first_sign_in"), Ok(Key::FirstSignIn));
@@ -2080,10 +2085,12 @@ mod tests {
         let bad = |key: Key, value: Value| {
             assert_eq!(key.validate(&value), Err(Fault::Invalid), "{value}");
         };
-        ok(Key::Telemetry, json!(true));
-        ok(Key::Telemetry, json!(false));
-        for value in [json!(null), json!(1), json!("true"), json!({})] {
-            bad(Key::Telemetry, value);
+        for key in [Key::Telemetry, Key::Switch] {
+            ok(key, json!(true));
+            ok(key, json!(false));
+            for value in [json!(null), json!(1), json!("true"), json!({})] {
+                bad(key, value);
+            }
         }
         for provider in [json!("codex"), json!("claude"), json!(null)] {
             ok(Key::AiDefault, provider);

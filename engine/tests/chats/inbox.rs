@@ -128,11 +128,108 @@ async fn a_conditional_read_and_an_update_both_require_an_active_device() {
 }
 
 #[tokio::test]
+async fn security_notifications_are_default_off_workspace_scoped_and_active_device_only() {
+    let (harness, _home) = start().await;
+    let owner = Device::owner(&harness).await;
+    let member = owner.invite("member").await;
+    let second = owner
+        .join(&owner.post(ACCOUNTS, &json!({"op":"pair"})).await)
+        .await;
+    let path = "/api/notifications/security";
+    owner
+        .read(path)
+        .await
+        .assert_json(200, r#"{"enabled":false}"#);
+    let (_, node) = pair(&harness, Kind::Node).await;
+    for (key, status) in [(None, 401), (Some(node.as_str()), 403)] {
+        let bearer = key.map(|key| format!("Authorization: Bearer {key}"));
+        let mut headers = vec!["Content-Type: application/json"];
+        if let Some(bearer) = &bearer {
+            headers.push(bearer);
+        }
+        assert_eq!(
+            support::request(owner.addr, "GET", path, &headers)
+                .await
+                .status,
+            status
+        );
+        assert_eq!(
+            support::request_with_body(owner.addr, "POST", path, &headers, r#"{"enabled":true}"#)
+                .await
+                .status,
+            status
+        );
+    }
+    let bearer = format!("Authorization: Bearer {}", owner.key);
+    for body in [
+        r#"{}"#,
+        r#"{"enabled":null}"#,
+        r#"{"enabled":"true"}"#,
+        r#"{"enabled":1}"#,
+        r#"{"enabled":true,"other":false}"#,
+        r#"[true]"#,
+    ] {
+        assert_eq!(
+            support::request_with_body(
+                owner.addr,
+                "POST",
+                path,
+                &["Content-Type: application/json", &bearer],
+                body,
+            )
+            .await
+            .status,
+            400,
+            "{body}"
+        );
+    }
+    owner.post(path, &json!({"enabled":true})).await;
+    second
+        .read(path)
+        .await
+        .assert_json(200, r#"{"enabled":true}"#);
+    member
+        .read(path)
+        .await
+        .assert_json(200, r#"{"enabled":false}"#);
+    owner
+        .post(
+            &format!("/api/devices/{}/revoke", second.number),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(second.read(path).await.status, 401);
+    assert_eq!(
+        support::request_with_body(
+            second.addr,
+            "POST",
+            path,
+            &[
+                "Content-Type: application/json",
+                &format!("Authorization: Bearer {}", second.key)
+            ],
+            r#"{"enabled":false}"#,
+        )
+        .await
+        .status,
+        401
+    );
+    owner
+        .read(path)
+        .await
+        .assert_json(200, r#"{"enabled":true}"#);
+    finish(harness).await;
+}
+
+#[tokio::test]
 async fn vault_dispatches_are_private_to_the_workspace_and_age_out_without_chat_events() {
     let (harness, _home) = start().await;
     let owner = Device::owner(&harness).await;
     let member = owner.invite("member").await;
     let (_, bot) = create_chat(&owner, "Private bot").await;
+    owner
+        .post("/api/notifications/security", &json!({"enabled":true}))
+        .await;
     let initial = owner.read(INBOX).await;
     let tag = initial.header("etag").expect("etag");
     let site = "https://private.example.com";
@@ -148,8 +245,8 @@ async fn vault_dispatches_are_private_to_the_workspace_and_age_out_without_chat_
     assert_eq!(poll(&owner, tag).await.status, 304);
 
     let (position, at): (i64, i64) = sqlx::query_as(
-        "INSERT INTO croffle.vault_activity (bot, origin, outcome, automatic, dispatched_at_ms) \
-         VALUES ($1, $2, 'dispatched', true, floor(extract(epoch FROM now()) * 1000)::bigint) \
+        "INSERT INTO croffle.vault_activity (bot, origin, outcome, automatic, dispatched_at_ms, notice_at) \
+         VALUES ($1, $2, 'dispatched', true, floor(extract(epoch FROM now()) * 1000)::bigint, clock_timestamp()) \
          RETURNING position, dispatched_at_ms",
     )
     .bind(bot)
@@ -191,7 +288,8 @@ async fn vault_dispatches_are_private_to_the_workspace_and_age_out_without_chat_
     assert_eq!(only(&read)["unread"], 0);
     let tag = read.header("etag").expect("etag");
     sqlx::query(
-        "UPDATE croffle.vault_activity SET dispatched_at_ms = dispatched_at_ms - 604800001 \
+        "UPDATE croffle.vault_activity SET dispatched_at_ms = dispatched_at_ms - 604800001, \
+             notice_at = notice_at - interval '168 hours 1 millisecond' \
          WHERE position = $1",
     )
     .bind(position)

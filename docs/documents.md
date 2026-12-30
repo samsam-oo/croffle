@@ -1163,28 +1163,53 @@ Unknown fields are refused.
 
 | `op` | Other fields | Answer |
 |---|---|---|
-| `list` | `offset` (0–10000), `limit` (1–50) | `{"total":n,"items":[Skill]}`: every non-archived **shared** skill by title, then ID |
+| `list` | `offset` (0–10000), `limit` (1–50), optional `include_private` (false), optional `q` | `{"total":n,"items":[Skill]}`: matching non-archived shared skills, or with `include_private:true` all manageable skills, by title then ID |
 | `read` | `id`, optional `version` | the Skill with `content` and `current_version` |
 | `history` | `id`, `offset`, `limit` | `{"total":n,"items":[{"version","updated_at"}]}`, newest first **including** the current version |
-| `create` | `title`, `summary`, `content`, `shared`, `enabled`, `bot_id` | the Skill |
+| `create` | `title`, `summary`, `content`, `enabled`, `bot_id`; either legacy `shared` or new `visibility` and selected-only `bot_ids` | the Skill |
 | `update` | `id`, `version`, `enabled`, at least one of `title`, `summary`, `content` | the Skill |
 | `enable`, `disable`, `promote` | `id`, `version` | the Skill |
 | `demote` | `id`, `version`, optional `bot_id` | the Skill |
 | `delete` | `id`, `version` | `{}` after archiving |
+| `visibility` | `id`, `version`, `visibility` (`owner`, `selected`, `all`), required `bot_ids` only for `selected` | the Skill, with text, version and enabled state preserved |
 
 A Skill looks like this. `bot_id` is its owning or original bot, `null` once that
 bot is deleted:
 
 ```json
-{"id":41,"version":3,"title":"Release notes","summary":"When a version is published","enabled":true,"shared":true,"bot_id":3,"updated_at":"2026-12-30T09:00:00.000Z"}
+{"id":41,"version":3,"title":"Release notes","summary":"When a version is published","enabled":true,"shared":true,"visibility":"selected","bot_ids":[7,9],"bot_id":3,"updated_at":"2026-12-30T09:00:00.000Z"}
 ```
 
-- **Which skills.** `list` names the shared ones; those of one bot are in its
-  [profile](#bot-profile-api). Every other operation takes the ID of any
-  non-archived skill of the account.
-- **`create`.** `shared` and `enabled` are required. So is `bot_id`, unless the
-  skill is shared: then the default bot counts as the original one, or else the
-  first.
+- **Which skills.** `list` defaults to shared ones; `include_private:true`
+  also lists owner-only skills whose owner is still live, in one paginated
+  account-wide query. Shared orphans stay listed. Owner-only skills are also
+  in the bot's [profile](#bot-profile-api). Every other operation takes the ID
+  of any non-archived manageable skill of the account.
+- **Search.** Optional `q` is trimmed and must then have 1–256 characters,
+  without controls anywhere in the supplied string. It is a case-insensitive
+  literal substring in title, summary, content or any eligible live bot's
+  name, including Korean; `%` and `_` are ordinary characters. It matches
+  enabled and disabled skills before `total` and pagination. Omit `q` for
+  an empty search; empty or whitespace-only strings are invalid.
+- **`create`.** `enabled` and either `visibility` or legacy `shared` are required.
+  Legacy `shared:false` means owner-only and `shared:true`
+  means all, including future bots. Supplying both is invalid. `bot_id` is
+  required for owner-only and selected; only all-bot sharing may omit it
+  to choose the default bot, or else the first.
+- **Visibility.** `owner` keeps the procedure with its owning bot; `selected`
+  requires `bot_ids`, a closed array of at most 256 distinct existing bots
+  of this workspace; `all` includes future bots. The owner always retains
+  access. An empty selected array grants nobody else, never everybody.
+  Unknown, deleted, duplicate, nonpositive and foreign-workspace IDs are
+  invalid. Owner/all reject recipient arrays; their answers have `bot_ids:null`.
+  Expanding requires an enableable skill, like promotion; revocation works
+  even after an oversized document edit. A skill whose owner was deleted
+  needs an explicit `demote` to a live bot to become owner-only.
+- **Legacy saves.** Text edits, enable/disable and `promote` of a selected
+  skill leave its grants intact. Only explicit `visibility` can change a
+  selected audience to all. `shared:true` in an answer now means selected
+  **or** all; consult `visibility` for the actual audience. The current app
+  cannot choose recipients; this addition is engine/API only.
 - **`update`.** `enabled` says whether exactly the saved text is on afterwards.
   Leaving a skill on does not happen by itself, since every edit turns it off.
 - **`read` of an earlier version** has that version's title, summary, content and
@@ -1815,15 +1840,18 @@ paged `content` and `updated_at`.
 
 #### Shared skills
 
-A shared skill is one skill that every bot of your account uses, such as how you
-want release notes written (proposed [ADR 0359](adr/0359-shared-skills.md)). Make
+A shared skill is one procedure for its owner and either chosen existing bots
+or all bots of your account, such as how you want release notes written
+(proposed [ADR 0359](adr/0359-shared-skills.md), amended by
+[0381](adr/0381-skills-for-chosen-bots.md)). Chosen recipients are currently
+set through the [Skills API](#skills-api), not a new app control. Make
 one for all bots from the start, or share a bot's skill later:
 [in the app](#manage-skills), or by asking a bot, for example "Let all my bots use
 this skill."
 
 | Who | Gets it |
 |---|---|
-| Your bots | All of them, bots you make or [import](#imported-skills) later too |
+| Your bots | The owner plus the chosen existing bots, or all bots including those you make or [import](#imported-skills) later |
 | A bot's other places: groups, schedules, Discord and Slack, connected apps | Wherever the bot has its own skills |
 | Friends | Answers of a bot you share, made with it. Their own bots don't get it |
 | Other accounts on the same engine | Nothing |
@@ -1832,18 +1860,26 @@ this skill."
 - **One text and one switch.** Editing it turns it off for every bot until it is
   turned on again. You cannot turn it off for one bot; use
   [another skill of the same name](#same-names) there, or demote it.
-- **Deleting a bot** takes its own skills with it. The shared ones that came from
-  it stay for your other bots.
-- **A bot can change it too.** Any of your bots can edit or turn off a shared skill
-  for all of them, without a card. **History** keeps the earlier text. The risks
+- **Deleting a bot** takes its own skills with it. Its selected and all-bot
+  skills stay, without transferring ownership or adding recipients. Deleting
+  a chosen recipient removes its grant; an empty chosen list stays closed.
+- **Revocation** takes effect on subsequent reads and use, including prompt
+  indexes and Skill Learning. It cannot erase text already sent to a model.
+  Pending enable approvals bind the exact audience as well as the version:
+  changing grants while one waits refuses the approved operation.
+- **A recipient can change it too.** Only the owner and currently eligible bots
+  can read, edit or turn off a shared skill by ID, for its whole audience,
+  without a card. Guessed IDs do not bypass this. **History** keeps the earlier text. The risks
   are in [security.md](security.md#shared-skills).
 - **It counts in the list.** A message names at most
   [32 active skills](#active-skill-index), the bot's own first.
 
 ##### Promote or demote a skill
 
-- **Use for all bots** (`promote`) shares a bot's skill. It stays on or off as it
-  was. Its links to the bot's notes are removed; the text and the versions stay.
+- **Use for all bots** (`promote`) shares an owner-only skill. It stays on or
+  off as it was. Its links to the bot's notes are removed; text and versions
+  stay. For safety, promoting an already selected skill is a no-op; use
+  the explicit API `visibility:"all"` operation to expand it.
 - **Use for one bot only** (`demote`) gives a shared skill to one bot, by default
   the one it came from. All others stop using it. If that bot is deleted, choose
   another.
@@ -4627,7 +4663,8 @@ direct chat is answering, it tries again 15 minutes later.
   user message (2 KiB) and of the reply (4 KiB), and the bare names of the
   steps, such as `/shell tests` or `/browser click`, marked if they failed.
   Also up to 32 of the bot's skills with title, summary, state, and, where
-  it fits, their text, and up to 32 [shared skills](#shared-skills) with title,
+  it fits, their text, and up to 32 currently reachable
+  [shared skills](#shared-skills) with title,
   the start of the summary and the state `shared`, never their text (28 KiB in
   all). Never commands, paths,
   arguments, tool output, pictures, or files, though a reply may repeat results in
@@ -4648,7 +4685,8 @@ direct chat is answering, it tries again 15 minutes later.
   An archived skill is not proposed again.
 - **Never a shared skill.** What it learns belongs to this bot alone. It neither
   changes a [shared skill](#shared-skills) nor proposes a change of one, does not
-  learn the same again, and never takes the title of one.
+  learn the same again, and never takes the title of a shared skill it can
+  currently reach. Unreachable skills' titles and summaries are not read.
 - **Failures** wait and count as in Capture; an attempt cut off by a
   restart counts too.
 - **Start.** Only what is said after the engine first started with Skill

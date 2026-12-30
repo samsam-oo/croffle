@@ -423,18 +423,19 @@ conversation when available, or correct the text. **About you** is shared
 by all your bots. Sharing a bot with a friend does not give them this
 profile, though the bot can reveal private details in a reply.
 
-**Skills** holds procedures a bot follows for a kind of work.
-**Settings → Skill management** brings together skills for one bot, chosen bots
-and all bots. Search by title, summary, content or an eligible bot's name;
-open a skill to read its content and versions, edit, delete, turn it on or off,
-or change which bots use it. Activation and sharing are separate choices.
-Choosing every current bot still means **Chosen bots**; only **All bots**
-includes bots created later. The original bot retains access while it exists.
-If it was deleted, assign another owner. Bots sharing a skill use the same
-content and activation state. A bot's active own skill of the same name still
-wins, and a skill grants no permission. See
-[shared skills](docs/documents.md#shared-skills) and proposed
-[ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md).
+**Skills** holds procedures the bot follows for a kind of work. Choose
+**New skill** to write one, for **This bot only** or for **All bots**, or open one to
+turn it on or off, edit it or delete it. **Use for all bots** shares a skill with
+every bot you have, those you make later too; **Use for one bot only** takes it back.
+**Settings → Skills** lists the shared ones. If a bot has an active skill of its own
+with the same name, it uses that one. Editing a shared skill or turning it off
+counts for every bot. See [shared skills](docs/documents.md#shared-skills)
+(proposed [ADR 0359](docs/adr/0359-shared-skills.md)).
+The engine also supports a skill for its owner plus **chosen existing bots**
+through the [Skills API](docs/documents.md#skills-api)
+(proposed [ADR 0381](docs/adr/0381-skills-for-chosen-bots.md)). That choice is
+not in the current app. Chosen sharing never includes bots created later;
+existing app text saves and enable switches keep that audience unchanged.
 
 **Forget** archives a note or clears the current text of **Core memory**
 or **About you**. It does not erase chat, sources or earlier versions,
@@ -1400,6 +1401,17 @@ like tabs, in an order you set and your devices share (proposed
   Archiving a folder hides its whole branch, including shared rooms,
   until you restore the folder. It doesn't close those rooms or hide
   them from anyone else.
+  For API clients, the separate read-only
+  [`POST /api/chat/archived`](docs/security.md) lists archived private bot
+  chats with bot names, folder paths, dates, message counts and previews.
+  It searches titles, bot names and folder paths, including Korean substrings;
+  `search_messages:true` opts into message text and matching snippets. It also
+  supports filters (including whether an ancestor folder is archived), sorting
+  by archive date in either direction, and bounded pages. Chats beneath archived
+  folders are included; hidden chats, channel-only chats, deleted chats and
+  messages taken back are not. Old unknown archive dates remain unknown; dates are
+  recorded for new archive actions after migration `0179`. This adds no new
+  app view and does not restore a chat or change ordinary search.
   Reminders and scheduled prompts of an archived chat keep running, and the
   chat comes back each time one does. From an archived folder it moves to the
   top level; the folder's other chats stay hidden. To keep the chat archived,
@@ -1475,6 +1487,20 @@ estimate while the app is closed.
 An open or closed folder shows the total unread messages in the chats
 listed inside it, excluding pinned and archived chats. When there’s nothing
 left to read, it shows no number.
+
+New private bot chats are automatically named and filed from their first
+message by default. The account-wide engine API `GET`/`POST
+/api/chat/auto-organize` reads or writes `{"enabled":true|false}`.
+Off disables **both** automatic naming and filing, not manual **Organize**.
+Filing uses only local saved-title matches: it can reuse a fitting folder
+up to eight levels deep, or make a top-level folder only when two recent
+chats already share a telling topic word. Those other chats never move.
+A chat you placed, including at the root while the helper worked, stays
+there. Ambiguous matches stay loose. Filing adds no AI request or disclosure
+beyond the title helper; its conservative word matching does not understand
+every topic or cross-language match. This is engine/API only; no new
+Settings control is included. See proposed
+[ADR 0383](docs/adr/0383-first-message-title-and-filing.md).
 
 Titles and Organize use the **helper model** in Settings → General →
 Helper model. "Automatic" uses Luna when a signed-in ChatGPT account
@@ -2237,9 +2263,10 @@ You can't read back or export saved values. Keep a separate recovery copy.
    PC off. A reader on your PC cannot.
 3. Review **Vault activity** for recent outcomes. A completed fill also
    counts as submitted here. **Read** means the bot read emails, texts or
-   URLs of an item. A private Inbox notice means a request
-   was sent to the browser, not that sign-in worked. It sends no
-   [alert](#notifications-optional).
+   URLs of an item. Vault use notices are off by default for the workspace.
+   When enabled, a private Inbox notice records a read or a request sent to
+   the browser, not proof of sign-in. Sent values still raise no
+   [alert](#notifications-optional); actual reads follow Important activity.
 4. To edit, leave unchanged values blank. Re-enter all values when
    changing the origin or source,
    or the affected value when changing a field's ID, kind or label.
@@ -3562,9 +3589,10 @@ which chat, and how many messages are unread; for a one-to-one chat with a title
 the title comes first. **Unread only**, beside the
 **Inbox** title, works with any of these views:
 
-- **All** includes activity you've read and notices when a bot sends a
-  [secure form](#vault-and-secure-forms), even automatically. Look in
-  Settings → Vault → Vault activity for the bot, site and outcome.
+- **All** includes activity you've read. Optional Vault use notices cover
+  [secure forms](#vault-and-secure-forms), including automatic use, desktop
+  typing and actual reads. They are off by default for the workspace.
+  Settings → Vault → Vault activity always keeps the bot, site and outcome.
 - **Needs attention** shows everything still waiting, including bot
   questions, approvals and failures.
 - **Replies** includes scheduled results, direct messages and mentions.
@@ -3624,14 +3652,25 @@ the AI cannot turn them on for you.
 - **Important activity** starts on when you first opt in: questions,
   approvals, failures that need attention, mentions,
   friend requests and shared bot requests or offers. A value that a bot
-  sent from [Vault or a secure form](#vault-and-secure-forms) only shows
-  in Inbox.
+  sent from [Vault or a secure form](#vault-and-secure-forms) never alerts.
+  With workspace security notices on, its notice appears only in Inbox;
+  actual reads can alert under Important activity.
 - Turn on **Replies** for ordinary replies and direct messages, or
   **Scheduled replies** for scheduled results. Devices already opted in
   keep getting both on upgrade.
 - For one chat, **Default** follows those choices, **Always** includes
   all eligible activity and **Muted** silences it. Neither turns on
   notifications or removes anything from Inbox.
+
+**Workspace security notices** are a separate default-off choice. For now,
+active devices use `GET` or `POST /api/notifications/security` with
+`{"enabled":bool}`; there is no settings control yet. OFF hides only Vault use
+rows and their unread bell count, never audit activity or requests, approvals
+and failures. ON covers uses made while enabled, without alerting a backlog.
+Turning it back on restores earlier opted-in rows within the usual retention,
+with their read marks, but not their alerts. Neither this choice nor a
+device's delivery policy grants a bot access to any value. See
+[ADR 0382](docs/adr/0382-security-notifications.md).
 
 While you're looking at a chat, its activity still appears in Inbox,
 already read, without a banner or push on that device. Questions and

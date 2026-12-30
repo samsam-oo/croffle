@@ -118,8 +118,8 @@ use crate::http::{self, AppState, MAX_TREE_BYTES};
 use crate::mcp::oauth;
 use crate::{Fault, api, events, guard};
 
-mod latest;
-mod organize;
+pub(super) mod latest;
+pub(super) mod organize;
 
 /// The SQL expression of a chat's `activity`, the session being aliased
 /// `s`: the cursor of its newest event other than those of creating it,
@@ -950,14 +950,15 @@ async fn create_chat(
     capacity(tx, 1).await?;
     Ok(sqlx::query_scalar(
         "INSERT INTO croffle.sessions \
-             (bot_id, is_primary, members, title, folder_id, auto_title) \
-         VALUES ($1, false, $2, $3, $4, $5) RETURNING id",
+             (bot_id, is_primary, members, title, folder_id, auto_title, placed_by_hand) \
+         VALUES ($1, false, $2, $3, $4, $5, $6) RETURNING id",
     )
     .bind(bot_id)
     .bind(members)
     .bind(title)
     .bind(folder_id)
     .bind(title == NEW_CHAT)
+    .bind(folder_id.is_some())
     .fetch_one(&mut **tx)
     .await?)
 }

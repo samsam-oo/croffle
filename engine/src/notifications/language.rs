@@ -51,6 +51,7 @@ pub(crate) struct Texts {
     pub(crate) vault_desktop: [&'static str; 2],
     pub(crate) vault_automatic: [&'static str; 2],
     pub(crate) vault_form: [&'static str; 2],
+    pub(crate) vault_read: [&'static str; 2],
     // Friends and rooms.
     pub(crate) friend_request: fn(&str) -> String,
     pub(crate) bot_request: &'static str,
@@ -96,6 +97,10 @@ static EN: Texts = Texts {
         "A bot used a secure form",
         "Sent to the browser. Review Vault activity for details.",
     ],
+    vault_read: [
+        "A bot read saved values",
+        "Shared with the bot. Review Vault activity for details.",
+    ],
     friend_request: |handle| format!("{handle} sent you a friend request."),
     bot_request: "Asked your bot to check with you.",
     bot_offer: "Ask the bot’s owner for a follow-up?",
@@ -139,6 +144,10 @@ static KO: Texts = Texts {
     vault_form: [
         "봇이 보안 양식을 사용했어요",
         "브라우저로 보냈어요. 자세한 내용은 금고 활동에서 확인해 주세요.",
+    ],
+    vault_read: [
+        "봇이 저장된 값을 읽었어요",
+        "봇에 전달했어요. 자세한 내용은 금고 활동에서 확인해 주세요.",
     ],
     friend_request: |handle| format!("{handle} 님이 친구 요청을 보냈어요."),
     bot_request: "내 봇을 통해 확인을 요청했어요.",

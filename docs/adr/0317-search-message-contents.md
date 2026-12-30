@@ -119,9 +119,24 @@ within the noise.
 - Migration `0140` locks the event log while it builds the index.
 - Not tried: a real log of this size, a slow disk, and a real phone.
 
+## Separate archive discovery
+
+The owner's 2026-12-31 request to improve archived-chat discovery is implemented
+separately as `POST /api/chat/archived`, documented beside Message search in
+[security.md](../security.md). It reuses this query's literal word validation
+and matching (Korean substrings included), but returns detailed private chats
+matching their displayed title, a bot's name or the folder path by default.
+The owner's later clarification makes message search opt-in with
+`search_messages:true`, which also returns the newest matching message's
+snippet; the existing latest-message preview stays available. It includes
+archived ancestors, can filter that inheritance, sorts archive dates in either
+direction, and excludes hidden chats. It does not add archived chats to
+`/api/chat/search` or change its paging. The archive API is engine-only; its
+filters and paging details are drafted defaults, not a newly accepted decision.
+
 ## Open questions
 
 - Whether the owner accepts the drafted details.
-- Searching shared rooms, whose messages are stored differently, and archived
-  chats.
+- Searching shared rooms, whose messages are stored differently. Archived
+  private chats have the separate engine discovery API above.
 - Whether the captions of a bot's images should be found.

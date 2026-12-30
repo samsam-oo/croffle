@@ -4,8 +4,13 @@
 //! `auto_title` until it is named. Once its first `user` message with text
 //! is committed, and only then, a background task asks the engine's helper
 //! model ([`Ai::assist`](crate::ai::Ai::assist)) for a title, at most once
-//! per chat. The reply neither waits for it nor ends it: cancelling the
-//! turn or closing the socket leaves the title alone. A first message that
+//! per chat, while `chats.auto_organize` is on (the default). The same
+//! transaction conservatively files only this chat using local saved-title
+//! matches; it starts no second helper and never invokes manual Organize.
+//! Turning the choice off disables both naming and filing, including work
+//! still pending under an earlier choice. The reply neither waits for it
+//! nor ends it: cancelling the turn or closing the socket leaves the title
+//! alone. A first message that
 //! is a node action is never sent to a model, so its chat stays unnamed.
 //! Images and files are not sent for a title either: a message of them alone
 //! leaves the title to the next message with text.
@@ -20,7 +25,7 @@
 
 use serde_json::json;
 
-use super::{Chat, tree};
+use super::{Chat, auto_organize, tree};
 use crate::Fault;
 use crate::ai::tools::schedule;
 
@@ -86,9 +91,18 @@ impl Chat {
         if !first {
             return Ok(());
         }
+        if !auto_organize::pending(&self.pool, user).await? {
+            return Ok(());
+        }
         let answer = self.ai.assist(&self.pool, prompt).await?;
         let title = title(&answer).ok_or(Fault::Invalid)?;
         let mut tx = self.pool.begin().await?;
+        // Take the tree lock before any row: filing must not race a manual
+        // move (including a move to root), folder change, or toggle.
+        tree::lock(&mut tx).await?;
+        if !auto_organize::pending(&mut *tx, user).await? {
+            return Ok(());
+        }
         // The session is locked before the device, as by the schedule
         // writes, and for update at once: a share lock is never upgraded.
         sqlx::query("SELECT 1 FROM croffle.sessions WHERE id = $1 FOR NO KEY UPDATE")
@@ -106,6 +120,9 @@ impl Chat {
             return Ok(());
         }
         schedule::lock_devices(&mut tx, &[device]).await?;
+        // File before appending the title event, keeping the event lock last.
+        // Both changes commit together and share that one tree notice.
+        tree::organize::automatic::file(&mut tx, session, title).await?;
         tree::set_auto_title(&mut tx, session, title, device).await?;
         self.commit(tx).await
     }

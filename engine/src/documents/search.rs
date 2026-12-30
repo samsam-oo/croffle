@@ -226,7 +226,7 @@ base AS MATERIALIZED (
     SELECT d.id, d.title, d.summary, d.version, d.status, d.tags, d.aliases,
            d.metadata, d.updated_at, d.content, lower(d.content) AS body
     FROM croffle.documents d
-    WHERE d.bot_id = $1 AND NOT d.shared
+    WHERE d.bot_id = $1 AND NOT d.shared AND d.skill_bot_ids IS NULL
       AND (NOT $18 OR ("#,
             dream_topic!(),
             r#"))

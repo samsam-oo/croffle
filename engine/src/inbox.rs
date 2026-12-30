@@ -98,7 +98,7 @@ async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
     Ok(response)
 }
 
-// A dispatch is visible before the browser answers. Its position is
+// An opted-in dispatch is visible before the browser answers. Its position is
 // immutable, so a later outcome changes nothing here. Include the whole
 // bounded set so both pruning and expiry invalidate the snapshot.
 // A turn that answers a friend is no activity of the owner: of its hidden
@@ -106,7 +106,8 @@ async fn snapshot(state: &AppState, headers: &HeaderMap) -> Result<Response, Fau
 // Taking messages back can remove a failure without adding one, so the extra
 // stamp also has the newest event that did so.
 async fn stamp(state: &AppState, extra: bool) -> Result<(Sha256, i64), Fault> {
-    let (revision, head, cutoff, dispatches): (i64, i64, i64, Vec<u8>) = sqlx::query_as(concat!(
+    let (revision, head, cutoff, dispatches, security): (i64, i64, i64, Vec<u8>, String) =
+        sqlx::query_as(concat!(
         "SELECT revision, coalesce(CASE WHEN $1 THEN \
              greatest((SELECT cursor FROM croffle.events WHERE kind IN ('assistant', 'ai_failed') \
                   AND session_id <> ALL (ARRAY (SELECT session_id FROM croffle.people_sessions)) \
@@ -118,11 +119,14 @@ async fn stamp(state: &AppState, extra: bool) -> Result<(Sha256, i64), Fault> {
                   OR session_id <> ALL (ARRAY (SELECT session_id FROM croffle.people_sessions)) \
               ORDER BY cursor DESC LIMIT 1) END, 0), ",
         cutoff!(),
-        ", coalesce(CASE WHEN NOT $1 THEN \
-             (SELECT sha256(string_agg(int8send(position), ''::bytea ORDER BY position)) \
-              FROM croffle.vault_activity WHERE dispatched_at_ms >= ",
-        cutoff!(),
-        ") END, ''::bytea) FROM croffle.inbox_version"
+        ", coalesce((SELECT sha256(string_agg(int8send(position), ''::bytea ORDER BY position)) \
+              FROM croffle.vault_activity v JOIN croffle.settings s \
+                  ON s.key = 'notifications.security' AND s.value = 'true' \
+              WHERE notice_at >= now() - interval '168 hours' \
+              AND (NOT $1 OR (outcome = 'read' AND notice_at >= s.updated_at))), ''::bytea), \
+         coalesce((SELECT value::text || updated_at::text FROM croffle.settings \
+             WHERE key = 'notifications.security'), '') \
+         FROM croffle.inbox_version"
     ))
     .bind(extra)
     .fetch_one(&state.pool)
@@ -132,14 +136,15 @@ async fn stamp(state: &AppState, extra: bool) -> Result<(Sha256, i64), Fault> {
         .chain_update(revision.to_be_bytes())
         .chain_update(head.to_be_bytes())
         .chain_update(dispatches)
+        .chain_update(security)
         .chain_update(social::stamp(state).await?);
     Ok((digest, cutoff))
 }
 
 /// The notification worker watches the sources without regular event-based
 /// delivery. Only a failure or a successful retry can change that chat set;
-/// streaming and tool events must not keep rebuilding it. Vault dispatches
-/// need nobody and raise no notification, so they are left out.
+/// streaming and tool events must not keep rebuilding it. Sent Vault values
+/// never alert; only reads made during the current opt-in can alert.
 pub(crate) async fn extra_stamp(state: &AppState) -> Result<[u8; 32], Fault> {
     let (stamp, _) = stamp(state, true).await?;
     Ok(stamp.finalize().into())
@@ -149,6 +154,7 @@ pub(crate) async fn extra_stamp(state: &AppState) -> Result<[u8; 32], Fault> {
 pub(crate) async fn extra(state: &AppState) -> Result<Vec<Item>, Fault> {
     let mut items = chats::failures(state, Language::En).await?;
     items.extend(social::items(state, Language::En).await?);
+    dispatches(state, Language::En, &mut items, true).await?;
     apply_reads(state, &mut items).await?;
     items.retain(|item| item.kind != "failure" || item.pending);
     Ok(items)
@@ -157,7 +163,7 @@ pub(crate) async fn extra(state: &AppState) -> Result<Vec<Item>, Fault> {
 async fn items(state: &AppState, language: Language) -> Result<Vec<Item>, Fault> {
     let mut items = chats::items(state, language).await?;
     items.extend(social::items(state, language).await?);
-    dispatches(state, language, &mut items).await?;
+    dispatches(state, language, &mut items, false).await?;
     Ok(items)
 }
 
@@ -165,22 +171,31 @@ async fn dispatches(
     state: &AppState,
     language: Language,
     items: &mut Vec<Item>,
+    alerts: bool,
 ) -> Result<(), Fault> {
     let texts = language.texts();
     // No conversation, bot, site, account or credential identifiers. Only
     // the secure Vault endpoint can supply the details behind these rows.
-    let mut rows = sqlx::query_as::<_, (i64, i64, bool, bool)>(concat!(
-        "SELECT position, dispatched_at_ms, automatic, origin = $1 FROM croffle.vault_activity \
-         WHERE dispatched_at_ms >= ",
-        cutoff!()
-    ))
+    let mut rows = sqlx::query_as::<_, (i64, i64, bool, bool, bool)>(
+        "SELECT position, coalesce(dispatched_at_ms, floor(extract(epoch FROM notice_at) * 1000)::bigint), \
+             automatic, origin = $1, outcome = 'read' \
+         FROM croffle.vault_activity v JOIN croffle.settings s \
+             ON s.key = 'notifications.security' AND s.value = 'true' \
+         WHERE notice_at >= now() - interval '168 hours' \
+             AND (NOT $2 OR (outcome = 'read' AND notice_at >= s.updated_at))",
+    )
     .bind(crate::vault::DESKTOP)
+    .bind(alerts)
     .fetch(&state.pool);
-    while let Some((position, at, automatic, desktop)) = rows.try_next().await? {
-        let [title, body] = match (desktop, automatic) {
-            (true, _) => texts.vault_desktop,
-            (false, true) => texts.vault_automatic,
-            (false, false) => texts.vault_form,
+    while let Some((position, at, automatic, desktop, read)) = rows.try_next().await? {
+        let [title, body] = if read {
+            texts.vault_read
+        } else {
+            match (desktop, automatic) {
+                (true, _) => texts.vault_desktop,
+                (false, true) => texts.vault_automatic,
+                (false, false) => texts.vault_form,
+            }
         };
         items.push(Item {
             id: format!("vault:{position}"),
