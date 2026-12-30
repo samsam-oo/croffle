@@ -127,12 +127,12 @@
  * account or model to pick, the live viewer against a loopback mock
  * VNC server (never opened by typed commands; Screen in the chat header
  * floating a window that is moved and resized before anything connects, and
- * whose Preview shows the screen, view only, in that same window and place
+ * whose Open shows the screen, view only, in that same window and place
  * over the chat without moving it, pinned, dragged to anywhere in the window
  * down to its lower edge and moved to its edges with the arrow keys, resized
  * by mouse and keyboard within its bounds, expanded and minimized in one
  * session and in place, takeover input only after Take over, which only the
- * large view has, ended with Shift+Escape or by minimizing, Stop preview going
+ * large view has, ended with Shift+Escape or its button, Stop preview going
  * back to the idle window in place, and Close screen, without an option to
  * turn on or a picture of it in the chat), a second device paired
  * from a `#pair=` link seeing the same conversation and the engine-wide
@@ -153,7 +153,7 @@
  * Settings, a bot's Screen on a 390px and a 320px screen opened from its
  * chat header, which has no AI switch, rather than from the chat list,
  * floating nearly as wide as the phone over the chat before and after
- * Preview, moved by a finger, also down to the lower edge, within the
+ * Open, moved by a finger, also down to the lower edge, within the
  * screen also on its side, and filling the phone once expanded, and
  * Back to chats closing it, keeping the draft, and returning focus to the
  * chat's row, a node pending again approved on the phone from its badge,
@@ -212,7 +212,7 @@
  * by the first model's effort levels open in the same name with -effort).
  * A pending node is saved as nodes-pending and nodes-pending-narrow, its
  * review as node-review and node-review-narrow, a Hermes preview as
- * node-import, Screen before Preview as screen-standby, the viewer as screen-small,
+ * node-import, Screen before Open as screen-standby, the viewer as screen-small,
  * screen-bottom, and takeover, and Screen on a phone as
  * screen-narrow, screen-narrow-small, and screen-narrow-large. The first
  * run is saved as first-run and first-run-narrow, and the helper's page
@@ -1203,13 +1203,40 @@ function screenButton(page) {
 }
 
 /**
- * The floating window before Preview, `small` as in `screenViewer`: it shows
+ * The status in the row under the small picture or on the large one, which
+ * opens the menu behind it.
+ */
+function screenOptions(page) {
+  return page.getByRole("button", { name: /^Screen options/ });
+}
+
+/** Presses `name` in the menu behind the status. */
+async function pressOption(page, name) {
+  await screenOptions(page).click();
+  await page
+    .getByRole("group", { name: "Screen options", exact: true })
+    .getByRole("button", { name, exact: true })
+    .click();
+}
+
+/** Whether the menu shows the open view as pinned. */
+async function pinnedInMenu(page) {
+  await screenOptions(page).click();
+  const pin = page.getByRole("button", { name: "Pin screen", exact: true });
+  const pressed = await pin.getAttribute("aria-pressed");
+  await page.keyboard.press("Escape");
+  await gone(pin);
+  return pressed === "true";
+}
+
+/**
+ * The floating window before Open, `small` as in `screenViewer`: it shows
  * no screen, and its empty picture, the `surface`, moves it.
  */
 function screenStandby(page) {
-  const small = page.getByRole("dialog", { name: "Screen", exact: true });
+  const small = page.getByRole("group", { name: "Screen", exact: true });
   const button = (name) => small.getByRole("button", { name, exact: true });
-  const preview = button("Preview");
+  const preview = button("Open");
   const close = button("Close screen");
   const resize = small.getByRole("separator", {
     name: "Resize screen preview",
@@ -1219,14 +1246,14 @@ function screenStandby(page) {
     small,
     surface: button("Move screen preview"),
     preview,
-    /** The line under Preview that names what it would show. */
-    label: small.getByText(", view only").locator("xpath=.."),
+    /** The line over Open that names what it would show. */
+    label: small.getByText(/^The screen of .* can be viewed$/),
     close,
     resize,
-    sources: small.getByRole("group", { name: "Screen source", exact: true }),
     /** What is in view and takes a press at its middle. */
     controls: {
-      Preview: preview,
+      Open: preview,
+      "the status": screenOptions(page),
       "Close screen": close,
       "Resize screen preview": resize,
     },
@@ -1270,9 +1297,7 @@ async function openScreen(page, stage) {
  */
 function screenViewer(page) {
   const button = (name) => page.getByRole("button", { name, exact: true });
-  const pin = button("Pin screen");
   const expand = button("Expand screen");
-  const stop = button("Stop preview");
   const close = button("Close screen");
   const takeOver = button("Take over");
   const resize = page.getByRole("separator", {
@@ -1281,36 +1306,45 @@ function screenViewer(page) {
   });
   return {
     small: page.getByRole("group", { name: "Screen preview", exact: true }),
-    large: page.getByRole("dialog", { name: "Screen preview", exact: true }),
+    /** Beside the chat, or on a phone over all of it. */
+    large: page
+      .getByRole("region", { name: "Screen preview", exact: true })
+      .or(page.getByRole("dialog", { name: "Screen preview", exact: true })),
     /** Every viewer in the page, also one hidden rather than closed. */
     mounted: page.getByRole("region", {
       name: /^Screen of /,
       includeHidden: true,
     }),
     picture: page.getByRole("region", { name: /^Screen of / }),
-    live: page.getByRole("status").getByText("Live", { exact: true }),
-    pin,
+    live: page.getByRole("status").getByText("View only", { exact: true }),
     expand,
-    /** The small picture, which moves it. */
-    surface: expand,
-    sources: page.getByRole("group", { name: "Screen source", exact: true }),
+    /** The small picture, which moves it and expands it when pressed. */
+    surface: button("Move screen preview"),
     resize,
-    minimize: button("Minimize screen"),
+    /** On a phone, the way from the large view back to the small one. */
+    toChat: button("Chat"),
     takeOver,
     exitTakeover: button("Exit takeover"),
-    /** Goes back to the idle window, which `close` closes as well. */
-    stop,
     close,
     reconnect: button("Reconnect"),
     /** What is in view and takes a press at its middle, small and live. */
     controls: {
-      "Pin screen": pin,
-      "Stop preview": stop,
+      "the status": screenOptions(page),
       "Close screen": close,
       "Expand screen": expand,
       "Resize screen preview": resize,
     },
   };
+}
+
+/** Makes the large `viewer` small again. */
+async function minimize(page, viewer) {
+  if (await viewer.toChat.isVisible()) {
+    await viewer.toChat.click();
+  } else {
+    await pressOption(page, "Minimize screen");
+  }
+  await visible(viewer.small);
 }
 
 /** Previews the screen of the only node from the chat header. */
@@ -1322,7 +1356,7 @@ async function startPreview(page, stage) {
 }
 
 /**
- * Presses Preview in the idle window `standby`: the very same element
+ * Presses Open in the idle window `standby`: the very same element
  * becomes the small viewer, its picture where and as large as it was, and
  * takes the focus. Returns the viewer without waiting for it to be live.
  */
@@ -1338,18 +1372,18 @@ async function connectPreview(page, standby, stage) {
   await visible(viewer.picture);
   check(
     await viewer.small.evaluate((element, idle) => element === idle, frame),
-    `${stage}: Preview replaced the window`,
+    `${stage}: Open replaced the window`,
   );
   await frame.dispose();
-  await until(`${stage}: focus on Expand screen after Preview`, () =>
-    focused(viewer.expand),
+  await until(`${stage}: focus on the picture after Open`, () =>
+    focused(viewer.surface),
   );
   await restingBox(viewer.small, `${stage}: the viewer`);
   const after = await boxOf(viewer.surface, `${stage}: the picture`);
   check(
     sameBox(before, after) &&
       (await viewer.small.getAttribute("data-corner")) === corner,
-    `${stage}: Preview moved the picture from ${JSON.stringify(before)} to ${JSON.stringify(after)}`,
+    `${stage}: Open moved the picture from ${JSON.stringify(before)} to ${JSON.stringify(after)}`,
   );
   await countIs(`${stage}: the open viewers`, viewer.mounted, 1);
   await assertNoOptions(viewer.small, `${stage}: the small viewer`);
@@ -1360,14 +1394,14 @@ async function connectPreview(page, standby, stage) {
 /**
  * Presses Stop preview in the small `viewer`: its connection ends, and the
  * very same element is the idle window again, its picture where and as large
- * as it was and the focus on Preview. Returns that window.
+ * as it was and the focus on Open. Returns that window.
  */
 async function stopPreview(page, viewer, rfb, stage) {
   await restingBox(viewer.small, `${stage}: the viewer`);
   const before = await boxOf(viewer.surface, `${stage}: the picture`);
   const corner = await viewer.small.getAttribute("data-corner");
   const frame = await viewer.small.elementHandle();
-  await viewer.stop.click();
+  await pressOption(page, "Stop preview");
   await assertScreenClosed(page, rfb, stage);
   const standby = screenStandby(page);
   await visible(standby.preview);
@@ -1376,7 +1410,7 @@ async function stopPreview(page, viewer, rfb, stage) {
     `${stage}: Stop preview replaced the window`,
   );
   await frame.dispose();
-  await until(`${stage}: focus on Preview after Stop preview`, () =>
+  await until(`${stage}: focus on Open after Stop preview`, () =>
     focused(standby.preview),
   );
   await restingBox(standby.small, `${stage}: the idle window`);
@@ -1438,6 +1472,9 @@ async function assertScreenClosed(page, rfb, stage) {
     Promise.resolve(rfb.stats.open === 0),
   );
 }
+
+/** How wide the small viewer starts on a wide window. */
+const CARD_WIDTH = 312;
 
 /** How close the small viewer goes to the window's upper and lower edge. */
 const EDGE_GAP = 8;
@@ -1514,10 +1551,7 @@ async function assertPreviewFits(
     width === null || Math.abs(box.width - width) <= 1,
     `${stage}: the small viewer is ${String(box.width)}px wide, not ${String(width)}px`,
   );
-  await inView(page, stage, {
-    ...viewer.controls,
-    "the switch": viewer.sources,
-  });
+  await inView(page, stage, viewer.controls);
   for (const [name, control] of Object.entries(viewer.controls)) {
     check(await uncovered(control), `${stage}: ${name} is covered`);
   }
@@ -1530,26 +1564,9 @@ async function assertPreviewFits(
   return box;
 }
 
-/**
- * The small viewer, as in `assertPreviewFits`, at the very bottom of the
- * window: nothing keeps room free under its switch, all of which takes a
- * press there. Returns its box.
- */
-async function assertAtBottom(page, viewer, place, stage) {
-  const box = await assertPreviewFits(
-    page,
-    viewer,
-    { ...place, bottom: EDGE_GAP },
-    stage,
-  );
-  await assertCompactSwitch(viewer, stage);
-  const { y, height } = await boxOf(viewer.sources, `${stage}: the switch`);
-  const under = (page.viewportSize() ?? DESKTOP).height - y - height;
-  check(
-    under >= EDGE_GAP - 1 && under <= 2 * EDGE_GAP,
-    `${stage}: the switch is ${String(under)}px above the lower edge`,
-  );
-  return box;
+/** The small viewer, as in `assertPreviewFits`, at the window's lower edge. */
+function assertAtBottom(page, viewer, place, stage) {
+  return assertPreviewFits(page, viewer, { ...place, bottom: EDGE_GAP }, stage);
 }
 
 /** The middle of `locator`. */
@@ -1560,7 +1577,7 @@ async function middleOf(locator, what) {
 
 /**
  * Drags the picture of the small viewer to `x`, `y`: by its middle, or by
- * the point `from`, as before Preview, whose button is in the middle.
+ * the point `from`, as before Open, whose button is in the middle.
  */
 async function dragPreview(page, viewer, { x, y }, stage, from = null) {
   const grip =
@@ -1614,8 +1631,7 @@ async function assertZoomKeepsPlace(page, viewer, stage) {
   const before = await restingBox(viewer.small, `${stage}: the viewer`);
   await viewer.expand.click();
   await visible(viewer.large);
-  await viewer.minimize.click();
-  await visible(viewer.small);
+  await minimize(page, viewer);
   const after = await restingBox(
     viewer.small,
     `${stage}: the minimized viewer`,
@@ -1679,18 +1695,18 @@ async function fingerDrag(page, viewer, locator, top, stage) {
   }
 }
 
-/** A point of the idle picture above Preview, beside every control. */
+/** A point of the idle picture above Open, beside every control. */
 async function emptySpot(standby, stage) {
   const box = await boxOf(standby.surface, `${stage}: the idle picture`);
   return { x: box.x + box.width * 0.4, y: box.y + box.height * 0.12 };
 }
 
-/** Preview and the line under it lie wholly on the idle picture. */
+/** Open and the line over it lie wholly on the idle picture. */
 async function assertStandbyFits(standby, stage) {
   const picture = await boxOf(standby.surface, `${stage}: the idle picture`);
   for (const [name, part] of Object.entries({
-    Preview: standby.preview,
-    "the line under Preview": standby.label,
+    Open: standby.preview,
+    "the line over Open": standby.label,
   })) {
     const box = await boxOf(part, `${stage}: ${name}`);
     check(
@@ -1711,24 +1727,24 @@ async function withoutConnecting(page, rfb, stage, use) {
   await sleep(500);
   check(
     screenSockets.length === sockets && rfb.stats.connections === connections,
-    `${stage}: it connected before Preview was pressed`,
+    `${stage}: it connected before Open was pressed`,
   );
   await countIs(`${stage}: viewers`, screenViewer(page).mounted, 0);
   return result;
 }
 
 /**
- * The idle window on the wide screen, opened with the focus on Preview at
+ * The idle window on the wide screen, opened with the focus on Open at
  * the right below the chat's header, which stays free: a press beside
- * Preview does nothing, a drag by the empty picture or the line under
- * Preview puts it anywhere, the arrow keys take it to the window's edges,
+ * Open does nothing, a drag by the empty picture or the line over
+ * Open puts it anywhere, the arrow keys take it to the window's edges,
  * its free edge resizes it, and the other source, which has nothing to show,
  * keeps the window. Nothing connects meanwhile. Leaves it open inside the
  * window, off every edge, and returns it with its width and that `spot`.
  */
 async function checkStandby(page, shots, stage) {
   const standby = await openScreen(page, stage);
-  await until(`${stage}: focus on Preview`, () => focused(standby.preview));
+  await until(`${stage}: focus on Open`, () => focused(standby.preview));
   const rests = (width, what, corner = "top-left") =>
     assertPreviewFits(
       page,
@@ -1740,23 +1756,22 @@ async function checkStandby(page, shots, stage) {
     assertPreviewFits(
       page,
       standby,
-      { width: 320, ...startGaps(page) },
+      { width: CARD_WIDTH, ...startGaps(page) },
       `${stage}, ${what}`,
     );
   await starts("opened");
   await assertStandbyFits(standby, stage);
   check(await uncovered(screenButton(page)), `${stage}: Screen is covered`);
-  await assertCompactSwitch(standby, stage);
   await axe(page, stage);
   await screenshot(page, shots, "screen-standby");
   const frame = await standby.small.elementHandle();
 
   for (const { x, y } of [
     await emptySpot(standby, stage),
-    await middleOf(standby.label, `${stage}: the line under Preview`),
+    await middleOf(standby.label, `${stage}: the line over Open`),
   ]) {
     await page.mouse.click(x, y);
-    await starts("pressed beside Preview");
+    await starts("pressed beside Open");
   }
   const { width, height } = page.viewportSize() ?? DESKTOP;
   // Anywhere inside, and Screen stays in reach wherever it is not covered.
@@ -1771,9 +1786,9 @@ async function checkStandby(page, shots, stage) {
     return { box, place };
   };
   await inside(
-    "dragged by the line under Preview",
+    "dragged by the line over Open",
     { x: width * 0.2, y: height * 0.6 },
-    await middleOf(standby.label, `${stage}: the line under Preview`),
+    await middleOf(standby.label, `${stage}: the line over Open`),
   );
   const { place } = await inside(
     "dragged by the empty picture",
@@ -1804,10 +1819,10 @@ async function checkStandby(page, shots, stage) {
     `${stage}: Screen beside it is covered`,
   );
   await page.keyboard.press("ArrowRight");
-  await rests(320, "ArrowRight", "top-right");
+  await rests(CARD_WIDTH, "ArrowRight", "top-right");
   await countIs(`${stage}: Screen under it`, screenButton(page), 0);
   await page.keyboard.press("ArrowLeft");
-  await rests(320, "ArrowLeft");
+  await rests(CARD_WIDTH, "ArrowLeft");
   check(
     await focused(standby.surface),
     `${stage}: the arrow keys lost the focus`,
@@ -1816,7 +1831,7 @@ async function checkStandby(page, shots, stage) {
   // Docked left, its free edge is the right one.
   await standby.resize.focus();
   await page.keyboard.press("ArrowRight");
-  await rests(336, "ArrowRight on its edge");
+  await rests(CARD_WIDTH + 16, "ArrowRight on its edge");
   const { min, max } = await previewBounds(standby, stage);
   await page.keyboard.press("End");
   await rests(max, "End");
@@ -1834,11 +1849,9 @@ async function checkStandby(page, shots, stage) {
   await page.mouse.up();
   await rests(min + 80, "a cancelled resize");
 
-  const choose = (name) =>
-    standby.sources.getByRole("button", { name, exact: true }).click();
-  await choose("Browser");
-  await visible(standby.small.getByRole("status"));
-  await countIs(`${stage}: Preview without a browser`, standby.preview, 0);
+  await pressOption(page, "Browser");
+  await gone(standby.preview);
+  await countIs(`${stage}: Open without a browser`, standby.preview, 0);
   await assertViewOnly(standby.small, `${stage} without a browser`);
   await standby.surface.focus();
   for (const [key, corner] of [
@@ -1857,7 +1870,7 @@ async function checkStandby(page, shots, stage) {
       `${stage}: it changed its width without a browser`,
     );
   }
-  await choose("Computer");
+  await pressOption(page, "Computer");
   await visible(standby.preview);
   await rests(min + 80, "back on Computer");
   await assertViewOnly(standby.small, stage);
@@ -1879,10 +1892,10 @@ async function checkStandby(page, shots, stage) {
  * a tooltip, the browser's own (a `title` on it or around it) included.
  */
 async function assertPlainPicture(page, viewer, stage) {
-  await viewer.expand.hover();
+  await viewer.surface.hover();
   await sleep(1_000);
   check(
-    await viewer.expand.evaluate(
+    await viewer.surface.evaluate(
       (element) =>
         element.closest("[title]") === null &&
         element.querySelector("svg, [title]") === null,
@@ -1894,43 +1907,6 @@ async function assertPlainPicture(page, viewer, stage) {
     page.getByRole("tooltip"),
     0,
   );
-}
-
-/**
- * The switch under the small picture is compact and centered there, yet each
- * choice takes a press over the full 32px height of a control, past what is
- * drawn.
- */
-async function assertCompactSwitch(viewer, stage) {
-  const group = await boxOf(viewer.sources, `${stage}: the switch`);
-  check(
-    group.width <= 140 && group.height <= 30,
-    `${stage}: the switch is ${String(group.width)}x${String(group.height)}px`,
-  );
-  const picture = await boxOf(viewer.surface, `${stage}: the picture`);
-  const off = group.x + group.width / 2 - picture.x - picture.width / 2;
-  check(
-    Math.abs(off) <= 1,
-    `${stage}: the switch is ${String(off)}px off the middle of the picture`,
-  );
-  for (const name of ["Computer", "Browser"]) {
-    const choice = viewer.sources.getByRole("button", { name, exact: true });
-    check(
-      await choice.evaluate((element) => {
-        const { left, top, bottom, width, height } =
-          element.getBoundingClientRect();
-        return (
-          height > 31.5 &&
-          [top + 1, bottom - 1].every((y) =>
-            element.contains(
-              globalThis.document.elementFromPoint(left + width / 2, y),
-            ),
-          )
-        );
-      }),
-      `${stage}: ${name} is hard to press`,
-    );
-  }
 }
 
 /** Presses the resize control and moves the mouse by `dx`, still held. */
@@ -2005,12 +1981,11 @@ async function checkPreviewResize(page, viewer, initial, stage) {
   await viewer.expand.click();
   await visible(viewer.large);
   await countIs(`${stage}: resizing the large viewer`, viewer.resize, 0);
-  await viewer.minimize.click();
-  await visible(viewer.small);
+  await minimize(page, viewer);
   await rests(min + 80, "minimized");
 
   // On the other side its free edge, and so the direction, is the other one.
-  await viewer.expand.focus();
+  await viewer.surface.focus();
   await page.keyboard.press("ArrowLeft");
   await rests(min + 80, "at the left", "top-left");
   await viewer.resize.focus();
@@ -2019,7 +1994,7 @@ async function checkPreviewResize(page, viewer, initial, stage) {
   await pullPreview(page, viewer, 40, stage);
   await page.mouse.up();
   await rests(min + 136, "dragged at the left", "top-left");
-  await viewer.expand.focus();
+  await viewer.surface.focus();
   await page.keyboard.press("ArrowRight");
   await rests(min + 136, "back at the right");
   await viewer.resize.dblclick();
@@ -2105,7 +2080,6 @@ async function checkPhonePreview(page, viewer, stage) {
     { width: min, left, top: down },
     inside,
   );
-  await assertCompactSwitch(viewer, inside);
   await viewer.resize.press("ArrowRight");
   await assertPreviewFits(
     page,
@@ -2125,14 +2099,14 @@ async function checkPhonePreview(page, viewer, stage) {
 }
 
 /**
- * The idle window on a phone, opened with the focus on Preview: as wide and
+ * The idle window on a phone, opened with the focus on Open: as wide and
  * as clear of the chat's header as the viewer will be, moved over the header
  * and off it again by a finger, and down to the lower edge of the screen,
  * resized, and within the screen also on its side. Leaves it as it was and
  * returns its box.
  */
 async function checkPhoneStandby(page, standby, stage) {
-  await until(`${stage}: focus on Preview`, () => focused(standby.preview));
+  await until(`${stage}: focus on Open`, () => focused(standby.preview));
   const portrait = page.viewportSize() ?? NARROW;
   const full = portrait.width - 24;
   const toChats = page.getByRole("button", {
@@ -2236,7 +2210,7 @@ async function checkPhoneTop(page, viewer, stage) {
   await rests("dragged to the middle", { top: middle.y });
   await assertZoomKeepsPlace(page, viewer, `${stage}, in the middle`);
 
-  await viewer.expand.focus();
+  await viewer.surface.focus();
   await page.keyboard.press("ArrowUp");
   await rests("ArrowUp", { top: EDGE_GAP });
   await page.keyboard.press("ArrowDown");
@@ -2247,7 +2221,7 @@ async function checkPhoneTop(page, viewer, stage) {
   );
   await page.keyboard.press("ArrowUp");
   await rests("ArrowUp from below", { top: EDGE_GAP });
-  check(await focused(viewer.expand), `${stage}: the arrow keys lost focus`);
+  check(await focused(viewer.surface), `${stage}: the arrow keys lost focus`);
   await nudgePreview(page, viewer, below.y - EDGE_GAP, stage);
   await rests("left below the header", { top: below.y });
 }
@@ -2365,7 +2339,7 @@ async function checkFreePlace(page, viewer, initial, rest, shots, stage) {
   await lies(`${bottom}, reset`);
 
   // An arrow key takes it to the edge on that side and keeps the rest.
-  await viewer.expand.focus();
+  await viewer.surface.focus();
   for (const [key, gaps] of [
     ["ArrowUp", { left: low.x, top: EDGE_GAP }],
     ["ArrowRight", cornerGaps(page, "top-right")],
@@ -2374,21 +2348,21 @@ async function checkFreePlace(page, viewer, initial, rest, shots, stage) {
   ]) {
     await page.keyboard.press(key);
     await assertRests(page, viewer, gaps, `${stage}, ${key}`);
-    check(await focused(viewer.expand), `${stage}: ${key} lost the focus`);
+    check(await focused(viewer.surface), `${stage}: ${key} lost the focus`);
   }
 }
 
 /**
  * The live screen of the node beside the wide chat, through the engine and
  * node to the mock VNC server: Screen floats an idle window, moved and
- * resized before Preview connects it in place. The small view-only
+ * resized before Open connects it in place. The small view-only
  * picture, back at the very top right, moves nothing in the chat and leaves
  * its message field usable; it starts pinned, which Screen and Pin screen
  * both switch, and can be dragged anywhere, moved with the arrow keys, and
  * resized. A press on the picture, by key or click, shows the same session
- * large. Only that offers Take over; Escape then belongs to the node, and
- * Shift+Escape, Exit takeover, or Minimize screen ends the input.
- * Stop preview goes back to the idle window in place, whose Preview connects
+ * large, beside the chat. Only that offers Take over; Escape then belongs to
+ * the node, and Shift+Escape or Exit takeover ends the input.
+ * Stop preview goes back to the idle window in place, whose Open connects
  * again, and Close screen closes it, with focus back on Screen. Both sizes
  * pass axe, neither has an option to turn on, and nothing of the preview
  * shows in the chat.
@@ -2402,8 +2376,8 @@ async function checkScreen(page, rfb, shots) {
     standby,
     width: chosen,
     spot,
-  } = await withoutConnecting(page, rfb, `${stage} before Preview`, () =>
-    checkStandby(page, shots, `${stage} before Preview`),
+  } = await withoutConnecting(page, rfb, `${stage} before Open`, () =>
+    checkStandby(page, shots, `${stage} before Open`),
   );
   const viewer = await connectPreview(page, standby, stage);
   await visible(viewer.live);
@@ -2423,10 +2397,9 @@ async function checkScreen(page, rfb, shots) {
   const box = await assertPreviewFits(
     page,
     viewer,
-    { width: 320, ...cornerGaps(page, "top-right") },
+    { width: CARD_WIDTH, ...cornerGaps(page, "top-right") },
     stage,
   );
-  await assertCompactSwitch(viewer, stage);
   // It lies over Screen, which shows no sliver beside it and takes no focus.
   await countIs(`${stage}: Screen under it`, screenButton(page), 0);
   await assertFieldStays(page, rest, stage);
@@ -2456,7 +2429,7 @@ async function checkScreen(page, rfb, shots) {
   );
 
   const pinned = async (on) =>
-    (await viewer.pin.getAttribute("aria-pressed")) === String(on) &&
+    (await pinnedInMenu(page)) === on &&
     (await screenButton(page).getAttribute("aria-pressed")) === String(on);
   check(await pinned(true), `${stage}: a preview does not start pinned`);
   await screenButton(page).click();
@@ -2466,13 +2439,13 @@ async function checkScreen(page, rfb, shots) {
     `${stage}: unpinning it from Screen closed it`,
   );
   // Left pinned: unpinned, it would close by itself during what follows.
-  await viewer.pin.click();
+  await pressOption(page, "Pin screen");
   await until(`${stage}: pinned`, () => pinned(true));
 
   await checkFreePlace(page, viewer, box.width, rest, shots, stage);
   await checkPreviewResize(page, viewer, box.width, `${stage} resized`);
 
-  await viewer.expand.focus();
+  await viewer.surface.focus();
   await page.keyboard.press("Enter");
   await visible(viewer.large);
   await until(`${stage}: focus on the large viewer`, () =>
@@ -2491,8 +2464,8 @@ async function checkScreen(page, rfb, shots) {
   await axe(page, `${stage} (large)`);
   await page.keyboard.press("Escape");
   await visible(viewer.small);
-  await until(`${stage}: focus on Expand screen after Escape`, () =>
-    focused(viewer.expand),
+  await until(`${stage}: focus on the picture after Escape`, () =>
+    focused(viewer.surface),
   );
   await assertViewOnly(viewer.small, `${stage}, made small again`);
   await assertInputEnded(page, viewer, stats, "Escape", stage);
@@ -2550,19 +2523,15 @@ async function checkScreen(page, rfb, shots) {
     focused(viewer.takeOver),
   );
   await assertInputEnded(page, viewer, stats, "Exit takeover", stage);
-  // Made small while in control, it gives that up and keeps the pin.
-  await viewer.takeOver.click();
-  await visible(viewer.exitTakeover);
-  await viewer.minimize.click();
-  await visible(viewer.small);
-  await until(`${stage}: focus on Expand screen after Minimize`, () =>
-    focused(viewer.expand),
+  await minimize(page, viewer);
+  await until(`${stage}: focus on the picture after Minimize`, () =>
+    focused(viewer.surface),
   );
   await assertCorner(page, viewer, "top-right", `${stage}, minimized`);
-  await assertViewOnly(viewer.small, `${stage}, minimized in control`);
+  await assertViewOnly(viewer.small, `${stage}, minimized after a takeover`);
   await assertInputEnded(page, viewer, stats, "Minimize screen", stage);
   check(
-    (await viewer.pin.getAttribute("aria-pressed")) === "true",
+    await pinnedInMenu(page),
     `${stage}: taking over or minimizing unpinned it`,
   );
   check(
@@ -2589,7 +2558,7 @@ async function checkScreen(page, rfb, shots) {
   await assertPicture(picture, `${stage}, previewed again`);
   check(
     stats.connections === opened + 2,
-    `${stage}: Preview after Stop preview did not open one session`,
+    `${stage}: Open after Stop preview did not open one session`,
   );
   await viewer.close.click();
   await assertScreenClosed(page, rfb, stage);
@@ -2600,7 +2569,7 @@ async function checkScreen(page, rfb, shots) {
     (await screenButton(page).getAttribute("aria-expanded")) === "false" &&
       (await screenButton(page).getAttribute("aria-pressed")) === "false" &&
       (await page
-        .getByRole("dialog", { name: "Screen", exact: true })
+        .getByRole("group", { name: "Screen", exact: true })
         .count()) === 0,
     `${stage}: Close screen left Screen open or pinned`,
   );
@@ -2660,11 +2629,10 @@ async function checkBusyScreen(page, secondPage, rfb) {
  * chat's row opens it by keyboard with focus on Back to chats; the header holds
  * Screen beside Back to chats, both in view on one row, and no AI switch.
  * Screen floats its idle window over the chat, which stays shown, and Close
- * screen returns the focus. Moved up over the header before Preview, it
+ * screen returns the focus. Moved up over the header before Open, it
  * stays there with a live picture of the node, nearly as
  * wide as the phone, which can be made smaller;
- * a tap on the picture fills the phone with it, and Minimize screen puts it
- * back; it can be moved up over the header, off it again, and down to the
+ * Expand screen fills the phone with it, and Chat puts it back; it can be moved up over the header, off it again, and down to the
  * lower edge.
  * Back to chats closes the viewer and its connection and returns focus to
  * the row; the chat opened again has its draft and no viewer. With `audit`,
@@ -2720,7 +2688,7 @@ async function checkScreenNav(
   const draft = `e2e draft ${stage}`;
   await field.fill(draft);
 
-  const idle = `${stage} before Preview`;
+  const idle = `${stage} before Open`;
   const standby = screenStandby(page);
   const below = await withoutConnecting(page, rfb, idle, async () => {
     await openScreen(page, idle);
@@ -2776,16 +2744,14 @@ async function checkScreenNav(
   );
   await assertNoOptions(viewer.large, `${stage}: the large viewer`);
   await inView(page, `${stage} large viewer`, {
-    "Minimize screen": viewer.minimize,
+    Chat: viewer.toChat,
     "Take over": viewer.takeOver,
-    "Stop preview": viewer.stop,
-    "Close screen": viewer.close,
+    "the status": screenOptions(page),
   });
   await looked("large viewer", "-large");
-  await viewer.minimize.click();
-  await visible(viewer.small);
-  await until(`${stage}: focus on Expand screen after Minimize`, () =>
-    focused(viewer.expand),
+  await minimize(page, viewer);
+  await until(`${stage}: focus on the picture after Minimize`, () =>
+    focused(viewer.surface),
   );
   await checkPhoneTop(page, viewer, `${stage} small viewer`);
 
@@ -7833,10 +7799,7 @@ async function demo(work) {
   // used, and, moved off its button, closes with Escape there.
   const idle = await openScreen(page, "the approved node");
   await visible(idle.preview, NODE_TIMEOUT_MS);
-  check(
-    await idle.preview.isEnabled(),
-    "Preview of the online node is disabled",
-  );
+  check(await idle.preview.isEnabled(), "Open for the online node is disabled");
   check(
     (await idle.small
       .getByRole("button", { name: /add node|approve|scopes|withdraw|revoke/i })
@@ -8164,7 +8127,7 @@ async function demo(work) {
   log("long output scrolls inside the chat; the app stays in place");
 
   // Neither typed commands nor an AI without Computer Use show a screen.
-  await assertScreenClosed(page, rfb, "before Preview");
+  await assertScreenClosed(page, rfb, "before Open");
   await checkScreen(page, rfb, shots);
   await assertKeyStored(page, "after the screen viewer");
   log("viewer showed the mock screen; input only after takeover, large");

@@ -1,17 +1,6 @@
-import {
-  ArrowLeft,
-  ArrowRight,
-  Hand,
-  Keyboard,
-  LogOut,
-  Plus,
-  RotateCw,
-  X,
-} from "lucide-react";
+import { ArrowLeft, ArrowRight, Keyboard, Plus, RotateCw } from "lucide-react";
 import {
   type PointerEvent as ReactPointerEvent,
-  type RefObject,
-  type SubmitEvent,
   useEffect,
   useEffectEvent,
   useId,
@@ -20,15 +9,22 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { apple, Button, cn, Input, Textarea } from "../../ui";
+import { particle, t } from "../../i18n";
+import { apple, Button, cn, Textarea } from "../../ui";
 import { useLocalAction } from "../chat/manageLocal";
 import type { Bot } from "../connection";
-import { MonitorFrame } from "../screen/Monitor";
-import { ViewerContent, type ViewerProps } from "../screen/ViewerFrame";
+import { MonitorFrame, ViewerNotice } from "../screen/Monitor";
+import {
+  useViewerLayout,
+  ViewerContent,
+  type ViewerProps,
+  type ViewerStatus,
+} from "../screen/ViewerFrame";
+import { AddressField } from "./AddressField";
 import { BlankStart } from "./BlankStart";
+import { ControlButton } from "./ControlButton";
 import {
   type BrowserAction,
-  MAX_ADDRESS,
   nextZoom,
   pageKey,
   pagePoint,
@@ -39,13 +35,21 @@ import {
   zoomKey,
   type ZoomStep,
 } from "./input";
+import { painter } from "./painter";
 import {
-  type BrowserPage,
   type BrowserSession,
   type BrowserState,
+  type BrowserTab,
   CONNECTING,
+  LOST,
   openBrowser,
+  picturedTab,
 } from "./session";
+import { TabCards } from "./TabCards";
+import { BLANK_URL, tabName } from "./tabs";
+import { type TabActions, TabStrip } from "./TabStrip";
+import { Tool } from "./Tool";
+import { usePictureZoom } from "./usePictureZoom";
 
 /** How far a press may wander and still be a click, in CSS pixels. */
 const CLICK_SLOP = 8;
@@ -53,13 +57,6 @@ const CLICK_SLOP = 8;
 const WHEEL_LINE = 16;
 /** How long the zoom just chosen is shown. */
 const ZOOM_SHOWN_MS = 1500;
-
-/** The address of an empty tab, and of a popup its opener writes into. */
-const BLANK_URL = "about:blank";
-/** Rows of a picture read back at a time to look for anything on it. */
-const STRIP = 128;
-/** One pixel of opaque white, as `getImageData` gives it. */
-const WHITE = 0xffffffff;
 
 /** Edits of the hidden field that stand for a key, by `inputType`. */
 const EDIT_KEYS: Readonly<Record<string, string>> = {
@@ -84,132 +81,72 @@ interface Press {
   moved: boolean;
 }
 
-/** Draws `picture` at its own size, one canvas pixel per page pixel. */
-async function drawPicture(canvas: HTMLCanvasElement | null, picture: Blob) {
-  const bitmap = await createImageBitmap(picture);
-  try {
-    const context = canvas?.getContext("2d");
-    if (canvas === null || context === null || context === undefined) {
-      throw new Error("no canvas");
-    }
-    if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-    }
-    context.drawImage(bitmap, 0, 0);
-  } finally {
-    bitmap.close();
-  }
-}
-
-/** Whether nothing at all is on `canvas`, which holds the picture drawn. */
-function isWhite(canvas: HTMLCanvasElement): boolean {
-  const context = canvas.getContext("2d");
-  if (context === null) {
-    return false;
-  }
-  const { width, height } = canvas;
-  for (let top = 0; top < height; top += STRIP) {
-    const rows = Math.min(STRIP, height - top);
-    const { data } = context.getImageData(0, top, width, rows);
-    if (!new Uint32Array(data.buffer).every((pixel) => pixel === WHITE)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 /**
- * Draws the pictures of one connection on the canvas of `target` and tells
- * `onBlank` for each whether it is an empty tab: `about:blank` with nothing on
- * it. The pixels are read back only for that address, and only when the
- * picture is not byte for byte the last one looked at. A null picture means
- * that the one drawn is now of the page given.
+ * What the view of `bot`'s browser does. `worker` is the bot that acts there
+ * now, if one does, and `elsewhere` that the picture is of another tab than
+ * the one it acts in.
  */
-function painter(
-  target: RefObject<HTMLCanvasElement | null>,
-  onBlank: (blank: boolean) => void,
-) {
-  let seen: { readonly bytes: Uint8Array; readonly blank: boolean } | null =
-    null;
-  let covered = false;
-  return async (picture: Blob | null, { url }: BrowserPage) => {
-    // Before it is drawn, so that an empty page never shows in between.
-    const empty = url === BLANK_URL;
-    const bytes =
-      empty && picture !== null
-        ? new Uint8Array(await picture.arrayBuffer())
-        : null;
-    const canvas = target.current;
-    if (picture !== null) {
-      await drawPicture(canvas, picture);
-    }
-    if (!empty || canvas === null) {
-      covered = false;
-      onBlank(false);
-      return;
-    }
-    let blank: boolean;
-    if (bytes === null) {
-      blank = isWhite(canvas);
-    } else {
-      if (
-        seen?.bytes.length !== bytes.length ||
-        !seen.bytes.every((byte, index) => byte === bytes[index])
-      ) {
-        seen = { bytes, blank: isWhite(canvas) };
-      }
-      ({ blank } = seen);
-    }
-    if (blank && !covered) {
-      // Within the task that drew it, or the white picture may be painted
-      // before the start screen covers it.
-      flushSync(() => {
-        onBlank(true);
-      });
-    } else {
-      onBlank(blank);
-    }
-    covered = blank;
-  };
-}
-
-function frameStatus({ phase, page }: BrowserState) {
-  switch (phase) {
-    case "connecting":
-      return { label: "Connecting", tone: "pending" } as const;
-    case "live":
-      return page === null
-        ? ({ label: "Starting browser", tone: "pending" } as const)
-        : ({ label: "Live", tone: "live" } as const);
-    case "failed":
-      return { label: "Disconnected", tone: "failed" } as const;
+function viewStatus(
+  { phase, page, control, settling }: BrowserState,
+  bot: Bot,
+  worker: Bot | null,
+  elsewhere: boolean,
+): ViewerStatus {
+  if (phase === "failed") {
+    return { label: t("screen.disconnected"), tone: "failed" };
   }
-}
-
-function controlLabel({ control, settling }: BrowserState): string {
+  if (phase === "connecting") {
+    return { label: t("screen.connecting"), tone: "pending" };
+  }
   switch (control) {
-    case "none":
-      return "View only";
     case "taking":
-      return "Waiting for the bot";
+      return {
+        label: t("browser.status.taking", {
+          who: particle(bot.name, "을", "를"),
+        }),
+        tone: "pending",
+      };
     case "held":
-      return settling ? "Waiting for the page" : "You have control";
+      return {
+        label: settling
+          ? t("browser.status.settling")
+          : t("browser.status.control", {
+              who: particle(bot.name, "은", "는"),
+            }),
+        tone: "control",
+      };
     case "returning":
-      return "Returning control";
+      return { label: t("browser.status.returning"), tone: "pending" };
+    case "none":
+      break;
   }
+  if (page === null) {
+    return { label: t("browser.status.starting"), tone: "pending" };
+  }
+  if (worker === null) {
+    return { label: t("screen.viewOnly"), tone: "idle" };
+  }
+  const who = particle(worker.name, "이", "가");
+  return {
+    label: elsewhere
+      ? t("browser.status.elsewhere", { who })
+      : t("screen.working", { who }),
+    tone: "working",
+  };
 }
 
 /**
  * One connection to the browser of `bot`, the default one or, with a
  * `nodeId`, the one on that node, shown in the shell of the Screen panel.
  * It is view only until the user takes control in the large view; the bot
- * cannot use the browser meanwhile. Leaving the large view gives control
- * back, or takes back the request for it. Unmounting ends the connection. A
- * lost one is not resumed by itself. The parent remounts it (through `key`)
- * for a new session, bot, or browser, and takes it away once the engine ended
- * it because nobody used the browser (`onIdle`). `onUse` hears of all that the
- * engine counts as use: opening it, control, and input.
+ * cannot use the browser meanwhile. Without control the user can look at other
+ * tabs, which leaves the bot in its own. Leaving the large view gives control
+ * back, or takes back the request for it, and follows the bot again.
+ * Unmounting ends the connection. A lost one is not resumed by itself. The
+ * parent remounts it (through `key`) for a new session, bot, or browser, and
+ * takes it away once the engine ended it because nobody used the browser
+ * (`onIdle`). `onUse` hears of all that the engine counts as use: opening it,
+ * control, and input.
  *
  * An empty tab shows a start screen instead. Its page gets no input: there,
  * the address is what the user can enter something in.
@@ -221,6 +158,7 @@ export function BrowserViewer({
   deviceKey,
   expanded,
   onRetry,
+  worker,
   onIdle,
   onUse,
 }: ViewerProps & {
@@ -231,9 +169,11 @@ export function BrowserViewer({
   readonly onUse?: () => void;
 }) {
   const botId = bot.id;
+  const layout = useViewerLayout();
   const hintId = useId();
-  const errorId = useId();
   const canvas = useRef<HTMLCanvasElement>(null);
+  /** Around the canvas, for the zoom that only the user sees. */
+  const layer = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const address = useRef<HTMLInputElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -269,14 +209,26 @@ export function BrowserViewer({
    */
   const [keyed, setKeyed] = useState(false);
 
-  const { phase, control, page, settling, notice } = state;
+  const { phase, control, page, viewing, settling, notice } = state;
   // Control never follows into the small view, not even until the session,
   // which an effect below tells, has given it back.
   const held = expanded && control === "held";
   const wanted = held || (expanded && control === "taking");
   const failed = phase === "failed";
-  const activeTab = page?.tabs.find((tab) => tab.active);
-  const severalTabs = page !== null && page.tabs.length > 1;
+  const tabs = page?.tabs ?? [];
+  /** The tab in the picture, and the one that is to be in it. */
+  const drawnTab = page === null ? undefined : picturedTab(page);
+  const tab =
+    viewing === null
+      ? tabs.find(({ active }) => active)
+      : tabs.find(({ id }) => id === viewing);
+  // Until its picture comes, only the list of tabs says where it is.
+  const url = (tab === drawnTab ? page?.url : (tab?.url ?? page?.url)) ?? "";
+  const picture = usePictureZoom(
+    layer,
+    canvas,
+    `${layout}:${String(drawnTab?.id ?? drawnTab?.index)}`,
+  );
 
   // What was being entered ends with the control, however that ended.
   if (
@@ -316,6 +268,8 @@ export function BrowserViewer({
   useEffect(() => {
     if (!expanded) {
       session.current?.setControl(false);
+      // Small, there are no tabs to tell which one is shown.
+      session.current?.view(null);
     }
   }, [expanded]);
 
@@ -443,6 +397,17 @@ export function BrowserViewer({
     }
   };
 
+  const showTab = (next: BrowserTab) => {
+    if (held) {
+      act({ type: "tab", index: next.index });
+    } else {
+      session.current?.view(next.id);
+    }
+  };
+  const closeTab = ({ id }: BrowserTab) => {
+    act({ type: "close_tab", ...(id === null ? {} : { tab: id }) });
+  };
+
   // Only a press of the user's own takes control.
   useLocalAction("offer_takeover", () => {
     if (phase !== "live" || wanted) {
@@ -482,7 +447,19 @@ export function BrowserViewer({
       }
       return;
     }
-    const onPage = event.target === field.current;
+    const { target } = event;
+    if (
+      layout === "beside" &&
+      !event.shiftKey &&
+      !(
+        target instanceof Element &&
+        target.closest("[data-slot=viewer-window]") !== null
+      )
+    ) {
+      // It is meant for the chat, which stays in use beside it.
+      return;
+    }
+    const onPage = target === field.current;
     event.stopPropagation();
     if (event.shiftKey) {
       event.preventDefault();
@@ -560,7 +537,11 @@ export function BrowserViewer({
     };
   }, [held]);
 
+  /** Fingers can enlarge the picture; without control one alone moves it. */
+  const zooms = expanded && !failed && !blank;
+
   const onPointerUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    picture.up(event, zooms && !held);
     const started = press.current;
     if (started?.id !== event.pointerId) {
       return;
@@ -594,8 +575,7 @@ export function BrowserViewer({
     }
   };
 
-  const onSubmit = (event: SubmitEvent) => {
-    event.preventDefault();
+  const onSubmit = () => {
     if (draft === null) {
       // The engine may have cut a long address short, so it is not sent back.
       act({ type: "reload" });
@@ -612,367 +592,202 @@ export function BrowserViewer({
     }
   };
 
-  // Two floating groups, each only as large as it needs: the tabs, and the
-  // address in the room they leave, up to a readable width. On a phone they
-  // lie plain in the window's own bar, in two rows on an upright one. Without
-  // control only the address and the number of tabs are left of them there,
-  // and of an empty tab, which the start screen names, not the address either.
-  const toolbar = (
-    <div
-      className="
-        flex min-w-0 flex-col
-        sm:flex-row sm:flex-wrap sm:items-stretch sm:justify-center sm:gap-2
-      "
-    >
-      <div
-        className={cn(
-          `
-            flex min-w-0 items-center gap-1 bg-surface-raised shadow-md
-            sm:max-w-1/3 sm:p-1
-            pointer-coarse:gap-0
-            phone-stage:bg-transparent phone-stage:p-0 phone-stage:shadow-none
-            desktop-stage:rounded-xl
-          `,
-          !held && "phone-stage:hidden",
-        )}
-      >
-        <div
-          role="group"
-          aria-label="Browser tabs"
-          className="
-            flex min-w-0 gap-1 overflow-x-auto p-1
-            max-sm:flex-1
-          "
-        >
-          {page?.tabs.map((tab) => (
-            <Button
-              key={tab.index}
-              variant="ghost"
-              size="sm"
-              aria-pressed={tab.active}
-              disabled={!held}
-              title={tab.title}
-              className="
-                max-sm:grow
-                phone-stage:aria-pressed:bg-secondary
-                phone-stage:aria-pressed:text-secondary-foreground
-                phone-stage:aria-pressed:hover:bg-accent
-                phone-stage:aria-pressed:hover:text-accent-foreground
-                phone-stage:aria-pressed:active:bg-accent
-                phone-stage:aria-pressed:active:text-accent-foreground
-              "
-              onClick={() => {
-                if (!tab.active) {
-                  act({ type: "tab", index: tab.index });
-                }
-              }}
-            >
-              <span className="max-w-24 truncate">
-                {tab.title === "" ? `Tab ${String(tab.index + 1)}` : tab.title}
-              </span>
-            </Button>
-          ))}
-        </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Close tab"
-          title="Close tab"
-          disabled={!held || !severalTabs}
-          className={cn(!severalTabs && "phone-stage:hidden")}
-          onClick={() => {
-            act({ type: "close_tab" });
-          }}
-        >
-          <X aria-hidden="true" className="size-4" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="New tab"
-          title="New tab"
-          aria-pressed={forNewTab}
-          disabled={!held}
-          onClick={() => {
-            if (forNewTab) {
-              stopEntering();
-            } else {
-              setForNewTab(true);
-              setDraft("");
-              setRefused(false);
-              address.current?.focus();
-            }
-          }}
-        >
-          <Plus aria-hidden="true" className="size-4" />
-        </Button>
-      </div>
+  const enterNewTab = () => {
+    setForNewTab(true);
+    setDraft("");
+    setRefused(false);
+  };
 
-      <div
-        className="
-          flex w-full min-w-0 items-center gap-1 bg-surface-raised shadow-md
-          sm:flex-1 sm:p-1
-          lg:w-1/2 lg:flex-none
-          xl:w-1/3
-          phone-stage:bg-transparent phone-stage:p-0 phone-stage:shadow-none
-          desktop-stage:rounded-xl
-        "
-      >
-        <div
-          role="group"
-          aria-label="Page navigation"
-          className={cn(
-            `
-              flex shrink-0 gap-1
-              pointer-coarse:gap-0
-            `,
-            !held && "phone-stage:hidden",
-          )}
-        >
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Back"
-            title="Back"
-            disabled={!held}
-            className="pointer-coarse:max-sm:w-10"
-            onClick={() => {
-              act({ type: "back" });
-            }}
-          >
-            <ArrowLeft aria-hidden="true" className="size-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Forward"
-            title="Forward"
-            disabled={!held}
-            className="pointer-coarse:max-sm:w-10"
-            onClick={() => {
-              act({ type: "forward" });
-            }}
-          >
-            <ArrowRight aria-hidden="true" className="size-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Reload"
-            title="Reload"
-            disabled={!held}
-            className="pointer-coarse:max-sm:w-10"
-            onClick={() => {
-              act({ type: "reload" });
-            }}
-          >
-            <RotateCw aria-hidden="true" className="size-4" />
-          </Button>
-        </div>
-        <form
-          noValidate
-          className={cn(
-            "flex min-w-0 flex-1 items-center gap-1",
-            blank && !held && "phone-stage:hidden",
-          )}
-          onSubmit={onSubmit}
-        >
-          <Input
-            ref={address}
-            inputMode="url"
-            enterKeyHint="go"
-            autoComplete="off"
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            maxLength={MAX_ADDRESS}
-            aria-label={forNewTab ? "Address for a new tab" : "Address"}
-            aria-invalid={refused}
-            aria-describedby={refused ? errorId : undefined}
-            placeholder={
-              forNewTab
-                ? "Address for a new tab"
-                : !blank
-                  ? undefined
-                  : held
-                    ? "Enter an address"
-                    : "New tab"
-            }
-            readOnly={!held}
-            className={cn(
-              "text-ellipsis",
-              !held && "phone-stage:bg-transparent phone-stage:px-2",
-            )}
-            value={draft ?? (blank ? "" : (page?.url ?? ""))}
-            onFocus={(event) => {
-              event.currentTarget.select();
-            }}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              setRefused(false);
-            }}
-          />
-          {/* Without an address entered it only reloads, which has a button
-              of its own beside it. */}
-          <Button
-            type="submit"
-            variant="secondary"
-            size="sm"
-            disabled={!held}
-            className={cn(draft === null && "phone-stage:hidden")}
-          >
-            Go
-          </Button>
-        </form>
-        {!held && severalTabs ? (
-          <p
-            className="
-              hidden shrink-0 px-2 text-xs text-muted-foreground
-              phone-stage:block
-            "
-          >
-            {page.tabs.length} tabs
-          </p>
-        ) : null}
-      </div>
-      {refused ? (
-        <div
-          className="
-            flex max-w-full
-            sm:basis-full sm:justify-center
-          "
-        >
-          <p
-            id={errorId}
-            role="alert"
-            className="
-              bg-surface-raised px-3 py-2 text-xs text-destructive shadow-md
-              phone-stage:bg-transparent phone-stage:px-2 phone-stage:py-1
-              phone-stage:shadow-none
-              desktop-stage:rounded-lg
-            "
-          >
-            Enter an http or https address without a login in it.
-          </p>
-        </div>
-      ) : null}
-    </div>
-  );
-
-  const noticeText =
-    notice === null ? null : (
-      <p role="alert" className="text-xs text-warning">
-        {notice}
-      </p>
-    );
-  const ControlIcon = wanted ? LogOut : Hand;
-  // "View only" says no more than the button to take control does.
-  const quiet = control === "none" && notice === null;
-
-  // There, what is said lies above the row of the source and the control,
-  // with the keyboard's button beside it.
-  const footer = (
+  const live = phase === "live";
+  /** The tab in view has no page, which the start screen says. */
+  const empty = url === BLANK_URL && (blank || tab !== drawnTab);
+  const reason = held ? null : t("browser.needsControl");
+  const tabActions: TabActions = {
+    tabs,
+    pictured: tab,
+    bot,
+    held,
+    canShow: held || (live && page?.named === true),
+    reason,
+    onShow: showTab,
+    onClose: closeTab,
+  };
+  const phone = layout === "phone";
+  const history = (
     <>
-      {failed ? (
-        <p
-          role="alert"
-          className={cn(
-            "min-w-0 text-xs text-destructive",
-            expanded && "max-sm:order-first max-sm:basis-full",
-          )}
-        >
-          {state.reason}
-        </p>
-      ) : (
-        <div
-          className={cn(
-            "flex min-w-0 flex-auto flex-col text-xs",
-            quiet
-              ? "sr-only"
-              : `
-                max-sm:order-first max-sm:basis-3/4
-                sm:phone-stage:flex-1
-              `,
-          )}
-        >
-          {phase === "live" ? (
-            <p
-              aria-live="polite"
-              className={cn(
-                held ? "font-medium text-warning" : "text-muted-foreground",
-              )}
-            >
-              {controlLabel(state)}
-            </p>
-          ) : null}
-          <p
-            id={hintId}
-            hidden={!held}
-            className="
-              text-muted-foreground
-              phone-stage:hidden
-            "
-          >
-            Shift+Esc returns control.
-          </p>
-          {noticeText}
-        </div>
-      )}
-      {held ? (
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Open keyboard"
-          title="Open keyboard"
-          className="max-sm:order-first"
-          onClick={focusEntry}
-        >
-          <Keyboard aria-hidden="true" className="size-4" />
-        </Button>
-      ) : null}
-      {failed ? (
-        <Button
-          ref={toggle}
-          variant="secondary"
-          size="sm"
-          className="ml-auto"
-          onClick={onRetry}
-        >
-          <RotateCw aria-hidden="true" className="size-4" />
-          Reconnect
-        </Button>
-      ) : (
-        <Button
-          ref={toggle}
-          variant={wanted ? "default" : "secondary"}
-          size="sm"
-          className="ml-auto"
-          disabled={phase !== "live"}
-          onClick={toggleControl}
-        >
-          <ControlIcon aria-hidden="true" className="size-4" />
-          {held
-            ? "Return control"
-            : wanted
-              ? "Cancel takeover"
-              : "Take control"}
-        </Button>
-      )}
+      <Tool
+        icon={ArrowLeft}
+        label={t("browser.back")}
+        reason={reason}
+        disabled={!live || (tab === drawnTab && page?.back === false)}
+        strong={held}
+        large={phone}
+        onPress={() => {
+          act({ type: "back" });
+        }}
+      />
+      <Tool
+        icon={ArrowRight}
+        label={t("browser.forward")}
+        reason={reason}
+        disabled={!live || (tab === drawnTab && page?.forward === false)}
+        strong={held}
+        large={phone}
+        onPress={() => {
+          act({ type: "forward" });
+        }}
+      />
     </>
+  );
+  const addressField = (
+    <AddressField
+      field={address}
+      url={empty ? "" : url}
+      empty={empty}
+      held={held}
+      draft={draft}
+      forNewTab={forNewTab}
+      refused={refused}
+      onDraft={(next) => {
+        setDraft(next);
+        setRefused(false);
+      }}
+      onSubmit={onSubmit}
+    />
   );
 
   return (
     <ViewerContent
       title={title}
-      status={frameStatus(state)}
+      status={viewStatus(state, bot, worker, tab?.active === false)}
       interactive={held}
       onExit={giveBack}
-      toolbar={expanded ? toolbar : undefined}
-      footer={expanded || failed ? footer : (noticeText ?? undefined)}
+      control={
+        layout === "small" || failed ? undefined : (
+          <ControlButton
+            button={toggle}
+            state={held ? "held" : wanted ? "taking" : "none"}
+            who={bot.name}
+            hintId={hintId}
+            disabled={!live}
+            onPress={toggleControl}
+          />
+        )
+      }
+      {...(phone
+        ? {
+            address: addressField,
+            ...(held
+              ? {
+                  tools: (
+                    <div
+                      role="group"
+                      aria-label={t("browser.navigation")}
+                      className="flex shrink-0 gap-1"
+                    >
+                      {history}
+                      <Tool
+                        icon={Keyboard}
+                        label={t("browser.keyboard")}
+                        strong
+                        large
+                        onPress={focusEntry}
+                      />
+                    </div>
+                  ),
+                }
+              : {}),
+            ...(live && page !== null
+              ? {
+                  overview: {
+                    count: tabs.length,
+                    cards: (close) => (
+                      <TabCards
+                        {...tabActions}
+                        working={worker !== null}
+                        load={(id) =>
+                          session.current?.thumbnail(id) ??
+                          Promise.reject(new Error("There is no view."))
+                        }
+                        onDone={close}
+                      />
+                    ),
+                    newTab: (close) => (
+                      <Button
+                        variant="secondary"
+                        aria-disabled={reason !== null || undefined}
+                        title={reason ?? undefined}
+                        className="
+                          rounded-full
+                          aria-disabled:cursor-default
+                          aria-disabled:hover:bg-secondary
+                          aria-disabled:active:bg-secondary
+                        "
+                        onClick={() => {
+                          if (reason !== null) {
+                            return;
+                          }
+                          // Within the press, or a phone keeps its keyboard.
+                          flushSync(() => {
+                            close();
+                            enterNewTab();
+                          });
+                          address.current?.focus();
+                        }}
+                      >
+                        <Plus aria-hidden="true" className="size-4" />
+                        {t("browser.newTab")}
+                      </Button>
+                    ),
+                  },
+                }
+              : {}),
+          }
+        : layout === "small"
+          ? {}
+          : {
+              tabs:
+                page === null ? undefined : (
+                  <TabStrip
+                    {...tabActions}
+                    entering={forNewTab}
+                    onNew={() => {
+                      if (forNewTab) {
+                        stopEntering();
+                      } else {
+                        enterNewTab();
+                        address.current?.focus();
+                      }
+                    }}
+                  />
+                ),
+              navigation: (
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <div
+                    role="group"
+                    aria-label={t("browser.navigation")}
+                    className="flex shrink-0"
+                  >
+                    {history}
+                    <Tool
+                      icon={RotateCw}
+                      label={t("browser.reload")}
+                      reason={reason}
+                      disabled={!live}
+                      strong={held}
+                      onPress={() => {
+                        act({ type: "reload" });
+                      }}
+                    />
+                  </div>
+                  {addressField}
+                </div>
+              ),
+            })}
     >
       <MonitorFrame
         role="region"
-        aria-label="Browser page"
+        aria-label={t("browser.page")}
         aria-busy={!failed && (page === null || settling)}
         className={cn(
           "min-h-0 flex-1",
@@ -984,82 +799,138 @@ export function BrowserViewer({
             `,
         )}
       >
-        <canvas
-          ref={canvas}
-          role="img"
-          aria-label={
-            activeTab === undefined || activeTab.title === ""
-              ? "Picture of the page"
-              : `Picture of the page ${activeTab.title}`
-          }
-          className={cn(
-            "absolute inset-0 h-full w-full object-contain",
-            page === null && "invisible",
-            failed && "opacity-50",
-            held && "touch-none",
-            held && settling && "cursor-progress",
-          )}
-          onMouseDown={(event) => {
-            // Keeps the focus, and a phone's keyboard, in the hidden field.
-            if (held) {
-              event.preventDefault();
+        <div ref={layer} className="absolute inset-0 origin-top-left">
+          <canvas
+            ref={canvas}
+            role="img"
+            aria-label={
+              drawnTab === undefined
+                ? t("browser.picture")
+                : t("browser.pictureOf", { tab: tabName(drawnTab) })
             }
-          }}
-          onPointerDown={(event) => {
-            const secondary =
-              event.button === 2 ||
-              (event.button === 0 && event.ctrlKey && apple());
-            if (
-              !held ||
-              !event.isPrimary ||
-              (event.button !== 0 && !secondary)
-            ) {
-              return;
-            }
-            event.currentTarget.setPointerCapture(event.pointerId);
-            press.current = {
-              id: event.pointerId,
-              startX: event.clientX,
-              startY: event.clientY,
-              touch: event.pointerType === "touch",
-              secondary,
-              blank,
-              y: event.clientY,
-              moved: false,
-            };
-          }}
-          onPointerMove={(event) => {
-            const started = press.current;
-            if (started?.id !== event.pointerId) {
-              return;
-            }
-            started.moved ||=
-              Math.hypot(
-                event.clientX - started.startX,
-                event.clientY - started.startY,
-              ) > CLICK_SLOP;
-            if (started.moved && started.touch && !started.blank) {
-              scroll(started.y - event.clientY);
-              started.y = event.clientY;
-            }
-          }}
-          onPointerUp={onPointerUp}
-          onPointerCancel={() => {
-            press.current = null;
-          }}
-          onContextMenu={(event) => {
-            // Also of a long touch. The page may have a menu of its own.
-            if (held) {
-              event.preventDefault();
-            }
-          }}
-        />
-        {blank ? <BlankStart expanded={expanded} /> : null}
+            className={cn(
+              "absolute inset-0 h-full w-full object-contain object-top",
+              page === null && "invisible",
+              // Its white would shine through at the round corners, but it
+              // still takes the presses.
+              blank && "opacity-0",
+              expanded && "touch-none",
+              held && settling && "cursor-progress",
+            )}
+            onMouseDown={(event) => {
+              // Keeps the focus, and a phone's keyboard, in the hidden field.
+              if (held) {
+                event.preventDefault();
+              }
+            }}
+            onPointerDown={(event) => {
+              const touch = event.pointerType === "touch";
+              if (zooms && touch) {
+                event.currentTarget.setPointerCapture(event.pointerId);
+                if (picture.down(event)) {
+                  press.current = null;
+                  return;
+                }
+              }
+              const secondary =
+                event.button === 2 ||
+                (event.button === 0 && event.ctrlKey && apple());
+              if (
+                !held ||
+                !event.isPrimary ||
+                (event.button !== 0 && !secondary)
+              ) {
+                return;
+              }
+              event.currentTarget.setPointerCapture(event.pointerId);
+              press.current = {
+                id: event.pointerId,
+                startX: event.clientX,
+                startY: event.clientY,
+                touch,
+                secondary,
+                blank,
+                y: event.clientY,
+                moved: false,
+              };
+            }}
+            onPointerMove={(event) => {
+              picture.move(event, !held);
+              const started = press.current;
+              if (started?.id !== event.pointerId) {
+                return;
+              }
+              started.moved ||=
+                Math.hypot(
+                  event.clientX - started.startX,
+                  event.clientY - started.startY,
+                ) > CLICK_SLOP;
+              if (started.moved && started.touch && !started.blank) {
+                scroll(started.y - event.clientY);
+                started.y = event.clientY;
+              }
+            }}
+            onPointerUp={onPointerUp}
+            onPointerCancel={(event) => {
+              picture.cancel(event);
+              press.current = null;
+            }}
+            onContextMenu={(event) => {
+              // Also of a long touch. The page may have a menu of its own.
+              if (held) {
+                event.preventDefault();
+              }
+            }}
+          />
+        </div>
+        {failed ? (
+          <div role="alert">
+            <ViewerNotice
+              over
+              title={t("browser.lost")}
+              action={
+                <Button
+                  ref={toggle}
+                  size="sm"
+                  className="gap-2 rounded-full px-4 text-sm"
+                  onClick={onRetry}
+                >
+                  <RotateCw aria-hidden="true" className="size-4" />
+                  {t("screen.reconnect")}
+                </Button>
+              }
+            >
+              {state.reason === null || state.reason === LOST ? null : (
+                <p className="max-w-full text-xs text-muted-foreground">
+                  {t(state.reason)}
+                </p>
+              )}
+            </ViewerNotice>
+          </div>
+        ) : blank ? (
+          <BlankStart held={held} />
+        ) : null}
+        {notice === null ? null : (
+          <div
+            className="
+              pointer-events-none absolute inset-x-2 top-2 flex justify-center
+            "
+          >
+            <p
+              role="alert"
+              className="
+                rounded-lg bg-popover px-3 py-2 text-xs text-warning shadow-md
+              "
+            >
+              {t(notice)}
+            </p>
+          </div>
+        )}
         {/* Takes the keys and the input method's text for the page. */}
         <div inert={!held} className="sr-only bottom-0 left-0">
           <Textarea
             ref={field}
-            aria-label="Type on the page"
+            aria-label={t("browser.type")}
             aria-describedby={hintId}
             autoComplete="off"
             autoCapitalize="none"

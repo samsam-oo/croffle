@@ -91,6 +91,9 @@
 - Amended in part by: [0325](0325-browser-scripts-in-one-call.md) (proposed,
   2026-12-29), item 4: the action `script`, a program that asks the engine for
   the other actions and never runs in a page.
+- Amended in part by: [0367](0367-a-new-browser-view.md) (proposed,
+  2026-12-30), item 7: a viewer in control can close a tab other than the
+  active one.
 - Builds on: [0001](0001-product-scope-and-architecture.md) (nodes
   provide the browser and per-bot sessions),
   [0008](0008-screen-control-and-viewing.md) and

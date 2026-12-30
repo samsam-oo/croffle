@@ -7,13 +7,26 @@
 //! It answers without a picture when only the URL or the tabs changed, and
 //! after [`ANSWER`] in any case. An empty, unknown or outdated token gets the
 //! current picture at once. There is no queue: whoever is slow misses
-//! pictures, never the last one.
+//! pictures, never the last one. `back` and `forward` in the answer say
+//! whether the tab in the picture can go there, and are left out when that is
+//! not known.
 //!
-//! All calls for one bot share one [`Capture`], which the first starts and
-//! which ends [`LINGER`] after the last. It uses the loopback debugger
+//! With `"tab":"…"`, the `id` of a tab in the answer, it looks at that one,
+//! also while another is active, and `shown` in the answer is its `id`. That
+//! changes neither which tab is active nor what any page believes of itself.
+//! For a tab that is active or gone the call is one without `tab`.
+//!
+//! `{"type":"thumbnail","tab":"…"}`, for the viewer alone as well, answers
+//! `{"tab":"…"}` with one JPEG of that tab, active or not. It works on a
+//! browser that somebody watched, never starts one, and fails after
+//! [`THUMBNAIL`], as while a dialog blocks the page.
+//!
+//! All `watch` calls for one bot share one [`Capture`], which the first starts
+//! and which ends [`LINGER`] after the last. It uses the loopback debugger
 //! connection that Chrome has anyway, for a fixed screencast of the active
-//! tab and for the news about tabs and dialogs that go with it. No page, tool
-//! or viewer chooses a request, and pictures and addresses are never logged.
+//! tab, screenshots of the others somebody looks at, and the news about tabs
+//! and dialogs that go with it. No page, tool or viewer chooses a request, and
+//! pictures and addresses are never logged.
 //!
 //! A call waits for neither `order` nor `state`, so pictures go on while an
 //! action runs. One that starts after an action ended never gets a picture or
@@ -33,13 +46,21 @@
 //! has come to rest, and after an action that changed nothing. Chrome casts no
 //! hidden tab; should the active one be hidden, a screenshot takes its place.
 //!
-//! The session with the tab has a part in its `navigator.platform` like any
+//! Any other tab is hidden, and is shown by one screenshot after another
+//! ([`POLL`]), during which it paints but stays hidden to itself. Chrome paints
+//! a hidden page at most once a second, or not at all when nothing on it
+//! moves, and has the screenshot wait for that; not so while it has a cast. So
+//! the tab gets one too, whose pictures are never acknowledged: a few come
+//! when it begins, also of a page that a dialog blocks, and then no more.
+//!
+//! The session with a tab has a part in its `navigator.platform` like any
 //! other, see [`super::identity`]: it gives the same values and, after it
 //! ended, has them restored. It never answers a dialog; ending does not close
 //! one either.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -56,7 +77,10 @@ use url::Url;
 use super::cdp::{Connection, endpoint};
 use super::identity::PAGE_OVERRIDE;
 use super::zoom::jpeg_size;
-use super::{Browser, FAILED, LIMIT, SLOW, Tab, Turn, UNAVAILABLE, dialog, overview, tabs};
+use super::{
+    BAD_TAB, Browser, CLOSED, FAILED, LIMIT, SLOW, Tab, Turn, UNAVAILABLE, dialog, is_id, page,
+    tabs,
+};
 use crate::wire::image_mime;
 
 /// Longest a call waits for something new.
@@ -79,6 +103,16 @@ const PAINT: Duration = Duration::from_millis(45);
 const RESIZE: Duration = Duration::from_millis(500);
 /// Time for a cast to begin, before a screenshot is taken instead.
 const BEGIN: Duration = Duration::from_millis(250);
+/// Between a screenshot of a hidden tab and the next, so about 3 a second.
+const POLL: Duration = Duration::from_millis(200);
+/// Time for such a screenshot, before the cast starts over and another one is
+/// taken: a page that goes to another site loses it. Doubled each time, up to
+/// [`MAX_DOUBLED`] times. After that only the cast starts over, since a page
+/// with a dialog keeps all of them waiting.
+const STUCK: Duration = Duration::from_secs(1);
+const MAX_DOUBLED: u32 = 2;
+/// Longest a `thumbnail` takes.
+const THUMBNAIL: Duration = Duration::from_secs(3);
 /// Between two looks at the titles and URLs, after news of one and without:
 /// Chrome does not tell of every change.
 const TITLES: Duration = Duration::from_millis(100);
@@ -100,17 +134,40 @@ const CONNECT: Duration = Duration::from_secs(2);
 
 /// Longest token, in bytes.
 const MAX_SEEN: usize = 64;
+/// The engine knows a browser from before `tab` by it.
 const BAD_SEEN: &str = "seen must be the text of at most 64 bytes from the last answer, or empty";
 
-/// The token of a `watch` action, `None` for any other action.
-pub(super) fn request(fields: &Map<String, Value>) -> Option<Result<&str, &'static str>> {
-    (fields.get("type")? == "watch").then(|| {
-        fields
-            .get("seen")
-            .and_then(Value::as_str)
-            .filter(|seen| seen.len() <= MAX_SEEN && fields.len() == 2)
-            .ok_or(BAD_SEEN)
-    })
+/// What only a viewer asks for, while anything else may run.
+#[derive(Debug, PartialEq)]
+pub(super) enum Look<'a> {
+    Watch { seen: &'a str, tab: Option<&'a str> },
+    Thumbnail(&'a str),
+}
+
+/// The look that an action is, `None` for any other action.
+pub(super) fn request(fields: &Map<String, Value>) -> Option<Result<Look<'_>, &'static str>> {
+    let tab = fields.get("tab").map(|tab| {
+        let tab = tab.as_str().filter(|tab| is_id(tab));
+        tab.ok_or(BAD_TAB)
+    });
+    match fields.get("type")?.as_str()? {
+        "watch" => {
+            let known = 2 + usize::from(tab.is_some());
+            let seen = fields.get("seen").and_then(Value::as_str);
+            let seen = seen
+                .filter(|seen| seen.len() <= MAX_SEEN && fields.len() == known)
+                .ok_or(BAD_SEEN);
+            Some(seen.and_then(|seen| {
+                let tab = tab.transpose()?;
+                Ok(Look::Watch { seen, tab })
+            }))
+        }
+        "thumbnail" => {
+            let tab = tab.filter(|_| fields.len() == 2).unwrap_or(Err(BAD_TAB));
+            Some(tab.map(Look::Thumbnail))
+        }
+        _ => None,
+    }
 }
 
 /// What a caller has: the picture and the page data of one capture.
@@ -155,19 +212,30 @@ struct Known {
 struct Shown {
     /// Of the capture, never 0.
     epoch: u64,
-    picture: Option<Picture>,
-    /// How many different pictures there were.
-    pictures: u64,
-    /// The JSON object with `url` and `tabs`, and how often it changed.
-    page: String,
-    pages: u64,
-    /// When `page` was right.
-    listed: Option<Instant>,
+    /// Numbers the pictures and pages of all tabs, so that none has that of
+    /// another.
+    count: u64,
+    active: View,
+    /// The other tabs that somebody looks at, by their ID, each once it has a
+    /// picture.
+    others: BTreeMap<String, View>,
     /// Why there is no browser.
     failure: Option<&'static str>,
 }
 
+/// What there is to see of one tab.
+#[derive(Default)]
+struct View {
+    picture: Option<Picture>,
+    /// The JSON object with `url` and `tabs`, and its number.
+    page: String,
+    number: u64,
+    /// When `page` was right.
+    listed: Option<Instant>,
+}
+
 struct Picture {
+    /// Given by [`View::update`].
     number: u64,
     target: String,
     image: Vec<u8>,
@@ -175,22 +243,101 @@ struct Picture {
     taken: Instant,
 }
 
+impl Picture {
+    fn new(target: &str, image: &[u8], taken: Instant) -> Option<Self> {
+        Some(Self {
+            number: 0,
+            target: target.to_owned(),
+            image: STANDARD.decode(image).ok()?,
+            taken,
+        })
+    }
+}
+
 impl Shown {
-    /// The text for a caller that has `picture` from now on.
-    fn text(&self, picture: u64) -> String {
-        let page = self.page.strip_prefix('{').unwrap_or("}");
+    /// The text for a caller that has `picture` of `view` from now on.
+    fn text(&self, view: &View, picture: u64) -> String {
+        let page = view.page.strip_prefix('{').unwrap_or("}");
         format!(
             "{{\"seen\":\"{:016x}.{picture}.{}\",{page}",
-            self.epoch, self.pages
+            self.epoch, view.number
         )
+    }
+
+    /// What a caller that wants `tab` gets, which is among the `known` ones
+    /// unless it is gone. `None` until there is something of it.
+    fn view(&self, tab: Option<&str>, known: &[Tab]) -> Option<&View> {
+        let Some(tab) = tab.and_then(|id| known.iter().find(|tab| tab.id == id)) else {
+            return Some(&self.active);
+        };
+        let view = if tab.active {
+            &self.active
+        } else {
+            self.others.get(&tab.id)?
+        };
+        // It may still be of the tab that was active before.
+        let picture = view.picture.as_ref();
+        picture
+            .is_none_or(|picture| picture.target == tab.target)
+            .then_some(view)
+    }
+}
+
+impl View {
+    fn update(
+        &mut self,
+        page: String,
+        listed: Option<Instant>,
+        picture: Option<Picture>,
+        count: &mut u64,
+    ) {
+        self.listed = listed;
+        if self.page != page {
+            *count += 1;
+            self.number = *count;
+            self.page = page;
+        }
+        match (&mut self.picture, picture) {
+            (Some(last), Some(picture))
+                if last.target == picture.target && last.image == picture.image =>
+            {
+                last.taken = last.taken.max(picture.taken);
+            }
+            (last, Some(picture)) => {
+                *count += 1;
+                *last = Some(Picture {
+                    number: *count,
+                    ..picture
+                });
+            }
+            (_, None) => {}
+        }
+    }
+}
+
+/// The calls that want something.
+#[derive(Default)]
+struct Calls {
+    running: usize,
+    /// When the last one ended.
+    left: Option<Instant>,
+}
+
+impl Calls {
+    fn end(&mut self) {
+        self.running -= 1;
+        self.left = Some(Instant::now());
+    }
+
+    /// Whether there was none for [`LINGER`].
+    fn over(&self) -> bool {
+        self.running == 0 && self.left.is_none_or(|left| left.elapsed() >= LINGER)
     }
 }
 
 #[derive(Default)]
 struct Run {
-    calls: usize,
-    /// When the last call ended.
-    left: Option<Instant>,
+    calls: Calls,
     task: Option<JoinHandle<()>>,
 }
 
@@ -199,6 +346,9 @@ struct Run {
 pub(super) struct Cast {
     known: watch::Sender<Known>,
     shown: watch::Sender<Shown>,
+    /// The IDs that calls name as `tab`, also of tabs that are active or gone.
+    /// Only a new or a missing one counts as a change.
+    wanted: watch::Sender<BTreeMap<String, Calls>>,
     run: Mutex<Run>,
 }
 
@@ -261,10 +411,11 @@ impl Cast {
         self.ended(true);
     }
 
-    /// Gives the newest picture to `read`.
+    /// Gives the newest picture of the active tab to `read`.
     pub(super) fn picture<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
         let shown = self.shown.borrow();
-        shown.picture.as_ref().map(|picture| read(&picture.image))
+        let picture = shown.active.picture.as_ref();
+        picture.map(|picture| read(&picture.image))
     }
 
     /// Ends the capture at once.
@@ -277,13 +428,19 @@ impl Cast {
         }
     }
 
-    /// Resolves when nobody has been watching for [`LINGER`]. The next call
-    /// then starts another capture.
+    /// Forgets the tabs that nobody has looked at for [`LINGER`], and resolves
+    /// when that is so for the browser. The next call then starts another
+    /// capture.
     async fn unwatched(&self) {
         loop {
             sleep(LOOK).await;
+            self.wanted.send_if_modified(|wanted| {
+                let before = wanted.len();
+                wanted.retain(|_, calls| !calls.over());
+                wanted.len() < before
+            });
             let mut run = self.run();
-            if run.calls == 0 && run.left.is_none_or(|left| left.elapsed() >= LINGER) {
+            if run.calls.over() {
                 run.task = None;
                 self.shown.send_replace(Shown::default());
                 return;
@@ -292,13 +449,23 @@ impl Cast {
     }
 }
 
-/// Keeps the capture running during a call.
-struct Watcher<'a>(&'a Cast);
+/// Keeps the capture running, and `tab` in it, during a call.
+struct Watcher<'a> {
+    cast: &'a Cast,
+    tab: Option<&'a str>,
+}
 
 impl<'a> Watcher<'a> {
-    fn join(browser: &Browser, bot: i64, turn: &'a Arc<Turn>) -> Self {
+    fn join(browser: &Browser, bot: i64, tab: Option<&'a str>, turn: &'a Arc<Turn>) -> Self {
+        if let Some(tab) = tab {
+            turn.cast.wanted.send_if_modified(|wanted| {
+                let before = wanted.len();
+                wanted.entry(tab.to_owned()).or_default().running += 1;
+                wanted.len() > before
+            });
+        }
         let mut run = turn.cast.run();
-        run.calls += 1;
+        run.calls.running += 1;
         if run.task.as_ref().is_none_or(JoinHandle::is_finished) {
             let mut random = [0; 8];
             // Without randomness, tokens of an earlier process could count.
@@ -309,15 +476,24 @@ impl<'a> Watcher<'a> {
             });
             run.task = Some(tokio::spawn(capture(browser.clone(), bot, turn.clone())));
         }
-        Self(&turn.cast)
+        Self {
+            cast: &turn.cast,
+            tab,
+        }
     }
 }
 
 impl Drop for Watcher<'_> {
     fn drop(&mut self) {
-        let mut run = self.0.run();
-        run.calls -= 1;
-        run.left = Some(Instant::now());
+        self.cast.run().calls.end();
+        if let Some(tab) = self.tab {
+            self.cast.wanted.send_if_modified(|wanted| {
+                if let Some(calls) = wanted.get_mut(tab) {
+                    calls.end();
+                }
+                false
+            });
+        }
     }
 }
 
@@ -327,39 +503,43 @@ impl Browser {
         &self,
         bot: i64,
         seen: &str,
+        tab: Option<&str>,
         turn: &Arc<Turn>,
     ) -> Result<(String, Vec<u8>), &'static str> {
         let start = Instant::now();
         let seen = Token::parse(seen);
         let ended = turn.cast.known.borrow().ended;
-        let _watcher = Watcher::join(self, bot, turn);
+        let _watcher = Watcher::join(self, bot, tab, turn);
         let mut shown = turn.cast.shown.subscribe();
         loop {
             let until = {
                 let shown = shown.borrow_and_update();
+                let view = shown.view(tab, &turn.cast.known.borrow().tabs);
                 let seen = seen.filter(|seen| seen.epoch == shown.epoch);
-                if shown.listed >= ended {
-                    if let Some(picture) = &shown.picture
+                if let Some(view) = view.filter(|view| view.listed >= ended) {
+                    if let Some(picture) = &view.picture
                         && seen.is_none_or(|seen| seen.picture != picture.number)
                         && ended.is_none_or(|ended| picture.taken >= ended)
                     {
-                        return Ok((shown.text(picture.number), picture.image.clone()));
+                        return Ok((shown.text(view, picture.number), picture.image.clone()));
                     }
-                    if let Some(seen) = seen.filter(|seen| seen.page != shown.pages) {
-                        return Ok((shown.text(seen.picture), Vec::new()));
+                    if let Some(seen) = seen.filter(|seen| seen.page != view.number) {
+                        return Ok((shown.text(view, seen.picture), Vec::new()));
                     }
                 }
                 let limit = if seen.is_some() || shown.failure.is_some() {
                     ANSWER
-                } else if shown.picture.is_none() {
+                } else if shown.active.picture.is_none() {
                     LIMIT
                 } else {
                     PATIENCE
                 };
                 if start.elapsed() >= limit {
-                    return match seen {
-                        Some(seen) => Ok((shown.text(seen.picture), Vec::new())),
-                        None => Err(shown.failure.unwrap_or(SLOW)),
+                    return match (seen, view) {
+                        (Some(seen), Some(view)) => {
+                            Ok((shown.text(view, seen.picture), Vec::new()))
+                        }
+                        _ => Err(shown.failure.unwrap_or(SLOW)),
                     };
                 }
                 start + limit
@@ -370,6 +550,59 @@ impl Browser {
             }
         }
     }
+}
+
+/// Answers one `thumbnail`, see the module.
+pub(super) async fn thumbnail(tab: &str, turn: &Turn) -> Result<(String, Vec<u8>), &'static str> {
+    let (endpoint, target, identity) = {
+        let known = turn.cast.known.borrow();
+        let listed = known.tabs.iter().find(|listed| listed.id == tab);
+        let target = listed.map(|tab| tab.target.clone()).ok_or(CLOSED)?;
+        let endpoint = known.endpoint.clone().ok_or(UNAVAILABLE)?;
+        (endpoint, target, known.identity.clone())
+    };
+    let opened = timeout(CONNECT, Connection::open(&endpoint)).await;
+    let mut chrome = opened.ok().flatten().ok_or(UNAVAILABLE)?;
+    let params = json!({"targetId": target, "flatten": true});
+    let joined = chrome.call(None, "Target.attachToTarget", params);
+    let joined = timeout(CONNECT, joined).await.ok().flatten();
+    let session = joined
+        .as_ref()
+        .and_then(|joined| joined["sessionId"].as_str());
+    let session = session.ok_or(CLOSED)?;
+    let platform = identity.as_ref().map(|(platform, _)| platform.as_ref());
+    let image = timeout(THUMBNAIL, shoot(&mut chrome, session, platform)).await;
+    // The end of the connection ends the session as well, only later.
+    let left = json!({"sessionId": session});
+    let _left = timeout(CONNECT, chrome.call(None, "Target.detachFromTarget", left)).await;
+    if let Some((_, restore)) = &identity {
+        restore.notify_one();
+    }
+    let image = image.map_err(|_| SLOW)?.ok_or(FAILED)?;
+    Ok((json!({"tab": tab}).to_string(), image))
+}
+
+/// One screenshot of a tab that may be hidden, for which it needs a cast.
+async fn shoot(
+    chrome: &mut Connection,
+    session: &str,
+    identity: Option<&Value>,
+) -> Option<Vec<u8>> {
+    let jpeg = json!({"format": "jpeg", "quality": 70});
+    // Nothing waits for these answers, as in a capture.
+    chrome
+        .send(Some(session), "Page.enable", &json!({}))
+        .await?;
+    if let Some(identity) = identity {
+        chrome.send(Some(session), PAGE_OVERRIDE, identity).await?;
+    }
+    chrome
+        .send(Some(session), "Page.startScreencast", &jpeg)
+        .await?;
+    let shot = chrome
+        .call(Some(session), "Page.captureScreenshot", jpeg)
+        .await?;
+    STANDARD.decode(shot["data"].as_str()?).ok()
 }
 
 /// Keeps `turn.cast.shown` up to date until nobody watches.
@@ -518,12 +751,37 @@ struct Answer<'a> {
     data: Cow<'a, str>,
     session_id: String,
     target_infos: Vec<Target>,
+    current_index: Option<usize>,
+    #[serde(borrow)]
+    entries: Vec<Visited<'a>>,
 }
 
-/// The session with the active tab.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Visited<'a> {
+    #[serde(borrow)]
+    url: Cow<'a, str>,
+}
+
+/// Whether a tab at `at` of the pages it `visited` can go back and forward.
+/// The blank page that agent-browser opens a tab with is none to go back to.
+fn history(at: usize, visited: &[Visited<'_>]) -> (bool, bool) {
+    let blank = visited
+        .first()
+        .is_some_and(|first| first.url == "about:blank");
+    (at > usize::from(blank), at + 1 < visited.len())
+}
+
+/// The session with a tab that is seen.
 struct Session {
     id: String,
     target: String,
+    /// Only for a tab that is not the active one.
+    poll: Option<Poll>,
+    /// Whether the tab can go back and forward, once Chrome said so, and the
+    /// request for it.
+    history: Option<(bool, bool)>,
+    recalling: Option<u64>,
     /// When the cast last began, and the request until it is answered. What
     /// comes before the answer belongs to the cast before.
     began: Instant,
@@ -537,8 +795,106 @@ struct Session {
     rest: Option<Instant>,
     /// When to take a screenshot, for want of a picture.
     missing: Option<Instant>,
-    /// The request for it and when it was sent.
+    /// The request for the latest one and when it was sent, until it is
+    /// answered.
     shot: Option<(u64, Instant)>,
+}
+
+struct Poll {
+    /// When to take the next screenshot, or to give up on the one under way.
+    due: Instant,
+    /// How many in a row were given up.
+    missed: u32,
+}
+
+impl Poll {
+    fn now() -> Self {
+        Self {
+            due: Instant::now(),
+            missed: 0,
+        }
+    }
+}
+
+impl Session {
+    fn new(id: String, target: String, poll: Option<Poll>) -> Self {
+        let now = Instant::now();
+        Self {
+            id,
+            target,
+            poll,
+            history: None,
+            recalling: None,
+            began: now,
+            beginning: None,
+            due: VecDeque::new(),
+            next: now,
+            dropped: false,
+            rest: None,
+            missing: None,
+            shot: None,
+        }
+    }
+
+    /// Starts the cast, or starts it over.
+    async fn begin(&mut self, chrome: &mut Connection) -> Option<()> {
+        chrome
+            .send(Some(&self.id), "Page.stopScreencast", &json!({}))
+            .await?;
+        self.began = Instant::now();
+        let jpeg = json!({"format": "jpeg", "quality": 70});
+        let id = chrome
+            .send(Some(&self.id), "Page.startScreencast", &jpeg)
+            .await?;
+        self.beginning = Some(id);
+        self.due.clear();
+        self.dropped = false;
+        self.rest = None;
+        self.missing = self.poll.is_none().then_some(self.began + BEGIN);
+        Some(())
+    }
+
+    async fn shoot(&mut self, chrome: &mut Connection, now: Instant) -> Option<()> {
+        let jpeg = json!({"format": "jpeg", "quality": 70});
+        let id = chrome
+            .send(Some(&self.id), "Page.captureScreenshot", &jpeg)
+            .await?;
+        self.shot = Some((id, now));
+        Some(())
+    }
+
+    async fn recall(&mut self, chrome: &mut Connection) -> Option<()> {
+        let id = chrome
+            .send(Some(&self.id), "Page.getNavigationHistory", &json!({}))
+            .await?;
+        self.recalling = Some(id);
+        Some(())
+    }
+
+    /// The picture that the cast sent, unless it belongs to the cast before.
+    fn cast_picture(&mut self, event: Event<'_>) -> Option<Picture> {
+        if self.beginning.is_some() {
+            return None;
+        }
+        let now = Instant::now();
+        if self.poll.is_none() {
+            let at = self.next.max(now);
+            self.next = at + PACE;
+            self.dropped |= at > now;
+            self.due.push_back((at, event.session_id));
+            self.rest = Some(now + REST);
+            self.missing = None;
+            self.shot = None;
+        }
+        // Chrome gives the time of the clock, which may jump. A picture of
+        // this cast is never older than the cast.
+        let age = Duration::try_from_secs_f64(event.metadata.timestamp)
+            .ok()
+            .and_then(|taken| SystemTime::now().duration_since(UNIX_EPOCH + taken).ok())
+            .unwrap_or_default();
+        let taken = now.checked_sub(age).unwrap_or(now).max(self.began);
+        Picture::new(&self.target, event.data.as_bytes(), taken)
+    }
 }
 
 /// One connection to a Chrome.
@@ -547,14 +903,18 @@ struct Capture<'a> {
     bot: i64,
     cast: &'a Cast,
     news: watch::Receiver<Known>,
+    wanted: watch::Receiver<BTreeMap<String, Calls>>,
     chrome: Connection,
     /// The latest titles and URLs.
     targets: BTreeMap<String, Target>,
-    session: Option<Session>,
-    /// The request for a session with that tab.
-    joining: Option<(u64, String)>,
-    /// The request to end a session, until it has ended.
-    leaving: Option<u64>,
+    /// The target of the active tab.
+    active: Option<String>,
+    /// With the active tab and the others that somebody looks at.
+    sessions: Vec<Session>,
+    /// The requests for a session with that tab.
+    joining: Vec<(u64, String)>,
+    /// The requests to end a session, until it has ended.
+    leaving: BTreeSet<u64>,
     /// When to have the page painted that an action left.
     paint: Option<Instant>,
     /// When to ask for titles and URLs, the request, and when the latest that
@@ -578,11 +938,13 @@ impl<'a> Capture<'a> {
             bot,
             cast,
             news: cast.known.subscribe(),
+            wanted: cast.wanted.subscribe(),
             chrome,
             targets: BTreeMap::new(),
-            session: None,
-            joining: None,
-            leaving: None,
+            active: None,
+            sessions: Vec::new(),
+            joining: Vec::new(),
+            leaving: BTreeSet::new(),
             paint: None,
             titles: Instant::now(),
             asking: None,
@@ -594,7 +956,7 @@ impl<'a> Capture<'a> {
         }
     }
 
-    /// Follows the active tab until the connection ends.
+    /// Follows the tabs that are seen until the connection ends.
     async fn run(&mut self) -> Option<()> {
         let mut tabs = pages();
         tabs["discover"] = true.into();
@@ -613,6 +975,7 @@ impl<'a> Capture<'a> {
                     }
                 }
                 _ = self.news.changed() => self.hear().await?,
+                _ = self.wanted.changed() => self.hear().await?,
                 Some(listed) = self.lists.join_next() => {
                     if !matches!(listed, Ok(true)) {
                         self.list = self.list.min(Instant::now() + RETRY_MAX);
@@ -625,18 +988,19 @@ impl<'a> Capture<'a> {
 
     /// When [`Capture::tick`] has something to do.
     fn due(&self) -> Instant {
-        let session = self.session.as_ref();
-        [
-            self.paint,
-            self.hold,
-            Some(self.titles),
-            session.and_then(|session| session.due.front().map(|(at, _)| *at)),
-            session.and_then(|session| session.rest),
-            session.and_then(|session| session.missing),
-        ]
-        .into_iter()
-        .flatten()
-        .fold(self.list, Instant::min)
+        let sessions = self.sessions.iter().flat_map(|session| {
+            [
+                session.due.front().map(|(at, _)| *at),
+                session.rest,
+                session.missing,
+                session.poll.as_ref().map(|poll| poll.due),
+            ]
+        });
+        [self.paint, self.hold, Some(self.titles)]
+            .into_iter()
+            .chain(sessions)
+            .flatten()
+            .fold(self.list, Instant::min)
     }
 
     async fn tick(&mut self) -> Option<()> {
@@ -655,46 +1019,62 @@ impl<'a> Capture<'a> {
         if painted {
             self.paint = None;
         }
-        let Some(session) = &mut self.session else {
-            return Some(());
-        };
-        while let Some((at, _)) = session.due.front()
-            && *at <= now
-            && let Some((_, number)) = session.due.pop_front()
-        {
-            let number = json!({"sessionId": number});
-            self.chrome
-                .send(Some(&session.id), "Page.screencastFrameAck", &number)
-                .await?;
-        }
-        let mut again = false;
-        if passed(session.rest) {
-            session.rest = None;
-            again = session.dropped;
-            self.titles = now;
-        }
-        if painted {
-            let known = self.news.borrow();
-            again |= known.ended.is_some_and(|ended| session.began < ended)
-                && outdated(&self.cast.shown.borrow(), &known);
-        }
-        if again {
-            self.begin().await?;
-        } else if passed(session.missing) {
-            session.missing = None;
-            let jpeg = json!({"format": "jpeg", "quality": 70});
-            let id = self
-                .chrome
-                .send(Some(&session.id), "Page.captureScreenshot", &jpeg)
-                .await?;
-            session.shot = Some((id, now));
+        for session in &mut self.sessions {
+            if let Some(poll) = &mut session.poll {
+                if poll.due <= now {
+                    let stuck = session.shot.is_some();
+                    let another = !stuck || poll.missed < MAX_DOUBLED;
+                    if stuck {
+                        poll.missed = (poll.missed + 1).min(MAX_DOUBLED);
+                    }
+                    poll.due = now + STUCK * (1 << poll.missed);
+                    if stuck {
+                        session.begin(&mut self.chrome).await?;
+                    }
+                    if another {
+                        session.shoot(&mut self.chrome, now).await?;
+                    }
+                }
+                continue;
+            }
+            while let Some((at, _)) = session.due.front()
+                && *at <= now
+                && let Some((_, number)) = session.due.pop_front()
+            {
+                let number = json!({"sessionId": number});
+                self.chrome
+                    .send(Some(&session.id), "Page.screencastFrameAck", &number)
+                    .await?;
+            }
+            let mut again = false;
+            if passed(session.rest) {
+                session.rest = None;
+                again = session.dropped;
+                self.titles = now;
+            }
+            if painted {
+                let known = self.news.borrow();
+                again |= known.ended.is_some_and(|ended| session.began < ended)
+                    && outdated(&self.cast.shown.borrow(), &known);
+            }
+            if again {
+                session.begin(&mut self.chrome).await?;
+            } else if passed(session.missing) {
+                session.missing = None;
+                session.shoot(&mut self.chrome, now).await?;
+            }
         }
         Some(())
     }
 
+    /// Asks for the titles and URLs, and before that for the histories, so
+    /// that both are shown at once.
     async fn ask_titles(&mut self) -> Option<()> {
         let now = Instant::now();
         self.titles = now + TITLES_AGAIN;
+        for session in &mut self.sessions {
+            session.recall(&mut self.chrome).await?;
+        }
         let id = self
             .chrome
             .send(None, "Target.getTargets", &pages())
@@ -729,9 +1109,9 @@ impl<'a> Capture<'a> {
         self.list_again = Some(now + NOTICE_AGAIN);
     }
 
-    /// Something ran in the browser.
+    /// Something ran in the browser, or other tabs are looked at.
     async fn hear(&mut self) -> Option<()> {
-        let (active, stale) = {
+        let (active, others, stale) = {
             let known = self.news.borrow_and_update();
             if self.titled < known.ended {
                 self.titles = Instant::now();
@@ -741,34 +1121,65 @@ impl<'a> Capture<'a> {
             }
             let active = known.tabs.iter().find(|tab| tab.active);
             let active = active.map(|tab| tab.target.clone());
-            (active, known.listed < known.ended)
+            let wanted = self.wanted.borrow_and_update();
+            let others = others(&known.tabs, &wanted);
+            let others: Vec<String> = others.map(|tab| tab.target.clone()).collect();
+            (active, others, known.listed < known.ended)
         };
         if stale {
             self.list = Instant::now();
         }
         if let Some(active) = active.filter(|active| !active.is_empty()) {
-            let target = self.joining.as_ref().map(|(_, target)| target);
-            let target = target.or(self.session.as_ref().map(|session| &session.target));
-            if target != Some(&active) {
-                self.join(active).await?;
-            }
+            self.attend(active, others).await?;
         }
         self.show(None);
         Some(())
     }
 
-    /// Asks for a session with `target` in place of the current one.
-    async fn join(&mut self, target: String) -> Option<()> {
-        if let Some(session) = self.session.take() {
+    /// Has a session with these tabs and with no other.
+    async fn attend(&mut self, active: String, others: Vec<String>) -> Option<()> {
+        let seen = |target: &String| *target == active || others.contains(target);
+        let left: Vec<Session> = self
+            .sessions
+            .extract_if(.., |session| !seen(&session.target))
+            .collect();
+        self.joining.retain(|(_, target)| seen(target));
+        for session in left {
             self.end(&session.id).await?;
         }
+        for session in &mut self.sessions {
+            if session.target != active {
+                if session.poll.is_none() {
+                    session.poll = Some(Poll::now());
+                    session.shot = None;
+                    session.begin(&mut self.chrome).await?;
+                }
+            } else if session.poll.take().is_some() {
+                session.shot = None;
+                session.begin(&mut self.chrome).await?;
+            }
+        }
+        if self.active.as_ref() != Some(&active) {
+            self.active = Some(active.clone());
+            self.hold = Some(Instant::now() + HOLD);
+        }
+        for target in others.into_iter().chain([active]) {
+            let joined = self.sessions.iter().any(|session| session.target == target);
+            if !joined && self.joining.iter().all(|(_, joining)| *joining != target) {
+                self.join(target).await?;
+            }
+        }
+        Some(())
+    }
+
+    /// Asks for a session with `target`.
+    async fn join(&mut self, target: String) -> Option<()> {
         let params = json!({"targetId": target, "flatten": true});
         let id = self
             .chrome
             .send(None, "Target.attachToTarget", &params)
             .await?;
-        self.joining = Some((id, target));
-        self.hold = Some(Instant::now() + HOLD);
+        self.joining.push((id, target));
         Some(())
     }
 
@@ -778,7 +1189,7 @@ impl<'a> Capture<'a> {
             .chrome
             .send(None, "Target.detachFromTarget", &session)
             .await?;
-        self.leaving = Some(id);
+        self.leaving.insert(id);
         Some(())
     }
 
@@ -794,41 +1205,11 @@ impl<'a> Capture<'a> {
                 .send(Some(&id), PAGE_OVERRIDE, &identity)
                 .await?;
         }
-        let now = Instant::now();
-        self.session = Some(Session {
-            id,
-            target,
-            began: now,
-            beginning: None,
-            due: VecDeque::new(),
-            next: now,
-            dropped: false,
-            rest: None,
-            missing: None,
-            shot: None,
-        });
-        self.begin().await
-    }
-
-    /// Starts the cast, or starts it over.
-    async fn begin(&mut self) -> Option<()> {
-        let Some(session) = &mut self.session else {
-            return Some(());
-        };
-        self.chrome
-            .send(Some(&session.id), "Page.stopScreencast", &json!({}))
-            .await?;
-        session.began = Instant::now();
-        let jpeg = json!({"format": "jpeg", "quality": 70});
-        let id = self
-            .chrome
-            .send(Some(&session.id), "Page.startScreencast", &jpeg)
-            .await?;
-        session.beginning = Some(id);
-        session.due.clear();
-        session.dropped = false;
-        session.rest = None;
-        session.missing = Some(session.began + BEGIN);
+        let poll = (self.active.as_ref() != Some(&target)).then(Poll::now);
+        let mut session = Session::new(id, target, poll);
+        session.recall(&mut self.chrome).await?;
+        session.begin(&mut self.chrome).await?;
+        self.sessions.push(session);
         Some(())
     }
 
@@ -843,23 +1224,36 @@ impl<'a> Capture<'a> {
         if id != 0 {
             return self.answered(id, result).await;
         }
-        let ours = self
-            .session
+        let session = self
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == session_id);
+        let active = session
             .as_ref()
-            .is_some_and(|session| session.id == session_id);
+            .is_some_and(|session| session.poll.is_none());
         match method.as_ref() {
-            "Page.screencastFrame" if ours => self.cast_picture(params),
-            "Page.screencastVisibilityChanged" if ours && !params.visible => self.notice(),
+            "Page.screencastFrame" => {
+                if let Some(picture) = session.and_then(|session| session.cast_picture(params)) {
+                    self.show_cast(picture);
+                }
+            }
+            // Every screenshot of a hidden tab says so.
+            "Page.screencastVisibilityChanged" if active && !params.visible => self.notice(),
             "Page.javascriptDialogOpening"
                 // agent-browser answers the others by itself.
-                if ours && matches!(params.r#type.as_str(), "confirm" | "prompt") =>
+                if active && matches!(params.r#type.as_str(), "confirm" | "prompt") =>
             {
                 self.cast
                     .known
                     .send_modify(|known| known.dialog = Some(params.message));
             }
-            "Page.javascriptDialogClosed" if ours => {
+            "Page.javascriptDialogClosed" if active => {
                 self.cast.known.send_modify(|known| known.dialog = None);
+            }
+            "Page.javascriptDialogClosed" => {
+                if let Some(poll) = session.and_then(|session| session.poll.as_mut()) {
+                    *poll = Poll::now();
+                }
             }
             "Target.targetCreated" | "Target.targetInfoChanged" => {
                 let target = params.target_info;
@@ -883,10 +1277,10 @@ impl<'a> Capture<'a> {
             }
             "Target.detachedFromTarget" => {
                 // Only when the tab went away, not when this end left it.
-                let gone = self
-                    .session
-                    .take_if(|session| params.session_id == session.id.as_str());
-                if gone.is_some() {
+                let before = self.sessions.len();
+                self.sessions
+                    .retain(|session| params.session_id != session.id.as_str());
+                if self.sessions.len() < before {
                     self.notice();
                 }
             }
@@ -896,7 +1290,8 @@ impl<'a> Capture<'a> {
     }
 
     async fn answered(&mut self, id: u64, result: Answer<'_>) -> Option<()> {
-        if let Some((_, target)) = self.joining.take_if(|(joining, _)| *joining == id) {
+        if let Some(at) = self.joining.iter().position(|(joining, _)| *joining == id) {
+            let (_, target) = self.joining.swap_remove(at);
             if result.session_id.is_empty() {
                 // The tab went away.
                 self.notice();
@@ -905,10 +1300,10 @@ impl<'a> Capture<'a> {
             return self.joined(result.session_id, target).await;
         }
         if !result.session_id.is_empty() {
-            // Another tab became active before this one was there.
+            // Nobody wanted to see the tab any more before this was there.
             return self.end(&result.session_id).await;
         }
-        if self.leaving.take_if(|leaving| *leaving == id).is_some() {
+        if self.leaving.remove(&id) {
             self.restore();
         }
         if let Some((_, sent)) = self.asking.take_if(|(asking, _)| *asking == id) {
@@ -918,78 +1313,83 @@ impl<'a> Capture<'a> {
             self.show(None);
             return Some(());
         }
-        let Some(session) = &mut self.session else {
-            return Some(());
-        };
-        if session.beginning == Some(id) {
-            session.beginning = None;
-        } else if let Some((_, taken)) = session.shot.take_if(|(shot, _)| *shot == id)
-            && let Ok(image) = STANDARD.decode(result.data.as_bytes())
-        {
-            self.show(Some((image, taken)));
+        let mut news = false;
+        for session in &mut self.sessions {
+            if session.beginning == Some(id) {
+                session.beginning = None;
+                return Some(());
+            }
+            if session.recalling.take_if(|asked| *asked == id).is_some() {
+                let at = result.current_index;
+                let history = at.map(|at| history(at, &result.entries));
+                news = session.history != history && self.asking.is_none();
+                session.history = history;
+                break;
+            }
+            if let Some((_, taken)) = session.shot.take_if(|(shot, _)| *shot == id) {
+                if let Some(poll) = &mut session.poll {
+                    *poll = Poll {
+                        due: Instant::now() + POLL,
+                        missed: 0,
+                    };
+                }
+                let picture = Picture::new(&session.target, result.data.as_bytes(), taken);
+                if picture.is_some() {
+                    self.show(picture);
+                }
+                return Some(());
+            }
+        }
+        // Otherwise the titles come next.
+        if news {
+            self.show(None);
         }
         Some(())
     }
 
-    fn cast_picture(&mut self, event: Event<'_>) {
-        let Some(session) = self
-            .session
-            .as_mut()
-            .filter(|session| session.beginning.is_none())
-        else {
-            return;
-        };
-        let now = Instant::now();
-        let at = session.next.max(now);
-        session.next = at + PACE;
-        session.dropped |= at > now;
-        session.due.push_back((at, event.session_id));
-        session.rest = Some(now + REST);
-        session.missing = None;
-        session.shot = None;
-        // Chrome gives the time of the clock, which may jump. A picture of
-        // this cast is never older than the cast.
-        let age = Duration::try_from_secs_f64(event.metadata.timestamp)
-            .ok()
-            .and_then(|taken| SystemTime::now().duration_since(UNIX_EPOCH + taken).ok())
-            .unwrap_or_default();
-        let taken = now.checked_sub(age).unwrap_or(now).max(session.began);
-        let Ok(image) = STANDARD.decode(event.data.as_bytes()) else {
-            return;
-        };
+    fn show_cast(&mut self, picture: Picture) {
         let size = self.news.borrow().size;
-        if size.is_some_and(|(size, at)| {
-            at.elapsed() < RESIZE && jpeg_size(&image).is_some_and(|shown| shown != size)
-        }) {
+        if self.active.as_ref() == Some(&picture.target)
+            && size.is_some_and(|(size, at)| {
+                at.elapsed() < RESIZE
+                    && jpeg_size(&picture.image).is_some_and(|shown| shown != size)
+            })
+        {
             // Has the cast start over if no other picture follows.
-            session.dropped = true;
+            for session in &mut self.sessions {
+                session.dropped |= session.poll.is_none();
+            }
             return;
         }
-        self.show(Some((image, taken)));
+        self.show(Some(picture));
     }
 
-    /// Publishes the page data and, if there is one, a picture of the current
-    /// session. What is no valid image is left out.
-    fn show(&mut self, picture: Option<(Vec<u8>, Instant)>) {
+    /// Publishes the page data and, if there is one, a picture. What is no
+    /// valid image, or of a tab that nobody looks at, is left out.
+    fn show(&mut self, picture: Option<Picture>) {
         let known = self.news.borrow();
         let Some(active) = known.tabs.iter().find(|tab| tab.active) else {
             return;
         };
-        let current = |session: &Session| session.target == active.target;
-        let picture = picture.filter(|(image, _)| {
-            self.session.as_ref().is_some_and(current) && image_mime(image).is_some()
-        });
+        let picture = picture.filter(|picture| image_mime(&picture.image).is_some());
+        let (mut picture, mut other) = match picture {
+            Some(picture) if picture.target != active.target => (None, Some(picture)),
+            picture => (picture, None),
+        };
         let pictured = picture.is_some() || {
             let shown = self.cast.shown.borrow();
-            let last = shown.picture.as_ref();
+            let last = shown.active.picture.as_ref();
             last.is_some_and(|last| last.target == active.target)
         };
-        if !pictured && self.hold.is_some_and(|hold| hold > Instant::now()) {
-            return;
+        let held = !pictured && self.hold.is_some_and(|hold| hold > Instant::now());
+        if !held {
+            self.hold = None;
         }
-        self.hold = None;
-        let tabs = known.tabs.iter().map(|tab| {
-            let mut tab = tab.clone();
+        // Most pictures are of the active tab, and what is new for the others
+        // comes with the titles.
+        let all = picture.is_none();
+        let mut tabs = known.tabs.clone();
+        for tab in &mut tabs {
             if let Some(target) = self.targets.get(&tab.target) {
                 if !target.title.is_empty() {
                     tab.title.clone_from(&target.title);
@@ -998,38 +1398,48 @@ impl<'a> Capture<'a> {
                     tab.url.clone_from(&target.url);
                 }
             }
-            tab
-        });
+        }
         let status = known
             .dialog
             .as_ref()
             .map(|message| json!({"hasDialog": true, "message": message}));
-        let page = overview(tabs.collect(), status.as_ref(), None);
+        let page = |shown: &Tab| {
+            let session = self
+                .sessions
+                .iter()
+                .find(|session| session.target == shown.target);
+            let history = session.and_then(|session| session.history);
+            page(&tabs, Some(shown), status.as_ref(), history)
+        };
+        // Both ways, nothing on a page is older.
+        let listed = known.listed.min(self.titled);
+        let wanted = self.wanted.borrow();
         self.cast.shown.send_modify(|shown| {
-            shown.failure = None;
-            // Both ways, nothing on it is older.
-            shown.listed = known.listed.min(self.titled);
-            if shown.page != page {
-                shown.page = page;
-                shown.pages += 1;
+            if !held && let Some(active) = tabs.iter().find(|tab| tab.active) {
+                shown.failure = None;
+                if !pictured {
+                    shown.active.picture = None;
+                }
+                let picture = picture.take();
+                let view = &mut shown.active;
+                view.update(page(active), listed, picture, &mut shown.count);
             }
-            match (&mut shown.picture, picture) {
-                (Some(last), Some((image, taken)))
-                    if last.target == active.target && last.image == image =>
-                {
-                    last.taken = last.taken.max(taken);
-                }
-                (last, Some((image, taken))) => {
-                    shown.pictures += 1;
-                    *last = Some(Picture {
-                        number: shown.pictures,
-                        target: active.target.clone(),
-                        image,
-                        taken,
-                    });
-                }
-                (last, None) if !pictured => *last = None,
-                (_, None) => {}
+            if !all {
+                return;
+            }
+            shown.others.retain(|id, view| {
+                let picture = view.picture.as_ref();
+                let of = |tab: &Tab| picture.is_some_and(|picture| picture.target == tab.target);
+                others(&tabs, &wanted).any(|tab| tab.id == *id && of(tab))
+            });
+            for tab in others(&tabs, &wanted) {
+                let picture = other.take_if(|picture| picture.target == tab.target);
+                let view = match shown.others.entry(tab.id.clone()) {
+                    Entry::Occupied(view) => view.into_mut(),
+                    Entry::Vacant(none) if picture.is_some() => none.insert(View::default()),
+                    Entry::Vacant(_) => continue,
+                };
+                view.update(page(tab), listed, picture, &mut shown.count);
             }
         });
         if outdated(&self.cast.shown.borrow(), &known) && self.paint.is_none() {
@@ -1044,15 +1454,28 @@ impl<'a> Capture<'a> {
         }
     }
 
-    /// Ends the session and waits until it has.
+    /// Ends the sessions and waits until they have.
     async fn leave(mut self) -> Option<()> {
-        let session = self.session.take()?;
-        self.end(&session.id).await?;
-        let id = self.leaving?;
-        while self.chrome.next().await?["id"] != id {}
+        for session in std::mem::take(&mut self.sessions) {
+            self.end(&session.id).await?;
+        }
+        while !self.leaving.is_empty() {
+            if let Some(id) = self.chrome.next().await?["id"].as_u64() {
+                self.leaving.remove(&id);
+            }
+        }
         self.restore();
         Some(())
     }
+}
+
+/// The tabs that somebody looks at without their being active.
+fn others<'a>(
+    tabs: &'a [Tab],
+    wanted: &'a BTreeMap<String, Calls>,
+) -> impl Iterator<Item = &'a Tab> {
+    tabs.iter()
+        .filter(|tab| !tab.active && !tab.target.is_empty() && wanted.contains_key(&tab.id))
 }
 
 /// The filter for tabs alone.
@@ -1062,15 +1485,16 @@ fn pages() -> Value {
 
 /// Whether the picture is from before the last action ended.
 fn outdated(shown: &Shown, known: &Known) -> bool {
-    let taken = shown.picture.as_ref().map(|picture| picture.taken);
+    let taken = shown.active.picture.as_ref();
+    let taken = taken.map(|picture| picture.taken);
     taken < known.ended
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use futures_util::{SinkExt, StreamExt};
-    use tokio::net::TcpListener;
-    use tokio::sync::mpsc;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::broadcast;
     use tokio_tungstenite::accept_async;
     use tokio_tungstenite::tungstenite::Message as Frame;
 
@@ -1101,13 +1525,15 @@ mod tests {
         heard: Vec<(String, Value)>,
         /// How many casts began.
         casts: u64,
+        /// Tabs that a dialog blocks: they give no screenshot.
+        blocked: Vec<String>,
     }
 
     /// A stand-in for a Chrome with the tabs `a` and `b` and for the
     /// agent-browser that runs it. The session with a tab has its name.
     struct Chrome {
         page: Arc<Mutex<Page>>,
-        say: mpsc::UnboundedSender<Option<Value>>,
+        say: broadcast::Sender<Option<Value>>,
         fake: Fake,
         bot: i64,
     }
@@ -1122,8 +1548,8 @@ mod tests {
                 page.pictures.insert(tab.to_owned(), jpeg(look));
                 page.titles.insert(tab.to_owned(), format!("Tab {tab}"));
             }
-            let (say, said) = mpsc::unbounded_channel();
-            tokio::spawn(serve(listener, page.clone(), said));
+            let say = broadcast::Sender::new(64);
+            tokio::spawn(serve(listener, page.clone(), say.clone()));
             let fake = Fake::new(
                 "case $(cat \"$HOME/input$n\") in\n\
                  *cdp-url*) cat \"$HOME/found\";;\n\
@@ -1211,8 +1637,12 @@ mod tests {
         }
 
         async fn watch(&self, seen: &str) -> (Value, Vec<u8>) {
+            self.look(seen, None).await
+        }
+
+        async fn look(&self, seen: &str, tab: Option<&str>) -> (Value, Vec<u8>) {
             let turn = turn(self.bot);
-            let answer = self.fake.browser.watch(self.bot, seen, &turn).await;
+            let answer = self.fake.browser.watch(self.bot, seen, tab, &turn).await;
             let (text, image) = answer.expect("answer");
             (serde_json::from_str(&text).expect("json"), image)
         }
@@ -1236,32 +1666,40 @@ mod tests {
         }})
     }
 
-    /// Plays Chrome on one connection after another, and sends what is `said`.
-    /// `None` ends a connection.
+    /// Plays Chrome on every connection, and sends what is said. `None` ends
+    /// the connections.
     async fn serve(
         listener: TcpListener,
         page: Arc<Mutex<Page>>,
-        mut said: mpsc::UnboundedReceiver<Option<Value>>,
+        say: broadcast::Sender<Option<Value>>,
     ) {
         while let Ok((stream, _)) = listener.accept().await {
-            let mut socket = accept_async(stream).await.expect("handshake");
-            loop {
-                let says = tokio::select! {
-                    request = socket.next() => {
-                        let Some(Ok(request)) = request else { break };
-                        let Ok(request) = serde_json::from_slice(&request.into_data()) else {
-                            continue;
-                        };
-                        answer(&mut page.lock().expect("page"), request)
-                    }
-                    event = said.recv() => match event {
-                        Some(Some(event)) => vec![event],
-                        _ => break,
-                    },
-                };
-                for say in says {
-                    let _gone = socket.send(Frame::Text(say.to_string().into())).await;
+            tokio::spawn(connection(stream, page.clone(), say.subscribe()));
+        }
+    }
+
+    async fn connection(
+        stream: TcpStream,
+        page: Arc<Mutex<Page>>,
+        mut said: broadcast::Receiver<Option<Value>>,
+    ) {
+        let mut socket = accept_async(stream).await.expect("handshake");
+        loop {
+            let says = tokio::select! {
+                request = socket.next() => {
+                    let Some(Ok(request)) = request else { break };
+                    let Ok(request) = serde_json::from_slice(&request.into_data()) else {
+                        continue;
+                    };
+                    answer(&mut page.lock().expect("page"), request)
                 }
+                event = said.recv() => match event {
+                    Ok(Some(event)) => vec![event],
+                    _ => break,
+                },
+            };
+            for say in says {
+                let _gone = socket.send(Frame::Text(say.to_string().into())).await;
             }
         }
     }
@@ -1269,7 +1707,20 @@ mod tests {
     fn answer(page: &mut Page, request: Value) -> Vec<Value> {
         let method = request["method"].as_str().expect("method").to_owned();
         let session = request["sessionId"].as_str().unwrap_or_default();
+        if method == "Page.captureScreenshot" && page.blocked.iter().any(|tab| tab == session) {
+            page.heard.push((method, request));
+            return Vec::new();
+        }
         let result = match method.as_str() {
+            "Page.captureScreenshot" => {
+                json!({"data": page.pictures.get(session).map(|image| STANDARD.encode(image))})
+            }
+            // Tab `b` went back once.
+            "Page.getNavigationHistory" => {
+                let pages = ["about:blank", "https://a.example/", "https://b.example/"];
+                let entries = pages.map(|url| json!({"url": url}));
+                json!({"currentIndex": 1, "entries": entries[..if session == "b" { 3 } else { 2 }]})
+            }
             "Target.attachToTarget" => json!({"sessionId": request["params"]["targetId"]}),
             "Target.getTargets" => {
                 let infos = page.titles.iter().map(|(tab, title)| {
@@ -1294,23 +1745,40 @@ mod tests {
 
     #[test]
     fn a_token_is_short_and_nothing_else_can_be_asked() {
-        let ask = |action: Value| {
-            let fields = action.as_object().cloned().expect("object");
-            request(&fields).map(|seen| seen.map(str::to_owned))
+        let ask = |action: &Value, wanted: Option<Result<Look<'_>, &'static str>>| {
+            let fields = action.as_object().expect("object");
+            assert_eq!(request(fields), wanted, "{action}");
         };
         for seen in ["", "1.2.3", &"é".repeat(MAX_SEEN / 2)] {
-            let action = json!({"type": "watch", "seen": seen});
-            assert_eq!(ask(action), Some(Ok(seen.to_owned())));
+            let mut action = json!({"type": "watch", "seen": seen});
+            ask(&action, Some(Ok(Look::Watch { seen, tab: None })));
+            action["tab"] = "t2".into();
+            let tab = Some("t2");
+            ask(&action, Some(Ok(Look::Watch { seen, tab })));
         }
         for action in [
             json!({"type": "watch"}),
             json!({"type": "watch", "seen": 1}),
             json!({"type": "watch", "seen": "a".repeat(MAX_SEEN + 1)}),
             json!({"type": "watch", "seen": "", "quality": 100}),
+            json!({"type": "watch", "tab": "t2"}),
         ] {
-            assert_eq!(ask(action.clone()), Some(Err(BAD_SEEN)), "{action}");
+            ask(&action, Some(Err(BAD_SEEN)));
         }
-        assert_eq!(ask(json!({"type": "frame"})), None);
+        ask(
+            &json!({"type": "thumbnail", "tab": "t2"}),
+            Some(Ok(Look::Thumbnail("t2"))),
+        );
+        for action in [
+            json!({"type": "watch", "seen": "", "tab": null}),
+            json!({"type": "watch", "seen": "", "tab": "a b"}),
+            json!({"type": "thumbnail"}),
+            json!({"type": "thumbnail", "tab": "a".repeat(65)}),
+            json!({"type": "thumbnail", "tab": "t2", "quality": 100}),
+        ] {
+            ask(&action, Some(Err(BAD_TAB)));
+        }
+        ask(&json!({"type": "frame"}), None);
         for seen in ["", "1", "1.2", "1.2.x", "x.1.2", "1.2.3.4", "-1.2.3"] {
             assert!(Token::parse(seen).is_none(), "{seen}");
         }
@@ -1326,10 +1794,18 @@ mod tests {
         assert_eq!(
             first["tabs"],
             json!([
-                {"index": 0, "title": "Tab a", "active": true},
-                {"index": 1, "title": "Tab b", "active": false}
+                {"index": 0, "title": "Tab a", "active": true, "id": "ta",
+                    "url": "https://a.example/"},
+                {"index": 1, "title": "Tab b", "active": false, "id": "tb",
+                    "url": "https://b.example/"}
             ])
         );
+        // The blank page before it is none to go back to.
+        assert_eq!(
+            (&first["back"], &first["forward"]),
+            (&json!(false), &json!(false))
+        );
+        assert_eq!(first.get("shown"), None);
         let cast = &chrome.heard("Page.startScreencast")[0];
         assert_eq!(cast["params"], json!({"format": "jpeg", "quality": 70}));
 
@@ -1503,7 +1979,113 @@ mod tests {
         assert_eq!(image.expect("found again"), jpeg(5));
 
         let none = Fake::new("exit", &[]);
-        let missing = none.browser.watch(166, "", &turn(166)).await;
+        let missing = none.browser.watch(166, "", None, &turn(166)).await;
         assert_eq!(missing, Err(UNAVAILABLE));
+    }
+
+    #[tokio::test]
+    async fn another_tab_is_looked_at_without_becoming_the_active_one() {
+        const B: Option<&str> = Some("tb");
+        let chrome = Chrome::start(167).await;
+        let restore = Arc::new(Notify::new());
+        let identity = json!({"platform": "Win32"});
+        turn(167)
+            .cast
+            .identify(Some(Arc::new(identity.clone())), &restore);
+        let (first, _) = chrome.watch("").await;
+        let (other, image) = chrome.look("", B).await;
+        assert_eq!(image, jpeg(2));
+        assert_eq!(
+            [
+                &other["shown"],
+                &other["url"],
+                &other["back"],
+                &other["forward"]
+            ],
+            [
+                &json!("tb"),
+                &json!("https://b.example/"),
+                &json!(false),
+                &json!(true)
+            ]
+        );
+        assert_eq!(other["tabs"], first["tabs"]);
+        let given = |tab: &str| {
+            let given = chrome.heard(PAGE_OVERRIDE);
+            given
+                .iter()
+                .any(|given| given["sessionId"] == tab && given["params"] == identity)
+        };
+        assert!(given("a") && given("b"));
+
+        // Each viewer goes on with its own tab, also while an action runs.
+        // The pictures of both have their numbers from one row.
+        {
+            let turn = turn(167);
+            let _order = turn.order.lock().await;
+            let _state = turn.state.lock().await;
+            chrome.page().pictures.insert("b".to_owned(), jpeg(8));
+            let next = timeout(SOON, chrome.look(token(&other), B)).await;
+            let (next, image) = next.expect("not held up");
+            assert_eq!((&next["shown"], image), (&json!("tb"), jpeg(8)));
+            chrome.paint("a", &jpeg(7));
+            let (active, image) = chrome.watch(token(&first)).await;
+            assert_eq!((active.get("shown"), image), (None, jpeg(7)));
+            let (switched, image) = chrome.look(token(&active), B).await;
+            assert_eq!((&switched["shown"], image), (&json!("tb"), jpeg(8)));
+            // What looks the same is not sent again.
+            let (same, image) = chrome.look(token(&switched), B).await;
+            assert_eq!((same, image), (switched, Vec::new()));
+        }
+
+        // The bot goes to that tab, and the viewer sees no other meanwhile.
+        let endpoint = turn(167).cast.known.borrow().endpoint.clone();
+        let endpoint = endpoint.expect("found");
+        chrome.activate("b", endpoint.as_str());
+        chrome.act(json!({"type": "tab", "index": 1})).await;
+        let (active, image) = chrome.look("", B).await;
+        assert_eq!((active.get("shown"), image), (None, jpeg(8)));
+        let (left, image) = chrome.look("", Some("ta")).await;
+        assert_eq!((&left["shown"], image), (&json!("ta"), jpeg(7)));
+        // One that is gone is as none.
+        let (gone, image) = chrome.look("", Some("tc")).await;
+        assert_eq!((gone.get("shown"), image), (None, jpeg(8)));
+
+        // Nobody looks at `a` any more, and its session ends before the view.
+        let ended = chrome.heard("Target.detachFromTarget").len();
+        let mut last = gone;
+        while chrome.heard("Target.detachFromTarget").len() == ended {
+            last = chrome.look(token(&last), None).await.0;
+        }
+        let shots = chrome.heard("Page.captureScreenshot").len();
+        sleep(2 * POLL).await;
+        assert_eq!(chrome.heard("Page.captureScreenshot").len(), shots);
+        for method in ["Target.activateTarget", "Page.bringToFront"] {
+            assert!(chrome.heard(method).is_empty(), "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_thumbnail_waits_for_nothing_and_not_forever() {
+        let chrome = Chrome::start(168).await;
+        let turn = turn(168);
+        assert_eq!(thumbnail("ta", &turn).await, Err(CLOSED));
+        let (first, _) = chrome.watch("").await;
+        let _order = turn.order.lock().await;
+        let _state = turn.state.lock().await;
+        for (tab, look) in [("ta", 1), ("tb", 2)] {
+            let (text, image) = thumbnail(tab, &turn).await.expect("picture");
+            assert_eq!((text, image), (json!({"tab": tab}).to_string(), jpeg(look)));
+        }
+        assert_eq!(chrome.heard("Target.detachFromTarget").len(), 2);
+        assert_eq!(thumbnail("tc", &turn).await, Err(CLOSED));
+
+        chrome.page().blocked.push("b".to_owned());
+        let start = Instant::now();
+        assert_eq!(thumbnail("tb", &turn).await, Err(SLOW));
+        assert!(start.elapsed() < THUMBNAIL + CONNECT);
+        // A viewer still sees a page that cannot be photographed.
+        let (blocked, image) = chrome.look(token(&first), Some("tb")).await;
+        assert_eq!((&blocked["shown"], image), (&json!("tb"), jpeg(2)));
     }
 }

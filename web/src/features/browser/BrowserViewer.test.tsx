@@ -50,6 +50,35 @@ const PAGE = {
     { index: 1, title: "Other", active: false },
   ],
 };
+/** The same from a service that names its tabs. */
+const NAMED = {
+  url: "https://example.com/",
+  tabs: [
+    {
+      index: 0,
+      title: "Example",
+      active: true,
+      id: "t1",
+      url: "https://example.com/",
+    },
+    {
+      index: 1,
+      title: "Other",
+      active: false,
+      id: "t2",
+      url: "https://example.com/other",
+    },
+  ],
+  back: false,
+  forward: true,
+};
+/** The picture of its other tab, in which the bot is not. */
+const OTHER = { ...NAMED, url: "https://example.com/other", shown: "t2" };
+/** The other tab is the active one. */
+const MOVED = {
+  url: OTHER.url,
+  tabs: NAMED.tabs.map((tab) => ({ ...tab, active: !tab.active })),
+};
 /** An empty tab beside another one. */
 const EMPTY = {
   url: "about:blank",
@@ -125,12 +154,16 @@ function Host({
   nodeId = 4,
   botId = 7,
   large = true,
+  working = false,
 }: {
   /** Null for the default browser. */
   readonly nodeId?: number | null;
   readonly botId?: number;
   readonly large?: boolean;
+  /** The bot acts in the browser now. */
+  readonly working?: boolean;
 }) {
+  const bot = { id: botId, name: "Ada", sessionId: 1n };
   const [expanded, setExpanded] = useState(large);
   const [previewWidth, setPreviewWidth] = useState<number | null>(null);
   const [previewPlace, setPreviewPlace] = useState<Place | null>(null);
@@ -143,6 +176,16 @@ function Host({
       box={box}
       picture={picture}
       trigger={trigger}
+      id="screen"
+      title="Ada"
+      face={bot}
+      viewKey={String(botId)}
+      onOpenLarge={null}
+      source="browser"
+      sources={["browser"]}
+      onSwitch={() => undefined}
+      choices={null}
+      computers={{ count: 0, cards: () => null }}
       live={{
         pinned: false,
         onPin: () => undefined,
@@ -155,11 +198,11 @@ function Host({
       onPreviewWidth={setPreviewWidth}
       previewPlace={previewPlace}
       onPreviewPlace={setPreviewPlace}
-      controls={null}
     >
       <BrowserViewer
         key={`${String(botId)}:${String(attempt)}`}
-        bot={{ id: botId, name: "Ada", sessionId: 1n }}
+        bot={bot}
+        worker={working ? bot : null}
         nodeId={nodeId}
         title={nodeId === null ? "Ada · Default browser" : "Ada · Studio"}
         deviceKey={KEY}
@@ -216,8 +259,8 @@ async function frame(
 }
 
 /** Opens the view, large unless told otherwise, and shows its first picture. */
-async function open(large = true, page: typeof PAGE = PAGE) {
-  const view = render(<Host large={large} />);
+async function open(large = true, page: typeof PAGE = PAGE, working = false) {
+  const view = render(<Host large={large} working={working} />);
   const socket = lastSocket();
   act(() => {
     socket.onopen?.(new Event("open"));
@@ -251,6 +294,13 @@ function click(clientX: number, clientY: number) {
   const at = { pointerId: 1, isPrimary: true, button: 0, clientX, clientY };
   fireEvent.pointerDown(surface(), at);
   fireEvent.pointerUp(surface(), at);
+}
+
+/** What Enter does in the field of the address. */
+function enter(address: HTMLElement) {
+  const form = address.closest("form");
+  if (form === null) throw new Error("no form");
+  fireEvent.submit(form);
 }
 
 /** A click, a key, text, and the wheel on the picture. */
@@ -299,10 +349,8 @@ describe("connection", () => {
     if (!(first instanceof Uint8Array)) throw new Error("no frame");
     const { payload } = fromBinary(EnvelopeSchema, first);
     expect(payload.case === "authenticate" && payload.value.key).toBe(KEY);
-    expect(screen.getByLabelText("Address")).toHaveValue(PAGE.url);
-    expect(screen.getByRole("status")).toHaveTextContent("Live");
-    expect(screen.getByText("View only")).toBeInTheDocument();
-    expect(screen.getByText("Ada · Studio")).toBeInTheDocument();
+    expect(screen.getByLabelText("Address")).toHaveValue("example.com");
+    expect(screen.getByRole("status")).toHaveTextContent("View only");
   });
 
   it("reaches the default browser through no node", () => {
@@ -322,7 +370,7 @@ describe("connection", () => {
       socket.binary(new TextEncoder().encode("ready"));
     });
     await frame(socket);
-    expect(screen.getByLabelText("Address")).toHaveValue(PAGE.url);
+    expect(screen.getByLabelText("Address")).toHaveValue("example.com");
     await reply(socket, { type: "error", code: "forbidden" });
     expect(screen.getByRole("alert")).toHaveTextContent("Vault");
     expect(screen.getByLabelText("Address")).toHaveValue("");
@@ -431,7 +479,7 @@ describe("connection", () => {
       "shown",
       "shown",
     ]);
-    expect(screen.getByLabelText("Address")).toHaveValue(later.url);
+    expect(screen.getByLabelText("Address")).toHaveValue("example.com/later");
   });
 
   it("shows a new address and new tabs without a new picture", async () => {
@@ -442,9 +490,7 @@ describe("connection", () => {
       ...PAGE,
       url: "https://example.com/a",
     });
-    expect(screen.getByLabelText("Address")).toHaveValue(
-      "https://example.com/a",
-    );
+    expect(screen.getByLabelText("Address")).toHaveValue("example.com/a");
     expect(socket.messages()).toHaveLength(before);
   });
 
@@ -454,7 +500,7 @@ describe("connection", () => {
       await wait(SILENCE_MS - 1);
       await reply(socket, { type: "alive" });
     }
-    expect(screen.getByRole("status")).toHaveTextContent("Live");
+    expect(screen.getByRole("status")).toHaveTextContent("View only");
     await wait(SILENCE_MS);
     expect(socket.closed).toBe(true);
     expect(screen.getByRole("alert")).toHaveTextContent("was lost");
@@ -528,7 +574,7 @@ describe("connection", () => {
     expect(socket.closed).toBe(true);
     expect(lastSocket().url).toContain("/browser/8");
     expect(
-      screen.queryByRole("button", { name: "Return control" }),
+      screen.queryByRole("button", { name: "Return control to Ada" }),
     ).not.toBeInTheDocument();
     view.unmount();
     expect(lastSocket().closed).toBe(true);
@@ -546,7 +592,7 @@ describe("size", () => {
 
     fireEvent.click(button("Expand screen"));
     expect(surface()).toBe(picture);
-    expect(screen.getByLabelText("Address")).toHaveValue(PAGE.url);
+    expect(screen.getByLabelText("Address")).toHaveValue("example.com");
     expect(button("Take control")).toBeEnabled();
     fireEvent.click(button("Minimize screen"));
     expect(surface()).toBe(picture);
@@ -626,7 +672,7 @@ describe("size", () => {
 
   it("sends nothing for a drag that moves the view", async () => {
     const { socket } = await open(false);
-    const picture = button("Expand screen");
+    const picture = button("Move screen preview");
     const at = { pointerId: 1, isPrimary: true, button: 0 };
     fireEvent.pointerDown(picture, { ...at, clientX: 100, clientY: 100 });
     fireEvent.pointerMove(picture, { ...at, clientX: 60, clientY: 200 });
@@ -635,7 +681,7 @@ describe("size", () => {
     fireEvent.keyDown(picture, { key: "ArrowDown" });
     expect(socket.requests()).toEqual([]);
     // The click that ended the drag did not expand it.
-    expect(button("Expand screen")).toBe(picture);
+    expect(button("Move screen preview")).toBe(picture);
     expect(FakeSocket.instances).toHaveLength(1);
   });
 
@@ -676,7 +722,7 @@ describe("control", () => {
     click(100, 200);
     expect(socket.requests()).toEqual([
       { type: "take" },
-      { type: "pointer", x: 200, y: 150 },
+      { type: "pointer", x: 200, y: 400 },
     ]);
   });
 
@@ -733,7 +779,7 @@ describe("control", () => {
     fireEvent.keyDown(field(), { key: "Enter" });
     await reply(socket, { type: "error", code: "unavailable" });
     expect(screen.getByRole("alert")).toHaveTextContent("could not do that");
-    expect(button("Return control")).toBeInTheDocument();
+    expect(button("Return control to Ada")).toBeInTheDocument();
     await frame(socket);
 
     fireEvent.keyDown(field(), { key: "Home" });
@@ -810,7 +856,7 @@ describe("input", () => {
     fireEvent.click(button("Reload"));
     const loading = { ...PAGE, url: "https://example.com/loading" };
     await frame(socket, loading);
-    expect(screen.getByLabelText("Address")).toHaveValue(loading.url);
+    expect(screen.getByLabelText("Address")).toHaveValue("example.com/loading");
     expect(screen.getByText("Waiting for the page")).toBeInTheDocument();
     click(100, 200);
     expect(actions()).toEqual([{ type: "reload" }]);
@@ -820,7 +866,9 @@ describe("input", () => {
     expect(actions()).toHaveLength(1);
     // The first one from after it is enough.
     await frame(socket);
-    expect(screen.getByText("You have control")).toBeInTheDocument();
+    expect(
+      screen.getByText("You are in control · Ada waits"),
+    ).toBeInTheDocument();
     click(100, 200);
     expect(actions()).toHaveLength(2);
   });
@@ -880,7 +928,7 @@ describe("input", () => {
   it("right-clicks the page instead of opening a menu here", async () => {
     const { socket, actions } = await control();
     const press = { pointerId: 1, isPrimary: true, clientX: 100, clientY: 200 };
-    const right = { type: "pointer", x: 200, y: 150, button: "right" };
+    const right = { type: "pointer", x: 200, y: 400, button: "right" };
     fireEvent.pointerDown(surface(), { ...press, button: 2 });
     expect(fireEvent.contextMenu(surface())).toBe(false);
     expect(actions()).toEqual([]);
@@ -897,7 +945,7 @@ describe("input", () => {
     fireEvent.pointerDown(surface(), withControl);
     fireEvent.pointerUp(surface(), withControl);
     expect(actions().slice(1)).toEqual([
-      { type: "pointer", x: 200, y: 150 },
+      { type: "pointer", x: 200, y: 400 },
       right,
     ]);
 
@@ -927,7 +975,7 @@ describe("input", () => {
     await reply(socket, { type: "ok" });
     expect(actions()).toEqual([
       { type: "type", text: "한" },
-      { type: "pointer", x: 200, y: 150 },
+      { type: "pointer", x: 200, y: 400 },
     ]);
     expect(field()).toHaveValue("");
   });
@@ -1010,7 +1058,7 @@ describe("input", () => {
       "The browser could not do that.",
     );
     await frame(socket);
-    expect(button("Return control")).toBeEnabled();
+    expect(button("Return control to Ada")).toBeEnabled();
     zoomKeyDown("+");
     expect(actions()).toEqual([
       { type: "zoom", percent: 110 },
@@ -1037,7 +1085,7 @@ describe("input", () => {
     const { actions } = await control();
     expect(zoomKeyDown("-", screen.getByLabelText("Address"))).toBe(true);
     expect(actions()).toEqual([]);
-    fireEvent.click(button("Return control"));
+    fireEvent.click(button("Return control to Ada"));
     expect(zoomKeyDown("-", button("Take control"))).toBe(true);
   });
 
@@ -1049,13 +1097,243 @@ describe("input", () => {
     fireEvent.change(address, {
       target: { value: "https://user:pass@example.com" },
     });
-    fireEvent.click(button("Go"));
+    enter(address);
     expect(screen.getByRole("alert")).toHaveTextContent("without a login");
     fireEvent.change(address, { target: { value: "example.com/a" } });
-    fireEvent.click(button("Go"));
+    enter(address);
     expect(actions()).toEqual([
       { type: "new_tab", url: "https://example.com/a" },
     ]);
+  });
+});
+
+describe("other tabs", () => {
+  const status = () => screen.getByRole("status");
+  /** The media query of the phone's layout matches. */
+  const onPhone = () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: true,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+  };
+
+  it("looks at one without control and leaves the bot in its own", async () => {
+    const { socket } = await open(true, NAMED, true);
+    expect(status()).toHaveTextContent("Ada is working");
+    const drawn = vi.mocked(createImageBitmap);
+    drawn.mockClear();
+    const confirmed = socket.pictures().length;
+    fireEvent.click(button("Other"));
+    expect(socket.requests()).toEqual([{ type: "view", tab: "t2" }]);
+    // Already on its way, and not of the tab looked at.
+    await frame(socket, NAMED);
+    expect(drawn).not.toHaveBeenCalled();
+    expect(socket.pictures()).toHaveLength(confirmed + 1);
+    expect(screen.getByLabelText("Address")).toHaveValue("example.com/other");
+
+    await frame(socket, OTHER);
+    expect(drawn).toHaveBeenCalledOnce();
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    expect(status()).toHaveTextContent("Ada works in another tab");
+    fireEvent.click(screen.getByRole("button", { name: /^Example/ }));
+    await frame(socket, NAMED);
+    expect(status()).toHaveTextContent("Ada is working");
+    expect(socket.requests()).toEqual([
+      { type: "view", tab: "t2" },
+      { type: "view", tab: null },
+    ]);
+  });
+
+  it("follows the bot again once the tab looked at is gone, or it is small", async () => {
+    const { socket } = await open(true, NAMED);
+    fireEvent.click(button("Other"));
+    await frame(socket, OTHER);
+    await frame(socket, { ...NAMED, tabs: NAMED.tabs.slice(0, 1) });
+    expect(surface()).toHaveAccessibleName("Picture of the page Example");
+
+    await frame(socket, NAMED);
+    fireEvent.click(button("Other"));
+    await frame(socket, OTHER);
+    fireEvent.click(button("Minimize screen"));
+    expect(socket.requests().at(-1)).toEqual({ type: "view", tab: null });
+    await frame(socket, NAMED);
+    expect(surface()).toHaveAccessibleName("Picture of the page Example");
+  });
+
+  it("controls the tab looked at, before any other input", async () => {
+    const { socket } = await open(true, NAMED);
+    fireEvent.click(button("Other"));
+    await frame(socket, OTHER);
+    fireEvent.click(button("Take control"));
+    // The engine is back at the bot's tab, which is not to be shown.
+    await frame(socket, NAMED);
+    await reply(socket, { type: "ok" });
+    click(100, 200);
+    await frame(socket, NAMED);
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+    await reply(socket, { type: "ok" });
+    click(100, 200);
+    await frame(socket, MOVED);
+    click(100, 200);
+    expect(socket.requests()).toEqual([
+      { type: "view", tab: "t2" },
+      { type: "take" },
+      { type: "tab", index: 1 },
+      { type: "pointer", x: 200, y: 400 },
+    ]);
+    // The active tab is followed from then on.
+    await reply(socket, { type: "ok" });
+    await frame(socket, NAMED);
+    expect(surface()).toHaveAccessibleName("Picture of the page Example");
+  });
+
+  it("keeps the tab looked at when control is refused", async () => {
+    const { socket } = await open(true, NAMED);
+    fireEvent.click(button("Other"));
+    await frame(socket, OTHER);
+    fireEvent.click(button("Take control"));
+    await reply(socket, { type: "error", code: "conflict" });
+    expect(socket.requests().at(-1)).toEqual({ type: "view", tab: "t2" });
+    await frame(socket, OTHER);
+    expect(surface()).toHaveAccessibleName("Picture of the page Other");
+  });
+
+  it("closes the tab in the picture by its name, only in control", async () => {
+    const { socket } = await open(true, NAMED);
+    fireEvent.click(button("Close Example"));
+    fireEvent.click(button("New tab"));
+    fireEvent.click(button("Forward"));
+    expect(socket.requests()).toEqual([]);
+    fireEvent.click(button("Take control"));
+    await reply(socket, { type: "ok" });
+    await frame(socket, NAMED);
+    expect(button("Back")).toBeDisabled();
+    expect(button("Forward")).toBeEnabled();
+    fireEvent.click(button("Close Example"));
+    expect(socket.requests().at(-1)).toEqual({ type: "close_tab", tab: "t1" });
+  });
+
+  it("offers an old service only what it can do", async () => {
+    const { socket } = await open();
+    fireEvent.click(button("Other"));
+    expect(button("Other")).toHaveAttribute("aria-disabled", "true");
+    expect(socket.requests()).toEqual([]);
+    fireEvent.click(button("Take control"));
+    await reply(socket, { type: "ok" });
+    await frame(socket);
+    fireEvent.click(button("Close Example"));
+    expect(socket.requests().at(-1)).toEqual({ type: "close_tab" });
+  });
+
+  it("keeps the view when a tab has no picture, and asks for the next", async () => {
+    onPhone();
+    const { socket } = await open(true, NAMED);
+    fireEvent.click(button("2 tabs"));
+    expect(socket.requests()).toEqual([{ type: "thumbnail", tab: "t1" }]);
+    await reply(socket, { type: "error", code: "limited" });
+    expect(socket.requests().at(-1)).toEqual({ type: "thumbnail", tab: "t2" });
+    vi.mocked(createImageBitmap).mockClear();
+    await act(async () => {
+      socket.json({ type: "thumbnail", tab: "t2" });
+      socket.binary(PNG);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(createImageBitmap).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const cards = within(screen.getByRole("list", { name: "Browser tabs" }));
+    fireEvent.click(cards.getByRole("button", { name: "Other" }));
+    expect(socket.requests().at(-1)).toEqual({ type: "view", tab: "t2" });
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+    await wait(10_000);
+    expect(socket.requests()).toHaveLength(3);
+  });
+
+  it("asks an old service for no pictures of tabs", async () => {
+    onPhone();
+    const { socket } = await open();
+    fireEvent.click(button("2 tabs"));
+    const cards = within(screen.getByRole("list", { name: "Browser tabs" }));
+    fireEvent.click(cards.getByRole("button", { name: "Other" }));
+    await wait(10_000);
+    expect(socket.requests()).toEqual([]);
+  });
+});
+
+describe("zoom of the picture", () => {
+  const finger = (id: number, clientX: number, clientY: number) => ({
+    pointerId: id,
+    isPrimary: id === 1,
+    pointerType: "touch",
+    button: 0,
+    clientX,
+    clientY,
+  });
+  const tap = (clientX: number, clientY: number) => {
+    fireEvent.pointerDown(surface(), finger(1, clientX, clientY));
+    fireEvent.pointerUp(surface(), finger(1, clientX, clientY));
+  };
+  /** Two fingers move apart, to twice their distance. */
+  const pinch = () => {
+    fireEvent.pointerDown(surface(), finger(1, 100, 100));
+    fireEvent.pointerDown(surface(), finger(2, 200, 100));
+    fireEvent.pointerMove(surface(), finger(1, 50, 100));
+    fireEvent.pointerMove(surface(), finger(2, 250, 100));
+    fireEvent.pointerUp(surface(), finger(1, 50, 100));
+    fireEvent.pointerUp(surface(), finger(2, 250, 100));
+  };
+
+  beforeEach(() => {
+    // The room is 500 pixels wide and high, and the boxes in it follow the
+    // transform, as they would in a browser.
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(500);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(500);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        const layer = this instanceof HTMLCanvasElement && this.parentElement;
+        const transform = layer ? layer.style.transform : "";
+        // Left out where it is zero.
+        const [, x = 0, y = 0] =
+          /translate\((-?[\d.]+)px(?:, (-?[\d.]+)px)?\)/.exec(transform) ?? [];
+        const [, scale = 1] = /scale\(([\d.]+)\)/.exec(transform) ?? [];
+        const size = 500 * Number(scale);
+        return new DOMRect(Number(x), Number(y), size, size);
+      },
+    );
+  });
+
+  it("clicks the pixel under the finger, and nothing while pinching", async () => {
+    const { actions } = await control(NAMED);
+    tap(150, 100);
+    pinch();
+    expect(actions()).toEqual([{ type: "pointer", x: 300, y: 200 }]);
+    act(() => {
+      lastSocket().json({ type: "ok" });
+    });
+    // Twice as large around the middle of the pinch, but still at the top, as
+    // the room is just high enough for all of it.
+    tap(150, 100);
+    act(() => {
+      lastSocket().json({ type: "ok" });
+    });
+    tap(250, 150);
+    expect(actions().slice(1)).toEqual([
+      { type: "pointer", x: 300, y: 100 },
+      { type: "pointer", x: 400, y: 150 },
+    ]);
+  });
+
+  it("is only the user's and ends with the tab", async () => {
+    const { socket } = await open(true, NAMED);
+    const layer = surface().parentElement;
+    tap(150, 100);
+    tap(150, 100);
+    expect(layer?.style.transform).toContain("scale(2.5)");
+    expect(socket.requests()).toEqual([]);
+    fireEvent.click(button("Other"));
+    await frame(socket, OTHER);
+    expect(layer?.style.transform).toBe("");
   });
 });
 
@@ -1100,7 +1378,7 @@ describe("empty tab", () => {
   it("does not cover a page that is still white", async () => {
     await open();
     expect(start()).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Address")).toHaveValue(PAGE.url);
+    expect(screen.getByLabelText("Address")).toHaveValue("example.com");
   });
 
   it("uncovers a page whose picture stays white", async () => {
@@ -1179,7 +1457,7 @@ describe("empty tab", () => {
     fireEvent.change(address, { target: { value: "example.com/a" } });
     await frame(socket, EMPTY);
     expect(address).toHaveValue("example.com/a");
-    fireEvent.click(button("Go"));
+    enter(address);
     const opened = { type: "open", url: "https://example.com/a" };
     expect(actions()).toEqual([opened]);
 
@@ -1191,7 +1469,7 @@ describe("empty tab", () => {
     await frame(socket);
     expect(start()).not.toBeInTheDocument();
     click(100, 200);
-    expect(actions()).toEqual([opened, { type: "pointer", x: 200, y: 150 }]);
+    expect(actions()).toEqual([opened, { type: "pointer", x: 200, y: 400 }]);
   });
 
   it("moves the focus from the address when control is lost", async () => {
@@ -1313,9 +1591,9 @@ describe("input values", () => {
   it("finds the page pixel of a letterboxed picture and nothing beside it", () => {
     const box = { left: 10, top: 20, width: 500, height: 500 };
     const picture = { width: 1000, height: 500 };
-    expect(pagePoint(box, picture, 10, 145)).toEqual({ x: 0, y: 0 });
-    expect(pagePoint(box, picture, 509.9, 394.9)).toEqual({ x: 999, y: 499 });
-    expect(pagePoint(box, picture, 100, 100)).toBeNull();
+    expect(pagePoint(box, picture, 10, 20)).toEqual({ x: 0, y: 0 });
+    expect(pagePoint(box, picture, 509.9, 269.9)).toEqual({ x: 999, y: 499 });
+    expect(pagePoint(box, picture, 100, 270)).toBeNull();
     expect(pagePoint(box, picture, 510, 200)).toBeNull();
   });
 

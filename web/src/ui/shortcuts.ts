@@ -497,10 +497,18 @@ const EDITABLE = "input, textarea, select, [contenteditable]";
 /** On a field whose user may also want the workspace's shortcuts. */
 const OPT_IN = "[data-workspace-shortcuts]";
 
+/** Around a remote screen or browser under control, with its buttons. */
+const REMOTE = "[data-remote-keys]";
+
 /** Whether the workspace may act on a key press at `target`. */
 function reachesWorkspace(target: EventTarget | null): boolean {
-  const field = target instanceof Element ? target.closest(EDITABLE) : null;
-  return (field === null || field.matches(OPT_IN)) && !modalOpen();
+  const element = target instanceof Element ? target : null;
+  const field = element?.closest(EDITABLE) ?? null;
+  return (
+    (field === null || field.matches(OPT_IN)) &&
+    (element?.closest(REMOTE) ?? null) === null &&
+    !modalOpen()
+  );
 }
 
 /**

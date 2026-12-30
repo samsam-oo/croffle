@@ -46,6 +46,7 @@ Tests run in English. One that shows Korean sets it back with
 - 영어 어순을 옮기지 말고 뜻을 쓴다. 할 일이 분명하면 주어를 뺀다.
 - 매개변수 뒤에는 받침에 따라 바뀌는 조사(을/를, 이/가, 은/는, 으로/로)를
   붙이지 않는다. "{name} 봇을 삭제할까요?" 처럼 명사를 덧대거나 문장을 바꾼다.
+  꼭 붙여야 하면 `particle(name, "이", "가")` 의 결과를 매개변수로 넘긴다.
 - 인용은 ‘ ’, 진행 중은 "…" 으로 쓴다. 제품·서비스 이름은 원래대로 둔다:
   Croffle, Claude, 1Password, MCP.
 

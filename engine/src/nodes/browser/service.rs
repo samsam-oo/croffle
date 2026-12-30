@@ -93,7 +93,7 @@ fn request(params: impl Serialize, limit: usize) -> Result<Vec<u8>, Fault> {
 pub(in crate::nodes) struct Service {
     /// `None` without a default browser.
     socket: Option<PathBuf>,
-    /// Calls in flight but [`Service::watch`], as many as one node takes.
+    /// Calls in flight but [`Service::look`], as many as one node takes.
     tasks: Semaphore,
 }
 
@@ -140,7 +140,7 @@ impl Service {
 
     /// [`Service::call`] for a viewer's look, which mostly waits and so takes
     /// no place from the others: [`super::MAX_WATCHES`] bounds it.
-    pub(super) async fn watch(
+    pub(super) async fn look(
         &self,
         params: &Value,
         written: oneshot::Sender<()>,

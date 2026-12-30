@@ -102,6 +102,9 @@
   only for a browser: items 6, 7 and 9, where leaving the chat resets the pin,
   the width and the place. The view still ends, but comes back with the chat
   unless it was closed.
+- Amended in part (2026-12-30) by [0367](0367-a-new-browser-view.md) (proposed):
+  items 8 to 11, how the window looks and where its buttons are, and that a
+  large view stands beside the chat where there is room.
 - Revised a seventh time on 2026-12-22, still a draft that is not accepted,
   after the owner found that the large view looks odd and squeezed on a
   phone, and suggested showing something pretty while the browser is at an

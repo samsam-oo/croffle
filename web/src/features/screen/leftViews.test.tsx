@@ -132,7 +132,11 @@ function Page({
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
+/** Presses `name`, also one in the menu behind the status. */
 const press = (name: string) => {
+  if (screen.queryByRole("button", { name }) === null) {
+    fireEvent.click(screen.getByRole("button", { name: /^Screen options/ }));
+  }
   fireEvent.click(button(name));
 };
 const path = () => window.location.pathname;
@@ -246,7 +250,7 @@ function start({
 function preview(): FakeSocket {
   press("Screen");
   press("Browser");
-  press("Preview");
+  press("Open");
   return accept();
 }
 
@@ -284,7 +288,7 @@ describe("back in a chat left with a live browser", () => {
     go("1");
     // At once, without a stop at "Preview".
     expect(streams()).toEqual(["/api/browser/1"]);
-    expect(screen.queryByRole("button", { name: "Preview" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
     expect(pinned()).toBe(true);
     expect(small()).toHaveAttribute("data-corner", "bottom-left");
     expect(width()).toBe("400px");
@@ -300,7 +304,7 @@ describe("back in a chat left with a live browser", () => {
     press("Expand screen");
     press("Take control");
     first.answer({ type: "ok" });
-    expect(button("Return control")).toBeInTheDocument();
+    expect(button("Return control to Ada")).toBeInTheDocument();
 
     go("list");
     go("1");
@@ -320,7 +324,7 @@ describe("back in a chat left with a live browser", () => {
     press("Screen");
     press("Browser");
     press("Cloud");
-    press("Preview");
+    press("Open");
     accept();
     expect(streams()).toEqual(["/api/nodes/9/browser/2"]);
 

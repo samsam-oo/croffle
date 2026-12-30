@@ -10,7 +10,7 @@ const ASPECT = 16 / 9;
 const TIMING = { duration: 300, easing: "cubic-bezier(0.2, 0, 0, 1)" };
 
 /** Fills what the new box leaves free of the old one, inside the clip. */
-const FILL = "0 0 0 100vmax var(--color-monitor)";
+const FILL = "0 0 0 100vmax var(--color-surface-raised)";
 
 /** A zoom on its way, by what it started from. */
 interface Zoom {
@@ -33,14 +33,24 @@ function shapeOf(canvas: HTMLCanvasElement | null): number {
 }
 
 /**
- * The box of `element` by its middle, its corners, and the width of a picture
- * of the shape `aspect` fitted into it.
+ * How far down its box the picture in `canvas` rests, as a part of the room it
+ * leaves: at the top 0, in the middle 0.5.
  */
-function measure(element: HTMLElement, aspect: number) {
+function restOf(canvas: HTMLCanvasElement | null): number {
+  const y = canvas === null ? "" : getComputedStyle(canvas).objectPosition;
+  const rest = Number.parseFloat(y.split(" ")[1] ?? "") / 100;
+  return Number.isFinite(rest) ? rest : 0.5;
+}
+
+/**
+ * The box of `element` by the point a picture in it keeps to (`rest`), its
+ * corners, and the width of a picture of the shape `aspect` fitted into it.
+ */
+function measure(element: HTMLElement, aspect: number, rest: number) {
   const { left, top, width, height } = element.getBoundingClientRect();
   return {
     x: left + width / 2,
-    y: top + height / 2,
+    y: top + height * rest,
     width,
     height,
     radius: getComputedStyle(element).borderTopLeftRadius,
@@ -49,8 +59,13 @@ function measure(element: HTMLElement, aspect: number) {
 }
 
 /** As `measure`, but with the sizes that `zoom`, if on its way, shows now. */
-function measureShown(element: HTMLElement, aspect: number, zoom: Zoom | null) {
-  const rest = measure(element, aspect);
+function measureShown(
+  element: HTMLElement,
+  aspect: number,
+  keeps: number,
+  zoom: Zoom | null,
+) {
+  const rest = measure(element, aspect, keeps);
   const progress = zoom?.box.effect?.getComputedTiming().progress ?? null;
   if (zoom === null || progress === null) {
     return rest;
@@ -88,9 +103,9 @@ function unclip(content: HTMLElement, box: HTMLElement): () => void {
 }
 
 /**
- * Zooms `picture`, one element that stays mounted in both sizes, between the
- * small and the large view. The returned function makes the `change` of size
- * and zooms from where the picture showed just before, also in the middle of
+ * Zooms `picture`, one element that stays mounted in every layout, from one
+ * to the next. The returned function makes the `change` of layout and zooms
+ * from where the picture showed just before, also in the middle of
  * another zoom or glide. Only a change made through it moves anything.
  *
  * The new layout applies at once; the way there is made of Web Animations.
@@ -123,7 +138,8 @@ export function useScreenZoom(
     const canvas = element.querySelector("canvas");
     const aspect = shapeOf(canvas);
     const last = motion.current;
-    const from = measureShown(element, aspect, last);
+    const keeps = restOf(canvas);
+    const from = measureShown(element, aspect, keeps, last);
     flushSync(change);
     if (last !== null) {
       last.box.cancel();
@@ -131,7 +147,7 @@ export function useScreenZoom(
       last.restore();
       motion.current = null;
     }
-    const to = measure(element, aspect);
+    const to = measure(element, aspect, keeps);
     // Above an open keyboard the large view may leave the picture no height.
     if (from.fitted <= 0 || to.fitted <= 0) {
       return;
@@ -140,7 +156,9 @@ export function useScreenZoom(
     const height = to.height - from.height;
     const scale = from.fitted / to.fitted;
     // Negative where the old box is the larger one.
-    const inset = `${String(height / 2)}px ${String(width / 2)}px`;
+    const side = `${String(width / 2)}px`;
+    const inset = `${String(height * keeps)}px ${side} ${String(height * (1 - keeps))}px`;
+    const origin = `50% ${String(keeps * 100)}%`;
     const box = element.animate(
       {
         translate: [
@@ -157,7 +175,14 @@ export function useScreenZoom(
     );
     const zoom: Zoom = {
       box,
-      content: canvas?.animate({ scale: [String(scale), "1"] }, TIMING) ?? null,
+      content:
+        canvas?.animate(
+          {
+            scale: [String(scale), "1"],
+            transformOrigin: [origin, origin],
+          },
+          TIMING,
+        ) ?? null,
       width,
       height,
       scale,

@@ -679,17 +679,18 @@ describe("eslint-disable restrictions", () => {
 
 for (const { name, filePath, allowed } of [
   {
-    name: "PaneColumns may set only the bot list width variable inline",
+    name: "PaneColumns may set only the pane width variables inline",
     filePath: "src/features/shell/PaneColumns.tsx",
-    allowed: ["--workspace-roster"],
+    allowed: ["--workspace-roster", "--workspace-screen"],
   },
   {
-    name: "ViewerFrame may set only the screen preview width and offset variables inline",
+    name: "ViewerFrame may set only the screen's width and offset variables inline",
     filePath: "src/features/screen/ViewerFrame.tsx",
     allowed: [
       "--screen-preview-width",
       "--screen-offset-x",
       "--screen-offset-y",
+      "--screen-dock-width",
     ],
   },
 ]) {
@@ -700,6 +701,7 @@ for (const { name, filePath, allowed } of [
       "--screen-preview-width",
       "--screen-offset-x",
       "--screen-offset-y",
+      "--screen-dock-width",
       "--screen-width",
       "width",
       "left",

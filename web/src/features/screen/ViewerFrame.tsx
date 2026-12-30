@@ -1,9 +1,17 @@
 import {
+  Check,
+  ChevronLeft,
   CircleAlert,
   EyeOff,
-  Hourglass,
+  Globe,
+  Hand,
+  Layers,
+  type LucideIcon,
+  Maximize2,
   Minimize2,
+  Monitor,
   Pin,
+  Unplug,
   X,
 } from "lucide-react";
 import {
@@ -11,17 +19,24 @@ import {
   type ReactNode,
   type RefObject,
   use,
+  useCallback,
   useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
 
-import { Button, WindowDragStrip, cn } from "../../ui";
+import { t } from "../../i18n";
+import { Button, WindowDragStrip, cn, place as placePopup } from "../../ui";
+import { BotAvatar } from "../bots/BotAvatar";
 import { useLocalAction } from "../chat/manageLocal";
+import type { Bot } from "../connection";
+import { takeDock, useDock } from "./dock";
+import type { Source } from "./lifecycle";
 import { FIRST, type Place, useCorner } from "./useCorner";
 import { usePreviewWidth } from "./usePreviewWidth";
 import { useScreenZoom } from "./useScreenZoom";
@@ -33,6 +48,8 @@ declare module "react" {
     /** How far it is from the sides of its corner, for `screen-float`. */
     "--screen-offset-x"?: string | undefined;
     "--screen-offset-y"?: string | undefined;
+    /** The column beside the chat as a CSS length, for `screen-docked`. */
+    "--screen-dock-width"?: string | undefined;
   }
 }
 
@@ -44,11 +61,40 @@ export interface ViewerProps {
   readonly expanded: boolean;
   /** Replaces the viewer with a new connection (through its `key`). */
   readonly onRetry: () => void;
+  /** The bot at work in what is shown now, else null. */
+  readonly worker: Bot | null;
 }
 
+/**
+ * How the window lies on the page: a small card anywhere on it, a column
+ * beside the chat, over the whole page, or all of a phone's screen.
+ */
+export type ViewerLayout = "small" | "beside" | "full" | "phone";
+
+/** Short words for what the view does, with a mark that fits them. */
 export interface ViewerStatus {
   readonly label: string;
-  readonly tone: "pending" | "live" | "attention" | "ended" | "failed";
+  /**
+   * `working`: a bot acts in it now. `control`: the user has it. `failed`:
+   * the connection was lost.
+   */
+  readonly tone:
+    | "pending"
+    | "working"
+    | "idle"
+    | "control"
+    | "attention"
+    | "ended"
+    | "failed";
+}
+
+/** What a phone lists over the picture: the tabs of a browser. */
+export interface ViewerOverview {
+  readonly count: number;
+  /** Mounted only while it is open. */
+  readonly cards: (close: () => void) => ReactNode;
+  /** The button for a new tab, at the lower left. */
+  readonly newTab?: (close: () => void) => ReactNode;
 }
 
 /** What only a live view offers in its window. */
@@ -59,18 +105,39 @@ export interface LiveControls {
   readonly onExpand: (expanded: boolean) => void;
 }
 
-/** The user's control of what is shown, only in the large view. */
-interface Control {
-  readonly leave: () => void;
+/** Where in the window a viewer's parts go. Each layout has only some. */
+type Part =
+  | "status"
+  | "tabs"
+  | "navigation"
+  | "control"
+  | "tools"
+  | "address"
+  | "cards"
+  | "newTab";
+
+/** What the window has to know of the viewer in it. */
+interface Content {
+  /** Gives back the user's control of what is shown; null without it. */
+  readonly leave: (() => void) | null;
+  /** The number of tabs its overview has; null without one. */
+  readonly count: number | null;
 }
 
-/** Where a viewer puts its parts in the window around it. */
+const NO_CONTENT: Content = { leave: null, count: null };
+
+/** The window around a viewer. */
 interface Shell {
-  readonly expanded: boolean;
-  readonly status: HTMLElement | null;
-  readonly toolbar: HTMLElement | null;
-  readonly footer: HTMLElement | null;
-  readonly setControl: (control: Control | null) => void;
+  readonly layout: ViewerLayout;
+  /** The bot whose browser is shown, or that works on the computer shown. */
+  readonly face: Bot | null;
+  readonly parts: Readonly<Partial<Record<Part, HTMLElement | null>>>;
+  readonly setPart: (part: Part, element: HTMLElement | null) => void;
+  readonly setContent: (content: Content) => void;
+  readonly source: Source;
+  /** Null where there is no browser to switch to. */
+  readonly showBrowser: (() => void) | null;
+  readonly closeOverview: () => void;
 }
 
 const ShellContext = createContext<Shell | null>(null);
@@ -83,27 +150,46 @@ function useShell(): Shell {
   return shell;
 }
 
-/**
- * A round control on the small picture, readable over any content. On touch
- * the target grows around the disc, less to the sides: at the smallest width
- * three of them leave room for the status, and "Preview" lies clear of them.
- */
-const ON_PICTURE = `
-  pointer-events-auto bg-monitor/80 text-monitor-foreground
-  focus-visible:-outline-offset-2
-  aria-pressed:focus-visible:outline-primary-foreground
-  pointer-coarse:w-10 pointer-coarse:bg-clip-content pointer-coarse:px-1
-  pointer-coarse:py-2 pointer-coarse:focus-visible:-outline-offset-6
+/** How the window around it lies on the page. Inside a `ViewerFrame`. */
+export function useViewerLayout(): ViewerLayout {
+  return useShell().layout;
+}
+
+/** Where the expanded view fills a phone, as `phone-stage` in tokens.css. */
+const PHONE = "(width < 40rem), (height < 32rem)";
+
+function subscribePhone(onChange: () => void): () => void {
+  if (!("matchMedia" in window)) {
+    return () => undefined;
+  }
+  const list = window.matchMedia(PHONE);
+  list.addEventListener("change", onChange);
+  return () => {
+    list.removeEventListener("change", onChange);
+  };
+}
+
+function usePhoneStage(): boolean {
+  return useSyncExternalStore(
+    subscribePhone,
+    () => "matchMedia" in window && window.matchMedia(PHONE).matches,
+  );
+}
+
+/** A round button on the window's gray, which has a tint in control. */
+const ON_WINDOW = `
+  screen-button text-muted-foreground
+  hover:bg-foreground/8 hover:text-foreground
+  active:bg-foreground/12
 `;
 
-/**
- * A control of the large picture, closer to the next on a phone, where the
- * target grows around the disc, so that it stays round.
- */
-const ON_STAGE = `
-  phone-stage:pointer-coarse:h-11 phone-stage:pointer-coarse:w-10
-  phone-stage:pointer-coarse:bg-clip-content
-  phone-stage:pointer-coarse:px-0.5 phone-stage:pointer-coarse:py-1
+/** One of several, the chosen one light on the window's gray. */
+const CHOSEN_ON_WINDOW = `
+  hover:bg-foreground/8
+  active:bg-foreground/12
+  aria-pressed:bg-background aria-pressed:text-foreground
+  aria-pressed:hover:bg-background aria-pressed:hover:text-foreground
+  aria-pressed:active:bg-background
 `;
 
 /** While `active`, only `layer` of the page takes focus and input. */
@@ -126,19 +212,105 @@ function useModalLayer(layer: RefObject<HTMLElement | null>, active: boolean) {
   }, [layer, active]);
 }
 
+/** Marks where the viewer's `part` goes; its box is none of its own. */
+function PartPlace({
+  part,
+  setPart,
+}: {
+  readonly part: Part;
+  readonly setPart: Shell["setPart"];
+}) {
+  const ref = useCallback(
+    (element: HTMLDivElement | null) => {
+      setPart(part, element);
+    },
+    [part, setPart],
+  );
+  return <div ref={ref} className="contents" />;
+}
+
+/** `content` with what closes the menu or the overview it is in. */
+function Closing({
+  content,
+  close,
+}: {
+  readonly content: (close: () => void) => ReactNode;
+  readonly close: () => void;
+}) {
+  return content(close);
+}
+
+/** Stands in for the tabs where a viewer has none, as a computer's. */
+function BrowserTab() {
+  const { source, showBrowser } = useShell();
+  return showBrowser === null ? null : (
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-pressed={source === "browser"}
+      className={cn("gap-2 rounded-lg text-sm", CHOSEN_ON_WINDOW)}
+      onClick={() => {
+        if (source !== "browser") {
+          showBrowser();
+        }
+      }}
+    >
+      <Globe aria-hidden="true" className="size-4" />
+      {t("screen.browser")}
+    </Button>
+  );
+}
+
+/** What stands before the words of a status: who it is about, or a sign. */
+function StatusMark({ tone }: Pick<ViewerStatus, "tone">) {
+  const { face } = useShell();
+  if (tone === "control") {
+    return <Hand aria-hidden="true" className="size-4 shrink-0" />;
+  }
+  if (tone === "failed") {
+    return (
+      <Unplug
+        aria-hidden="true"
+        className="mx-0.5 size-4 shrink-0 text-destructive"
+      />
+    );
+  }
+  if (tone === "attention") {
+    return (
+      <CircleAlert
+        aria-hidden="true"
+        className="mx-0.5 size-4 shrink-0 text-warning"
+      />
+    );
+  }
+  return face === null ? (
+    <Monitor
+      aria-hidden="true"
+      className="mx-0.5 size-4 shrink-0 text-muted-foreground"
+    />
+  ) : (
+    <BotAvatar name={face.name} botId={face.id} size="sm" />
+  );
+}
+
 /**
  * What one connection shows in the window of `ViewerFrame`: `children` fill
  * its picture, a flex column, and the other parts go to their places around
- * it. While `interactive`, keys and presses on the picture belong to what is
- * shown: only Shift+Esc, which calls `onExit`, is taken from it.
+ * it, as far as the layout has them. While `interactive`, keys and presses on
+ * the picture belong to what is shown: only Shift+Esc, which calls `onExit`,
+ * is taken from it.
  */
 export function ViewerContent({
   title,
   status,
   interactive,
   onExit,
-  toolbar,
-  footer,
+  tabs,
+  navigation,
+  control,
+  tools,
+  address,
+  overview,
   children,
 }: {
   readonly title: string;
@@ -146,118 +318,71 @@ export function ViewerContent({
   /** The user controls what is shown, only while expanded. */
   readonly interactive: boolean;
   readonly onExit: () => void;
-  /**
-   * Controls above the picture, only while expanded. Brings its backing, but
-   * none on a phone (`phone-stage`), where it lies on the window's.
-   */
-  readonly toolbar?: ReactNode;
-  /** Text and buttons under the picture, on a backing of the window's. */
-  readonly footer?: ReactNode;
+  /** On a desktop, right of the computer's tab: the tabs and "+". */
+  readonly tabs?: ReactNode;
+  /** On a desktop, takes the free width under it: back, forward, address. */
+  readonly navigation?: ReactNode;
+  /** The button that takes or returns control; never while small. */
+  readonly control?: ReactNode;
+  /** On a phone in control, in place of the status: back, keyboard. */
+  readonly tools?: ReactNode;
+  /** On a phone, between the way back to the chat and the number of tabs. */
+  readonly address?: ReactNode;
+  readonly overview?: ViewerOverview;
   readonly children: ReactNode;
 }) {
-  const shell = useShell();
-  const { expanded, setControl } = shell;
+  const { parts, setContent, closeOverview } = useShell();
   const leave = useEffectEvent(onExit);
-  const live = status.tone === "live";
-  const StatusIcon = status.tone === "pending" ? Hourglass : CircleAlert;
+  const count = overview?.count ?? null;
 
   useLayoutEffect(() => {
-    if (!interactive) {
-      return;
-    }
-    setControl({
-      leave: () => {
-        leave();
-      },
+    setContent({
+      leave: interactive
+        ? () => {
+            leave();
+          }
+        : null,
+      count,
     });
     return () => {
-      setControl(null);
+      setContent(NO_CONTENT);
     };
-  }, [interactive, setControl]);
+  }, [interactive, count, setContent]);
 
+  const inPart = (part: Part, content: () => ReactNode) => {
+    const element = parts[part] ?? null;
+    return element === null ? null : createPortal(content(), element);
+  };
   return (
     <>
       {children}
-      {shell.status === null
-        ? null
-        : createPortal(
-            <>
-              <p
-                role="status"
-                className="flex min-w-0 items-center gap-2 font-medium"
-              >
-                {/* A narrow window has room for "Live" and nothing longer. */}
-                {live ? null : (
-                  <StatusIcon
-                    aria-hidden="true"
-                    className="screen-narrow-only size-4 shrink-0"
-                  />
-                )}
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "h-2 w-2 shrink-0 rounded-full",
-                    !live && "screen-wide-text",
-                    status.tone === "pending" && "bg-muted-foreground",
-                    status.tone === "live" && "bg-success",
-                    status.tone === "attention" && "bg-warning",
-                    status.tone === "ended" && "bg-idle",
-                    status.tone === "failed" && "bg-destructive",
-                  )}
-                />
-                <span className={cn("truncate", !live && "screen-wide-text")}>
-                  {status.label}
-                </span>
-              </p>
-              {/* The name takes only what the status leaves. */}
-              <span
-                title={title}
-                className={cn(
-                  "screen-wide-text min-w-0 flex-1 truncate",
-                  expanded && "text-muted-foreground",
-                )}
-              >
-                {title}
-              </span>
-            </>,
-            shell.status,
+      {inPart("status", () => (
+        <p
+          role="status"
+          className={cn(
+            "flex min-w-0 items-center gap-2 text-sm font-medium",
+            status.tone === "control" && "text-warning",
           )}
-      {shell.toolbar === null ||
-      !expanded ||
-      toolbar === undefined ||
-      toolbar === null
-        ? null
-        : createPortal(
-            <div
-              className="
-                pointer-events-auto flex min-w-0 shrink-0 animate-fade-in
-                flex-col
-                phone-stage:relative phone-stage:z-sticky phone-stage:bg-monitor
-                phone-stage:px-2 phone-stage:pb-1
-              "
-            >
-              {toolbar}
-            </div>,
-            shell.toolbar,
-          )}
-      {shell.footer === null || footer === undefined || footer === null
-        ? null
-        : createPortal(
-            expanded ? (
-              footer
-            ) : (
-              <div
-                className="
-                  pointer-events-auto flex w-0 min-w-full flex-wrap items-center
-                  justify-between gap-2 rounded-lg bg-surface-raised p-3
-                  shadow-md
-                "
-              >
-                {footer}
-              </div>
-            ),
-            shell.footer,
-          )}
+        >
+          <StatusMark tone={status.tone} />
+          <span title={title} className="truncate">
+            {status.label}
+          </span>
+          {status.tone === "working" ? (
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 shrink-0 rounded-full bg-working"
+            />
+          ) : null}
+        </p>
+      ))}
+      {inPart("tabs", () => tabs ?? <BrowserTab />)}
+      {inPart("navigation", () => navigation)}
+      {inPart("control", () => control)}
+      {inPart("tools", () => tools)}
+      {inPart("address", () => address)}
+      {inPart("cards", () => overview?.cards(closeOverview))}
+      {inPart("newTab", () => overview?.newTab?.(closeOverview))}
     </>
   );
 }
@@ -304,23 +429,241 @@ function useCovers(
 }
 
 /**
- * The window of the Screen panel, floating over the page wherever the user
- * puts it or, while expanded, large. It is one from standby through every
- * connection: only its `children` change, a standby notice or a viewer that
- * fills in its parts with `ViewerContent`, so the window keeps its place, its
- * width, and the focus, and a stream runs on when the size changes.
+ * The status as a button for the menu behind it. The button lies over the
+ * words rather than around them: inside it, the live region would not be
+ * announced.
+ */
+function StatusButton({
+  button,
+  title,
+  menu,
+  open,
+  onPress,
+  children,
+}: {
+  readonly button: RefObject<HTMLButtonElement | null>;
+  readonly title: string;
+  readonly menu: string;
+  readonly open: boolean;
+  readonly onPress: () => void;
+  readonly children: ReactNode;
+}) {
+  const label =
+    title === "" ? t("screen.options") : t("screen.optionsOf", { title });
+  return (
+    <div
+      className="
+        relative flex h-8 min-w-0 items-center px-2
+        pointer-coarse:h-11
+      "
+    >
+      {children}
+      <div className="absolute inset-0 grid">
+        <Button
+          ref={button}
+          variant="ghost"
+          aria-label={label}
+          title={label}
+          aria-expanded={open}
+          aria-controls={open ? menu : undefined}
+          onClick={onPress}
+          className="
+            pointer-events-auto rounded-full
+            hover:bg-foreground/8
+            active:bg-foreground/12
+          "
+        />
+      </div>
+    </div>
+  );
+}
+
+/** One action in the menu; with `pressed`, one that is on or off. */
+function MenuAction({
+  icon: Icon,
+  label,
+  pressed,
+  onPress,
+}: {
+  readonly icon: LucideIcon;
+  readonly label: string;
+  readonly pressed?: boolean;
+  readonly onPress: () => void;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-pressed={pressed}
+      onClick={onPress}
+      className="
+        w-full justify-start gap-2 px-2 text-foreground
+        aria-pressed:bg-transparent aria-pressed:text-foreground
+        aria-pressed:hover:bg-muted aria-pressed:hover:text-foreground
+        aria-pressed:active:bg-secondary
+      "
+    >
+      <Icon
+        aria-hidden="true"
+        className="size-4 shrink-0 text-muted-foreground"
+      />
+      <span className="mr-auto">{label}</span>
+      {pressed === true ? (
+        <Check aria-hidden="true" className="size-4 shrink-0" />
+      ) : null}
+    </Button>
+  );
+}
+
+/**
+ * What the status opens, next to it and in the top layer, so nothing clips
+ * it. It takes the focus as it opens, and closes on a press outside or once
+ * the focus leaves it.
+ */
+function OptionsMenu({
+  id,
+  button,
+  onClose,
+  children,
+}: {
+  readonly id: string;
+  readonly button: RefObject<HTMLElement | null>;
+  readonly onClose: () => void;
+  readonly children: ReactNode;
+}) {
+  const popup = useRef<HTMLDivElement>(null);
+  const close = useEffectEvent(onClose);
+
+  useLayoutEffect(() => {
+    const element = popup.current;
+    const from = button.current;
+    if (element === null || from === null) {
+      return;
+    }
+    if ("showPopover" in element) {
+      element.popover = "manual";
+      element.showPopover();
+    }
+    const fit = () => {
+      const { left, top, right, bottom } = from.getBoundingClientRect();
+      placePopup(
+        element,
+        { left, top, right, bottom },
+        top + bottom > window.innerHeight,
+      );
+    };
+    fit();
+    const first =
+      element.querySelector<HTMLElement>('[aria-pressed="true"]') ??
+      element.querySelector<HTMLElement>("button");
+    first?.focus();
+    const onPointerDown = ({ target }: PointerEvent) => {
+      if (
+        target instanceof Node &&
+        !element.contains(target) &&
+        !from.contains(target)
+      ) {
+        close();
+      }
+    };
+    const listening = new AbortController();
+    const { signal } = listening;
+    document.addEventListener("pointerdown", onPointerDown, {
+      capture: true,
+      signal,
+    });
+    window.addEventListener("resize", fit, { signal });
+    return () => {
+      listening.abort();
+    };
+  }, [button]);
+
+  return (
+    <div
+      ref={popup}
+      id={id}
+      role="group"
+      aria-label={t("screen.options")}
+      data-slot="viewer-options"
+      className="
+        fixed z-modal flex screen-options animate-pop-in flex-col gap-1
+        overflow-y-auto overscroll-contain rounded-xl bg-popover p-1
+        text-foreground shadow-md
+      "
+      onBlur={({ relatedTarget, currentTarget }) => {
+        if (
+          relatedTarget instanceof Node &&
+          !currentTarget.contains(relatedTarget) &&
+          relatedTarget !== button.current
+        ) {
+          onClose();
+        }
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+const SOURCES = [
+  { id: "browser", label: "screen.browser" },
+  { id: "computer", label: "screen.computer" },
+] as const;
+
+/** Switches between a bot's browser and a node's own screen. */
+function SourceSwitch({
+  source,
+  className,
+  onSwitch,
+}: {
+  readonly source: Source;
+  readonly className?: string;
+  readonly onSwitch: (source: Source) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={t("screen.source")}
+      className={cn("flex rounded-full screen-surface p-1", className)}
+    >
+      {SOURCES.map(({ id, label }) => (
+        <Button
+          key={id}
+          variant="ghost"
+          size="sm"
+          aria-pressed={id === source}
+          onClick={() => {
+            if (id !== source) {
+              onSwitch(id);
+            }
+          }}
+          className={cn("flex-1 rounded-full px-5 text-sm", CHOSEN_ON_WINDOW)}
+        >
+          {t(label)}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The window of the Screen panel. It is one from standby through every
+ * connection: only its `children` change, a viewer that fills in its parts
+ * with `ViewerContent`, so the window keeps its place, its width, and the
+ * focus, and a stream runs on when the layout changes.
  *
- * In neither size has it a panel. Small, the header lies on the picture, what
- * is around it brings its own backing, and presses between them reach the
- * page. The picture moves the window, and expands it once live; its edge
- * towards the middle of the page resizes it. Large, the picture stands alone
- * on a dark backdrop, with every control beside it, and only there can the
- * user control what is shown. On a phone (`phone-stage`) the large view is
- * one dark surface that fills the screen: the controls at its upper and lower
- * edge, the picture in all the room between, and nothing of the page.
+ * - `small`: a card over the page, with the picture and one row under it.
+ *   Dragged by either it goes anywhere, a press on the picture of a live one
+ *   expands it, and its edge towards the middle of the page resizes it.
+ * - `beside`: expanded where the workspace has room for a column (`useDock`).
+ *   The chat next to it stays in use.
+ * - `full`: expanded without that room, or by hand from `beside`: over a scrim.
+ * - `phone`: expanded on a phone, it fills the screen, with every control at
+ *   the bottom and the tabs in an overview over the picture.
  *
+ * Only an expanded view can be controlled, which gives the window a tint.
  * Opening it never moves the focus; expanding and minimizing it does. What
- * changes with the size has `transition-none`, so the old size is never
+ * changes with the layout has `transition-none`, so the old one is never
  * painted on the way.
  */
 export function ViewerFrame({
@@ -328,28 +671,40 @@ export function ViewerFrame({
   box,
   trigger,
   picture,
+  title,
+  face,
+  viewKey,
   live,
+  onOpenLarge,
   onStop,
   onClose,
   previewWidth,
   onPreviewWidth,
   previewPlace,
   onPreviewPlace,
-  picker,
-  controls,
-  targets,
+  source,
+  sources,
+  onSwitch,
   choices,
+  computers,
   children,
 }: {
-  readonly id?: string;
+  readonly id: string;
   /** Gets the window, which can take the focus a control inside it loses. */
   readonly box: RefObject<HTMLDivElement | null>;
   /** The page's button for the window, hidden while the small one covers it. */
   readonly trigger: RefObject<HTMLElement | null>;
   /** Gets the button that moves the small window; null while expanded. */
   readonly picture: RefObject<HTMLButtonElement | null>;
-  /** Null on standby, which can neither be pinned nor expanded. */
+  /** What is shown or offered; empty while nothing is. */
+  readonly title: string;
+  readonly face: Bot | null;
+  /** Names the connection shown. The menu closes when it changes. */
+  readonly viewKey: string;
+  /** Null on standby, which can neither be pinned nor minimized. */
   readonly live: LiveControls | null;
+  /** On standby with something to show, connects to it in the large view. */
+  readonly onOpenLarge: (() => void) | null;
   /** Ends the preview and goes back to standby; null while on standby. */
   readonly onStop: (() => void) | null;
   readonly onClose: () => void;
@@ -359,34 +714,109 @@ export function ViewerFrame({
   /** Where the user put the small view; null for where it first rests. */
   readonly previewPlace: Place | null;
   readonly onPreviewPlace: (place: Place) => void;
+  readonly source: Source;
   /**
-   * Puts the button for other `choices` or `targets` around the `status` of a
-   * live view, which it renders as it is and always. While small, only what
-   * takes `pointer-events-auto` in it can be pressed.
+   * The sources that have something to show, `source` always. The small card
+   * offers both, as standby says why one has nothing.
    */
-  readonly picker?: (status: ReactNode, chooser: ReactNode) => ReactNode;
-  /** Switches what is shown, under the picture. */
-  readonly controls: ReactNode;
-  /** Choices shown on standby, below the picture. */
-  readonly targets?: ReactNode;
-  /** More choices shown on standby, below the picture. */
-  readonly choices?: ReactNode;
+  readonly sources: readonly Source[];
+  readonly onSwitch: (source: Source) => void;
+  /** The other bots and places to choose from, at the top of the menu. */
+  readonly choices: ((close: () => void) => ReactNode) | null;
+  /** The computers a phone lists in its overview while it shows one. */
+  readonly computers: {
+    readonly count: number;
+    readonly cards: (close: () => void) => ReactNode;
+  };
   readonly children: ReactNode;
 }) {
   const hintId = useId();
   const resizeHintId = useId();
+  const menuId = useId();
   const layer = useRef<HTMLDivElement>(null);
   const media = useRef<HTMLDivElement>(null);
-  const wasExpanded = useRef(false);
-  const [status, setStatus] = useState<HTMLElement | null>(null);
-  const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
-  const [footer, setFooter] = useState<HTMLElement | null>(null);
-  const [control, setControl] = useState<Control | null>(null);
+  const options = useRef<HTMLButtonElement>(null);
+  const counter = useRef<HTMLButtonElement>(null);
+  const overview = useRef<HTMLDivElement>(null);
+  const shown = useRef<ViewerLayout | null>(null);
+  const [parts, setParts] = useState<Shell["parts"]>({});
+  const [content, setContent] = useState(NO_CONTENT);
+  /** Over the whole page by hand, though there is room beside the chat. */
+  const [filled, setFilled] = useState(false);
+  /** The view, as `viewKey` and layout, whose menu was opened. */
+  const [menuIn, setMenuIn] = useState<string | null>(null);
+  const [listing, setListing] = useState(false);
+  const phone = usePhoneStage();
+  const dock = useDock();
+
   const standby = live === null;
   const expanded = live?.expanded ?? false;
+  let layout: ViewerLayout = "small";
+  if (expanded) {
+    layout = phone
+      ? "phone"
+      : dock.width === null || filled
+        ? "full"
+        : "beside";
+  }
+  const small = layout === "small";
+  const beside = layout === "beside";
+  const desktop = beside || layout === "full";
+  const covering = !small && !beside;
+  const { leave, count } = content;
+  const controlled = leave !== null;
+
+  if (filled && !expanded) {
+    setFilled(false);
+  }
+  const menuKey = `${viewKey}:${layout}`;
+  const choosing = menuIn === menuKey && !controlled;
+  if (menuIn !== null && !choosing) {
+    setMenuIn(null);
+  }
+  const overviewOpen = listing && layout === "phone";
+  if (listing && !overviewOpen) {
+    setListing(false);
+  }
+
+  const setPart = useCallback((part: Part, element: HTMLElement | null) => {
+    setParts((current) => ({ ...current, [part]: element }));
+  }, []);
+  const closeMenu = () => {
+    options.current?.focus({ preventScroll: true });
+    setMenuIn(null);
+  };
+  const closeOverview = useCallback(() => {
+    counter.current?.focus({ preventScroll: true });
+    setListing(false);
+  }, []);
+
+  const withBrowser = sources.includes("browser");
   const shell = useMemo(
-    () => ({ expanded, status, toolbar, footer, setControl }),
-    [expanded, status, toolbar, footer],
+    () => ({
+      layout,
+      face,
+      parts,
+      setPart,
+      setContent,
+      source,
+      showBrowser: withBrowser
+        ? () => {
+            onSwitch("browser");
+          }
+        : null,
+      closeOverview,
+    }),
+    [
+      layout,
+      face,
+      parts,
+      setPart,
+      source,
+      withBrowser,
+      onSwitch,
+      closeOverview,
+    ],
   );
 
   const place = previewPlace ?? FIRST;
@@ -395,7 +825,7 @@ export function ViewerFrame({
     media,
     place,
     onPreviewPlace,
-    expanded,
+    !small,
   );
   const { corner, x, y } = place;
   const { width, handle: resizeHandle } = usePreviewWidth(
@@ -403,29 +833,94 @@ export function ViewerFrame({
     corner,
     previewWidth,
     onPreviewWidth,
-    expanded,
+    !small,
   );
-  const covers = useCovers(box, trigger, place, width, expanded);
+  const covers = useCovers(box, trigger, place, width, !small);
   const onRight = corner.endsWith("right");
   const zoom = useScreenZoom(media);
-  useModalLayer(layer, expanded);
+  useModalLayer(layer, covering);
+  useLayoutEffect(() => (beside ? takeDock(id) : undefined), [beside, id]);
 
   useLayoutEffect(() => {
-    if (expanded === wasExpanded.current) {
+    const before = shown.current;
+    shown.current = layout;
+    if (before === layout) {
       return;
     }
-    wasExpanded.current = expanded;
-    if (expanded) {
+    const active = document.activeElement;
+    const inside = box.current?.contains(active) === true;
+    // What had it in the window went away with the old layout. In the chat
+    // beside the window it stays, and nothing takes it as a view just opens.
+    const held =
+      before !== null &&
+      (inside || active === null || active === document.body);
+    if (small) {
+      if (held && !standby) {
+        picture.current?.focus({ preventScroll: true });
+      }
+    } else if (
+      before === null || before === "small"
+        ? covering || held
+        : !inside && covering
+    ) {
       box.current?.focus({ preventScroll: true });
-    } else if (!standby) {
-      picture.current?.focus({ preventScroll: true });
     }
-  }, [box, picture, expanded, standby]);
+  }, [box, picture, layout, small, covering, standby]);
+
+  useLayoutEffect(() => {
+    if (overviewOpen) {
+      overview.current?.focus({ preventScroll: true });
+    }
+  }, [overviewOpen]);
+
+  // Ahead of the viewer, which may send Escape to the page, and of the window,
+  // which it makes smaller: a layout effect here runs before the viewer's
+  // effects, so this listener is the first on `window`.
+  const onEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      (choosing || overviewOpen) &&
+      event.key === "Escape" &&
+      !event.shiftKey &&
+      !event.isComposing &&
+      event.target instanceof Node &&
+      box.current?.contains(event.target) === true
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (choosing) {
+        closeMenu();
+      } else {
+        closeOverview();
+      }
+    }
+  });
+  useLayoutEffect(() => {
+    const listener = (event: KeyboardEvent) => {
+      onEscape(event);
+    };
+    window.addEventListener("keydown", listener, true);
+    return () => {
+      window.removeEventListener("keydown", listener, true);
+    };
+  }, []);
 
   const expand = (next: boolean) => {
     zoom(() => {
       live?.onExpand(next);
     });
+  };
+  const fill = (next: boolean) => {
+    zoom(() => {
+      setFilled(next);
+    });
+  };
+  /** One step smaller: beside the chat again where there is room, or small. */
+  const shrink = () => {
+    if (layout === "full" && dock.width !== null) {
+      fill(false);
+    } else {
+      expand(false);
+    }
   };
 
   useLocalAction("screen_view", (action) => {
@@ -449,219 +944,215 @@ export function ViewerFrame({
     }
   });
 
-  const statusSlot = <div ref={setStatus} className="contents" />;
+  const status = (
+    <StatusButton
+      button={options}
+      title={title}
+      menu={menuId}
+      open={choosing}
+      onPress={() => {
+        if (choosing) {
+          closeMenu();
+        } else {
+          setMenuIn(menuKey);
+        }
+      }}
+    >
+      <PartPlace part="status" setPart={setPart} />
+    </StatusButton>
+  );
+  const closeButton = (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={t("screen.close")}
+      title={t("screen.close")}
+      className={cn(ON_WINDOW)}
+      onClick={onClose}
+    >
+      <X aria-hidden="true" className="size-4" />
+    </Button>
+  );
+  const larger = small
+    ? { label: t("screen.expand"), Icon: Maximize2 }
+    : beside
+      ? { label: t("screen.fill"), Icon: Maximize2 }
+      : dock.width === null
+        ? { label: t("screen.minimize"), Icon: Minimize2 }
+        : { label: t("screen.dock"), Icon: Minimize2 };
+  // One button in both rows it can be in would be drawn anew in each anyway.
+  const sizeButton =
+    standby && onOpenLarge === null ? null : (
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={larger.label}
+        title={larger.label}
+        className={cn(ON_WINDOW)}
+        onClick={() => {
+          if (standby) {
+            onOpenLarge?.();
+          } else if (small) {
+            expand(true);
+          } else if (beside) {
+            fill(true);
+          } else {
+            shrink();
+          }
+        }}
+      >
+        <larger.Icon aria-hidden="true" className="size-4" />
+      </Button>
+    );
+  const listed = source === "computer" ? computers.count : count;
 
   return createPortal(
     <div
       ref={layer}
-      data-theme={expanded ? "dark" : undefined}
       className={cn(
         "transition-none",
-        expanded ? "screen-stage z-overlay flex" : "contents",
+        covering ? "screen-stage z-overlay flex" : "contents",
       )}
       onClick={(event) => {
-        if (event.target === event.currentTarget && control === null) {
-          expand(false);
+        if (event.target === event.currentTarget && !controlled) {
+          shrink();
         }
       }}
     >
       {/* Apart from the picture, which would else fade in with it. */}
-      {expanded ? (
+      {covering ? (
         <div
           aria-hidden="true"
-          className="pointer-events-none screen-backdrop animate-fade-in"
+          data-control={controlled ? "" : undefined}
+          className={cn(
+            "pointer-events-none screen-backdrop animate-fade-in",
+            layout === "phone" && "screen-surface",
+          )}
         />
       ) : null}
       <div
         ref={box}
         id={id}
-        role={expanded || standby ? "dialog" : "group"}
-        aria-modal={expanded ? true : undefined}
-        aria-label={standby ? "Screen" : "Screen preview"}
+        role={covering ? "dialog" : beside ? "region" : "group"}
+        aria-modal={covering ? true : undefined}
+        aria-label={standby ? t("screen.label") : t("screen.preview")}
         tabIndex={-1}
-        data-corner={expanded ? undefined : corner}
+        data-slot="viewer-window"
+        data-corner={small ? corner : undefined}
         data-over-trigger={covers ? "" : undefined}
+        data-remote-keys={controlled ? "" : undefined}
+        data-control={controlled ? "" : undefined}
         style={{
-          "--screen-preview-width": expanded ? undefined : width,
-          "--screen-offset-x": expanded ? undefined : `${String(x)}px`,
+          "--screen-preview-width": small ? width : undefined,
+          "--screen-offset-x": small ? `${String(x)}px` : undefined,
           "--screen-offset-y":
-            expanded || y === null ? undefined : `${String(y)}px`,
+            small && y !== null ? `${String(y)}px` : undefined,
+          "--screen-dock-width":
+            beside && dock.width !== null
+              ? `${String(dock.width)}px`
+              : undefined,
         }}
         className={cn(
           `
-            pointer-events-none flex animate-fade-in flex-col text-foreground
-            transition-none outline-none
+            flex animate-fade-in flex-col screen-surface text-foreground
+            transition-none
           `,
-          expanded
-            ? `
-              relative h-full w-full min-w-0 justify-center gap-2 screen-parts
-              phone-stage:pointer-events-auto phone-stage:justify-start
-              phone-stage:gap-0
-            `
-            : "screen-float z-sticky",
+          !controlled && "outline-none",
+          small && "screen-float z-sticky rounded-xl screen-card shadow-md",
+          beside && "screen-docked z-sticky rounded-xl p-2",
+          layout === "full" &&
+            "relative screen-inset min-w-0 flex-1 rounded-xl p-2 shadow-md",
+          layout === "phone" && "relative screen-inset min-w-0 flex-1",
         )}
         onKeyDownCapture={(event) => {
-          if (control !== null && event.key === "Escape" && event.shiftKey) {
+          if (leave !== null && event.key === "Escape" && event.shiftKey) {
             event.preventDefault();
             event.stopPropagation();
-            control.leave();
+            leave();
           }
         }}
         onKeyDown={(event) => {
           // Held down, the Shift+Esc that ended the takeover repeats here.
           if (
             expanded &&
-            control === null &&
+            !controlled &&
             event.key === "Escape" &&
             !event.shiftKey &&
             !event.repeat
           ) {
             event.preventDefault();
             event.stopPropagation();
-            expand(false);
+            shrink();
           }
         }}
       >
-        {/* Small, it takes no height of its own and hangs over the picture,
-            dark in either theme; all but its buttons lets a press through.
-            On a phone, the choices it opens lie over the toolbar below. */}
-        <div
-          data-theme="dark"
-          className={cn(
-            "flex shrink-0 transition-none",
-            expanded
-              ? `
-                pointer-events-auto max-w-full min-w-0 animate-fade-in
-                items-center gap-1 self-center bg-surface-raised p-0.5 shadow-md
-                pointer-coarse:gap-0
-                phone-stage:relative phone-stage:z-overlay phone-stage:w-full
-                phone-stage:self-auto phone-stage:bg-monitor phone-stage:px-1
-                phone-stage:shadow-none
-                desktop-stage:rounded-full
-              `
-              : `
-                relative top-2 z-sticky mx-2 h-0 items-start justify-end gap-1
-                pointer-coarse:top-0 pointer-coarse:mr-0 pointer-coarse:gap-0
-              `,
-          )}
-        >
-          {live === null ? null : (
-            <div
-              className={cn(
-                "relative flex min-w-0 items-center text-xs transition-none",
-                expanded
-                  ? `
-                    gap-2 px-3 text-foreground
-                    phone-stage:mr-auto
-                  `
-                  : `
-                    mr-auto h-8 gap-1 rounded-full bg-monitor/80 px-2
-                    text-monitor-foreground
-                    pointer-coarse:mt-2
-                  `,
-              )}
-            >
-              {picker === undefined
-                ? statusSlot
-                : picker(
-                    statusSlot,
-                    <div
-                      className="
-                        screen-live-chooser z-sticky rounded-lg
-                        bg-surface-raised p-2 shadow-md
-                      "
-                    >
-                      {targets}
-                      {choices}
-                    </div>,
-                  )}
-            </div>
-          )}
-          {onStop === null ? null : (
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Stop preview"
-              title="Stop preview"
-              className={cn(expanded ? ON_STAGE : ON_PICTURE)}
-              onClick={onStop}
-            >
-              <EyeOff aria-hidden="true" className="size-4" />
-            </Button>
-          )}
-          {live === null ? null : (
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Pin screen"
-              title="Pin screen"
-              aria-pressed={live.pinned}
-              className={cn(expanded ? ON_STAGE : ON_PICTURE)}
-              onClick={live.onPin}
-            >
-              <Pin aria-hidden="true" className="size-4" />
-            </Button>
-          )}
-          {expanded ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Minimize screen"
-              title="Minimize screen"
-              className={cn(ON_STAGE)}
-              onClick={() => {
-                expand(false);
-              }}
-            >
-              <Minimize2 aria-hidden="true" className="size-4" />
-            </Button>
-          ) : null}
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Close screen"
-            title="Close screen"
-            className={cn(expanded ? ON_STAGE : ON_PICTURE)}
-            onClick={onClose}
+        <span className="sr-only">{title}</span>
+        {/* Above the page, over which a hint of a button here may reach. */}
+        {desktop ? (
+          <div
+            className="
+              relative z-sticky flex shrink-0 animate-fade-in flex-col
+              screen-bars pb-2
+            "
           >
-            <X aria-hidden="true" className="size-4" />
-          </Button>
-        </div>
+            <div className="flex min-w-0 items-center gap-1">
+              {sources.includes("computer") ? (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={t("screen.computer")}
+                    title={t("screen.computer")}
+                    aria-pressed={source === "computer"}
+                    className={cn("screen-button rounded-lg", CHOSEN_ON_WINDOW)}
+                    onClick={() => {
+                      if (source !== "computer") {
+                        onSwitch("computer");
+                      }
+                    }}
+                  >
+                    <Monitor aria-hidden="true" className="size-4" />
+                  </Button>
+                  {withBrowser ? (
+                    <span
+                      aria-hidden="true"
+                      className="mr-0.5 screen-divider shrink-0"
+                    />
+                  ) : null}
+                </>
+              ) : null}
+              <PartPlace part="tabs" setPart={setPart} />
+            </div>
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 flex-1 items-center">
+                <PartPlace part="navigation" setPart={setPart} />
+              </div>
+              <PartPlace part="control" setPart={setPart} />
+              <div className="flex shrink-0">
+                {sizeButton}
+                {closeButton}
+              </div>
+            </div>
+          </div>
+        ) : null}
 
-        <div ref={setToolbar} className="contents" />
-
-        {/* Large, the picture takes what the controls leave and stays 16:9,
-            but on a phone it fills that and has no color of its own, so that
-            only what it shows is seen to zoom.
-            Small, it is always 16:9, however tall a canvas in it still is
-            (`min-h-0`): `screen-float` narrows on a short viewport, and what
-            is under the picture scrolls. Only a long notice makes it
-            taller. */}
         <div
+          inert={overviewOpen}
           className={cn(
-            "transition-none",
-            expanded ? "screen-area grid place-items-center" : "contents",
+            "relative flex min-h-0 flex-col transition-none",
+            !small && "flex-1",
+            layout === "phone" && controlled && "mx-2 mt-2",
           )}
         >
+          {/* Small, it is always 16:9, however tall a canvas in it still is
+              (`min-h-0`): `screen-float` narrows on a short viewport. Only a
+              long notice makes it taller. */}
           <div
             ref={media}
+            data-layout={layout}
             className={cn(
-              `
-                pointer-events-auto relative flex flex-col shadow-md
-                transition-none
-              `,
-              expanded
-                ? `
-                  screen-picture
-                  phone-stage:shadow-none
-                  phone-stage:*:bg-transparent
-                  desktop-stage:rounded-xl
-                  desktop-stage:*:rounded-xl
-                `
-                : `
-                  aspect-video w-full shrink-0 rounded-xl
-                  *:rounded-xl
-                `,
+              "relative flex flex-col screen-page transition-none",
+              small ? "aspect-video w-full shrink-0" : "flex-1",
               !standby && "min-h-0",
             )}
           >
@@ -670,16 +1161,16 @@ export function ViewerFrame({
                 press expands a live one. The resize handle lies over its
                 inner edge. Neither has a `title`, whose tooltip would cover
                 what the user watches. */}
-            {expanded ? null : (
+            {small ? (
               <div className="absolute inset-0 grid">
                 <Button
                   ref={picture}
                   variant="ghost"
-                  aria-label={standby ? "Move screen preview" : "Expand screen"}
+                  aria-label={t("screen.move")}
                   aria-describedby={hintId}
                   className={cn(
                     `
-                      touch-none rounded-xl
+                      touch-none rounded-lg
                       hover:bg-transparent
                       active:cursor-grabbing active:bg-transparent
                     `,
@@ -694,22 +1185,21 @@ export function ViewerFrame({
                   }}
                 />
               </div>
-            )}
-            {/* At the right it starts below the buttons in that corner; at
-                the left only the status is there. */}
-            {expanded ? null : (
+            ) : null}
+            {small ? (
               <div
                 role="separator"
                 tabIndex={0}
                 aria-orientation="vertical"
-                aria-label="Resize screen preview"
+                aria-label={t("screen.resizePreview")}
                 aria-describedby={resizeHintId}
                 className={cn(
                   `
-                    group absolute bottom-0 flex w-6 cursor-ew-resize touch-none
-                    items-center justify-center outline-none select-none
+                    group absolute inset-y-0 flex w-6 cursor-ew-resize
+                    touch-none items-center justify-center outline-none
+                    select-none
                   `,
-                  onRight ? "top-0 left-0" : "top-12 right-0",
+                  onRight ? "-left-2" : "-right-2",
                 )}
                 {...resizeHandle}
               >
@@ -727,8 +1217,8 @@ export function ViewerFrame({
                 <span
                   aria-hidden="true"
                   className="
-                    h-6 w-1 rounded-full bg-monitor-foreground opacity-0 ring-2
-                    ring-monitor/80 transition-opacity
+                    h-6 w-1 rounded-full bg-background opacity-0 ring-2
+                    ring-foreground/60 transition-opacity
                     group-hover:opacity-100
                     group-focus-visible:opacity-100
                     group-focus-visible:outline-2
@@ -738,73 +1228,257 @@ export function ViewerFrame({
                   "
                 />
               </div>
-            )}
+            ) : null}
           </div>
+          {/* In control it takes no press, so it never blocks the page. */}
+          {desktop || (layout === "phone" && controlled) ? (
+            <div
+              className="
+                pointer-events-none absolute inset-x-2 bottom-4 flex
+                animate-fade-in justify-center
+              "
+            >
+              <div
+                className="
+                  flex min-w-0 items-center rounded-full bg-surface-raised px-1
+                  py-0.5 shadow-md
+                "
+              >
+                {controlled ? (
+                  <div className="flex h-8 min-w-0 items-center px-3">
+                    <PartPlace part="status" setPart={setPart} />
+                  </div>
+                ) : (
+                  status
+                )}
+              </div>
+            </div>
+          ) : null}
         </div>
 
-        {/* Small, what is centered here starts 8px under the picture and may
-            be wider than it; `screen-controls` keeps it in the viewport.
-            The padding keeps focus rings and shadows from being clipped. */}
-        <div
-          className={cn(
-            "flex gap-2 overflow-y-auto overscroll-contain transition-none",
-            expanded
-              ? `
-                pointer-events-auto min-h-0 max-w-full screen-dock
-                animate-fade-in flex-wrap items-center self-center
-                bg-surface-raised px-2 py-1 shadow-md
-                pointer-coarse:py-2
-                phone-stage:relative phone-stage:z-sticky phone-stage:min-h-16
-                phone-stage:w-full phone-stage:self-auto phone-stage:bg-monitor
-                phone-stage:px-4 phone-stage:shadow-none
-                desktop-stage:rounded-xl
-              `
-              : `
-                screen-controls -mt-0.5 -mb-5 flex-col self-center px-3 pt-2
-                pb-5
-                pointer-coarse:mt-0 pointer-coarse:pt-0
-              `,
-          )}
-        >
+        {/* The row moves the card too. A press on its buttons that turns into
+            a drag is none on them. */}
+        {small ? (
           <div
-            className={cn(
-              "transition-none",
-              expanded ? "contents" : "flex shrink-0 justify-center",
-            )}
+            className="
+              flex screen-row shrink-0 cursor-grab touch-none items-center
+              justify-between select-none
+              active:cursor-grabbing
+            "
+            {...handle}
+            onClickCapture={(event) => {
+              if (endsDrag(event)) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
           >
-            {controls}
-          </div>
-
-          <div ref={setFooter} className="contents" />
-        </div>
-        {/* Choices without a live browser title remain below the picture. */}
-        {picker === undefined &&
-        ((targets !== null && targets !== undefined) ||
-          (choices !== null && choices !== undefined)) ? (
-          <div
-            className={cn(
-              `
-                -mx-3 flex min-h-0 flex-col gap-2 overflow-y-auto
-                overscroll-contain px-3 pt-2 pb-5 transition-none
-              `,
-              // There the window has no edge to reach past.
-              expanded && "phone-stage:mx-0",
-            )}
-          >
-            {targets}
-            {choices}
+            {status}
+            <div className="flex shrink-0">
+              {sizeButton}
+              {closeButton}
+            </div>
           </div>
         ) : null}
+
+        {layout === "phone" ? (
+          <div
+            inert={overviewOpen}
+            className="
+              relative z-sticky flex shrink-0 animate-fade-in flex-col gap-2
+              px-3 pt-2 safe-bottom
+              sm:flex-row sm:items-center
+            "
+          >
+            <div
+              className="
+                flex min-w-0 items-center justify-between gap-2
+                sm:flex-1
+              "
+            >
+              {controlled ? (
+                <PartPlace part="tools" setPart={setPart} />
+              ) : (
+                status
+              )}
+              <div className="ml-auto flex shrink-0">
+                <PartPlace part="control" setPart={setPart} />
+              </div>
+            </div>
+            <div
+              className="
+                flex min-w-0 items-center gap-2
+                sm:flex-1
+              "
+            >
+              <Button
+                variant="outline"
+                className="
+                  gap-1 rounded-full bg-background pr-4 pl-3
+                  hover:bg-background
+                "
+                onClick={() => {
+                  expand(false);
+                }}
+              >
+                <ChevronLeft aria-hidden="true" className="size-4" />
+                {t("screen.chat")}
+              </Button>
+              <div className="flex min-w-0 flex-1">
+                <PartPlace part="address" setPart={setPart} />
+              </div>
+              {listed === null && sources.length < 2 ? null : (
+                <Button
+                  ref={counter}
+                  variant="ghost"
+                  size="icon"
+                  aria-label={
+                    listed === null
+                      ? t("screen.source")
+                      : source === "computer"
+                        ? t("screen.computers", { count: listed })
+                        : t("screen.tabs", { count: listed })
+                  }
+                  aria-haspopup="dialog"
+                  aria-expanded={overviewOpen}
+                  className={cn(ON_WINDOW, "text-foreground")}
+                  onClick={() => {
+                    setListing(true);
+                  }}
+                >
+                  {source === "computer" ? (
+                    <Monitor aria-hidden="true" className="size-5" />
+                  ) : listed === null ? (
+                    <Layers aria-hidden="true" className="size-5" />
+                  ) : (
+                    <span
+                      className="
+                        flex size-5 items-center justify-center rounded-sm
+                        text-xs font-semibold text-foreground ring-2
+                        ring-foreground
+                      "
+                    >
+                      {listed}
+                    </span>
+                  )}
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {overviewOpen ? (
+          <div
+            ref={overview}
+            role="group"
+            aria-label={t(
+              source === "computer" ? "screen.computer" : "screen.browser",
+            )}
+            tabIndex={-1}
+            className="
+              absolute inset-0 z-overlay flex animate-fade-in flex-col edge-top
+              edge-right edge-left bg-background outline-none
+            "
+          >
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
+              {sources.length > 1 ? (
+                <SourceSwitch
+                  source={source}
+                  className="mb-4 self-center"
+                  onSwitch={onSwitch}
+                />
+              ) : null}
+              {source === "computer" ? (
+                <Closing content={computers.cards} close={closeOverview} />
+              ) : (
+                <PartPlace part="cards" setPart={setPart} />
+              )}
+            </div>
+            <div
+              className="
+                grid shrink-0 grid-cols-3 items-center gap-2 px-3 pt-2
+                safe-bottom
+              "
+            >
+              <div className="flex">
+                <PartPlace part="newTab" setPart={setPart} />
+              </div>
+              <p className="text-center text-sm text-muted-foreground">
+                {listed === null
+                  ? null
+                  : source === "computer"
+                    ? t("screen.computers", { count: listed })
+                    : t("screen.tabs", { count: listed })}
+              </p>
+              <Button
+                className="justify-self-end rounded-full px-5"
+                onClick={closeOverview}
+              >
+                {t("screen.done")}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {choosing ? (
+          <OptionsMenu
+            id={menuId}
+            button={options}
+            onClose={() => {
+              setMenuIn(null);
+            }}
+          >
+            {choices === null ? null : (
+              <Closing content={choices} close={closeMenu} />
+            )}
+            {small ? (
+              <SourceSwitch
+                source={source}
+                onSwitch={(next) => {
+                  closeMenu();
+                  onSwitch(next);
+                }}
+              />
+            ) : null}
+            {live === null ? null : (
+              <MenuAction
+                icon={Pin}
+                label={t("screen.pin")}
+                pressed={live.pinned}
+                onPress={() => {
+                  closeMenu();
+                  live.onPin();
+                }}
+              />
+            )}
+            {/* Elsewhere a button of its own does it. */}
+            {desktop && dock.width !== null ? (
+              <MenuAction
+                icon={Minimize2}
+                label={t("screen.minimize")}
+                onPress={() => {
+                  expand(false);
+                }}
+              />
+            ) : null}
+            {onStop === null ? null : (
+              <MenuAction
+                icon={EyeOff}
+                label={t("screen.stop")}
+                onPress={onStop}
+              />
+            )}
+          </OptionsMenu>
+        ) : null}
         <span id={hintId} hidden>
-          Drag it to any place, or press an arrow key to move it to that edge.
+          {t(standby ? "screen.moveHint" : "screen.moveOrExpandHint")}
         </span>
         <span id={resizeHintId} hidden>
-          Drag it, or press the left or right arrow key, to resize. Double-click
-          to reset.
+          {t("screen.resizeHint")}
         </span>
       </div>
       {/* The large view covers the page's strip. */}
-      {expanded ? <WindowDragStrip /> : null}
+      {covering ? <WindowDragStrip /> : null}
     </div>,
     document.body,
   );

@@ -1,35 +1,36 @@
 import { Globe } from "lucide-react";
 
-import { cn } from "../../ui";
+import { t } from "../../i18n";
+import { ViewerNotice } from "../screen/Monitor";
 
 /**
  * What the browser shows in place of an empty page: a blank tab is a plain
- * white picture, which looks broken on the dark monitor. It covers the picture
- * it lies on and lets every press through to it. Whether the page is empty is
- * the caller's to know: `about:blank` alone does not say so, as a page that
- * opened it may have written to it.
+ * white picture, which looks broken. It covers the picture it lies on and lets
+ * every press through to it. Whether the page is empty is the caller's to
+ * know: `about:blank` alone does not say so, as a page that opened it may have
+ * written to it.
  */
-export function BlankStart({ expanded }: { readonly expanded: boolean }) {
+export function BlankStart({
+  held,
+}: {
+  /** The user has control, and with it the address. */
+  readonly held: boolean;
+}) {
   return (
-    <div
-      className={cn(
-        `
-          pointer-events-none absolute inset-0 flex flex-col items-center
-          justify-center bg-monitor text-center text-monitor-foreground
-        `,
-        // Large, it still fits the 128px that a phone's open keyboard leaves.
-        // Small, the window's buttons lie over the top of the picture.
-        expanded ? "gap-2 p-2" : "gap-1 px-2 pt-10",
-      )}
-    >
-      <Globe
-        aria-hidden="true"
-        strokeWidth={1.5}
-        className={cn("shrink-0", expanded ? "size-6" : "size-5")}
-      />
-      <p className={cn("font-medium", expanded ? "text-lg" : "text-xs")}>
-        New tab
-      </p>
+    <div className="pointer-events-none absolute inset-0 flex flex-col">
+      <ViewerNotice
+        icon={
+          <Globe
+            aria-hidden="true"
+            className="size-6 shrink-0 text-muted-foreground"
+          />
+        }
+        title={t("browser.newTab")}
+      >
+        <p className="text-xs text-muted-foreground">
+          {t(held ? "browser.blank.enter" : "browser.blank.none")}
+        </p>
+      </ViewerNotice>
     </div>
   );
 }

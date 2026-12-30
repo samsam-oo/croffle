@@ -17,9 +17,11 @@ import {
   ErrorSchema,
   EventSchema,
 } from "../../generated/croffle/v1/envelope_pb";
+import { Button } from "../../ui";
 import { applyLocal } from "../chat/manageLocal";
 import type { Bot, ChatEvent, Engine, NodeInfo } from "../connection";
 import { navigate } from "../shell/navigation";
+import { offerDock } from "./dock";
 import { openScreen, type ScreenPhase } from "./screen";
 import { ScreenPanel } from "./ScreenPanel";
 
@@ -241,7 +243,18 @@ function lastRfb() {
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
-const popup = () => screen.queryByRole("dialog", { name: "Screen" });
+/** The status of the window, which opens the menu behind it. */
+const options = () => screen.getByRole("button", { name: /^Screen options/ });
+const menu = () => screen.queryByRole("group", { name: "Screen options" });
+/** As `button`, also for one in that menu, which it opens then. */
+const choice = (name: string) => {
+  if (screen.queryByRole("button", { name }) === null) {
+    fireEvent.click(options());
+  }
+  return button(name);
+};
+/** The window on standby. */
+const popup = () => screen.queryByRole("group", { name: "Screen" });
 /** What the header's button says of the screen. */
 const trigger = () => ({
   pinned: button("Screen").getAttribute("aria-pressed") === "true",
@@ -255,21 +268,12 @@ const viewed = () =>
     ?.getAttribute("aria-label") ?? null;
 
 /**
- * The viewer's title, such as "Studio", "Ada · Cloud", or "Ada · Default
- * browser", not a choice of the same name; null while closed.
+ * What the viewer calls itself, such as "Studio", "Ada · Cloud", or "Ada ·
+ * Default browser"; null while closed or on standby.
  */
-const subject = () => {
-  const frame = screen.queryByLabelText("Screen preview");
-  return frame === null
-    ? null
-    : within(frame).getByText(
-        /(?:Studio|Laptop|Cloud|Backup|Den|Default browser)$/,
-        { ignore: "button, button *" },
-      ).textContent;
-};
-/** The title of the live browser, which shows the others to choose from. */
-const browserTitle = () =>
-  screen.getByRole("button", { name: /^Change browser: / });
+const subject = () =>
+  screen.queryByLabelText("Screen preview")?.querySelector(".sr-only")
+    ?.textContent ?? null;
 /** What the group `name` offers, as `[name, pressed]`. */
 const choicesOf = (name: string) =>
   within(screen.getByRole("group", { name }))
@@ -278,13 +282,14 @@ const choicesOf = (name: string) =>
       choice.textContent,
       choice.getAttribute("aria-pressed") === "true",
     ]);
-/** The source the one switch on the page has pressed. */
-const source = () =>
-  within(screen.getByRole("group", { name: "Screen source" }))
-    .getAllByRole("button")
-    .filter((choice) => choice.getAttribute("aria-pressed") === "true")
-    .map((choice) => choice.textContent)
-    .join();
+/** The source that is shown or offered, of the two to switch between. */
+const source = () => {
+  const shown = choice("Computer").getAttribute("aria-pressed") === "true";
+  if (menu() !== null) {
+    fireEvent.click(options());
+  }
+  return shown ? "Computer" : "Browser";
+};
 /** The connections open now, by path. */
 const streams = () =>
   FakeSocket.instances
@@ -302,7 +307,7 @@ const streaming = (path: string) =>
 async function startPreview(user: UserEvent) {
   const before = FakeSocket.instances.length;
   await user.click(button("Screen"));
-  await user.click(button("Preview"));
+  await user.click(button("Open"));
   await waitFor(() => {
     expect(FakeSocket.instances).toHaveLength(before + 1);
   });
@@ -386,7 +391,7 @@ describe("idle popup", () => {
     await user.click(opener);
     expect(trigger()).toEqual({ pinned: true, open: true });
     expect(popup()).toBeInTheDocument();
-    expect(button("Preview")).toHaveFocus();
+    expect(button("Open")).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(popup()).not.toBeInTheDocument();
     expect(trigger()).toEqual(CLOSED);
@@ -438,7 +443,7 @@ describe("idle popup", () => {
     // The press takes the focus out of the popup before it clicks: closing
     // on that alone would let the click open it again.
     await user.click(opener);
-    expect(button("Preview")).toHaveFocus();
+    expect(button("Open")).toHaveFocus();
     await user.click(opener);
     expect(popup()).not.toBeInTheDocument();
     expect(FakeSocket.instances).toHaveLength(0);
@@ -469,7 +474,7 @@ describe("idle popup", () => {
     await user.click(button("Screen"));
     expect(popup()).toHaveTextContent("No screen while the engine is offline.");
     expect(
-      screen.queryByRole("button", { name: "Preview" }),
+      screen.queryByRole("button", { name: "Open" }),
     ).not.toBeInTheDocument();
   });
 
@@ -487,7 +492,7 @@ describe("idle popup", () => {
     );
     await user.click(button("Screen"));
     expect(
-      screen.queryByRole("button", { name: "Preview" }),
+      screen.queryByRole("button", { name: "Open" }),
     ).not.toBeInTheDocument();
     expect(popup()).toHaveTextContent(
       "No node allowed to use Screen is online",
@@ -510,6 +515,7 @@ describe("idle popup", () => {
       ),
     );
     await user.click(button("Screen"));
+    await user.click(options());
     const choices = screen.getByRole("group", { name: "Node to view" });
     expect(
       within(choices)
@@ -524,8 +530,8 @@ describe("idle popup", () => {
       ["Unnamed node", "false"],
     ]);
     await user.click(button("Studio (3)"));
-    expect(popup()).toHaveTextContent("Studio (3), view only");
-    await user.click(button("Preview"));
+    expect(popup()).toHaveTextContent("The screen of Studio (3) can be viewed");
+    await user.click(button("Open"));
     await waitFor(() => {
       expect(FakeSocket.instances).toHaveLength(1);
     });
@@ -539,9 +545,9 @@ describe("screen viewer", () => {
     const user = userEvent.setup();
     render(panel(fakeEngine({ nodes: [screenNode] })));
     await user.click(button("Screen"));
-    await user.click(button("Preview"));
+    await user.click(button("Open"));
     expect(popup()).not.toBeInTheDocument();
-    expect(button("Expand screen")).toHaveFocus();
+    expect(button("Move screen preview")).toHaveFocus();
     await waitFor(() => {
       expect(FakeSocket.instances).toHaveLength(1);
     });
@@ -582,7 +588,7 @@ describe("screen viewer", () => {
     act(() => {
       rfb.emit("connect", {});
     });
-    expect(screen.getByRole("status")).toHaveTextContent(/^Live$/);
+    expect(screen.getByRole("status")).toHaveTextContent("View only");
   });
 
   it("gives control only in takeover and hands it back in the large viewer", async () => {
@@ -643,12 +649,12 @@ describe("screen viewer", () => {
     const { rfb } = await goLive(user);
     await user.click(button("Expand screen"));
     await user.click(button("Take over"));
-    expect(screen.getByText("You have control")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("You are in control");
     await user.click(button("Minimize screen"));
     expect(sealed(rfb)).toBe(true);
     expect(rfb.disconnected).toBe(false);
     expect(controls()).toEqual([]);
-    expect(screen.getByRole("status")).toHaveTextContent(/^Live$/);
+    expect(screen.getByRole("status")).toHaveTextContent("View only");
 
     await user.click(button("Expand screen"));
     expect(sealed(rfb)).toBe(true);
@@ -744,7 +750,7 @@ describe("screen viewer", () => {
     const engine = fakeEngine({ nodes: [screenNode] });
     const { rerender } = render(panel(engine));
     await user.click(button("Screen"));
-    await user.click(button("Preview"));
+    await user.click(button("Open"));
     await waitFor(() => {
       expect(FakeSocket.instances).toHaveLength(1);
     });
@@ -821,8 +827,8 @@ describe("screen viewer", () => {
     const engine = fakeEngine({ nodes: [screenNode, otherNode] });
     const { rerender } = render(panel(engine));
     await user.click(button("Screen"));
-    await user.click(button("Laptop"));
-    expect(popup()).toHaveTextContent("Laptop, view only");
+    await user.click(choice("Laptop"));
+    expect(popup()).toHaveTextContent("The screen of Laptop can be viewed");
     await user.click(button("Close screen"));
     const { socket, rfb } = await startPreview(user);
     expect(socket.url).toContain("/api/nodes/6/screen");
@@ -839,7 +845,7 @@ describe("screen viewer", () => {
     expect(socket.closed).toBe(true);
     expect(viewed()).toBeNull();
     await user.click(button("Screen"));
-    expect(popup()).toHaveTextContent("Studio, view only");
+    expect(popup()).toHaveTextContent("The screen of Studio can be viewed");
 
     openChat(CHAT);
     rerender(panel(engine));
@@ -894,21 +900,22 @@ describe("choosing between the computer and the browser", () => {
 
     await user.click(button("Screen"));
     expect(source()).toBe("Computer");
-    expect(popup()).toHaveTextContent("Studio, view only");
-    await user.click(button("Browser"));
+    expect(popup()).toHaveTextContent("The screen of Studio can be viewed");
+    await user.click(choice("Browser"));
     expect(source()).toBe("Browser");
-    expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+    expect(popup()).toHaveTextContent("Ada is not using the browseron Cloud");
     // One bot and one node leave nothing else to choose.
+    await user.click(options());
     expect(
-      within(screen.getByRole("dialog", { name: "Screen" })).getAllByRole(
-        "group",
-      ),
-    ).toHaveLength(1);
+      within(screen.getByRole("group", { name: "Screen options" }))
+        .getAllByRole("group")
+        .map((group) => group.getAttribute("aria-label")),
+    ).toEqual(["Screen source"]);
     expect(FakeSocket.instances).toHaveLength(0);
 
-    await user.click(button("Preview"));
+    await user.click(button("Open"));
     expect(popup()).not.toBeInTheDocument();
-    expect(button("Expand screen")).toHaveFocus();
+    expect(button("Move screen preview")).toHaveFocus();
     expect(subject()).toBe("Ada · Cloud");
     expect(source()).toBe("Browser");
     expect(streams()).toEqual(["/api/nodes/9/browser/1"]);
@@ -954,14 +961,14 @@ describe("choosing between the computer and the browser", () => {
       const user = userEvent.setup();
       render(panel(fakeEngine({ nodes })));
       await user.click(button("Screen"));
-      await user.click(button("Browser"));
+      await user.click(choice("Browser"));
       expect(source()).toBe("Browser");
-      expect(screen.getByRole("status")).toHaveTextContent(reason);
+      expect(popup()).toHaveTextContent(reason);
       expect(
-        screen.queryByRole("button", { name: "Preview" }),
+        screen.queryByRole("button", { name: "Open" }),
       ).not.toBeInTheDocument();
 
-      await user.click(button("Computer"));
+      await user.click(choice("Computer"));
       expect(source()).toBe("Computer");
       expect(popup()).not.toHaveTextContent(reason);
       expect(FakeSocket.instances).toHaveLength(0);
@@ -973,14 +980,12 @@ describe("choosing between the computer and the browser", () => {
     const engine = fakeEngine({ status: "connecting" });
     const { rerender } = render(panel(engine));
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Connecting to the engine.",
-    );
+    await user.click(choice("Browser"));
+    expect(popup()).toHaveTextContent("Connecting to the engine.");
     rerender(
       panel({ ...engine, status: "online", nodes: [screenNode, browserNode] }),
     );
-    expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+    expect(popup()).toHaveTextContent("Ada is not using the browseron Cloud");
     expect(FakeSocket.instances).toHaveLength(0);
   });
 
@@ -994,14 +999,16 @@ describe("choosing between the computer and the browser", () => {
     expect(
       screen.queryByRole("group", { name: "Bot" }),
     ).not.toBeInTheDocument();
-    await user.click(button("Browser"));
+    await user.click(choice("Browser"));
+    await user.click(options());
     // Only the chat's own bots, its lead first.
     expect(
       within(screen.getByRole("group", { name: "Bot" }))
         .getAllByRole("button")
         .map((choice) => choice.textContent),
     ).toEqual(["Ada", "Ben"]);
-    await user.click(button("Ben"));
+    await user.click(choice("Ben"));
+    await user.click(options());
     await user.click(
       within(screen.getByRole("group", { name: "Browser to view" })).getByRole(
         "button",
@@ -1009,16 +1016,16 @@ describe("choosing between the computer and the browser", () => {
       ),
     );
     // A look at the computer forgets neither.
-    await user.click(button("Computer"));
-    await user.click(button("Browser"));
-    expect(popup()).toHaveTextContent("Ben on Backup, view only");
-    await user.click(button("Preview"));
+    await user.click(choice("Computer"));
+    await user.click(choice("Browser"));
+    expect(popup()).toHaveTextContent("Ben is not using the browseron Backup");
+    await user.click(button("Open"));
     expect(subject()).toBe("Ben · Backup");
 
     // Nor does one while it is live.
-    await user.click(button("Computer"));
+    await user.click(choice("Computer"));
     await streaming("/api/nodes/4/screen");
-    await user.click(button("Browser"));
+    await user.click(choice("Browser"));
     expect(FakeSocket.history).toEqual([
       "+/api/nodes/12/browser/2",
       "-/api/nodes/12/browser/2",
@@ -1049,16 +1056,21 @@ describe("choosing between the computer and the browser", () => {
       }
       expect(source()).toBe("Computer");
 
-      await user.click(button("Browser"));
+      await user.click(choice("Browser"));
       expect(subject()).toBe("Ada · Default browser");
       expect(source()).toBe("Browser");
       expect(
         screen.getByRole(role, { name: "Screen preview" }),
       ).toBeInTheDocument();
-      expect(button("Browser")).toHaveFocus();
+      // Large, its tab gave way to those of the browser.
+      expect(
+        size === "small"
+          ? options()
+          : screen.getByRole(role, { name: "Screen preview" }),
+      ).toHaveFocus();
       expect(trigger()).toEqual({ pinned: true, open: true });
 
-      await user.click(button("Computer"));
+      await user.click(choice("Computer"));
       await streaming("/api/nodes/4/screen");
       accept();
       expect(subject()).toBe("Studio");
@@ -1080,8 +1092,8 @@ describe("choosing between the computer and the browser", () => {
     const user = userEvent.setup();
     render(panel(fakeEngine({ nodes: [screenNode, browserNode] })));
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    await user.click(button("Preview"));
+    await user.click(choice("Browser"));
+    await user.click(button("Open"));
     const first = accept();
     await user.click(button("Expand screen"));
     await user.click(button("Take control"));
@@ -1089,16 +1101,16 @@ describe("choosing between the computer and the browser", () => {
     act(() => {
       first.answer({ type: "ok" });
     });
-    expect(button("Return control")).toBeInTheDocument();
+    expect(button("Return control to Ada")).toBeInTheDocument();
 
-    await user.click(button("Computer"));
+    await user.click(choice("Computer"));
     expect(first.closed).toBe(true);
     await streaming("/api/nodes/4/screen");
-    await user.click(button("Browser"));
+    await user.click(choice("Browser"));
     accept();
     expect(button("Take control")).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Return control" }),
+      screen.queryByRole("button", { name: /^Return control/ }),
     ).not.toBeInTheDocument();
   });
 
@@ -1106,17 +1118,15 @@ describe("choosing between the computer and the browser", () => {
     const user = userEvent.setup();
     render(panel(fakeEngine({ nodes: [screenNode] })));
     const { socket } = await startPreview(user);
-    await user.click(button("Browser"));
+    await user.click(choice("Browser"));
     expect(socket.closed).toBe(true);
     expect(subject()).toBeNull();
     expect(source()).toBe("Browser");
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "The browser service is not running.",
-    );
-    expect(button("Browser")).toHaveFocus();
+    expect(popup()).toHaveTextContent("The browser service is not running.");
+    expect(options()).toHaveFocus();
 
-    await user.click(button("Computer"));
-    expect(button("Preview")).toBeEnabled();
+    await user.click(choice("Computer"));
+    expect(button("Open")).toBeEnabled();
     expect(FakeSocket.instances).toHaveLength(1);
   });
 
@@ -1125,7 +1135,7 @@ describe("choosing between the computer and the browser", () => {
     const engine = fakeEngine({ nodes: [browserNode, otherBrowserNode] });
     const { rerender } = render(panel(engine));
     await user.click(button("Screen"));
-    await user.click(button("Preview"));
+    await user.click(button("Open"));
     const lost: Engine = {
       ...engine,
       nodes: [
@@ -1142,7 +1152,7 @@ describe("choosing between the computer and the browser", () => {
     rerender(panel(engine));
     expect(subject()).toBe("Ada · Cloud");
     rerender(panel(lost));
-    await user.click(button("Backup"));
+    await user.click(choice("Backup"));
     expect(subject()).toBe("Ada · Backup");
     expect(FakeSocket.history).toEqual([
       "+/api/nodes/9/browser/1",
@@ -1158,7 +1168,7 @@ describe("choosing between the computer and the browser", () => {
     const engine = fakeEngine({ nodes: [browserNode] });
     const { rerender } = render(panel(engine));
     await user.click(button("Screen"));
-    await user.click(button("Preview"));
+    await user.click(button("Open"));
     expect(trigger()).toEqual({ pinned: true, open: true });
 
     openChat(2n);
@@ -1186,23 +1196,23 @@ describe("a node open to only some bots", () => {
     render(panel(fakeEngine({ nodes }), CHAT, [1, 2]));
     await user.click(button("Screen"));
     // The choice of bots says nothing of the user's own view of a computer.
-    expect(popup()).toHaveTextContent("Studio, view only");
-    await user.click(button("Browser"));
-    expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+    expect(popup()).toHaveTextContent("The screen of Studio can be viewed");
+    await user.click(choice("Browser"));
+    expect(popup()).toHaveTextContent("Ada is not using the browseron Cloud");
     expect(
       screen.queryByRole("group", { name: "Browser to view" }),
     ).not.toBeInTheDocument();
-    await user.click(button("Ben"));
-    expect(popup()).toHaveTextContent("Ben on Backup, view only");
-    await user.click(button("Preview"));
+    await user.click(choice("Ben"));
+    expect(popup()).toHaveTextContent("Ben is not using the browseron Backup");
+    await user.click(button("Open"));
     expect(streams()).toEqual(["/api/nodes/12/browser/2"]);
 
-    await user.click(browserTitle());
+    await user.click(options());
     expect(choicesOf("Browser to view")).toEqual([["Backup", true]]);
-    await user.click(button("Ada"));
+    await user.click(choice("Ada"));
     expect(streams()).toEqual([]);
-    expect(popup()).toHaveTextContent("Ada on Cloud, view only");
-    await user.click(button("Preview"));
+    expect(popup()).toHaveTextContent("Ada is not using the browseron Cloud");
+    await user.click(button("Open"));
     expect(FakeSocket.history).toEqual([
       "+/api/nodes/12/browser/2",
       "-/api/nodes/12/browser/2",
@@ -1215,7 +1225,7 @@ describe("a node open to only some bots", () => {
     render(panel(fakeEngine({ nodes: [benNode] }), CHAT, [1, 2]));
     await user.click(button("Screen"));
     expect(source()).toBe("Browser");
-    expect(popup()).toHaveTextContent("Ben on Backup, view only");
+    expect(popup()).toHaveTextContent("Ben is not using the browseron Backup");
     expect(
       screen.queryByRole("group", { name: "Bot" }),
     ).not.toBeInTheDocument();
@@ -1225,12 +1235,10 @@ describe("a node open to only some bots", () => {
     const user = userEvent.setup();
     render(panel(fakeEngine({ nodes: [benNode] })));
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "No browser for this chat’s bots",
-    );
+    await user.click(choice("Browser"));
+    expect(popup()).toHaveTextContent("No browser for this chat’s bots");
     expect(
-      screen.queryByRole("button", { name: "Preview" }),
+      screen.queryByRole("button", { name: "Open" }),
     ).not.toBeInTheDocument();
   });
 
@@ -1239,14 +1247,14 @@ describe("a node open to only some bots", () => {
     const engine = fakeEngine({ nodes: [bothNode] });
     const { rerender } = render(panel(engine));
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    await user.click(button("Preview"));
+    await user.click(choice("Browser"));
+    await user.click(button("Open"));
     expect(subject()).toBe("Ada · Den");
 
     rerender(panel({ ...engine, nodes: [{ ...bothNode, bot_ids: [2] }] }));
     expect(streams()).toEqual([]);
     expect(popup()).toHaveTextContent("Den is not open to Ada.");
-    await user.click(button("Computer"));
+    await user.click(choice("Computer"));
     await streaming("/api/nodes/5/screen");
     expect(subject()).toBe("Den");
   });
@@ -1257,18 +1265,16 @@ describe("choosing another node while one is shown", () => {
     { size: "small", role: "group" },
     { size: "large", role: "dialog" },
   ])(
-    "leaves the screen, also under control, for the other one, view-only, in the $size viewer",
+    "leaves the screen for the other one, view-only, in the $size viewer",
     async ({ size, role }) => {
       const user = userEvent.setup();
       render(panel(fakeEngine({ nodes: [screenNode, otherNode] })));
       const { rfb } = await goLive(user);
       if (size === "large") {
         await user.click(button("Expand screen"));
-        await user.click(button("Take over"));
-        expect(rfb.viewOnly).toBe(false);
       }
 
-      await user.click(button("Laptop"));
+      await user.click(choice("Laptop"));
       expect(rfb.disconnected).toBe(true);
       await streaming("/api/nodes/6/screen");
       accept();
@@ -1282,9 +1288,12 @@ describe("choosing another node while one is shown", () => {
       expect(
         screen.getByRole(role, { name: "Screen preview" }),
       ).toBeInTheDocument();
-      expect(button("Laptop")).toHaveFocus();
-      expect(button("Laptop")).toHaveAttribute("aria-pressed", "true");
-      expect(button("Studio")).toHaveAttribute("aria-pressed", "false");
+      expect(options()).toHaveFocus();
+      await user.click(options());
+      expect(choicesOf("Node to view")).toEqual([
+        ["Studio", false],
+        ["Laptop", true],
+      ]);
       expect(FakeSocket.history).toEqual([
         "+/api/nodes/4/screen",
         "-/api/nodes/4/screen",
@@ -1298,6 +1307,7 @@ describe("choosing another node while one is shown", () => {
     const engine = fakeEngine({ nodes: [screenNode] });
     const { rerender } = render(panel(engine));
     await startPreview(user);
+    await user.click(options());
     const choices = () => screen.queryByRole("group", { name: "Node to view" });
     expect(choices()).not.toBeInTheDocument();
 
@@ -1311,57 +1321,29 @@ describe("choosing another node while one is shown", () => {
     );
     expect(popup()).toHaveTextContent("Waiting for Studio");
     expect(streams()).toEqual([]);
-    await user.click(button("Laptop"));
+    await user.click(choice("Laptop"));
     expect(viewed()).toBe("Screen of Laptop");
     await streaming("/api/nodes/6/screen");
   });
-
-  it("leaves the browser under control for another one, view-only", async () => {
-    const user = userEvent.setup();
-    render(panel(fakeEngine({ defaultBrowser: true, nodes: [browserNode] })));
-    await user.click(button("Screen"));
-    await user.click(button("Preview"));
-    const first = accept();
-    await user.click(button("Expand screen"));
-    await user.click(button("Take control"));
-    act(() => {
-      first.answer({ type: "ok" });
-    });
-    // A look at the others is not a choice yet.
-    await user.click(browserTitle());
-    expect(button("Return control")).toBeInTheDocument();
-    expect(first.closed).toBe(false);
-
-    await user.click(button("Cloud"));
-    expect(first.closed).toBe(true);
-    const next = accept();
-    expect(button("Take control")).toBeEnabled();
-    expect(next.sent).not.toContain('{"type":"take"}');
-    expect(FakeSocket.history).toEqual([
-      "+/api/browser/1",
-      "-/api/browser/1",
-      "+/api/nodes/9/browser/1",
-    ]);
-  });
 });
 
-describe("choosing by the title of a live browser", () => {
+describe("choosing in the menu of a live browser", () => {
   const nodes = [
     screenNode,
     browserNode,
     // Allowed a browser, but offers none now.
     { ...otherBrowserNode, effective: 0 },
   ];
-  const picker = () => screen.queryByRole("group", { name: "Choose browser" });
+  const picker = menu;
   const path = () => window.location.pathname;
 
   /** Previews Ada's browser on Cloud in a group chat of Ada and Ben. */
   async function start(user: UserEvent) {
     render(panel(fakeEngine({ defaultBrowser: true, nodes }), CHAT, [1, 2]));
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    await user.click(button("Cloud"));
-    await user.click(button("Preview"));
+    await user.click(choice("Browser"));
+    await user.click(choice("Cloud"));
+    await user.click(button("Open"));
     const socket = accept();
     return socket;
   }
@@ -1378,10 +1360,10 @@ describe("choosing by the title of a live browser", () => {
         await user.click(button("Expand screen"));
       }
       expect(picker()).not.toBeInTheDocument();
-      expect(browserTitle()).toHaveAttribute("aria-expanded", "false");
+      expect(options()).toHaveAttribute("aria-expanded", "false");
 
-      await user.click(browserTitle());
-      expect(browserTitle()).toHaveAttribute("aria-expanded", "true");
+      await user.click(options());
+      expect(options()).toHaveAttribute("aria-expanded", "true");
       expect(choicesOf("Bot")).toEqual([
         ["Ada", true],
         ["Ben", false],
@@ -1393,17 +1375,17 @@ describe("choosing by the title of a live browser", () => {
       expect(button("Ada")).toHaveFocus();
       expect(first.closed).toBe(false);
 
-      await user.click(button("Ben"));
+      await user.click(choice("Ben"));
       expect(first.closed).toBe(true);
       expect(subject()).toBe("Ben · Cloud");
       expect(picker()).not.toBeInTheDocument();
-      expect(browserTitle()).toHaveFocus();
+      expect(options()).toHaveFocus();
       expect(path()).toBe("/chats/1/browser/9/bots/2");
       const second = accept();
       expect(second.sent).not.toContain('{"type":"take"}');
 
-      await user.click(browserTitle());
-      await user.click(button("Default browser"));
+      await user.click(options());
+      await user.click(choice("Default browser"));
       expect(subject()).toBe("Ben · Default browser");
       expect(path()).toBe("/chats/1/browser/default/bots/2");
       expect(
@@ -1419,8 +1401,8 @@ describe("choosing by the title of a live browser", () => {
       ]);
 
       // Standby offers what was chosen last.
-      await user.click(button("Stop preview"));
-      expect(popup()).toHaveTextContent("Ben's default browser, view only");
+      await user.click(choice("Stop preview"));
+      expect(popup()).toHaveTextContent("Ben is not using the browser");
       expect(streams()).toEqual([]);
     },
   );
@@ -1428,13 +1410,13 @@ describe("choosing by the title of a live browser", () => {
   it("only closes on the browser that is shown", async () => {
     const user = userEvent.setup();
     await start(user);
-    await user.click(button("Pin screen"));
+    await user.click(choice("Pin screen"));
     expect(path()).toBe("/chats/1");
     for (const shown of ["Ada", "Cloud"]) {
-      await user.click(browserTitle());
+      await user.click(options());
       await user.click(button(shown));
       expect(picker()).not.toBeInTheDocument();
-      expect(browserTitle()).toHaveFocus();
+      expect(options()).toHaveFocus();
     }
     expect(subject()).toBe("Ada · Cloud");
     expect(trigger()).toEqual({ pinned: false, open: true });
@@ -1446,59 +1428,50 @@ describe("choosing by the title of a live browser", () => {
     const user = userEvent.setup();
     await start(user);
     await user.click(button("Expand screen"));
-    await user.click(browserTitle());
+    await user.click(options());
     await user.keyboard("{Escape}");
     expect(picker()).not.toBeInTheDocument();
-    expect(browserTitle()).toHaveFocus();
+    expect(options()).toHaveFocus();
     expect(button("Minimize screen")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(button("Expand screen")).toBeInTheDocument();
 
-    await user.click(browserTitle());
+    await user.click(options());
     await user.keyboard("{Escape}");
     expect(picker()).not.toBeInTheDocument();
-    expect(browserTitle()).toHaveFocus();
+    expect(options()).toHaveFocus();
     expect(subject()).toBe("Ada · Cloud");
     expect(FakeSocket.history).toEqual(["+/api/nodes/9/browser/1"]);
   });
 
-  it("keeps its keys from the page under control, and the control", async () => {
+  it("is not there under control, as every press is for the page", async () => {
     const user = userEvent.setup();
     const first = await start(user);
     await user.click(button("Expand screen"));
+    expect(options()).toBeInTheDocument();
     await user.click(button("Take control"));
     act(() => {
       first.answer({ type: "ok" });
     });
-    await user.click(browserTitle());
-    await user.keyboard("{Tab}{Escape}");
-    expect(picker()).not.toBeInTheDocument();
-    expect(button("Return control")).toBeInTheDocument();
-    // Nor does a shortcut of croffle act.
+    // Nor does a shortcut of croffle act, wherever the focus is in the window.
+    await user.keyboard("{Control>}{Shift>}D{/Shift}{/Control}");
+    button("Close screen").focus();
     await user.keyboard("{Control>}{Shift>}D{/Shift}{/Control}");
     expect(trigger()).toEqual({ pinned: true, open: true });
-    // Neither key reached the page, and nothing was given back.
     expect(
-      first.sent.filter((data) => typeof data === "string").join(),
-    ).not.toMatch(/"(?:press|release)"/);
-
-    await user.click(browserTitle());
-    await user.click(button("Ben"));
-    expect(first.closed).toBe(true);
-    const next = accept();
-    expect(button("Take control")).toBeInTheDocument();
-    expect(next.sent).not.toContain('{"type":"take"}');
+      screen.queryByRole("button", { name: /^Screen options/ }),
+    ).not.toBeInTheDocument();
   });
 
   it("names the one there is when there is no other", async () => {
     const user = userEvent.setup();
     render(panel(fakeEngine({ defaultBrowser: true })));
     await user.click(button("Screen"));
-    await user.click(button("Preview"));
-    await user.click(browserTitle());
+    await user.click(button("Open"));
+    await user.click(options());
     expect(choicesOf("Bot")).toEqual([["Ada", true]]);
     expect(choicesOf("Browser to view")).toEqual([["Default browser", true]]);
-    await user.click(browserTitle());
+    await user.click(options());
     expect(picker()).not.toBeInTheDocument();
     expect(FakeSocket.history).toEqual(["+/api/browser/1"]);
   });
@@ -1507,16 +1480,12 @@ describe("choosing by the title of a live browser", () => {
     const user = userEvent.setup();
     await start(user);
     for (const change of ["Expand screen", "Minimize screen", "Computer"]) {
-      await user.click(browserTitle());
+      await user.click(options());
       expect(picker()).toBeInTheDocument();
       await user.click(button(change));
       expect(picker()).not.toBeInTheDocument();
     }
-    // A computer is chosen under its picture, not by its title.
     expect(subject()).toBe("Studio");
-    expect(
-      screen.queryByRole("button", { name: /^Change browser/ }),
-    ).not.toBeInTheDocument();
   });
 });
 
@@ -1640,7 +1609,7 @@ describe("resizing the small viewer", () => {
   /** The small box, live or not yet. */
   const small = () =>
     screen.queryByRole("group", { name: "Screen preview" }) ??
-    screen.getByRole("dialog", { name: "Screen" });
+    screen.getByRole("group", { name: "Screen" });
   const width = () => small().getBoundingClientRect().width;
   /** Where the upper left corner of the box shows. */
   const spot = () => {
@@ -1675,7 +1644,7 @@ describe("resizing the small viewer", () => {
     render(panel(fakeEngine({ nodes: [screenNode] })));
     await startPreview(user);
     if (side === "left") {
-      fireEvent.keyDown(button("Expand screen"), { key: "ArrowLeft" });
+      fireEvent.keyDown(button("Move screen preview"), { key: "ArrowLeft" });
     }
     rests(side);
   }
@@ -1839,7 +1808,7 @@ describe("resizing the small viewer", () => {
     drag(-80);
     expect(width()).toBe(400);
 
-    await user.click(button("Browser"));
+    await user.click(choice("Browser"));
     expect(subject()).toBe("Ada · Default browser");
     expect(width()).toBe(400);
     key("ArrowLeft");
@@ -1848,7 +1817,7 @@ describe("resizing the small viewer", () => {
     // Large, it has a size of its own; the source changes there as well.
     await user.click(button("Expand screen"));
     expect(screen.queryByRole("separator")).not.toBeInTheDocument();
-    await user.click(button("Computer"));
+    await user.click(choice("Computer"));
     await streaming("/api/nodes/4/screen");
     await user.click(button("Minimize screen"));
     expect(width()).toBe(416);
@@ -1874,7 +1843,7 @@ describe("resizing the small viewer", () => {
     /** The picture, live or not yet, which moves the box. */
     const surface = () =>
       screen.getByRole("button", {
-        name: /^(?:Expand screen|Move screen preview)$/,
+        name: "Move screen preview",
       });
 
     /** Presses the picture. */
@@ -2054,6 +2023,25 @@ describe("resizing the small viewer", () => {
       expect(spot()).toEqual({ x: 350, y: 260 });
     });
 
+    it("is moved by the row under the picture, whose buttons are pressed only without a drag", async () => {
+      const user = userEvent.setup();
+      render(panel(fakeEngine({ nodes: [screenNode] })));
+      await startPreview(user);
+      const from = spot();
+      const expand = button("Expand screen");
+      fireEvent.pointerDown(expand, at(900, { clientY: 200 }));
+      fireEvent.pointerMove(expand, at(600, { clientY: 300 }));
+      fireEvent.pointerUp(expand, at(600, { clientY: 300 }));
+      fireEvent.click(expand, { detail: 1 });
+      expect(spot()).toEqual({ x: from.x - 300, y: from.y + 100 });
+      expect(button("Expand screen")).toBe(expand);
+
+      fireEvent.pointerDown(expand, at(600, { clientY: 300 }));
+      fireEvent.pointerUp(expand, at(600, { clientY: 300 }));
+      fireEvent.click(expand, { detail: 1 });
+      expect(button("Minimize screen")).toBeInTheDocument();
+    });
+
     it("goes to the edge on the side of an arrow key, and no other way", async () => {
       const user = userEvent.setup();
       render(panel(fakeEngine({ nodes: [screenNode] })));
@@ -2128,11 +2116,11 @@ describe("resizing the small viewer", () => {
       expect(sealed(rfb)).toBe(true);
       expect(rfb.keys).toEqual([]);
 
-      await user.click(button("Browser"));
+      await user.click(choice("Browser"));
       expect(subject()).toBe("Ada · Default browser");
       expect(spot()).toEqual(place);
       await user.click(button("Expand screen"));
-      await user.click(button("Computer"));
+      await user.click(choice("Computer"));
       await streaming("/api/nodes/4/screen");
       await user.click(button("Minimize screen"));
       expect(spot()).toEqual(place);
@@ -2174,7 +2162,7 @@ describe("resizing the small viewer", () => {
       expect(spot()).toEqual({ x: 12, y: 546 });
       fireEvent.keyDown(surface(), { key: "ArrowUp" });
       expect(spot()).toEqual({ x: 12, y: 8 });
-      await user.click(button("Browser"));
+      await user.click(choice("Browser"));
       await user.click(button("Expand screen"));
       await user.click(button("Minimize screen"));
       expect(spot()).toEqual({ x: 12, y: 8 });
@@ -2217,7 +2205,7 @@ describe("resizing the small viewer", () => {
           panel(fakeEngine({ defaultBrowser: true, nodes: [screenNode] })),
         );
         await user.click(button("Screen"));
-        await user.click(button(kind));
+        await user.click(choice(kind));
         const box = small();
         drop(20, 450, pointerType);
         // Its free edge is the right one now, and it grows upward.
@@ -2227,13 +2215,13 @@ describe("resizing the small viewer", () => {
         expect(popup()).toBe(box);
         expect(FakeSocket.instances).toHaveLength(0);
 
-        await user.click(button("Preview"));
+        await user.click(button("Open"));
         await streaming(path);
         expect(screen.getByRole("group", { name: "Screen preview" })).toBe(box);
-        expect(source()).toBe(kind);
         expect(spot()).toEqual({ x: 20, y: 405 });
         expect(width()).toBe(400);
-        expect(button("Expand screen")).toHaveFocus();
+        expect(button("Move screen preview")).toHaveFocus();
+        expect(source()).toBe(kind);
         expect(FakeSocket.history).toEqual([`+${path}`]);
       },
     );
@@ -2282,7 +2270,7 @@ describe("resizing the small viewer", () => {
         // The node is there again, or for the first time.
         rerender(panel(engine));
         if (!preview) {
-          await user.click(button("Preview"));
+          await user.click(button("Open"));
         }
         expect(viewed()).toBe("Screen of Studio");
         expect(small()).toBe(box);
@@ -2312,14 +2300,14 @@ describe("resizing the small viewer", () => {
       drop(600, 450);
       drag(-40);
       fireEvent.doubleClick(handle());
-      await user.click(button("Laptop"));
-      await user.click(button("Browser"));
-      await user.click(button("Cloud"));
-      await user.click(button("Computer"));
-      expect(popup()).toHaveTextContent("Laptop, view only");
+      await user.click(choice("Laptop"));
+      await user.click(choice("Browser"));
+      await user.click(choice("Cloud"));
+      await user.click(choice("Computer"));
+      expect(popup()).toHaveTextContent("The screen of Laptop can be viewed");
       expect(FakeSocket.instances).toHaveLength(0);
 
-      await user.click(button("Preview"));
+      await user.click(button("Open"));
       await streaming("/api/nodes/6/screen");
     });
 
@@ -2336,13 +2324,13 @@ describe("resizing the small viewer", () => {
         expect(width()).toBe(336);
       };
 
-      await user.click(button("Browser"));
-      expect(screen.getByRole("status")).toHaveTextContent("browser service");
+      await user.click(choice("Browser"));
+      expect(popup()).toHaveTextContent("browser service");
       unmoved();
-      await user.click(button("Computer"));
-      expect(popup()).toHaveTextContent("Studio, view only");
+      await user.click(choice("Computer"));
+      expect(popup()).toHaveTextContent("The screen of Studio can be viewed");
       unmoved();
-      await user.click(button("Preview"));
+      await user.click(button("Open"));
       expect(viewed()).toBe("Screen of Studio");
       unmoved();
     });
@@ -2351,13 +2339,13 @@ describe("resizing the small viewer", () => {
       {
         kind: "Computer",
         picks: ["Laptop"],
-        offered: "Laptop, view only",
+        offered: "The screen of Laptop can be viewed",
         path: "/api/nodes/6/screen",
       },
       {
         kind: "Browser",
         picks: ["Ben", "Backup"],
-        offered: "Ben on Backup, view only",
+        offered: "Ben is not using the browseron Backup",
         path: "/api/nodes/12/browser/2",
       },
     ])(
@@ -2369,11 +2357,11 @@ describe("resizing the small viewer", () => {
           panel(fakeEngine({ defaultBrowser: true, nodes }), CHAT, [1, 2]),
         );
         await user.click(button("Screen"));
-        await user.click(button(kind));
+        await user.click(choice(kind));
         for (const pick of picks) {
-          await user.click(button(pick));
+          await user.click(choice(pick));
         }
-        await user.click(button("Preview"));
+        await user.click(button("Open"));
         await streaming(path);
         const box = small();
         drop(400, 200);
@@ -2381,19 +2369,19 @@ describe("resizing the small viewer", () => {
         const place = { x: 384, y: 200 };
         expect(spot()).toEqual(place);
 
-        await user.click(button("Stop preview"));
+        await user.click(choice("Stop preview"));
         expect(streams()).toEqual([]);
         expect(popup()).toBe(box);
         expect(popup()).toHaveTextContent(offered);
         expect(spot()).toEqual(place);
         expect(width()).toBe(336);
-        expect(button("Preview")).toHaveFocus();
+        expect(button("Open")).toHaveFocus();
         expect(trigger()).toEqual({ pinned: true, open: true });
         expect(
           screen.queryByRole("button", { name: "Stop preview" }),
         ).not.toBeInTheDocument();
 
-        await user.click(button("Preview"));
+        await user.click(button("Open"));
         await streaming(path);
         expect(small()).toBe(box);
         expect(popup()).not.toBeInTheDocument();
@@ -2423,10 +2411,10 @@ describe("resizing the small viewer", () => {
     });
 
     it.each([
-      ["Preview", () => button("Preview")],
+      ["Preview", () => button("Open")],
       ["the picture", surface],
       ["the resize edge", handle],
-      ["the source", () => button("Computer")],
+      ["the status", options],
       ["the header's button", () => button("Screen")],
     ])("closes on Escape from %s", async (_place, element) => {
       const user = userEvent.setup();
@@ -2466,40 +2454,112 @@ describe("resizing the small viewer", () => {
       expect(surface()).toHaveFocus();
 
       act(() => {
-        button("Preview").focus();
+        button("Open").focus();
       });
       rerender(panel(lost));
       expect(surface()).toHaveFocus();
 
       rerender(panel(engine));
-      await user.click(button("Preview"));
-      expect(button("Expand screen")).toHaveFocus();
+      await user.click(button("Open"));
+      expect(button("Move screen preview")).toHaveFocus();
       rerender(panel(lost));
       expect(popup()).toHaveTextContent("Waiting for Studio");
       expect(surface()).toHaveFocus();
       rerender(panel(engine));
-      expect(button("Expand screen")).toHaveFocus();
+      expect(button("Move screen preview")).toHaveFocus();
     });
   });
 });
 
+describe("beside the chat", () => {
+  /** The room the workspace has for the window, as PaneColumns tells it. */
+  const offer = (width: number | null) => {
+    act(() => {
+      offerDock(width);
+    });
+  };
+  const docked = () => screen.queryByRole("region", { name: "Screen preview" });
+
+  beforeEach(() => {
+    offerDock(700);
+  });
+  afterEach(() => {
+    offerDock(null);
+  });
+
+  it("keeps the chat in use, and one connection through every layout", async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <Button>Chat</Button>
+        {panel(fakeEngine({ nodes: [screenNode] }))}
+      </>,
+    );
+    const { rfb } = await goLive(user);
+    await user.click(button("Expand screen"));
+    const box = docked();
+    expect(box).toHaveFocus();
+    expect(button("Screen").closest("[inert]")).toBeNull();
+    await user.click(button("Chat"));
+    expect(button("Chat")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(docked()).toBe(box);
+
+    // Without room it covers the page, and takes the focus from there.
+    offer(null);
+    expect(screen.getByRole("dialog", { name: "Screen preview" })).toBe(box);
+    expect(box).toHaveFocus();
+    offer(500);
+    expect(docked()).toBe(box);
+    expect(box).toHaveFocus();
+
+    await user.click(button("Fill the window"));
+    expect(button("Put beside the chat")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(docked()).toBe(box);
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("group", { name: "Screen preview" })).toBe(box);
+    expect(button("Move screen preview")).toHaveFocus();
+    expect(rfb.disconnected).toBe(false);
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("leaves the focus in the chat when a bot was allowed to expand it", async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <Button>Chat</Button>
+        {panel(fakeEngine({ nodes: [screenNode] }))}
+      </>,
+    );
+    await goLive(user);
+    await user.click(button("Chat"));
+    for (const size of ["large", "small"]) {
+      await act(async () => {
+        await applyLocal({ op: "screen_view", size });
+      });
+      expect(docked() === null).toBe(size === "small");
+      expect(button("Chat")).toHaveFocus();
+    }
+  });
+});
+
 describe("Stop preview", () => {
-  it("ends control and leaves the large view, and Preview starts view-only", async () => {
+  it("leaves the large view, and Open starts view-only", async () => {
     const user = userEvent.setup();
     render(panel(fakeEngine({ nodes: [screenNode] })));
     const { rfb, socket } = await goLive(user);
     await user.click(button("Expand screen"));
-    await user.click(button("Take over"));
-    await user.click(button("Stop preview"));
+    await user.click(choice("Stop preview"));
     expect(rfb.disconnected).toBe(true);
     expect(socket.closed).toBe(true);
-    expect(popup()).toHaveTextContent("Studio, view only");
-    expect(button("Preview")).toHaveFocus();
+    expect(popup()).toHaveTextContent("The screen of Studio can be viewed");
+    expect(button("Open")).toHaveFocus();
     expect(
       screen.queryByRole("button", { name: "Minimize screen" }),
     ).not.toBeInTheDocument();
 
-    await user.click(button("Preview"));
+    await user.click(button("Open"));
     await streaming("/api/nodes/4/screen");
     accept();
     const next = lastRfb();
@@ -2517,14 +2577,14 @@ describe("Stop preview", () => {
     const { rerender } = render(panel(engine));
     await startPreview(user);
     rerender(panel({ ...engine, nodes: [{ ...screenNode, online: false }] }));
-    await user.click(button("Stop preview"));
+    await user.click(choice("Stop preview"));
     expect(popup()).toHaveTextContent(
       "No node allowed to use Screen is online",
     );
     expect(button("Move screen preview")).toHaveFocus();
 
     rerender(panel(engine));
-    expect(popup()).toHaveTextContent("Studio, view only");
+    expect(popup()).toHaveTextContent("The screen of Studio can be viewed");
     expect(FakeSocket.instances).toHaveLength(1);
   });
 
@@ -2535,10 +2595,10 @@ describe("Stop preview", () => {
     act(() => {
       rfb.emit("disconnect", { clean: false });
     });
-    await user.click(button("Stop preview"));
+    await user.click(choice("Stop preview"));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(popup()).toHaveTextContent("Studio, view only");
-    expect(button("Preview")).toHaveFocus();
+    expect(popup()).toHaveTextContent("The screen of Studio can be viewed");
+    expect(button("Open")).toHaveFocus();
     expect(FakeSocket.instances).toHaveLength(1);
   });
 });
@@ -2572,7 +2632,7 @@ describe("what a bot was allowed to do with the window", () => {
     expect(small().style.getPropertyValue("--screen-preview-width")).toBe(
       "400px",
     );
-    expect(button("Pin screen")).toHaveAttribute("aria-pressed", "false");
+    expect(choice("Pin screen")).toHaveAttribute("aria-pressed", "false");
     await allow({ op: "screen_view", size: "large" });
     expect(button("Minimize screen")).toBeInTheDocument();
     await allow({ op: "screen_view", size: "small", width: null });
@@ -2631,14 +2691,14 @@ describe("the default browser", () => {
     render(panel(fakeEngine({ defaultBrowser: true })));
     await user.click(button("Screen"));
     expect(source()).toBe("Browser");
-    expect(popup()).toHaveTextContent("Ada's default browser, view only");
+    expect(popup()).toHaveTextContent("Ada is not using the browser");
     expect(popup()).not.toHaveTextContent(/node|pair|allow|settings/i);
     expect(
       screen.queryByRole("group", { name: "Browser to view" }),
     ).not.toBeInTheDocument();
     expect(FakeSocket.instances).toHaveLength(0);
 
-    await user.click(button("Preview"));
+    await user.click(button("Open"));
     expect(subject()).toBe("Ada · Default browser");
     expect(streams()).toEqual(["/api/browser/1"]);
     expect(lastSocket().url).not.toContain(KEY);
@@ -2648,10 +2708,10 @@ describe("the default browser", () => {
     const user = userEvent.setup();
     render(panel(fakeEngine({ defaultBrowser: true })));
     await user.click(button("Screen"));
-    await user.click(button("Computer"));
+    await user.click(choice("Computer"));
     expect(popup()).toHaveTextContent("No nodes yet");
     expect(
-      screen.queryByRole("button", { name: "Preview" }),
+      screen.queryByRole("button", { name: "Open" }),
     ).not.toBeInTheDocument();
   });
 
@@ -2659,10 +2719,10 @@ describe("the default browser", () => {
     const user = userEvent.setup();
     render(panel(fakeEngine({ defaultBrowser: true, status: "offline" })));
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    expect(screen.getByRole("status")).toHaveTextContent("offline");
+    await user.click(choice("Browser"));
+    expect(popup()).toHaveTextContent("offline");
     expect(
-      screen.queryByRole("button", { name: "Preview" }),
+      screen.queryByRole("button", { name: "Open" }),
     ).not.toBeInTheDocument();
   });
 
@@ -2681,19 +2741,20 @@ describe("the default browser", () => {
       ),
     );
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
+    await user.click(choice("Browser"));
+    await user.click(options());
     expect(choicesOf("Browser to view")).toEqual([
       ["Default browser", true],
       ["croffle-browser", false],
       ["Backup", false],
     ]);
 
-    await user.click(button("Backup"));
-    expect(popup()).toHaveTextContent("Ada on Backup, view only");
-    await user.click(button("Default browser"));
-    expect(popup()).toHaveTextContent("Ada's default browser, view only");
-    await user.click(button("Backup"));
-    await user.click(button("Preview"));
+    await user.click(choice("Backup"));
+    expect(popup()).toHaveTextContent("Ada is not using the browseron Backup");
+    await user.click(choice("Default browser"));
+    expect(popup()).toHaveTextContent("Ada is not using the browser");
+    await user.click(choice("Backup"));
+    await user.click(button("Open"));
     expect(FakeSocket.history).toEqual(["+/api/nodes/12/browser/1"]);
   });
 
@@ -2707,14 +2768,14 @@ describe("the default browser", () => {
       ),
     );
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    await user.click(button("Ben"));
-    await user.click(button("Preview"));
+    await user.click(choice("Browser"));
+    await user.click(choice("Ben"));
+    await user.click(button("Open"));
     expect(subject()).toBe("Ben · Default browser");
 
-    await user.click(button("Computer"));
+    await user.click(choice("Computer"));
     await streaming("/api/nodes/4/screen");
-    await user.click(button("Browser"));
+    await user.click(choice("Browser"));
     expect(FakeSocket.history).toEqual([
       "+/api/browser/2",
       "-/api/browser/2",
@@ -2733,26 +2794,26 @@ describe("the default browser", () => {
       const user = userEvent.setup();
       render(panel(fakeEngine({ defaultBrowser: true, nodes: [browserNode] })));
       await user.click(button("Screen"));
-      await user.click(button("Preview"));
+      await user.click(button("Open"));
       if (size === "large") {
         await user.click(button("Expand screen"));
       }
-      await user.click(browserTitle());
+      await user.click(options());
       expect(choicesOf("Browser to view")).toEqual([
         ["Default browser", true],
         ["Cloud", false],
       ]);
 
-      await user.click(button("Cloud"));
+      await user.click(choice("Cloud"));
       expect(subject()).toBe("Ada · Cloud");
       expect(trigger()).toEqual({ pinned: true, open: true });
-      await user.click(browserTitle());
+      await user.click(options());
       expect(choicesOf("Browser to view")).toEqual([
         ["Default browser", false],
         ["Cloud", true],
       ]);
 
-      await user.click(button("Default browser"));
+      await user.click(choice("Default browser"));
       expect(subject()).toBe("Ada · Default browser");
       expect(
         screen.getByRole(role, { name: "Screen preview" }),
@@ -2772,7 +2833,7 @@ describe("the default browser", () => {
     const engine = fakeEngine({ defaultBrowser: true, nodes: [browserNode] });
     const { rerender } = render(panel(engine));
     await user.click(button("Screen"));
-    await user.click(button("Preview"));
+    await user.click(button("Open"));
     const lost: Engine = { ...engine, defaultBrowser: false };
     rerender(panel(lost));
     expect(popup()).toHaveTextContent(
@@ -2783,7 +2844,7 @@ describe("the default browser", () => {
     rerender(panel(engine));
     expect(subject()).toBe("Ada · Default browser");
     rerender(panel(lost));
-    await user.click(button("Cloud"));
+    await user.click(choice("Cloud"));
     expect(subject()).toBe("Ada · Cloud");
     expect(FakeSocket.history).toEqual([
       "+/api/browser/1",
@@ -2799,8 +2860,8 @@ describe("the default browser", () => {
     const engine = fakeEngine({ defaultBrowser: true, nodes: [browserNode] });
     const { rerender } = render(panel(engine));
     await user.click(button("Screen"));
-    await user.click(button("Cloud"));
-    await user.click(button("Preview"));
+    await user.click(choice("Cloud"));
+    await user.click(button("Open"));
     rerender(
       panel({
         ...engine,
@@ -2812,7 +2873,7 @@ describe("the default browser", () => {
     );
     expect(streams()).toEqual([]);
 
-    await user.click(button("Default browser"));
+    await user.click(choice("Default browser"));
     expect(subject()).toBe("Ada · Default browser");
     expect(FakeSocket.history).toEqual([
       "+/api/nodes/9/browser/1",
@@ -2830,8 +2891,8 @@ describe("switching the live computer to a browser", () => {
     expect(subject()).toBeNull();
     expect(streams()).toEqual([]);
     expect(source()).toBe("Browser");
-    expect(popup()).toHaveTextContent(`${offered}, view only`);
-    expect(button("Preview")).toBeEnabled();
+    expect(popup()).toHaveTextContent(offered);
+    expect(button("Open")).toBeEnabled();
   };
 
   it.each([
@@ -2855,21 +2916,21 @@ describe("switching the live computer to a browser", () => {
       const user = userEvent.setup();
       render(panel(fakeEngine({ nodes })));
       await startPreview(user);
-      await user.click(button("Browser"));
-      expectOffer("Ada on Cloud");
+      await user.click(choice("Browser"));
+      expectOffer("Ada is not using the browseron Cloud");
       expect(trigger()).toEqual({ pinned: true, open: true });
-      expect(button("Browser")).toHaveFocus();
+      expect(options()).toHaveFocus();
 
       if (pick !== null) {
-        await user.click(button(pick));
-        expectOffer("Ada on Backup");
+        await user.click(choice(pick));
+        expectOffer("Ada is not using the browseron Backup");
       }
-      await user.click(button("Preview"));
+      await user.click(button("Open"));
       expect(subject()).toBe(picked);
 
-      await user.click(button("Computer"));
+      await user.click(choice("Computer"));
       await streaming("/api/nodes/4/screen");
-      await user.click(button("Browser"));
+      await user.click(choice("Browser"));
       expect(subject()).toBe(picked);
       expect(FakeSocket.history).toEqual([
         "+/api/nodes/4/screen",
@@ -2896,7 +2957,7 @@ describe("switching the live computer to a browser", () => {
       before: { defaultBrowser: true, nodes: [screenNode, browserNode] },
       pick: "Default browser",
       change: { defaultBrowser: false },
-      offered: "Ada on Cloud",
+      offered: "Ada is not using the browseron Cloud",
       path: "/api/nodes/9/browser/1",
     },
     {
@@ -2904,7 +2965,7 @@ describe("switching the live computer to a browser", () => {
       before: { nodes: [screenNode, browserNode, otherBrowserNode] },
       pick: "Cloud",
       change: { nodes: [screenNode, awayNode, otherBrowserNode] },
-      offered: "Ada on Backup",
+      offered: "Ada is not using the browseron Backup",
       path: "/api/nodes/12/browser/1",
     },
     {
@@ -2912,7 +2973,7 @@ describe("switching the live computer to a browser", () => {
       before: { defaultBrowser: true, nodes: [screenNode, browserNode] },
       pick: "Cloud",
       change: { nodes: [screenNode, awayNode] },
-      offered: "Ada's default browser",
+      offered: "Ada is not using the browserOpen",
       path: "/api/browser/1",
     },
   ])(
@@ -2922,20 +2983,20 @@ describe("switching the live computer to a browser", () => {
       const engine = fakeEngine(before);
       const { rerender } = render(panel(engine));
       await user.click(button("Screen"));
-      await user.click(button("Browser"));
-      await user.click(button(pick));
-      await user.click(button("Preview"));
-      await user.click(button("Computer"));
+      await user.click(choice("Browser"));
+      await user.click(choice(pick));
+      await user.click(button("Open"));
+      await user.click(choice("Computer"));
       await streaming("/api/nodes/4/screen");
 
       rerender(panel({ ...engine, ...change }));
       expect(subject()).toBe("Studio");
       const { length } = FakeSocket.instances;
-      await user.click(button("Browser"));
+      await user.click(choice("Browser"));
       expectOffer(offered);
       expect(FakeSocket.instances).toHaveLength(length);
 
-      await user.click(button("Preview"));
+      await user.click(button("Open"));
       expect(streams()).toEqual([path]);
     },
   );
@@ -2948,15 +3009,15 @@ describe("switching the live computer to a browser", () => {
     });
     const { rerender } = render(panel(engine));
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    await user.click(button("Preview"));
+    await user.click(choice("Browser"));
+    await user.click(button("Open"));
     rerender(panel({ ...engine, defaultBrowser: false }));
     expect(popup()).toHaveTextContent("Waiting for Ada's default browser");
 
-    await user.click(button("Computer"));
+    await user.click(choice("Computer"));
     await streaming("/api/nodes/4/screen");
-    await user.click(button("Browser"));
-    expectOffer("Ada on Cloud");
+    await user.click(choice("Browser"));
+    expectOffer("Ada is not using the browseron Cloud");
     expect(FakeSocket.history).toEqual([
       "+/api/browser/1",
       "-/api/browser/1",
@@ -2971,12 +3032,12 @@ describe("switching the live computer to a browser", () => {
       panel(fakeEngine({ nodes: [screenNode, browserNode, otherBrowserNode] })),
     );
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    await user.click(button("Backup"));
-    await user.click(button("Computer"));
-    await user.click(button("Preview"));
+    await user.click(choice("Browser"));
+    await user.click(choice("Backup"));
+    await user.click(choice("Computer"));
+    await user.click(button("Open"));
     await streaming("/api/nodes/4/screen");
-    await user.click(button("Browser"));
+    await user.click(choice("Browser"));
     expect(subject()).toBe("Ada · Backup");
     expect(streams()).toEqual(["/api/nodes/12/browser/1"]);
   });
@@ -2989,25 +3050,25 @@ describe("switching the live computer to a browser", () => {
     });
     const { rerender } = render(panel(engine));
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    await user.click(button("Preview"));
+    await user.click(choice("Browser"));
+    await user.click(button("Open"));
     // Picked in the live view, not in the popup.
-    await user.click(browserTitle());
-    await user.click(button("Cloud"));
+    await user.click(options());
+    await user.click(choice("Cloud"));
     await user.click(button("Close screen"));
 
     await user.click(button("Screen"));
-    await user.click(button("Computer"));
-    await user.click(button("Preview"));
+    await user.click(choice("Computer"));
+    await user.click(button("Open"));
     await streaming("/api/nodes/4/screen");
-    await user.click(button("Browser"));
+    await user.click(choice("Browser"));
     expect(subject()).toBe("Ada · Cloud");
-    await user.click(button("Computer"));
+    await user.click(choice("Computer"));
     await streaming("/api/nodes/4/screen");
 
     rerender(panel({ ...engine, nodes: [screenNode, awayNode] }));
-    await user.click(button("Browser"));
-    expectOffer("Ada's default browser");
+    await user.click(choice("Browser"));
+    expectOffer("Ada is not using the browserOpen");
   });
 
   it("does not trade a node picked but never shown for the default browser", async () => {
@@ -3018,15 +3079,15 @@ describe("switching the live computer to a browser", () => {
     });
     const { rerender } = render(panel(engine));
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    await user.click(button("Cloud"));
-    await user.click(button("Computer"));
-    await user.click(button("Preview"));
+    await user.click(choice("Browser"));
+    await user.click(choice("Cloud"));
+    await user.click(choice("Computer"));
+    await user.click(button("Open"));
     await streaming("/api/nodes/4/screen");
 
     rerender(panel({ ...engine, nodes: [screenNode, awayNode] }));
-    await user.click(button("Browser"));
-    expectOffer("Ada's default browser");
+    await user.click(choice("Browser"));
+    expectOffer("Ada is not using the browserOpen");
     expect(FakeSocket.instances).toHaveLength(1);
   });
 
@@ -3036,13 +3097,13 @@ describe("switching the live computer to a browser", () => {
       panel(fakeEngine({ nodes: [screenNode, browserNode] }), CHAT, [1, 2]),
     );
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    await user.click(button("Ben"));
-    await user.click(button("Computer"));
-    await user.click(button("Preview"));
+    await user.click(choice("Browser"));
+    await user.click(choice("Ben"));
+    await user.click(choice("Computer"));
+    await user.click(button("Open"));
     await streaming("/api/nodes/4/screen");
-    await user.click(button("Browser"));
-    expectOffer("Ben on Cloud");
+    await user.click(choice("Browser"));
+    expectOffer("Ben is not using the browseron Cloud");
     expect(FakeSocket.instances).toHaveLength(1);
   });
 });
@@ -3335,14 +3396,14 @@ describe("a bot acting on a screen", () => {
   ])("keeps the screen after $claim", async ({ claim, release }) => {
     const { receive } = start();
     receive([uses(11, 10, 4)]);
-    fireEvent.click(button(claim));
+    fireEvent.click(choice(claim));
     // Nor does it move to another node.
     receive([uses(12, 10, 6), event(13, "assistant")]);
     await wait(LINGER * 2);
     expect(viewed()).toBe("Screen of Studio");
 
     // Releasing it hides nothing yet; the time starts there.
-    fireEvent.click(button(release));
+    fireEvent.click(choice(release));
     expect(viewed()).toBe("Screen of Studio");
     await wait(LINGER - 1);
     expect(viewed()).toBe("Screen of Studio");
@@ -3369,7 +3430,7 @@ describe("a bot acting on a screen", () => {
     fireEvent.click(button("Screen"));
     receive([uses(11, 10, 6)]);
     expect(viewed()).toBeNull();
-    fireEvent.click(button("Preview"));
+    fireEvent.click(button("Open"));
     expect(viewed()).toBe("Screen of Studio");
 
     receive([uses(12, 10, 6), event(13, "assistant")]);
@@ -3381,19 +3442,19 @@ describe("a bot acting on a screen", () => {
     const { receive } = start({ nodes: [...nodes, browserNode] });
     receive([uses(11, 10, 4)]);
     await streaming("/api/nodes/4/screen");
-    fireEvent.click(button("Stop preview"));
+    fireEvent.click(choice("Stop preview"));
     receive([uses(12, 10, 4), uses(13, 10, 6), browses(14, 10, 9)]);
     receive([event(15, "assistant"), event(16, "ai_started")]);
     receive([uses(17, 16, 6)]);
     await wait(LINGER * 2);
-    expect(popup()).toHaveTextContent("Studio, view only");
+    expect(popup()).toHaveTextContent("The screen of Studio can be viewed");
     expect(trigger()).toEqual({ pinned: true, open: true });
     expect(FakeSocket.history).toEqual([
       "+/api/nodes/4/screen",
       "-/api/nodes/4/screen",
     ]);
 
-    fireEvent.click(button("Preview"));
+    fireEvent.click(button("Open"));
     await streaming("/api/nodes/4/screen");
     expect(viewed()).toBe("Screen of Studio");
   });
@@ -3401,7 +3462,7 @@ describe("a bot acting on a screen", () => {
   it("does not open again in the turn it was stopped in once standby is closed", () => {
     const { receive } = start();
     receive([uses(11, 10, 4)]);
-    fireEvent.click(button("Stop preview"));
+    fireEvent.click(choice("Stop preview"));
     fireEvent.click(button("Close screen"));
     expect(trigger()).toEqual(CLOSED);
     receive([uses(12, 10, 4)]);
@@ -3415,7 +3476,7 @@ describe("a bot acting on a screen", () => {
   it("stays with a node chosen by hand", () => {
     const { receive } = start();
     receive([uses(11, 10, 4)]);
-    fireEvent.click(button("Laptop"));
+    fireEvent.click(choice("Laptop"));
     expect(viewed()).toBe("Screen of Laptop");
     expect(trigger()).toEqual({ pinned: true, open: true });
     receive([uses(12, 10, 4)]);
@@ -3458,7 +3519,7 @@ describe("a bot acting on a screen", () => {
     fireEvent.click(button("Close screen"));
     expect(viewed()).toBeNull();
     fireEvent.click(button("Screen"));
-    expect(popup()).toHaveTextContent("Laptop, view only");
+    expect(popup()).toHaveTextContent("Ada is using Laptop now");
   });
 
   it("frees the node's stream while the page is hidden unless it is pinned", async () => {
@@ -3483,7 +3544,7 @@ describe("a bot acting on a screen", () => {
     // Hiding the page did not dismiss the turn.
     receive([uses(12, 10, 4)]);
     expect(viewed()).toBe("Screen of Studio");
-    fireEvent.click(button("Pin screen"));
+    fireEvent.click(choice("Pin screen"));
     show("hidden");
     expect(viewed()).toBe("Screen of Studio");
   });
@@ -3502,16 +3563,16 @@ describe("a bot acting on a screen", () => {
         const { receive } = start();
         receive([uses(11, 10, 4)]);
         await streaming("/api/nodes/4/screen");
-        fireEvent.click(button(control));
+        fireEvent.click(choice(control));
         expect(trigger()).toEqual({ pinned: true, open: true });
-        expect(button("Pin screen")).toHaveAttribute("aria-pressed", "true");
+        expect(choice("Pin screen")).toHaveAttribute("aria-pressed", "true");
 
         receive([event(12, "assistant")]);
         await wait(LINGER * 2);
         expect(viewed()).toBe("Screen of Studio");
-        fireEvent.click(button(control));
+        fireEvent.click(choice(control));
         expect(trigger()).toEqual({ pinned: false, open: true });
-        expect(button("Pin screen")).toHaveAttribute("aria-pressed", "false");
+        expect(choice("Pin screen")).toHaveAttribute("aria-pressed", "false");
         expect(FakeSocket.history).toEqual(["+/api/nodes/4/screen"]);
       },
     );
@@ -3536,7 +3597,7 @@ describe("a bot acting on a screen", () => {
     it("closes a preview the user opened 30 seconds after it was unpinned", async () => {
       start();
       fireEvent.click(button("Screen"));
-      fireEvent.click(button("Preview"));
+      fireEvent.click(button("Open"));
       expect(trigger()).toEqual({ pinned: true, open: true });
       await wait(LINGER * 2);
       fireEvent.click(button("Screen"));
@@ -3558,10 +3619,10 @@ describe("a bot acting on a screen", () => {
     it("keeps the large view when unpinned until it is made small", async () => {
       const { receive } = start();
       receive([uses(11, 10, 4)]);
-      fireEvent.click(button("Pin screen"));
+      fireEvent.click(choice("Pin screen"));
       fireEvent.click(button("Expand screen"));
       receive([event(12, "assistant")]);
-      fireEvent.click(button("Pin screen"));
+      fireEvent.click(choice("Pin screen"));
       await wait(LINGER * 2);
       expect(viewed()).toBe("Screen of Studio");
       fireEvent.click(button("Minimize screen"));
@@ -3613,7 +3674,7 @@ describe("a bot acting on a screen", () => {
       const visibility = vi.spyOn(document, "visibilityState", "get");
       const { receive } = start();
       fireEvent.click(button("Screen"));
-      fireEvent.click(button("Preview"));
+      fireEvent.click(button("Open"));
       receive([uses(11, 10, 4)]);
       fireEvent.click(button("Screen"));
       visibility.mockReturnValue("hidden");
@@ -3637,7 +3698,6 @@ describe("a bot acting on a screen", () => {
       const { receive } = start({ nodes: mixed });
       receive([browses(11, 10, 9)]);
       expect(subject()).toBe("Ada · Cloud");
-      expect(source()).toBe("Browser");
       expect(trigger()).toEqual({ pinned: false, open: true });
       expect(streams()).toEqual(["/api/nodes/9/browser/1"]);
       expect(controls()).toEqual([]);
@@ -3656,7 +3716,7 @@ describe("a bot acting on a screen", () => {
       act(() => {
         socket.answer({ type: "ok" });
       });
-      expect(button("Return control")).toBeInTheDocument();
+      expect(button("Return control to Ada")).toBeInTheDocument();
       receive([uses(13, 10, 4)]);
       expect(subject()).toBe("Ada · Cloud");
       expect(trigger()).toEqual({ pinned: false, open: true });
@@ -3771,7 +3831,8 @@ describe("a bot acting on a screen", () => {
       await wait(LINGER);
       expect(subject()).toBeNull();
       fireEvent.click(button("Screen"));
-      fireEvent.click(button("Browser"));
+      fireEvent.click(choice("Browser"));
+      fireEvent.click(options());
       // Never Cleo, who has not answered here.
       expect(choicesOf("Bot").map(([name]) => name)).toEqual(["Ada", "Ben"]);
     });
@@ -3793,19 +3854,19 @@ describe("a bot acting on a screen", () => {
         latest: "Ada's computer",
         events: [browses(12, 11, 9, 2n), uses(13, 10, 4)],
         first: "Computer",
-        offered: "Studio, view only",
+        offered: "Ada is using Studio now",
       },
       {
         latest: "Ada's browser",
         events: [uses(12, 11, 4, 2n), browses(13, 10, 9)],
         first: "Browser",
-        offered: "Ada on Cloud, view only",
+        offered: "Ada is using the browser nowon Cloud",
       },
       {
         latest: "Ben's browser",
         events: [uses(12, 10, 4), browses(13, 11, 9, 2n)],
         first: "Browser",
-        offered: "Ben on Cloud, view only",
+        offered: "Ben is using the browser nowon Cloud",
       },
       {
         latest: "work in another chat",
@@ -3815,13 +3876,13 @@ describe("a bot acting on a screen", () => {
           event(14, "ai_screen", { text: "13:9:browser", sessionId: 2n }),
         ],
         first: "Computer",
-        offered: "Studio, view only",
+        offered: "Ada is using Studio now",
       },
       {
         latest: "a turn that ended",
         events: [browses(12, 10, 9), event(13, "assistant")],
         first: "Computer",
-        offered: "Studio, view only",
+        offered: "The screen of Studio can be viewed",
       },
     ])(
       "opens nothing for a replayed log and offers the latest in use: $latest",
@@ -3847,7 +3908,7 @@ describe("a bot acting on a screen", () => {
       async (claim) => {
         const { receive } = start({ nodes: mixed });
         receive([uses(11, 10, 4)]);
-        fireEvent.click(button(claim));
+        fireEvent.click(choice(claim));
         receive([browses(12, 10, 9)]);
         expect(subject()).toBe("Studio");
         await streaming("/api/nodes/4/screen");
@@ -3860,26 +3921,26 @@ describe("a bot acting on a screen", () => {
       fireEvent.click(button("Screen"));
       receive([browses(11, 10, 9)]);
       expect(source()).toBe("Computer");
-      expect(popup()).toHaveTextContent("Studio, view only");
+      expect(popup()).toHaveTextContent("The screen of Studio can be viewed");
       expect(FakeSocket.instances).toHaveLength(0);
     });
 
     it("is what a switch by hand shows, but only during that turn", async () => {
       const { receive } = start({ nodes: mixed });
       receive([uses(11, 10, 4)]);
-      fireEvent.click(button("Pin screen"));
+      fireEvent.click(choice("Pin screen"));
       receive([browses(12, 10, 9)]);
       expect(subject()).toBe("Studio");
-      fireEvent.click(button("Browser"));
+      fireEvent.click(choice("Browser"));
       expect(subject()).toBe("Ada · Cloud");
       expect(streams()).toEqual(["/api/nodes/9/browser/1"]);
 
-      fireEvent.click(button("Computer"));
+      fireEvent.click(choice("Computer"));
       await streaming("/api/nodes/4/screen");
       receive([event(13, "assistant")]);
-      fireEvent.click(button("Browser"));
+      fireEvent.click(choice("Browser"));
       expect(subject()).toBeNull();
-      expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+      expect(popup()).toHaveTextContent("Ada is not using the browseron Cloud");
       expect(streams()).toEqual([]);
     });
 
@@ -3888,22 +3949,22 @@ describe("a bot acting on a screen", () => {
       receive([browses(11, 10, 9)]);
       fireEvent.click(button("Close screen"));
       fireEvent.click(button("Screen"));
-      expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+      expect(popup()).toHaveTextContent("Ada is using the browser nowon Cloud");
       receive([event(12, "assistant")]);
-      fireEvent.click(button("Computer"));
-      fireEvent.click(button("Preview"));
+      fireEvent.click(choice("Computer"));
+      fireEvent.click(button("Open"));
       await streaming("/api/nodes/4/screen");
 
-      fireEvent.click(button("Browser"));
+      fireEvent.click(choice("Browser"));
       expect(subject()).toBeNull();
-      expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+      expect(popup()).toHaveTextContent("Ada is not using the browseron Cloud");
       expect(streams()).toEqual([]);
     });
 
     it("pins a source chosen by hand and follows the bot again once unpinned", async () => {
       const { receive } = start({ defaultBrowser: true, nodes: mixed });
       receive([uses(11, 10, 4)]);
-      fireEvent.click(button("Browser"));
+      fireEvent.click(choice("Browser"));
       expect(subject()).toBe("Ada · Default browser");
       expect(trigger()).toEqual({ pinned: true, open: true });
       receive([uses(12, 10, 4)]);
@@ -3934,9 +3995,9 @@ describe("a bot acting on a screen", () => {
     it("stays closed for that turn when the switch away went through the popup", () => {
       const { receive } = start({ nodes: mixed });
       receive([uses(11, 10, 4)]);
-      fireEvent.click(button("Browser"));
-      expect(popup()).toHaveTextContent("Ada on Cloud, view only");
-      fireEvent.click(button("Preview"));
+      fireEvent.click(choice("Browser"));
+      expect(popup()).toHaveTextContent("Ada is not using the browseron Cloud");
+      fireEvent.click(button("Open"));
       expect(subject()).toBe("Ada · Cloud");
       fireEvent.click(button("Close screen"));
       receive([uses(12, 10, 4)]);
@@ -3950,7 +4011,7 @@ describe("a bot acting on a screen", () => {
     it("opens again in that turn when the popup was closed without a preview", () => {
       const { receive } = start({ nodes: mixed });
       receive([uses(11, 10, 4)]);
-      fireEvent.click(button("Browser"));
+      fireEvent.click(choice("Browser"));
       fireEvent.click(button("Close screen"));
       expect(popup()).not.toBeInTheDocument();
       receive([uses(12, 10, 4)]);
@@ -3960,7 +4021,7 @@ describe("a bot acting on a screen", () => {
     it("stays closed when closed after a switch away from the bot's work", () => {
       const { receive } = start({ defaultBrowser: true, nodes: mixed });
       receive([uses(11, 10, 4)]);
-      fireEvent.click(button("Browser"));
+      fireEvent.click(choice("Browser"));
       expect(subject()).toBe("Ada · Default browser");
       fireEvent.click(button("Close screen"));
       receive([uses(12, 10, 4)]);
@@ -4005,8 +4066,8 @@ describe("a bot acting on a screen", () => {
       it("pins a place chosen by hand and follows the bot again once unpinned", () => {
         const { receive } = start(onDefault);
         receive([browsesDefault(11, 10)]);
-        fireEvent.click(browserTitle());
-        fireEvent.click(button("Cloud"));
+        fireEvent.click(options());
+        fireEvent.click(choice("Cloud"));
         expect(trigger()).toEqual({ pinned: true, open: true });
         receive([browsesDefault(12, 10)]);
         expect(subject()).toBe("Ada · Cloud");
@@ -4021,7 +4082,7 @@ describe("a bot acting on a screen", () => {
         const { receive } = start(onDefault);
         receive([browsesDefault(11, 10)]);
         const socket = accept();
-        fireEvent.click(button("Pin screen"));
+        fireEvent.click(choice("Pin screen"));
         receive([browses(12, 10, 9), event(13, "assistant")]);
         // An engine that is there, so the connection itself does not end.
         for (let time = 0; time < LINGER * 2; time += 10_000) {
@@ -4058,7 +4119,7 @@ describe("a bot acting on a screen", () => {
         expect(subject()).toBeNull();
         fireEvent.click(button("Screen"));
         expect(source()).toBe("Browser");
-        expect(popup()).toHaveTextContent("Ada's default browser, view only");
+        expect(popup()).toHaveTextContent("Ada is using the browser now");
         expect(FakeSocket.instances).toHaveLength(0);
       });
 
@@ -4112,7 +4173,7 @@ describe("a bot acting on a screen", () => {
           receive([browsesDefault(11, 10)]);
           const socket = accept();
           if (pinned) {
-            fireEvent.click(button("Pin screen"));
+            fireEvent.click(choice("Pin screen"));
             expect(window.location.pathname).toContain("browser");
           }
           expire(socket);
@@ -4364,7 +4425,7 @@ describe("a screen in the address", () => {
   it("leaves a link to a bot of another chat by hand", async () => {
     const user = userEvent.setup();
     visit("/chats/1/browser/9/bots/2");
-    await user.click(button("Ada"));
+    await user.click(choice("Ada"));
     expect(subject()).toBe("Ada · Cloud");
     expect(
       screen.queryByRole("group", { name: "Bot" }),
@@ -4385,12 +4446,12 @@ describe("a screen in the address", () => {
     visit("/chats/1");
     await user.click(button("Screen"));
     expect(path()).toBe("/chats/1");
-    await user.click(button("Preview"));
+    await user.click(button("Open"));
     expect(path()).toBe("/chats/1/screen/4");
-    await user.click(button("Browser"));
+    await user.click(choice("Browser"));
     expect(path()).toBe("/chats/1/browser/default");
-    await user.click(browserTitle());
-    await user.click(button("Cloud"));
+    await user.click(options());
+    await user.click(choice("Cloud"));
     expect(path()).toBe("/chats/1/browser/9");
     await user.click(button("Close screen"));
     expect(path()).toBe("/chats/1");
@@ -4417,12 +4478,12 @@ describe("a screen in the address", () => {
     const user = userEvent.setup();
     visit("/chats/1/screen/4", { nodes: [screenNode, otherNode] });
     await streaming("/api/nodes/4/screen");
-    await user.click(button("Laptop"));
+    await user.click(choice("Laptop"));
     expect(path()).toBe("/chats/1/screen/6");
     await streaming("/api/nodes/6/screen");
-    await user.click(button("Stop preview"));
+    await user.click(choice("Stop preview"));
     expect(path()).toBe("/chats/1");
-    expect(popup()).toHaveTextContent("Laptop, view only");
+    expect(popup()).toHaveTextContent("The screen of Laptop can be viewed");
     expect(streams()).toEqual([]);
 
     await travel(-1);
@@ -4435,21 +4496,21 @@ describe("a screen in the address", () => {
     const user = userEvent.setup();
     visit("/chats/1", {}, [1, 2]);
     await user.click(button("Screen"));
-    await user.click(button("Browser"));
-    await user.click(button("Ben"));
+    await user.click(choice("Browser"));
+    await user.click(choice("Ben"));
     expect(path()).toBe("/chats/1");
-    await user.click(button("Preview"));
+    await user.click(button("Open"));
     expect(path()).toBe("/chats/1/browser/default/bots/2");
-    await user.click(browserTitle());
-    await user.click(button("Cloud"));
+    await user.click(options());
+    await user.click(choice("Cloud"));
     expect(path()).toBe("/chats/1/browser/9/bots/2");
   });
 
   it("lets go of the screen when the switch leads to the popup", async () => {
     const user = userEvent.setup();
     visit("/chats/1/screen/4", { defaultBrowser: false });
-    await user.click(button("Browser"));
-    expect(popup()).toHaveTextContent("Ada on Cloud, view only");
+    await user.click(choice("Browser"));
+    expect(popup()).toHaveTextContent("Ada is not using the browseron Cloud");
     expect(trigger()).toEqual({ pinned: true, open: true });
     expect(path()).toBe("/chats/1");
   });
@@ -4508,9 +4569,9 @@ describe("a screen in the address", () => {
     expect(path()).toBe("/chats/1");
     expect(window.history).toHaveLength(length);
 
-    fireEvent.click(button("Pin screen"));
+    fireEvent.click(choice("Pin screen"));
     expect(path()).toBe("/chats/1/screen/4");
-    fireEvent.click(button("Pin screen"));
+    fireEvent.click(choice("Pin screen"));
     expect(path()).toBe("/chats/1");
     expect(trigger()).toEqual({ pinned: false, open: true });
     expect(FakeSocket.history).toEqual([
@@ -4530,7 +4591,7 @@ describe("a screen in the address", () => {
     update(begun);
     const used = after(begun, uses(11, 10, 4));
     update(used);
-    fireEvent.click(button("Pin screen"));
+    fireEvent.click(choice("Pin screen"));
     await travel(-1);
     expect(trigger()).toEqual(CLOSED);
     update(after(used, uses(12, 10, 4)));
@@ -4633,7 +4694,7 @@ describe("openScreen", () => {
       expect(phases).toEqual([
         {
           kind: "failed",
-          reason: "The screen viewer could not load. Reload the page.",
+          reason: "screen.reason.noViewer",
         },
       ]);
     });

@@ -18,6 +18,9 @@
   presents the same desktop.
 - Amended in part by [0310](0310-end-unused-live-browser-views.md) (proposed),
   items 1 and 3: the engine ends a view that nobody uses for 10 minutes.
+- Amended in part by [0367](0367-a-new-browser-view.md) (proposed), items 1 to
+  3: a viewer can look at another tab than the active one, and three more
+  messages.
 
 ## Context
 

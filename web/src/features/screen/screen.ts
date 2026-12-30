@@ -13,6 +13,7 @@ import {
   type Envelope,
   EnvelopeSchema,
 } from "../../generated/croffle/v1/envelope_pb";
+import type { PlainKey } from "../../i18n";
 import { PROTOCOL, authenticateFrame } from "../connection";
 
 /** Switch from `croffle.v1` to raw RFB, sent once by the engine. */
@@ -38,8 +39,8 @@ export type ScreenPhase =
   | { readonly kind: "live" }
   | { readonly kind: "ended" }
   /** Another device views the screen; nothing is wrong. */
-  | { readonly kind: "busy"; readonly reason: string }
-  | { readonly kind: "failed"; readonly reason: string };
+  | { readonly kind: "busy"; readonly reason: PlainKey }
+  | { readonly kind: "failed"; readonly reason: PlainKey };
 
 export interface ScreenSession {
   /** Sends keyboard and pointer input to the node when `true`. */
@@ -82,22 +83,22 @@ export function isReady(data: unknown): boolean {
   return READY.every((byte, index) => bytes[index] === byte);
 }
 
-function refusalReason(code: string): string {
+function refusalReason(code: string): PlainKey {
   switch (code) {
     case "unauthorized":
-      return "This device is no longer paired.";
+      return "screen.reason.unpaired";
     case "forbidden":
-      return "This node does not allow screen viewing.";
+      return "screen.reason.forbidden";
     case "unavailable":
-      return "The node is offline or does not offer its screen.";
+      return "screen.reason.unavailable";
     case "limited":
-      return "Too many attempts. Try again shortly.";
+      return "screen.reason.limited";
     default:
-      return "The engine refused the screen request.";
+      return "screen.reason.refused";
   }
 }
 
-const UNEXPECTED = "The engine sent an unexpected reply.";
+const UNEXPECTED: PlainKey = "screen.reason.unexpected";
 
 function refusal(data: unknown): ScreenPhase {
   const unexpected: ScreenPhase = { kind: "failed", reason: UNEXPECTED };
@@ -115,7 +116,7 @@ function refusal(data: unknown): ScreenPhase {
   }
   const { code } = envelope.payload.value;
   return code === "conflict"
-    ? { kind: "busy", reason: "Another device is viewing this screen." }
+    ? { kind: "busy", reason: "screen.anotherDevice" }
     : { kind: "failed", reason: refusalReason(code) };
 }
 
@@ -174,7 +175,7 @@ export function openScreen({
   let client: RFB | null = null;
   let interactive = false;
   let builtIn: string | null = null;
-  let failure: string | null = null;
+  let failure: PlainKey | null = null;
   /** Keysyms of the keys held down on the node, by physical key. */
   const held = new Map<string, number>();
 
@@ -216,7 +217,7 @@ export function openScreen({
     stop();
   };
 
-  const fail = (reason: string) => {
+  const fail = (reason: PlainKey) => {
     end({ kind: "failed", reason });
   };
 
@@ -234,7 +235,7 @@ export function openScreen({
     try {
       rfb = new Rfb(target, ws, { shared: true });
     } catch {
-      fail("The screen viewer could not start.");
+      fail("screen.reason.start");
       return;
     }
     client = rfb;
@@ -267,18 +268,18 @@ export function openScreen({
           type === "username" || type === "password",
       );
       if (fields.length === 0 || fields.length !== types.length) {
-        fail("This VNC server asks for a login Croffle does not support.");
+        fail("screen.reason.login");
         return;
       }
       report({ kind: "credentials", fields });
     });
     rfb.addEventListener("securityfailure", () => {
-      failure = "The VNC server refused the login.";
+      failure = "screen.reason.loginRefused";
     });
     rfb.addEventListener("disconnect", (event) => {
       endFit();
       const reason =
-        failure ?? (event.detail.clean ? null : "The screen stream broke off.");
+        failure ?? (event.detail.clean ? null : "screen.reason.lost");
       finish(reason === null ? { kind: "ended" } : { kind: "failed", reason });
     });
     report({ kind: "handshake" });
@@ -305,11 +306,11 @@ export function openScreen({
         }
       };
       ws.onclose = () => {
-        fail("The engine closed the screen stream.");
+        fail("screen.reason.closed");
       };
     },
     () => {
-      fail("The screen viewer could not load. Reload the page.");
+      fail("screen.reason.noViewer");
     },
   );
 

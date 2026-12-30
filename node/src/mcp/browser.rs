@@ -33,7 +33,11 @@
 //! to react; `wait` is for anything slower. See the module [`observe`].
 //!
 //! `watch` is the live view: it answers as soon as the page looks different,
-//! also while another action runs. See the module [`watch`].
+//! also while another action runs, and can show another tab than the active
+//! one. `thumbnail` is a single picture of any tab. See the module [`watch`].
+//!
+//! `close_tab` closes the active tab or, for a viewer, the one that `tab`
+//! names, which leaves the active one active.
 //!
 //! `zoom` is for a viewer in control: it changes the page's resolution, which
 //! the bot's next look sets back. See the module [`zoom`].
@@ -61,7 +65,6 @@ mod wait;
 mod watch;
 mod zoom;
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -136,13 +139,19 @@ const MAX_PIXELS: u64 = 16_383;
 /// Largest answer read from agent-browser, in bytes.
 const MAX_ANSWER: u64 = 16 * 1024 * 1024;
 
-/// Most tabs in a `frame`, and the longest title and URLs, in bytes. Together
-/// they keep the `frame` text below 12 KiB even when every byte needs
-/// escaping.
+/// Most tabs beside a picture, and the longest title and URLs, in bytes.
+/// Together they keep the text of a `screenshot` below 12 KiB even when every
+/// byte needs escaping.
 const MAX_TABS: usize = 24;
 const MAX_TITLE: usize = 160;
 const MAX_ACTIVE_URL: usize = 1_500;
 const MAX_TAB_URL: usize = 300;
+/// Longest text beside a viewer's picture, in bytes, once it is a string in a
+/// response, which has room for little more. Without the tabs' URLs it is
+/// always shorter.
+const MAX_PAGE: usize = 30 * 1024;
+/// Longest tab ID, in bytes.
+const MAX_ID: usize = 64;
 
 /// Where the pointer rests before anything has moved it: about the middle of
 /// agent-browser's 1280x720 window, so a scroll reaches the main content.
@@ -185,6 +194,7 @@ const BAD_WAIT: &str = "wait needs exactly one of text (1 to 500 characters), re
                         with gone), ms (1 to 15000), or load (load or networkidle); all but ms \
                         take timeout_ms (1 to 15000)";
 const BAD_FRESH: &str = "fresh must be true or false";
+const BAD_TAB: &str = "tab must be the id of a tab";
 const BAD_ZOOM: &str = "percent must be 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, or 200";
 
 const UNCONFIGURED: &str = "the browser is not configured";
@@ -226,6 +236,7 @@ const NOT_ALLOWED: &str = "the browser's rules do not allow that address";
 const NOT_A_PAGE: &str = "the address did not lead to a new page, for example because it is a \
                           download; the previous page is still open";
 const NO_TAB: &str = "there is no tab with that index";
+const CLOSED: &str = "that tab is not open any more";
 const LAST_TAB: &str = "the last tab cannot be closed";
 const TOO_LARGE: &str = "the page is too large";
 const FAILED: &str = "the browser could not do that";
@@ -280,15 +291,21 @@ pub(super) fn configured() -> bool {
 }
 
 /// Runs one action in the browser of bot `bot_id`, starting it if needed.
-/// Returns the text and, for `frame`, `screenshot`, and `watch`, a JPEG.
+/// Returns the text and, for `frame`, `screenshot`, `watch`, and `thumbnail`,
+/// a JPEG.
 pub(super) async fn run(
     bot_id: i64,
     action: &Value,
     default_browser: bool,
 ) -> Result<(String, Vec<u8>), &'static str> {
-    if let Some(seen) = action.as_object().and_then(watch::request) {
+    if let Some(look) = action.as_object().and_then(watch::request) {
+        let look = look?;
         let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
-        return browser.watch(bot_id, seen?, &turn(bot_id)).await;
+        let turn = turn(bot_id);
+        return match look {
+            watch::Look::Watch { seen, tab } => browser.watch(bot_id, seen, tab, &turn).await,
+            watch::Look::Thumbnail(tab) => watch::thumbnail(tab, &turn).await,
+        };
     }
     let action = Action::parse(action, default_browser)?;
     let browser = Browser::from_env().ok_or(UNCONFIGURED)?;
@@ -370,7 +387,9 @@ enum Action<'a> {
     },
     Tabs,
     Tab(usize),
-    CloseTab,
+    /// The active tab, or the one with this ID, which only a viewer in
+    /// control can name, not the AI.
+    CloseTab(Option<&'a str>),
     Open(Url),
     /// Shows a tab already at the URL, or else opens it.
     Resume(Url),
@@ -412,6 +431,7 @@ impl<'a> Action<'a> {
             "pointer" => &["x", "y", "button"],
             "scroll" => &["delta"],
             "tab" => &["index"],
+            "close_tab" => &["tab"],
             "zoom" => &["percent"],
             _ => &[],
         };
@@ -442,7 +462,10 @@ impl<'a> Action<'a> {
                     .and_then(|index| usize::try_from(index).ok())
                     .ok_or(BAD_NUMBER)?,
             ),
-            "close_tab" => Self::CloseTab,
+            "close_tab" => Self::CloseTab(match fields.get("tab") {
+                None => None,
+                Some(tab) => Some(tab.as_str().filter(|tab| is_id(tab)).ok_or(BAD_TAB)?),
+            }),
             "open" => Self::Open(address(fields)?),
             "resume" => Self::Resume(address(fields)?),
             "new_tab" => Self::NewTab(address(fields)?),
@@ -492,6 +515,14 @@ impl<'a> Action<'a> {
             _ => return Err("unknown action type"),
         })
     }
+}
+
+/// Whether a viewer may name a tab with `id`.
+fn is_id(id: &str) -> bool {
+    (1..=MAX_ID).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn address(fields: &Map<String, Value>) -> Result<Url, &'static str> {
@@ -749,7 +780,7 @@ impl Browser {
             Action::Frame => return self.frame(bot, &mut state.frame).await,
             Action::Screenshot => {
                 let (image, tabs, status) = self.capture(bot).await?;
-                let text = overview(tabs, status.as_ref(), Some(&state.guard));
+                let text = overview(tabs, status.as_ref(), &state.guard);
                 return Ok((text, image));
             }
             Action::Snapshot { forms, offset } => {
@@ -782,7 +813,15 @@ impl Browser {
                 self.keep_zoom(bot, &answer["tab"], &mut state).await;
                 return Ok((answer.to_string(), Vec::new()));
             }
-            Action::CloseTab => vec![json!(["tab", "close"])],
+            Action::CloseTab(None) => vec![json!(["tab", "close"])],
+            // agent-browser leaves the active tab active then.
+            Action::CloseTab(Some(id)) => {
+                let tabs = self.tabs(bot).await?;
+                let tab = tabs.iter().find(|tab| tab.id == *id).ok_or(CLOSED)?;
+                // The first fails at once while a dialog is open. The other
+                // would hang.
+                vec![json!(["wait", "0"]), json!(["tab", "close", tab.id])]
+            }
             Action::Open(url) => vec![json!(["open", url.as_str()])],
             Action::NewTab(url) => {
                 let opened = self.new_tab(bot, url, &state.guard).await;
@@ -976,7 +1015,7 @@ impl Browser {
         match self.capture(bot).await {
             Ok((image, tabs, status)) => {
                 *latest = Some((shown(&tabs), image.clone()));
-                Ok((overview(tabs, status.as_ref(), None), image))
+                Ok((page(&tabs, None, status.as_ref(), None), image))
             }
             Err(DIALOG) => {
                 let commands = [json!(["tab", "list"]), json!(["dialog", "status"])];
@@ -986,7 +1025,7 @@ impl Browser {
                 if *target != shown(&tabs) {
                     return Err(DIALOG);
                 }
-                Ok((overview(tabs, answers.get(1), None), image.clone()))
+                Ok((page(&tabs, None, answers.get(1), None), image.clone()))
             }
             Err(message) => Err(message),
         }
@@ -1308,23 +1347,62 @@ fn whereabouts(tabs: &mut [Tab], status: Option<&Value>, guard: &guard::Guard) -
     state
 }
 
-/// The URL and tabs beside a picture. It does not show a dialog, so the
-/// active tab's title does. `guard` masks what the AI gets.
-fn overview(mut tabs: Vec<Tab>, status: Option<&Value>, guard: Option<&guard::Guard>) -> String {
-    let message = status.and_then(dialog).map(|message| match guard {
-        Some(guard) => guard.mask(message),
-        None => Cow::Borrowed(message),
-    });
-    if let Some(guard) = guard {
-        guard.mask_tabs(&mut tabs);
+/// The URL and tabs beside a picture for the AI, masked. It does not show a
+/// dialog, so the active tab's title does.
+fn overview(mut tabs: Vec<Tab>, status: Option<&Value>, guard: &guard::Guard) -> String {
+    let message = status.and_then(dialog).map(|message| guard.mask(message));
+    guard.mask_tabs(&mut tabs);
+    let active = tabs.iter().find(|tab| tab.active);
+    let url = active.map(|tab| cut(&tab.url, MAX_ACTIVE_URL));
+    let list: Vec<Value> = listed(&tabs, None)
+        .map(|(index, tab)| entry(index, tab, message.as_deref()))
+        .collect();
+    json!({"url": url.unwrap_or_default(), "tabs": list}).to_string()
+}
+
+/// The same for a viewer, with more: the picture is of the tab `shown`, or
+/// else of the active one, and `history` tells whether that can go back and
+/// forward.
+fn page(
+    tabs: &[Tab],
+    shown: Option<&Tab>,
+    status: Option<&Value>,
+    history: Option<(bool, bool)>,
+) -> String {
+    let active = tabs.iter().find(|tab| tab.active);
+    let shown = shown.or(active);
+    let other = shown.filter(|tab| !tab.active);
+    let dialog = status.and_then(dialog);
+    let text = |urls: bool| {
+        let list = listed(tabs, other).map(|(index, tab)| {
+            let mut entry = entry(index, tab, dialog);
+            if is_id(&tab.id) {
+                entry["id"] = tab.id.as_str().into();
+            }
+            if urls {
+                entry["url"] = cut(&tab.url, MAX_TAB_URL).into();
+            }
+            entry
+        });
+        let list: Vec<Value> = list.collect();
+        let url = shown.map(|tab| cut(&tab.url, MAX_ACTIVE_URL));
+        let mut page = json!({"url": url.unwrap_or_default(), "tabs": list});
+        if let Some(other) = other {
+            page["shown"] = other.id.as_str().into();
+        }
+        if let Some((back, forward)) = history {
+            page["back"] = back.into();
+            page["forward"] = forward.into();
+        }
+        page.to_string()
+    };
+    let whole = text(true);
+    // Only a page that makes up such addresses gets this far.
+    let escaped = whole.bytes().filter(|b| matches!(b, b'"' | b'\\')).count();
+    if whole.len() + escaped > MAX_PAGE {
+        return text(false);
     }
-    let url = tabs
-        .iter()
-        .find(|tab| tab.active)
-        .map(|tab| cut(&tab.url, MAX_ACTIVE_URL))
-        .unwrap_or_default();
-    let list = listing(&tabs, message.as_deref());
-    json!({"url": url, "tabs": list}).to_string()
+    whole
 }
 
 /// The message of the open dialog in the answer to `dialog status`.
@@ -1344,25 +1422,30 @@ fn lines(tabs: &[Tab]) -> String {
     text
 }
 
-/// The tabs for the viewer: at most [`MAX_TABS`], always with the active one,
-/// whose title announces an open `dialog`.
-fn listing(tabs: &[Tab], dialog: Option<&str>) -> Vec<Value> {
-    let active = tabs.iter().position(|tab| tab.active);
-    let others = MAX_TABS - usize::from(active.is_some_and(|active| active >= MAX_TABS));
-    tabs.iter()
-        .enumerate()
-        .filter(|(index, tab)| *index < others || tab.active)
-        .map(|(index, tab)| {
-            let title = match dialog.filter(|_| tab.active) {
-                Some(message) => cut(
-                    &format!("[Enter accepts, Escape dismisses: {message}]"),
-                    MAX_TITLE,
-                ),
-                None => cut(&tab.title, MAX_TITLE),
-            };
-            json!({"index": index, "title": title, "active": tab.active})
-        })
-        .collect()
+/// The tabs beside a picture and their indexes: at most [`MAX_TABS`], always
+/// with the active one and `shown`.
+fn listed<'a>(tabs: &'a [Tab], shown: Option<&'a Tab>) -> impl Iterator<Item = (usize, &'a Tab)> {
+    let kept = move |tab: &Tab| tab.active || shown.is_some_and(|shown| shown.id == tab.id);
+    let mut room = MAX_TABS.saturating_sub(tabs.iter().filter(|tab| kept(tab)).count());
+    tabs.iter().enumerate().filter(move |(_, tab)| {
+        kept(tab) || {
+            let fits = room > 0;
+            room = room.saturating_sub(1);
+            fits
+        }
+    })
+}
+
+/// One of them. The title of the active tab announces an open `dialog`.
+fn entry(index: usize, tab: &Tab, dialog: Option<&str>) -> Value {
+    let title = match dialog.filter(|_| tab.active) {
+        Some(message) => cut(
+            &format!("[Enter accepts, Escape dismisses: {message}]"),
+            MAX_TITLE,
+        ),
+        None => cut(&tab.title, MAX_TITLE),
+    };
+    json!({"index": index, "title": title, "active": tab.active})
 }
 
 /// At most `limit` bytes of `text` on one line.
@@ -1475,6 +1558,9 @@ mod tests {
             json!({"type": "scroll", "delta": "10"}),
             json!({"type": "scroll", "delta": i64::MIN}),
             json!({"type": "tab", "index": -1}),
+            json!({"type": "close_tab", "tab": null}),
+            json!({"type": "close_tab", "tab": "--all x"}),
+            json!({"type": "close_tab", "index": 1}),
             json!({"type": "zoom"}),
             json!({"type": "zoom", "percent": 0}),
             json!({"type": "zoom", "percent": 99}),
@@ -1525,12 +1611,43 @@ mod tests {
                 active: index == 70,
             })
             .collect();
-        let list = listing(&tabs, Some(&"\\".repeat(1_000)));
+        let dialog = json!({"hasDialog": true, "message": "\\".repeat(1_000)});
+        let text = overview(tabs.clone(), Some(&dialog), &guard::Guard::default());
+        let page_of = |text: &str| serde_json::from_str::<Value>(text).expect("JSON");
+        let page_tabs = |page: &Value| page["tabs"].as_array().cloned().expect("tabs");
+        let list = page_tabs(&page_of(&text));
         assert_eq!(list.len(), MAX_TABS);
         assert_eq!(list[MAX_TABS - 1]["index"], 70);
-        let url = "\\".repeat(MAX_ACTIVE_URL);
-        assert!(json!({"url": url, "tabs": list}).to_string().len() <= 12 * 1024);
+        let url = 2 * MAX_ACTIVE_URL;
+        assert!(text.len() + url <= 12 * 1024);
+        // The AI learns nothing that only a viewer can use.
+        assert!(!text.contains("\"id\"") && list.iter().all(|tab| tab.get("url").is_none()));
         assert_eq!(cut("a\nbé", 4), "a b");
+
+        // A viewer also gets the tab in its picture, with all that fits into
+        // a response.
+        let mut plain = tabs;
+        for (nasty, urls) in [(false, true), (true, false)] {
+            for tab in &mut plain {
+                let end = if nasty { "\\" } else { "a" };
+                tab.url = format!("https://example.com/{}", end.repeat(MAX_ACTIVE_URL));
+            }
+            let history = Some((true, false));
+            let text = page(&plain, Some(&plain[80]), Some(&dialog), history);
+            assert!(Value::from(text.as_str()).to_string().len() <= MAX_PAGE);
+            let page = page_of(&text);
+            let list = page_tabs(&page);
+            assert_eq!(list.len(), MAX_TABS);
+            assert_eq!(
+                (&page["shown"], &page["back"]),
+                (&json!("t80"), &json!(true))
+            );
+            assert_eq!(
+                (&list[22]["id"], &list[23]["id"]),
+                (&json!("t70"), &json!("t80"))
+            );
+            assert!(list.iter().all(|tab| tab.get("url").is_some() == urls));
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -1844,7 +1961,7 @@ mod tests {
                 let page = page_text(&state.guard.mask(&url), "");
                 let place = whereabouts(&mut tabs, Some(&dialog), &state.guard);
                 let list = lines(&tabs);
-                let picture = overview(tabs, Some(&dialog), Some(&state.guard));
+                let picture = overview(tabs, Some(&dialog), &state.guard);
                 for text in [page, place.to_string(), list, picture] {
                     assert!(!text.contains('7'), "{text}");
                 }
@@ -2405,8 +2522,10 @@ mod tests {
             assert_eq!(
                 serde_json::from_str::<Value>(&text).unwrap_or_default(),
                 json!({"url": "https://two.example/", "tabs": [
-                    {"index": 0, "title": "One", "active": false},
-                    {"index": 1, "title": "Two", "active": true},
+                    {"index": 0, "title": "One", "active": false, "id": "t4",
+                        "url": "https://one.example/"},
+                    {"index": 1, "title": "Two", "active": true, "id": "t9",
+                        "url": "https://two.example/"},
                 ]})
             );
             assert!(!fake.dir.path().join("run/bot-102.jpg").exists());
@@ -2448,6 +2567,23 @@ mod tests {
             assert_eq!(fake.input(2)[0], json!(["tab", "t4"]));
             let missing = fake.run(103, json!({"type": "tab", "index": 2})).await;
             assert_eq!(missing, Err(NO_TAB));
+        }
+
+        #[tokio::test]
+        async fn a_viewer_closes_the_tab_it_names_and_no_other() {
+            let empty = ok("{}");
+            let list = format!("[{TABS}]");
+            let closed = format!("[{empty},{empty},{TABS},{NO_DIALOG}]");
+            let fake = Fake::new("", &[list.clone(), closed, list]);
+            let close = |tab: &str| json!({"type": "close_tab", "tab": tab});
+            let (text, _) = fake.run(136, close("t4")).await.expect("closed");
+            assert!(text.contains(r#""tab":"t9""#), "{text}");
+            let commands = fake.input(2);
+            // Otherwise it would hang while a dialog is open.
+            assert_eq!(commands[0], json!(["wait", "0"]));
+            assert_eq!(commands[1], json!(["tab", "close", "t4"]));
+            assert_eq!(fake.run(136, close("t5")).await, Err(CLOSED));
+            assert_eq!(fake.input(4), Value::Null);
         }
 
         #[tokio::test]

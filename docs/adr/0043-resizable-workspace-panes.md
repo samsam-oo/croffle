@@ -40,6 +40,9 @@
 - Note (2026-12-29): the proposed
   [0300](0300-calm-floating-chat-layout.md) amends item 3: without a saved
   width the bot list is 17.5rem wide. The limits stand.
+- Note (2026-12-30): the proposed [0367](0367-a-new-browser-view.md) adds a
+  column for the large screen view beside the chat, with a divider like the bot
+  list's and its width in `croffle.screen-width`.
 - Note: on 2026-12-20 the user asked that the left and right workspace
   sidebars can be made wider or narrower freely and that the widths are
   remembered like the theme (summarized). The bounds, controls, and
