@@ -36,6 +36,8 @@ export interface SharedThread {
   summary: string;
   search: string;
   closed?: boolean;
+  /** Closed-room history only; kept by reference for explicit archive search. */
+  readonly history?: Pick<Local, "room" | "sent_at"> | undefined;
   pending: boolean;
   unread: number;
 }
@@ -263,6 +265,7 @@ export function useThreads(
     threads.push({
       ...thread(local, friends, repeated),
       closed,
+      history: closed ? local : undefined,
       pending: !closed && pending.has(id),
       unread,
     });

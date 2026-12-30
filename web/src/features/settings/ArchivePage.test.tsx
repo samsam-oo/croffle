@@ -1,78 +1,115 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 
-import type { ChatTree } from "../connection";
+import type { ChatRoom, ChatTree, TreeChange } from "../connection";
+import {
+  archivedChats,
+  type ArchivedChat,
+  type ArchiveResult,
+} from "./archive";
 import { ArchivePage, ClosedChats } from "./ArchivePage";
 
-it("keeps history available while the bot archive loads or cannot restore", () => {
-  const closed = [{ id: "a".repeat(32), title: "Trip" }];
-  const page = (tree?: ChatTree) => (
-    <ClosedChats value={closed}>
-      <ArchivePage
-        bots={[]}
-        tree={tree}
-        online={false}
-        changeTree={undefined}
-      />
+vi.mock("./archive", () => ({ archivedChats: vi.fn() }));
+const api = vi.mocked(archivedChats);
+const bots = [
+  { id: 1, name: "Research", sessionId: 10n },
+  { id: 2, name: "Writing", sessionId: 20n },
+];
+const chat = (
+  id: number,
+  title: string,
+  extra: Partial<ChatRoom> = {},
+): ChatRoom => ({
+  id,
+  title,
+  botId: 1,
+  members: [],
+  folderId: null,
+  pinned: false,
+  archived: true,
+  activity: id,
+  ...extra,
+});
+const record = (
+  room: ChatRoom,
+  extra: Partial<ArchivedChat> = {},
+): ArchivedChat => ({
+  id: room.id,
+  bot_id: room.botId,
+  members: room.members,
+  bots: [{ id: room.botId, name: "Research" }],
+  title: room.title,
+  folder_id: room.folderId,
+  folder_path: [],
+  archived: room.archived,
+  archived_by_folder: false,
+  archived_at_ms: Date.now() - room.id * 1000,
+  created_at_ms: 1000,
+  activity: room.activity,
+  message_count: 48,
+  first_message_at_ms: 1000,
+  last_message_at_ms: 2000,
+  last_activity_at_ms: 2000,
+  message_match: null,
+  ...extra,
+});
+const page = (
+  tree: ChatTree | undefined,
+  changeTree?: (change: TreeChange) => Promise<number>,
+  online = true,
+  engineKey = "key",
+) => (
+  <ArchivePage
+    engineKey={engineKey}
+    bots={bots}
+    tree={tree}
+    changeTree={changeTree}
+    online={online}
+  />
+);
+const list = () => within(screen.getByRole("list", { name: "Archived" }));
+
+beforeEach(() => {
+  api.mockReset();
+  api.mockResolvedValue({ chats: [], next: null });
+});
+
+it("keeps closed history readable while loading and excludes it from folder restore counts", async () => {
+  const user = userEvent.setup();
+  const id = "a".repeat(32);
+  const renderPage = (tree?: ChatTree) => (
+    <ClosedChats value={[{ id, title: "Trip" }]}>
+      {page(tree, undefined, false)}
     </ClosedChats>
   );
-  const { rerender } = render(page());
-  const history = screen.getByRole("button", { name: "View history: Trip" });
-  expect(history).toBeEnabled();
-  expect(screen.queryByText("Loading…")).toBeNull();
-  expect(screen.queryByText(/Connect to the engine/u)).toBeNull();
-
+  const { rerender } = render(renderPage());
+  await user.click(list().getByRole("button", { name: "Details: Trip" }));
+  expect(
+    screen.getByRole("button", { name: "View history: Trip" }),
+  ).toBeEnabled();
+  expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
   rerender(
-    page({
+    renderPage({
       chats: [],
       folders: [{ id: 1, title: "Work", archived: true }],
       rooms: [
-        { id: 1, roomId: "a".repeat(32), folderId: 1 },
+        { id: 1, roomId: id, folderId: 1 },
         { id: 2, roomId: "b".repeat(32), folderId: 1 },
       ],
     }),
   );
+  await user.click(list().getByRole("button", { name: "Details: Work" }));
   const restore = screen.getByRole("button", { name: "Restore Work" });
   expect(restore).toBeDisabled();
   expect(restore).toHaveAccessibleDescription("Folder · 1 chat");
-  expect(history).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Restore Trip" }),
+  ).not.toBeInTheDocument();
 });
 
-it("restores a folder from the menu of its row", async () => {
+it("shows only outermost archives, excluding hidden chats and separately archived descendants from what returns", async () => {
   const user = userEvent.setup();
-  const changeTree = vi.fn().mockResolvedValue(1);
-  render(
-    <ArchivePage
-      bots={[]}
-      tree={{ chats: [], folders: [{ id: 1, title: "Work", archived: true }] }}
-      online
-      changeTree={changeTree}
-    />,
-  );
-  await user.pointer({
-    keys: "[MouseRight]",
-    target: screen.getByText("Work"),
-  });
-  await user.click(screen.getByRole("menuitem", { name: "Restore" }));
-  expect(changeTree).toHaveBeenCalledExactlyOnceWith({
-    op: "archive",
-    kind: "folder",
-    id: 1,
-    archived: false,
-  });
-  expect(await screen.findByText("Restored Work.")).toBeInTheDocument();
-});
-
-it("lists only the outermost archives and counts chats each restore reveals", () => {
-  const chat = {
-    botId: 1,
-    members: [],
-    folderId: 2,
-    pinned: false,
-    archived: false,
-    activity: 1,
-  };
   const tree: ChatTree = {
     folders: [
       { id: 1, title: "Work", archived: true },
@@ -80,36 +117,420 @@ it("lists only the outermost archives and counts chats each restore reveals", ()
       { id: 3, title: "Old", parentId: 2, archived: true },
     ],
     rooms: [
-      { id: 10, roomId: "a".repeat(32), folderId: 2 },
-      { id: 11, roomId: "b".repeat(32), folderId: 3 },
-      { id: 12, roomId: "c".repeat(32) },
+      { id: 1, roomId: "a".repeat(32), folderId: 2 },
+      { id: 2, roomId: "b".repeat(32), folderId: 3 },
     ],
     chats: [
-      { ...chat, id: 10, title: "Pinned", pinned: true },
-      { ...chat, id: 11, title: "Done", archived: true },
-      { ...chat, id: 12, title: "Draft", folderId: 3 },
+      chat(11, "Pinned", { folderId: 2, archived: false, pinned: true }),
+      chat(12, "Done", { folderId: 2 }),
+      chat(13, "Draft", { folderId: 3, archived: false }),
+      chat(14, "Hidden", { folderId: 2, archived: false, hidden: true }),
     ],
   };
-  const props = {
-    bots: [{ id: 1, name: "Research", sessionId: 10n }],
-    changeTree: undefined,
-    online: false,
-  };
-  const { rerender } = render(<ArchivePage {...props} tree={tree} />);
-  expect(screen.getByRole("button")).toHaveAccessibleName("Restore Work");
-  expect(screen.getByRole("button")).toHaveAccessibleDescription(
-    "Folder · 2 chats",
+  const { rerender } = render(page(tree, undefined, false));
+  expect(
+    list()
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label")),
+  ).toEqual(["Details: Work"]);
+  await user.click(list().getByRole("button", { name: "Details: Work" }));
+  expect(
+    screen.getByRole("button", { name: "Restore Work" }),
+  ).toHaveAccessibleDescription("Folder · 2 chats");
+  rerender(
+    page(
+      {
+        ...tree,
+        folders: tree.folders.map((folder) =>
+          folder.id === 1 ? { ...folder, archived: false } : folder,
+        ),
+      },
+      undefined,
+      false,
+    ),
   );
-
-  const folders = tree.folders.map((folder) =>
-    folder.id === 1 ? { ...folder, archived: false } : folder,
-  );
-  rerender(<ArchivePage {...props} tree={{ ...tree, folders }} />);
-  expect(screen.getAllByRole("button")).toHaveLength(2);
+  expect(
+    list().getByRole("button", { name: "Details: Old" }),
+  ).toBeInTheDocument();
+  expect(
+    list().getByRole("button", { name: "Details: Done" }),
+  ).toBeInTheDocument();
+  expect(list().queryByText("Hidden")).not.toBeInTheDocument();
+  await user.click(list().getByRole("button", { name: "Details: Old" }));
   expect(
     screen.getByRole("button", { name: "Restore Old" }),
   ).toHaveAccessibleDescription("Folder · 2 chats · In Work › Plans");
+});
+
+it("searches titles, folder paths and bot names by default without exposing message text", async () => {
+  const user = userEvent.setup();
+  const tree: ChatTree = {
+    folders: [{ id: 1, title: "Travel", archived: false }],
+    chats: [
+      chat(11, "Kyoto", { folderId: 1 }),
+      chat(12, "Draft", { botId: 2 }),
+    ],
+  };
+  api.mockResolvedValue({
+    chats: tree.chats.map((room) =>
+      record(room, {
+        message_match: {
+          cursor: 1,
+          bot_id: 1,
+          role: "assistant",
+          created_at_ms: 1,
+          snippet: "Do not leak this message",
+        },
+      }),
+    ),
+    next: null,
+  });
+  render(page(tree));
+  await user.type(
+    screen.getByRole("searchbox", { name: "Search archived chats" }),
+    "Travel",
+  );
   expect(
-    screen.getByRole("button", { name: "Restore Done" }),
-  ).toHaveAccessibleDescription("Chat · Research · In Work › Plans");
+    list().getByRole("button", { name: "Details: Kyoto" }),
+  ).toBeInTheDocument();
+  expect(
+    list().queryByRole("button", { name: "Details: Draft" }),
+  ).not.toBeInTheDocument();
+  await user.clear(screen.getByRole("searchbox"));
+  await user.type(screen.getByRole("searchbox"), "Writing");
+  expect(
+    list().getByRole("button", { name: "Details: Draft" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/Do not leak/u)).not.toBeInTheDocument();
+  expect(
+    api.mock.calls.every(([, query]) => query?.search_messages !== true),
+  ).toBe(true);
+});
+
+it("opts into body search, clears snippets immediately on opt-out and ignores stale searches", async () => {
+  const user = userEvent.setup();
+  const room = chat(11, "Kyoto");
+  let finish: ((result: ArchiveResult) => void) | undefined;
+  api.mockImplementation((_key, query) => {
+    if (query?.search_messages !== true)
+      return Promise.resolve({ chats: [record(room)], next: null });
+    return new Promise<ArchiveResult>((resolve) => {
+      finish = resolve;
+    });
+  });
+  render(page({ chats: [room], folders: [] }));
+  await user.click(screen.getByText("Search scope"));
+  await user.click(
+    screen.getByRole("checkbox", { name: "Include message contents" }),
+  );
+  await user.type(screen.getByRole("searchbox"), "receipts");
+  await waitFor(() => {
+    expect(finish).toBeDefined();
+  });
+  await act(async () => {
+    finish?.({
+      chats: [
+        record(room, {
+          message_match: {
+            cursor: 9,
+            bot_id: 1,
+            role: "user",
+            created_at_ms: 1000,
+            snippet: "Keep the receipts",
+          },
+        }),
+      ],
+      next: null,
+    });
+    await Promise.resolve();
+  });
+  expect(
+    list().getByRole("button", { name: "Details: Kyoto" }),
+  ).toHaveTextContent("Keep the receipts");
+  await user.click(
+    screen.getByRole("checkbox", { name: "Include message contents" }),
+  );
+  expect(document.body).not.toHaveTextContent("Keep the receipts");
+  expect(
+    list().queryByRole("button", { name: "Details: Kyoto" }),
+  ).not.toBeInTheDocument();
+  await user.click(
+    screen.getByRole("checkbox", { name: "Include message contents" }),
+  );
+  await waitFor(() => {
+    expect(
+      api.mock.calls.filter(([, query]) => query?.search_messages),
+    ).toHaveLength(2);
+  });
+  const stale = finish;
+  await user.clear(screen.getByRole("searchbox"));
+  await user.type(screen.getByRole("searchbox"), "unrelated");
+  await act(async () => {
+    stale?.({
+      chats: [
+        record(room, {
+          message_match: {
+            cursor: 9,
+            bot_id: 1,
+            role: "user",
+            created_at_ms: 1000,
+            snippet: "Keep the receipts",
+          },
+        }),
+      ],
+      next: null,
+    });
+    await Promise.resolve();
+  });
+  expect(document.body).not.toHaveTextContent("Keep the receipts");
+});
+
+it("searches only visible closed-room messages after opt-in and keeps history read-only", async () => {
+  const user = userEvent.setup();
+  const id = "c".repeat(32);
+  const post = {
+    author: "person",
+    target: null,
+    reply_to: null,
+    via_bot: false,
+  };
+  const closed = {
+    id,
+    title: "Trip",
+    bots: ["Research"],
+    history: {
+      room: {
+        id,
+        title: "Trip",
+        host: "person",
+        status: "closed" as const,
+        members: [],
+        messages: [
+          {
+            ...post,
+            id: "first",
+            kind: "message" as const,
+            text: "The museum opens at nine",
+          },
+          {
+            ...post,
+            id: "offer",
+            kind: "offer" as const,
+            text: "private-offer-secret",
+          },
+          {
+            ...post,
+            id: "last",
+            kind: "reply" as const,
+            text: "Latest museum opening hours",
+          },
+        ],
+      },
+      sent_at: [1000, 2000, 3000],
+    },
+  };
+  render(
+    <ClosedChats value={[closed]}>
+      {page({ chats: [], folders: [] }, undefined, false)}
+    </ClosedChats>,
+  );
+  await user.type(screen.getByRole("searchbox"), "museum");
+  expect(
+    list().queryByRole("button", { name: "Details: Trip" }),
+  ).not.toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent("Latest museum");
+  await user.click(screen.getByText("Search scope"));
+  await user.click(
+    screen.getByRole("checkbox", { name: "Include message contents" }),
+  );
+  expect(
+    list().getByRole("button", { name: "Details: Trip" }),
+  ).toBeInTheDocument();
+  expect(
+    list().getByRole("button", { name: "Details: Trip" }),
+  ).toHaveTextContent("Latest museum opening hours");
+  await user.click(list().getByRole("button", { name: "Details: Trip" }));
+  expect(
+    within(
+      screen.getByRole("complementary", { name: "Archived item details" }),
+    ).getByText("2 messages"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "View history: Trip" }),
+  ).toBeEnabled();
+  expect(
+    screen.queryByRole("button", { name: "Restore Trip" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText("Moved to archive")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Back to list" }));
+  await user.clear(screen.getByRole("searchbox"));
+  await user.type(screen.getByRole("searchbox"), "private-offer-secret");
+  expect(
+    list().queryByRole("button", { name: "Details: Trip" }),
+  ).not.toBeInTheDocument();
+  await user.clear(screen.getByRole("searchbox"));
+  await user.type(screen.getByRole("searchbox"), "museum");
+  await user.click(
+    screen.getByRole("checkbox", { name: "Include message contents" }),
+  );
+  expect(document.body).not.toHaveTextContent("Latest museum");
+  expect(api).not.toHaveBeenCalled();
+});
+
+it("filters by bot and archive date, sorts and pages the real metadata", async () => {
+  const user = userEvent.setup();
+  const rooms = Array.from({ length: 8 }, (_, at) =>
+    chat(30 + at, `Plan ${String(at + 1)}`, { botId: at === 7 ? 2 : 1 }),
+  );
+  api.mockResolvedValue({
+    chats: rooms.map((room, at) =>
+      record(room, { archived_at_ms: at === 7 ? 1 : Date.now() - at * 1000 }),
+    ),
+    next: null,
+  });
+  render(page({ chats: rooms, folders: [] }));
+  await waitFor(() => {
+    expect(screen.getByText("1–6 / 8")).toBeInTheDocument();
+  });
+  await user.click(screen.getByRole("button", { name: "Next results" }));
+  expect(screen.getByText("7–8 / 8")).toBeInTheDocument();
+  await user.click(screen.getByRole("combobox", { name: "Bot" }));
+  await user.click(screen.getByRole("option", { name: "Writing" }));
+  expect(
+    list().getByRole("button", { name: "Details: Plan 8" }),
+  ).toBeInTheDocument();
+  await user.click(screen.getByRole("combobox", { name: "Archive date" }));
+  await user.click(screen.getByRole("option", { name: "Last 7 days" }));
+  expect(
+    list().queryByRole("button", { name: "Details: Plan 8" }),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Reset search" }));
+  await user.click(screen.getByRole("combobox", { name: "Sort" }));
+  await user.click(screen.getByRole("option", { name: "By name" }));
+  expect(list().getAllByRole("button")[0]).toHaveAccessibleName(
+    "Details: Plan 1",
+  );
+});
+
+it("keeps folder results searchable by descendant bots and filters their type", async () => {
+  const user = userEvent.setup();
+  const tree: ChatTree = {
+    folders: [{ id: 1, title: "Work", archived: true }],
+    chats: [
+      chat(11, "Notes", { archived: false, folderId: 1, botId: 2 }),
+      chat(12, "Loose"),
+    ],
+  };
+  render(page(tree, undefined, false));
+  await user.click(screen.getByRole("combobox", { name: "Type" }));
+  await user.click(screen.getByRole("option", { name: "Folder" }));
+  await user.click(screen.getByRole("combobox", { name: "Bot" }));
+  await user.click(screen.getByRole("option", { name: "Writing" }));
+  expect(
+    list()
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label")),
+  ).toEqual(["Details: Work"]);
+  await user.click(list().getByRole("button", { name: "Details: Work" }));
+  expect(
+    screen.getByRole("button", { name: "Restore Work" }),
+  ).toHaveAccessibleDescription("Folder · 1 chat");
+});
+
+it("consumes the real opaque continuation and never sends a one-character body query", async () => {
+  const user = userEvent.setup();
+  const first = chat(11, "Alpha");
+  const second = chat(12, "Beta");
+  const rooms = [first, second];
+  const cursor = {
+    id: 11,
+    number: 11,
+    title: "Alpha",
+    sort: "activity_desc" as const,
+    through: 20,
+    max_id: 12,
+    unknown: false,
+  };
+  api.mockResolvedValueOnce({ chats: [record(first)], next: cursor });
+  api.mockResolvedValueOnce({ chats: [record(second)], next: null });
+  render(page({ chats: rooms, folders: [] }));
+  await waitFor(() => {
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+  expect(api).toHaveBeenNthCalledWith(2, "key", { limit: 100, after: cursor });
+  await user.click(list().getByRole("button", { name: "Details: Beta" }));
+  expect(await screen.findByText("48 messages")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Back to list" }));
+  await user.click(screen.getByText("Search scope"));
+  await user.click(
+    screen.getByRole("checkbox", { name: "Include message contents" }),
+  );
+  await user.type(screen.getByRole("searchbox"), "a");
+  expect(
+    screen.getByText(
+      "Message search needs 2–256 characters and at most 8 words.",
+    ),
+  ).toBeInTheDocument();
+  expect(api).toHaveBeenCalledTimes(2);
+});
+
+it("recovers metadata and restore errors, preserving the original folder change and focus", async () => {
+  const user = userEvent.setup();
+  api.mockRejectedValueOnce(new Error("offline"));
+  const changeTree = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(1);
+  render(
+    page(
+      { chats: [], folders: [{ id: 1, title: "Work", archived: true }] },
+      changeTree,
+    ),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not load archive details",
+  );
+  await user.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => {
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+  await user.click(list().getByRole("button", { name: "Details: Work" }));
+  await user.click(screen.getByRole("button", { name: "Restore Work" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Work");
+  await user.click(screen.getByRole("button", { name: "Restore Work" }));
+  expect(await screen.findByText("Restored Work.")).toBeInTheDocument();
+  expect(changeTree).toHaveBeenLastCalledWith({
+    op: "archive",
+    kind: "folder",
+    id: 1,
+    archived: false,
+  });
+  await waitFor(() => {
+    expect(document.getElementById("archived-chats")).toHaveFocus();
+  });
+});
+
+it("restores from a row menu and drills back to the selected row", async () => {
+  const user = userEvent.setup();
+  const changeTree = vi.fn().mockResolvedValue(1);
+  render(
+    page(
+      { chats: [], folders: [{ id: 1, title: "Work", archived: true }] },
+      changeTree,
+    ),
+  );
+  const row = list().getByRole("button", { name: "Details: Work" });
+  await user.click(row);
+  await user.click(screen.getByRole("button", { name: "Back to list" }));
+  await waitFor(() => {
+    expect(row).toHaveFocus();
+  });
+  await user.pointer({ keys: "[MouseRight]", target: row });
+  await user.click(screen.getByRole("menuitem", { name: "Restore" }));
+  expect(changeTree).toHaveBeenCalledExactlyOnceWith({
+    op: "archive",
+    kind: "folder",
+    id: 1,
+    archived: false,
+  });
 });

@@ -149,4 +149,82 @@ export default {
   "roster.with": "With {bots}",
   "roster.yesterday": "Yesterday",
   "roster.you": "You",
+  "roster.archiveUi.description":
+    "Restore a chat or folder to its original location.",
+  "roster.archiveUi.search": "Search archived chats",
+  "roster.archiveUi.placeholder": "Search titles, folders and bots",
+  "roster.archiveUi.placeholderBody":
+    "Search titles, folders, bots and messages",
+  "roster.archiveUi.type": "Type",
+  "roster.archiveUi.allTypes": "All types",
+  "roster.archiveUi.closed": "Closed shared chat",
+  "roster.archiveUi.closedBadge": "Closed",
+  "roster.archiveUi.bot": "Bot",
+  "roster.archiveUi.allBots": "All bots",
+  "roster.archiveUi.period": "Archive date",
+  "roster.archiveUi.allTime": "All time",
+  "roster.archiveUi.month": "This month",
+  "roster.archiveUi.week": "Last 7 days",
+  "roster.archiveUi.older": "Before this month",
+  "roster.archiveUi.reset": "Reset",
+  "roster.archiveUi.resetSearch": "Reset search",
+  "roster.archiveUi.scope": "Search scope",
+  "roster.archiveUi.scopeDefault": "Titles, folders, bots",
+  "roster.archiveUi.scopeBody": "Titles, folders, bots, messages",
+  "roster.archiveUi.includeBody": "Include message contents",
+  "roster.archiveUi.scopeHelp":
+    "Only a short matching excerpt is shown. Restore a chat to read it in full.",
+  "roster.archiveUi.queryLength":
+    "Message search needs 2–256 characters and at most 8 words.",
+  "roster.archiveUi.failed":
+    "Could not load archive details. Check the connection and try again.",
+  "roster.archiveUi.searchOffline":
+    "Connect to the engine to search message contents.",
+  "roster.archiveUi.total": { one: "{count} item", other: "{count} items" },
+  "roster.archiveUi.results": {
+    one: "{count} result",
+    other: "{count} results",
+  },
+  "roster.archiveUi.sort": "Sort",
+  "roster.archiveUi.recent": "Recently archived",
+  "roster.archiveUi.oldest": "Oldest archived",
+  "roster.archiveUi.titleSort": "By name",
+  "roster.archiveUi.detailsOf": "Details: {title}",
+  "roster.archiveUi.details": "Archived item details",
+  "roster.archiveUi.back": "Back to list",
+  "roster.archiveUi.select": "Select an archived item to see its details.",
+  "roster.archiveUi.none": "No matching items. Try another search or filter.",
+  "roster.archiveUi.range": "{from}–{to} / {count}",
+  "roster.archiveUi.previous": "Previous results",
+  "roster.archiveUi.next": "Next results",
+  "roster.archiveUi.chatHelp":
+    "Bring this chat back to its original location when you need it.",
+  "roster.archiveUi.folderHelp": {
+    one: "Restore this folder with {count} chat.",
+    other: "Restore this folder with {count} chats.",
+  },
+  "roster.archiveUi.closedHelp":
+    "The history of this closed chat is still available.",
+  "roster.archiveUi.bots": "Bots",
+  "roster.archiveUi.people": "Participants",
+  "roster.archiveUi.location": "Restore location",
+  "roster.archiveUi.previousLocation": "Previous location",
+  "roster.archiveUi.messages": {
+    one: "{count} message",
+    other: "{count} messages",
+  },
+  "roster.archiveUi.wholeFolder": "Entire folder",
+  "roster.archiveUi.unknown": "Not available",
+  "roster.archiveUi.match": "Matching message · excerpt",
+  "roster.archiveUi.started": "Chat started",
+  "roster.archiveUi.lastActive": "Last message",
+  "roster.archiveUi.archivedAt": "Moved to archive",
+  "roster.archiveUi.restoreFolder": "Restore folder",
+  "roster.archiveUi.restoreChat": "Restore chat",
+  "roster.archiveUi.readOnly":
+    "Read-only history. You cannot send messages or reopen this chat.",
+  "roster.archiveUi.folderExclusions":
+    "Separately archived items, hidden chats and closed shared chats do not return with this folder.",
+  "roster.archiveUi.restoreFirst":
+    "Restore this chat to read the full conversation.",
 } as const satisfies Area<"roster">;
