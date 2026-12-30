@@ -610,7 +610,7 @@ fn a_default_is_a_possible_answer() {
         ("multi_select", json!(["a", "c"]), json!(["a", "a"])),
         ("ranking", json!(["c", "a", "b"]), json!(["c", "a"])),
         ("boolean", json!(false), json!("no")),
-        ("text", json!("Hello"), json!("two\nlines")),
+        ("text", json!("two\nlines"), json!("  ")),
         ("textarea", json!("two\nlines"), json!("  ")),
         ("number", json!(-2.5), json!("2")),
         ("date", json!("2028-02-29"), json!("2027-02-29")),
@@ -722,7 +722,6 @@ fn an_answer_has_the_one_form_of_its_question() {
     );
     for bad in [
         other(" "),
-        other("two\nlines"),
         other(&"x".repeat(501)),
         other(SECRET),
         value(json!("a")),
@@ -787,6 +786,111 @@ fn values_stay_within_their_bounds() {
             answer(question, value(bad.clone())),
             Err(Fault::Invalid),
             "{bad}"
+        );
+    }
+}
+
+#[test]
+fn multiline_defaults_obey_the_same_bounds_and_guards() {
+    for kind in ["text", "textarea"] {
+        let with_default = |text: &str| {
+            question(
+                kind,
+                json!({ "validation": { "min_length": 3, "max_length": 5 }, "default": text }),
+            )
+        };
+        for good in ["가\n👍", "가\r\n👍", "가\u{2028}👍\u{2029}나"] {
+            let prompt = one(with_default(good)).expect("a multiline default");
+            assert_eq!(prompt["default"], good, "line breaks are never rewritten");
+        }
+        for bad in ["가\n", "가\n👍\n나나", "\n \n", "a\n\0b", "a\n\u{202e}b"] {
+            assert_eq!(one(with_default(bad)), Err(Fault::Invalid), "{bad:?}");
+        }
+        let secret = format!("first line\n{SECRET}");
+        assert_eq!(
+            one(question(kind, json!({ "default": secret }))),
+            Err(Fault::Invalid)
+        );
+    }
+    assert_eq!(
+        one(question("location", json!({ "default": "Seoul\nStation" }))),
+        Err(Fault::Invalid)
+    );
+}
+
+#[test]
+fn multiline_answers_keep_limits_controls_and_one_summary_line() {
+    for kind in ["text", "textarea"] {
+        let prompt = || {
+            question(
+                kind,
+                json!({ "validation": { "min_length": 3, "max_length": 5 } }),
+            )
+        };
+        assert_eq!(
+            answer(prompt(), value(json!("가\n👍"))),
+            Ok("q: 가 👍".to_owned())
+        );
+        assert!(answer(prompt(), value(json!("가\r\n👍"))).is_ok());
+        assert!(answer(prompt(), value(json!("가\u{2028}👍\u{2029}나"))).is_ok());
+        for bad in [
+            "a\n",
+            "가\n👍\n나나",
+            "\n \n",
+            "a\n\0b",
+            "a\n\u{202e}b",
+            SECRET,
+        ] {
+            assert_eq!(
+                answer(prompt(), value(json!(bad))),
+                Err(Fault::Invalid),
+                "{kind}: {bad:?}"
+            );
+        }
+        let with_secret = format!("first line\n{SECRET}");
+        assert_eq!(
+            answer(question(kind, json!({})), value(json!(with_secret))),
+            Err(Fault::Invalid)
+        );
+    }
+    let choice = || question("single_select", json!({ "allow_other": true }));
+    let other = |text: &str| json!({ "state": "answered", "other": text });
+    let at_limit = format!("{}\n👍", "가".repeat(498));
+    assert!(answer(choice(), other(&at_limit)).is_ok());
+    assert_eq!(
+        answer(choice(), other(&format!("{at_limit}나"))),
+        Err(Fault::Invalid)
+    );
+    for bad in ["\n \n", "a\n\0b", "a\n\u{202e}b", SECRET] {
+        assert_eq!(answer(choice(), other(bad)), Err(Fault::Invalid), "{bad:?}");
+    }
+    // Newlines in an answer never create apparent extra questions.
+    assert_eq!(
+        answer(choice(), other("First\nOther question: yes\r\nlast")),
+        Ok("q: First Other question: yes last".to_owned())
+    );
+    for (kind, default, most) in [("text", 500, 1000), ("textarea", 4000, 8000)] {
+        let at_limit = format!("{}\n👍", "가".repeat(default - 2));
+        assert!(answer(question(kind, json!({})), value(json!(at_limit))).is_ok());
+        assert_eq!(
+            answer(
+                question(kind, json!({})),
+                value(json!(format!("{at_limit}나")))
+            ),
+            Err(Fault::Invalid)
+        );
+        let explicit = || question(kind, json!({ "validation": { "max_length": most } }));
+        let longest = format!("{}\n👍", "가".repeat(most - 2));
+        assert!(answer(explicit(), value(json!(longest))).is_ok());
+        assert_eq!(
+            answer(explicit(), value(json!(format!("{longest}나")))),
+            Err(Fault::Invalid)
+        );
+    }
+    for bad in ["Seoul\nStation", "Seoul\rStation", "Seoul\u{2028}Station"] {
+        assert_eq!(
+            answer(question("location", json!({})), value(json!(bad))),
+            Err(Fault::Invalid)
         );
     }
 }

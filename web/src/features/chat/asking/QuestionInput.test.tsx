@@ -259,6 +259,62 @@ describe("choices", () => {
 });
 
 describe("fields", () => {
+  it.each(["text", "textarea"] as const)(
+    "keeps Enter, Shift+Enter and pasted line breaks in a %s answer",
+    async (type) => {
+      const user = userEvent.setup();
+      const onChange = show({ type });
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Pick",
+      });
+      expect(field.tagName).toBe("TEXTAREA");
+      await user.type(field, "가{Enter}다음{Shift>}{Enter}{/Shift}👍");
+      expect(field.value).toBe("가\n다음\n👍");
+      expect(onChange).toHaveBeenLastCalledWith(answered("가\n다음\n👍"));
+      fireEvent.change(field, { target: { value: " first\n\nnext\n" } });
+      expect(onChange).toHaveBeenLastCalledWith(answered(" first\n\nnext\n"));
+    },
+  );
+
+  it.each([
+    ["text", 1],
+    ["textarea", 3],
+  ] as const)("grows a %s answer and shrinks when cleared", (type, min) => {
+    vi.spyOn(CSS, "supports").mockReturnValue(false);
+    const style = document.createElement("style");
+    style.textContent =
+      "textarea { line-height: 20px; padding-top: 8px; padding-bottom: 8px; }";
+    document.head.append(style);
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: Element) {
+        return this instanceof HTMLTextAreaElement
+          ? 16 + 20 * Math.max(this.rows, this.value.split("\n").length)
+          : 0;
+      },
+    );
+    try {
+      show({ type });
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Pick",
+      });
+      expect(field.rows).toBe(min);
+      fireEvent.change(field, { target: { value: "one\ntwo\nthree\nfour" } });
+      expect(field.rows).toBe(4);
+      fireEvent.change(field, { target: { value: "" } });
+      expect(field.rows).toBe(min);
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("keeps locations single-line", () => {
+    const onChange = show({ type: "location" });
+    const field = screen.getByRole("textbox", { name: "Pick" });
+    expect(field.tagName).toBe("INPUT");
+    fireEvent.change(field, { target: { value: "Seoul\nStation" } });
+    expect(onChange).toHaveBeenLastCalledWith(answered("SeoulStation"));
+  });
+
   it("keeps a number as typed and hands on what is out of bounds", () => {
     const onChange = show({
       type: "number",

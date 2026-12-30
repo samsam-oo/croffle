@@ -134,7 +134,6 @@ export function QuickAnswer({
           className="flex items-end gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            if (online && !busy && draft && !isBlank(draft)) void send(draft);
           }}
         >
           <div className="min-w-0 flex-1">
@@ -149,14 +148,16 @@ export function QuickAnswer({
             />
           </div>
           <Button
-            type="submit"
             size="icon"
             aria-label={t("inbox.answer.send")}
             disabled={isBlank(draft)}
             className="
-              mb-1
+              mb-1 rounded-lg
               pointer-coarse:mb-0
             "
+            onClick={() => {
+              if (online && !busy && draft && !isBlank(draft)) void send(draft);
+            }}
           >
             <ArrowUp aria-hidden="true" className="size-4" />
           </Button>
@@ -170,6 +171,11 @@ export function QuickAnswer({
           }}
         />
       )}
+      {question.type === "text" || question.type === "textarea" ? (
+        <p className="text-xs text-muted-foreground">
+          {t("chatAsking.field.newline")}
+        </p>
+      ) : null}
       {busy && (
         <p role="status" className="text-xs text-muted-foreground">
           {t("inbox.answer.sending")}

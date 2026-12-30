@@ -78,6 +78,71 @@ describe("what keeps an answer from being sent", () => {
     expect(answerProblem(short, value("👍👍👍"))).toMatch(/at most 2/u);
   });
 
+  it.each([
+    ["text", 500, 1000],
+    ["textarea", 4000, 8000],
+  ] as const)(
+    "bounds multiline %s answers by code points",
+    (type, max, most) => {
+      const q = question({ type });
+      const full = `${"가".repeat(max - 2)}\n👍`;
+      expect(answerProblem(q, value(full))).toBeNull();
+      expect(answerProblem(q, value(`${full}나`))).toMatch(
+        new RegExp(`at most ${String(max)}`, "u"),
+      );
+      const longest = `${"👍".repeat(most - 2)}\n가`;
+      const explicit = question({ type, validation: { max_length: most } });
+      expect(answerProblem(explicit, value(longest))).toBeNull();
+      expect(answerProblem(explicit, value(`${longest}나`))).toMatch(
+        new RegExp(`at most ${String(most)}`, "u"),
+      );
+      const bounded = question({
+        type,
+        validation: { min_length: 3, max_length: 5 },
+      });
+      expect(answerProblem(bounded, value("가\n👍"))).toBeNull();
+      expect(answerProblem(bounded, value("가\r\n👍"))).toBeNull();
+      expect(answerProblem(bounded, value("가\u2028👍\u2029나"))).toBeNull();
+      expect(answerProblem(bounded, value("가\n👍\n나나"))).toMatch(
+        /at most 5/u,
+      );
+      expect(answerProblem(bounded, value("가\n"))).toMatch(/at least 3/u);
+      expect(answerProblem(bounded, value("가\n\u202e👍"))).toMatch(
+        /hidden characters/u,
+      );
+      expect(answerProblem(bounded, value("가\n\0👍"))).toMatch(
+        /hidden characters/u,
+      );
+    },
+  );
+
+  it("bounds free answers by code points including their line breaks", () => {
+    const q = question({ type: "single_select", allow_other: true });
+    const other = (text: string): Answer => ({
+      state: "answered",
+      other: text,
+    });
+    const full = `${"👍".repeat(498)}\n가`;
+    expect(answerProblem(q, other(full))).toBeNull();
+    expect(answerProblem(q, other(`${full}나`))).toMatch(/at most 500/u);
+    expect(answerProblem(q, other("first\r\nlast"))).toBeNull();
+    expect(answerProblem(q, other("\n \n"))).not.toBeNull();
+    expect(answerProblem(q, other("first\n\u202elast"))).toMatch(
+      /hidden characters/u,
+    );
+  });
+
+  it("does not extend multiline text to locations", () => {
+    const q = question({ type: "location" });
+    for (const text of [
+      "Seoul\nStation",
+      "Seoul\rStation",
+      "Seoul\u2028Station",
+    ]) {
+      expect(answerProblem(q, value(text))).toMatch(/hidden characters/u);
+    }
+  });
+
   it("measures steps from the lowest value and tolerates decimals", () => {
     const number = question({
       type: "number",

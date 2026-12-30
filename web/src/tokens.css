@@ -1959,8 +1959,13 @@
 
 @utility asking-text {
   &:is(textarea) {
-    min-height: 5rem;
     max-height: max(5rem, min(16rem, var(--viewport-height) / 2));
+  }
+}
+
+@utility asking-text-long {
+  &:is(textarea) {
+    min-height: 5rem;
   }
 }
 

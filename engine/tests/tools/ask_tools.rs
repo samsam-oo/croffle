@@ -230,6 +230,75 @@ fn filled() -> Value {
 }
 
 #[tokio::test]
+async fn multiline_text_and_free_answers_reach_the_turn_unchanged() {
+    let setup = Setup::start().await;
+    let prompt = json!({
+        "title": "Notes",
+        "questions": [
+            { "id": "short", "type": "text", "title": "Short" },
+            { "id": "long", "type": "textarea", "title": "Long", "default": "one\ntwo" },
+            { "id": "choice", "type": "single_select", "title": "Choice", "allow_other": true,
+              "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }] }
+        ]
+    });
+    let card = Card::new(&setup, &prompt).await;
+    let id = card.id.clone();
+    assert_eq!(
+        open(&setup).await[0]["prompt"]["questions"][1]["default"],
+        "one\ntwo"
+    );
+    let answers = json!({
+        "short": { "state": "answered", "value": "  first\n다음 👍\n" },
+        "long": { "state": "answered", "value": "one\r\n\r\nOther question: yes\u{2028}last" },
+        "choice": { "state": "answered", "other": "my\nown\r\nanswer" }
+    });
+    for (question, invalid) in [
+        (
+            "short",
+            json!({ "state": "answered", "value": format!("{}\n👍", "가".repeat(499)) }),
+        ),
+        (
+            "long",
+            json!({ "state": "answered", "value": format!("{}\n👍", "가".repeat(3999)) }),
+        ),
+        (
+            "choice",
+            json!({ "state": "answered", "other": format!("{}\n👍", "가".repeat(499)) }),
+        ),
+        (
+            "short",
+            json!({ "state": "answered", "value": "first\n\u{202e}last" }),
+        ),
+        (
+            "choice",
+            json!({ "state": "answered", "other": format!("first\n{}", fake_credential()) }),
+        ),
+    ] {
+        let invalid = with(answers.clone(), question, invalid);
+        let response = post(&setup, &setup.other.key, &card.answer(&invalid)).await;
+        assert_eq!(response.status, 400, "{question}: {response:?}");
+        assert!(
+            !card.call.is_finished(),
+            "a refused answer leaves the card open"
+        );
+    }
+    let body = card.answer(&answers);
+    let result = card.settle(&setup, &body).await;
+    assert_eq!(
+        result, body,
+        "the calling AI receives all original line breaks"
+    );
+    let (_, kept) = stored(&setup, &id).await;
+    let kept: Value = serde_json::from_str(kept.as_deref().expect("answers")).expect("JSON");
+    assert_eq!(kept, answers);
+    let record = resolved(&setup, &id).await;
+    assert_eq!(
+        record["summary"],
+        "Short: first 다음 👍\nLong: one Other question: yes last\nChoice: my own answer"
+    );
+}
+
+#[tokio::test]
 async fn a_mixed_answer_reaches_the_turn_and_only_a_summary_is_kept() {
     let setup = Setup::start().await;
     let card = Card::new(&setup, &form()).await;

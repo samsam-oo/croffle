@@ -74,6 +74,7 @@ export default {
   "chatAsking.field.color": "Pick a color: {question}",
   "chatAsking.field.end": "End",
   "chatAsking.field.length": "{length} of {max} characters",
+  "chatAsking.field.newline": "Enter for a new line",
   "chatAsking.field.notSet": "Not set",
   "chatAsking.field.notSetAt": "Not set, at {value}",
   "chatAsking.field.orLess": "{max} or less",

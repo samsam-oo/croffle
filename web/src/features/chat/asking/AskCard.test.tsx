@@ -170,19 +170,187 @@ describe("a quick reply", () => {
     expect(onSubmit).not.toHaveBeenCalled();
     expect(screen.getByText(/Write your answer/u)).toBeInTheDocument();
 
-    await user.type(
-      screen.getByRole("textbox", { name: "Your own answer" }),
-      "Green{Enter}",
-    );
+    const field = screen.getByRole("textbox", { name: "Your own answer" });
+    await user.type(field, " Green{Enter}다음{Shift>}{Enter}{/Shift}👍 ");
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(field).toHaveValue(" Green\n다음\n👍 ");
+    expect(screen.getByText("Enter for a new line")).toBeVisible();
+    await user.click(button("Send answer"));
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
       request_id: REQUEST_ID,
       status: "answered",
-      answers: { color: { state: "answered", other: "Green" } },
+      answers: { color: { state: "answered", other: " Green\n다음\n👍 " } },
     });
   });
 });
 
 describe("a form", () => {
+  it.each(["text", "textarea"] as const)(
+    "sends multiline %s unchanged only from the arrow, not Enter or Shift+Enter",
+    async (type) => {
+      const { onSubmit, user } = ask({
+        title: "Notes",
+        questions: [{ ...note, type }],
+      });
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Any note?",
+      });
+      await user.type(
+        field,
+        " first{Enter}다음{Shift>}{Enter}{/Shift}👍 {Enter}",
+      );
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(field).toHaveValue(" first\n다음\n👍 \n");
+      expect(screen.getByText("Enter for a new line")).toBeVisible();
+      await user.click(button("Send answer"));
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+        request_id: REQUEST_ID,
+        status: "answered",
+        answers: {
+          note: { state: "answered", value: " first\n다음\n👍 \n" },
+        },
+      });
+    },
+  );
+
+  it("blocks implicit submission from a single-line field in a mixed form", async () => {
+    const { onSubmit, user } = ask({
+      title: "Notes and place",
+      questions: [note, { id: "place", type: "location", title: "Where?" }],
+    });
+    await user.type(
+      screen.getByRole("textbox", { name: "Any note?" }),
+      "first{Enter}next",
+    );
+    const place = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Where?",
+    });
+    await user.type(place, "Seoul{Enter}");
+    const form = place.form;
+    if (form === null) throw new Error("The question has no form.");
+    fireEvent.submit(form);
+    expect(onSubmit).not.toHaveBeenCalled();
+    await user.click(button("Send answers"));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      request_id: REQUEST_ID,
+      status: "answered",
+      answers: {
+        note: { state: "answered", value: "first\nnext" },
+        place: { state: "answered", value: "Seoul" },
+      },
+    });
+  });
+
+  it.each(["text", "textarea", "other", "quick other"] as const)(
+    "keeps IME confirmation and virtual Enter native in a %s answer",
+    async (type) => {
+      const other = type === "other" || type === "quick other";
+      const { onSubmit, user } = ask({
+        title: "Notes",
+        ...(type === "quick other" ? { presentation: "quick_reply" } : {}),
+        questions: [
+          other ? { ...color, allow_other: true } : { ...note, type },
+        ],
+      });
+      if (other) await user.click(button("Something else"));
+      const field = screen.getByRole("textbox", {
+        name: other ? "Your own answer" : "Any note?",
+      });
+      fireEvent.compositionStart(field);
+      fireEvent.change(field, { target: { value: "한" } });
+      expect(
+        fireEvent.keyDown(field, {
+          key: "Enter",
+          code: "Enter",
+          isComposing: true,
+        }),
+      ).toBe(true);
+      fireEvent.compositionEnd(field, { data: "한" });
+      for (const key of [
+        { code: "Enter" },
+        { code: "Enter", keyCode: 229 },
+        { code: "", keyCode: 13 },
+        { code: "NumpadEnter" },
+      ]) {
+        expect(fireEvent.keyDown(field, { key: "Enter", ...key })).toBe(true);
+      }
+      fireEvent.change(field, { target: { value: " 한\n\n다음 👍\n" } });
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(field).toHaveValue(" 한\n\n다음 👍\n");
+      await user.click(button("Send answer"));
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+        request_id: REQUEST_ID,
+        status: "answered",
+        answers: other
+          ? { color: { state: "answered", other: " 한\n\n다음 👍\n" } }
+          : { note: { state: "answered", value: " 한\n\n다음 👍\n" } },
+      });
+    },
+  );
+
+  it("validates a multiline text limit without truncating the draft", async () => {
+    const { onSubmit, user } = ask({
+      title: "Notes",
+      questions: [{ ...note, validation: { min_length: 3, max_length: 3 } }],
+    });
+    const field = screen.getByRole("textbox", { name: "Any note?" });
+    fireEvent.change(field, { target: { value: "가\n👍나" } });
+    await user.click(button("Send answer"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(field).toHaveValue("가\n👍나");
+    expect(screen.getByText(/Enter at most 3/u)).toBeInTheDocument();
+    fireEvent.change(field, { target: { value: "가\n👍" } });
+    await user.click(button("Send answer"));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      request_id: REQUEST_ID,
+      status: "answered",
+      answers: { note: { state: "answered", value: "가\n👍" } },
+    });
+  });
+
+  it("grows a free answer and validates code points without losing its lines", async () => {
+    vi.spyOn(CSS, "supports").mockReturnValue(false);
+    const style = document.createElement("style");
+    style.textContent =
+      "textarea { line-height: 20px; padding-top: 8px; padding-bottom: 8px; }";
+    document.head.append(style);
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: Element) {
+        return this instanceof HTMLTextAreaElement
+          ? 16 + 20 * Math.max(this.rows, this.value.split("\n").length)
+          : 0;
+      },
+    );
+    try {
+      const { onSubmit, user } = ask({
+        title: "Paint",
+        questions: [{ ...color, allow_other: true }],
+      });
+      await user.click(button("Something else"));
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+        name: "Your own answer",
+      });
+      await user.type(field, "one{Enter}two{Shift>}{Enter}{/Shift}three");
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(field.rows).toBe(3);
+      const full = `${"👍".repeat(498)}\n가`;
+      fireEvent.change(field, { target: { value: `${full}나` } });
+      await user.click(button("Send answer"));
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(field).toHaveValue(`${full}나`);
+      expect(screen.getByText(/Enter at most 500/u)).toBeInTheDocument();
+      fireEvent.change(field, { target: { value: full } });
+      await user.click(button("Send answer"));
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+        request_id: REQUEST_ID,
+        status: "answered",
+        answers: { color: { state: "answered", other: full } },
+      });
+    } finally {
+      style.remove();
+    }
+  });
+
   it("sends no answer of a question that is hidden again", async () => {
     const { onSubmit, user } = ask({
       title: "Paint",
@@ -295,6 +463,33 @@ describe("a form", () => {
 });
 
 describe("a wizard", () => {
+  it("keeps multiline answers on Next and sends them only with the final arrow", async () => {
+    const { onSubmit, user } = ask({
+      title: "Paint",
+      presentation: "wizard",
+      questions: [note, color],
+    });
+    await user.type(
+      screen.getByRole("textbox", { name: "Any note?" }),
+      " first{Enter}다음{Shift>}{Enter}{/Shift}👍 ",
+    );
+    expect(screen.getByText("Question 1 of 2")).toBeVisible();
+    expect(onSubmit).not.toHaveBeenCalled();
+    await user.click(button("Next"));
+    expect(screen.getByText("Question 2 of 2")).toBeVisible();
+    await user.click(radio("Red"));
+    expect(onSubmit).not.toHaveBeenCalled();
+    await user.click(button("Send answers"));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      request_id: REQUEST_ID,
+      status: "answered",
+      answers: {
+        note: { state: "answered", value: " first\n다음\n👍 " },
+        color: { state: "answered", option: "red" },
+      },
+    });
+  });
+
   it("goes on only from a valid answer and keeps answers on the way back", async () => {
     const { onSubmit, user } = ask({
       title: "Paint",

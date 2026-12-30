@@ -1,4 +1,4 @@
-import { MessageCircleQuestionMark } from "lucide-react";
+import { ArrowUp, MessageCircleQuestionMark } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { useT, type PlainKey } from "../../../i18n";
@@ -145,6 +145,15 @@ export function AskCard({
   const current = wizard ? shown.slice(step, step + 1) : shown;
   const next = wizard ? shown[step + 1] : undefined;
   const previous = wizard ? shown[step - 1] : undefined;
+  const free = shown.some(({ id, type }) => {
+    const answer = draft.get(id);
+    return (
+      type === "text" ||
+      type === "textarea" ||
+      (answer?.state === "answered" && "other" in answer)
+    );
+  });
+  const arrow = free && next === undefined;
 
   const change = (id: string, answer: Answer | undefined) => {
     setDraft((before) => {
@@ -206,6 +215,9 @@ export function AskCard({
 
   const busy = phase !== "open";
   const only = prompt.questions.length === 1;
+  const sendLabel = only
+    ? t("chatAsking.card.send")
+    : t("chatAsking.card.sendAll");
   // A quick reply sends itself, except an answer in the user's own words.
   const sends = !quick || draft.size > 0;
   let status: ReactNode = <TimeLeft until={request.expires_at_ms} />;
@@ -257,7 +269,9 @@ export function AskCard({
         className="min-w-0"
         onSubmit={(event) => {
           event.preventDefault();
-          proceed();
+          // A single-line field in a mixed form must not send free answers.
+          // Wizard Next and forms without free answers keep their behavior.
+          if (!arrow) proceed();
         }}
       >
         <fieldset disabled={busy} className="flex min-w-0 flex-col gap-5">
@@ -331,13 +345,20 @@ export function AskCard({
                 </Button>
               )}
               {sends ? (
-                <Button type="submit">
-                  {next !== undefined
-                    ? t("chatAsking.card.next")
-                    : only
-                      ? t("chatAsking.card.send")
-                      : t("chatAsking.card.sendAll")}
-                </Button>
+                arrow ? (
+                  <Button
+                    size="icon"
+                    aria-label={sendLabel}
+                    className="rounded-lg"
+                    onClick={proceed}
+                  >
+                    <ArrowUp aria-hidden="true" className="size-4" />
+                  </Button>
+                ) : (
+                  <Button type="submit">
+                    {next !== undefined ? t("chatAsking.card.next") : sendLabel}
+                  </Button>
+                )
               ) : null}
             </div>
           </div>
