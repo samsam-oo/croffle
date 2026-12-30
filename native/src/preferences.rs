@@ -1,8 +1,8 @@
-//! How the engine's page looks on this device: its theme, Compact Mode, and
-//! the width of the bot list. The webview is private and forgets its own
-//! storage when the app ends; Android's keeps it, but may write a change down
-//! only a minute later. So the shell keeps these three values, and nothing
-//! else, for each engine origin.
+//! How the engine's page looks on this device: its theme, Compact Mode, the
+//! width of the bot list, and its language. The webview is private and forgets
+//! its own storage when the app ends; Android's keeps it, but may write a
+//! change down only a minute later. So the shell keeps these four values, and
+//! nothing else, for each engine origin.
 //!
 //! They are in one JSON file in the app's configuration directory, an object
 //! with the origins as its keys. The page never names an origin: it gets and
@@ -24,11 +24,13 @@ use crate::{EngineCaller, INVALID, UNAVAILABLE, config_dir, file, surroundings};
 /// The permissions of the engine page for the commands here.
 pub(crate) const PERMISSIONS: [&str; 2] = ["allow-load-preferences", "allow-save-preferences"];
 
-/// Marks the page as shown in an app that has the commands here, keeps System,
-/// and shows a page the chosen theme as the system's; see [`surroundings`].
+/// Marks the page as shown in an app that has the commands here, keeps System
+/// and the language, and shows a page the chosen theme as the system's; see
+/// [`surroundings`].
 /// The class shows it from the start, also to pages from before that.
 pub(crate) const MARKER: &str = r"document.documentElement.dataset.crofflePreferences = 'true';
 document.documentElement.dataset.croffleSystemTheme = 'true';
+document.documentElement.dataset.croffleLanguage = 'true';
 if (matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.add('dark');";
 
@@ -57,7 +59,17 @@ impl Theme {
     }
 }
 
-/// Every field is required, and no other is accepted.
+/// The language that the page shows its texts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Language {
+    /// The one that the webview names as the user's.
+    System,
+    En,
+    Ko,
+}
+
+/// Every field but the language is required, and no other is accepted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Preferences {
@@ -68,6 +80,10 @@ pub(crate) struct Preferences {
     /// The width of the bot list in CSS pixels; `None` for its default.
     #[serde(deserialize_with = "roster")]
     roster: Option<u32>,
+    /// `None`, and then not in the file either, until one is chosen: a page or
+    /// an app from before it knows only the other three.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<Language>,
 }
 
 /// What the page gets.
@@ -217,6 +233,7 @@ mod tests {
         theme: Theme::Dark,
         compact: Some(false),
         roster: Some(320),
+        language: None,
     };
 
     fn loaded(dir: &Path, origin: &str) -> Option<Preferences> {
@@ -313,7 +330,27 @@ mod tests {
     }
 
     #[test]
-    fn only_the_three_known_values_are_accepted() {
+    fn a_language_is_kept_and_may_be_missing() {
+        let root = tempfile::tempdir().expect("directory");
+        let dir = root.path();
+        let korean = Preferences {
+            language: Some(Language::Ko),
+            ..CHOSEN
+        };
+        save(dir, HERE, korean).expect("save");
+        assert_eq!(
+            answer(loaded(dir, HERE), Some(2)),
+            json!({"theme": "dark", "compact": false, "roster": 320, "language": "ko", "saved": true})
+        );
+        // An app from before it reads the file as long as none is chosen.
+        assert_eq!(
+            serde_json::to_value(CHOSEN).expect("value"),
+            json!({"theme": "dark", "compact": false, "roster": 320})
+        );
+    }
+
+    #[test]
+    fn only_the_known_values_are_accepted() {
         let parsed = |value: Value| serde_json::from_value::<Preferences>(value).ok();
         assert_eq!(
             parsed(json!({"theme": "dark", "compact": false, "roster": 320})),
@@ -338,6 +375,7 @@ mod tests {
             json!({"theme": "dark", "compact": true, "roster": "320"}),
             json!({"theme": "dark", "compact": true, "roster": MAX_ROSTER + 1}),
             json!({"theme": "dark", "compact": true, "roster": null, "origin": HERE}),
+            json!({"theme": "dark", "compact": true, "roster": null, "language": "fr"}),
         ] {
             assert_eq!(parsed(refused.clone()), None, "{refused}");
         }

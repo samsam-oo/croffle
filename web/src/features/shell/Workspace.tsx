@@ -73,6 +73,7 @@ import { BROWSER, openTo, SCREEN } from "../screen/scopes";
 import { ScreenPanel } from "../screen/ScreenPanel";
 import { ARCHIVE_ID, ClosedChats } from "../settings/ArchivePage";
 import { canAdminister, settingsPageTitle } from "../settings/SettingsDialog";
+import { useT } from "../../i18n";
 import { inIosApp } from "../../ios";
 import { inMacApp } from "../../nativeNotifications";
 import { canChangeServer } from "../../server";
@@ -1160,11 +1161,14 @@ export function Workspace({
   if (keptId !== paneId) setKeptId(paneId);
   const chatKept = paneId !== null && paneId === roomId;
   // The chat behind a list or overlay stays mounted but doesn't name the tab.
+  const t = useT();
   const overlayTitle = useMemo(() => {
     if (profileBot !== null) return `Profile · ${profileBot.name}`;
     if (detailsOpen) return "Chat details";
-    return settings === null ? null : settingsPageTitle(settings, bots, admin);
-  }, [admin, profileBot, settings, bots, detailsOpen]);
+    return settings === null
+      ? null
+      : settingsPageTitle(settings, bots, admin, t);
+  }, [admin, profileBot, settings, bots, detailsOpen, t]);
   const pageTitle =
     overlayTitle ??
     (!chatVisible

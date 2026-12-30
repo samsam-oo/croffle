@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { memo, useId, useSyncExternalStore } from "react";
 
+import { useLocale } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { useClientUpdate } from "../shell/clientUpdate";
 import type { Unsent } from "../shell/unsent";
@@ -25,6 +26,7 @@ export const UpdateNotice = memo(function UpdateNotice({
   /** A message waits for the engine to confirm it, or failed. */
   readonly sending: boolean;
 }) {
+  useLocale();
   const { available, dismiss } = useClientUpdate(online);
   const drafted = useSyncExternalStore(unsent.subscribe, unsent.any);
   const lossId = useId();

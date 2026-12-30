@@ -11,6 +11,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { useLocale } from "../../i18n";
 import { Badge, Button, cn } from "../../ui";
 import { BotAvatar } from "../bots/BotAvatar";
 import { bubble } from "../chat/bubble";
@@ -347,6 +348,7 @@ const Post = memo(function Post({
   readonly linked: boolean;
   readonly onSendMount: (entry: HTMLLIElement | null) => void;
 }) {
+  useLocale();
   const { members, status, direct } = local.room;
   const [message] = posts;
   const oneToOne = direct && chatParticipants(local).length === 1;

@@ -21,6 +21,7 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 
+import { t } from "../i18n";
 import { Button } from "./button";
 import { cn } from "./cn";
 import {
@@ -175,12 +176,6 @@ const TITLE_SCROLL = 32 + FOCUS_ROOM;
 /** What a jump focuses; a link to the setting itself is not its control. */
 const FOCUSABLE =
   'button:not(:disabled), [href]:not([data-settings-link]), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
-/**
- * Shown for a section's page that was removed while chosen, instead of
- * another page of the section.
- */
-const UNAVAILABLE = "This page is no longer available.";
-const LOADING = "Loading…";
 const INITIAL_PAGES = 6;
 
 /** Every rail button; each adds its gap, text size, and padding. */
@@ -511,7 +506,7 @@ function RailPages({
           max-md:px-3
         "
       >
-        {subpages.loading === true ? LOADING : subpages.empty}
+        {subpages.loading === true ? t("common.loading") : subpages.empty}
       </li>
     );
   }
@@ -585,7 +580,7 @@ function RailPages({
                 expanded ? "-rotate-90" : "rotate-90",
               )}
             />
-            {expanded ? "Show less" : "Show more"}
+            {expanded ? t("settings.showLess") : t("settings.showMore")}
           </button>
         </li>
       ) : null}
@@ -776,7 +771,7 @@ export function SettingsShell({
           }}
         >
           <DialogDescription id={descriptionId} className="sr-only">
-            Choose a section or search for a setting.
+            {t("settings.hint")}
           </DialogDescription>
           {standalone ? body : slot}
         </SettingsDialogContent>
@@ -1360,16 +1355,14 @@ function SettingsBody({
     results === null
       ? ""
       : results.length === 0
-        ? "No results"
-        : results.length === 1
-          ? "1 result"
-          : `${String(results.length)} results`;
+        ? t("settings.search.empty")
+        : t("settings.search.count", { count: results.length });
 
   return (
     <div
       ref={inline ? panelRef : undefined}
       role={inline ? "region" : undefined}
-      aria-label={inline ? "Settings" : undefined}
+      aria-label={inline ? t("settings.title") : undefined}
       data-slot="settings-body"
       data-settings-start={inline ? (detailOpen ? "page" : "list") : start}
       tabIndex={-1}
@@ -1451,7 +1444,9 @@ function SettingsBody({
               max-lg:tab-header
             "
           >
-            <h2 className="text-2xl font-semibold tracking-tight">Settings</h2>
+            <h2 className="text-2xl font-semibold tracking-tight">
+              {t("settings.title")}
+            </h2>
           </div>
         ) : (
           <div
@@ -1466,7 +1461,7 @@ function SettingsBody({
                 md:text-lg
               "
             >
-              Settings
+              {t("settings.title")}
             </DialogTitle>
           </div>
         )}
@@ -1486,11 +1481,11 @@ function SettingsBody({
             <Input
               ref={searchRef}
               type="search"
-              aria-label="Search settings"
+              aria-label={t("settings.search.label")}
               data-settings-search=""
               aria-keyshortcuts={shortcutAria("searchSettings")}
               aria-describedby={searchHintId}
-              placeholder="Search"
+              placeholder={t("settings.search")}
               autoComplete="off"
               spellCheck={false}
               enterKeyHint="search"
@@ -1559,7 +1554,10 @@ function SettingsBody({
           )}
         >
           {results === null ? (
-            <nav aria-label="Settings sections" className="flex flex-col gap-4">
+            <nav
+              aria-label={t("settings.sections")}
+              className="flex flex-col gap-4"
+            >
               {listHeader}
               {groupsOf(sections).map(([group, members]) => (
                 <RailGroup
@@ -1620,11 +1618,11 @@ function SettingsBody({
                 text-muted-foreground
               "
             >
-              No settings match “{trimmed}”.
+              {t("settings.search.noMatch", { query: trimmed })}
             </p>
           ) : (
             <ul
-              aria-label="Search results"
+              aria-label={t("settings.search.results")}
               className="
                 flex flex-col gap-0.5
                 max-md:rounded-xl max-md:bg-sidebar-raised max-md:p-1
@@ -1677,7 +1675,7 @@ function SettingsBody({
           <Button
             variant="ghost"
             size={inline ? "icon" : "sm"}
-            aria-label="Back to settings"
+            aria-label={t("settings.back")}
             onClick={() => {
               back(false);
             }}
@@ -1690,7 +1688,7 @@ function SettingsBody({
             )}
           >
             <ChevronLeftIcon aria-hidden="true" className="size-5" />
-            {inline ? null : "Settings"}
+            {inline ? null : t("settings.title")}
           </Button>
           <span
             aria-hidden="true"
@@ -1727,10 +1725,10 @@ function SettingsBody({
               ) : shownSubpage === undefined ? (
                 <p className="py-10 text-center text-sm text-muted-foreground">
                   {shown.subpages.loading === true
-                    ? LOADING
+                    ? t("common.loading")
                     : shown.subpages.entries.length === 0
                       ? shown.subpages.empty
-                      : UNAVAILABLE}
+                      : t("settings.unavailable")}
                 </p>
               ) : (
                 children(shown.id, shownSubpage.id)
@@ -1748,7 +1746,7 @@ function SettingsBody({
           "
         >
           <DialogClose ref={closeRef} asChild>
-            <Button variant="ghost" size="icon" aria-label="Close">
+            <Button variant="ghost" size="icon" aria-label={t("common.close")}>
               <XIcon aria-hidden="true" className="size-4" />
             </Button>
           </DialogClose>

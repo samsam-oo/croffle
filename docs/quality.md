@@ -775,6 +775,10 @@ explicit delegation (owner-delegated, 2026-12-19):
   window, rail, and row sizes are named utilities in `tokens.css`
   (`settings-window`, `settings-rail`, `settings-rail-compact`,
   `settings-row`); no generic scale was relaxed.
+- **Languages** (proposed [ADR 0350](adr/0350-app-languages.md)):
+  `croffle/i18n` refuses texts that would stay in the old language after a
+  change. New texts go into `web/src/i18n` in English and Korean; its
+  [README](../web/src/i18n/README.md) has the Korean style and terms.
 
 Enforcement details and what is still unverified are listed in
 [ADR 0013](adr/0013-design-system.md#m1-implementation-status).

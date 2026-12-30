@@ -1,5 +1,6 @@
 /**
- * The theme, Compact Mode, and the bot list's width chosen on this device.
+ * The theme, Compact Mode, the bot list's width, and the language chosen on
+ * this device.
  * The current apps keep them in a file of their own and mark the page before
  * any script runs (native/): on Apple's systems, Windows and Linux their
  * webview forgets its own storage when the app ends, and on Android it may
@@ -12,6 +13,9 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { inWindowsApp } from "./windows";
 
+/** `system` follows the browser. */
+export type Language = "system" | "en" | "ko";
+
 export interface Preferences {
   /** `system` until the user chooses. */
   readonly theme: "light" | "dark" | "system";
@@ -19,6 +23,8 @@ export interface Preferences {
   readonly compact: boolean | null;
   /** The bot list's width in CSS px, or null for its default. */
   readonly roster: number | null;
+  /** Absent until the user chooses, and in an app from before it. */
+  readonly language?: Language;
 }
 
 /** What the user can choose; there is no way back to an open `compact`. */
@@ -26,6 +32,8 @@ export interface PreferenceChange {
   readonly theme?: Preferences["theme"];
   readonly compact?: boolean;
   readonly roster?: number | null;
+  /** Through `saveLanguage` only. */
+  readonly language?: Language;
 }
 
 const UNCHOSEN: Preferences = { theme: "system", compact: null, roster: null };
@@ -35,6 +43,7 @@ const THEME_ENTRY = "croffle.theme";
 const COMPACT_ENTRY = "croffle.compact-chats";
 /** A JSON object with a positive integer `roster`. */
 const WIDTHS_ENTRY = "croffle.pane-widths";
+const LANGUAGE_ENTRY = "croffle.language";
 
 /** The answer of the app that this page understands; see `read`. */
 const FORMAT = 2;
@@ -64,6 +73,43 @@ function keepsSystem(): boolean {
     inWindowsApp() ||
     document.documentElement.dataset["croffleSystemTheme"] === "true"
   );
+}
+
+/** An app from before the language refuses a change that names one. */
+function keepsLanguage(): boolean {
+  return (
+    keepsPreferences() &&
+    document.documentElement.dataset["croffleLanguage"] === "true"
+  );
+}
+
+export function isLanguage(value: unknown): value is Language {
+  return value === "system" || value === "en" || value === "ko";
+}
+
+/** What the app keeps comes before localStorage, which has every choice. */
+export function loadLanguage(): Language {
+  if (current.language !== undefined) return current.language;
+  try {
+    const language = localStorage.getItem(LANGUAGE_ENTRY);
+    if (isLanguage(language)) return language;
+  } catch {
+    // Storage denied: as without a choice.
+  }
+  return "system";
+}
+
+/**
+ * An app from before the language leaves it to its webview, which may forget
+ * it when the app ends.
+ */
+export function saveLanguage(language: Language): void {
+  try {
+    localStorage.setItem(LANGUAGE_ENTRY, language);
+  } catch {
+    // Storage denied or full: nothing is kept.
+  }
+  if (keepsLanguage()) changePreferences({ language });
 }
 
 export function currentPreferences(): Preferences {
@@ -137,13 +183,22 @@ function saveWebPreferences({
 async function read(): Promise<{ held: Preferences; saved: boolean }> {
   const answer = await invoke<unknown>("load_preferences", { format: FORMAT });
   if (typeof answer === "object" && answer !== null) {
-    const { theme, compact, roster, saved } = answer as Record<string, unknown>;
+    const { theme, compact, roster, language, saved } = answer as Record<
+      string,
+      unknown
+    >;
     if (
       isTheme(theme) &&
       (compact === null || typeof compact === "boolean") &&
       (roster === null || isWidth(roster))
     ) {
-      return { held: { theme, compact, roster }, saved: saved !== false };
+      const held = {
+        theme,
+        compact,
+        roster,
+        ...(isLanguage(language) && { language }),
+      };
+      return { held, saved: saved !== false };
     }
   }
   throw new Error("The app returned unreadable preferences.");

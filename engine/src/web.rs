@@ -121,6 +121,7 @@ const MAX_PAGE_BOTS: usize = 64;
 /// a search in Settings opens. Those of a bot are views of its page instead.
 const SEARCH_ITEMS: &[(&str, &str)] = &[
     ("general", "theme"),
+    ("general", "language"),
     ("general", "reports"),
     ("general", "reply-finished"),
     ("general", "helper-model"),
@@ -979,6 +980,7 @@ mod tests {
             "bot-settings/2/connected-apps".to_owned(),
             "bot-settings/9007199254740991/app-inbox".to_owned(),
             "general/items/theme".to_owned(),
+            "general/items/language".to_owned(),
             "general/items/reports".to_owned(),
             "general/items/reply-finished".to_owned(),
             "general/items/helper-model".to_owned(),

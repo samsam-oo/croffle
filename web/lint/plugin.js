@@ -12,9 +12,11 @@
  *   pointer-coarse:min-h-11 and no smaller height.
  * - croffle/settings-structure: Settings screens use the Settings* ui
  *   primitives in their hierarchy (see settings-structure.js).
+ * - croffle/i18n and croffle/untranslated: see i18n.js.
  */
 
 import { ICON_SIZES, TOUCH_STEP } from "./design-policy.js";
+import { i18n, untranslated } from "./i18n.js";
 import { settingsStructure } from "./settings-structure.js";
 
 /** @import { Rule, SourceCode } from "eslint" */
@@ -473,6 +475,8 @@ const interactiveMinHeight = {
 const plugin = {
   meta: { name: "croffle" },
   rules: {
+    i18n,
+    untranslated,
     "icon-size": iconSize,
     "interactive-min-height": interactiveMinHeight,
     "no-inline-style": noInlineStyle,

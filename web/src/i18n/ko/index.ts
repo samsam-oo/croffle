@@ -1,0 +1,53 @@
+import type { Catalog } from "../messages";
+import ai from "./ai";
+import bots from "./bots";
+import browser from "./browser";
+import channels from "./channels";
+import chat from "./chat";
+import common from "./common";
+import composer from "./composer";
+import connection from "./connection";
+import inbox from "./inbox";
+import integrations from "./integrations";
+import menu from "./menu";
+import nodes from "./nodes";
+import notifications from "./notifications";
+import pairing from "./pairing";
+import people from "./people";
+import profile from "./profile";
+import roster from "./roster";
+import schedules from "./schedules";
+import screen from "./screen";
+import settings from "./settings";
+import shortcuts from "./shortcuts";
+import skills from "./skills";
+import usage from "./usage";
+import vault from "./vault";
+
+/** Loaded only for Korean; see ../locale.ts. */
+export const ko = {
+  ...ai,
+  ...bots,
+  ...browser,
+  ...channels,
+  ...chat,
+  ...common,
+  ...composer,
+  ...connection,
+  ...inbox,
+  ...integrations,
+  ...menu,
+  ...nodes,
+  ...notifications,
+  ...pairing,
+  ...people,
+  ...profile,
+  ...roster,
+  ...schedules,
+  ...screen,
+  ...settings,
+  ...shortcuts,
+  ...skills,
+  ...usage,
+  ...vault,
+} satisfies Catalog;

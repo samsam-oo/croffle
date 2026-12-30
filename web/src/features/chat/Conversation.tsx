@@ -40,6 +40,7 @@ import {
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { SecretRequest } from "../vault/SecretRequest";
+import { useLocale } from "../../i18n";
 import { Button, cn, useParked } from "../../ui";
 import { actorName } from "./actors";
 import { settleArchive } from "./archive";
@@ -545,6 +546,7 @@ const Entry = memo(function Entry({
   linked,
   onQuickActions,
 }: EntryProps) {
+  useLocale();
   // What its leading mentions are read with; text to or from an import and a
   // bot's own words in a direct chat have none.
   const readers =
@@ -907,6 +909,7 @@ const Entries = memo(function Entries({
   /** Stands for `arrivals` among the messages that wait for their events. */
   readonly lastSent: bigint;
 }) {
+  useLocale();
   return rows.map(({ key, day, ...row }) => {
     const { item, pending } = row;
     return (

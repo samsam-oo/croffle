@@ -8,6 +8,7 @@ import {
   takePairingFragment,
 } from "./features/connection";
 import { prepareTheme } from "./features/theme/theme";
+import { prepareLocale } from "./i18n";
 import { closeKeyboardByTouch } from "./ios";
 import { trackTouchFocus } from "./touchFocus";
 import { showVisibleArea } from "./viewport";
@@ -71,4 +72,4 @@ async function start(): Promise<void> {
 
 // Wait only here, after taking the fragments. Boot handles a failure to
 // start just like a failure to download this module.
-export const started = prepareTheme().then(start);
+export const started = prepareTheme().then(prepareLocale).then(start);

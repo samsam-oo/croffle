@@ -25,6 +25,7 @@ import {
 } from "react";
 
 import { inDesktopApp, subscribeShowNode, useNodeState } from "../../desktop";
+import { useT, type PlainKey, type t as Translate } from "../../i18n";
 import { canChangeServer } from "../../server";
 import {
   Badge,
@@ -43,7 +44,6 @@ import {
   useHeld,
   usePhoneLayout,
   useWorkspaceShortcut,
-  type SettingsShellItem,
   type SettingsShellPlace,
   type SettingsShellSection,
 } from "../../ui";
@@ -120,7 +120,19 @@ import type { Telemetry } from "./useTelemetry";
 
 const GENERAL = "general";
 const BOT_SETTINGS = "bot-settings";
-const ADMINISTRATION = "Administration";
+const ADMINISTRATION = "settings.group.administration";
+
+/** A setting that the search finds; its title is the key of the text. */
+interface PageItem {
+  readonly id: string;
+  readonly title: PlainKey;
+  /** In any language: all of them are searched. */
+  readonly keywords?: string;
+}
+
+function namedItems(items: readonly PageItem[], t: typeof Translate) {
+  return items.map((item) => ({ ...item, title: t(item.title) }));
+}
 
 /**
  * Every Settings page, in rail order. The rail, the search, and the mobile
@@ -133,39 +145,44 @@ const ADMINISTRATION = "Administration";
  */
 const PAGES: readonly {
   id: string;
-  title: string;
-  group: string;
+  title: PlainKey;
+  group: PlainKey | null;
   icon: LucideIcon;
   status?: ReactNode;
-  items: readonly { id: string; title: string; keywords?: string }[];
+  items: readonly PageItem[];
 }[] = [
   {
     id: GENERAL,
-    title: "General",
-    group: "",
+    title: "settings.page.general",
+    group: null,
     icon: Settings,
     items: [
       {
         id: "theme",
-        title: "Theme",
+        title: "settings.theme",
         keywords:
           "light dark system automatic mode color colour night appearance look",
       },
       {
+        id: "language",
+        title: "settings.language",
+        keywords: "language locale translation english korean 언어 한국어 영어",
+      },
+      {
         id: "reports",
-        title: "Usage and crash reports",
+        title: "settings.item.reports",
         keywords:
           "privacy telemetry analytics diagnostics statistics crash usage",
       },
       {
         id: "reply-finished",
-        title: "Notify this device",
+        title: "settings.item.notify",
         keywords:
           "push notifications notify alert phone iphone ios mac macos windows taskbar badge browser tab permission reply replies finished done question ask answer needed approval approve request review gateway inbox important activity scheduled mentions",
       },
       {
         id: HELPER_ID,
-        title: "Helper model",
+        title: "settings.item.helperModel",
         keywords:
           "ai account automatic luna name chats titles naming organize folders background",
       },
@@ -173,13 +190,13 @@ const PAGES: readonly {
   },
   {
     id: "ai-accounts",
-    title: "AI Accounts",
-    group: "",
+    title: "settings.page.aiAccounts",
+    group: null,
     icon: KeyRound,
     items: [
       {
         id: "accounts",
-        title: "AI accounts",
+        title: "settings.item.aiAccounts",
         keywords:
           "sign in login add rename remove check claude codex chatgpt cli",
       },
@@ -187,74 +204,74 @@ const PAGES: readonly {
   },
   {
     id: "integrations",
-    title: "Integrations",
-    group: "",
+    title: "settings.page.integrations",
+    group: null,
     icon: Blocks,
     items: [
       {
         id: MCP_TARGET,
-        title: "MCP servers",
+        title: "settings.item.mcp",
         keywords:
           "mcp model context protocol remote local node computer figma stdio command arguments npx uvx tools server endpoint url streamable http add edit rename assign bots access remove oauth sign in login token client id scope connect reconnect disconnect",
       },
       {
         id: INTEGRATIONS_TARGET,
-        title: "Apps",
+        title: "settings.item.apps",
         keywords:
           "composio gmail google calendar github slack notion connected accounts label bots access connect reconnect disconnect revoke",
       },
       {
         id: "app-provider",
-        title: "App provider",
+        title: "settings.item.appProvider",
         keywords: "composio api key project provider profile setup",
       },
     ],
   },
   {
     id: "vault",
-    title: "Vault",
-    group: "",
+    title: "settings.page.vault",
+    group: null,
     icon: Vault,
     items: [
       {
         id: "vault-items",
-        title: "Items",
+        title: "settings.item.vaultItems",
         keywords:
           "vault secret password login file otp ssh api key autofill temporary access item type custom fields",
       },
       {
         id: "vault-security",
-        title: "Security",
+        title: "settings.item.vaultSecurity",
         keywords:
           "vault emergency lock unlock rotate key protected browser sessions",
       },
       {
         id: "vault-providers",
-        title: "Providers",
+        title: "settings.item.vaultProviders",
         keywords:
           "vault 1password dashlane dcli bitwarden keychain hashicorp references",
       },
       {
         id: "vault-trusted-sites",
-        title: "Trusted sites",
+        title: "settings.item.vaultTrustedSites",
         keywords: "vault trust other site login consent without asking",
       },
       {
         id: "vault-activity",
-        title: "Activity",
+        title: "settings.item.vaultActivity",
         keywords: "vault usage log history",
       },
     ],
   },
   {
     id: SCHEDULES_ID,
-    title: "Schedules",
-    group: "",
+    title: "settings.page.schedules",
+    group: null,
     icon: CalendarClock,
     items: [
       {
         id: SCHEDULES_ID,
-        title: "Schedules",
+        title: "settings.page.schedules",
         keywords:
           "automation routine reminder prompt cron repeat time daily weekly pause resume run now new chat",
       },
@@ -262,28 +279,28 @@ const PAGES: readonly {
   },
   {
     id: BOT_SETTINGS,
-    title: "Bots",
-    group: "Bots",
+    title: "settings.group.bots",
+    group: "settings.group.bots",
     icon: BotIcon,
     items: [],
   },
   {
     id: SERVER_ID,
-    title: "Server",
-    group: "Connections",
+    title: "settings.page.server",
+    group: "settings.group.connections",
     icon: Cable,
     items: [
       {
         id: SERVER_ID,
-        title: "Current server",
+        title: "settings.item.server",
         keywords: "change switch engine address url origin host connect",
       },
     ],
   },
   {
     id: NODES_ID,
-    title: "Nodes",
-    group: "Connections",
+    title: "settings.page.nodes",
+    group: "settings.group.connections",
     icon: Monitor,
     get status(): ReactNode {
       return inDesktopApp() ? <LocalNodeStatus /> : null;
@@ -291,7 +308,7 @@ const PAGES: readonly {
     items: [
       {
         id: NODES_ID,
-        title: "Nodes",
+        title: "settings.page.nodes",
         keywords:
           "add pair computer approve approval pending grant scopes shell files screen browser bots access withdraw revoke offline status name rename this set up start stop share folder device linked",
       },
@@ -299,13 +316,13 @@ const PAGES: readonly {
   },
   {
     id: "devices",
-    title: "Devices",
-    group: "Connections",
+    title: "settings.page.devices",
+    group: "settings.group.connections",
     icon: MonitorSmartphone,
     items: [
       {
         id: "devices",
-        title: "Paired devices",
+        title: "settings.item.devices",
         keywords:
           "pair another device qr code link add pairing phone browser node computer name rename revoke",
       },
@@ -313,13 +330,13 @@ const PAGES: readonly {
   },
   {
     id: CHANNELS_ID,
-    title: "Channels",
-    group: "Connections",
+    title: "settings.page.channels",
+    group: "settings.group.connections",
     icon: MessagesSquare,
     items: [
       {
         id: CHANNELS_ID,
-        title: "Channels",
+        title: "settings.page.channels",
         keywords:
           "discord slack bot token server room webhook hook incoming outgoing github signing secret mention keyword trigger thread reply direct message dm allow users roles typing reaction messenger answering bot memory profile context read platform history older messages",
       },
@@ -327,13 +344,13 @@ const PAGES: readonly {
   },
   {
     id: MEMBERS_ID,
-    title: "Members",
+    title: "settings.page.members",
     group: ADMINISTRATION,
     icon: Users,
     items: [
       {
         id: MEMBERS_ID,
-        title: "Members",
+        title: "settings.page.members",
         keywords:
           "local accounts users invite invitation link access roles admin suspend restore transfer ownership",
       },
@@ -341,13 +358,13 @@ const PAGES: readonly {
   },
   {
     id: FEDERATION_ID,
-    title: "Federation",
+    title: "settings.page.federation",
     group: ADMINISTRATION,
     icon: Globe,
     items: [
       {
         id: FEDERATION_ID,
-        title: "Federation",
+        title: "settings.page.federation",
         keywords:
           "public domain address server enable disable allow allowed block blocked domains policy remote friends",
       },
@@ -355,13 +372,13 @@ const PAGES: readonly {
   },
   {
     id: ARCHIVE_ID,
-    title: "Archived chats",
-    group: "Other",
+    title: "settings.page.archived",
+    group: "settings.group.other",
     icon: Archive,
     items: [
       {
         id: ARCHIVE_ID,
-        title: "Archived chats",
+        title: "settings.page.archived",
         keywords:
           "archive restore unarchive hidden closed close group chats folders shared rooms view history",
       },
@@ -382,51 +399,51 @@ function settingsPages() {
  * Their addresses are those of BOT_PANELS, which also has the app inbox: that
  * is not always on the page, so a search does not offer it.
  */
-const BOT_ITEMS: readonly SettingsShellItem[] = [
+const BOT_ITEMS: readonly PageItem[] = [
   {
     id: MODEL_ORDER_ID,
-    title: "Model order",
+    title: "settings.item.modelOrder",
     keywords:
       "ai provider engine default model version auto custom account fallback priority order claude codex chatgpt connect effort reasoning thinking fast mode speed",
   },
   {
     id: APPROVALS_ID,
-    title: "Approvals",
+    title: "settings.item.approvals",
     keywords:
       "approval mode auto manual ask confirm risky commands files mcp tools setup servers add connect computer use browser web search read pages channel messages soul skills schedules bot handoffs delegate",
   },
   {
     id: PERMISSIONS_ID,
-    title: "Permissions",
+    title: "settings.item.permissions",
     keywords:
       "permission manage croffle allow access app settings chats bots admin control",
   },
   {
     id: DELETE_BOT_ID,
-    title: "Delete bot",
+    title: "settings.item.deleteBot",
     keywords: "remove bot private chats",
   },
   {
     id: CHANNEL_PERMISSIONS_ID,
-    title: "Channel permissions",
+    title: "settings.item.channelPermissions",
     keywords:
       "discord slack connection server workspace allow deny access send react read history messages upload files attachments edit delete pin threads api scopes",
   },
   {
     id: ASKING_ID,
-    title: "Asking",
+    title: "settings.item.asking",
     keywords:
       "asking mode questions how often frequency autonomous balanced collaborative clarify forget remembered answers",
   },
   {
     id: LEARNING_ID,
-    title: "Automatic learning",
+    title: "settings.item.learning",
     keywords:
       "learn memory memories remember facts dream hour time zone timezone local utc nightly ideas automation schedule cron skill skills draft review tool steps turn on new background",
   },
   {
     id: CONNECTED_APPS_ID,
-    title: "Connected apps",
+    title: "settings.item.connectedApps",
     keywords:
       "mcp url oauth external agents claude chatgpt permissions chat ask full access memory knowledge documents search inbox tasks disconnect",
   },
@@ -527,6 +544,7 @@ export function settingsPageTitle(
   route: string,
   bots: readonly Bot[],
   admin: boolean,
+  t: typeof Translate,
 ): string {
   const place = parsePlace(route);
   if (
@@ -534,12 +552,15 @@ export function settingsPageTitle(
     (!admin &&
       (place.section === MEMBERS_ID || place.section === FEDERATION_ID))
   )
-    return "Settings";
+    return t("settings.title");
+  const page = settingsPages().find(({ id }) => id === place.section);
   const title =
     place.subpage === null
-      ? settingsPages().find(({ id }) => id === place.section)?.title
+      ? page && t(page.title)
       : botLabels(bots).get(place.subpage);
-  return title === undefined ? "Settings" : `${title} — Settings`;
+  return title === undefined
+    ? t("settings.title")
+    : t("settings.titleOf", { page: title });
 }
 
 /** The `settings` route of `place`, which `parsePlace` reads back. */
@@ -663,6 +684,7 @@ export function SettingsDialog({
   /** Whether the engine is reachable, so an archived chat can be restored. */
   readonly online: boolean;
 }) {
+  const t = useT();
   const mobile = useContext(MobileNavigation);
   const renderPane = useContext(SettingsPane);
   const route = useRouteParam("settings");
@@ -833,6 +855,12 @@ export function SettingsDialog({
           (page) =>
             page.group !== ADMINISTRATION || admin || page.id === checking,
         )
+        .map((page) => ({
+          ...page,
+          title: t(page.title),
+          group: page.group === null ? "" : t(page.group),
+          items: namedItems(page.items, t),
+        }))
         .map((page) =>
           page.id === "devices" && count > 0
             ? { ...page, count }
@@ -841,10 +869,11 @@ export function SettingsDialog({
               : page.id === BOT_SETTINGS
                 ? {
                     ...page,
-                    items: botEntries.length === 0 ? [] : BOT_ITEMS,
+                    items:
+                      botEntries.length === 0 ? [] : namedItems(BOT_ITEMS, t),
                     subpages: {
-                      label: "Bots",
-                      empty: "No bots yet.",
+                      label: t("settings.group.bots"),
+                      empty: t("settings.noBots"),
                       preferredId: botId,
                       loading,
                       entries: botEntries,
@@ -852,7 +881,7 @@ export function SettingsDialog({
                   }
                 : page,
         ),
-    [admin, botEntries, botId, checking, count, loading, nodeCount],
+    [admin, botEntries, botId, checking, count, loading, nodeCount, t],
   );
 
   const pageFor = (id: string, subpageId?: number) => {
@@ -875,7 +904,7 @@ export function SettingsDialog({
         );
         if (id === "ai-accounts") return ai;
         return (
-          <SettingsPage title="General">
+          <SettingsPage title={t("settings.page.general")}>
             <AppearancePage theme={theme} onChooseTheme={onChooseTheme} />
             <PrivacyPage telemetry={telemetry} />
             <NotificationsPage
@@ -973,7 +1002,10 @@ export function SettingsDialog({
         }
         if (people === null) {
           return (
-            <SettingsPage title="Settings" description="Checking access…">
+            <SettingsPage
+              title={t("settings.title")}
+              description={t("settings.checkingAccess")}
+            >
               {peopleNotice}
             </SettingsPage>
           );
@@ -1012,7 +1044,7 @@ export function SettingsDialog({
         );
       case "integrations":
         return (
-          <SettingsPage title="Integrations" inOrder>
+          <SettingsPage title={t("settings.page.integrations")} inOrder>
             <McpPage
               engineKey={engineKey}
               nodes={nodesEngine.nodes}
@@ -1066,7 +1098,7 @@ export function SettingsDialog({
       {mobile ? (
         <NavigationButton
           icon={Settings}
-          label="Settings"
+          label={t("settings.title")}
           current={open}
           aria-keyshortcuts={shortcutAria("settings")}
           description={pendingLabel}
@@ -1077,7 +1109,7 @@ export function SettingsDialog({
         />
       ) : (
         <Tooltip
-          label="Settings"
+          label={t("settings.title")}
           shortcut={shortcutLabel("settings")}
           align="start"
         >
@@ -1119,8 +1151,8 @@ export function SettingsDialog({
       {/* Gone at once when closed, so it never names a page after that. */}
       {visible && waiting && !mobile ? (
         <DialogContent>
-          <DialogTitle>Settings</DialogTitle>
-          <DialogDescription>Checking access…</DialogDescription>
+          <DialogTitle>{t("settings.title")}</DialogTitle>
+          <DialogDescription>{t("settings.checkingAccess")}</DialogDescription>
           {peopleNotice}
         </DialogContent>
       ) : visible ? (
