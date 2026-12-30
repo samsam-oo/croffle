@@ -6,6 +6,35 @@ export default {
   "skills.allBots": "All bots",
   "skills.allBots.hint": "Bots you create later use it too.",
   "skills.thisBot": "This bot only",
+  "skills.selectedBots": "Selected bots",
+  "skills.selectedBots.hint": "Choose bots",
+  "skills.selectedBots.detail":
+    "Selected bots share the same content and activation. The original bot keeps access.",
+  "skills.activation.selected": {
+    one: "{count} selected bot can use this skill.",
+    other: "{count} selected bots can use this skill.",
+  },
+  "skills.selectedBots.count": {
+    one: "{count} selected bot",
+    other: "{count} selected bots",
+  },
+  "skills.sharing.question": "Which bots should use it?",
+  "skills.ownerRemoved": "Original bot removed",
+  "skills.owner": "Made by {bot}",
+  "skills.security":
+    "Skills guide how bots work. They do not change a bot’s permissions.",
+  "skills.search": "Search skill titles, content and bots",
+  "skills.search.empty": "No matching skills.",
+  "skills.list.count": {
+    one: "All skills · {count}",
+    other: "All skills · {count}",
+  },
+  "skills.list.columns": "Scope · Status",
+  "skills.list.hint":
+    "Skills you create and skills learned by bots appear together.",
+  "skills.status.enabled": "• Enabled",
+  "skills.status.disabled": "• Disabled",
+  "skills.back": "All skills",
   "skills.empty": "No skills yet.",
   "skills.enabled": "Enabled",
   "skills.disabled": "Disabled",
@@ -82,11 +111,9 @@ export default {
   "skills.problem.unconfirmed":
     "The engine did not confirm this. Check the skill, then try again.",
 
-  "skills.page.description":
-    "Every bot uses these skills. A bot’s own skill of the same name wins.",
-  "skills.page.empty": "No shared skills yet.",
-  "skills.page.empty.hint":
-    "Write one here, or open a skill in a bot’s profile and use it for all bots.",
+  "skills.page.description": "Choose which bots use each skill.",
+  "skills.page.empty": "No skills yet.",
+  "skills.page.empty.hint": "Create a skill here or let a bot learn one.",
   "skills.loading": "Loading the skills…",
   "skills.created": "Skill created.",
   "skills.demoted": "The skill is now one bot’s own. It is in its profile.",

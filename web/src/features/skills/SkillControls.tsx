@@ -1,5 +1,5 @@
-import { Pencil, Trash2, UserRound, UsersRound } from "lucide-react";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { Pencil, Trash2 } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { t, type PlainKey } from "../../i18n";
 import {
@@ -13,18 +13,15 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-  SettingsSelect,
   Switch,
 } from "../../ui";
 import type { Bot } from "../connection";
-import { botLabels } from "../labels";
 import { MAX_ENABLED_SKILL_BYTES } from "../profile/api";
 import { Problem } from "../settings/Problem";
 import {
   actOnSkill,
   conflictOf,
   deleteSkill,
-  demoteSkill,
   isConflict,
   skillProblem,
   unfit,
@@ -32,6 +29,7 @@ import {
   type SkillText,
 } from "./api";
 import { SkillForm } from "./SkillForm";
+import { SkillSharing } from "./SkillSharing";
 
 /** Turns a skill on or off at once, as it is now. */
 export function SkillSwitch({
@@ -205,78 +203,6 @@ function Ask<T>({
   );
 }
 
-/**
- * Shares a bot's skill with all bots, or leaves a shared one to one of them,
- * at first the one it was made for. One button, which keeps the focus.
- */
-function Reach({
-  bots,
-  botId,
-  fit,
-  disabled,
-  ...rest
-}: {
-  readonly engineKey: string;
-  readonly skill: SkillText;
-  readonly bots: readonly Bot[];
-  /** Offered when the original bot is gone. */
-  readonly botId: number | undefined;
-  readonly fit: boolean;
-  readonly disabled: boolean;
-  readonly onDone: (skill: Skill) => void;
-  readonly onStale: () => void;
-}) {
-  const id = useId();
-  const [chosen, setChosen] = useState<number | null>(null);
-  const { engineKey, skill } = rest;
-  const names = botLabels(bots);
-  const target = [chosen, skill.bot_id, botId, bots[0]?.id].find(
-    (bot) => typeof bot === "number" && names.has(bot),
-  );
-  const { shared } = skill;
-  return (
-    <Ask
-      {...rest}
-      disabled={disabled || (shared ? typeof target !== "number" : !fit)}
-      icon={
-        shared ? (
-          <UserRound aria-hidden="true" className="size-4" />
-        ) : (
-          <UsersRound aria-hidden="true" className="size-4" />
-        )
-      }
-      label={t(shared ? "skills.demote" : "skills.promote")}
-      question={t(
-        shared ? "skills.demote.question" : "skills.promote.question",
-      )}
-      detail={t(shared ? "skills.demote.detail" : "skills.promote.detail")}
-      confirm={t(shared ? "skills.demote.confirm" : "skills.promote")}
-      taken={shared ? "skills.problem.botName" : "skills.problem.name"}
-      run={(from) =>
-        from.shared && typeof target === "number"
-          ? demoteSkill(engineKey, from, target)
-          : actOnSkill(engineKey, from, "promote")
-      }
-    >
-      {shared ? (
-        <div className="flex min-w-0 flex-col items-start gap-1">
-          <label htmlFor={id} className="text-sm font-medium">
-            {t("skills.bot")}
-          </label>
-          <SettingsSelect
-            id={id}
-            value={target ?? ""}
-            options={[...names].map(([value, label]) => ({ value, label }))}
-            onValueChange={(value) => {
-              setChosen(Number(value));
-            }}
-          />
-        </div>
-      ) : null}
-    </Ask>
-  );
-}
-
 /** Everything that can be done with a skill, under its title. */
 export function SkillControls({
   engineKey,
@@ -287,6 +213,7 @@ export function SkillControls({
   onChanged,
   onStale,
   onDeleted,
+  heading,
 }: {
   readonly engineKey: string;
   readonly online: boolean;
@@ -299,14 +226,13 @@ export function SkillControls({
   /** It is no longer as shown, so it should be read again. */
   readonly onStale: () => void;
   readonly onDeleted: () => void;
+  readonly heading?: ReactNode;
 }) {
   const editButton = useRef<HTMLButtonElement>(null);
   const [editing, setEditing] = useState(false);
   const [problem, setProblem] = useState<PlainKey | null>(null);
   const { content, enabled, shared } = skill;
   const fit = unfit(skill) === null;
-  const owner =
-    skill.bot_id === null ? undefined : botLabels(bots).get(skill.bot_id);
   const change = (next: Skill) => {
     onChanged({ ...next, content });
   };
@@ -314,18 +240,24 @@ export function SkillControls({
     <div className="flex min-w-0 flex-col gap-3">
       <div
         className="
-          flex items-center justify-between gap-4 rounded-lg bg-surface px-3
-          py-2
+          flex items-center justify-between gap-4 rounded-2xl bg-surface p-4
         "
       >
         <div className="flex min-w-0 flex-col">
           <span className="text-base font-medium">{t("skills.switch")}</span>
           <span className="text-sm wrap-anywhere text-muted-foreground">
-            {shared
-              ? t("skills.scope.all")
-              : owner === undefined
-                ? t("skills.scope.one")
-                : t("skills.scope.bot", { bot: owner })}
+            {skill.visibility === "selected"
+              ? t("skills.activation.selected", {
+                  count: new Set([
+                    ...(skill.bot_ids ?? []),
+                    ...(skill.bot_id === null ? [] : [skill.bot_id]),
+                  ]).size,
+                })
+              : t(
+                  skill.visibility === "all"
+                    ? "skills.scope.all"
+                    : "skills.scope.one",
+                )}
           </span>
         </div>
         <SkillSwitch
@@ -341,44 +273,46 @@ export function SkillControls({
         />
       </div>
       <SkillLimit skill={skill} />
-      <div className="flex flex-wrap gap-2">
-        <Button
-          ref={editButton}
-          size="sm"
-          variant="secondary"
-          disabled={!online}
-          onClick={() => {
-            setProblem(null);
-            setEditing(true);
-          }}
-        >
-          <Pencil aria-hidden="true" className="size-4" />
-          {t("skills.edit.action")}
-        </Button>
-        <Reach
-          engineKey={engineKey}
-          skill={skill}
-          bots={bots}
-          botId={botId}
-          fit={fit}
-          disabled={!online}
-          onDone={change}
-          onStale={onStale}
-        />
-        <Ask
-          engineKey={engineKey}
-          skill={skill}
-          disabled={!online}
-          icon={<Trash2 aria-hidden="true" className="size-4" />}
-          label={t("skills.delete")}
-          question={t("skills.delete.question")}
-          detail={t(shared ? "skills.delete.all" : "skills.delete.one")}
-          confirm={t("skills.delete.confirm")}
-          destructive
-          run={(from) => deleteSkill(engineKey, from)}
-          onDone={onDeleted}
-          onStale={onStale}
-        />
+      <SkillSharing
+        engineKey={engineKey}
+        skill={skill}
+        bots={bots}
+        fit={fit}
+        disabled={!online}
+        onChanged={change}
+        onStale={onStale}
+      />
+      <div className="order-first flex items-center justify-between gap-3">
+        {heading}
+        <div className="ml-auto flex shrink-0 gap-2">
+          <Button
+            ref={editButton}
+            size="sm"
+            variant="secondary"
+            disabled={!online}
+            onClick={() => {
+              setProblem(null);
+              setEditing(true);
+            }}
+          >
+            <Pencil aria-hidden="true" className="size-4" />
+            {t("skills.edit.action")}
+          </Button>
+          <Ask
+            engineKey={engineKey}
+            skill={skill}
+            disabled={!online}
+            icon={<Trash2 aria-hidden="true" className="size-4" />}
+            label={t("skills.delete")}
+            question={t("skills.delete.question")}
+            detail={t(shared ? "skills.delete.all" : "skills.delete.one")}
+            confirm={t("skills.delete.confirm")}
+            destructive
+            run={(from) => deleteSkill(engineKey, from)}
+            onDone={onDeleted}
+            onStale={onStale}
+          />
+        </div>
       </div>
       <Problem>{problem === null ? null : t(problem)}</Problem>
       {online ? null : (
@@ -392,7 +326,8 @@ export function SkillControls({
             engineKey={engineKey}
             online={online}
             skill={skill}
-            botId={null}
+            botId={botId ?? null}
+            bots={bots}
             returnFocus={editButton}
             onSaved={(saved) => {
               setEditing(false);

@@ -1,5 +1,5 @@
 import { exceedsBytes, MAX_ENABLED_SKILL_BYTES } from "../features/profile/api";
-import type { Edit, Skill } from "../features/skills/api";
+import type { Edit, Skill, SkillVisibility } from "../features/skills/api";
 import { BOTS } from "./fixtures";
 
 /**
@@ -24,7 +24,7 @@ const refusal = (status: number, error: string) =>
 let nextId = 101;
 
 function make(
-  owner: number,
+  owner: number | null,
   title: string,
   summary: string,
   content: string,
@@ -43,6 +43,8 @@ function make(
         : `${content}\n\n_Draft ${String(version)}_`,
     enabled: version === versions,
     shared: false,
+    visibility: "owner",
+    bot_ids: null,
     bot_id: owner,
     updated_at: new Date(
       Date.now() - (versions - version + 1) * DAY - id * 60_000,
@@ -55,27 +57,32 @@ function make(
   ];
 }
 
-const RELEASE = `1. Collect the merged changes since the last tag.
-2. Group them into **New**, **Fixed** and **Changed**.
-3. Write one short sentence for each, for people who use the app.
+const MINUTES = `긴 회의에서 결정 사항과 다음 할 일을 또렷하게 정리해요.
 
-\`\`\`sh
-git log --oneline v1.4.0..HEAD
-\`\`\`
+## 정리 순서
 
-- Leave out internal clean-ups.
-- Ask before you publish.`;
+1. 회의의 목적과 결론을 먼저 한 문장으로 적는다.
+2. 결정한 일과 아직 논의 중인 일을 구분한다.
+3. 할 일에는 담당자와 기한을 붙인다. 모르면 확인이 필요하다고 표시한다.
+
+## 결과 형식
+
+핵심 요약 → 결정 사항 → 다음 할 일 순서로 작성한다. 대화에서 확인하지 못한 내용은 덧붙이지 않는다.`;
 
 function fixtures(): Versions[] {
-  const shared = { shared: true };
+  const shared = {
+    shared: true,
+    visibility: "all" as const,
+    bot_ids: null,
+  };
   return [
     make(
       1,
-      "Release notes",
-      "When someone asks what changed in a release, or for its notes.",
-      RELEASE,
-      shared,
-      13,
+      "회의록 정리",
+      "긴 회의에서 결정 사항과 다음 할 일을 정리할 때 사용해요.",
+      MINUTES,
+      { shared: true, visibility: "selected", bot_ids: [1, 2] },
+      3,
     ),
     make(
       2,
@@ -103,6 +110,18 @@ function fixtures(): Versions[] {
       "Meeting minutes",
       "After the operations standup.",
       "Only the open incidents, newest first.",
+    ),
+    make(
+      2,
+      "차분한 이메일 쓰기",
+      "답장을 짧고 명확하게 다듬을 때 사용해요.",
+      "1. 목적을 먼저 적는다.\n2. 요청과 다음 할 일을 분명히 한다.",
+      {
+        shared: true,
+        visibility: "selected",
+        bot_ids: [1, 2],
+        enabled: false,
+      },
     ),
     make(
       1,
@@ -157,6 +176,9 @@ type Request = Edit & {
   readonly offset: number;
   readonly limit: number;
   readonly shared?: boolean;
+  readonly visibility?: SkillVisibility;
+  readonly bot_ids?: readonly number[];
+  readonly include_private?: boolean;
   readonly enabled?: boolean;
   readonly bot_id?: number;
   readonly section?: string;
@@ -177,26 +199,54 @@ export function skills(body: BodyInit | null | undefined): unknown {
   if (request === null || START === "failed") return undefined;
   const { op, id, version, offset, limit } = request;
   if (op === "list") {
-    const shared = all()
+    const q = request.q?.trim().toLowerCase() ?? "";
+    const found = all()
       .map(current)
-      .filter((skill) => skill.shared)
+      .filter(
+        (skill) =>
+          (request.include_private === true || skill.shared) &&
+          (q === "" ||
+            [skill.title, skill.summary, skill.content].some((part) =>
+              part.toLowerCase().includes(q),
+            ) ||
+            BOTS.some(
+              (bot) =>
+                (skill.visibility === "all" ||
+                  skill.bot_id === bot.id ||
+                  skill.bot_ids?.includes(bot.id)) &&
+                bot.name.toLowerCase().includes(q),
+            )),
+      )
       .sort((a, b) => a.title.localeCompare(b.title) || a.id - b.id);
-    return listed(shared, offset, limit);
+    return listed(found, offset, limit);
   }
   if (op === "create") {
+    const visibility =
+      request.visibility ?? (request.shared === true ? "all" : "owner");
+    if (
+      (visibility !== "all" &&
+        !BOTS.some((bot) => bot.id === request.bot_id)) ||
+      (visibility === "selected" &&
+        (request.bot_ids === undefined ||
+          request.bot_ids.length > 256 ||
+          new Set(request.bot_ids).size !== request.bot_ids.length ||
+          request.bot_ids.some((id) => !BOTS.some((bot) => bot.id === id))))
+    )
+      return refusal(400, "invalid");
     const made = make(
-      request.bot_id ?? 1,
+      request.bot_id ?? null,
       request.title ?? "",
       request.summary ?? "",
       request.content ?? "",
       {
-        shared: request.shared === true,
+        shared: visibility !== "owner",
+        visibility,
+        bot_ids: visibility === "selected" ? (request.bot_ids ?? []) : null,
         enabled: request.enabled === true,
         updated_at: new Date().toISOString(),
       },
     );
-    if (request.shared === true && isTaken(current(made)))
-      return refusal(409, "conflict");
+    if (isTaken(current(made))) return refusal(409, "conflict");
     all().push(made);
     return current(made);
   }
@@ -213,6 +263,10 @@ export function skills(body: BodyInit | null | undefined): unknown {
       ? refusal(400, "invalid")
       : {
           ...found,
+          visibility: now.visibility,
+          bot_ids: now.bot_ids,
+          shared: now.shared,
+          bot_id: now.bot_id,
           enabled: found === now && now.enabled,
           current_version: now.version,
         };
@@ -222,18 +276,47 @@ export function skills(body: BodyInit | null | undefined): unknown {
     kept = all().filter((entry) => entry !== versions);
     return {};
   }
-  let next = now;
+  let next: Kept;
   switch (op) {
     case "enable":
     case "disable":
       next = { ...now, enabled: op === "enable" };
       break;
     case "promote":
-      next = { ...now, shared: true };
+      next = { ...now, shared: true, visibility: "all", bot_ids: null };
       break;
-    case "demote":
-      next = { ...now, shared: false, bot_id: request.bot_id ?? now.bot_id };
+    case "demote": {
+      const owner = request.bot_id ?? now.bot_id;
+      if (!BOTS.some((bot) => bot.id === owner)) return refusal(400, "invalid");
+      next = {
+        ...now,
+        shared: false,
+        visibility: "owner",
+        bot_ids: null,
+        bot_id: owner,
+      };
       break;
+    }
+    case "visibility": {
+      const visibility = request.visibility;
+      if (
+        visibility === undefined ||
+        (visibility === "owner" && now.bot_id === null) ||
+        (visibility === "selected" &&
+          (request.bot_ids === undefined ||
+            request.bot_ids.length > 256 ||
+            new Set(request.bot_ids).size !== request.bot_ids.length ||
+            request.bot_ids.some((id) => !BOTS.some((bot) => bot.id === id))))
+      )
+        return refusal(400, "invalid");
+      next = {
+        ...now,
+        shared: visibility !== "owner",
+        visibility,
+        bot_ids: visibility === "selected" ? (request.bot_ids ?? []) : null,
+      };
+      break;
+    }
     case "update":
       next = {
         ...now,
@@ -244,6 +327,9 @@ export function skills(body: BodyInit | null | undefined): unknown {
         version: now.version + 1,
         updated_at: new Date().toISOString(),
       };
+      break;
+    default:
+      return undefined;
   }
   if (
     (next.enabled || next.shared) &&
@@ -300,12 +386,26 @@ export function botProfile(body: BodyInit | null | undefined): unknown {
   }
   const mine = all()
     .map(current)
-    .filter((skill) => skill.shared || skill.bot_id === bot);
+    .filter(
+      (skill) =>
+        skill.visibility === "all" ||
+        skill.bot_id === bot ||
+        (bot !== undefined && skill.bot_ids?.includes(bot)),
+    );
   if (op === "list" && request.section === "skills") {
     const names = new Set(
       mine.filter((skill) => !skill.shared && skill.enabled).map(lower),
     );
-    const { total, items } = listed(mine, offset, limit);
+    const q = request.q?.toLowerCase() ?? "";
+    const { total, items } = listed(
+      mine.filter((skill) =>
+        [skill.title, skill.summary, skill.content].some((part) =>
+          part.toLowerCase().includes(q),
+        ),
+      ),
+      offset,
+      limit,
+    );
     return {
       total,
       items: items.map((skill) => ({
@@ -317,14 +417,28 @@ export function botProfile(body: BodyInit | null | undefined): unknown {
   }
   if (op === "list" || op === "activity") return { total: 0, items: [] };
   const versions = all().find((entry) => current(entry).id === id);
-  if (versions === undefined) return undefined;
+  if (
+    versions === undefined ||
+    !mine.some((skill) => skill.id === current(versions).id)
+  )
+    return undefined;
   switch (op) {
     case "read": {
       const found =
         version === undefined
           ? current(versions)
           : versions.find((entry) => entry.version === version);
-      return found && documentOf(found);
+      return (
+        found &&
+        documentOf({
+          ...found,
+          shared: current(versions).shared,
+          visibility: current(versions).visibility,
+          bot_ids: current(versions).bot_ids,
+          bot_id: current(versions).bot_id,
+          enabled: found === current(versions) && found.enabled,
+        })
+      );
     }
     case "history":
       return history(versions, offset, limit);

@@ -9,7 +9,9 @@ import {
 } from "react";
 
 import { formatNumber, t, type PlainKey } from "../../i18n";
-import { Button, Choice, Input, Switch, Textarea } from "../../ui";
+import { Button, Input, SettingsSelect, Switch, Textarea } from "../../ui";
+import type { Bot } from "../connection";
+import { botLabels } from "../labels";
 import { exceedsBytes, MAX_ENABLED_SKILL_BYTES } from "../profile/api";
 import { ConnectionDialog } from "../settings/ConnectionDialog";
 import { Problem } from "../settings/Problem";
@@ -25,7 +27,9 @@ import {
   type Edit,
   type Skill,
   type SkillText,
+  type SkillVisibility,
 } from "./api";
+import { SkillScopeChoices } from "./SkillSharing";
 
 function Field({
   id,
@@ -68,6 +72,7 @@ export function SkillForm({
   online,
   skill,
   botId,
+  bots = [],
   returnFocus,
   onSaved,
   onStale,
@@ -82,6 +87,7 @@ export function SkillForm({
    * those for all are made.
    */
   readonly botId: number | null;
+  readonly bots?: readonly Bot[];
   readonly returnFocus: RefObject<HTMLElement | null>;
   readonly onSaved: (skill: SkillText) => void;
   /** The one to edit is no longer as shown. */
@@ -103,7 +109,11 @@ export function SkillForm({
   // Without what was not touched, which then shows the skill's own.
   const [typed, setTyped] = useState<Edit>({});
   const [enabled, setEnabled] = useState(skill?.enabled ?? true);
-  const [forAll, setForAll] = useState(botId === null);
+  const [visibility, setVisibility] = useState<SkillVisibility>(
+    botId === null ? "all" : "owner",
+  );
+  const [owner, setOwner] = useState(botId ?? bots[0]?.id ?? null);
+  const [botIds, setBotIds] = useState<readonly number[]>([]);
   /** Problems show from the first try on, and go as they are solved. */
   const [tried, setTried] = useState(false);
 
@@ -119,7 +129,7 @@ export function SkillForm({
     };
   }, [creating]);
 
-  const shared = base?.shared ?? forAll;
+  const shared = base?.shared ?? visibility !== "owner";
   const shown = {
     title: typed.title ?? base?.title ?? "",
     summary: typed.summary ?? base?.summary ?? "",
@@ -171,12 +181,29 @@ export function SkillForm({
 
   const save = (): Promise<Skill> => {
     if (base === null) {
-      return createSkill(engineKey, {
-        ...wanted,
-        shared,
-        enabled,
-        ...(botId === null ? {} : { bot_id: botId }),
-      });
+      if (visibility === "all") {
+        return createSkill(engineKey, {
+          ...wanted,
+          enabled,
+          visibility: "all",
+          ...(owner === null ? {} : { bot_id: owner }),
+        });
+      }
+      if (owner === null) return Promise.reject(new Error("missing owner"));
+      return visibility === "selected"
+        ? createSkill(engineKey, {
+            ...wanted,
+            enabled,
+            visibility,
+            bot_id: owner,
+            bot_ids: botIds,
+          })
+        : createSkill(engineKey, {
+            ...wanted,
+            enabled,
+            visibility,
+            bot_id: owner,
+          });
     }
     if (Object.keys(edit).length > 0) {
       return updateSkill(engineKey, base, edit, enabled);
@@ -305,25 +332,36 @@ export function SkillForm({
             }}
           />
         </Field>
-        {creating && botId !== null ? (
-          <fieldset className="flex min-w-0 flex-col gap-2">
-            <legend className="mb-1 text-sm font-medium">
-              {t("skills.usedBy")}
-            </legend>
-            {[false, true].map((all) => (
-              <Choice
-                key={String(all)}
-                type="radio"
-                name={`${id}-scope`}
-                checked={forAll === all}
-                onCheckedChange={() => {
-                  setForAll(all);
+        {creating && bots.length > 0 ? (
+          <>
+            <div className="flex flex-col gap-1">
+              <label htmlFor={`${id}-owner`} className="text-sm font-medium">
+                {t("skills.bot")}
+              </label>
+              <SettingsSelect
+                id={`${id}-owner`}
+                value={owner ?? ""}
+                options={[...botLabels(bots)].map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+                onValueChange={(value) => {
+                  setOwner(Number(value));
                 }}
-                label={t(all ? "skills.allBots" : "skills.thisBot")}
-                {...(all ? { detail: t("skills.allBots.hint") } : {})}
               />
-            ))}
-          </fieldset>
+            </div>
+            <SkillScopeChoices
+              visibility={visibility}
+              botIds={botIds}
+              bots={bots}
+              owner={owner}
+              disabled={busy || !online}
+              onChange={(next, ids) => {
+                setVisibility(next);
+                setBotIds(ids);
+              }}
+            />
+          </>
         ) : null}
         <div className="flex items-center justify-between gap-4">
           <div className="flex min-w-0 flex-col">

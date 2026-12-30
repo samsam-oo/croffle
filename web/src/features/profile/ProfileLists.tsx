@@ -153,7 +153,13 @@ export function Skills({
                     <PlainText text={entry.title} />
                   </bdi>
                   {entry.shared === true && (
-                    <Badge variant="outline">{t("skills.allBots")}</Badge>
+                    <Badge variant="outline">
+                      {t(
+                        entry.visibility === "selected"
+                          ? "skills.selectedBots"
+                          : "skills.allBots",
+                      )}
+                    </Badge>
                   )}
                 </span>
                 <span className="line-clamp-2 font-normal text-muted-foreground">
@@ -183,6 +189,7 @@ export function Skills({
             online={online}
             skill={null}
             botId={bot.id}
+            bots={engine.bots}
             returnFocus={add}
             onSaved={() => {
               setCreating(false);

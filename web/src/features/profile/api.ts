@@ -14,6 +14,7 @@ import {
 } from "../connection/http";
 import { MAX_TIME_MS } from "../connection/protocol";
 import type { Bot, Engine } from "../connection/types";
+import type { SkillVisibility } from "../skills/api";
 
 export interface PanelProps {
   readonly engine: Engine;
@@ -58,8 +59,10 @@ export interface Entry extends Summary {
   readonly snippet: string;
   readonly role: "memory" | null;
   readonly enabled: boolean;
-  /** A skill of every bot; absent from an engine that has none. */
+  /** A shared skill; absent from an engine that has none. */
   readonly shared?: boolean;
+  readonly visibility?: SkillVisibility;
+  readonly bot_ids?: readonly number[] | null;
   /** The bot's own skill of the same name is used instead. */
   readonly overridden?: boolean;
 }
@@ -71,8 +74,10 @@ export interface Doc extends Summary {
   readonly created_at: string;
   readonly backlinks: readonly number[];
   readonly related: readonly Named[];
-  /** Of a skill: every bot uses it. Absent from an engine without those. */
+  /** Of a skill: shared with chosen or all bots. Absent on older engines. */
   readonly shared?: boolean;
+  readonly visibility?: SkillVisibility;
+  readonly bot_ids?: readonly number[] | null;
   /** Of the current version of such a skill. */
   readonly enabled?: boolean;
   /** Its own or original bot; null once that bot is deleted. */
@@ -167,12 +172,34 @@ function summary(fields: Fields, maxLinks: number): Summary {
   };
 }
 
+/** New scope fields are absent on engines predating selected-bot sharing. */
+function visibility(fields: Fields): Pick<Doc, "visibility" | "bot_ids"> {
+  const scope = fields["visibility"];
+  if (scope === undefined) return {};
+  if (
+    (scope !== "owner" && scope !== "selected" && scope !== "all") ||
+    flag(fields["shared"]) !== (scope !== "owner")
+  )
+    throw invalid();
+  const botIds =
+    scope === "selected" ? list(fields["bot_ids"] ?? null, 256).map(id) : null;
+  if (
+    (botIds !== null && new Set(botIds).size !== botIds.length) ||
+    (scope !== "selected" && fields["bot_ids"] !== null)
+  )
+    throw invalid();
+  return { visibility: scope, bot_ids: botIds };
+}
+
 /** What a skill's own fields say; none from an engine without shared ones. */
-function sharing(fields: Fields): Pick<Doc, "shared" | "enabled" | "bot_id"> {
+function sharing(
+  fields: Fields,
+): Pick<Doc, "shared" | "enabled" | "bot_id" | "visibility" | "bot_ids"> {
   const { shared, enabled, bot_id: owner } = fields;
   if (shared === undefined) return {};
   return {
     shared: flag(shared),
+    ...visibility(fields),
     ...(enabled === undefined ? {} : { enabled: flag(enabled) }),
     ...(owner === undefined
       ? {}
@@ -404,6 +431,7 @@ export async function listEntries(
         role,
         enabled,
         ...(shared === undefined ? {} : { shared: flag(shared) }),
+        ...visibility(fields),
         ...(flag(fields["overridden"] ?? false) ? { overridden: true } : {}),
         snippet: text(fields["snippet"]),
       };

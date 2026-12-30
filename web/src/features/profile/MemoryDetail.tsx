@@ -68,6 +68,8 @@ function skillOf(doc: Doc | undefined): SkillText | null {
     shared,
     enabled: doc.enabled ?? false,
     bot_id: doc.bot_id ?? null,
+    visibility: doc.visibility ?? (shared ? "all" : "owner"),
+    bot_ids: doc.bot_ids ?? null,
   };
 }
 
@@ -358,7 +360,13 @@ function DocumentPage(
                 {t("profile.version", { version: String(doc.version) })}
               </span>
               {doc.shared === true && (
-                <Badge variant="secondary">{t("skills.allBots")}</Badge>
+                <Badge variant="secondary">
+                  {t(
+                    doc.visibility === "selected"
+                      ? "skills.selectedBots"
+                      : "skills.allBots",
+                  )}
+                </Badge>
               )}
               {version !== undefined ? (
                 <Badge variant="secondary">

@@ -1,4 +1,4 @@
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, FileText, ShieldCheck } from "lucide-react";
 import {
   useCallback,
   useId,
@@ -129,10 +129,12 @@ export function SkillDetail({
   onChanged,
   onDeleted,
   onClose,
+  embedded = false,
 }: {
   readonly engineKey: string;
   readonly online: boolean;
   readonly id: number;
+  readonly embedded?: boolean;
   readonly bots: readonly Bot[];
   /** The bot the chat shows. */
   readonly botId: number | undefined;
@@ -155,15 +157,35 @@ export function SkillDetail({
   const [version, setVersion] = useState<number>();
   const [offset, setOffset] = useState(0);
   const error = failureText(failure);
-  return (
-    <ConnectionDialog
-      title={skill?.title ?? t("skills.skill")}
-      description={t("skills.skill")}
-      action={null}
-      onClose={onClose}
-      onEscape={undefined}
-      returnFocus={returnFocus}
-    >
+  const heading = (
+    <div className="flex min-w-0 items-center gap-3">
+      <FileText aria-hidden="true" className="size-6 shrink-0" />
+      <div className="flex min-w-0 flex-col gap-1">
+        <p className="text-xl font-semibold wrap-anywhere">
+          {skill?.title ?? t("skills.skill")}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          {skill?.bot_id === null
+            ? t("skills.ownerRemoved")
+            : t("skills.owner", {
+                bot:
+                  bots.find((bot) => bot.id === skill?.bot_id)?.name ??
+                  t("skills.bot"),
+              })}
+        </p>
+        {skill === undefined ? null : (
+          <span className="text-xs text-muted-foreground">
+            {t("profile.version", { version: String(skill.version) })}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+  const body = (
+    <>
+      {embedded && (skill === undefined || version !== undefined)
+        ? heading
+        : null}
       {skill === undefined ? (
         online ? (
           <Pending error={error} refresh={refresh} />
@@ -195,14 +217,23 @@ export function SkillDetail({
         </>
       ) : (
         <>
-          <Facts>
-            <Updated skill={skill} />
-            <Badge variant="secondary">
-              {t(skill.shared ? "skills.allBots" : "skills.skill")}
-            </Badge>
-          </Facts>
+          {embedded ? null : (
+            <Facts>
+              <Updated skill={skill} />
+              <Badge variant="secondary">
+                {t(
+                  skill.visibility === "all"
+                    ? "skills.allBots"
+                    : skill.visibility === "selected"
+                      ? "skills.selectedBots"
+                      : "skills.thisBot",
+                )}
+              </Badge>
+            </Facts>
+          )}
           <Problem onRetry={refresh}>{error}</Problem>
           <SkillControls
+            heading={embedded ? heading : undefined}
             engineKey={engineKey}
             online={online}
             skill={skill}
@@ -243,6 +274,24 @@ export function SkillDetail({
           </ChannelPanel>
         </>
       )}
+      <p className="flex items-start gap-2 text-xs text-muted-foreground">
+        <ShieldCheck aria-hidden="true" className="size-4 shrink-0" />
+        {t("skills.security")}
+      </p>
+    </>
+  );
+  return embedded ? (
+    <div className="flex min-w-0 flex-col gap-6">{body}</div>
+  ) : (
+    <ConnectionDialog
+      title={skill?.title ?? t("skills.skill")}
+      description={t("skills.skill")}
+      action={null}
+      onClose={onClose}
+      onEscape={undefined}
+      returnFocus={returnFocus}
+    >
+      {body}
     </ConnectionDialog>
   );
 }

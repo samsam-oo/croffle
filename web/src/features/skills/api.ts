@@ -1,5 +1,5 @@
 /**
- * `/api/skills`: the skills every bot of the account uses, and what this
+ * `/api/skills`: the account's own and shared skills, and what this
  * device may do with any skill, a bot's own included (ADR 0359).
  */
 import type { PlainKey } from "../../i18n";
@@ -27,6 +27,9 @@ const LIMIT_MS = 15_000;
 
 export const MAX_TITLE_CHARS = 180;
 export const MAX_SUMMARY_BYTES = 512;
+const MAX_SELECTED_BOTS = 256;
+
+export type SkillVisibility = "owner" | "selected" | "all";
 
 export interface Skill extends Revision {
   readonly id: number;
@@ -34,8 +37,11 @@ export interface Skill extends Revision {
   /** When to use it. */
   readonly summary: string;
   readonly enabled: boolean;
-  /** Whether every bot uses it, or only its own. */
+  /** Shared with chosen bots or with every current and future bot. */
   readonly shared: boolean;
+  readonly visibility: SkillVisibility;
+  /** Exact chosen IDs, never expanded to include future bots. */
+  readonly bot_ids: readonly number[] | null;
   /** Its own or original bot; null once that bot is deleted. */
   readonly bot_id: number | null;
 }
@@ -65,13 +71,33 @@ function revision(fields: Fields): Revision {
 
 function skill(fields: Fields): Skill {
   const owner = fields["bot_id"];
+  const visibility = fields["visibility"];
+  const shared = flag(fields["shared"]);
+  if (
+    (visibility !== "owner" &&
+      visibility !== "selected" &&
+      visibility !== "all") ||
+    shared !== (visibility !== "owner")
+  )
+    throw invalid();
+  const botIds =
+    visibility === "selected"
+      ? list(fields["bot_ids"] ?? null, MAX_SELECTED_BOTS).map(id)
+      : null;
+  if (
+    (botIds !== null && new Set(botIds).size !== botIds.length) ||
+    (visibility !== "selected" && fields["bot_ids"] !== null)
+  )
+    throw invalid();
   return {
     ...revision(fields),
     id: id(fields["id"]),
     title: text(fields["title"]),
     summary: text(fields["summary"]),
     enabled: flag(fields["enabled"]),
-    shared: flag(fields["shared"]),
+    shared,
+    visibility,
+    bot_ids: botIds,
     bot_id: owner === null ? null : id(owner),
   };
 }
@@ -90,17 +116,22 @@ async function page<T>(
   return { total, items: items.map((item) => parse(record(item))) };
 }
 
-/** The shared skills, by title. */
+/** All managed skills, including each bot's own, by title. */
 export function listSkills(
   key: string,
   offset: number,
   limit: number,
+  query = "",
 ): Promise<Page<Skill>> {
-  return page(key, { op: "list" }, offset, limit, (fields) => {
-    const found = skill(fields);
-    if (!found.shared) throw invalid();
-    return found;
-  });
+  const q = query.trim();
+  if (!/^.{0,256}$/su.test(q) || /\p{Cc}/u.test(q)) throw invalid();
+  return page(
+    key,
+    { op: "list", include_private: true, ...(q === "" ? {} : { q }) },
+    offset,
+    limit,
+    skill,
+  );
 }
 
 export async function readSkill(
@@ -132,20 +163,67 @@ export function listVersions(
   return page(key, { op: "history", id: target }, offset, limit, revision);
 }
 
+type CreateFields = {
+  readonly title: string;
+  readonly summary: string;
+  readonly content: string;
+  readonly enabled: boolean;
+} & (
+  | {
+      readonly visibility: "owner";
+      readonly bot_id: number;
+      readonly bot_ids?: never;
+      readonly shared?: never;
+    }
+  | {
+      readonly visibility: "selected";
+      readonly bot_id: number;
+      readonly bot_ids: readonly number[];
+      readonly shared?: never;
+    }
+  | {
+      readonly visibility: "all";
+      readonly bot_id?: number;
+      readonly bot_ids?: never;
+      readonly shared?: never;
+    }
+  | {
+      readonly shared: boolean;
+      readonly bot_id?: number;
+      readonly visibility?: never;
+      readonly bot_ids?: never;
+    }
+);
+
+function selectedIds(botIds: readonly number[] | undefined): readonly number[] {
+  if (
+    botIds === undefined ||
+    botIds.length > MAX_SELECTED_BOTS ||
+    new Set(botIds).size !== botIds.length ||
+    botIds.some((botId) => !Number.isSafeInteger(botId) || botId <= 0)
+  )
+    throw invalid();
+  return botIds;
+}
+
+function sameIds(left: readonly number[], right: readonly number[]): boolean {
+  return left.length === right.length && left.every((id) => right.includes(id));
+}
+
 export async function createSkill(
   key: string,
-  fields: {
-    readonly title: string;
-    readonly summary: string;
-    readonly content: string;
-    readonly shared: boolean;
-    readonly enabled: boolean;
-    /** Whose it is; a shared one may leave it out. */
-    readonly bot_id?: number;
-  },
+  fields: CreateFields,
 ): Promise<Skill> {
+  if (fields.visibility === "selected") selectedIds(fields.bot_ids);
   const made = skill(await post(key, { op: "create", ...fields }));
-  if (made.shared !== fields.shared) throw invalid();
+  const visibility = fields.visibility ?? (fields.shared ? "all" : "owner");
+  if (
+    made.visibility !== visibility ||
+    (fields.bot_id !== undefined && made.bot_id !== fields.bot_id) ||
+    (fields.visibility === "selected" &&
+      !sameIds(made.bot_ids ?? [], fields.bot_ids))
+  )
+    throw invalid();
   return made;
 }
 
@@ -185,6 +263,30 @@ export function actOnSkill(
   op: "enable" | "disable" | "promote",
 ): Promise<Skill> {
   return change(key, from, { op });
+}
+
+/** Changes reach without editing the text or changing its activation. */
+export async function setSkillVisibility(
+  key: string,
+  from: Skill,
+  visibility: SkillVisibility,
+  botIds?: readonly number[],
+): Promise<Skill> {
+  const chosen = visibility === "selected" ? selectedIds(botIds) : null;
+  if (visibility !== "selected" && botIds !== undefined) throw invalid();
+  const changed = await change(key, from, {
+    op: "visibility",
+    visibility,
+    ...(chosen === null ? {} : { bot_ids: chosen }),
+  });
+  if (
+    changed.visibility !== visibility ||
+    changed.bot_id !== from.bot_id ||
+    changed.enabled !== from.enabled ||
+    (chosen !== null && !sameIds(changed.bot_ids ?? [], chosen))
+  )
+    throw invalid();
+  return changed;
 }
 
 /** Leaves the skill to the bot `botId` alone. */
