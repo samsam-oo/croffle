@@ -175,7 +175,7 @@ const RECENT: &str = concat!(
     SELECT * FROM ( \
         SELECT e.cursor, e.actor_id, e.kind, e.bot_id, \
             CASE WHEN s.channel_only THEN 0 ELSE e.session_id END, e.approval_id, e.text, \
-            e.created_at_ms, e.image_count, e.call_id, e.file_count \
+            e.created_at_ms, e.image_count, e.call_id, e.file_count, e.reply_to \
         FROM croffle.asking q \
         JOIN croffle.sessions s ON s.id = q.session_id \
         JOIN croffle.events e ON e.session_id = q.session_id AND e.cursor > q.turn \
