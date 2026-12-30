@@ -229,6 +229,29 @@ async fn a_schedule_in_a_hidden_chat_leaves_it_hidden_until_it_is_shown() {
     assert!(changes(&env, before).await.is_empty());
     assert_eq!(marks().await, (true, false, Some(folder)));
 
+    // The Inbox leaves that run out, but tells of a reminder, also with a
+    // later quiet run in the same chat.
+    let told = async || -> Vec<Value> {
+        let bearer = format!("Authorization: Bearer {}", env.key);
+        let response = request(env.addr(), "GET", "/api/inbox", &[&bearer]).await;
+        assert_eq!(response.status, 200, "{response:?}");
+        let mut feed: Value = serde_json::from_str(&response.body).expect("JSON");
+        feed["items"].as_array_mut().expect("items").split_off(0)
+    };
+    assert!(told().await.is_empty());
+    let (reminder, _) = env.add("reminder", "Stand up", -1, "once", None).await;
+    env.waking(reminder, None).await;
+    assert_eq!(env.pass().await, 1);
+    env.add("prompt", "Check again", -1, "once", None).await;
+    assert_eq!(env.pass().await, 1);
+    let items = told().await;
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(
+        (&items[0]["kind"], &items[0]["count"]),
+        (&json!("scheduled"), &json!(1))
+    );
+    assert_eq!(marks().await, (true, false, Some(folder)));
+
     change(&env, hide(false)).await;
     assert_eq!(marks().await, (false, false, None));
     change(&env, hide(true)).await;

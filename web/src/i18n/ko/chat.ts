@@ -13,7 +13,8 @@ export default {
   "chat.images": "이미지 {count}개",
   "chat.link.label": "메시지 링크",
   "chat.list": "채팅 목록",
-  "chat.list.hidden": "숨긴 채팅이에요. 승인, 질문, 실패는 그대로 알려 드려요.",
+  "chat.list.hidden":
+    "숨긴 채팅이에요. 승인, 질문, 실패, 미리 알림은 그대로 알려 드려요.",
   "chat.list.shown": "채팅 목록에 나오는 채팅이에요.",
   "chat.manage.hide": "채팅 숨기기 또는 다시 표시",
   "chat.message.actions": "메시지 버튼",

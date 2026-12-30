@@ -2054,6 +2054,19 @@ async fn a_hidden_chat_alerts_only_when_it_needs_the_user() {
         fx.preview(&phone, reply)
             .await
             .assert_json(400, r#"{"error":"invalid"}"#);
+        // A scheduled prompt goes on unseen, a reminder is there to be told,
+        // to a device that wants alerts of either.
+        fx.alerts(&phone, json!({"scheduled":true})).await;
+        for (kind, told) in [("scheduled", false), ("check_back", true)] {
+            let cause = fx.event(kind, "Stand up").await;
+            fx.event("ai_started", &cause.to_string()).await;
+            fx.event("assistant", "Time to stand up").await;
+            if told {
+                assert_eq!(fx.call().await.kind, "reply_finished");
+            } else {
+                fx.no_call(QUIET).await;
+            }
+        }
 
         fx.ask('1', "pending", 15).await;
         assert_eq!(fx.call().await.kind, "answer_needed");

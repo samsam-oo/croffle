@@ -1331,7 +1331,8 @@ like tabs, in an order you set and your devices share (proposed
   on without you, such as one of a connected app or between bots. Choose it in the
   menu of the chat's row or heading, or in a group's details. The chat leaves the list and
   the unread counts, and its replies no longer alert you or show in the Inbox.
-  Approvals, questions and failures there still reach you.
+  Approvals, questions, failures and reminders there still reach you, but not the
+  results of scheduled prompts.
   Hiding is no secret: **Settings → Other → Hidden chats** lists these chats,
   search finds them, and you can open and read them. **Show**, or a message you
   write there, brings a chat back. Unlike archived chats they stay hidden when a

@@ -79,7 +79,7 @@ export default {
   },
   "settings.chats.in": "{detail} · In {folder}",
   "settings.hidden.hint":
-    "Chats that connected apps start and work that bots give each other stay out of the chat list. Approvals, questions and failures still reach you.",
+    "Chats that connected apps start and work that bots give each other stay out of the chat list. Approvals, questions, failures and reminders still reach you.",
   "settings.hidden.offline": "Connect to the engine to change this.",
   "settings.hidden.loadFailed": "Could not load this setting.",
   "settings.hidden.saveFailed": "Could not save this setting.",

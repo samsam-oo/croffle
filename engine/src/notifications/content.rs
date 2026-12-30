@@ -99,7 +99,8 @@ const SOURCE: &str = "\
             AND (a.ai_turn IS NULL OR (a.ai_turn = s.ai_turn OR a.ai_turn = ANY (s.parallel_turns)) \
                 AND NOT s.cancel_requested AND s.lease_expires > now()) \
         WHEN 'ask_requested' THEN e.bot_id > 0 AND q.request_id IS NOT NULL \
-        WHEN 'assistant' THEN e.bot_id > 0 AND NOT s.channel_only AND NOT s.hidden \
+        WHEN 'assistant' THEN e.bot_id > 0 AND NOT s.channel_only \
+            AND (NOT s.hidden OR c.kind = 'check_back') \
             AND (c.kind IS NULL OR c.kind NOT IN ('assignment', 'channel', 'bot_message', 'notice') \
                 AND NOT (c.kind = 'report' AND croffle.nested_report(t.cursor))) \
             AND (e.text ~ '\\S' OR i.text IS NOT NULL) \

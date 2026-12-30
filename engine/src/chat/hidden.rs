@@ -5,7 +5,8 @@
 //! other. It is left out of the chat list, the unread counts, the replies in
 //! the Inbox and their alerts, and gets no notices from other chats. Settings
 //! lists it, search finds it, and `chats[].hidden` of `GET /api/chat/tree`
-//! marks it. What needs the user is never held back: approvals, questions and
+//! marks it. What needs the user is never held back: approvals, questions,
+//! reminders (a `check_back` and its reply, unlike a scheduled prompt) and
 //! every failed turn, one of work between bots too, stay in the Inbox and
 //! alert as in any chat.
 //!

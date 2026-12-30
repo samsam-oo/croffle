@@ -162,7 +162,8 @@ pub(crate) async fn failures(state: &AppState) -> Result<Vec<Item>, Fault> {
 // only the markers, canonical text and image captions to the same formatter
 // as push, never deltas, prompts, tool results or approval actions.
 // Cleanup keeps a read for as long as its reply is in the window. Replies of
-// hidden chats stay out; what a hidden chat needs of the user does not.
+// hidden chats stay out, but not a reminder, which is there to be told; nor
+// does what a hidden chat needs of the user.
 const REPLIES: &str = concat!(
     "WITH endings AS ( \
         SELECT e.cursor, e.bot_id, e.session_id, e.created_at_ms, t.cursor AS turn, \
@@ -176,7 +177,8 @@ const REPLIES: &str = concat!(
     personal!(),
     " AND ",
     visible_reply!(),
-    ")) \
+    ")) AND (e.kind = 'reminder' OR c.kind = 'check_back' OR NOT EXISTS ( \
+            SELECT 1 FROM croffle.sessions h WHERE h.id = e.session_id AND h.hidden)) \
     ), marked AS ( \
         SELECT n.*, max(n.cursor) FILTER (WHERE v.id IS NOT NULL) \
             OVER (PARTITION BY n.session_id, n.scheduled) AS seen \
@@ -194,7 +196,7 @@ const REPLIES: &str = concat!(
     " END AS title, p.kind, CASE WHEN p.kind IN ('ai_boundary', 'ai_steered', \
             'assistant_part', 'assistant', 'assistant_images', 'reminder') THEN p.text ELSE '' END AS fragment \
     FROM latest r JOIN croffle.sessions s ON s.id = r.session_id \
-        AND NOT s.channel_only AND NOT s.hidden \
+        AND NOT s.channel_only \
     JOIN croffle.bots b ON b.id = r.bot_id \
     JOIN croffle.events p ON p.session_id = r.session_id AND p.bot_id = r.bot_id \
         AND p.cursor > coalesce(r.turn, r.cursor - 1) AND p.cursor <= r.cursor \

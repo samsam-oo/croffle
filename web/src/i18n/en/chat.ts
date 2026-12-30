@@ -18,7 +18,7 @@ export default {
   "chat.link.label": "Message link",
   "chat.list": "Chat list",
   "chat.list.hidden":
-    "This chat is hidden. Approvals, questions and failures still reach you.",
+    "This chat is hidden. Approvals, questions, failures and reminders still reach you.",
   "chat.list.shown": "This chat is in the chat list.",
   "chat.manage.hide": "Hide a chat or show it again",
   "chat.message.actions": "Message actions",
