@@ -646,8 +646,10 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   as in the app
   ([ADR 0151](adr/0151-built-in-guides-for-discord-and-slack-answers.md) and
   [ADR 0279](adr/0279-channel-messages-with-the-apps-permissions.md),
-  proposed). Active skills
-  of the bot travel separately, as a `<croffle-skills>` block before
+  proposed). The titles and summaries of the bot's active skills, then of the
+  [skills shared by all bots](documents.md#shared-skills) (proposed
+  [ADR 0359](adr/0359-shared-skills.md)), travel separately, as a
+  `<croffle-skills>` block before
   the user's message. After it, a
   `<croffle-services>` block names the services the bot can reach with
   `/mcp`, so that it looks there before it opens a browser
@@ -656,7 +658,8 @@ them up ([there](channels.md#let-the-ai-set-it-up)).
   session gets both, a resumed one only a list that changed or that a
   compaction may have dropped, so that they do not add up over a long chat
   ([ADR 0312](adr/0312-skill-and-service-lists-only-when-they-change.md),
-  proposed). In the rest of a turn during which the CLI compacted, the bot
+  proposed). A change to a shared skill reaches the sessions of every bot this
+  way. In the rest of a turn during which the CLI compacted, the bot
   may lack them until the next message.
 - **Automatic reviews.** Two minutes after a bot's newest reply in a direct
   chat or in Discord, or once
@@ -1527,7 +1530,10 @@ when you press Enter or leave it
    lets the bot use existing sign-ins without asking),
    "Channel messages"
    (risky `/say`, `/react`), "SOUL changes", "Skills" (`/skill
-   enable`), "Schedules" (`/schedule create`, `upgrade`), and "Bot
+   enable`, and sharing a skill with every bot with `promote` or a shared
+   `create`; [ADR 0359](adr/0359-shared-skills.md), proposed; what you do
+   [in the app](documents.md#manage-skills) never asks), "Schedules"
+   (`/schedule create`, `upgrade`), and "Bot
    handoffs" (`/bots send`, `delegate`, and `/notify send` to another bot's
    chat). Each choice saves the bot's
    whole policy at once with `POST /api/ai/approvals`; a failed save is

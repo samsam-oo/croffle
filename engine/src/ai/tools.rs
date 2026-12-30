@@ -27,8 +27,8 @@
 //!   with a JSON request. Only the verb and operation go into
 //!   `ai_tool`, followed by `ok` or a fault code. Where the bot's approval
 //!   policy sets skills, schedules, or bot handoffs to
-//!   [`ApprovalMode::Manual`], skill activation, creating or upgrading a
-//!   schedule, or sending work to bots instead shows the exact
+//!   [`ApprovalMode::Manual`], enabling or sharing a skill, creating or
+//!   upgrading a schedule, or sending work to bots instead shows the exact
 //!   instructions for approval. Bot, history and
 //!   node replies are untrusted.
 //! - `/files` with a JSON request, the text of files the user attached in the
@@ -793,7 +793,9 @@ async fn structured(
         "/bots" => &["list", "send", "delegate", "status", "cancel"],
         "/notify" => &["list", "send"],
         "/friends" => &["list", "ask"],
-        "/skill" => &["create", "list", "read", "update", "enable", "disable"],
+        "/skill" => &[
+            "create", "list", "read", "update", "enable", "disable", "promote", "demote",
+        ],
         "/nodes" => &["list", "capabilities"],
         "/job" => &["start", "list", "read", "stop"],
         "/mcp" => &["list", "tools", "call", "query"],
@@ -859,7 +861,7 @@ async fn structured(
             .map(Into::into);
     }
     let gated = match verb {
-        "/skill" => op == "enable",
+        "/skill" => skill::gated(op, &request),
         "/schedule" => matches!(op, "create" | "upgrade"),
         "/bots" => matches!(op, "send" | "delegate"),
         "/notify" => notify::gated(context, op, &request).await?,
@@ -897,7 +899,8 @@ async fn structured(
         "/files" => files::execute(context, op, request).await,
         "/task" => task::execute(context, op, request).await,
         "/schedule" => schedule::execute(context, op, request).await,
-        "/skill" => skill::execute(context, op, request).await,
+        // With a whole document write in it, too large for the futures around.
+        "/skill" => Box::pin(skill::execute(context, op, request)).await,
         "/nodes" => nodes::execute(context, op, request).await,
         "/bots" => bots::execute(context, op, request).await,
         "/notify" => notify::execute(context, op, request, approval).await,

@@ -7,6 +7,7 @@
 //! device's call binds the version without a pending request; a bot's
 //! saved policy decides skills and SOUL changes each by its own category.
 //! Skills of a bot import are bound as they are imported, in either mode.
+//! A shared skill is one for every bot, once a device approved exactly that.
 //! The guides built into the engine are read by name alone and no skill of
 //! the user's changes them. Nested in [`super`] for its [`Setup`].
 
@@ -437,6 +438,241 @@ async fn auto_mode_enables_the_current_version_for_the_requesting_device() {
             .all(|(kind, ..)| !kind.starts_with("approval_")),
         "nothing asked"
     );
+    setup.harness.finish().await;
+}
+
+impl Setup {
+    /// Runs one `/skill` call of the bot, session, and turn `place`.
+    async fn skill_in(&self, place: (i64, i64, i64), request: Value) -> Result<Value, Fault> {
+        let (bot, session, turn) = place;
+        answered(self.spawn_in(bot, session, turn, &skill(request))).await
+    }
+
+    /// The IDs of the enabled skills that the bot of `place` uses.
+    async fn used(&self, place: (i64, i64, i64)) -> Vec<Value> {
+        let list = json!({"op": "list", "enabled": true});
+        let list = self.skill_in(place, list).await.expect("list");
+        let skills = list["skills"].as_array().expect("skills").iter();
+        skills.map(|skill| skill["id"].clone()).collect()
+    }
+
+    async fn documents(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM croffle.documents")
+            .fetch_one(self.pool())
+            .await
+            .expect("count documents")
+    }
+}
+
+/// Every bot uses a shared skill, one made later too, until its own of that
+/// name is enabled. What one bot changes there changes for all.
+#[tokio::test]
+async fn a_shared_skill_reaches_every_bot() {
+    let setup = Setup::start_in(ApprovalMode::Auto).await;
+    let here = (setup.bot, setup.session, setup.turn);
+    let id = setup.draft().await;
+    let act = |op: &str, id: &Value, version: i64| json!({"op": op, "id": id, "version": version});
+    let id = json!(id);
+    setup.skill(act("enable", &id, 1)).await.expect("enable");
+    let shared = setup.skill(act("promote", &id, 1)).await.expect("promote");
+    assert_eq!(enabled(&shared), (&json!(1), &json!(true), &json!(1)));
+    assert_eq!(shared["shared"], true);
+
+    let later = setup.chat_of("later").await;
+    assert_eq!(setup.used(later).await, std::slice::from_ref(&id));
+    let read = setup
+        .skill_in(later, json!({"op": "read", "id": id}))
+        .await
+        .expect("read");
+    assert_eq!(read["content"], BODY);
+
+    // Its own one wins for that bot alone, while it is enabled.
+    let own = json!({"op": "create", "title": TITLE, "summary": "Mine", "content": "Mine."});
+    let own = setup.skill_in(later, own).await.expect("draft")["id"].clone();
+    assert_eq!(setup.used(later).await, std::slice::from_ref(&id));
+    let enable = act("enable", &own, 1);
+    setup.skill_in(later, enable).await.expect("enable");
+    assert_eq!(setup.used(later).await, std::slice::from_ref(&own));
+    assert_eq!(setup.used(here).await, std::slice::from_ref(&id));
+    let all = setup.skill_in(later, json!({"op": "list"})).await;
+    let all = all.expect("list")["skills"].clone();
+    assert_eq!((&all[0]["id"], &all[1]["id"]), (&own, &id));
+    assert_eq!(
+        (&all[0]["overridden"], &all[1]["overridden"]),
+        (&Value::Null, &json!(true))
+    );
+    let disable = act("disable", &own, 1);
+    setup.skill_in(later, disable).await.expect("disable");
+    assert_eq!(setup.used(later).await, std::slice::from_ref(&id));
+
+    // No bot finds it among its documents.
+    let search = json!({"op": "search", "mode": "keyword", "q": "migrations"});
+    assert_eq!(setup.doc(search).await["total"], 0);
+    // It keeps its kind and names no notes.
+    let marked = doc(json!({"op": "edit", "id": id, "version": 1, "metadata": {}}));
+    assert_eq!(setup.execute(&marked).await, Err(Fault::Invalid));
+
+    // An edit by another bot turns it off for every bot.
+    let edit = json!({"op": "update", "id": id, "version": 1, "summary": "Changed."});
+    let edited = setup.skill_in(later, edit).await.expect("update");
+    assert_eq!(enabled(&edited), (&json!(2), &json!(false), &json!(1)));
+    assert!(setup.used(here).await.is_empty());
+    assert!(setup.used(later).await.is_empty());
+    setup.harness.finish().await;
+}
+
+/// A device sees that it applies to every bot, and the exact text, before a
+/// skill is shared; a denial leaves everything as it was.
+#[tokio::test]
+async fn sharing_asks_with_the_exact_text_first() {
+    let setup = Setup::start().await;
+    let other = setup.other.id;
+    let id = setup.draft().await;
+    let stored = setup.documents().await;
+    let fields = format!(
+        "\ntitle: {TITLE}\nsummary ({} bytes):\n{SUMMARY}\nbody ({} bytes):\n{BODY}",
+        SUMMARY.len(),
+        BODY.len()
+    );
+    let promote = json!({"op": "promote", "id": id, "version": 1});
+    let create = json!({"op": "create", "title": "Another", "summary": SUMMARY, "content": BODY,
+                        "shared": true});
+    let mut after = 0;
+    for (request, head) in [(&promote, "/skill promote: "), (&create, "/skill create: ")] {
+        let task = setup.spawn(setup.turn, &skill(request.clone()));
+        after = setup.pending(setup.turn, after).await;
+        let text = setup.requested(after).await;
+        assert!(text.starts_with(head), "{text}");
+        assert!(text.contains("every bot"), "{text}");
+        let shown = fields.replace(
+            TITLE,
+            if request == &promote {
+                TITLE
+            } else {
+                "Another"
+            },
+        );
+        assert!(text.ends_with(&shown), "{text}");
+        assert_eq!(setup.chat.decide(other, after, false).await, Ok(None));
+        assert_eq!(answered(task).await, Err(Fault::Forbidden));
+    }
+    assert_eq!(setup.documents().await, stored, "nothing was created");
+    let read = json!({"op": "read", "id": id});
+    let read = setup.skill(read).await.expect("read");
+    assert!(read.get("shared").is_none(), "{read}");
+
+    // Approved, one card shares a new skill and enables it.
+    let task = setup.spawn(setup.turn, &skill(create.clone()));
+    let approval = setup.pending(setup.turn, after).await;
+    assert_eq!(setup.chat.decide(other, approval, true).await, Ok(None));
+    let made = answered(task).await.expect("create");
+    assert_eq!(enabled(&made), (&json!(1), &json!(true), &json!(1)));
+    assert_eq!(made["shared"], true);
+    let made = made["id"].as_i64().expect("skill ID");
+    assert_eq!(setup.binding(made).await, Some((1, approval, other)));
+    assert_eq!(
+        setup.of(approval).await[1..],
+        [
+            entry("approval_approved", approval, other, ""),
+            entry(
+                "result",
+                approval,
+                other,
+                &format!("skill {made} version 1 created for every bot")
+            ),
+        ]
+    );
+    let task = setup.spawn(setup.turn, &skill(promote));
+    let approval = setup.pending(setup.turn, approval).await;
+    assert_eq!(setup.chat.decide(other, approval, true).await, Ok(None));
+    let promoted = answered(task).await.expect("promote");
+    assert_eq!(enabled(&promoted), (&json!(1), &json!(false), &Value::Null));
+
+    // A taken name is refused without asking, and nothing changes.
+    let stored = setup.documents().await;
+    assert_eq!(setup.skill(create).await, Err(Fault::Conflict));
+    assert_eq!(setup.documents().await, stored);
+    let same = json!({"op": "create", "title": "another", "summary": "s", "content": "c"});
+    let same = setup.skill(same).await.expect("draft")["id"].clone();
+    let promote = json!({"op": "promote", "id": same, "version": 1});
+    assert_eq!(setup.skill(promote).await, Err(Fault::Conflict));
+    let asked: i64 = sqlx::query_scalar("SELECT max(id) FROM croffle.approvals")
+        .fetch_one(setup.pool())
+        .await
+        .expect("newest approval");
+    assert_eq!(asked, approval);
+    setup.harness.finish().await;
+}
+
+/// What a device approved for one bot never enables a skill for all of them.
+#[tokio::test]
+async fn an_approval_for_one_bot_ends_when_the_skill_is_shared() {
+    let setup = Setup::start().await;
+    let id = setup.draft().await;
+    let (task, approval) = setup.enabling(id, 1, 0).await;
+    assert!(!setup.requested(approval).await.contains("every bot"));
+    let shared = crate::support::request_with_body(
+        setup.harness.addr(),
+        "POST",
+        "/api/skills",
+        &[
+            "Content-Type: application/json",
+            &format!("Authorization: Bearer {}", setup.device.key),
+        ],
+        &json!({"op": "promote", "id": id, "version": 1}).to_string(),
+    )
+    .await;
+    assert_eq!(shared.status, 200, "{shared:?}");
+    let decided = setup.chat.decide(setup.other.id, approval, true).await;
+    assert_eq!(decided, Ok(None));
+    assert_eq!(answered(task).await, Err(Fault::Conflict));
+    assert_eq!(setup.binding(id).await, None);
+
+    let (task, approval) = setup.enabling(id, 1, approval).await;
+    assert!(setup.requested(approval).await.contains("every bot"));
+    let decided = setup.chat.decide(setup.other.id, approval, true).await;
+    assert_eq!(decided, Ok(None));
+    assert_eq!(answered(task).await.expect("enabled")["shared"], true);
+    setup.harness.finish().await;
+}
+
+/// A demoted skill goes to the bot it came from or a named one, as it is, and
+/// away from every other bot, without asking.
+#[tokio::test]
+async fn demoting_moves_a_skill_to_one_bot() {
+    let setup = Setup::start().await;
+    setup.store_approvals(setup.bot, &[]).await;
+    let here = (setup.bot, setup.session, setup.turn);
+    let id = json!(setup.draft().await);
+    let act = |op: &str, version: i64| json!({"op": op, "id": id, "version": version});
+    let edit = json!({"op": "update", "id": id, "version": 1, "summary": "Changed."});
+    setup.skill(edit).await.expect("update");
+    setup.skill(act("enable", 2)).await.expect("enable");
+    setup.skill(act("promote", 2)).await.expect("promote");
+    let other = setup.chat_of("other").await;
+    let third = setup.chat_of("third").await;
+
+    let mut demote = act("demote", 2);
+    demote["bot"] = json!(999_999);
+    assert_eq!(setup.skill(demote.clone()).await, Err(Fault::Invalid));
+    // By another bot, whose own approvals are manual.
+    demote["bot"] = json!(other.0);
+    let demoted = setup.skill_in(third, demote).await.expect("demote");
+    assert_eq!(enabled(&demoted), (&json!(2), &json!(true), &json!(2)));
+    assert!(demoted.get("shared").is_none(), "{demoted}");
+    assert_eq!(setup.used(other).await, std::slice::from_ref(&id));
+    for gone in [here, third] {
+        assert!(setup.used(gone).await.is_empty());
+        let read = json!({"op": "read", "id": id});
+        assert_eq!(setup.skill_in(gone, read).await, Err(Fault::Invalid));
+    }
+    let versions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM croffle.document_versions WHERE document_id = $1")
+            .bind(id.as_i64())
+            .fetch_one(setup.pool())
+            .await
+            .expect("versions");
+    assert_eq!(versions, 1);
     setup.harness.finish().await;
 }
 

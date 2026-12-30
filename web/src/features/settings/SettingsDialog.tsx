@@ -11,6 +11,7 @@ import {
   MessagesSquare,
   Monitor,
   MonitorSmartphone,
+  Puzzle,
   Settings,
   Users,
   Vault,
@@ -73,6 +74,7 @@ import {
 import { NODE_STATES } from "../shell/nodeStates";
 import { SCHEDULES_ID } from "../schedules/ScheduleParts";
 import { SchedulesPage } from "../schedules/SchedulesPage";
+import { SKILLS_ID, SkillsPage } from "../skills/SkillsPage";
 import type { ThemeChoice } from "../theme/theme";
 import { USAGE_ID, UsagePage } from "../usage/UsagePage";
 import { VaultPage } from "../vault/VaultPage";
@@ -311,6 +313,20 @@ const PAGES: readonly {
         title: "settings.page.schedules",
         keywords:
           "automation routine reminder prompt cron repeat time daily weekly pause resume run now new chat",
+      },
+    ],
+  },
+  {
+    id: SKILLS_ID,
+    title: "settings.page.skills",
+    group: null,
+    icon: Puzzle,
+    items: [
+      {
+        id: SKILLS_ID,
+        title: "settings.item.skills",
+        keywords:
+          "shared common every all bots procedure instructions steps how to promote demote 스킬 공용 모든 봇 절차 방법",
       },
     ],
   },
@@ -1106,6 +1122,19 @@ export function SettingsDialog({
             events={events}
             bots={bots}
             tree={tree}
+            botId={botId}
+          />
+        );
+      case SKILLS_ID:
+        // As with the schedules.
+        if (place?.section !== id) return null;
+        return (
+          <SkillsPage
+            key={engineKey}
+            engineKey={engineKey}
+            online={online}
+            events={events}
+            bots={bots}
             botId={botId}
           />
         );

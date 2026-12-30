@@ -495,12 +495,22 @@ const AGENT: Readonly<Record<string, Readonly<Record<string, Phrase>>>> = {
     ),
   },
   skill: {
-    create: phrase("Drafting skill", "Drafted skill", "Draft skill"),
+    create: phrase("Creating skill", "Created skill", "Create skill"),
     list: phrase("Listing skills", "Listed skills", "List skills"),
     read: phrase("Reading skill", "Read skill", "Read skill"),
     update: phrase("Updating skill", "Updated skill", "Update skill"),
     enable: phrase("Enabling skill", "Enabled skill", "Enable skill"),
     disable: phrase("Disabling skill", "Disabled skill", "Disable skill"),
+    promote: phrase(
+      "Sharing skill with all bots",
+      "Shared skill with all bots",
+      "Share skill with all bots",
+    ),
+    demote: phrase(
+      "Limiting skill to one bot",
+      "Limited skill to one bot",
+      "Limit skill to one bot",
+    ),
   },
   mcp: {
     list: phrase(

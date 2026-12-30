@@ -1955,12 +1955,40 @@ async fn active_skills_reach_every_session_once(provider: &str) {
     env.finish().await;
 }
 
+/// A skill that one bot makes for all of them is listed once in the resumed
+/// session of another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_shared_by_another_bot_reaches_a_resumed_session_once() {
+    let env = Env::start("codex").await;
+    let (_, bravo_session) = env.bot("Bravo", "codex").await;
+    env.say(env.session, "hello").await;
+    assert_eq!(env.prompt("codex"), "hello");
+    env.fakes.plan("codex", TOKEN_A, "tools");
+    env.fakes.actions(&[skill(json!({
+        "op": "create", "title": "Deploy", "summary": "s", "content": "c", "shared": true,
+    }))]);
+    env.say(bravo_session, "for all of you").await;
+    let shared = answer(&env.answers("codex")[0]);
+    assert_eq!(shared["enabled"], json!(true), "{shared}");
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    env.say(env.session, "one more").await;
+    assert_eq!(
+        listed(&env.prompt("codex"), "one more"),
+        Some(json!([{"id": shared["id"], "version": 1, "title": "Deploy", "summary": "s"}]))
+    );
+    env.say(env.session, "and the last").await;
+    assert_eq!(env.prompt("codex"), "and the last");
+    env.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn active_skills_reach_every_codex_session_once() {
-    active_skills_reach_every_session_once("codex").await;
+    // Its steps together are too large for the stack of a test.
+    Box::pin(active_skills_reach_every_session_once("codex")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn active_skills_reach_every_claude_session_once() {
-    active_skills_reach_every_session_once("claude").await;
+    // Its steps together are too large for the stack of a test.
+    Box::pin(active_skills_reach_every_session_once("claude")).await;
 }

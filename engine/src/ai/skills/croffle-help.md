@@ -39,7 +39,9 @@ selecting the bot's name at the top of its direct chat.
 - **Automatic learning**, Dream included: bot page > General. `learning`,
   `set_learning`. How often a bot asks is "Asking" there; only the user can
   change it.
-- **Skills**: Profile > Skills shows each as Enabled or Disabled. Guide `skill`.
+- **Skills**: Profile > Skills has this bot's and those of all bots; Settings >
+  Skills only those of all bots. The user makes, edits, shares, turns on or off
+  and deletes them there. Guide `skill`.
 - **Memory and documents**: Profile > Memories; what all bots know of the user
   is "About you" on Profile > About. Guide `memory`.
 - **Schedules**: Settings > Schedules lists all of them. The user creates,
@@ -85,13 +87,18 @@ cause only if a read shows it; otherwise call it a possibility.
 
 **A skill is not used**
 
-1. `/skill` `list`. A skill belongs to one bot: is it this one's?
+1. `/skill` `list`. Missing: it may belong to another bot alone. Only skills
+   with `"shared":true` are for all bots.
 2. `enabled` false. With an `approved_version`, it was edited since it was
-   enabled; with `null`, it was never enabled or was turned off. A learned
-   "(proposed update)" is always off at first. Enable only when the user asks.
-3. Over 8 KiB it cannot be enabled until it is shorter.
-4. Enabled but not in `<croffle-skills>`: only the first 32 that fit are listed.
-5. Listed but not picked: its summary should say when to use it. Changing the
+   enabled; with `null`, it was never enabled or was turned off. A shared one
+   can have been edited or turned off by any bot. A learned "(proposed update)"
+   is always off at first. Enable only when the user asks.
+3. `"overridden":true`: this bot has an active skill of its own with that name,
+   which counts instead.
+4. Over 8 KiB it cannot be enabled until it is shorter.
+5. Enabled but not in `<croffle-skills>`: only the first 32 that fit are listed,
+   this bot's own first.
+6. Listed but not picked: its summary should say when to use it. Changing the
    summary turns the skill off until it is enabled again.
 
 **A schedule did not run**

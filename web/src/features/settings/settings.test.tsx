@@ -1170,6 +1170,7 @@ describe("settings pages", () => {
         "Integrations",
         "Vault",
         "Schedules",
+        "Skills",
         "Helper",
         "Second",
         "Nodes",
@@ -1770,6 +1771,8 @@ describe("settings pages", () => {
     expect(nav.getByRole("button", { name: "Vault" })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
     expect(nav.getByRole("button", { name: "Schedules" })).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(nav.getByRole("button", { name: "Skills" })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
     expect(list.getByRole("button", { name: "Helper" })).toHaveFocus();
     await user.keyboard("{ArrowDown}");

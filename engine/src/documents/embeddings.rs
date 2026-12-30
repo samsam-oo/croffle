@@ -109,8 +109,9 @@ pub(super) async fn rechunk(
     Ok(())
 }
 
-/// Up to [`CANDIDATES`] documents of `bot` closest in meaning to `q`, each
-/// with its cosine similarity (higher is closer) and its closest passage.
+/// Up to [`CANDIDATES`] documents of `bot`, no shared skill among them,
+/// closest in meaning to `q`, each with its cosine similarity (higher is
+/// closer) and its closest passage.
 /// Only passages already embedded count. Fails with
 /// [`Fault::Unavailable`] when no sidecar is configured or it fails, or
 /// when pgvector is not enabled in the database.
@@ -139,7 +140,7 @@ pub(super) async fn nearest(
                     c.embedding::vector(384) <=> $2::real[]::vector(384) AS distance
              FROM croffle.document_chunks AS c
              JOIN croffle.documents AS d ON d.id = c.document_id
-             WHERE d.bot_id = $1 AND c.embedding_model = $3
+             WHERE d.bot_id = $1 AND NOT d.shared AND c.embedding_model = $3
                AND (NOT $5 OR (",
         dream_topic!(),
         "))

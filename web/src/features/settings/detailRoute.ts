@@ -47,6 +47,7 @@ const SHAPES: ReadonlyMap<string, DetailShape> = new Map<string, DetailShape>([
   ["devices", { isId: isNumber, views: [] }],
   ["ai-accounts", { isId: isNumber, views: ["edit"], newViews: [] }],
   ["schedules", { isId: isNumber, views: ["edit"], newViews: [] }],
+  ["skills", { isId: isNumber, views: [], newViews: [] }],
   [
     "mcp",
     {

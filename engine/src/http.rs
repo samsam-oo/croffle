@@ -40,6 +40,7 @@
 //! (see [`crate::ai::catalog`]), `POST /api/ai/login`
 //! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
 //! [`crate::chat`]), `GET`/`POST /api/schedules` (see [`ai::tools::schedule`]),
+//! `POST /api/skills` (see `ai/tools/skill/device.rs`),
 //! `POST /api/manage` (see `ai/tools/manage.rs`),
 //! `POST /api/documents` and `POST /api/bots/profile` (see [`crate::documents`]),
 //! `GET`/`POST /api/mcp`
@@ -74,7 +75,7 @@
 //! `/api/bots/import`, bounded by [`MAX_BOT_IMPORT_BYTES`],
 //! `/api/manage`, bounded by [`MAX_MANAGE_BYTES`],
 //! `/api/ai/settings`, bounded by [`MAX_AI_SETTINGS_BYTES`],
-//! `/api/ai/dreams`, bounded by [`MAX_IDEA_BYTES`],
+//! `/api/ai/dreams` and `/api/skills`, bounded by [`MAX_IDEA_BYTES`],
 //! `/api/schedules`, bounded by [`MAX_SCHEDULE_BYTES`],
 //! `/api/nodes/{id}/scopes`, bounded by [`MAX_NODE_GRANT_BYTES`],
 //! `/api/nodes/{id}/bot-import`, bounded by [`MAX_NODE_IMPORT_BYTES`],
@@ -179,7 +180,8 @@ pub(crate) const MAX_NODE_IMPORT_BYTES: usize = 8 * 1024;
 /// steps of the longest provider, account IDs, models, and efforts, all in
 /// Fast mode) fits.
 pub const MAX_AI_SETTINGS_BYTES: usize = 128 * 1024;
-/// Largest `POST /api/ai/dreams` body, including an escaped skill draft.
+/// Largest `POST /api/ai/dreams` or `POST /api/skills` body, including an
+/// escaped skill draft.
 pub const MAX_IDEA_BYTES: usize = 64 * 1024;
 /// Largest JSON body of `/api/schedules`, in bytes: a schedule's text of 2048
 /// bytes, however it is escaped, and 1 KiB for the rest.
@@ -799,6 +801,10 @@ pub fn router(state: AppState) -> Router {
                 .fallback(method_not_allowed),
         )
         .route(
+            "/api/skills",
+            post(account(ai::tools::skill::device::handle)).fallback(method_not_allowed),
+        )
+        .route(
             "/api/manage",
             post(account(ai::tools::manage::handle)).fallback(method_not_allowed),
         )
@@ -1239,7 +1245,7 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_MANAGE_BYTES)
     } else if path == "/api/ai/settings" {
         Some(MAX_AI_SETTINGS_BYTES)
-    } else if path == "/api/ai/dreams" {
+    } else if matches!(path, "/api/ai/dreams" | "/api/skills") {
         Some(MAX_IDEA_BYTES)
     } else if path == "/api/schedules" {
         Some(MAX_SCHEDULE_BYTES)
@@ -1652,6 +1658,7 @@ mod tests {
         for (path, limit) in [
             ("/api/ai/dreams", MAX_IDEA_BYTES),
             ("/api/schedules", MAX_SCHEDULE_BYTES),
+            ("/api/skills", MAX_IDEA_BYTES),
             ("/api/nodes/12/scopes", MAX_NODE_GRANT_BYTES),
             ("/api/mcp/oauth/callback", MAX_MCP_OAUTH_BYTES),
             ("/api/manage", MAX_MANAGE_BYTES),

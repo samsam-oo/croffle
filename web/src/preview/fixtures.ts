@@ -73,7 +73,7 @@ function room(
   };
 }
 
-const BOTS: readonly Bot[] = [
+export const BOTS: readonly Bot[] = [
   { id: 1, name: "Juniper", sessionId: 1n },
   { id: 2, name: "Maple", sessionId: 2n },
   { id: 3, name: "Atlas", sessionId: 3n },

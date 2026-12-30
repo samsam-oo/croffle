@@ -419,6 +419,15 @@ conversation when available, or correct the text. **About you** is shared
 by all your bots. Sharing a bot with a friend does not give them this
 profile, though the bot can reveal private details in a reply.
 
+**Skills** holds procedures the bot follows for a kind of work. Choose
+**New skill** to write one, for **This bot only** or for **All bots**, or open one to
+turn it on or off, edit it or delete it. **Use for all bots** shares a skill with
+every bot you have, those you make later too; **Use for one bot only** takes it back.
+**Settings → Skills** lists the shared ones. If a bot has an active skill of its own
+with the same name, it uses that one. Editing a shared skill or turning it off
+counts for every bot. See [shared skills](docs/documents.md#shared-skills)
+(proposed [ADR 0359](docs/adr/0359-shared-skills.md)).
+
 **Forget** archives a note or clears the current text of **Core memory**
 or **About you**. It does not erase chat, sources or earlier versions,
 or stop a bot from learning the same thing again. See
@@ -431,6 +440,7 @@ after six turns, the engine asks the bot's AI
 account what to remember. After ten successful tool steps in a chat,
 the engine asks whether they make a reusable skill. A new learned skill
 applies at once, unread, unless you turn off "Turn on new skills" for the bot.
+It is for that bot only. Learning never changes a skill that all bots share.
 
 [Dream](docs/documents.md#dream) compares separate conversations with the
 same speaker, even in one long chat. It can update notes and offer ideas
@@ -463,7 +473,8 @@ and app accounts, every `/computer`
 action on a node's screen, browser actions (including signed-in sites
 in [protected browsers](#vault-and-secure-forms)), sensitive-looking
 channel posts, and the
-agent's SOUL changes, skill activations, schedules, changes to croffle's own
+agent's SOUL changes, skill activations, skills shared with all your bots,
+schedules, changes to croffle's own
 settings, and handoffs to
 other bots, also in turns nobody watches. "Bot handoffs" also covers
 [notices](docs/documents.md#agent-tool-notify) to another bot's chat; a notice
@@ -477,7 +488,8 @@ In **Settings → Bots → the bot → Access**, **Approval mode** shows
 **Auto** by default and **Custom** for any mix. Choose **Manual**
 to ask first in all ten categories, or set individual categories below:
 "Commands and files", "MCP tools", "MCP setup", "Croffle settings", "Computer use", "Channel
-messages", "SOUL changes", "Skills", "Schedules", and "Bot handoffs".
+messages", "SOUL changes", "Skills", "Schedules", and "Bot handoffs". "Skills" is also
+about a bot [sharing a skill with all your bots](docs/security.md#shared-skills).
 
 **Auto includes MCP setup, MCP tools and Croffle settings.**
 A bot with **Manage Croffle** can add remote servers and change croffle without
@@ -2381,7 +2393,8 @@ Choose a bot under **Bots** to open its four tabs:
 **Delete bot** and confirm the name shown. There is **no undo**. This
 removes every private chat containing that bot, including archived chats
 and entire private groups, even if another bot led them. Other bots,
-unrelated chats and your USER profile stay. Sharing ends and affected
+unrelated chats, your USER profile and skills shared with all bots stay. Sharing
+ends and affected
 chats with friends close, keeping their history. This is
 [not data erasure](docs/security.md#deleting-a-bot).
 
@@ -2591,6 +2604,7 @@ pages you opened. Each address starts with your engine's own, for example
 | `/settings/vault` | [Vault](#vault-and-secure-forms) for this workspace. |
 | `/settings/schedules` | [Schedules](#schedules) of all bots; `/settings/schedules/bots/2` shows only those of bot number 2. |
 | `/settings/schedules/7` | Schedule number 7; `/settings/schedules/7/edit` opens its form and `/settings/schedules/new` an empty one. |
+| `/settings/skills` | The skills that all bots share; `/settings/skills/7` opens skill number 7 and `/settings/skills/new` an empty form. |
 | `/settings/bot-settings/2` | Bot number 2 under Bots, on its General tab. |
 | `/settings/bot-settings/2/approvals` | One part of that page, on its tab: `model-order`, `asking`, or `learning` (General), `approvals` or `permissions` (Access), `channels` (Channels), `connected-apps` or `app-inbox` (Apps). |
 | `/settings/general/items/reports` | Search opens and marks the setting without putting your search text in the address. Other General items are `theme`, `language`, `reply-finished` ("Replies and questions"), and `helper-model`. |

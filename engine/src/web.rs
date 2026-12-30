@@ -67,7 +67,7 @@ pub const MAX_ASSETS: usize = 1024;
 /// Routes of the document. The app reads the page from the address, so a
 /// reload or a copied link needs the document there too. A parameter matches
 /// any segment; [`WebAssets::page`] checks its shape.
-pub(crate) const PAGE_ROUTES: [&str; 32] = [
+pub(crate) const PAGE_ROUTES: [&str; 33] = [
     "/",
     "/chats",
     NEW_CHAT,
@@ -97,6 +97,7 @@ pub(crate) const PAGE_ROUTES: [&str; 32] = [
     "/settings/mcp/{server}/{view}",
     "/settings/integrations/{app}",
     "/settings/integrations/{app}/{view}",
+    "/settings/skills/{skill}",
     "/settings/schedules/{schedule}",
     "/settings/schedules/{schedule}/edit",
     "/settings/schedules/bots/{bot}",
@@ -144,6 +145,7 @@ const SEARCH_ITEMS: &[(&str, &str)] = &[
     ("vault", "vault-trusted-sites"),
     ("vault", "vault-activity"),
     ("schedules", "schedules"),
+    ("skills", "skills"),
     ("channels", "channels"),
     ("notifications", "reply-finished"),
     ("helper-model", "helper-model"),
@@ -516,14 +518,14 @@ fn is_settings_item(section: &str, item: &str) -> bool {
                     None | Some("answers" | "access" | "bots" | "setup" | "events")
                 )
         }
-        ("ai-accounts" | "mcp" | "schedules", "new") => view.is_none(),
+        ("ai-accounts" | "mcp" | "schedules" | "skills", "new") => view.is_none(),
         // The list, of one bot alone.
         ("schedules", "bots") => view.is_some_and(|bot| is_decimal(bot, MAX_PAGE_ID)),
         ("ai-accounts" | "schedules", _) => {
             is_decimal(id, MAX_PAGE_ID) && matches!(view, None | Some("edit"))
         }
         ("nodes", _) => is_decimal(id, MAX_PAGE_ID) && matches!(view, None | Some("scopes")),
-        ("devices", _) => is_decimal(id, MAX_PAGE_ID) && view.is_none(),
+        ("devices" | "skills", _) => is_decimal(id, MAX_PAGE_ID) && view.is_none(),
         ("bot-settings", _) => {
             is_decimal(id, MAX_PAGE_ID)
                 && matches!(
@@ -961,6 +963,10 @@ mod tests {
             "nodes/1/scopes".to_owned(),
             "devices/1".to_owned(),
             "devices/9007199254740991".to_owned(),
+            "skills/new".to_owned(),
+            "skills/1".to_owned(),
+            "skills/9007199254740991".to_owned(),
+            "skills/items/skills".to_owned(),
             "ai-accounts/new".to_owned(),
             "ai-accounts/1".to_owned(),
             "ai-accounts/9007199254740991/edit".to_owned(),
@@ -1050,6 +1056,13 @@ mod tests {
             "devices/1/".to_owned(),
             "devices/1/edit".to_owned(),
             format!("devices/{HEX}"),
+            "skills/0".to_owned(),
+            "skills/01".to_owned(),
+            "skills/9007199254740992".to_owned(),
+            "skills/1/".to_owned(),
+            "skills/1/edit".to_owned(),
+            "skills/new/edit".to_owned(),
+            "skills/items/new".to_owned(),
             "ai-accounts/0".to_owned(),
             "ai-accounts/9007199254740992".to_owned(),
             "ai-accounts/1/".to_owned(),

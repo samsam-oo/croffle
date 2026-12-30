@@ -57,6 +57,10 @@ export interface Entry extends Summary {
   readonly snippet: string;
   readonly role: "memory" | null;
   readonly enabled: boolean;
+  /** A skill of every bot; absent from an engine that has none. */
+  readonly shared?: boolean;
+  /** The bot's own skill of the same name is used instead. */
+  readonly overridden?: boolean;
 }
 
 export interface Doc extends Summary {
@@ -66,6 +70,12 @@ export interface Doc extends Summary {
   readonly created_at: string;
   readonly backlinks: readonly number[];
   readonly related: readonly Named[];
+  /** Of a skill: every bot uses it. Absent from an engine without those. */
+  readonly shared?: boolean;
+  /** Of the current version of such a skill. */
+  readonly enabled?: boolean;
+  /** Its own or original bot; null once that bot is deleted. */
+  readonly bot_id?: number | null;
 }
 
 /** What a bot's avatar shows beyond its name. */
@@ -124,7 +134,7 @@ async function post(
   );
 }
 
-function timestamp(value: Json | undefined): string {
+export function timestamp(value: Json | undefined): string {
   const date = text(value);
   if (!/^\d{4}-\d\d-\d\dT/u.test(date) || !Number.isFinite(Date.parse(date)))
     throw invalid();
@@ -153,6 +163,19 @@ function summary(fields: Fields, maxLinks: number): Summary {
     tags: list(fields["tags"] ?? null, 32).map(text),
     links: list(fields["links"] ?? null, maxLinks).map(id),
     status: text(fields["status"]),
+  };
+}
+
+/** What a skill's own fields say; none from an engine without shared ones. */
+function sharing(fields: Fields): Pick<Doc, "shared" | "enabled" | "bot_id"> {
+  const { shared, enabled, bot_id: owner } = fields;
+  if (shared === undefined) return {};
+  return {
+    shared: flag(shared),
+    ...(enabled === undefined ? {} : { enabled: flag(enabled) }),
+    ...(owner === undefined
+      ? {}
+      : { bot_id: owner === null ? null : id(owner) }),
   };
 }
 
@@ -191,6 +214,7 @@ function doc(
     related: list(fields["related"] ?? null, 512).map((item) =>
       named(record(item)),
     ),
+    ...(skill && sharing(fields)),
   };
 }
 
@@ -368,6 +392,7 @@ export async function listEntries(
     (fields) => {
       const role = fields["role"];
       const enabled = flag(fields["enabled"]);
+      const shared = fields["shared"];
       if (
         (role !== null && (role !== "memory" || section !== "memories")) ||
         (section === "memories" && enabled)
@@ -377,6 +402,8 @@ export async function listEntries(
         ...summary(fields, 512),
         role,
         enabled,
+        ...(shared === undefined ? {} : { shared: flag(shared) }),
+        ...(flag(fields["overridden"] ?? false) ? { overridden: true } : {}),
         snippet: text(fields["snippet"]),
       };
     },

@@ -27,6 +27,8 @@ describe("settings detail addresses", () => {
     ["schedules/7", "7", null],
     ["schedules/7/edit", "7", "edit"],
     ["schedules/new", "new", null],
+    ["skills/7", "7", null],
+    ["skills/new", "new", null],
     [`integrations/app_${HEX}`, `app_${HEX}`, "access"],
     [`integrations/app_${HEX}/edit`, `app_${HEX}`, "edit"],
   ])("reads %s", (route, id, view) => {
@@ -54,6 +56,7 @@ describe("settings detail addresses", () => {
     "integrations/new",
     "schedules/07",
     "schedules/new/edit",
+    "skills/7/edit",
     "schedules/bots/3",
     "appearance/1",
     "constructor/1",

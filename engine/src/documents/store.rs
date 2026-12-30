@@ -28,7 +28,7 @@
 //!   changing device and AI turn, bumps `version`, and rewrites only the
 //!   changed columns and links. A change to nothing stores no version.
 //! - `links` replaces the outbound list; `link` adds or removes one target.
-//!   Targets are other documents of the same bot.
+//!   Targets are other documents of the same bot, but none it shares.
 //! - `sources` adds `croffle.events` cursors of the same bot; provenance is
 //!   never removed.
 //! - New or changed content is rechunked for semantic search in the same
@@ -48,6 +48,17 @@
 //! ([`Fault::Forbidden`] otherwise). Unknown IDs and IDs of another bot are
 //! [`Fault::Invalid`], like any out-of-bounds field. The `history` of USER
 //! names the AI turn of a version only when it is a turn of the asking bot.
+//!
+//! A shared skill (`"shared": true` in its answer, a field no other document
+//! has) belongs to the bot `bot_id` it came from, and every bot reads and
+//! edits it by ID. It keeps its kind and has no links: an edit with `links`,
+//! `sources`, or `metadata`, and any `link`, is [`Fault::Invalid`], and the
+//! idle reviewer never writes one ([`Fault::Forbidden`]). To another bot its
+//! `sources`, and the links of its earlier versions, answer empty, and its
+//! `history` names AI turns as that of USER does. No two that are not archived
+//! have one title, whatever its case: [`Fault::Conflict`]. Only [`share`]
+//! makes a skill shared or one bot's again.
+//!
 //! [`super::execute`] and [`super::review_write`] have already refused
 //! credential-shaped strings; the serialized `metadata` is checked again
 //! here, so a secret-named key and its value are seen together.
@@ -104,14 +115,14 @@ macro_rules! role {
     };
 }
 
-/// SQL condition that document `d` is one `$bot` reaches: its own, or USER
-/// when the boolean parameter `$user` holds ([`sees_user`]).
+/// SQL condition that document `d` is one `$bot` reaches: its own, a shared
+/// skill, or USER when the boolean parameter `$user` holds ([`sees_user`]).
 macro_rules! reachable {
     ($bot:literal, $user:literal) => {
         concat!(
             "(d.bot_id = ",
             $bot,
-            " OR (d.bot_id IS NULL AND ",
+            " OR d.shared OR (d.bot_id IS NULL AND ",
             $user,
             "::boolean))"
         )
@@ -147,7 +158,7 @@ macro_rules! document {
             utc!("d.created_at"),
             ", 'updated_at', ",
             utc!("d.updated_at"),
-            ")"
+            ") || CASE WHEN d.shared THEN '{\"shared\": true}'::jsonb ELSE '{}'::jsonb END"
         )
     };
 }
@@ -237,6 +248,7 @@ struct Change {
 struct Current {
     version: i64,
     role: Role,
+    shared: bool,
     title: String,
     summary: String,
     tags: Vec<String>,
@@ -288,7 +300,8 @@ pub(super) async fn read<'e>(
                 role!(),
                 ", 'created_at', ",
                 utc!("d.created_at"),
-                ") FROM croffle.document_versions v \
+                ") || CASE WHEN d.shared THEN '{\"shared\": true}'::jsonb \
+                 ELSE '{}'::jsonb END FROM croffle.document_versions v \
                  WHERE v.document_id = d.id AND v.version = $3) END \
                  FROM croffle.documents d WHERE d.id = $1 AND ",
                 reachable!("$2", "$4")
@@ -319,7 +332,7 @@ pub(super) async fn read<'e>(
                  SELECT v.version, v.snapshot->>'title', v.snapshot->>'status', \
                  v.snapshot->>'updated_at', ",
                 utc!("v.created_at"),
-                ", v.actor_id, CASE WHEN d.bot_id IS NOT NULL OR EXISTS (\
+                ", v.actor_id, CASE WHEN (d.bot_id IS NOT NULL AND NOT d.shared) OR EXISTS (\
                  SELECT 1 FROM croffle.events e WHERE e.cursor = v.ai_turn AND e.bot_id = $2) \
                  THEN v.ai_turn END FROM croffle.document_versions v \
                  WHERE v.document_id = d.id) a \
@@ -337,7 +350,62 @@ pub(super) async fn read<'e>(
         }
         _ => return Err(Fault::Invalid),
     };
-    answer.flatten().ok_or(Fault::Invalid)
+    let mut answer = answer.flatten().ok_or(Fault::Invalid)?;
+    if op == "read" {
+        withhold(&mut answer, bot);
+    }
+    Ok(answer)
+}
+
+/// Empties what a shared skill of another bot than `bot` says about that
+/// bot's chats and notes.
+fn withhold(document: &mut Value, bot: i64) {
+    if document["shared"] == true && document["bot_id"] != bot {
+        for field in ["links", "sources"] {
+            if let Some(ids) = document.get_mut(field) {
+                *ids = Value::Array(Vec::new());
+            }
+        }
+    }
+}
+
+/// Makes skill `id` shared or, for `owner`, a skill of that bot alone, as a
+/// demoted one is. Its text, version, sources, and activation stay; links in
+/// either direction go, since they name notes of the bot it came from. The
+/// caller holds the row's lock and has checked that it is a skill.
+/// [`Fault::Conflict`] when another shared skill has its title, which spoils
+/// `tx`.
+pub(crate) async fn share(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    owner: Option<i64>,
+) -> Result<(), Fault> {
+    sqlx::query("DELETE FROM croffle.document_links WHERE source_id = $1 OR target_id = $1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "UPDATE croffle.documents SET shared = $2::bigint IS NULL, bot_id = COALESCE($2, bot_id) \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(owner)
+    .execute(&mut **tx)
+    .await
+    .map_err(taken)?;
+    Ok(())
+}
+
+/// The fault of a write that may give a shared skill the title of another.
+fn taken(error: sqlx::Error) -> Fault {
+    if error
+        .as_database_error()
+        .is_some_and(|e| e.constraint() == Some("documents_shared_title"))
+    {
+        Fault::Conflict
+    } else {
+        Fault::from(error)
+    }
 }
 
 /// Runs `create`, `edit`, or `link` of `actor` on `bot`'s documents inside
@@ -383,7 +451,9 @@ pub(super) async fn write(
         }
         _ => return Err(Fault::Invalid),
     };
-    document(tx, id).await
+    let mut document = document(tx, id).await?;
+    withhold(&mut document, bot);
+    Ok(document)
 }
 
 /// Runs a `create` or `edit` that the engine generated for the idle review
@@ -582,6 +652,14 @@ async fn edit(
     {
         return Err(Fault::Invalid);
     }
+    if current.shared
+        && (target.is_some()
+            || change.metadata.is_some()
+            || change.links.is_some()
+            || change.sources.is_some())
+    {
+        return Err(Fault::Invalid);
+    }
     let links = match target {
         Some((target, true)) => Some(
             current
@@ -694,7 +772,8 @@ async fn edit(
         .bind(metadata.map(Json))
         .bind(content.as_deref())
         .execute(&mut **tx)
-        .await?;
+        .await
+        .map_err(taken)?;
         if let Some(links) = &links {
             let removed: Vec<i64> = current
                 .links
@@ -748,6 +827,9 @@ async fn reviewable(
     current: &Current,
     change: &Change,
 ) -> Result<Option<Made>, Fault> {
+    if current.shared {
+        return Err(Fault::Forbidden);
+    }
     let made = match current.role {
         Role::Plain => Made::of(&current.metadata).ok_or(Fault::Forbidden)?,
         Role::Memory
@@ -800,9 +882,9 @@ fn bounded(change: &Change, made: Made) -> Result<(), Fault> {
     }
 }
 
-/// Locks document `id` of `bot`, or USER when `user` holds, for the rest
-/// of `tx` and reads its fields, then its links: links change only under
-/// this lock, so the second read is current too. The lock leaves the key
+/// Locks document `id` that `bot` reaches, USER only when `user` holds, for
+/// the rest of `tx` and reads its fields, then its links: links change only
+/// under this lock, so the second read is current too. The lock leaves the key
 /// share that a link to this document takes free, so two documents linking
 /// each other never deadlock.
 async fn lock(
@@ -822,12 +904,13 @@ async fn lock(
         String,
         Json<Map<String, Value>>,
         bool,
+        bool,
     );
     let row: Option<Row> = sqlx::query_as(concat!(
         "SELECT d.version, ",
         role!(),
         ", d.title, d.summary, d.tags, d.aliases, d.status, d.metadata, \
-         COALESCE(d.content = $3, true) \
+         COALESCE(d.content = $3, true), d.shared \
          FROM croffle.documents d WHERE d.id = $1 AND ",
         reachable!("$2", "$4"),
         " FOR NO KEY UPDATE"
@@ -838,8 +921,18 @@ async fn lock(
     .bind(user)
     .fetch_optional(&mut **tx)
     .await?;
-    let (version, role, title, summary, tags, aliases, status, Json(metadata), same_content) =
-        row.ok_or(Fault::Invalid)?;
+    let (
+        version,
+        role,
+        title,
+        summary,
+        tags,
+        aliases,
+        status,
+        Json(metadata),
+        same_content,
+        shared,
+    ) = row.ok_or(Fault::Invalid)?;
     let links: Vec<i64> = sqlx::query_scalar(
         "SELECT target_id FROM croffle.document_links WHERE source_id = $1 ORDER BY target_id",
     )
@@ -855,6 +948,7 @@ async fn lock(
     Ok(Current {
         version,
         role,
+        shared,
         title,
         summary,
         tags,
@@ -883,7 +977,8 @@ fn authorize(actor: Actor, role: Role) -> Result<(), Fault> {
     }
 }
 
-/// Refuses link targets that are not documents of `bot`, USER among them.
+/// Refuses link targets that are not documents of `bot` alone, USER and
+/// shared skills among them.
 async fn check_targets(
     tx: &mut Transaction<'_, Postgres>,
     bot: i64,
@@ -893,7 +988,7 @@ async fn check_targets(
         return Ok(());
     }
     let found: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM croffle.documents WHERE id = ANY($1) AND bot_id = $2",
+        "SELECT count(*) FROM croffle.documents WHERE id = ANY($1) AND bot_id = $2 AND NOT shared",
     )
     .bind(targets)
     .bind(bot)

@@ -1,51 +1,67 @@
 import { ArrowLeft, ChevronRight } from "lucide-react";
-import { useCallback, useId, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
+import { t, tx, type PlainKey } from "../../i18n";
 import { Badge, Button } from "../../ui";
-import { Markdown } from "../chat/Markdown";
 import { PlainText } from "../chat/PlainText";
 import { displayLabels } from "../labels";
 import { ChannelPanel, ChannelTabs } from "../settings/ChannelTabs";
 import { Problem } from "../settings/Problem";
+import type { SkillText } from "../skills/api";
+import { SkillControls, SkillLimit } from "../skills/SkillControls";
 import {
-  exceedsBytes,
   listHistory,
   listSources,
-  MAX_ENABLED_SKILL_BYTES,
   readDoc,
   type BrowseProps,
   type Doc,
 } from "./api";
+import {
+  documentDate,
+  DocumentText,
+  Pending,
+  VersionList,
+  VERSIONS,
+} from "./DocumentParts";
 import { MemoryChange } from "./MemoryChange";
-import { useProfileRead, type ProfileRead } from "./useProfileRead";
+import { useProfileRead } from "./useProfileRead";
 
-const date = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
+/** The related memories shown at first, and with each "Show more". */
 const PAGE = 10;
 
 type Props = BrowseProps & { readonly id: number; readonly onBack: () => void };
 
-const VIEWS = [
-  { id: "read", label: "Read" },
-  { id: "sources", label: "Sources" },
-  { id: "history", label: "History" },
-] as const;
-const USER_VIEWS = VIEWS.filter(({ id }) => id !== "sources");
-type View = (typeof VIEWS)[number]["id"];
+const VIEWS = {
+  read: "profile.view.read",
+  sources: "profile.view.sources",
+  history: "profile.view.history",
+} as const satisfies Readonly<Record<string, PlainKey>>;
+type View = keyof typeof VIEWS;
+const ALL_VIEWS = ["read", "sources", "history"] as const;
+const USER_VIEWS = ["read", "history"] as const;
 
-function Pending({
-  error,
-  refresh,
-}: Pick<ProfileRead<unknown>, "error" | "refresh">) {
-  return error === null ? (
-    <p role="status" className="text-sm text-muted-foreground">
-      Loading…
-    </p>
-  ) : (
-    <Problem onRetry={refresh}>{error}</Problem>
-  );
+/** The document as a skill to act on, or null for what is none here. */
+function skillOf(doc: Doc | undefined): SkillText | null {
+  if (doc?.skill !== true || doc.shared === undefined) return null;
+  const { id, version, title, summary, content, updated_at, shared } = doc;
+  return {
+    id,
+    version,
+    title,
+    summary,
+    content,
+    updated_at,
+    shared,
+    enabled: doc.enabled ?? false,
+    bot_id: doc.bot_id ?? null,
+  };
 }
 
 function Sources({ engine, bot, id, onSource }: Props) {
@@ -78,7 +94,7 @@ function Sources({ engine, bot, id, onSource }: Props) {
           <span className="flex min-w-0 flex-1 flex-col gap-1">
             {created_at_ms > 0 && (
               <span className="text-xs font-normal text-muted-foreground">
-                {date.format(created_at_ms)}
+                {documentDate(created_at_ms)}
               </span>
             )}
             <bdi className="line-clamp-3 wrap-anywhere">
@@ -110,76 +126,20 @@ function Versions({
   onVersion,
 }: Props & Playback) {
   const read = useCallback(
-    (key: string, botId: number) => listHistory(key, botId, id, offset, PAGE),
+    (key: string, botId: number) =>
+      listHistory(key, botId, id, offset, VERSIONS),
     [id, offset],
   );
   const result = useProfileRead(engine.key, bot.id, read, offset);
   const { data } = result;
   if (data === undefined) return <Pending {...result} />;
-  const more = offset + data.items.length < data.total;
   return (
-    <section className="flex flex-col gap-1">
-      {data.items.map(({ version, updated_at }, index) => {
-        const current = offset === 0 && index === 0;
-        const updated = date.format(new Date(updated_at));
-        return (
-          <Button
-            key={version}
-            variant="ghost"
-            aria-label={`Version ${String(version)}${current ? ", current" : ""}, ${updated}`}
-            className="flex-wrap justify-start px-2 py-2 text-foreground"
-            onClick={() => {
-              onVersion(current ? undefined : version);
-            }}
-          >
-            Version {version}
-            {current && <Badge variant="secondary">Current</Badge>}
-            <time
-              dateTime={updated_at}
-              className="ml-auto text-xs font-normal text-muted-foreground"
-            >
-              {updated}
-            </time>
-            <ChevronRight
-              aria-hidden="true"
-              className="size-4 text-muted-foreground"
-            />
-          </Button>
-        );
-      })}
-      {(offset > 0 || more) && (
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={offset === 0}
-            onClick={() => {
-              onPage(offset - PAGE);
-            }}
-          >
-            Newer
-          </Button>
-          <span className="text-xs text-muted-foreground">
-            {offset + 1}–{offset + data.items.length} of {data.total}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!more || offset >= 10_000}
-            onClick={() => {
-              onPage(offset + PAGE);
-            }}
-          >
-            Older
-          </Button>
-        </div>
-      )}
-      {more && offset >= 10_000 && (
-        <p className="text-xs text-muted-foreground">
-          Older versions are outside the browsing limit.
-        </p>
-      )}
-    </section>
+    <VersionList
+      data={data}
+      offset={offset}
+      onPage={onPage}
+      onVersion={onVersion}
+    />
   );
 }
 
@@ -250,27 +210,7 @@ function Reading({
 }) {
   return (
     <>
-      {doc.summary !== "" && doc.summary !== doc.content && (
-        <p
-          className="
-            text-sm wrap-anywhere whitespace-pre-wrap text-muted-foreground
-          "
-        >
-          <PlainText text={doc.summary} />
-        </p>
-      )}
-      {doc.content.trim() === "" ? (
-        <p className="text-sm text-muted-foreground">Nothing saved here yet.</p>
-      ) : (
-        <div
-          className="
-            flex min-w-0 flex-col gap-3 text-base leading-normal wrap-anywhere
-            whitespace-pre-wrap select-text
-          "
-        >
-          <Markdown text={doc.content} />
-        </div>
-      )}
+      <DocumentText summary={doc.summary} content={doc.content} />
       {doc.tags.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {doc.tags.map((tag) => (
@@ -288,7 +228,7 @@ function Reading({
       <p className="text-xs text-muted-foreground">
         Created{" "}
         <time dateTime={doc.created_at}>
-          {date.format(new Date(doc.created_at))}
+          {documentDate(new Date(doc.created_at))}
         </time>
       </p>
     </>
@@ -307,6 +247,7 @@ function DocumentPage(
     onBack,
     onOpen,
     onChanged,
+    profile,
   } = props;
   const base = useId();
   const [view, setView] = useState<View>("read");
@@ -316,7 +257,16 @@ function DocumentPage(
   );
   // A background profile refresh must not move the version under an open edit.
   const result = useProfileRead(key, botId, read, version);
-  const { data: doc, accept } = result;
+  const { data: doc, error, refresh, accept } = result;
+  const skill = version === undefined ? skillOf(doc) : null;
+  // Of a skill it may: its form keeps what it is an edit of.
+  const live = skill !== null;
+  const seen = useRef(profile);
+  useEffect(() => {
+    if (seen.current === profile) return;
+    seen.current = profile;
+    if (live) refresh();
+  }, [profile, live, refresh]);
   return (
     <article className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center gap-1">
@@ -326,7 +276,8 @@ function DocumentPage(
           className="mr-auto -ml-2 px-2"
           onClick={onBack}
         >
-          <ArrowLeft aria-hidden="true" className="size-4" /> Back
+          <ArrowLeft aria-hidden="true" className="size-4" />{" "}
+          {t("profile.back")}
         </Button>
         {version !== undefined ? (
           <Button
@@ -336,7 +287,7 @@ function DocumentPage(
               onVersion();
             }}
           >
-            Current version
+            {t("profile.version.toCurrent")}
           </Button>
         ) : doc !== undefined && !doc.skill && doc.role !== "soul" ? (
           <MemoryChange
@@ -379,36 +330,72 @@ function DocumentPage(
               "
             >
               <span>
-                Updated{" "}
-                <time dateTime={doc.updated_at}>
-                  {date.format(new Date(doc.updated_at))}
-                </time>
+                {tx("profile.updated", {
+                  time: (
+                    <time dateTime={doc.updated_at}>
+                      {documentDate(new Date(doc.updated_at))}
+                    </time>
+                  ),
+                })}
               </span>
-              <span>Version {doc.version}</span>
+              <span>
+                {t("profile.version", { version: String(doc.version) })}
+              </span>
+              {doc.shared === true && (
+                <Badge variant="secondary">{t("skills.allBots")}</Badge>
+              )}
               {version !== undefined ? (
-                <Badge variant="secondary">Earlier version · Read only</Badge>
+                <Badge variant="secondary">
+                  {t("profile.version.earlier")}
+                </Badge>
               ) : (
-                doc.skill && (
-                  <Badge variant="secondary">Skill · Read only</Badge>
+                doc.skill &&
+                doc.shared !== true && (
+                  <Badge variant="secondary">
+                    {t(live ? "skills.skill" : "skills.readOnly")}
+                  </Badge>
                 )
               )}
               {doc.status !== "active" && (
                 <Badge variant="secondary">{doc.status}</Badge>
               )}
             </div>
-            {version === undefined &&
-              doc.skill &&
-              exceedsBytes(doc.content, MAX_ENABLED_SKILL_BYTES) && (
-                <p className="text-sm text-muted-foreground">
-                  Too long to enable. Shorten it to{" "}
-                  {MAX_ENABLED_SKILL_BYTES.toLocaleString()} bytes.
-                </p>
-              )}
           </header>
+          {skill === null ? (
+            version === undefined && doc.skill && <SkillLimit skill={doc} />
+          ) : (
+            <>
+              <Problem onRetry={refresh}>{error}</Problem>
+              <SkillControls
+                engineKey={key}
+                online={props.engine.status === "online"}
+                skill={skill}
+                bots={props.engine.bots}
+                botId={botId}
+                onChanged={(next) => {
+                  onChanged();
+                  if (!next.shared && next.bot_id !== botId) {
+                    onBack();
+                    return;
+                  }
+                  accept({ ...doc, ...next });
+                  props.onPage(0);
+                }}
+                onStale={onChanged}
+                onDeleted={() => {
+                  onChanged();
+                  onBack();
+                }}
+              />
+            </>
+          )}
           <ChannelTabs<View>
             base={base}
             label="Memory views"
-            tabs={doc.role === "user" ? USER_VIEWS : VIEWS}
+            tabs={(doc.role === "user" ? USER_VIEWS : ALL_VIEWS).map((id) => ({
+              id,
+              label: t(VIEWS[id]),
+            }))}
             active={view}
             onChange={setView}
           />

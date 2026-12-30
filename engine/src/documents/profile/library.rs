@@ -1,12 +1,18 @@
 //! Paired-device views of the document store. Keep scope and paging in
 //! PostgreSQL. The browser never receives arbitrary metadata, raw events,
 //! activation records, or the identity of a previous editor.
+//!
+//! Shared skills are listed, read and dated in every bot's profile, but their
+//! sources are chats, shown only for the bot asked about, and so is their
+//! activity for the bot they came from. Skills are changed through `/skill`
+//! and `POST /api/skills`, never here.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
 use crate::Fault;
+use crate::ai::tools::skill::overridden;
 use crate::documents::{Actor, announce, search, store};
 
 #[derive(Deserialize)]
@@ -61,14 +67,17 @@ fn page(offset: i64, limit: i64) -> Result<(), Fault> {
 }
 
 /// The context IDs take precedence over user-editable metadata. USER and
-/// a blank MEMORY are editable from the overview, never graph nodes.
+/// a blank MEMORY are editable from the overview, never graph nodes. The
+/// context is that of the bot asked about, whose shared skills may be another
+/// bot's.
 macro_rules! visible {
     () => {
         r#"visible AS NOT MATERIALIZED (
             SELECT d.*, d.id = x.memory_document_id AS memory,
                    d.id <> x.memory_document_id AND d.metadata @> '{"kind":"skill"}' AS skill
-            FROM croffle.documents d JOIN croffle.bot_contexts x ON x.bot_id = d.bot_id
-            WHERE d.bot_id = $1 AND d.status <> 'archived' AND d.id <> x.soul_document_id
+            FROM croffle.documents d JOIN croffle.bot_contexts x ON x.bot_id = $1
+            WHERE (d.bot_id = $1 OR d.shared) AND d.status <> 'archived'
+              AND d.id <> x.soul_document_id
               AND CASE WHEN d.id = x.memory_document_id THEN d.content ~ '\S'
                        ELSE coalesce(d.metadata->>'kind', '') NOT IN ('task', 'archive') END
         )"#
@@ -98,7 +107,7 @@ macro_rules! entries {
             page AS (
                 SELECT d.id, d.title, d.summary, d.tags, d.status, d.version, d.updated_at,
                        r.exact, r.points, d.content, lower(d.content) AS body, NULL::text AS chunk,
-                       d.memory, d.skill
+                       d.memory, d.skill, d.bot_id, d.shared, "#, overridden!("$1"), r#" AS overridden
                 FROM results r JOIN visible d USING (id)
             )
             SELECT jsonb_build_object('total', (SELECT count(*) FROM found), 'items', coalesce((
@@ -108,8 +117,9 @@ macro_rules! entries {
                     'updated_at', to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                     'role', CASE WHEN p.memory THEN 'memory' END,
                     'enabled', p.skill AND EXISTS (
-                        SELECT 1 FROM croffle.skill_activations a WHERE a.bot_id = $1
+                        SELECT 1 FROM croffle.skill_activations a WHERE a.bot_id = p.bot_id
                             AND a.document_id = p.id AND a.version = p.version),
+                    'shared', p.shared, 'overridden', p.overridden,
                     'links', CASE WHEN p.skill THEN '[]'::jsonb ELSE to_jsonb(ARRAY(
                         SELECT l.target_id FROM croffle.document_links l
                         JOIN visible v ON v.id = l.target_id AND NOT v.skill
@@ -168,7 +178,7 @@ async fn target(
                  WHEN d.id = x.memory_document_id THEN 'memory' \
                  WHEN d.metadata->>'kind' = 'skill' THEN 'skill' ELSE 'note' END \
                  FROM croffle.documents d JOIN croffle.bot_contexts x ON x.bot_id = $1 \
-                 WHERE d.id = $2 AND (d.bot_id = $1 OR d.bot_id IS NULL) \
+                 WHERE d.id = $2 AND (d.bot_id = $1 OR d.shared OR d.bot_id IS NULL) \
                  AND d.status <> 'archived' AND d.id <> x.soul_document_id \
                  AND (d.id = x.memory_document_id OR coalesce(d.metadata->>'kind', '') \
                       NOT IN ('task', 'archive')) ",
@@ -247,11 +257,12 @@ const REVISIONS: &str = concat!(
     visible!(),
     r#",
     selected AS (
-        SELECT id, version, updated_at, title, memory AS context FROM visible WHERE $2::bigint IS NULL
+        SELECT id, version, updated_at, title, memory AS context FROM visible
+        WHERE $2::bigint IS NULL AND bot_id = $1
         UNION ALL
         SELECT d.id, d.version, d.updated_at, d.title, d.bot_id IS NULL OR d.id = x.memory_document_id
         FROM croffle.documents d JOIN croffle.bot_contexts x ON x.bot_id = $1
-        WHERE d.id = $2 AND (d.bot_id = $1 OR d.bot_id IS NULL)
+        WHERE d.id = $2 AND (d.bot_id = $1 OR d.shared OR d.bot_id IS NULL)
     ), revisions AS (
         SELECT id, version, title,
                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
@@ -424,7 +435,22 @@ pub(super) async fn execute(
             (row, false)
         }
     };
+    let current = value.get("current_version").is_none();
     let mut doc = super::doc(value, skill);
     filter_links(tx, bot, &mut doc).await?;
+    if skill {
+        let (shared, enabled, owner): (bool, bool, Option<i64>) = sqlx::query_as(
+            "SELECT d.shared, EXISTS (SELECT 1 FROM croffle.skill_activations a \
+                 WHERE a.bot_id = d.bot_id AND a.document_id = d.id AND a.version = d.version), \
+                 (SELECT b.id FROM croffle.bots b WHERE b.id = d.bot_id) \
+             FROM croffle.documents d WHERE d.id = $1",
+        )
+        .bind(doc["id"].as_i64())
+        .fetch_one(&mut **tx)
+        .await?;
+        doc["shared"] = shared.into();
+        doc["enabled"] = (current && enabled).into();
+        doc["bot_id"] = owner.into();
+    }
     Ok(doc)
 }
