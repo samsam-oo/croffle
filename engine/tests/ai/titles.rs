@@ -29,6 +29,8 @@ const POLL: Duration = Duration::from_millis(50);
 const JSON: &str = "Content-Type: application/json";
 const TREE: &str = "/api/chat/tree";
 
+mod auto_organize;
+
 /// An engine whose first bot answers through the fake Claude account
 /// `alpha`, already known to be signed in, as the helper model does.
 struct Env {

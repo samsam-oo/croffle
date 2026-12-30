@@ -49,10 +49,10 @@ const MAX_WORDS: usize = 8;
 /// Fewest letters or digits in a row that the trigram indexes can find.
 const TRIGRAM: usize = 3;
 /// Characters of a snippet before its first match, and in all.
-const SNIPPET_LEAD: usize = 40;
+pub(super) const SNIPPET_LEAD: usize = 40;
 const SNIPPET_CHARS: usize = 200;
 /// Characters read for a snippet, so that white space may collapse.
-const SNIPPET_WINDOW: i32 = 400;
+pub(super) const SNIPPET_WINDOW: i32 = 400;
 /// Most messages one statement reads.
 const MAX_MESSAGES: i64 = 20_000;
 /// Database time of one statement that reads messages, and of the one that
@@ -213,18 +213,26 @@ struct Query {
     patterns: Vec<String>,
 }
 
+/// The shared literal-word query contract, without computing index patterns
+/// for callers that only compare text.
+pub(super) fn words(q: &str) -> Result<Vec<String>, Fault> {
+    let trimmed = q.trim();
+    if !(MIN_QUERY_CHARS..=MAX_QUERY_CHARS).contains(&trimmed.chars().count())
+        || q.chars().any(char::is_control)
+    {
+        return Err(Fault::Invalid);
+    }
+    let words: Vec<String> = trimmed.split_whitespace().map(str::to_owned).collect();
+    if words.len() > MAX_WORDS {
+        return Err(Fault::Invalid);
+    }
+    Ok(words)
+}
+
 impl Query {
     fn new(q: &str) -> Result<Self, Fault> {
+        let words = words(q)?;
         let trimmed = q.trim();
-        if !(MIN_QUERY_CHARS..=MAX_QUERY_CHARS).contains(&trimmed.chars().count())
-            || q.chars().any(char::is_control)
-        {
-            return Err(Fault::Invalid);
-        }
-        let words: Vec<String> = trimmed.split_whitespace().map(str::to_owned).collect();
-        if words.len() > MAX_WORDS {
-            return Err(Fault::Invalid);
-        }
         Ok(Self {
             caseless: trimmed
                 .chars()
@@ -284,7 +292,7 @@ impl From<Found> for Hit {
 
 /// `text` on one line, at most [`SNIPPET_CHARS`] characters of it, with `…`
 /// where text was left out: before it when `cut`, after it when `more`.
-fn snippet(text: &str, cut: bool, more: bool) -> String {
+pub(super) fn snippet(text: &str, cut: bool, more: bool) -> String {
     let mut line = String::new();
     if cut {
         line.push('…');

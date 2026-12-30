@@ -1399,6 +1399,17 @@ like tabs, in an order you set and your devices share (proposed
   Archiving a folder hides its whole branch, including shared rooms,
   until you restore the folder. It doesn't close those rooms or hide
   them from anyone else.
+  For API clients, the separate read-only
+  [`POST /api/chat/archived`](docs/security.md) lists archived private bot
+  chats with bot names, folder paths, dates, message counts and previews.
+  It searches titles, bot names and folder paths, including Korean substrings;
+  `search_messages:true` opts into message text and matching snippets. It also
+  supports filters (including whether an ancestor folder is archived), sorting
+  by archive date in either direction, and bounded pages. Chats beneath archived
+  folders are included; hidden chats, channel-only chats, deleted chats and
+  messages taken back are not. Old unknown archive dates remain unknown; dates are
+  recorded for new archive actions after migration `0179`. This adds no new
+  app view and does not restore a chat or change ordinary search.
   Reminders and scheduled prompts of an archived chat keep running, and the
   chat comes back each time one does. From an archived folder it moves to the
   top level; the folder's other chats stay hidden. To keep the chat archived,
@@ -1474,6 +1485,20 @@ estimate while the app is closed.
 An open or closed folder shows the total unread messages in the chats
 listed inside it, excluding pinned and archived chats. When there’s nothing
 left to read, it shows no number.
+
+New private bot chats are automatically named and filed from their first
+message by default. The account-wide engine API `GET`/`POST
+/api/chat/auto-organize` reads or writes `{"enabled":true|false}`.
+Off disables **both** automatic naming and filing, not manual **Organize**.
+Filing uses only local saved-title matches: it can reuse a fitting folder
+up to eight levels deep, or make a top-level folder only when two recent
+chats already share a telling topic word. Those other chats never move.
+A chat you placed, including at the root while the helper worked, stays
+there. Ambiguous matches stay loose. Filing adds no AI request or disclosure
+beyond the title helper; its conservative word matching does not understand
+every topic or cross-language match. This is engine/API only; no new
+Settings control is included. See proposed
+[ADR 0383](docs/adr/0383-first-message-title-and-filing.md).
 
 Titles and Organize use the **helper model** in Settings → General →
 Helper model. "Automatic" uses Luna when a signed-in ChatGPT account

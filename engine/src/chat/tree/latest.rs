@@ -38,7 +38,8 @@ const READ_CHARS: i32 = 480;
 /// All lookups go by `events_session_cursor`. The events of one message are
 /// stored together: walk back over only its matching `_part` events.
 const LATEST: &str = "\
-    SELECT s.id AS chat, m.cursor, m.kind, m.bot_id, m.actor_id, m.created_at_ms, m.text, \
+    SELECT s.id AS chat, s.bot_id AS lead, s.members, \
+        m.cursor, m.kind, m.bot_id, m.actor_id, m.created_at_ms, m.text, \
         m.image_count, m.file_count \
     FROM croffle.sessions s \
     CROSS JOIN LATERAL ( \
@@ -62,12 +63,13 @@ const LATEST: &str = "\
                 AND ltrim(p.text, E' \\t\\r\\n') <> '' \
             ORDER BY p.cursor LIMIT 1 \
         ) head ON true \
-        WHERE e.session_id = s.id AND e.kind IN ('user', 'assistant', 'assistant_images', \
+        WHERE e.session_id = s.id AND e.cursor <= $3 \
+            AND e.kind IN ('user', 'assistant', 'assistant_images', \
             'import_user', 'import_assistant') \
             AND (head.text IS NOT NULL OR e.image_count > 0 OR e.file_count > 0) \
         ORDER BY e.cursor DESC LIMIT 1 \
     ) m \
-    WHERE NOT s.channel_only ORDER BY s.id";
+    WHERE NOT s.channel_only AND ($2::bigint[] IS NULL OR s.id = ANY($2)) ORDER BY s.id";
 
 /// The markers that split the replies ending at the cursors `$1`, each within
 /// its own bot's turn, since members of a group answer in parallel. The
@@ -138,7 +140,7 @@ const LAST: &str = "\
 
 /// The latest message of a chat.
 #[derive(Serialize)]
-pub(super) struct Message {
+pub(in crate::chat) struct Message {
     cursor: i64,
     kind: String,
     bot_id: i64,
@@ -158,6 +160,8 @@ pub(super) struct Message {
 #[derive(sqlx::FromRow)]
 struct Row {
     chat: i64,
+    lead: i64,
+    members: Vec<i64>,
     cursor: i64,
     kind: String,
     bot_id: i64,
@@ -174,8 +178,25 @@ pub(super) async fn fill(
     tx: &mut Transaction<'_, Postgres>,
     chats: &mut [Chat],
 ) -> Result<(), Fault> {
+    let mut messages = load(tx, None, i64::MAX).await?;
+    for chat in chats {
+        chat.last_message = messages.remove(&chat.id);
+    }
+    Ok(())
+}
+
+/// The latest message of the requested chats (all when `ids` is absent)
+/// through `through`, with exactly the tree's command redaction, split-reply
+/// and attachment conventions.
+pub(in crate::chat) async fn load(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: Option<&[i64]>,
+    through: i64,
+) -> Result<HashMap<i64, Message>, Fault> {
     let rows: Vec<Row> = sqlx::query_as(LATEST)
         .bind(READ_CHARS)
+        .bind(ids)
+        .bind(through)
         .fetch_all(&mut **tx)
         .await?;
     let mentioned = |row: &Row| row.kind == "user" && room::mentions(&row.text);
@@ -189,13 +210,10 @@ pub(super) async fn fill(
         HashMap::new()
     };
     let split = split(tx, &rows).await?;
-    let mut rows = rows.into_iter().peekable();
-    for chat in chats {
-        let Some(row) = rows.next_if(|row| row.chat == chat.id) else {
-            continue;
-        };
+    let mut messages = HashMap::with_capacity(rows.len());
+    for row in rows {
         let shown = if row.kind == "user" {
-            without_arguments(&row.text, chat.bot_id, &chat.members, &names)
+            without_arguments(&row.text, row.lead, &row.members, &names)
         } else {
             split
                 .get(&row.cursor)
@@ -205,19 +223,22 @@ pub(super) async fn fill(
         };
         let text = one_line(shown, MAX_CHARS);
         if !text.is_empty() || row.image_count.is_some() || row.file_count.is_some() {
-            chat.last_message = Some(Message {
-                cursor: row.cursor,
-                kind: row.kind,
-                bot_id: row.bot_id,
-                actor_id: row.actor_id,
-                created_at_ms: row.created_at_ms,
-                text,
-                image_count: row.image_count,
-                file_count: row.file_count,
-            });
+            messages.insert(
+                row.chat,
+                Message {
+                    cursor: row.cursor,
+                    kind: row.kind,
+                    bot_id: row.bot_id,
+                    actor_id: row.actor_id,
+                    created_at_ms: row.created_at_ms,
+                    text,
+                    image_count: row.image_count,
+                    file_count: row.file_count,
+                },
+            );
         }
     }
-    Ok(())
+    Ok(messages)
 }
 
 /// The replies among `rows` that the app shows as several messages, by cursor,

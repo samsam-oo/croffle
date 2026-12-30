@@ -2341,8 +2341,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   is sent (asked for by the user, 2026-12-22). A failed creation, or a bot
   made on another device, does not change the open page. The account and
   model can be chosen on the setup page (0092, 0256).
+  Automatic first-message naming and filing of new private bot chats now
+  share an account-wide switch, on by default, through `GET`/`POST
+  /api/chat/auto-organize` (`{"enabled":bool}`, setting
+  `chats.auto_organize`). Off disables both, not manual Organize.
+  The owner requested optional automatic topic filing on 2026-12-31;
+  the local matching rules and API are drafted in proposed
+  [0383](docs/adr/0383-first-message-title-and-filing.md).
+  Filing reuses fitting nested folders, creates a root only with two
+  recent saved titles as recurring-topic evidence, and moves no other
+  chat or user placement. It adds no helper run or disclosure. Ambiguous
+  or wordless matches stay loose. Engine/API only; no new visual setting
+  and no real-model verification.
   The engine names each new chat, direct or group, in the background
-  from its first message, once; a rename by hand always
+  from its first message while that switch is on, once; a rename by hand always
   wins, and until it has a title the chat shows the start of its first
   message. The agent's `/chat` action is removed. "Organize" asks for a
   second press before it starts (asked for by the user, 2026-12-22):
@@ -2393,6 +2405,20 @@ tied to a single bot: one node holds separate sessions for several bots.
   bots' replies, tool output, channel text, commands, connected apps'
   messages and text the secret guard refuses. All archived bot chats
   are listed, to restore, in Settings → Other → Archived chats.
+  Owner-requested 2026-12-31, a separate read-only engine
+  [`POST /api/chat/archived`](docs/security.md) now lists archived private
+  bot chats, including descendants of archived folders, with bot names,
+  folder paths, creation/message/archive dates, counts and the tree's previews.
+  By default it searches titles, bot names and folder paths with literal Korean
+  substrings; `search_messages:true` additionally searches message text and
+  returns a matching snippet. The existing latest-message preview remains
+  available. It filters by bot, immediate folder, archived ancestor, kind and
+  dates, and offers bounded keyset pages and sorts, including archive date in
+  either direction. Hidden, channel-only, deleted and retracted records stay out.
+  Migration `0179` records future archive transitions; old unknown archive
+  times stay unknown. The latest known current chat/ancestor archive marker
+  supplies an inherited archive date. No new UI, restore change or active
+  search change; the API details are drafted defaults, not separately approved.
   Migration `0039_flat_chats.sql` keeps every chat, member, and history
   and flattens the folders; `0040_chat_organized.sql` stores the last
   Organize for its undo; `0048_independent_chats.sql` drops the group

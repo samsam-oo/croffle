@@ -72,7 +72,12 @@ optional nested folders shown as cards, search in titles and messages, pins,
 renaming, and archiving
 with an archive icon and an "Undo" notice floating above "Settings", all
 kept in the engine, archived bot chats restored before they
-open from Settings → Other → Archived chats, a new private chat that is a draft
+open from Settings → Other → Archived chats, a separate read-only
+[`POST /api/chat/archived`](security.md) for detailed archive discovery,
+literal title/bot/folder search, opt-in message search and matching snippets,
+filters, sorts and bounded pages (no new UI;
+migration `0179` records future archive dates, old dates stay unknown),
+a new private chat that is a draft
 until its first message, starts with every bot of an
 open group chat, and opens to a new bot on the
 page that created it, titles made in the
@@ -641,6 +646,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0372](adr/0372-public-domain-in-the-compose-stack.md) | Public domain in the Compose stack | proposed; automatic HTTPS on a public domain and the published browser image through `.env` alone, with unchanged defaults, owner-approved 2026-12-31; the profile `public`, the check of the name and a volume of its own drafted. Settles an open question of 0006 for Compose |
 | [0381](adr/0381-skills-for-chosen-bots.md) | Skills for chosen bots | proposed; owner-only, chosen existing bots or all including future bots owner-directed 2026-12-31; engine/API, fail-closed migration, grants and compatibility drafted; no new UI |
 | [0382](adr/0382-security-notifications.md) | Optional Vault use notices | proposed; default OFF workspace security notices owner-directed 2026-12-31; API, retained read marks and read-alert eligibility drafted; sent values still never alert; amends 0292 item 8 and 0322 item 2 in part |
+| [0383](adr/0383-first-message-title-and-filing.md) | First-message title and filing | proposed; optional automatic topic naming and filing, default on, owner-directed 2026-12-31; the combined switch, account API, conservative local matching and race rules drafted; engine/API only |
 
 ## Adding an ADR
 

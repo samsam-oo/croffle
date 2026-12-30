@@ -26,7 +26,9 @@
 //! `POST /api/chat/context/settings` (see `ai/compact/api.rs`),
 //! `POST /api/chat/read` (see `chat/read.rs`),
 //! `POST /api/chat/search` (see `chat/search.rs`),
+//! `POST /api/chat/archived` (see `chat/archived.rs`),
 //! `GET`/`POST /api/chat/hidden` (see `chat/hidden.rs`),
+//! `GET`/`POST /api/chat/auto-organize` (see `chat/auto_organize.rs`),
 //! `POST /api/chat/quotes` (see `chat/quote.rs`), `POST /api/chat/rewind` and
 //! `POST /api/chat/rewind/undo` (see `chat/rewind.rs`), `POST /api/chat/fork`
 //! (see `chat/fork.rs`),
@@ -85,7 +87,8 @@
 //! `/api/schedules`, bounded by [`MAX_SCHEDULE_BYTES`],
 //! `/api/nodes/{id}/scopes`, bounded by [`MAX_NODE_GRANT_BYTES`],
 //! `/api/nodes/{id}/bot-import`, bounded by [`MAX_NODE_IMPORT_BYTES`],
-//! `/api/chat/tree`, bounded by [`MAX_TREE_BYTES`], `/api/notifications`
+//! `/api/chat/tree`, bounded by [`MAX_TREE_BYTES`], `/api/chat/archived`,
+//! bounded by `chat::archived::MAX_BYTES`, `/api/notifications`
 //! and `/api/notifications/web`,
 //! bounded by [`MAX_NOTIFICATIONS_BYTES`], `/api/inbox`, bounded by
 //! `inbox::MAX_BYTES`, `/api/mcp`, bounded by
@@ -337,11 +340,13 @@ const JSON_ROUTES: &[&str] = &[
     "/api/chat/context/settings",
     "/api/chat/read",
     "/api/chat/search",
+    "/api/chat/archived",
     "/api/chat/quotes",
     "/api/chat/rewind",
     "/api/chat/rewind/undo",
     "/api/chat/fork",
     "/api/chat/hidden",
+    "/api/chat/auto-organize",
     "/api/connect/consent",
 ];
 
@@ -671,6 +676,10 @@ pub fn router(state: AppState) -> Router {
             post(account(chat::search::post)).fallback(method_not_allowed),
         )
         .route(
+            "/api/chat/archived",
+            post(account(chat::archived::post)).fallback(method_not_allowed),
+        )
+        .route(
             "/api/chat/quotes",
             post(account(chat::quote::post)).fallback(method_not_allowed),
         )
@@ -690,6 +699,12 @@ pub fn router(state: AppState) -> Router {
             "/api/chat/hidden",
             get(account(chat::hidden::get))
                 .post(account(chat::hidden::post))
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/chat/auto-organize",
+            get(account(chat::auto_organize::get))
+                .post(account(chat::auto_organize::post))
                 .fallback(method_not_allowed),
         )
         .route(
@@ -1313,6 +1328,8 @@ fn body_limit(path: &str) -> Option<usize> {
         Some(MAX_SCHEDULE_BYTES)
     } else if path == "/api/chat/tree" {
         Some(MAX_TREE_BYTES)
+    } else if path == "/api/chat/archived" {
+        Some(chat::archived::MAX_BYTES)
     } else if path == "/api/inbox" {
         Some(inbox::MAX_BYTES)
     } else if matches!(path, "/api/notifications" | "/api/notifications/web") {
@@ -1744,11 +1761,13 @@ mod tests {
             ("/api/chat/context/settings", MAX_JSON_BYTES),
             ("/api/chat/read", MAX_JSON_BYTES),
             ("/api/chat/search", MAX_JSON_BYTES),
+            ("/api/chat/archived", chat::archived::MAX_BYTES),
             ("/api/chat/quotes", MAX_JSON_BYTES),
             ("/api/chat/rewind", MAX_JSON_BYTES),
             ("/api/chat/rewind/undo", MAX_JSON_BYTES),
             ("/api/chat/fork", MAX_JSON_BYTES),
             ("/api/chat/hidden", MAX_JSON_BYTES),
+            ("/api/chat/auto-organize", MAX_JSON_BYTES),
             ("/api/chat/images", images::MAX_BYTES),
             ("/api/chat/files", files::MAX_BODY),
             ("/mcp", MAX_CONNECT_BYTES),

@@ -5,6 +5,7 @@
 //! needs.
 
 mod accounts;
+mod archived;
 mod channels;
 mod chat;
 mod chat_images;

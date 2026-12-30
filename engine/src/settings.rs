@@ -15,6 +15,7 @@
 //! | `ai.helper`    | [`Helper`]: the account and model of helper runs; absent means Automatic | any active device |
 //! | `ai.first_sign_in` | `true` once an AI account was first signed in; else absent | the engine only²   |
 //! | `chats.hidden` | `bool`: whether chats that apps and bots start are hidden by default (`chat/hidden.rs`); absent means `false` | any active device |
+//! | `chats.auto_organize` | `bool`: first-message titles and filing (`chat/auto_organize.rs`); absent means `true` | any active device |
 //! | `channels`     | [`Rooms`]: the sponsoring device and the linked room IDs      | the sponsor itself     |
 //! | `mcp`          | [`McpServers`]: the registered MCP servers and their bots     | any active device³     |
 //!
@@ -807,6 +808,7 @@ impl Key {
             "telemetry" => Ok(Self::Telemetry),
             crate::notifications::security::KEY => Ok(Self::Switch),
             hidden::KEY => Ok(Self::Switch),
+            crate::chat::auto_organize::KEY => Ok(Self::Switch),
             "ai.default" => Ok(Self::AiDefault),
             HELPER => Ok(Self::AiHelper),
             FIRST_SIGN_IN => Ok(Self::FirstSignIn),
@@ -1660,6 +1662,7 @@ mod tests {
         assert_eq!(Key::parse("telemetry"), Ok(Key::Telemetry));
         assert_eq!(Key::parse("notifications.security"), Ok(Key::Switch));
         assert_eq!(Key::parse("chats.hidden"), Ok(Key::Switch));
+        assert_eq!(Key::parse(crate::chat::auto_organize::KEY), Ok(Key::Switch));
         assert_eq!(Key::parse("ai.default"), Ok(Key::AiDefault));
         assert_eq!(Key::parse("ai.helper"), Ok(Key::AiHelper));
         assert_eq!(Key::parse("ai.first_sign_in"), Ok(Key::FirstSignIn));
