@@ -2193,7 +2193,8 @@ Anything else is `400`. The answer is
 each list only if `by` asks for it. R is
 `{"runs","incomplete","input","cache_write","cache_read","output","reasoning","cost","unpriced"}`:
 
-- `incomplete` counts the runs that did not report everything;
+- `incomplete` counts the runs that did not report everything, and all from
+  before migration `0160`, whose calls beside the conversation were not counted;
 - a token count is `null` if no run reported it. `input` leaves the cache out,
   and `output` includes `reasoning`;
 - `cost` is an estimate in US dollars at list price, `null` if nothing has a

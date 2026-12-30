@@ -142,7 +142,8 @@ pub(crate) struct Report {
 #[derive(Default, Serialize)]
 struct Row {
     runs: i64,
-    /// Of `runs`, those without counts or with calls known to be missing.
+    /// Of `runs`, those not known to have every call in their counts, as all
+    /// from before that was recorded.
     incomplete: i64,
     /// Tokens; `None` if no run here reported any such count.
     input: Option<i64>,
@@ -321,7 +322,7 @@ const GROUPS: &str = "
                 coalesce(p.fast, false) AS fast,
                 coalesce(p.long, false) AS long,
                 coalesce(p.part, 0) AS part,
-                p.part IS NULL OR p.part = 0 AND NOT u.complete AS incomplete,
+                p.part IS NULL OR p.part = 0 AND u.complete IS NOT TRUE AS incomplete,
                 p.input_tokens, p.cache_write_tokens, p.cache_write_1h_tokens,
                 p.cache_read_tokens, p.output_tokens, p.reasoning_tokens
             FROM croffle.ai_usage u

@@ -173,7 +173,7 @@ async fn every_list_adds_up_to_the_total_and_tells_unknown_from_zero() {
     let mut report = owner.get(ALL).await;
     assert_eq!(
         report["total"],
-        json!({"runs":4, "incomplete":2, "input":2 * M + 100, "cache_write":2 * M,
+        json!({"runs":4, "incomplete":3, "input":2 * M + 100, "cache_write":2 * M,
                "cache_read":5 * M, "output":M / 10 + 5, "reasoning":7, "cost":18.0,
                "unpriced":true})
     );
@@ -221,7 +221,7 @@ async fn every_list_adds_up_to_the_total_and_tells_unknown_from_zero() {
             ]
         ),
         json!([
-            [retired, "Retired", true, 1, 0, 11.0, false],
+            [retired, "Retired", true, 1, 1, 11.0, false],
             [scout, "Scout", false, 2, 1, 7.0, false],
             [null, null, false, 1, 1, null, true]
         ])
@@ -243,7 +243,7 @@ async fn every_list_adds_up_to_the_total_and_tells_unknown_from_zero() {
     assert_eq!(
         told("kinds", &["kind", "runs", "incomplete", "input", "cost"]),
         json!([
-            ["compaction", 1, 0, 0, 11.0],
+            ["compaction", 1, 1, 0, 11.0],
             ["chat", 2, 1, M, 6.0],
             ["side", 0, 0, M, 1.0],
             ["helper", 1, 1, 100, null]
