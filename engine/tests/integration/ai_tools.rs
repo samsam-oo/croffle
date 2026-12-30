@@ -55,6 +55,8 @@ mod bots_tools;
 mod browser_tools;
 #[path = "focus_tools.rs"]
 mod focus_tools;
+#[path = "image_tools.rs"]
+mod image_tools;
 #[path = "job_tools.rs"]
 mod job_tools;
 #[path = "manage_tools.rs"]
@@ -98,6 +100,7 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 /// default bot whose session runs an AI turn for `device`.
 struct Setup {
     harness: Harness,
+    ai: Ai,
     hub: Hub,
     /// Where the default browser is served, once a test does.
     browser: BrowserHome,
@@ -147,8 +150,8 @@ impl Setup {
         let server = TestServer::serve(router(state), ingress).await;
         let harness = Harness { db, pool, server };
         let pool = harness.pool.clone();
-        let chat =
-            Chat::new(pool.clone(), events.clone(), ai, hub.clone()).with_approval_mode(mode);
+        let chat = Chat::new(pool.clone(), events.clone(), ai.clone(), hub.clone())
+            .with_approval_mode(mode);
         let device = pair(&pool, Kind::Device, 1).await;
         let other = pair(&pool, Kind::Device, 2).await;
         let node = pair(&pool, Kind::Node, 3).await;
@@ -197,6 +200,7 @@ impl Setup {
         .expect("lease session");
         Self {
             harness,
+            ai,
             hub,
             browser,
             channels,
@@ -223,6 +227,7 @@ impl Setup {
     fn context(&self) -> Context<'_> {
         Context {
             pool: self.pool(),
+            ai: &self.ai,
             events: &self.events,
             nodes: &self.hub,
             channels: &self.channels,
@@ -282,6 +287,7 @@ impl Setup {
     ) -> impl Future<Output = Result<ToolOutput, Fault>> + Send + 'static {
         let (pool, events, hub) = (self.pool().clone(), self.events.clone(), self.hub.clone());
         let channels = self.channels.clone();
+        let ai = self.ai.clone();
         let device = self.device.id;
         let approval_mode = self.mode;
         let focus = if turn == self.turn {
@@ -294,6 +300,7 @@ impl Setup {
             let call = Call::default();
             let context = Context {
                 pool: &pool,
+                ai: &ai,
                 events: &events,
                 nodes: &hub,
                 channels: &channels,

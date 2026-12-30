@@ -58,6 +58,7 @@ export default {
   "usage.kind.capture": "학습: 기억",
   "usage.kind.learning": "학습: 스킬",
   "usage.kind.dream": "학습: Dream",
+  "usage.kind.image": "이미지 생성",
   "usage.kind.helper": "채팅 제목과 채팅 정리",
   "usage.kind.compaction": "답장 사이의 요약",
   "usage.kind.side": "답장 중 요약과 웹 읽기",

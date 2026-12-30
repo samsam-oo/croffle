@@ -1,6 +1,7 @@
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import { useId, useState } from "react";
 
+import { t } from "../../i18n";
 import { Button, Input, SettingsSelect, cn } from "../../ui";
 import { MODEL } from "../connection/protocol";
 import type * as api from "./api";
@@ -19,9 +20,6 @@ const PROVIDERS: readonly api.Provider[] = ["codex", "claude"];
 
 /** The account picker's value for every account of a provider. */
 const ALL = "all:";
-
-/** What the account picker shows while a step has no account. */
-const UNCHOSEN = "Choose an account";
 
 /**
  * A full-width row of a step card's grid under its header line: the whole
@@ -163,8 +161,9 @@ export function AccountPicker({
       : own;
   });
   const current =
-    choices.find((choice) => choice.value === value)?.name ?? UNCHOSEN;
-  const label = `Account ${String(number)}`;
+    choices.find((choice) => choice.value === value)?.name ??
+    t("ai.order.unchosen");
+  const label = t("ai.order.account", { number });
   const shown = open && choices.length > 0;
   const { root, trigger, list, attributes, close, onKeyDown, onBlur } =
     useFloatingList<HTMLDivElement>(shown, setOpen, "below");

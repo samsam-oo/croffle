@@ -62,6 +62,7 @@ export default {
   "usage.kind.learning": "Learning: skills",
   "usage.kind.dream": "Learning: Dream",
   "usage.kind.helper": "Chat titles and Organize",
+  "usage.kind.image": "Image generation",
   "usage.kind.compaction": "Summaries between replies",
   "usage.kind.side": "Summaries and web reading during a reply",
   "usage.kind.side.runs": "Part of other runs",

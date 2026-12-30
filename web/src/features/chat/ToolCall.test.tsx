@@ -122,7 +122,7 @@ describe("ToolCall", () => {
         ["ai_tool", "/images send"],
         ["result", "ok"],
       ]),
-      "Sent images",
+      "Showed pictures",
     );
   });
 

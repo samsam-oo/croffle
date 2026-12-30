@@ -167,6 +167,7 @@ impl Setup {
     /// A call of `turn`, run as `bot`, in the current session.
     async fn call_as(&self, bot: i64, turn: i64, request: Value) -> Result<Value, Fault> {
         let context = Context {
+            ai: &croffle_engine::ai::Ai::new("/nonexistent".into()),
             pool: &self.pool,
             events: &self.events,
             nodes: &self.hub,

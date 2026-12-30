@@ -42,7 +42,7 @@ import {
 } from "../shell/navigation";
 import { useWide } from "../shell/useWide";
 import { SecretRequest } from "../vault/SecretRequest";
-import { t, useLocale } from "../../i18n";
+import { t, useLocale, useT } from "../../i18n";
 import {
   Button,
   cn,
@@ -105,6 +105,7 @@ import { MessageText, type MessageMenuEvent } from "./MessageText";
 import { FaceContext, facesOf, RESTING, type Face } from "./moods";
 import { NoticeStack, type Place } from "./NoticeStack";
 import { Outcome } from "./Outcome";
+import { PictureNote } from "./PictureNote";
 import { PlainText } from "./PlainText";
 import { repliesOf } from "./replies";
 import { Reply } from "./Reply";
@@ -254,6 +255,7 @@ function botOf(
     case "reply":
     case "tool":
     case "images":
+    case "picture":
       return item.botId;
     case "notice":
       return signed(item, chat) ? item.by : null;
@@ -865,6 +867,7 @@ const Entry = memo(function Entry({
             ) : null}
             <ToolCallGroup
               tools={tools}
+              accounts={accounts}
               clipped={clipped}
               shots={shots}
               arrives={arrives}
@@ -873,6 +876,19 @@ const Entry = memo(function Entry({
         </li>
       );
     }
+    case "picture":
+      // Right below its step, which says who makes it.
+      return (
+        <MessageRow
+          mine={false}
+          start={false}
+          named={group || speaker(item.botId) !== bot}
+          arriving={arriving}
+          effect="fade"
+        >
+          <PictureNote picture={item} accounts={accounts} />
+        </MessageRow>
+      );
     case "approval":
       return approving === null ? null : (
         <li
@@ -1177,17 +1193,16 @@ export function Conversation({
     [participants],
   );
   const labels = useMemo(() => botLabels(bots), [bots]);
+  const say = useT();
   const accounts = ai?.state?.accounts;
   const accountLabels = useMemo(
     () =>
       kept.accounts.of(
-        displayLabels(
-          accounts ?? [],
-          ({ provider, label }) =>
-            `${providerNames[provider]} account ${label}`,
+        displayLabels(accounts ?? [], ({ provider, label }) =>
+          say("chat.account", { provider: providerNames[provider], label }),
         ),
       ),
-    [kept, accounts],
+    [kept, accounts, say],
   );
   // The bot a message is to or from. A direct chat's own one also stands for
   // a bot that is not known.
@@ -1251,10 +1266,22 @@ export function Conversation({
       nodes,
       devices,
       ...(tree === undefined ? {} : { tree }),
+      accounts: accountLabels,
       decide,
       refresh,
     }),
-    [connection, deviceId, key, bots, nodes, devices, tree, decide, refresh],
+    [
+      connection,
+      deviceId,
+      key,
+      bots,
+      nodes,
+      devices,
+      tree,
+      accountLabels,
+      decide,
+      refresh,
+    ],
   );
 
   // Where this session's current online stretch began. Updated during render,

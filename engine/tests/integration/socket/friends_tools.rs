@@ -354,6 +354,7 @@ async fn ask_from_a_channel(
     .await
     .expect("lease");
     let context = tools::Context {
+        ai: &croffle_engine::ai::Ai::new("/nonexistent".into()),
         pool,
         nodes: &Hub::default(),
         channels: &Channels::default(),
@@ -479,6 +480,7 @@ async fn any_turn_can_discover_friends_but_ask_only_what_they_share() {
         .await
         .expect("lease");
         let context = tools::Context {
+            ai: &croffle_engine::ai::Ai::new("/nonexistent".into()),
             pool: &harness.pool,
             nodes: &Hub::default(),
             channels: &Channels::default(),

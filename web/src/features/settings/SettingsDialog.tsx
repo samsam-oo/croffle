@@ -90,6 +90,7 @@ import {
   CHANNEL_PERMISSIONS_ID,
   CONNECTED_APPS_ID,
   DELETE_BOT_ID,
+  IMAGES_ID,
   LEARNING_ID,
   MODEL_ORDER_ID,
   PERMISSIONS_ID,
@@ -465,6 +466,12 @@ const BOT_ITEMS: readonly PageItem[] = [
       "ai provider engine default model version auto custom account fallback priority order claude codex chatgpt connect effort reasoning thinking fast mode speed",
   },
   {
+    id: IMAGES_ID,
+    title: "settings.item.images",
+    keywords:
+      "picture pictures image images generation generate draw drawing art openai codex account",
+  },
+  {
     id: APPROVALS_ID,
     title: "settings.item.approvals",
     keywords:
@@ -688,6 +695,7 @@ export function SettingsDialog({
   permissionsRevision,
   askingRevision,
   learningRevision,
+  imagesRevision,
   mcpRevision,
   integrationsRevision,
   channelsRevision,
@@ -719,6 +727,8 @@ export function SettingsDialog({
   readonly askingRevision: bigint;
   /** Cursor of the newest learning change seen; a change reloads. */
   readonly learningRevision: bigint;
+  /** Cursor of the newest image account change seen; a change reloads. */
+  readonly imagesRevision: bigint;
   /** Cursor of the newest MCP server change seen; a change reloads them. */
   readonly mcpRevision: bigint;
   /** Cursor of the newest integrations change seen; a change reloads them. */
@@ -979,6 +989,7 @@ export function SettingsDialog({
             permissionsRevision={permissionsRevision}
             askingRevision={askingRevision}
             learningRevision={learningRevision}
+            imagesRevision={imagesRevision}
             botId={botId}
             onAccountsChanged={onAccountsChanged}
           />
@@ -1010,6 +1021,7 @@ export function SettingsDialog({
             permissionsRevision={permissionsRevision}
             askingRevision={askingRevision}
             learningRevision={learningRevision}
+            imagesRevision={imagesRevision}
             botId={subpageId}
             onAccountsChanged={onAccountsChanged}
             deletion={

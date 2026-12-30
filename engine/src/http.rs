@@ -33,9 +33,9 @@
 //! (see [`crate::notifications`]), `GET`/`POST /api/inbox` and
 //! `/api/inbox/alerts`, `GET /api/usage` (see `usage/api.rs`), `GET /api/ai`,
 //! `POST /api/ai/accounts`, `POST /api/ai/rename`, `POST /api/ai/settings`,
-//! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/approvals`,
-//! `GET`/`POST /api/ai/learning`, `GET`/`POST /api/ai/dreams`,
-//! `GET`/`POST /api/ai/permissions`, and
+//! `GET`/`POST /api/ai/helper`, `GET`/`POST /api/ai/images`,
+//! `GET`/`POST /api/ai/approvals`, `GET`/`POST /api/ai/learning`,
+//! `GET`/`POST /api/ai/dreams`, `GET`/`POST /api/ai/permissions`, and
 //! `POST /api/ai/remove` (see [`crate::ai::data`]), `POST /api/ai/models`
 //! (see [`crate::ai::catalog`]), `POST /api/ai/login`
 //! (see [`crate::ai::login`]), `POST /api/ai/cancel` (see
@@ -314,6 +314,7 @@ const JSON_ROUTES: &[&str] = &[
     "/api/ai/rename",
     "/api/ai/settings",
     "/api/ai/helper",
+    "/api/ai/images",
     "/api/ai/approvals",
     "/api/ai/learning",
     "/api/ai/asking",
@@ -743,6 +744,12 @@ pub fn router(state: AppState) -> Router {
             "/api/ai/helper",
             get(account(ai::data::get_helper))
                 .post(account(ai::data::set_helper))
+                .fallback(method_not_allowed),
+        )
+        .route(
+            "/api/ai/images",
+            get(account(ai::data::images))
+                .post(account(ai::data::set_images))
                 .fallback(method_not_allowed),
         )
         .route(
@@ -1737,6 +1744,7 @@ mod tests {
             "/api/ai/accounts",
             "/api/ai/rename",
             "/api/ai/helper",
+            "/api/ai/images",
             "/api/ai/approvals",
             "/api/ai/learning",
             "/api/ai/asking",

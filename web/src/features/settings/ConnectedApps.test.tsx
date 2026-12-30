@@ -712,6 +712,7 @@ describe("a link to a part of the connected apps", () => {
       "channels",
       "connected-apps",
       "delete-bot",
+      "images",
       "learning",
       "model-order",
       "permissions",

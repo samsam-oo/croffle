@@ -213,7 +213,8 @@ function stateOf(items: readonly Item[]): ChatState {
   // A notice from another chat or the end of a background command changes
   // nothing about how this one stands.
   const last = items.findLast(
-    (item) => item.type !== "notice" && item.type !== "job",
+    (item) =>
+      item.type !== "notice" && item.type !== "job" && item.type !== "picture",
   );
   const outcome =
     last?.type === "outcome"

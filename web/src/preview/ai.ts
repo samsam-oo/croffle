@@ -50,6 +50,14 @@ const ACCOUNTS = [
     last_check: 1_797_638_400,
     account_label: null,
   },
+  {
+    id: 4,
+    provider: "codex",
+    label: "Spare",
+    status: "signed_out",
+    last_check: 1_797_638_400,
+    account_label: null,
+  },
 ];
 
 /** No AI connected yet: the unbound Auto step. */

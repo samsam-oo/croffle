@@ -8,7 +8,8 @@
 //! engine-wide helper: its stored choice, and its one-shot runs, which use
 //! exactly the chosen account or, on Automatic, Luna first. And bots
 //! created with an account and model, stored together or not at all.
-//! Setting a default model from a chat is in `ai_data/default_model.rs`.
+//! Setting a default model from a chat is in `ai_data/default_model.rs`, and
+//! the accounts of each bot's pictures are in `ai_data/images.rs`.
 
 use std::net::SocketAddr;
 use std::os::unix::fs::DirBuilderExt;
@@ -28,6 +29,7 @@ use crate::support::{self, RawResponse, TestDb, TestServer};
 
 mod bot_import;
 mod default_model;
+mod images;
 
 const JSON: &str = "Content-Type: application/json";
 

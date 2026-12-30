@@ -287,7 +287,9 @@ describe("while it is open", () => {
     engine.reply = tagged(answer(SOME), '"1"');
     await open();
     const to = engine.requests[0]?.query.get("to");
-    await after(24 * 60 * 60_000);
+    // Only the clock jumps, not a day of updates.
+    vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
+    await after(60_000);
     const last = engine.requests.at(-1);
     expect(last?.query.get("to")).not.toBe(to);
     const first = engine.requests.find(

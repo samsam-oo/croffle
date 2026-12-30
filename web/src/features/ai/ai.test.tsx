@@ -491,6 +491,13 @@ function handle(path: string, init: RequestInit): Response {
             mode: server.asking.get(id) ?? "balanced",
           })),
       });
+    case "GET /api/ai/images":
+      return json(200, {
+        bots: server.bots
+          .map((entry) => entry.bot_id)
+          .toSorted((a, b) => a - b)
+          .map((id) => ({ bot_id: id, images: { mode: "auto" } })),
+      });
     case "POST /api/ai/asking": {
       const id = body?.["bot_id"];
       const mode = body?.["mode"];
@@ -829,6 +836,7 @@ function showAi(props: Partial<AiProps> = {}) {
     approvalsRevision: 0n,
     askingRevision: 0n,
     learningRevision: 0n,
+    imagesRevision: 0n,
     permissionsRevision: 0n,
     page: "bot-settings",
     ...props,
@@ -925,6 +933,7 @@ function expectDetail(name: string) {
   showTab("General");
   expect(shownSections()).toEqual([
     "Model order",
+    "Image generation",
     "Asking",
     "Automatic learning",
   ]);
@@ -2597,6 +2606,7 @@ describe("bot AI effort and Fast mode", () => {
               approvalsRevision={0n}
               askingRevision={0n}
               learningRevision={0n}
+              imagesRevision={0n}
               permissionsRevision={0n}
               botId={subpageId}
               page="bot-settings"
@@ -3172,6 +3182,7 @@ describe("bot settings tabs", () => {
           approvalsRevision={0n}
           askingRevision={0n}
           learningRevision={0n}
+          imagesRevision={0n}
           permissionsRevision={0n}
           botId={botId}
           page="bot-settings"

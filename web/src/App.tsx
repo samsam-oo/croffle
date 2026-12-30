@@ -349,6 +349,7 @@ function Session({
               permissionsRevision={revisions.permissions}
               askingRevision={revisions.asking}
               learningRevision={revisions.learning}
+              imagesRevision={revisions.images}
               mcpRevision={revisions.mcp}
               integrationsRevision={revisions.integrations}
               channelsRevision={revisions.channels}

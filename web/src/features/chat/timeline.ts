@@ -20,6 +20,7 @@ import {
   parseNotice,
   type NoticeText,
 } from "./text";
+import { DRAW } from "./pictures";
 import { quiet, toolKind, type ToolKind } from "./tool";
 import { parseToolLabel, type ToolDetail } from "./toolDetail";
 
@@ -128,9 +129,28 @@ export interface JobEnd {
   readonly replyFailed: boolean;
 }
 
+/**
+ * A picture the bot makes, right below its step, until there is one: the
+ * gallery that shows it then stands there instead.
+ */
+export interface Picture {
+  readonly type: "picture";
+  /** The key of its step after a zero, which reads as the same cursor. */
+  readonly key: string;
+  readonly botId: bigint;
+  /**
+   * `making` also while its turn says something else; `stopped` or
+   * `unfinished` when that ended before the picture was done.
+   */
+  readonly state: "making" | "failed" | "stopped" | "unfinished";
+  /** Why it failed, as the engine logged it. */
+  readonly outcome: Outcome | null;
+}
+
 export type Item =
   | Notice
   | JobEnd
+  | Picture
   | {
       /** A message from the source transcript, not a command or an AI turn. */
       readonly type: "import_user" | "import_assistant";
@@ -329,6 +349,34 @@ interface Call {
   readonly began: bigint;
 }
 
+/**
+ * What shows below the step `tool`, one that makes a picture; `landing` tells
+ * that its picture is made, but not in the log yet.
+ */
+function pictureOf(
+  { key, botId, outcome, interrupted, settled }: Tool,
+  landing: boolean,
+): Picture | null {
+  if (outcome?.kind === "result" && !landing) {
+    return null;
+  }
+  const state =
+    outcome?.kind === "error"
+      ? "failed"
+      : interrupted === "stopped"
+        ? "stopped"
+        : outcome === null && settled
+          ? "unfinished"
+          : "making";
+  return {
+    type: "picture",
+    key: `0${key}`,
+    botId,
+    state,
+    outcome: state === "failed" ? outcome : null,
+  };
+}
+
 /** Whether the engine logs what became of `step` also when it succeeded. */
 function answers({ action, detail }: Tool): boolean {
   // A memory step answers only where the engine names its scope.
@@ -486,6 +534,8 @@ function readLog(
   // The empty place right below each chat message, by its cursor, and the
   // bot it asked: a turn that takes the message in goes on there.
   const below = new Map<string, { index: number; readonly botId: bigint }>();
+  // The step whose picture is made: the next event of the session shows it.
+  let landing = "";
 
   /**
    * Moves the message at cursor `message`, logged before the turn started at
@@ -545,9 +595,21 @@ function readLog(
     cause: number,
   ): Turn => {
     // Calls logged outside any turn of the bot get no outcome once the bot
-    // goes on.
+    // goes on, but for a picture still being made in this very turn, whose
+    // start is not in the log.
+    const making: number[] = [];
     for (const index of loose.get(botId) ?? []) {
-      rest(index, null);
+      const call = items[index];
+      if (
+        started === 0n &&
+        call?.type === "tool" &&
+        call.action === DRAW &&
+        call.outcome === null
+      ) {
+        making.push(index);
+      } else {
+        rest(index, null);
+      }
     }
     loose.delete(botId);
     items.push(reply(key, { turn: started, botId }));
@@ -571,7 +633,7 @@ function readLog(
       splitBefore: false,
       slot: -1,
       lastDelta: "",
-      pending: [],
+      pending: making,
       passed: 0,
       named: false,
       quiet: null,
@@ -599,8 +661,8 @@ function readLog(
   /**
    * An earlier tool call gets no outcome once its turn ended or went on to
    * `words`; a quiet step that went on answered, and stays out of sight.
-   * Past another `step`, or past words where outcomes name their step, one
-   * that logs its success still runs.
+   * Past another `step`, or past words where outcomes name their step, as
+   * that of a picture always does, one that logs its success still runs.
    */
   const settle = (
     current: Turn,
@@ -612,8 +674,8 @@ function readLog(
       const call = items[index];
       return (
         by !== "end" &&
-        (by === "step" || current.named) &&
         call?.type === "tool" &&
+        (by === "step" || current.named || call.action === DRAW) &&
         call.outcome === null &&
         answers(call)
       );
@@ -888,6 +950,9 @@ function readLog(
     if (shown?.type === "tool") {
       const { settled, interrupted } = shown;
       items[index] = { ...answered, settled, interrupted };
+      if (kind === "result" && step.action === DRAW) {
+        landing = step.key;
+      }
     }
   };
   // A split with no tool call or approval after it (the call was invalid and
@@ -1138,6 +1203,7 @@ function readLog(
       }
       return;
     }
+    landing = "";
     const batched = previous === "ai_started";
     const prior = previous;
     previous = kind;
@@ -1621,16 +1687,25 @@ function readLog(
         }
         write(current, current.streamed, current.base, {}, false);
       }
-      const shown = items.filter(
-        (item): item is Item =>
-          item !== null &&
-          !(
-            item.type === "tool" &&
+      const shown: Item[] = [];
+      for (const item of items) {
+        if (
+          item === null ||
+          (item.type === "tool" &&
             silent.has(item.key) &&
             item.outcome?.kind !== "error" &&
-            item.interrupted === null
-          ),
-      );
+            item.interrupted === null)
+        ) {
+          continue;
+        }
+        shown.push(item);
+        if (item.type === "tool" && item.action === DRAW) {
+          const picture = pictureOf(item, landing === item.key);
+          if (picture !== null) {
+            shown.push(picture);
+          }
+        }
+      }
       items = read;
       return shown;
     },
@@ -1748,9 +1823,14 @@ export function activityOf(items: readonly Item[]): Activity {
     return "waiting";
   }
   // A reply with nothing yet waits on what came before it. A notice and the
-  // end of a background command say nothing about what the chat is doing.
+  // end of a background command say nothing about what the chat is doing, nor
+  // does a picture that its step does not.
   const last = items.findLast(
-    (item) => item.type !== "notice" && item.type !== "job" && !unsaid(item),
+    (item) =>
+      item.type !== "notice" &&
+      item.type !== "job" &&
+      item.type !== "picture" &&
+      !unsaid(item),
   );
   // Any open turn's call still running, even while another turn speaks.
   const open = openReplies(items);

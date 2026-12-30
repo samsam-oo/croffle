@@ -1255,6 +1255,7 @@ async fn restarted(order: &str) {
     let state = AppState::new(pool.clone());
     let channels = Channels::default();
     let context = Context {
+        ai: &croffle_engine::ai::Ai::new("/nonexistent".into()),
         pool: &pool,
         events: state.events(),
         nodes: state.nodes(),

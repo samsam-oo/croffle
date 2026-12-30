@@ -1057,6 +1057,10 @@ async fn lookups_need_only_the_permission() {
         (json!({ "op": "devices" }), json!({ "devices": devices })),
         (json!({ "op": "ai" }), read(&setup, "/api/ai").await),
         (
+            json!({ "op": "image_accounts" }),
+            read(&setup, "/api/ai/images").await,
+        ),
+        (
             json!({ "op": "helper" }),
             read(&setup, "/api/ai/helper").await,
         ),
@@ -1416,6 +1420,14 @@ async fn bots_and_settings_change_once_approved_and_are_looked_up_at_once() {
     // One approval is good for one request, also for the same change.
     assert_eq!(run(&setup, &off).await, answer);
     assert_eq!(approvals(&setup).await, 3);
+
+    let images = json!({ "bot_id": id, "images": { "mode": "off" } });
+    let off = json!({ "op": "set_image_accounts", "body": images });
+    assert_eq!(run(&setup, &off).await, json!({ "ok": true }));
+    let listed = alone(&setup, &json!({ "op": "image_accounts" })).await;
+    let listed = listed.expect("the picture accounts");
+    let entries = listed["bots"].as_array().expect("bots");
+    assert!(entries.contains(&images), "{listed}");
 
     let devices = alone(&setup, &json!({ "op": "devices" })).await;
     let devices = devices.expect("the devices");

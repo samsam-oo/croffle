@@ -1,6 +1,10 @@
 # 0157 — Show a screenshot the AI just took in the chat
 
 - Status: proposed
+- Amended in part by [0358](0358-images-from-nodes-and-every-bot.md)
+  (proposed): the rejected alternative "Reading a picture from a file on a
+  node" is chosen for files that are on a node already. Screenshots stay as
+  they are here.
 - Date: 2026-12-24
 - Deciders: project owner
 - User direction, 2026-12-24 (summarized from Korean): after one bot reply

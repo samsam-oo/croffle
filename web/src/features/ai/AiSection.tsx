@@ -32,6 +32,7 @@ export function AiSection({
   permissionsRevision,
   askingRevision,
   learningRevision,
+  imagesRevision,
   botId,
   onAccountsChanged,
   page,
@@ -53,6 +54,8 @@ export function AiSection({
   readonly askingRevision: bigint;
   /** Cursor of the newest learning change seen; a change reloads. */
   readonly learningRevision: bigint;
+  /** Cursor of the newest image account change seen; a change reloads. */
+  readonly imagesRevision: bigint;
   /**
    * On Bot settings, the bot shown (the first bot when undefined); on AI
    * Accounts, the bot the chat shows, which a sign-in is for.
@@ -93,6 +96,7 @@ export function AiSection({
         permissionsRevision={permissionsRevision}
         askingRevision={askingRevision}
         learningRevision={learningRevision}
+        imagesRevision={imagesRevision}
         botId={botId}
         deletion={deletion}
         channelPermissions={channelPermissions}

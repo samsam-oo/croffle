@@ -81,9 +81,10 @@ answer, with these differences:
 ## Reading
 
 `{"op":"bots"}`, and likewise `nodes`, `devices`, `chats` (chats and folders),
-`ai` (accounts and each bot's models), `helper`, `approvals`, `learning` (what
-each bot learns by itself), `telemetry`, `mcp` (servers), `mcp_oauth` (their
-sign-ins), `integrations`, and `channels`; `{"op":"mcp_node","id":<node>}` lists
+`ai` (accounts and each bot's models), `image_accounts` (which accounts make each
+bot's pictures), `helper`, `approvals`, `learning` (what each bot learns by
+itself), `telemetry`, `mcp` (servers), `mcp_oauth` (their sign-ins),
+`integrations`, and `channels`; `{"op":"mcp_node","id":<node>}` lists
 the names behind servers that already have a `stdio://<name>` address, and
 adding a server never needs it. Only `page` may be in their `body`.
 
@@ -98,6 +99,7 @@ Each `op` with its `body`:
 - `remove_account` `{"account_id":n}`, `models` `{"account_id":n}`
 - `login` `{"account_id":n,"action":"start"|"poll"|"submit"|"cancel"|"check"}`
 - `set_ai` `{"bot_id":n,"steps":[{"provider":"codex"|"claude","account_id":n,"model":"…","effort"?:"…","fast"?:true}]}`
+- `set_image_accounts` `{"bot_id":n,"images":{"mode":"auto"}|{"mode":"chosen","accounts":[n]}|{"mode":"off"}}`
 - `set_helper` `{"account_id":n|null,"model":"…"}`
 - `set_approvals` `{"bot_id":n,"approvals":{"commands":m,"computer":m,"channels":m,"soul":m,"skills":m,"schedules":m,"bots":m,"mcp":m,"mcp_setup":m,"manage":m}}`
 - `set_learning` `{"bot_id":n,"learning":{"memory":true|false,"skills":true|false,"skill_steps":n,"auto_enable":true|false,"dream":true|false,"dream_hour":n,"dream_zone":"…"}}`
@@ -119,6 +121,9 @@ How they work:
   steps. Take models, efforts, and `fast` from `models`; `""` is the default
   model. As the only step, `"account_id":null` means every account of that
   provider.
+- `set_image_accounts` picks the Codex accounts that make the bot's pictures,
+  tried first to last: `chosen` only those listed, `auto` those of its models,
+  then every other one, `off` none. The image model itself cannot be chosen.
 - `set_helper` picks who titles and sorts chats; `null` with `""` is automatic.
 - `set_approvals` needs all ten, each `"auto"` or `"manual"`: read
   `approvals` first and change only what the user named. `mcp` is for using MCP
@@ -231,8 +236,8 @@ How they work:
     of General. Use `mcp` for MCP servers under Integrations. `id` opens one
     entry (`"new"` to add an AI account, MCP server, or channel), and `view`
     a part of it, such as `approvals`, `permissions`, `learning`,
-    `model-order`, or `channels` (what the bot may do on each channel
-    connection) of a bot and `answers` or `access` of a channel. It only
+    `model-order`, `images`, or `channels` (what the bot may do on each
+    channel connection) of a bot and `answers` or `access` of a channel. It only
     shows that part: the switch in `permissions` is the user's alone.
 
 ## MCP servers

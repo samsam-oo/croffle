@@ -13,6 +13,8 @@ export interface Revisions {
   asking: bigint;
   /** What each bot learns by itself (`bot.<id>.learning`). */
   learning: bigint;
+  /** The accounts that make each bot's pictures (`bot.<id>.images`). */
+  images: bigint;
   /**
    * The newest `ai_fallback` or `ai_failed`: the engine checked an account
    * during a reply and may have changed its sign-in status.
@@ -38,6 +40,7 @@ export function settingsRevisions(events: readonly ChatEvent[]): Revisions {
     permissions: 0n,
     asking: 0n,
     learning: 0n,
+    images: 0n,
     aiRuns: 0n,
     mcp: 0n,
     integrations: 0n,
@@ -87,6 +90,8 @@ export function settingsRevisions(events: readonly ChatEvent[]): Revisions {
       /^bot\.\d+\.learning$/u.test(event.text)
     ) {
       found.learning = event.cursor;
+    } else if (found.images === 0n && /^bot\.\d+\.images$/u.test(event.text)) {
+      found.images = event.cursor;
     }
     if (
       found.telemetry !== 0n &&
@@ -95,6 +100,7 @@ export function settingsRevisions(events: readonly ChatEvent[]): Revisions {
       found.permissions !== 0n &&
       found.asking !== 0n &&
       found.learning !== 0n &&
+      found.images !== 0n &&
       found.aiRuns !== 0n &&
       found.mcp !== 0n &&
       found.integrations !== 0n &&

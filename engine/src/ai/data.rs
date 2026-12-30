@@ -1,5 +1,5 @@
-//! AI accounts, and per bot the AI choice, the approvals, and what it learns
-//! on its own: metadata only.
+//! AI accounts, and per bot the AI choice, the accounts that make its
+//! pictures, the approvals, and what it learns on its own: metadata only.
 //!
 //! An account is a login profile of a vendor CLI: a private directory the
 //! CLI keeps its own credentials in. `croffle.ai_accounts` stores only its
@@ -73,7 +73,8 @@
 //!   login, or a status check is `conflict`; a directory that cannot be
 //!   erased keeps the account (`unavailable`). A bot whose steps all named
 //!   it is left with the unbound step (no AI), never with more accounts than
-//!   it chose.
+//!   it chose. The accounts chosen for a bot's pictures lose it too, and an
+//!   emptied choice stays one, without any account.
 //! - `GET /api/ai/helper` answers `{"account_id":n|null,"model":"…"}`, the
 //!   engine-wide helper that writes chat titles and organizes chats (module
 //!   `ai::assist`): `null` with an empty model is Automatic, an empty model
@@ -85,6 +86,18 @@
 //!   it and answers it. An unknown account, a model without an account, or
 //!   a malformed model is `invalid`; an account whose last known status is
 //!   not signed in is `conflict`.
+//! - `GET /api/ai/images` answers `{"bots":[{"bot_id":n,"images":i}]}`, every
+//!   bot in ID order with the accounts that make its pictures (see
+//!   [`painting`]), `i` being `{"mode":"auto"}`,
+//!   `{"mode":"chosen","accounts":[n]}`, or `{"mode":"off"}`: its stored
+//!   `bot.<id>.images` (see [`settings::Painters`]), else `auto`. A chosen
+//!   list is empty once all its accounts were removed. A stored value that is
+//!   not valid is `unavailable`.
+//! - `POST /api/ai/images` `{"bot_id":n,"images":i}` stores an existing bot's
+//!   choice and answers `{"ok":true}`. `accounts` names 1 to
+//!   [`MAX_PAINTERS`](crate::settings::MAX_PAINTERS) existing Codex accounts,
+//!   signed in or not, each once, tried first to last. Anything else is
+//!   `invalid`.
 //! - `GET /api/ai/approvals` answers `{"bots":[{"bot_id":n,"approvals":
 //!   {"commands":m,"computer":m,"channels":m,"soul":m,"skills":m,
 //!   "schedules":m,"bots":m,"mcp":m,"mcp_setup":m,"manage":m}}]}`, every bot in ID
@@ -149,7 +162,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use crate::api::{device, optional_object, read_json, read_json_within, respond};
 use crate::documents::Unique;
 use crate::http::{self, AppState};
-use crate::settings::{self, Approvals, BotAi, Helper, Learning, Permissions, Step};
+use crate::settings::{self, Approvals, BotAi, Helper, Learning, Painters, Permissions, Step};
 use crate::{Fault, guard};
 
 /// Settings key of the engine-wide default provider.
@@ -291,6 +304,58 @@ pub async fn choices(pool: &PgPool, bot: i64) -> Result<Vec<Attempt>, Fault> {
         }
     }
     Ok(attempts)
+}
+
+/// The accounts that may make a picture for a bot, in the order they are tried.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Painting {
+    /// Switched off for the bot.
+    Off,
+    /// The Codex accounts its model order names, in that order, then every
+    /// other one by ID; empty without any.
+    Auto(Vec<i64>),
+    /// Those the user chose and no other; empty once all of them are gone.
+    Chosen(Vec<i64>),
+}
+
+impl Painting {
+    pub(crate) fn accounts(&self) -> &[i64] {
+        match self {
+            Self::Off => &[],
+            Self::Auto(accounts) | Self::Chosen(accounts) => accounts,
+        }
+    }
+
+    /// Whether `account` draws with the CLI's own tool while it answers: only
+    /// the first in order. It follows from the settings and the accounts there
+    /// are, never from their limits or sign-ins, so that the tools of a chat
+    /// change only with them.
+    pub(crate) fn native(&self, account: i64) -> bool {
+        self.accounts().first() == Some(&account)
+    }
+}
+
+/// Which accounts make pictures for `bot`, whatever their login status.
+pub(crate) async fn painting(pool: &PgPool, bot: i64) -> Result<Painting, Fault> {
+    Ok(match settings::painters(pool, bot).await? {
+        Painters::Off => Painting::Off,
+        Painters::Chosen { accounts } => Painting::Chosen(accounts),
+        Painters::Auto => {
+            let every: Vec<i64> = sqlx::query_scalar(
+                "SELECT id FROM croffle.ai_accounts WHERE provider = 'codex' ORDER BY id",
+            )
+            .fetch_all(pool)
+            .await?;
+            let mut accounts = Vec::with_capacity(every.len());
+            let ordered = choices(pool, bot).await?.into_iter().map(|a| a.account_id);
+            for id in ordered.chain(every.iter().copied()) {
+                if every.contains(&id) && !accounts.contains(&id) {
+                    accounts.push(id);
+                }
+            }
+            Painting::Auto(accounts)
+        }
+    })
 }
 
 /// Whether `bot` has an AI: its effective choice names a provider, so it
@@ -519,6 +584,25 @@ struct Chosen {
 }
 
 #[derive(Serialize)]
+struct BotImages {
+    bot_id: i64,
+    images: Painters,
+}
+
+#[derive(Serialize)]
+struct ImageListing {
+    bots: Vec<BotImages>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetImages {
+    bot_id: i64,
+    /// Checked as [`Painters`] by [`store_painters`].
+    images: Unique,
+}
+
+#[derive(Serialize)]
 struct BotApprovals {
     bot_id: i64,
     approvals: Approvals,
@@ -695,6 +779,50 @@ pub(crate) async fn set_helper(State(state): State<AppState>, request: Request) 
         Ok(()) => {
             state.events.notify();
             respond(StatusCode::OK, &body)
+        }
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// `GET /api/ai/images`.
+pub(crate) async fn images(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let listed = async {
+        device(&state, &headers).await?;
+        every_images(&state.pool).await
+    };
+    match listed.await {
+        Ok(listing) => respond(StatusCode::OK, &listing),
+        Err(fault) => http::fault(fault),
+    }
+}
+
+/// What [`images`] answers.
+pub(crate) async fn every_images(pool: &PgPool) -> Result<impl Serialize, Fault> {
+    let rows = settings::every_painters(pool).await?;
+    let bots = rows
+        .into_iter()
+        .map(|(bot_id, images)| BotImages { bot_id, images })
+        .collect();
+    Ok(ImageListing { bots })
+}
+
+/// `POST /api/ai/images`.
+pub(crate) async fn set_images(State(state): State<AppState>, request: Request) -> Response {
+    let device = match device(&state, request.headers()).await {
+        Ok(device) => device,
+        Err(fault) => return http::fault(fault),
+    };
+    let SetImages {
+        bot_id,
+        images: Unique(images),
+    } = match read_json(request).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    match store_painters(&state.pool, device, bot_id, &images).await {
+        Ok(()) => {
+            state.events.notify();
+            respond(StatusCode::OK, &DONE)
         }
         Err(fault) => http::fault(fault),
     }
@@ -926,6 +1054,37 @@ async fn store(pool: &PgPool, device: i64, key: &str, value: &impl Serialize) ->
     let value = serde_json::to_value(value).map_err(|_| Fault::Unavailable)?;
     let mut tx = pool.begin().await?;
     settings::put(&mut tx, device, key, &value, false).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Stores `images`, the JSON of a [`Painters`], as the choice of `bot`;
+/// `Invalid` unless every chosen account, at least one, is a Codex account.
+async fn store_painters(
+    pool: &PgPool,
+    device: i64,
+    bot: i64,
+    images: &serde_json::Value,
+) -> Result<(), Fault> {
+    let painters = Painters::deserialize(images).map_err(|_| Fault::Invalid)?;
+    painters.validate()?;
+    let mut tx = pool.begin().await?;
+    if let Painters::Chosen { accounts } = &painters {
+        // Shared row locks keep the accounts from being removed until this
+        // choice commits; a removal then rewrites it.
+        let found: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM croffle.ai_accounts WHERE id = ANY($1) AND provider = 'codex' \
+             ORDER BY id FOR SHARE",
+        )
+        .bind(accounts)
+        .fetch_all(&mut *tx)
+        .await?;
+        // Each is named once.
+        if found.is_empty() || found.len() != accounts.len() {
+            return Err(Fault::Invalid);
+        }
+    }
+    settings::put(&mut tx, device, &settings::images_key(bot), images, false).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1335,8 +1494,8 @@ async fn erase(state: &AppState, device: i64, id: i64) -> Result<bool, Fault> {
 }
 
 /// Deletes the row of `profile` with its provider sessions and drops every
-/// step naming it from every bot's choice. Returns whether a bot's choice
-/// changed.
+/// step naming it from every bot's choice, and it from the accounts chosen
+/// for every bot's pictures. Returns whether a bot's choice changed.
 async fn forget(
     tx: &mut Transaction<'_, Postgres>,
     device: i64,
@@ -1360,32 +1519,63 @@ async fn forget(
     settings::lock_ai(tx).await?;
     let mut changed = false;
     for bot in bots {
-        let key = settings::bot_key(bot);
-        let Some((value, _)) = settings::current(tx, &key).await? else {
-            continue;
-        };
-        let mut choice = parse(value)?;
-        let before = choice.steps.len();
-        choice
-            .steps
-            .retain(|step| step.account_id != Some(profile.id));
-        if choice.steps.len() == before {
-            continue;
-        }
-        // An emptied order keeps no AI with the unbound step: it never
-        // widens to an automatic step or another account.
-        if choice.steps.is_empty() {
-            choice.steps.push(Step::unbound());
-        }
-        changed = true;
-        let value = serde_json::to_value(&choice).map_err(|_| Fault::Unavailable)?;
-        settings::put(tx, device, &key, &value, false).await?;
+        changed |= drop_steps(tx, device, bot, profile.id).await?;
+        changed |= drop_painter(tx, device, bot, profile.id).await?;
     }
     sqlx::query("DELETE FROM croffle.ai_accounts WHERE id = $1")
         .bind(profile.id)
         .execute(&mut **tx)
         .await?;
     Ok(changed)
+}
+
+/// Drops every step of `account` from the stored choice of `bot`, under
+/// [`settings::lock_ai`]. Returns whether it had one.
+async fn drop_steps(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    bot: i64,
+    account: i64,
+) -> Result<bool, Fault> {
+    let key = settings::bot_key(bot);
+    let Some((value, _)) = settings::current(tx, &key).await? else {
+        return Ok(false);
+    };
+    let mut choice = parse(value)?;
+    let before = choice.steps.len();
+    choice.steps.retain(|step| step.account_id != Some(account));
+    if choice.steps.len() == before {
+        return Ok(false);
+    }
+    // An emptied order keeps no AI with the unbound step: it never
+    // widens to an automatic step or another account.
+    if choice.steps.is_empty() {
+        choice.steps.push(Step::unbound());
+    }
+    let value = serde_json::to_value(&choice).map_err(|_| Fault::Unavailable)?;
+    settings::put(tx, device, &key, &value, false).await
+}
+
+/// Drops `account` from those chosen for the pictures of `bot`, under
+/// [`settings::lock_ai`]. Returns whether it was one. An emptied choice stays
+/// one: it never widens to other accounts.
+async fn drop_painter(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    bot: i64,
+    account: i64,
+) -> Result<bool, Fault> {
+    let Painters::Chosen { mut accounts } = settings::painters(&mut **tx, bot).await? else {
+        return Ok(false);
+    };
+    let before = accounts.len();
+    accounts.retain(|&id| id != account);
+    if accounts.len() == before {
+        return Ok(false);
+    }
+    let value =
+        serde_json::to_value(Painters::Chosen { accounts }).map_err(|_| Fault::Unavailable)?;
+    settings::put(tx, device, &settings::images_key(bot), &value, false).await
 }
 
 /// The stored choice of `bot`, if any.
@@ -1435,7 +1625,77 @@ pub(super) fn is_uuid(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
+    use crate::channels::testing::Database;
+
+    /// The order decides which account pays for a picture, and a choice never
+    /// reaches past the accounts it names.
+    #[tokio::test]
+    async fn pictures_come_from_the_model_order_first_or_exactly_the_chosen_accounts() {
+        let db = Database::create().await;
+        let pool = &db.pool;
+        let device = db.pair().await;
+        let bot: i64 = sqlx::query_scalar(
+            "INSERT INTO croffle.bots (name, created_by) VALUES ('Bot', $1) RETURNING id",
+        )
+        .bind(device)
+        .fetch_one(pool)
+        .await
+        .expect("a bot");
+        let order = async |steps: Value| {
+            let key = settings::bot_key(bot);
+            store(pool, device, &key, &json!({"steps": steps}))
+                .await
+                .expect("a model order");
+        };
+        let step = |provider: Provider, account: Option<i64>, model: &str| json!({"provider": provider, "account_id": account, "model": model});
+        let choose = async |images: Value| {
+            store_painters(pool, device, bot, &images)
+                .await
+                .expect("a choice");
+        };
+        let of = async || painting(pool, bot).await.expect("accounts");
+
+        assert_eq!(of().await, Painting::Auto(Vec::new()));
+        let first = add(pool, Provider::Codex, "1").await.expect("an account");
+        let claude = add(pool, Provider::Claude, "2").await.expect("an account");
+        let second = add(pool, Provider::Codex, "3").await.expect("an account");
+        let third = add(pool, Provider::Codex, "4").await.expect("an account");
+        // A bot without a model still draws.
+        assert_eq!(of().await, Painting::Auto(vec![first, second, third]));
+
+        order(json!([
+            step(Provider::Claude, Some(claude), ""),
+            step(Provider::Codex, Some(third), "a"),
+            step(Provider::Codex, Some(third), "b"),
+            step(Provider::Codex, Some(first), ""),
+        ]))
+        .await;
+        assert_eq!(of().await, Painting::Auto(vec![third, first, second]));
+        order(json!([step(Provider::Claude, None, "")])).await;
+        assert_eq!(of().await, Painting::Auto(vec![first, second, third]));
+
+        choose(json!({"mode": "chosen", "accounts": [second, first]})).await;
+        let chosen = of().await;
+        assert_eq!(chosen, Painting::Chosen(vec![second, first]));
+        assert!(chosen.native(second) && !chosen.native(first));
+
+        for account in [second, first] {
+            let profile = profile(pool, account).await.expect("a profile");
+            let mut tx = pool.begin().await.expect("begin");
+            assert_eq!(forget(&mut tx, device, &profile).await, Ok(true));
+            tx.commit().await.expect("commit");
+        }
+        assert_eq!(of().await, Painting::Chosen(Vec::new()));
+
+        choose(json!({"mode": "off"})).await;
+        assert_eq!(of().await, Painting::Off);
+        choose(json!({"mode": "auto"})).await;
+        assert_eq!(of().await, Painting::Auto(vec![third]));
+        db.drop().await;
+    }
 
     #[test]
     fn remote_sessions_are_lowercase_hyphenated_uuids() {

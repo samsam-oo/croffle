@@ -63,6 +63,8 @@ selecting the bot's name at the top of its direct chat.
 - **AI accounts and models**: Settings > AI Accounts. A bot's models are "Model
   order" on its page > General; the helper model is in Settings > General.
   `ai`, `models`, `set_ai`, `helper`.
+- **Pictures**: "Image generation" on the bot page > General sets which Codex
+  accounts make them. `image_accounts`, `set_image_accounts`. Guide `images`.
 - **Bot import**: **New bot** > **Import a bot**. Only the user can do it. It
   makes a copy as a new bot.
 

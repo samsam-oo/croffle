@@ -1,10 +1,14 @@
 //! What the SQL tests below [`crate::channels`] share: a migrated database
 //! of their own in the cluster of `DATABASE_URL`, and paired devices. And
 //! [`Loopback`], for tests that go through the engine's own HTTP server, and
-//! [`Screen`], for those whose bot takes screenshots.
+//! [`Screen`], for those whose bot takes screenshots, and [`codex`], for those
+//! that have pictures made.
 
 use std::cell::RefCell;
+use std::fs;
 use std::net::IpAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -203,6 +207,39 @@ pub(crate) fn png(mark: u8) -> Vec<u8> {
     png.extend_from_slice(&[0, 0xff, mark, b'\r', b'\n', b'-', b'-']);
     png.extend_from_slice(b"\0\0\0\0IEND\xae\x42\x60\x82");
     png
+}
+
+/// Writes a fake `codex` into `dir` and answers its path. Every account is signed
+/// in. It adds the request of each turn as a line to `dir/turns` and then runs
+/// the shell lines of `dir/plan`: `begin` and `picture <base64>` or
+/// `failed <failure>` for a picture of its own, and `answer <text>` to end.
+pub(crate) fn codex(dir: &Path) -> PathBuf {
+    const SCRIPT: &str = r#"#!/bin/sh
+[ "$1" != login ] || { echo 'Logged in using ChatGPT'; exit 0; }
+say() { printf '%s\n' "$1"; }
+item() { say "{\"method\":\"item/$1\",\"params\":{\"threadId\":\"@THREAD@\",\"turnId\":\"t1\",\"item\":{\"type\":\"imageGeneration\",\"id\":\"g1\",$2}}}"; }
+begin() { item started '"status":"in_progress","result":"","failure":null'; }
+picture() { item completed "\"status\":\"completed\",\"result\":\"$1\",\"failure\":null"; }
+failed() { item completed "\"status\":\"failed\",\"result\":\"\",\"failure\":$1"; }
+answer() {
+  say "{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"@THREAD@\",\"turnId\":\"t1\",\"itemId\":\"m1\",\"delta\":\"$1\"}}"
+  say '{"method":"turn/completed","params":{"threadId":"@THREAD@","turn":{"id":"t1","status":"completed"}}}'
+}
+read -r l; say '{"id":1,"result":{}}'
+read -r l
+read -r l; say '{"id":2,"result":{"account":{"type":"chatgpt","email":"someone@example.com"}}}'
+read -r l; say '{"id":3,"result":{"thread":{"id":"@THREAD@"}}}'
+read -r l; printf '%s\n' "$l" >> '@DIR@/turns'
+say '{"id":4,"result":{"turn":{"id":"t1"}}}'
+. '@DIR@/plan'
+"#;
+    let cli = dir.join("codex");
+    let script = SCRIPT
+        .replace("@DIR@", &dir.display().to_string())
+        .replace("@THREAD@", "01a28f30-ce1f-78d3-acd1-04c36eeec3c9");
+    fs::write(&cli, script).expect("write the fake CLI");
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).expect("chmod");
+    cli
 }
 
 /// Cursor of the event that shows the newest tool call.

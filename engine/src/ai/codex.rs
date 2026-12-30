@@ -26,17 +26,26 @@
 //! submission, so the compaction item and its turn must also complete.
 //!
 //! The pictures of a user message are `image` items with `data:` URLs
-//! before its text, in `turn/start` and `turn/steer` alike. Every turn
-//! but a one-shot run ([`Turn::draws`](super::Turn)) may also generate images, with
-//! [`IMAGES_GUIDE`] on when to do so as the entry [`IMAGES`] of
-//! `additionalContext`; every other run switches that off ([`NO_IMAGES`]).
-//! Each finished `imageGeneration` item becomes one gallery
-//! ([`Turn::pictures`](super::Turn::pictures)), once per item id. From its
+//! before its text, in `turn/start` and `turn/steer` alike. Only a run with a
+//! [`painter`](super::Turn::painter) may also generate images; every other one
+//! switches that off ([`NO_IMAGES`]), and an `imageGeneration` item it reports
+//! nevertheless is ignored. Every chat turn is told which of the two it is and
+//! when to make a picture ([`IMAGES_GUIDE`], [`NO_TOOL_GUIDE`]) as the entry
+//! [`IMAGES`] of `additionalContext`. Where the tool is on, it blocks until the
+//! picture is done ([`DIRECT_IMAGES`]).
+//!
+//! Each `imageGeneration` item is announced once and ends once ([`Drawings`]):
+//! with its picture, with why there is none, or, still running at
+//! `turn/completed`, as unfinished. Of its failures only a used-up allowance
+//! has a type; the reason of any other goes to the model alone. From its
 //! `item/started` on, lines may be long and the idle limit pauses until it
 //! completes, as Codex is silent for minutes meanwhile. The generator has
 //! no path to read files from, only the images of the conversation, uses the
 //! account's own image limits, and keeps a copy in the profile's
 //! `generated_images`.
+//!
+//! A run that only makes a picture ([`Ai::draw`](super::Ai::draw)) is a one-shot
+//! run with a painter and no other tool ([`draw_only`]).
 //!
 //! Once `turn/start` has answered with the turn's id, a user message that
 //! steers the turn ([`steer`](super::steer)) is sent as `turn/steer` with
@@ -101,7 +110,7 @@
 //! as the `application` entry [`CODE_MODE`] of `additionalContext`, so
 //! resumed threads get it too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -114,7 +123,8 @@ use tokio::io::BufReader;
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
 use super::compact::Meter;
-use super::{Process, Turn, object, steer, told};
+use super::draw::Unmade;
+use super::{Line, MAX_PICTURES, Process, Turn, Waiting, object, steer, told};
 use crate::Fault;
 use crate::images::Picture;
 use crate::nodes::Image;
@@ -158,17 +168,55 @@ move a file or picture in pieces through /run, /read, or /write: if it does not 
 tell the user that it is too large.";
 /// `additionalContext` key of the group guidance, on group turns only.
 const GROUP: &str = "croffle-group-chat";
-/// `additionalContext` key of [`IMAGES_GUIDE`], on every turn but a one-shot run.
+/// `additionalContext` key of [`IMAGES_GUIDE`] or [`NO_TOOL_GUIDE`], on every
+/// turn but a one-shot run.
 const IMAGES: &str = "croffle-images";
 /// When a turn that can generate images may do so.
 const IMAGES_GUIDE: &str = "Generate or edit an image only when the user, or the prompt, note, or \
 brief of this turn, explicitly asks you to create or change one: it uses up the account's own image allowance. To show a picture that \
 already exists, use the croffle action /images instead, never the image generator. A generated \
 image reaches the user by itself once it is finished: do not send it again, link it, or name its \
-file. If you have no image generation tool, or it fails, say so, and never claim that an image \
-was made.";
+file. If it failed or the allowance is used up, you may try once more with the croffle action \
+/images {\"op\":\"generate\",\"prompt\":\"...\"}, which can move on to another account; never after \
+a refusal. If you have no image generation tool, or no image was made, say so with the reason, \
+and never claim that an image was made.";
+/// The same for a turn without the tool.
+const NO_TOOL_GUIDE: &str = "You have no image generation tool of your own here. The croffle action \
+/images {\"op\":\"generate\",\"prompt\":\"...\"} makes or edits an image, or answers why not; its \
+guide is images. Use it only when the user, or the prompt, note, or brief of this turn, explicitly \
+asks you to create or change one: it uses up an account's image allowance. A generated image \
+reaches the user by itself once it is finished: do not send it again, link it, or name its file. \
+Never reword a refused request to get around the refusal. If no image was made, say so with the \
+reason, and never claim that an image was made.";
 /// Type of the thread item of a generated image.
 const GENERATED: &str = "imageGeneration";
+/// `failure` type of such an item whose account has no image allowance left.
+const USED_UP: &str = "usageLimitExceeded";
+/// Thread setting of a run that may generate images: the tools of `image_gen`
+/// stand beside code mode's `exec` instead of inside it. `exec` yields after 30
+/// seconds, upon which the model may end its turn and lose the picture.
+///
+/// The key must stay dotted. A nested `features` object in the config of
+/// `thread/start` or `thread/resume` replaces what the `--disable` flags of
+/// [`ARGS`] set, and the shell tools come back.
+const DIRECT_IMAGES: &str = "features.code_mode.direct_only_tool_namespaces";
+/// Thread settings, dotted for the same reason, that leave a run which only
+/// makes a picture without the tools code mode keeps.
+fn draw_only() -> [(&'static str, Value); 5] {
+    [
+        (
+            "features.code_mode.excluded_tool_namespaces",
+            json!(["functions", "clock"]),
+        ),
+        (
+            "tools.experimental_request_user_input.enabled",
+            false.into(),
+        ),
+        ("features.sleep_tool", false.into()),
+        ("features.goals", false.into()),
+        ("skills.include_instructions", false.into()),
+    ]
+}
 
 /// Arguments of every run. Each `--disable` names a feature of the pinned
 /// Codex version that gives the model a tool of its own; an unknown feature
@@ -210,14 +258,14 @@ pub(super) const ARGS: [&str; 33] = [
     "--disable",
     "workspace_dependencies",
 ];
-/// Arguments after [`ARGS`] of one-shot runs: no
-/// image generation.
+/// Arguments after [`ARGS`] of a run without a painter: no image generation,
+/// on a resumed thread either.
 pub(super) const NO_IMAGES: [&str; 2] = ["--disable", "image_generation"];
 
 /// Starts a single-use app server without sending it any requests.
 pub(super) fn launch(mut command: Command, turn: &Turn<'_>) -> Result<Process, Fault> {
     command.args(ARGS);
-    if !turn.draws() {
+    if turn.painter.is_none() {
         command.args(NO_IMAGES);
     }
     super::spawn(command)
@@ -487,10 +535,16 @@ impl<'t, 'a> Rpc<'t, 'a> {
         let search = if self.turn.web { "live" } else { "disabled" };
         // `agents.enabled` removes the sub-agent (collaboration) tools,
         // which `--disable multi_agent` leaves in place.
-        params.insert(
-            "config".into(),
-            json!({"web_search": search, "agents": {"enabled": false}}),
-        );
+        let mut config = json!({"web_search": search, "agents": {"enabled": false}});
+        if self.turn.painter.is_some() {
+            config[DIRECT_IMAGES] = json!(["image_gen"]);
+            if self.turn.isolated {
+                for (key, value) in draw_only() {
+                    config[key] = value;
+                }
+            }
+        }
+        params.insert("config".into(), config);
         if !self.turn.model.is_empty() {
             params.insert("model".into(), self.turn.model.into());
         }
@@ -529,31 +583,28 @@ impl<'t, 'a> Rpc<'t, 'a> {
                     "value": super::group::GUIDE,
                 });
             }
-            if self.turn.draws() {
-                params["additionalContext"][IMAGES] = json!({
-                    "kind": "application",
-                    "value": IMAGES_GUIDE,
-                });
-            }
+            params["additionalContext"][IMAGES] = json!({
+                "kind": "application",
+                "value": if self.turn.painter.is_some() { IMAGES_GUIDE } else { NO_TOOL_GUIDE },
+            });
         }
         let id = self.request("turn/start", params).await?;
         turn.meter.bill.sent();
         let mut steer = Steer::default();
         let mut item: Option<String> = None;
         let mut final_text = String::new();
-        // The running image generations by item id, and the finished ones.
-        let mut generating = HashMap::new();
-        let mut generated = HashSet::new();
+        let mut drawings = Drawings::default();
         let mut searched = HashSet::new();
         let mut failure = None;
         // The `croffle` calls that run. The model no longer waits for one
         // still open when the turn completes.
         let mut calls = FuturesUnordered::new();
         loop {
-            let message = {
-                // `Turn::line` is not cancel safe: the same read goes on,
-                // idle limit included, while steering input is sent.
-                let mut line = std::pin::pin!(turn.line(&mut self.reader));
+            let line = {
+                // The read is not cancel safe: the same one goes on, idle
+                // limit included, while steering input is sent.
+                let skip = !drawings.open.is_empty();
+                let mut line = std::pin::pin!(turn.line_or_long(&mut self.reader, skip));
                 loop {
                     tokio::select! {
                         biased;
@@ -567,8 +618,15 @@ impl<'t, 'a> Rpc<'t, 'a> {
                                 turn.send(&mut self.stdin, &reply).await?;
                             }
                         }
-                        message = &mut line => break message?,
+                        read = &mut line => break read?,
                     }
+                }
+            };
+            let message = match line {
+                Line::Whole(message) => message,
+                Line::Long(head) => {
+                    drawings.skipped(turn, &head).await?;
+                    continue;
                 }
             };
             let Some(method) = message["method"].as_str() else {
@@ -659,25 +717,16 @@ impl<'t, 'a> Rpc<'t, 'a> {
                         }
                     }
                 }
-                "item/started" if params["item"]["type"] == GENERATED => {
-                    if let Some(id) = params["item"]["id"].as_str() {
-                        turn.expect_image();
-                        generating.insert(id.to_owned(), turn.waiting());
-                    }
-                }
-                "item/completed" if params["item"]["type"] == GENERATED => {
-                    let made = &params["item"];
-                    let Some(id) = made["id"].as_str() else {
+                "item/started" | "item/completed"
+                    if turn.painter.is_some() && params["item"]["type"] == GENERATED =>
+                {
+                    let item = &params["item"];
+                    let Some(id) = item["id"].as_str() else {
                         continue;
                     };
-                    generating.remove(id);
-                    // A failed one has no image, and the model is told.
-                    if made["status"] != "failed"
-                        && let Some(image) = made["result"].as_str()
-                        && !image.is_empty()
-                        && generated.insert(id.to_owned())
-                    {
-                        turn.pictures(&[image]).await?;
+                    drawings.start(turn, id).await?;
+                    if method == "item/completed" {
+                        drawings.finish(turn, id, generated(turn, item)).await?;
                     }
                 }
                 "error" if current => {
@@ -707,7 +756,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
                     }
                     // Nothing pauses the idle limit after the turn. Open
                     // calls also borrow the thread id returned below.
-                    generating.clear();
+                    drawings.end(turn).await?;
                     drop(calls);
                     let outcome = match done["status"].as_str() {
                         Some("completed") => Ok(thread),
@@ -911,6 +960,112 @@ impl Steer {
     }
 }
 
+/// The pictures Codex makes in one turn, by item id: each is announced once
+/// and ends once.
+#[derive(Default)]
+struct Drawings<'t, 'a> {
+    /// Those that run, in order. Each pauses the idle limit.
+    open: Vec<(String, Waiting<'t, 'a>)>,
+    /// Those the turn's receiver knows, at most [`MAX_PICTURES`]; any more are
+    /// left out.
+    told: HashSet<String>,
+    /// The line of one of the open ones was skipped, and it did not say whose
+    /// it was.
+    lost: bool,
+}
+
+impl<'t, 'a> Drawings<'t, 'a> {
+    /// Picture `id` is being made, unless that is known already.
+    async fn start(&mut self, turn: &'t Turn<'a>, id: &str) -> Result<(), Fault> {
+        if self.told.contains(id) || self.open.iter().any(|(open, _)| open == id) {
+            return Ok(());
+        }
+        turn.expect_image();
+        self.open.push((id.to_owned(), turn.waiting()));
+        if self.told.len() == MAX_PICTURES {
+            tracing::warn!("ai pictures over the limit left out");
+            return Ok(());
+        }
+        self.told.insert(id.to_owned());
+        turn.drawing(id).await
+    }
+
+    /// Picture `id` is done, unless it was before. `encoded` is its base64, or
+    /// why there is none.
+    async fn finish(
+        &mut self,
+        turn: &'t Turn<'a>,
+        id: &str,
+        encoded: Result<&str, Unmade>,
+    ) -> Result<(), Fault> {
+        match self.open.iter().position(|(open, _)| open == id) {
+            Some(at) => self.close(turn, at, encoded).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn close(
+        &mut self,
+        turn: &'t Turn<'a>,
+        at: usize,
+        encoded: Result<&str, Unmade>,
+    ) -> Result<(), Fault> {
+        let (id, _waiting) = self.open.remove(at);
+        if self.told.contains(&id) {
+            turn.drawn(id, encoded).await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// A line that began with `head` was too long to read. While pictures are
+    /// being made it can only hold one of them.
+    async fn skipped(&mut self, turn: &'t Turn<'a>, head: &[u8]) -> Result<(), Fault> {
+        let head = String::from_utf8_lossy(head);
+        let named = |(id, _): &(String, Waiting<'_, '_>)| head.contains(&format!("\"{id}\""));
+        let at = match self.open.iter().position(named) {
+            None if self.open.len() == 1 => Some(0),
+            at => at,
+        };
+        match at {
+            Some(at) => self.close(turn, at, Err(Unmade::TooLarge)).await,
+            None => {
+                self.lost = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// The turn is over: what still runs is never finished.
+    async fn end(&mut self, turn: &'t Turn<'a>) -> Result<(), Fault> {
+        let why = if self.lost {
+            Unmade::TooLarge
+        } else {
+            Unmade::Unfinished
+        };
+        while !self.open.is_empty() {
+            self.close(turn, 0, Err(why)).await?;
+        }
+        Ok(())
+    }
+}
+
+/// The base64 of a completed `imageGeneration` item, or why it has none. A
+/// used-up allowance is remembered for the account.
+fn generated<'i>(turn: &Turn<'_>, item: &'i Value) -> Result<&'i str, Unmade> {
+    let failure = &item["failure"];
+    if failure["type"] == USED_UP {
+        if let (Some(account), Some(spent)) = (turn.painter, turn.spent) {
+            spent.note(account, failure["resetsAt"].as_i64());
+        }
+        return Err(Unmade::Limited);
+    }
+    match item["result"].as_str() {
+        Some(image) if item["status"] != "failed" && !image.is_empty() => Ok(image),
+        _ => Err(Unmade::Failed),
+    }
+}
+
 fn accepted(reply: Result<Value, Value>) -> Result<Value, Fault> {
     reply.map_err(|_| Fault::Unavailable)
 }
@@ -1084,7 +1239,8 @@ mod tests {
 
     /// Answers tool calls (`/run ls` succeeds, anything else is forbidden)
     /// and collects every piece as text, `tool:<action>`, `fallback:`,
-    /// `steered:<cursor>`, or `images:<base64>,...`.
+    /// `steered:<cursor>`, `images:<base64>,...`, `drawing:<id>`, or
+    /// `drawn:<id>:` with the base64, `reduced`, or why there is none.
     fn gate(mut rx: mpsc::Receiver<Piece>) -> tokio::task::JoinHandle<Vec<String>> {
         tokio::spawn(async move {
             let mut seen = Vec::new();
@@ -1108,6 +1264,14 @@ mod tests {
                             .collect();
                         seen.push(format!("images:{}", encoded.join(",")));
                     }
+                    Piece::Drawing { id } => seen.push(format!("drawing:{id}")),
+                    Piece::Drawn { id, made } => seen.push(match made {
+                        Ok(made) if made.reduced => format!("drawn:{id}:reduced"),
+                        Ok(made) => {
+                            format!("drawn:{id}:{}", STANDARD.encode(made.picture.bytes()))
+                        }
+                        Err(lost) => format!("drawn:{id}:{}", lost.why.code()),
+                    }),
                     Piece::Fallback(next) => seen.push(format!("fallback:{next}")),
                     Piece::Steered(steered) => {
                         seen.push(format!("steered:{}", steered.user()));
@@ -1245,6 +1409,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
                     Piece::Text(text) => seen.push(text),
                     Piece::Web { label, .. } => seen.push(label),
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
+                    Piece::Drawing { .. } | Piece::Drawn { .. } => {}
                     Piece::Fallback(next) => seen.push(next),
                     Piece::Steered(steered) => {
                         seen.push(steered.user().to_string());
@@ -1465,6 +1630,7 @@ read -r l
                         steered.accept();
                     }
                     Piece::Images(pictures) => seen.push(format!("{pictures:?}")),
+                    Piece::Drawing { .. } | Piece::Drawn { .. } => {}
                     Piece::Fallback(next) => seen.push(format!("fallback:{next}")),
                 }
             }
@@ -1571,58 +1737,171 @@ read -r l
         assert_eq!(input("", &[]), json!([text("")]));
     }
 
-    /// Runs a turn whose app server reports generated images: the first
-    /// one started and finished twice, a failed one, one that is no image,
-    /// and the second. Returns the pieces as [`gate`] collects them.
-    async fn generate(app_chat: bool) -> Vec<String> {
-        let item = |method: &str, id: &str, status: &str, result: &str| {
-            format!(
-                r#"printf '%s\n' '{{"method":"item/{method}","params":{{"threadId":"{THREAD}","turnId":"t1","item":{{"type":"imageGeneration","id":"{id}","status":"{status}","revisedPrompt":null,"result":"{result}"}}}}}}'
-"#
-            )
-        };
-        let [first, second] = PICTURES;
-        // Image generation is switched off in one-shot runs only.
-        let (off, on) = if app_chat {
+    /// The notification `item/<method>` of a picture Codex makes.
+    fn drawing(method: &str, id: &str, status: &str, result: &str, failure: Value) -> String {
+        let item = json!({
+            "type": "imageGeneration", "id": id, "status": status, "revisedPrompt": null,
+            "result": result, "failure": failure,
+        });
+        let params = json!({"threadId": THREAD, "turnId": "t1", "item": item});
+        json!({"method": format!("item/{method}"), "params": params}).to_string() + "\n"
+    }
+
+    fn begun(id: &str) -> String {
+        drawing("started", id, "in_progress", "", Value::Null)
+    }
+
+    fn finished(id: &str, result: &str) -> String {
+        drawing("completed", id, "completed", result, Value::Null)
+    }
+
+    /// Runs a turn whose app server reports `lines` and then completes it, with
+    /// the image tool switched on for `painter` only. Returns the pieces as
+    /// [`gate`] collects them.
+    async fn generate(
+        (painter, isolated): (Option<i64>, bool),
+        spent: &crate::ai::draw::Spent,
+        lines: &[String],
+    ) -> Vec<String> {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let file = dir.path().join("lines");
+        std::fs::write(&file, lines.concat()).expect("lines");
+        let (off, on) = if painter.is_some() {
             ("exit 1", "")
         } else {
             ("", "exit 1")
         };
         let script = format!(
             r#"case " $* " in *" --disable image_generation "*) {off} ;; *) {on} ;; esac
-{started}{items}printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","turn":{{"id":"t1","status":"completed"}}}}}}'
+{started}cat '{file}'
+printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","turn":{{"id":"t1","status":"completed"}}}}}}'
 "#,
             started = started(),
-            items = [
-                item("started", "g1", "in_progress", ""),
-                item("completed", "g1", "completed", first),
-                item("completed", "g1", "completed", first),
-                item("completed", "g2", "failed", ""),
-                item("completed", "g3", "completed", "bm90IGFuIGltYWdl"),
-                item("completed", "g4", "completed", second),
-            ]
-            .concat(),
+            file = file.display(),
         );
         let (tx, rx) = mpsc::channel(8);
         let seen = gate(rx);
         let mut turn = test_turn(&tx);
-        turn.isolated = !app_chat;
+        turn.isolated = isolated;
+        turn.painter = painter;
+        turn.spent = Some(spent);
         assert_eq!(run(fake(&script), &turn).await, Ok(THREAD.to_owned()));
         assert_eq!(turn.pending.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(turn.acted(), painter.is_some());
         drop(turn);
         drop(tx);
         seen.await.expect("gate")
     }
 
-    /// Each generated image arrives once and in order, with no text around
-    /// it, and never in a one-shot run.
+    /// Each picture is announced and ends once, in order. Without a painter
+    /// the tool is off, and nothing it reports all the same is handed on.
     #[tokio::test]
-    async fn hands_on_generated_images_but_in_one_shot_runs() {
+    async fn hands_on_generated_pictures_only_with_a_painter() {
+        let [first, second] = PICTURES;
+        let lines = [
+            begun("g1"),
+            finished("g1", first),
+            finished("g1", first),
+            drawing("completed", "g2", "failed", "", Value::Null),
+            finished("g3", "bm90IGFuIGltYWdl"),
+            begun("g4"),
+            finished("g4", second),
+        ];
+        let spent = crate::ai::draw::Spent::default();
         assert_eq!(
-            generate(true).await,
-            PICTURES.map(|data| format!("images:{data}"))
+            generate((Some(5), false), &spent, &lines).await,
+            [
+                "drawing:g1",
+                &format!("drawn:g1:{first}"),
+                "drawing:g2",
+                "drawn:g2:failed",
+                "drawing:g3",
+                "drawn:g3:failed",
+                "drawing:g4",
+                &format!("drawn:g4:{second}"),
+            ]
         );
-        assert_eq!(generate(false).await, Vec::<String>::new());
+        for isolated in [false, true] {
+            assert_eq!(
+                generate((None, isolated), &spent, &lines).await,
+                Vec::<String>::new()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_picture_says_when_the_allowance_is_used_up_or_the_turn_ended_first() {
+        let used_up = json!({"type": "usageLimitExceeded", "limitId": "image_gen", "resetsAt": 1});
+        let lines = [
+            begun("g1"),
+            begun("g2"),
+            drawing("completed", "g2", "failed", "", used_up),
+        ];
+        let spent = crate::ai::draw::Spent::default();
+        assert_eq!(
+            generate((Some(5), false), &spent, &lines).await,
+            [
+                "drawing:g1",
+                "drawing:g2",
+                "drawn:g2:limited",
+                "drawn:g1:unfinished"
+            ]
+        );
+        assert!(spent.holds(5) && !spent.holds(6));
+    }
+
+    /// A large picture is reduced, and one whose line is too long to read ends
+    /// as such without ending the turn.
+    #[tokio::test]
+    async fn no_picture_is_too_large_to_be_answered() {
+        let large = STANDARD.encode(crate::images::fit::tests::oversized());
+        let lines = [
+            begun("g1"),
+            finished("g1", &large),
+            begun("g2"),
+            begun("g3"),
+            finished("g3", &"A".repeat(crate::ai::MAX_IMAGE_LINE)),
+            finished("g2", PICTURES[0]),
+        ];
+        let spent = crate::ai::draw::Spent::default();
+        assert_eq!(
+            generate((Some(5), false), &spent, &lines).await,
+            [
+                "drawing:g1",
+                "drawn:g1:reduced",
+                "drawing:g2",
+                "drawing:g3",
+                "drawn:g3:too_large",
+                &format!("drawn:g2:{}", PICTURES[0]),
+            ]
+        );
+    }
+
+    /// Codex says nothing while it draws, for longer than it may be silent
+    /// otherwise.
+    #[tokio::test]
+    async fn drawing_outlasts_the_idle_limit() {
+        let script = format!(
+            r#"{started}printf '%s' '{begun}'
+sleep 4
+printf '%s' '{finished}'
+printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","turn":{{"id":"t1","status":"completed"}}}}}}'
+"#,
+            started = started(),
+            begun = begun("g1"),
+            finished = finished("g1", PICTURES[0]),
+        );
+        let (tx, rx) = mpsc::channel(8);
+        let seen = gate(rx);
+        let mut turn = Turn::new("hi", "", None, &tx, Duration::from_secs(2));
+        turn.painter = Some(5);
+        assert_eq!(run(fake(&script), &turn).await, Ok(THREAD.to_owned()));
+        drop(turn);
+        drop(tx);
+        assert_eq!(
+            seen.await.expect("gate"),
+            ["drawing:g1", &format!("drawn:g1:{}", PICTURES[0])]
+        );
     }
 
     #[tokio::test]
@@ -1739,14 +2018,19 @@ read -r l; exit 1
         let (tx, _rx) = mpsc::channel(8);
         let dir = tempfile::tempdir().expect("temporary directory");
         let fresh = Turn::new("SOUL-7f3a9c MEMORY-1e2d4b", "", None, &tx, IDLE);
-        let resumed = Turn::new("next-5b8e0f", "", Some(THREAD), &tx, IDLE);
+        let mut resumed = Turn::new("next-5b8e0f", "", Some(THREAD), &tx, IDLE);
+        resumed.painter = Some(5);
         let mut review = Turn::new("review-4c6a1d", "", None, &tx, IDLE);
         review.isolated = true;
         let mut grouped = Turn::new("room-8d1f3b", "", None, &tx, IDLE);
         grouped.group = true;
         let mut channel = Turn::new("post-6e0b7d", "", None, &tx, IDLE);
         channel.channel = true;
-        let turns = [&fresh, &resumed, &review, &grouped, &channel];
+        channel.painter = Some(5);
+        let mut drawing = Turn::new("draw-2a7c9e", "", None, &tx, IDLE);
+        drawing.isolated = true;
+        drawing.painter = Some(5);
+        let turns = [&fresh, &resumed, &review, &grouped, &channel, &drawing];
         for (n, turn) in turns.into_iter().enumerate() {
             // Records the thread and turn requests, one per line.
             let record = dir.path().join(n.to_string());
@@ -1792,6 +2076,20 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
             );
             assert!(thread["params"].get("developerInstructions").is_none());
             assert!(thread["params"].get("baseInstructions").is_none());
+            let config = &thread["params"]["config"];
+            // Would undo the `--disable` flags and give the model a shell.
+            assert!(config.get("features").is_none());
+            let direct = json!(["image_gen"]);
+            assert_eq!(
+                config.get("features.code_mode.direct_only_tool_namespaces"),
+                turn.painter.map(|_| &direct)
+            );
+            assert_eq!(
+                config
+                    .get("features.code_mode.excluded_tool_namespaces")
+                    .is_some(),
+                turn.isolated && turn.painter.is_some()
+            );
             assert_eq!(start["method"], "turn/start");
             assert_eq!(start["params"]["input"][0]["text"], turn.prompt);
             let context = start["params"].get("additionalContext");
@@ -1800,7 +2098,12 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"{THREAD}","tur
                 "value": crate::ai::context::MEMORY_SKILL,
             });
             let code_mode = json!({"kind": "application", "value": CODE_MODE_GUIDE});
-            let images = json!({"kind": "application", "value": IMAGES_GUIDE});
+            let guide = if turn.painter.is_some() {
+                IMAGES_GUIDE
+            } else {
+                NO_TOOL_GUIDE
+            };
+            let images = json!({"kind": "application", "value": guide});
             if turn.isolated {
                 assert_eq!(context, None);
             } else if turn.channel {

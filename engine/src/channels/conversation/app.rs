@@ -7,12 +7,14 @@
 //! request that names a channel runs as in the app ([`as_in_app`]); without
 //! one it is about the place of the question ([`destination`]), whose older
 //! messages are read through [`Lookups`](super::lookup::Lookups). Pictures,
-//! of `/images` or drawn by the model itself, are posted there, too. What the
+//! of `/images` or drawn by the model itself, are posted there, too; one the
+//! model could not draw or that was not posted is mentioned at the end of the
+//! answer with the reason ([`Loss`]). What the
 //! connection withholds of MEMORY and USER no other action reads
 //! ([`scoped_documents`], [`recalls`]).
 //!
 //! The event of an incoming webhook has no such place: a request has to name
-//! its channel, and a picture has nowhere to go.
+//! its channel, and a picture has nowhere to go: `/images` tells the bot so.
 //!
 //! What a paired device has to decide is decided there and never by a
 //! message: while any approval waits, one fixed [`notice`] says so in the
@@ -22,7 +24,7 @@
 //! ([`Turn::start`]).
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::pin::{Pin, pin};
 use std::time::Duration;
 
@@ -35,11 +37,13 @@ use super::context::{Context, Source};
 use super::commands::{self, Operation};
 use super::registry;
 use super::typing::{Step, Typing, WAIT};
+use crate::ai::tools::Loss;
 use crate::ai::{Piece, tools};
 use crate::chat::channel::Turn;
 use crate::chat::runaway::{Limits, Verdict};
 use crate::documents::Unique;
 use crate::http::AppState;
+use crate::images::Picture;
 use crate::{Fault, guard};
 
 /// What [`notice`] posts, in Korean for a message with Hangul in it.
@@ -47,9 +51,6 @@ const NOTICE: &str = "This needs an OK in the Croffle app. Open Croffle on a pai
 continue; I'll wait here.";
 const NOTICE_KOREAN: &str = "Croffle 앱에서 확인이 필요해요. 페어링된 기기에서 Croffle을 열어 \
 계속해 주세요. 여기서 기다릴게요.";
-/// Ends an answer whose picture could not be posted, likewise.
-const LOST: &str = "(The picture could not be posted here.)";
-const LOST_KOREAN: &str = "(그림을 여기에 올리지 못했어요.)";
 /// Longest an answer waits for another turn of its chat, such as the one that
 /// follows a background command.
 const BUSY: Duration = Duration::from_secs(120);
@@ -115,13 +116,10 @@ fn destination(source: &Source<'_>) -> Option<tools::PlatformDestination> {
     })
 }
 
-/// `korean` for a message with Hangul in it, else `other`.
-fn worded<'a>(source: &Source<'_>, korean: &'a str, other: &'a str) -> &'a str {
-    if source.m.text.chars().any(|c| matches!(c, '가'..='힣')) {
-        korean
-    } else {
-        other
-    }
+/// Whether the message has Hangul in it, so that croffle's own words to its
+/// sender are Korean.
+fn korean(source: &Source<'_>) -> bool {
+    source.m.text.chars().any(|c| matches!(c, '가'..='힣'))
 }
 
 /// The `/discord` or `/slack` request `action` as the app would run it, or
@@ -271,7 +269,12 @@ async fn notice(source: &Source<'_>) {
         channel: m.room.clone(),
         message: m.id.clone(),
         thread: thread.map(str::to_owned),
-        text: worded(source, NOTICE_KOREAN, NOTICE).to_owned(),
+        text: if korean(source) {
+            NOTICE_KOREAN
+        } else {
+            NOTICE
+        }
+        .to_owned(),
         dm: m.dm,
         // Opened before the run started.
         prepared: commands::opens_thread(c, m, thread),
@@ -390,6 +393,39 @@ async fn watched<T>(
     }
 }
 
+/// Posts `pictures` the model itself made where the answer goes, or tells why
+/// they are missing there: no picture is worth the answer it comes with.
+async fn post_own(
+    source: &Source<'_>,
+    lease: &Turn,
+    focus: &tools::Focus,
+    noticed: &mut bool,
+    pictures: Vec<Picture>,
+) -> Result<Option<Loss>, Fault> {
+    let Some(destination) = destination(source) else {
+        return Ok(Some(Loss::Nowhere));
+    };
+    let call = tools::Call::default();
+    let context = lease.context(&call);
+    let caption = String::new();
+    let posting = pin!(tools::post_drawn(
+        &context,
+        focus,
+        pictures,
+        caption,
+        &destination
+    ));
+    let posted = watched(source, lease, noticed, posting).await?;
+    Ok(posted.err().map(|fault| {
+        tracing::warn!(
+            connection = source.c.id,
+            fault = fault.code(),
+            "picture of a channel answer not posted"
+        );
+        Loss::Unposted(fault)
+    }))
+}
+
 async fn updated(source: &Source<'_>, refresh: Option<&Context>) -> Result<Context, Fault> {
     match refresh {
         Some(known) => source.news(known).await,
@@ -422,7 +458,11 @@ async fn run_leased(
     let focus = lease.focus();
     let mut limits = Limits::new(Instant::now());
     let mut text = String::new();
-    let (mut acted, mut pictured, mut lost) = (false, false, false);
+    let (mut acted, mut pictured) = (false, false);
+    // Why the latest picture of the model is missing, unless one came after it.
+    let mut lost = None;
+    // The pictures the CLI is making, by its own names.
+    let mut drawings = HashMap::new();
     let mut writes = HashSet::new();
     let mut noticed = false;
     let mut finished = None;
@@ -485,8 +525,11 @@ async fn run_leased(
                                 let context = lease.context(&call);
                                 if verb == Some("/images") {
                                     let posted = tools::post_images(&context, &focus, &action, &destination).await?;
-                                    pictured = true;
-                                    return Ok(posted.into());
+                                    if posted.shown {
+                                        pictured = true;
+                                        lost = None;
+                                    }
+                                    return Ok(posted.text.into());
                                 }
                                 if let Some(output) =
                                     tools::platform_action(&context, &focus, &action, &destination).await?
@@ -523,27 +566,35 @@ async fn run_leased(
                         let outcome = (!failed).then_some(()).ok_or(Fault::Unavailable);
                         lease.web(&label, outcome).await?;
                     }
+                    Some(Piece::Drawing { id }) => {
+                        acted = true;
+                        text.clear();
+                        drawings.insert(id, lease.drawing().await?);
+                    }
+                    Some(Piece::Drawn { id, made }) => {
+                        acted = true;
+                        text.clear();
+                        let drawing = match drawings.remove(&id) {
+                            Some(drawing) => drawing,
+                            None => lease.drawing().await?,
+                        };
+                        lease.drawn(&drawing, &made).await?;
+                        let loss = match made {
+                            Ok(made) => {
+                                let pictures = vec![made.picture];
+                                post_own(source, lease, &focus, &mut noticed, pictures).await?
+                            }
+                            Err(unmade) => Some(Loss::Unmade(unmade.why)),
+                        };
+                        pictured |= loss.is_none();
+                        lost = loss;
+                    }
                     Some(Piece::Images(pictures)) => {
                         acted = true;
                         text.clear();
-                        // No picture is worth the answer it comes with.
-                        let Some(destination) = destination(source) else {
-                            continue;
-                        };
-                        let call = tools::Call::default();
-                        let context = lease.context(&call);
-                        let posting = pin!(tools::post_drawn(&context, &focus, pictures, &destination));
-                        match watched(source, lease, &mut noticed, posting).await? {
-                            Ok(()) => pictured = true,
-                            Err(fault) => {
-                                lost = true;
-                                tracing::warn!(
-                                    connection = c.id,
-                                    fault = fault.code(),
-                                    "picture of a channel answer not posted"
-                                );
-                            }
-                        }
+                        let loss = post_own(source, lease, &focus, &mut noticed, pictures).await?;
+                        pictured |= loss.is_none();
+                        lost = loss;
                     }
                     // Nothing steers a turn without an inbox.
                     Some(Piece::Steered(_)) => return Err(Fault::Forbidden),
@@ -554,11 +605,11 @@ async fn run_leased(
                         };
                         result?;
                         let mut text = text.trim().to_owned();
-                        if lost {
+                        if let Some(loss) = lost {
                             if !text.is_empty() {
                                 text.push_str("\n\n");
                             }
-                            text.push_str(worded(source, LOST_KOREAN, LOST));
+                            text.push_str(loss.note(korean(source)));
                         }
                         return Ok(Some(Answer { text, acted, pictured }));
                     }

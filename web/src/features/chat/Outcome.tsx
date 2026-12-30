@@ -1,6 +1,8 @@
 import { CircleAlert, CircleCheck, SquareTerminal } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { t } from "../../i18n";
+import { DRAW } from "./pictures";
 import { PlainText } from "./PlainText";
 import { browserErrorMessage, errorMessage } from "./text";
 import type { Outcome as OutcomeData } from "./timeline";
@@ -28,15 +30,18 @@ export function ErrorLine({ children }: { readonly children: ReactNode }) {
 export function Outcome({
   outcome,
   actor,
-  connection = false,
+  connection,
   defaultBrowser = false,
   mcpFailure = false,
 }: {
   readonly outcome: OutcomeData;
   /** Who the action ran for, already named; without it, no one is. */
   readonly actor?: string;
-  /** It answers a write through a connection in Settings. */
-  readonly connection?: boolean;
+  /**
+   * The action it answers, as approved, when that was a write through a
+   * connection in Settings or one of `/images`.
+   */
+  readonly connection?: string | undefined;
   /** It answers an action in the default browser, which is on no node. */
   readonly defaultBrowser?: boolean;
   /** It tells that the MCP tool called ran and failed. */
@@ -48,8 +53,8 @@ export function Outcome({
   if (outcome.kind === "error") {
     return (
       <ErrorLine>
-        {connection
-          ? agentErrorMessage(outcome.text)
+        {connection !== undefined
+          ? agentErrorMessage(outcome.text, connection)
           : defaultBrowser
             ? browserErrorMessage(outcome.text)
             : errorMessage(outcome.text, outcome.channel)}
@@ -57,11 +62,14 @@ export function Outcome({
     );
   }
   const recipient = actor === undefined ? null : ` · for ${actor}`;
-  const delivered = connection
-    ? "Sent"
-    : outcome.channel
-      ? channelResults[outcome.text]
-      : undefined;
+  const delivered =
+    connection !== undefined
+      ? connection.startsWith(DRAW)
+        ? t("chat.picture.loaded")
+        : "Sent"
+      : outcome.channel
+        ? channelResults[outcome.text]
+        : undefined;
   if (delivered !== undefined) {
     return (
       <p className="flex items-start gap-2 text-sm text-muted-foreground">

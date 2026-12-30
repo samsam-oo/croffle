@@ -5,6 +5,7 @@
  * to a device that reviews it, and goes nowhere else. A change that ran
  * without one tells there what it changed (toolDetail.ts).
  */
+import { t } from "../../i18n";
 import type { Json } from "../connection/http";
 
 /** One kind of request, by the fixed name the engine logs. */
@@ -32,6 +33,11 @@ const OPERATIONS = {
   },
   ai: {
     label: "Read the AI accounts",
+  },
+  image_accounts: {
+    get label() {
+      return t("chat.manage.imageAccounts");
+    },
   },
   helper: {
     label: "Read the helper model",
@@ -128,6 +134,11 @@ const OPERATIONS = {
   },
   set_ai: {
     label: "Change a bot's models",
+  },
+  set_image_accounts: {
+    get label() {
+      return t("chat.manage.setImageAccounts");
+    },
   },
   set_helper: {
     label: "Change the helper model",

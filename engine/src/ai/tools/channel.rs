@@ -34,6 +34,8 @@
 //! where they would bypass its grants. [`guides`] are the built-in skills
 //! `/skill` reads by name.
 
+use std::sync::{Arc, OnceLock};
+
 use croffle_proto::MAX_CHAT_TEXT_BYTES;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -553,28 +555,42 @@ pub(crate) async fn platform_action(
 }
 
 /// Posts the pictures of an `/images` request of an automatic reply at
-/// `destination`, as one upload under `caption`.
+/// `destination`, as one upload under `caption`. `told` gets what the CLI is
+/// told of a picture that could not be loaded, where that says more than the
+/// fault.
 pub(super) async fn show(
     context: &super::Context<'_>,
     focus: &super::Focus,
     pictures: Vec<super::images::Source>,
+    told: &Arc<OnceLock<String>>,
     caption: String,
     destination: &PlatformDestination,
 ) -> Result<(), Fault> {
-    let pictures = sources::Source::shown(pictures);
+    let pictures = sources::Source::shown(pictures, told);
     extended::show(context, focus, pictures, caption, destination).await
 }
 
-/// Posts `pictures` the model itself produced at `destination`, as one
-/// upload.
+/// Posts `pictures` the model itself produced, or had made, at `destination`, as
+/// one upload under `caption`.
 pub(crate) async fn post_drawn(
     context: &super::Context<'_>,
     focus: &super::Focus,
     pictures: Vec<Picture>,
+    caption: String,
     destination: &PlatformDestination,
 ) -> Result<(), Fault> {
     let pictures = sources::Source::drawn(pictures);
-    extended::show(context, focus, pictures, String::new(), destination).await
+    extended::show(context, focus, pictures, caption, destination).await
+}
+
+/// `Ok` while the bot may post a picture at `destination`, so that none is made
+/// in vain; `Forbidden` otherwise. [`post_drawn`] checks it again and may still
+/// ask for an approval.
+pub(super) async fn postable(
+    context: &super::Context<'_>,
+    destination: &PlatformDestination,
+) -> Result<(), Fault> {
+    extended::postable(context, destination).await
 }
 
 fn any(grant: &Grant) -> bool {
