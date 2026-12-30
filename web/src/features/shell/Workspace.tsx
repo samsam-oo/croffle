@@ -1175,6 +1175,17 @@ export function Workspace({
     (settingsTab
       ? !phone || settings === "list"
       : shown === "list" || chatPaneRoot);
+  // Tabs are destinations, not details that a finger can pull away. Android
+  // also reads this before system Back, to leave the app rather than walk
+  // through the tab history. A covered tab is not the active destination.
+  const tabRoot = bar && !covered && profileBot === null && !detailsOpen;
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.toggleAttribute("data-croffle-tab-root", tabRoot);
+    return () => {
+      root.removeAttribute("data-croffle-tab-root");
+    };
+  }, [tabRoot]);
   const pageShown = usePageShown();
   // A contact detail shares the Friends URL and search, but is a push,
   // not another tab. The heading in Contacts takes its own focus.
@@ -1552,8 +1563,7 @@ export function Workspace({
   );
   useEdgeBack(
     activePane,
-    // The Inbox comes from the side a swipe back would pull it away from.
-    !wide && chatVisible && exposed && !(inboxActive && sweeping),
+    !wide && chatVisible && exposed && !tabRoot,
     () => {
       flushSync(() => {
         goBack();

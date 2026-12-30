@@ -606,6 +606,56 @@ describe("useEdgeBack", () => {
     expect(onBack).toHaveBeenCalledOnce();
   });
 
+  it("leaves both axes of a scrollable table to the browser", () => {
+    const { onBack, surface } = show(
+      <div
+        ref={(element) => {
+          if (element !== null) {
+            element.style.overflowX = "auto";
+            element.style.overflowY = "auto";
+          }
+        }}
+      >
+        <table>
+          <tbody>
+            <tr>
+              <td>table cell</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>,
+    );
+    const cell = screen.getByText("table cell");
+    const viewport = cell.closest("table")?.parentElement;
+    if (viewport === null || viewport === undefined) {
+      throw new Error("the table has no viewport");
+    }
+    vi.spyOn(viewport, "scrollWidth", "get").mockReturnValue(900);
+    vi.spyOn(viewport, "clientWidth", "get").mockReturnValue(390);
+    vi.spyOn(viewport, "scrollHeight", "get").mockReturnValue(1200);
+    vi.spyOn(viewport, "clientHeight", "get").mockReturnValue(300);
+    viewport.scrollLeft = 120;
+    viewport.scrollTop = 200;
+
+    for (const path of [
+      ACROSS,
+      [
+        [5, 300],
+        [8, 240],
+        [10, 160],
+      ],
+    ] as const) {
+      touch("touchStart", cell, [[5, 300]], 0);
+      for (const point of path.slice(1)) {
+        expect(touch("touchMove", cell, [point], 100)).toBe(true);
+      }
+      touch("touchEnd", cell, [], 300);
+    }
+    expectUntouched(onBack, surface);
+    expect(viewport.scrollLeft).toBe(120);
+    expect(viewport.scrollTop).toBe(200);
+  });
+
   it("leaves a finger alone while text is selected", () => {
     const { onBack, surface, text } = show();
     document.getSelection()?.selectAllChildren(text);

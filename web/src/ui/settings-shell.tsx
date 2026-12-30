@@ -663,8 +663,9 @@ function leaveOnEscape(
  * From `md` up it is a 1120×800 window with the first section shown. Below
  * `md` it is a full-screen list that opens one page at a time, with "Back to
  * settings" returning to the list where it was scrolled and to the entry
- * used. In the iOS app a swipe from the left edge does the same, and on the
- * list closes the window. Opened with a `place` it starts on that page
+ * used. In the iOS app a swipe from the left edge does the same. On the
+ * list it closes only a standalone window, never the Settings tab.
+ * Opened with a `place` it starts on that page
  * instead, on every width, with focus on the page's title. Search (also
  * Ctrl+F or ⌘F, shown in the empty field) matches page names, setting titles
  * and keywords. Opening a setting result shows its page, scrolls to the
@@ -825,7 +826,7 @@ function SettingsBody({
   onExit,
   children,
 }: ShellOptions & {
-  /** The whole window, which a swipe back on the list moves off the app. */
+  /** The whole standalone window, which a swipe on its list can dismiss. */
   readonly panelRef: RefObject<HTMLDivElement | null>;
   readonly sections: readonly SettingsShellSection[];
   readonly place: SettingsShellPlace | null;
@@ -1061,7 +1062,7 @@ function SettingsBody({
     showList({ entry: entryKey ?? "", back: true }, swiped);
   };
 
-  // One swipe goes one step: from a page to the list, from there out.
+  // A page can uncover the list, but a tab never swipes to another tab.
   // The workspace tabs belong to the list, and go with it under a page.
   const beneath = () =>
     [
@@ -1080,10 +1081,9 @@ function SettingsBody({
     },
     beneath,
   );
-  useEdgeBack(panelRef, wide ? inline : !detailOpen, () => {
+  useEdgeBack(panelRef, !inline && !wide && !detailOpen, () => {
     flushSync(() => {
-      if (inline) onExit?.();
-      else closeRef.current?.click();
+      closeRef.current?.click();
     });
   });
 

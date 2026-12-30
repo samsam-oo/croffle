@@ -458,6 +458,32 @@ describe("SettingsShell", () => {
       delete document.documentElement.dataset["croffleIos"];
     });
 
+    it.each([false, true])(
+      "keeps the inline Settings tab in place with a split layout: %s",
+      (split) => {
+        vi.stubGlobal("matchMedia", (media: string) => ({
+          matches: split && media === "(min-width: 48rem)",
+          media,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }));
+        const exit = vi.fn();
+        render(
+          <SettingsShell sections={SECTIONS} inline onExit={exit}>
+            {(id) =>
+              id === "accounts" ? <AccountsPage /> : <AppearancePage />
+            }
+          </SettingsShell>,
+        );
+        const tab = screen.getByRole("region", { name: "Settings" });
+        swipeFromEdge(tab, ACROSS, () => {
+          expect(tab).not.toHaveAttribute("data-edge-back");
+        });
+        expect(tab).toBeInTheDocument();
+        expect(exit).not.toHaveBeenCalled();
+      },
+    );
+
     it("goes back one step with each swipe, from a page to the list and out", async () => {
       const user = userEvent.setup();
       render(<Harness />);

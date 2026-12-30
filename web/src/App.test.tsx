@@ -1774,7 +1774,7 @@ describe("Friends", () => {
     expect(screen.getByText("My profile")).toBeVisible();
   });
 
-  it("backs out of a contact before leaving the filtered Friends list", async () => {
+  it("backs out of a contact without leaving the filtered Friends tab", async () => {
     stubViewport(false);
     document.documentElement.dataset["croffleIos"] = "true";
     onTestFinished(() => {
@@ -1801,7 +1801,11 @@ describe("Friends", () => {
       screen.getByRole("searchbox", { name: "Search friends" }),
     ).toHaveValue("@bo");
     swipeFromEdge(screen.getByRole("main"), ACROSS);
-    expectCurrentTab("Chats");
+    expectCurrentTab("Friends");
+    expect(window.location.pathname).toBe("/chats/people");
+    expect(
+      screen.getByRole("searchbox", { name: "Search friends" }),
+    ).toHaveValue("@bo");
   });
 
   it("keeps a friend search on return without listing private bots or server controls", async () => {
@@ -5428,6 +5432,59 @@ describe("screen of a conversation", () => {
   });
 });
 
+describe.each(["web", "ios", "android"] as const)(
+  "back swipes on top-level tabs in %s",
+  (platform) => {
+    beforeEach(() => {
+      if (platform === "ios") {
+        document.documentElement.dataset["croffleIos"] = "true";
+      } else if (platform === "android") {
+        document.documentElement.dataset["croffleAndroid"] = "true";
+      }
+    });
+
+    afterEach(() => {
+      delete document.documentElement.dataset["croffleIos"];
+      delete document.documentElement.dataset["croffleAndroid"];
+    });
+
+    it.each([
+      ["Friends", "/chats/people"],
+      ["Chats", "/chats"],
+      ["Open Inbox", "/chats/inbox"],
+      ["Settings", "/settings"],
+    ])("keeps %s in place after a back swipe", async (tab, path) => {
+      stubViewport(false);
+      const user = userEvent.setup();
+      render(<App />);
+      // Leave real chat history behind each root, as in the native host.
+      await user.click(chatRow("Research", "General"));
+      await user.click(screen.getByRole("button", { name: "Back to chats" }));
+      await user.click(phoneButton(tab));
+      const pane =
+        tab === "Settings"
+          ? await phoneSettings()
+          : tab === "Chats"
+            ? explorer().closest<HTMLElement>(
+                '[data-slot="workspace-list"] [tabindex="-1"]',
+              )
+            : screen.getByRole("main");
+      if (pane === null) throw new Error("the tab has no pane");
+      const length = window.history.length;
+      expect(document.documentElement).toHaveAttribute("data-croffle-tab-root");
+
+      swipeFromEdge(pane, RETURNED);
+      swipeFromEdge(pane, ACROSS, () => {
+        expect(pane).not.toHaveAttribute("data-edge-back");
+        expect(pane.style.transform).toBe("");
+      });
+      expect(window.location.pathname).toBe(path);
+      expect(window.history).toHaveLength(length);
+      expectCurrentTab(tab);
+    });
+  },
+);
+
 describe("a swipe back in the iOS app", () => {
   beforeEach(() => {
     document.documentElement.dataset["croffleIos"] = "true";
@@ -5435,6 +5492,29 @@ describe("a swipe back in the iOS app", () => {
 
   afterEach(() => {
     delete document.documentElement.dataset["croffleIos"];
+  });
+
+  it("does not treat a tab covered by a modal as the Android Back destination", async () => {
+    stubViewport(false);
+    const user = userEvent.setup();
+    const view = render(<App />);
+    await user.click(phoneButton("Chats"));
+    expect(document.documentElement).toHaveAttribute("data-croffle-tab-root");
+    await user.click(screen.getByRole("button", { name: "New folder" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await waitFor(() => {
+      expect(document.documentElement).not.toHaveAttribute(
+        "data-croffle-tab-root",
+      );
+    });
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(document.documentElement).toHaveAttribute("data-croffle-tab-root");
+    });
+    view.unmount();
+    expect(document.documentElement).not.toHaveAttribute(
+      "data-croffle-tab-root",
+    );
   });
 
   it("leaves a chat for the list, which does not move in again, the draft kept", async () => {
@@ -5542,7 +5622,7 @@ describe("a swipe back in the iOS app", () => {
     expect(fake.get().send).not.toHaveBeenCalled();
   });
 
-  it("leaves Settings one step at a time and returns to the previous tab", async () => {
+  it("swipes a Settings page back to its tab without leaving the tab", async () => {
     stubViewport(false);
     const user = userEvent.setup();
     render(<App />);
@@ -5555,18 +5635,25 @@ describe("a swipe back in the iOS app", () => {
       .getByRole("button", { name: "Back to settings" })
       .closest<HTMLElement>('[data-slot="settings-detail"]');
     if (!page) throw new Error("the page has no pane");
+    expect(document.documentElement).not.toHaveAttribute(
+      "data-croffle-tab-root",
+    );
 
     swipeFromEdge(page, ACROSS);
     expect(window.location.pathname).toBe("/settings");
+    expect(document.documentElement).toHaveAttribute("data-croffle-tab-root");
     expect(entry).toHaveFocus();
     expectCurrentTab("Settings");
     swipeFromEdge(settings, RETURNED);
     expectCurrentTab("Settings");
     swipeFromEdge(settings, ACROSS);
+    expect(window.location.pathname).toBe("/settings");
+    expectCurrentTab("Settings");
+    // Explicit navigation is not disabled with the swipe.
+    await user.click(phoneButton("Open Inbox"));
     expect(window.location.pathname).toBe("/chats/inbox");
-    expectCurrentTab("Open Inbox");
     swipeFromEdge(screen.getByRole("main"), ACROSS);
-    expectCurrentTab("Chats");
+    expectCurrentTab("Open Inbox");
   });
 
   it("does nothing where the list shows beside the chat", async () => {

@@ -238,6 +238,7 @@ import { chromium } from "playwright";
 
 import { LEAD, checkChatExplorer, signInClaude } from "./explorer.mjs";
 import { checkBotLook } from "./look.mjs";
+import { checkTabBackSwipes } from "./gestures.mjs";
 import {
   CLAUDE_CODE,
   CLAUDE_MODELS,
@@ -518,7 +519,7 @@ async function preflight() {
     ["release", "debug"].includes(PROFILE),
     "CROFFLE_E2E_PROFILE must be release or debug",
   );
-  const binaries = ["learning", "keyboard"].includes(
+  const binaries = ["learning", "keyboard", "gestures"].includes(
     process.env.CROFFLE_E2E_ONLY,
   )
     ? [ENGINE_BIN]
@@ -7648,6 +7649,13 @@ async function demo(work) {
   await question.getByRole("button", { name: "Save choice" }).click();
   await gone(question);
   const unanswered = `e2e unanswered ${tag}`;
+  if (process.env.CROFFLE_E2E_ONLY === "gestures") {
+    await send(page, unanswered);
+    await visible(conversation(page));
+    await checkTabBackSwipes(page, { log });
+    assertNoProblems("after tab and detail swipes");
+    return;
+  }
   if (process.env.CROFFLE_E2E_ONLY === "keyboard") {
     await send(page, unanswered);
     await visible(conversation(page));
@@ -8303,6 +8311,7 @@ async function demo(work) {
   await page.setViewportSize(NARROW);
   await backToChats(page);
   await listReady(page, "the paired app (narrow)");
+  await checkTabBackSwipes(page, { log });
   await assertNoHorizontalOverflow(page, "the paired app (narrow)");
   await axe(page, "the paired app (narrow)");
   await screenshot(page, shots, "narrow");
