@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, Link2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button, cn } from "../../ui";
 import { PlainText } from "../chat/PlainText";
 import { displayLabels } from "../labels";
@@ -18,7 +19,7 @@ interface MapProps {
 }
 
 function title(entry: Entry) {
-  return entry.role === "memory" ? "Core memory" : entry.title;
+  return entry.role === "memory" ? t("profile.coreMemory") : entry.title;
 }
 
 /** Search selects a starting point, never a boundary on its links. */
@@ -53,7 +54,7 @@ export function MemoryMap({ items, searching, ...props }: MapProps) {
       <section
         ref={graph}
         tabIndex={-1}
-        aria-label="Linked memories"
+        aria-label={t("profile.map")}
         className="
           rounded-xl bg-muted p-3
           focus-visible:outline-2 focus-visible:outline-offset-2
@@ -70,7 +71,7 @@ export function MemoryMap({ items, searching, ...props }: MapProps) {
       </section>
       <div>
         <h3 className="px-2 pb-1 text-xs font-medium text-muted-foreground">
-          {searching ? "Search results" : "Choose a starting point"}
+          {t(searching ? "profile.map.results" : "profile.map.start")}
         </h3>
         {items.map((item) => {
           const label = labels.get(item.id) ?? title(item);
@@ -78,7 +79,7 @@ export function MemoryMap({ items, searching, ...props }: MapProps) {
             <Button
               key={item.id}
               variant="ghost"
-              aria-label={`Center on ${label}`}
+              aria-label={t("profile.map.center", { memory: label })}
               aria-current={item.id === center.id}
               className={cn(
                 "w-full justify-start px-2 text-foreground",
@@ -130,7 +131,7 @@ function Neighborhood({
     center: Entry;
     offset: number;
     attempt: number;
-    page: Page<Entry> | string;
+    page: Page<Entry> | PlainKey;
   }>();
   // Both incoming and outgoing links are explicit. Use one ordering for
   // the whole neighborhood, even when only some targets are loaded.
@@ -215,7 +216,7 @@ function Neighborhood({
                   min-w-0 flex-1 rounded-xl bg-surface-raised px-2 py-2
                   whitespace-normal
                 "
-                aria-label={`Explore ${name}`}
+                aria-label={t("profile.map.explore", { memory: name })}
                 onClick={() => {
                   onExplore(entry);
                 }}
@@ -241,22 +242,24 @@ function Neighborhood({
         <span role="status" className="flex-1">
           {page === undefined
             ? online
-              ? "Loading links…"
-              : "Offline"
+              ? t("profile.map.loading")
+              : t("profile.map.offline")
             : total === 0
-              ? "No links to other memories."
-              : total === 1
-                ? "1 linked memory"
-                : total <= PER_PAGE
-                  ? `${String(total)} linked memories`
-                  : `${String(offset + 1)}–${String(Math.min(offset + PER_PAGE, total))} of ${String(total)} links`}
+              ? t("profile.map.none")
+              : total <= PER_PAGE
+                ? t("profile.map.count", { count: total })
+                : t("profile.map.range", {
+                    from: offset + 1,
+                    to: Math.min(offset + PER_PAGE, total),
+                    total,
+                  })}
         </span>
         {(total > PER_PAGE || offset > 0) && (
           <>
             <Button
               size="icon"
               variant="ghost"
-              aria-label="Previous links"
+              aria-label={t("profile.map.previous")}
               disabled={offset === 0}
               onClick={() => {
                 setOffset(offset - PER_PAGE);
@@ -267,7 +270,7 @@ function Neighborhood({
             <Button
               size="icon"
               variant="ghost"
-              aria-label="Next links"
+              aria-label={t("profile.map.next")}
               disabled={offset + PER_PAGE >= total}
               onClick={() => {
                 setOffset(offset + PER_PAGE);
@@ -281,7 +284,7 @@ function Neighborhood({
       {branch(nodes.slice(0, half), true)}
       <Button
         className="mx-auto flex w-4/5 rounded-xl px-3 py-3 whitespace-normal"
-        aria-label={`Open ${label}`}
+        aria-label={t("profile.map.open", { memory: label })}
         onClick={() => {
           onOpen(center.id);
         }}
@@ -295,7 +298,7 @@ function Neighborhood({
       {typeof page === "string" && (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <p role="alert" className="text-sm text-destructive">
-            {page}
+            {t(page)}
           </p>
           <Button
             size="sm"
@@ -304,7 +307,7 @@ function Neighborhood({
               retry(attempt + 1);
             }}
           >
-            Try again
+            {t("common.tryAgain")}
           </Button>
         </div>
       )}

@@ -9,6 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useNodeState } from "../../desktop";
+import type { PlainKey } from "../../i18n";
 import type { NodeInfo } from "../connection";
 import type { Access } from "../settings/mcp";
 
@@ -62,33 +63,32 @@ function isFresh(state: string): boolean {
 }
 
 /** The same failure can be reported by a start and by the next snapshot. */
-export const HOME_PROBLEM =
-  "Your home folder cannot be used. Check that you can open it.";
+export const HOME_PROBLEM: PlainKey = "shell.problem.folder";
 
-function describe(code: string): string {
+function describe(code: string): PlainKey {
   switch (code) {
     case "unpaired":
-      return "Pair this app with your server first.";
+      return "shell.problem.unpaired";
     case "unavailable":
-      return "No answer from the server. Check the connection and try again.";
+      return "shell.problem.unavailable";
     case "invalid":
-      return "The server or its bots changed. Check your choices and try again.";
+      return "shell.problem.changed";
     case "folder":
       return HOME_PROBLEM;
     case "unsupported":
-      return "Your server or this app may need an update.";
+      return "shell.problem.unsupported";
     case "forbidden":
-      return "Access or pairing may have changed. Check it and try again.";
+      return "shell.problem.forbidden";
     case "limited":
-      return "Too many tries. Wait a minute, then try again.";
+      return "shell.problem.limited";
     case "store":
-      return "The app could not save or open the node's key. Try again.";
+      return "shell.problem.store";
     case "removed":
-      return "The server no longer accepts this node. Set it up again.";
+      return "shell.problem.removed";
     case "orphan":
-      return "An earlier setup stopped halfway.";
+      return "shell.problem.orphan";
     default:
-      return "Something went wrong. Try again.";
+      return "shell.problem.other";
   }
 }
 
@@ -191,9 +191,9 @@ export interface ComputerControl {
   readonly pending: Action | null;
   readonly stopping: boolean;
   /** What went wrong with the last action. */
-  readonly problem: string | null;
+  readonly problem: PlainKey | null;
   /** Why the app cannot tell about the node now. */
-  readonly failure: string | null;
+  readonly failure: PlainKey | null;
   /** Asks the app again; undefined where that cannot help. */
   readonly retry: (() => void) | undefined;
   readonly choose: (choices: Choices) => void;
@@ -235,7 +235,7 @@ export function useComputer(
     computer?.granted_scopes === 0;
   const [pending, setPending] = useState<Action | null>(null);
   const [stopping, setStopping] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
   /** Whether the app is at an action, which asks again once it is done. */
   const acting = useRef(false);
   /** Counts the calls of `refresh`. */
@@ -327,8 +327,8 @@ export function useComputer(
       setProblem(
         // It stopped, but the app could not store that it is to stay off.
         codeOf(error) === "store"
-          ? "Node stopped, but it may start again when you reopen Croffle."
-          : "The node did not stop. Quit Croffle to stop it.",
+          ? "shell.problem.stopNotStored"
+          : "shell.problem.notStopped",
       );
     }
     setStopping(false);

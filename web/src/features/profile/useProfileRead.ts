@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { t } from "../../i18n";
 import { profileProblem } from "./api";
 
 export interface Read<T> {
@@ -64,6 +65,6 @@ export function useProfileRead<T>(
   const { failure, ...rest } = useRead(load, revision);
   return {
     ...rest,
-    error: failure === null ? null : profileProblem(failure.reason),
+    error: failure === null ? null : t(profileProblem(failure.reason)),
   };
 }

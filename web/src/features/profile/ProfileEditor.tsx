@@ -1,6 +1,7 @@
 import { Camera } from "lucide-react";
 import { useId, useImperativeHandle, useRef, useState, type Ref } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Dialog,
@@ -24,6 +25,9 @@ import {
   type Profile,
 } from "./api";
 import { profilePhoto } from "./photo";
+
+/** The most characters of a bio. */
+const MAX_BIO = 160;
 
 /** The draft and the version it came from stay together even when a live
  * reload changes the profile behind the form. Only a deliberate reload
@@ -54,7 +58,7 @@ export function ProfileEditor({
   // The name the choices are drawn for: not each one while typing another.
   const [drawnName, setDrawnName] = useState(profile.name);
   const [busy, setBusy] = useState<"photo" | "save" | "reload" | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PlainKey | null>(null);
   const [refused, setRefused] = useState(false);
   const [discard, setDiscard] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
@@ -69,12 +73,12 @@ export function ProfileEditor({
     photo !== base.photo ||
     look !== base.look;
   const stale = refused || base.soul.version !== profile.soul.version;
-  const nameProblem = !trimmed
-    ? "Enter a name."
+  const nameProblem: PlainKey | null = !trimmed
+    ? "profile.name.missing"
     : Array.from(trimmed).length > 64
-      ? "Use at most 64 characters."
+      ? "profile.name.long"
       : /\p{Cc}/u.test(trimmed)
-        ? "Remove control characters."
+        ? "profile.name.control"
         : null;
   const bioSize = Array.from(bio).length;
   const soulSize = byteLength(soul);
@@ -83,7 +87,7 @@ export function ProfileEditor({
     stale ||
     !dirty ||
     nameProblem !== null ||
-    bioSize > 160 ||
+    bioSize > MAX_BIO ||
     soulSize > MAX_DOCUMENT_BYTES;
 
   function cancel() {
@@ -99,7 +103,7 @@ export function ProfileEditor({
     try {
       setPhoto(await profilePhoto(file));
     } catch {
-      setError("Choose a JPEG, PNG or WebP up to 16 MB.");
+      setError("profile.photo.refused");
     } finally {
       setBusy(null);
     }
@@ -176,7 +180,7 @@ export function ProfileEditor({
               type="file"
               ref={picker}
               className="hidden"
-              aria-label="Upload photo"
+              aria-label={t("profile.photo.upload")}
               accept="image/jpeg,image/png,image/webp"
               disabled={busy !== null}
               onChange={(event) => {
@@ -193,7 +197,11 @@ export function ProfileEditor({
               }}
             >
               <Camera aria-hidden="true" className="size-4" />
-              {busy === "photo" ? "Preparing…" : "Change photo"}
+              {t(
+                busy === "photo"
+                  ? "profile.photo.preparing"
+                  : "profile.photo.change",
+              )}
             </Button>
             {photo !== "" && (
               <Button
@@ -205,7 +213,7 @@ export function ProfileEditor({
                   setError(null);
                 }}
               >
-                Reset photo
+                {t("profile.photo.reset")}
               </Button>
             )}
           </div>
@@ -220,7 +228,7 @@ export function ProfileEditor({
         )}
         <div className="flex flex-col gap-2">
           <label htmlFor={nameId} className="text-sm font-medium">
-            Bot name
+            {t("profile.name")}
           </label>
           <Input
             id={nameId}
@@ -240,20 +248,20 @@ export function ProfileEditor({
           />
           {nameProblem !== null && (
             <p id={`${nameId}-error`} className="text-xs text-destructive">
-              {nameProblem}
+              {t(nameProblem)}
             </p>
           )}
         </div>
         <div className="flex flex-col gap-2">
           <label htmlFor={bioId} className="text-sm font-medium">
-            Bio
+            {t("profile.bio")}
           </label>
           <Input
             id={bioId}
             autoComplete="off"
             value={bio}
             readOnly={busy === "save" || busy === "reload"}
-            aria-invalid={bioSize > 160}
+            aria-invalid={bioSize > MAX_BIO}
             aria-describedby={`${bioId}-count`}
             onChange={(event) => {
               setBio(event.target.value);
@@ -263,15 +271,15 @@ export function ProfileEditor({
             id={`${bioId}-count`}
             className={cn(
               "text-right text-xs tabular-nums",
-              bioSize > 160 ? "text-destructive" : "text-muted-foreground",
+              bioSize > MAX_BIO ? "text-destructive" : "text-muted-foreground",
             )}
           >
-            {bioSize} / 160 characters
+            {t("profile.characters", { used: bioSize, max: MAX_BIO })}
           </p>
         </div>
         <div className="flex flex-col gap-2">
           <label htmlFor={soulId} className="text-sm font-medium">
-            Role and personality
+            {t("profile.soul")}
           </label>
           <Textarea
             id={soulId}
@@ -294,8 +302,7 @@ export function ProfileEditor({
                 : "text-muted-foreground",
             )}
           >
-            {soulSize.toLocaleString()} / {MAX_DOCUMENT_BYTES.toLocaleString()}{" "}
-            bytes
+            {t("profile.bytes", { used: soulSize, max: MAX_DOCUMENT_BYTES })}
           </p>
         </div>
       </div>
@@ -305,9 +312,7 @@ export function ProfileEditor({
             role="alert"
             className="flex flex-wrap items-center gap-2 text-sm"
           >
-            <p>
-              This profile changed elsewhere. Your edits haven’t been saved.
-            </p>
+            <p>{t("profile.stale")}</p>
             <Button
               variant="outline"
               size="sm"
@@ -316,13 +321,13 @@ export function ProfileEditor({
                 void reload();
               }}
             >
-              Discard and reload
+              {t("profile.stale.reload")}
             </Button>
           </div>
         )}
         {error !== null && (
           <p role="alert" className="text-sm text-destructive">
-            {error}
+            {t(error)}
           </p>
         )}
         <div className="flex justify-end gap-2">
@@ -331,17 +336,17 @@ export function ProfileEditor({
             disabled={busy === "save" || busy === "reload"}
             onClick={cancel}
           >
-            Cancel
+            {t("profile.cancel")}
           </Button>
           <Button type="submit" disabled={disabled}>
-            {busy === "save" ? "Saving…" : "Save changes"}
+            {t(busy === "save" ? "profile.saving" : "profile.save")}
           </Button>
         </div>
       </div>
       <Dialog open={discard} onOpenChange={setDiscard}>
         <DialogContent aria-describedby={undefined}>
           <DialogHeader>
-            <DialogTitle>Discard changes?</DialogTitle>
+            <DialogTitle>{t("profile.discard.question")}</DialogTitle>
           </DialogHeader>
           <DialogFooter>
             <Button
@@ -350,10 +355,10 @@ export function ProfileEditor({
                 setDiscard(false);
               }}
             >
-              Keep editing
+              {t("profile.discard.keep")}
             </Button>
             <Button variant="destructive" onClick={onCancel}>
-              Discard changes
+              {t("profile.discard")}
             </Button>
           </DialogFooter>
         </DialogContent>

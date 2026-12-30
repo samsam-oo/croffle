@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::content::Alert;
+use super::language::Language;
 use super::policy::{self, Category, Topic};
 use super::{Due, MAX_PENDING, Service};
 use crate::Fault;
@@ -181,13 +182,13 @@ pub(super) async fn current(state: &AppState, device: i64, id: &str) -> Result<b
 /// inline reply or answer, even when the activity was a direct message.
 pub(super) const KIND: &str = "answer_needed";
 
-pub(super) fn alert(binding: String) -> Alert {
+pub(super) fn alert(binding: String, language: Language) -> Alert {
     Alert {
         kind: KIND,
         session_id: "inbox".into(),
         binding,
         title: "Croffle".into(),
-        body: "Open your Inbox to see what’s new.".into(),
+        body: language.texts().open_inbox.into(),
         scheduled: false,
         approval: false,
         question: None,

@@ -1,6 +1,10 @@
 import type { Area } from "../messages";
 
 export default {
+  "browser.act.none": "There is no browser to take control of now.",
+  "browser.act.notControlled": "You do not have control of a browser.",
+  "browser.act.small":
+    "Control is only in the large view. Make the screen large first.",
   "browser.address": "Address",
   "browser.addressForTab": "Address for a new tab",
   "browser.addressRefused":

@@ -2,6 +2,7 @@
 import initSqlJs, { type Database } from "sql.js/dist/sql-asm.js";
 import { describe, expect, it } from "vitest";
 
+import { t } from "../../i18n";
 import { readHermesSnapshot } from "./hermesDatabase";
 import { readHermesHistory } from "./hermesHistory";
 
@@ -96,8 +97,8 @@ describe("Hermes SQLite history", () => {
         ],
       },
     ]);
-    expect(warnings.join(" ")).toMatch(/skipped/iu);
-    expect(warnings.join(" ")).not.toContain("private");
+    expect(warnings.map((key) => t(key)).join(" ")).toMatch(/skipped/iu);
+    expect(warnings.map((key) => t(key)).join(" ")).not.toContain("private");
   });
 
   it.each([
@@ -123,7 +124,7 @@ describe("Hermes SQLite history", () => {
     const { chats, warnings } = await readHermesSnapshot(file);
     expect(chats[0]?.messages[0]?.text).toBe("Kept");
     expect(
-      warnings.some((warning) => warning.includes("Not all Hermes chats")),
+      warnings.some((warning) => t(warning).includes("Not all Hermes chats")),
     ).toBe(truncated);
   });
 
@@ -143,7 +144,9 @@ describe("Hermes SQLite history", () => {
         messages: [{ role: "user", text: "Day trip", created_at_ms: 0 }],
       },
     ]);
-    expect(warnings.join(" ")).toMatch(/checkpointed.*SQLite backup/u);
+    expect(warnings.map((key) => t(key)).join(" ")).toMatch(
+      /checkpointed.*SQLite backup/u,
+    );
   });
 
   it("warns instead of importing partial or malformed messages", async () => {
@@ -169,8 +172,8 @@ describe("Hermes SQLite history", () => {
         ],
       },
     ]);
-    expect(warnings.join(" ")).toMatch(/malformed/iu);
-    expect(warnings.join(" ")).toMatch(/1 MiB/iu);
+    expect(warnings.map((key) => t(key)).join(" ")).toMatch(/malformed/iu);
+    expect(warnings.map((key) => t(key)).join(" ")).toMatch(/1 MiB/iu);
   });
 
   it("rejects views, generated columns and non-databases without disclosing their contents", async () => {
@@ -187,14 +190,18 @@ describe("Hermes SQLite history", () => {
       });
       const { chats, warnings } = await readHermesSnapshot(file);
       expect(chats).toEqual([]);
-      expect(warnings.join(" ")).toMatch(/could not read/iu);
-      expect(warnings.join(" ")).not.toContain("private");
+      expect(warnings.map((key) => t(key)).join(" ")).toMatch(
+        /could not read/iu,
+      );
+      expect(warnings.map((key) => t(key)).join(" ")).not.toContain("private");
     }
     const invalid = await readHermesSnapshot(
       new File(["not SQLite"], "state.db"),
     );
     expect(invalid.chats).toEqual([]);
-    expect(invalid.warnings.join(" ")).toMatch(/could not read/iu);
+    expect(invalid.warnings.map((key) => t(key)).join(" ")).toMatch(
+      /could not read/iu,
+    );
   });
 
   it("declines an oversized file before trying to start the reader", async () => {
@@ -202,6 +209,6 @@ describe("Hermes SQLite history", () => {
     const file = new File([...Array<Blob>(64).fill(block), "x"], "state.db");
     const { chats, warnings } = await readHermesHistory(file);
     expect(chats).toEqual([]);
-    expect(warnings.join(" ")).toMatch(/64 MiB/u);
+    expect(warnings.map((key) => t(key)).join(" ")).toMatch(/64 MiB/u);
   });
 });

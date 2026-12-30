@@ -14,7 +14,7 @@ import {
   type Entry,
   type Page,
 } from "./api";
-import { Pager } from "./DocumentParts";
+import { documentDate, Pager } from "./DocumentParts";
 import { useProfileRead } from "./useProfileRead";
 
 const PAGE = 20;
@@ -65,7 +65,7 @@ function Rows<T>({
     <div className="flex flex-col gap-2">
       <Problem onRetry={refresh}>{error}</Problem>
       {data === undefined ? (
-        error === null && <p role="status">Loading…</p>
+        error === null && <p role="status">{t("common.loading")}</p>
       ) : (
         <>
           <Pager
@@ -199,15 +199,10 @@ export function Skills({
   );
 }
 
-const stamp = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeStyle: "short",
-});
-
 export function ActivityList(props: BrowseProps) {
   const page = usePage(props, listActivity);
   return (
-    <Rows<Activity> page={page} empty="No changes to show yet.">
+    <Rows<Activity> page={page} empty={t("profile.activity.empty")}>
       {(item) => (
         <li key={`${String(item.id)}:${String(item.version)}`}>
           <Button
@@ -230,11 +225,13 @@ export function ActivityList(props: BrowseProps) {
               </bdi>
               <span className="text-xs font-normal text-muted-foreground">
                 {item.version === 1
-                  ? "Created"
-                  : `Updated to version ${String(item.version)}`}
+                  ? t("profile.activity.created")
+                  : t("profile.activity.updated", {
+                      version: String(item.version),
+                    })}
                 {" · "}
                 <time dateTime={item.updated_at}>
-                  {stamp.format(new Date(item.updated_at))}
+                  {documentDate(new Date(item.updated_at))}
                 </time>
               </span>
             </span>

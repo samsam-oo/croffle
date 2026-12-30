@@ -261,6 +261,48 @@ describe("when the app script fails before the first render", () => {
     },
   );
 
+  it.each([
+    [null, "ko-KR", "ko"],
+    [null, "en-US", "en"],
+    [null, "kok", "en"],
+    ["system", "ko", "ko"],
+    ["en", "ko-KR", "en"],
+    ["ko", "en-US", "ko"],
+  ])(
+    "shows both screens in the saved language %s of a browser in %s",
+    async (saved, browser, shown) => {
+      withoutApp();
+      if (saved !== null) localStorage.setItem("croffle.language", saved);
+      vi.spyOn(navigator, "language", "get").mockReturnValue(browser);
+      const progress = screen.getByRole("progressbar");
+      html.lang = "en";
+      await failToOpen();
+      const korean = shown === "ko";
+      expect(html.lang).toBe(shown);
+      expect(progress).toHaveAttribute(
+        "aria-label",
+        korean ? "불러오는 중" : "Loading",
+      );
+      const [english, translated] = [
+        [
+          screen.getByText("Couldn’t load Croffle"),
+          screen.getByText("Try again"),
+        ],
+        [
+          screen.getByText("Croffle을 불러오지 못했어요"),
+          screen.getByText("다시 시도"),
+        ],
+      ];
+      for (const text of korean ? translated : english) {
+        expect(text).toBeVisible();
+      }
+      for (const text of korean ? english : translated) {
+        expect(text).not.toBeVisible();
+      }
+      html.lang = "en";
+    },
+  );
+
   it("uses the app's dark theme even without a window hint", async () => {
     kept = CHOSEN;
     const read = vi.spyOn(Storage.prototype, "getItem");

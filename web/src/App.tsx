@@ -44,7 +44,8 @@ import {
 import { ThemeToggle } from "./features/shell/ThemeToggle";
 import { Workspace, useOpenChat } from "./features/shell/Workspace";
 import { useTheme, type ThemeControls } from "./features/theme/useTheme";
-import { useLocale } from "./i18n";
+import { t, useLocale } from "./i18n";
+import { useEngineLanguage } from "./language";
 import { setupTakesPairingLink, useServerReady } from "./server";
 import { Button, ContextMenu, Input, WindowDragStrip } from "./ui";
 
@@ -85,6 +86,7 @@ export default function App({
   useCleanAddress();
   useServerReady();
   const engine = useEngine();
+  useEngineLanguage(engine);
   const theme = useTheme();
   const offer = usePairingOffer(engine, pairingLink);
   const notifications = useNotifications(
@@ -153,7 +155,7 @@ function FriendAddress({ address }: { readonly address: string }) {
         <CroffleMark size="lg" />
         <div className="flex w-full flex-col gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">
-            Add a friend
+            {t("app.friend.title")}
           </h1>
           <bdi
             dir="ltr"
@@ -162,12 +164,12 @@ function FriendAddress({ address }: { readonly address: string }) {
             {address}
           </bdi>
           <p className="text-sm text-muted-foreground">
-            Paste this address in Friends → Add friend on your server.
+            {t("app.friend.hint")}
           </p>
         </div>
         {state === "manual" ? (
           <Input
-            aria-label="Copy address manually"
+            aria-label={t("app.friend.copyManually")}
             autoFocus
             readOnly
             value={address}
@@ -185,11 +187,13 @@ function FriendAddress({ address }: { readonly address: string }) {
           >
             {state === "copied" ? (
               <>
-                <Check aria-hidden="true" className="size-4" /> Copied
+                <Check aria-hidden="true" className="size-4" />{" "}
+                {t("app.friend.copied")}
               </>
             ) : (
               <>
-                <Copy aria-hidden="true" className="size-4" /> Copy address
+                <Copy aria-hidden="true" className="size-4" />{" "}
+                {t("app.friend.copy")}
               </>
             )}
           </Button>
@@ -210,7 +214,7 @@ function NodePairingNotice() {
   );
   return requested ? (
     <p role="status" className="px-6 py-3 text-center text-sm">
-      Pair this app with your server first.
+      {t("app.pairFirst")}
     </p>
   ) : null;
 }

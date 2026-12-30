@@ -328,6 +328,29 @@ it.each([reply, approval, { ...question, question: { mode: "text" } }])(
   },
 );
 
+it("speaks Korean only where the engine names that language", async () => {
+  const { send, showNotification } = worker({ maxActions: 2 });
+  const inbox = { ...question, session_id: "inbox" };
+  for (const alert of [reply, question, { ...approval, title: null }, inbox]) {
+    await send("push", { ...alert, language: "ko" });
+  }
+  await send("push", { ...reply, language: "fr" });
+  const shown = showNotification.mock.calls.map(([, options]) => {
+    const { body, actions } = options as {
+      body: string;
+      actions: { title: string }[];
+    };
+    return [body, ...actions.map(({ title }) => title)];
+  });
+  expect(shown).toEqual([
+    ["답장이 완료됐어요.", "채팅 열기", "닫기"],
+    ["답변이 필요해요.", "채팅 열기", "닫기"],
+    ["승인이 필요해요.", "확인", "닫기"],
+    ["받은 알림에 새 소식이 있어요.", "받은 알림 열기", "닫기"],
+    ["Reply finished.", "Open chat", "Dismiss"],
+  ]);
+});
+
 it("opens the bound chat from the Open chat button", async () => {
   const { send, close, openWindow } = worker();
   await send("notificationclick", target, "open");

@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::ai::tools::asking::schema::Quick;
+use crate::notifications::Language;
 use crate::notifications::content::{Alert, Question};
 
 const FCM: &str = "https://fcm.googleapis.com/fcm/send/example";
@@ -170,7 +171,8 @@ fn restart_preserves_identity_but_every_record_is_fresh_and_hides_the_kind() {
             }),
         };
         let id = "a".repeat(64);
-        let payload = crate::notifications::web_payload(&id, &alert).expect("payload");
+        let language = if asking { Language::Ko } else { Language::En };
+        let payload = crate::notifications::web_payload(&id, &alert, language).expect("payload");
         let decoded: Value = serde_json::from_slice(&payload).expect("Web Push JSON");
         let mut expected = json!({
             "kind":kind, "id":id, "binding":alert.binding, "session_id":alert.session_id,
@@ -178,6 +180,7 @@ fn restart_preserves_identity_but_every_record_is_fresh_and_hides_the_kind() {
         });
         if asking {
             expected["question"] = json!({"request_id":"c".repeat(32), "mode":"boolean"});
+            expected["language"] = json!("ko");
         } else {
             expected["scheduled"] = json!(true);
         }

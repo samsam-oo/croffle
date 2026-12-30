@@ -143,7 +143,7 @@ mod system {
 
     use super::*;
     use crate::notifications::{Alert, Failure};
-    use crate::{EngineCaller, FORBIDDEN, LiveAlert, MAIN, Session, config_dir, desktop};
+    use crate::{EngineCaller, FORBIDDEN, LiveAlert, MAIN, Session, config_dir, desktop, language};
 
     #[derive(Default)]
     pub(crate) struct Alerts(Mutex<Live>);
@@ -286,7 +286,10 @@ mod system {
             .Item(0)?
             .SetInnerText(&HSTRING::from(alert.title.as_deref().unwrap_or("Croffle")))?;
         lines.Item(1)?.SetInnerText(&HSTRING::from(
-            alert.body.as_deref().unwrap_or("New activity"),
+            alert
+                .body
+                .as_deref()
+                .unwrap_or_else(|| language::text("New activity", "새 활동")),
         ))?;
         let toast = ToastNotification::CreateToastNotification(&xml)?;
         let destination = Mutex::new(Some(alert.target));

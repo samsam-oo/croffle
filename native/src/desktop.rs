@@ -41,6 +41,7 @@ use tauri::webview::{PageLoadEvent, PageLoadPayload};
 use tauri::{AppHandle, Manager as _, RunEvent, State, Webview, WindowEvent, Wry};
 use tokio::sync::Notify;
 
+use crate::language::text;
 use crate::managed::{Apply, Manager, Setup, Snapshot};
 use crate::shell::{Session, Shell};
 use crate::{EngineCaller, FORBIDDEN, INVALID, MAIN};
@@ -550,11 +551,6 @@ fn hide(app: &AppHandle) {
 
 /// Says once where the app went.
 fn explain(app: &AppHandle) {
-    const PLACE: &str = if cfg!(target_os = "macos") {
-        "You find it in the menu bar at the top of the screen."
-    } else {
-        "You find it in the notification area of the taskbar, perhaps under the arrow."
-    };
     static EXPLAINED: AtomicBool = AtomicBool::new(false);
     if EXPLAINED.swap(true, Ordering::Relaxed)
         || app
@@ -566,13 +562,28 @@ fn explain(app: &AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let place = if cfg!(target_os = "macos") {
+            text(
+                "You find it in the menu bar at the top of the screen.",
+                "화면 맨 위의 메뉴 막대에 있어요.",
+            )
+        } else {
+            text(
+                "You find it in the notification area of the taskbar, perhaps under the arrow.",
+                "작업 표시줄의 알림 영역에 있어요. 화살표를 눌러야 보일 수도 있어요.",
+            )
+        };
         let notice = Question {
-            title: "Croffle is still open",
+            title: text("Croffle is still open", "Croffle이 아직 열려 있어요"),
             accept: None,
             details: Vec::new(),
             paragraphs: vec![
-                PLACE.into(),
-                "To end it, choose “Quit Croffle” there.".into(),
+                place.into(),
+                text(
+                    "To end it, choose “Quit Croffle” there.",
+                    "끝내려면 거기서 “Croffle 종료”를 선택해 주세요.",
+                )
+                .into(),
             ],
         };
         app.state::<Desktop>().notice(&app, notice).await;

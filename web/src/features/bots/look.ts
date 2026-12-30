@@ -1,53 +1,68 @@
 /** What a bot's drawn picture is made of: at most one part in each slot. */
 
+import { t, type PlainKey } from "../../i18n";
+
 export type Slot = "shape" | "glaze" | "eyes" | "head" | "neck" | "temper";
 
 export interface Part {
   readonly id: string;
   readonly slot: Slot;
+  /** In the language of the app at the moment it is read. */
   readonly label: string;
 }
 
+type IdOf<K> = K extends `bots.look.${infer Id}` ? Id : never;
+
+function part(id: IdOf<PlainKey>, slot: Slot): Part {
+  return {
+    id,
+    slot,
+    get label() {
+      return t(`bots.look.${id}`);
+    },
+  };
+}
+
 export const PARTS: readonly Part[] = [
-  { id: "crescent", slot: "shape", label: "Croissant" },
-  { id: "waffle", slot: "shape", label: "Waffle" },
-  { id: "triangle", slot: "shape", label: "Triangle" },
-  { id: "twist", slot: "shape", label: "Twist" },
-  { id: "round", slot: "shape", label: "Round" },
-  { id: "heart", slot: "shape", label: "Heart" },
-  { id: "bite", slot: "shape", label: "Bitten waffle" },
-  { id: "caramel", slot: "glaze", label: "Caramel" },
-  { id: "berry", slot: "glaze", label: "Berry" },
-  { id: "sky", slot: "glaze", label: "Sky" },
-  { id: "mint", slot: "glaze", label: "Mint" },
-  { id: "lemon", slot: "glaze", label: "Lemon" },
-  { id: "violet", slot: "glaze", label: "Violet" },
-  { id: "coral", slot: "glaze", label: "Coral" },
-  { id: "graphite", slot: "glaze", label: "Graphite" },
-  { id: "round-glasses", slot: "eyes", label: "Round glasses" },
-  { id: "square-glasses", slot: "eyes", label: "Square glasses" },
-  { id: "sunglasses", slot: "eyes", label: "Sunglasses" },
-  { id: "heart-glasses", slot: "eyes", label: "Heart glasses" },
-  { id: "eyepatch", slot: "eyes", label: "Eyepatch" },
-  { id: "chef-hat", slot: "head", label: "Chef hat" },
-  { id: "beret", slot: "head", label: "Beret" },
-  { id: "beanie", slot: "head", label: "Beanie" },
-  { id: "cap", slot: "head", label: "Cap" },
-  { id: "crown", slot: "head", label: "Crown" },
-  { id: "headphones", slot: "head", label: "Headphones" },
-  { id: "graduation-cap", slot: "head", label: "Graduation cap" },
-  { id: "party-hat", slot: "head", label: "Party hat" },
-  { id: "ribbon", slot: "head", label: "Ribbon" },
-  { id: "flower", slot: "head", label: "Flower" },
-  { id: "bow-tie", slot: "neck", label: "Bow tie" },
-  { id: "necktie", slot: "neck", label: "Necktie" },
-  { id: "scarf", slot: "neck", label: "Scarf" },
-  { id: "relaxed", slot: "temper", label: "Relaxed" },
-  { id: "lively", slot: "temper", label: "Lively" },
-  { id: "meticulous", slot: "temper", label: "Meticulous" },
-  { id: "shy", slot: "temper", label: "Shy" },
-  { id: "cool", slot: "temper", label: "Cool" },
-  { id: "quirky", slot: "temper", label: "Quirky" },
+  part("crescent", "shape"),
+  part("waffle", "shape"),
+  part("triangle", "shape"),
+  part("twist", "shape"),
+  part("round", "shape"),
+  part("heart", "shape"),
+  part("bite", "shape"),
+  part("caramel", "glaze"),
+  part("berry", "glaze"),
+  part("sky", "glaze"),
+  part("mint", "glaze"),
+  part("lemon", "glaze"),
+  part("violet", "glaze"),
+  part("coral", "glaze"),
+  part("graphite", "glaze"),
+  part("round-glasses", "eyes"),
+  part("square-glasses", "eyes"),
+  part("sunglasses", "eyes"),
+  part("heart-glasses", "eyes"),
+  part("eyepatch", "eyes"),
+  part("chef-hat", "head"),
+  part("beret", "head"),
+  part("beanie", "head"),
+  part("cap", "head"),
+  part("crown", "head"),
+  part("headphones", "head"),
+  part("graduation-cap", "head"),
+  part("party-hat", "head"),
+  part("ribbon", "head"),
+  part("flower", "head"),
+  part("bow-tie", "neck"),
+  part("necktie", "neck"),
+  part("scarf", "neck"),
+  part("relaxed", "temper"),
+  part("lively", "temper"),
+  part("meticulous", "temper"),
+  part("shy", "temper"),
+  part("cool", "temper"),
+  part("quirky", "temper"),
 ];
 
 /** In the order of the words. A new one goes last: saved looks stay the same. */

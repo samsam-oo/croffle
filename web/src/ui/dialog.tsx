@@ -18,6 +18,7 @@ import type {
   Ref,
 } from "react";
 
+import { t } from "../i18n";
 import { Button } from "./button";
 import { cn } from "./cn";
 import { Hold } from "./hold";
@@ -483,7 +484,7 @@ function PanelClose({
  */
 export function DialogContent({
   children,
-  closeLabel = "Close",
+  closeLabel = t("common.close"),
   closeDisabled = false,
   ...props
 }: DialogContentProps & { closeDisabled?: boolean }) {
@@ -505,7 +506,7 @@ export function CreationDialogContent({
   onDismiss,
   children,
   className,
-  closeLabel = "Close",
+  closeLabel = t("common.close"),
   ...props
 }: DialogContentProps & { wide: boolean; onDismiss: () => void }) {
   const busy = props["aria-busy"] === true || props["aria-busy"] === "true";
@@ -885,7 +886,7 @@ function ImageDialogPanel({
             <Button
               variant="ghost"
               size="icon"
-              aria-label="Close"
+              aria-label={t("common.close")}
               data-dialog-close=""
               className={cn(FLOATING)}
             >
@@ -897,7 +898,7 @@ function ImageDialogPanel({
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Zoom in"
+                aria-label={t("ui.zoomIn")}
                 aria-disabled={!canZoomIn || undefined}
                 onClick={zoomIn}
                 className={cn(FLOATING)}
@@ -907,7 +908,7 @@ function ImageDialogPanel({
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Zoom out"
+                aria-label={t("ui.zoomOut")}
                 aria-disabled={!canZoomOut || undefined}
                 onClick={zoomOut}
                 className={cn(FLOATING)}

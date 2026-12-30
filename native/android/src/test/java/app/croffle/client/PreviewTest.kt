@@ -62,7 +62,7 @@ class PreviewTest {
     fun onlyValidAlertKindsAndIdsMaySelectGenericText() {
         val fields = mapOf("kind" to "answer_needed", "id" to id, "session_id" to "7", "title" to "Untrusted")
         val generic = Notice.parse(fields)!!
-        assertEquals("Answer needed.", generic.genericBody)
+        assertEquals(R.string.croffle_answer_needed, generic.genericBody)
         assertNull(generic.open(binding, key.toHexString()))
         assertNull(Notice.parse(fields + ("kind" to "registration")))
         assertNull(Notice.parse(fields + ("id" to id.uppercase())))

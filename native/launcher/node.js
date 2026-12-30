@@ -1,5 +1,7 @@
 // One local window, one question from the app. Even the names in its
 // checked summary are text only, never markup, links or button labels.
+import { setLanguage, t } from "./text.js";
+
 const byId = (id) => document.getElementById(id);
 const cancel = byId("cancel");
 const accept = byId("accept");
@@ -8,8 +10,8 @@ function fail(title) {
   document.body.classList.add("notice");
   byId("actions").hidden = true;
   byId("review").hidden = true;
-  byId("title").textContent = title;
-  byId("error").textContent = "Close this window and try again.";
+  byId("title").textContent = t(title);
+  byId("error").textContent = t("Close this window and try again.");
 }
 
 function append(parent, tag, text) {
@@ -43,6 +45,8 @@ async function start() {
 
   const prompt = await request;
   if (cancel.disabled) return;
+  // The window is in one language, that of the question.
+  setLanguage(prompt.language);
   byId("title").textContent = prompt.title;
   const details = byId("details");
   for (const { label, value } of prompt.details) {
@@ -54,8 +58,9 @@ async function start() {
 
   if (prompt.accept === null) {
     document.body.classList.add("notice");
-    cancel.textContent = "Close";
+    cancel.textContent = t("Close");
   } else {
+    cancel.textContent = t("Cancel");
     accept.textContent = prompt.accept;
     accept.addEventListener("click", (event) => {
       if (event.isTrusted) void answer(true);

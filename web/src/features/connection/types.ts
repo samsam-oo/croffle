@@ -1,4 +1,5 @@
 import type { Event } from "../../generated/croffle/v1/envelope_pb";
+import type { Key } from "../../i18n";
 import type { BotImport } from "../bots/botImport";
 
 export type { Event as ChatEvent } from "../../generated/croffle/v1/envelope_pb";
@@ -422,6 +423,9 @@ export interface PendingSend {
   /** Why it failed. */
   readonly problem: string | null;
 }
+
+/** Why something failed, as the key of its text; see `problemText`. */
+export type ProblemKey = Extract<Key, `connection.${string}`>;
 
 export type EngineStatus =
   | "unpaired"

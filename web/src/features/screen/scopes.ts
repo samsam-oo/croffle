@@ -1,3 +1,4 @@
+import { t, type PlainKey } from "../../i18n";
 import type { NodeInfo } from "../connection";
 
 /**
@@ -10,12 +11,22 @@ export const SCREEN = 4;
 export const BROWSER = 8;
 export const MCP = 16;
 
+/** A scope whose `label` is read in the language of the moment, like `t`. */
+function scope<Bit extends number>(bit: Bit, key: PlainKey) {
+  return {
+    bit,
+    get label() {
+      return t(key);
+    },
+  };
+}
+
 export const SCOPES = [
-  { bit: SHELL, label: "Shell" },
-  { bit: FILES, label: "Files" },
-  { bit: SCREEN, label: "Screen" },
-  { bit: BROWSER, label: "Browser" },
-  { bit: MCP, label: "MCP" },
+  scope(SHELL, "screen.scope.shell"),
+  scope(FILES, "screen.scope.files"),
+  scope(SCREEN, "screen.scope.screen"),
+  scope(BROWSER, "screen.scope.browser"),
+  scope(MCP, "screen.scope.mcp"),
 ] as const;
 
 /**

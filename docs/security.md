@@ -2599,6 +2599,8 @@ Surfaces are in the
   checked, without text of the page. Only the bots' names come from the engine:
   up to eight, in quotes, shortened, and without control, invisible, or
   direction characters. A compromised engine can still name a bot misleadingly.
+  The review is in Korean if the system's language is Korean, else in English;
+  the page cannot choose it.
   The default is no. Only one is open at a time, none is queued, and an answer does
   not hold for another server or device key. Other devices and the AI cannot
   give it.
@@ -3291,6 +3293,10 @@ and rooms.
 
 None of these fields is used for alerts, alert previews or logs.
 
+What the engine writes itself, such as why a reply failed, is in the language
+of the device that asks ([Notifications](#notifications)). A change of the
+language changes the `ETag`, never an item's ID or whether it was read.
+
 [Secure form dispatches](#vault-and-secure-forms) and values typed on a
 node's desktop appear for up to seven days while among the latest 100
 Vault activity entries. Inbox distinguishes automatic from interactive
@@ -3362,6 +3368,11 @@ permission, not repeated prompts. The AI cannot enable notifications.
     something urgent.
   - `phone_after` (1, 3, 5 or 10 minutes) on the same route applies to the
     whole workspace. Any paired device can change it.
+- **Language.** The app reports its language to the same route with
+  `{"language":"en"}` or `{"language":"ko"}`; the answer is `{"ok":true}`.
+  Migration `0170` keeps it on `croffle.devices`, `en` until reported. The
+  engine writes the labels and fixed texts of that device's alerts and Inbox
+  in it. Names, messages and questions are never translated.
 - **Inbox alerts.** Friend and shared-room activity and actionable
   failures use fixed generic text, not the Inbox excerpt, and offer no
   quick reply. They can reveal that something happened and when. They
@@ -3393,7 +3404,7 @@ permission, not repeated prompts. The AI cannot enable notifications.
   The engine and gateway receive no count. Turning notifications off,
   disconnecting or switching servers clears the badge count.
 - **What can be seen.** Previews are automatic, including on devices that
-  previously hid them. A bot name, group title, indication of a schedule or question,
+  previously hid them. A bot name, chat title, indication of a schedule or question,
   and the start of a reply's last message or of a question can appear on lock screens
   and in notification history. Treat them as untrusted, potentially
   sensitive text. Removing Markdown, controls and invisible characters
@@ -3402,8 +3413,12 @@ permission, not repeated prompts. The AI cannot enable notifications.
   the body, not images, a schedule's prompt or an AI summary. System
   settings can limit lock-screen display, not what the device receives.
   Turning notifications off cannot recall alerts already sent.
+- **Chat titles.** An alert names the chat before the bot, as in “Trip · Atlas”.
+  A one-to-one chat without a title goes by the start of your first message in
+  it, as in the chat list; one that still has the title “General”, or starts
+  with a `/` command, by the bot alone.
 - **Approvals.** An alert for a waiting approval says “Approval needed”, the
-  bot and in a group the chat, and only that there is a request to review:
+  bot and the chat's title, and only that there is a request to review:
   never the action, its arguments, a server or an address. It offers no
   approve, deny or reply; a decision needs the paired app with the full
   request in view. An approval that was decided or ended before the alert
@@ -3701,7 +3716,8 @@ on the engine. Revoke it separately if the phone is lost.
   choice. Same-origin script can access the subscription and this marker.
 - **Worker.** `/assets/notifications.js` has scope `/assets/`, not `/`.
   It doesn't cache or intercept requests. The encrypted payload contains
-  the alert plus `id`, used as a tag to replace a duplicate. The worker
+  the alert plus `id`, used as a tag to replace a duplicate, and
+  `"language":"ko"` for a device whose app is in Korean. The worker
   needs no device key or history. It validates the destination and uses
   the kind's generic text for older payloads without a preview. With a valid
   destination, and if the browser reports room for actions

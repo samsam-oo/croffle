@@ -84,6 +84,11 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Korean breaks between words, not within them. */
+:lang(ko) {
+  word-break: keep-all;
+}
+
 h1,
 p {
   margin: 0;

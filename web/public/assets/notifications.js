@@ -28,13 +28,28 @@ function previewText(value, length) {
   );
 }
 
-// Fixed buttons, never from a push. No reply field: the worker has no device
-// key to send one with. No button decides an approval either. Browsers that
-// show fewer keep the first.
-const dismiss = { action: "dismiss", title: "Dismiss" };
-const chatActions = [{ action: "open", title: "Open chat" }, dismiss];
-const reviewActions = [{ action: "open", title: "Review" }, dismiss];
-const inboxActions = [{ action: "open", title: "Open Inbox" }, dismiss];
+// The engine's words for a push in the language of this device, which it
+// names; English without one or with another. Not built, so not in src/i18n.
+const english = {
+  openChat: "Open chat",
+  review: "Review",
+  openInbox: "Open Inbox",
+  dismiss: "Dismiss",
+  replyFinished: "Reply finished.",
+  answerNeeded: "Answer needed.",
+  approvalNeeded: "Approval needed.",
+  inbox: "New activity in your Inbox.",
+};
+const korean = {
+  openChat: "채팅 열기",
+  review: "확인",
+  openInbox: "받은 알림 열기",
+  dismiss: "닫기",
+  replyFinished: "답장이 완료됐어요.",
+  answerNeeded: "답변이 필요해요.",
+  approvalNeeded: "승인이 필요해요.",
+  inbox: "받은 알림에 새 소식이 있어요.",
+};
 
 globalThis.addEventListener("push", (event) => {
   let message;
@@ -45,15 +60,16 @@ globalThis.addEventListener("push", (event) => {
   }
   if (typeof message?.id !== "string" || !/^[\w-]{1,64}$/.test(message.id))
     return;
+  const texts = message.language === "ko" ? korean : english;
   const approval =
     message.kind === "answer_needed" && message.approval === true;
   let body;
   switch (message.kind) {
     case "reply_finished":
-      body = "Reply finished.";
+      body = texts.replyFinished;
       break;
     case "answer_needed":
-      body = approval ? "Approval needed." : "Answer needed.";
+      body = approval ? texts.approvalNeeded : texts.answerNeeded;
       break;
     default:
       return;
@@ -73,18 +89,25 @@ globalThis.addEventListener("push", (event) => {
       message.scheduled !== undefined
     )
       return;
-    body = "New activity in your Inbox.";
+    body = texts.inbox;
   }
   const options = { body, tag: message.id };
   if (target) {
     options.data = target;
     const slots = globalThis.Notification?.maxActions;
-    const actions =
+    const open =
       target.session_id === "inbox"
-        ? inboxActions
+        ? texts.openInbox
         : approval || target.session_id === "0"
-          ? reviewActions
-          : chatActions;
+          ? texts.review
+          : texts.openChat;
+    // Fixed buttons, never from a push. No reply field: the worker has no
+    // device key to send one with. No button decides an approval either.
+    // Browsers that show fewer keep the first.
+    const actions = [
+      { action: "open", title: open },
+      { action: "dismiss", title: texts.dismiss },
+    ];
     if (slots > 0) options.actions = actions.slice(0, slots);
   }
   let title = "Croffle";

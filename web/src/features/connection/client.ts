@@ -24,6 +24,7 @@ import type {
   ModelOverride,
   NodeInfo,
   PendingSend,
+  ProblemKey,
   Quote,
   ReadMark,
   Rewound,
@@ -34,7 +35,6 @@ import type {
 import { inAndroidApp } from "../../android";
 import { cancelPushChoice } from "../../browserPush";
 import { inDesktopApp } from "../../desktop";
-import { t } from "../../i18n";
 import { haptic, inIosApp } from "../../ios";
 import { notifyLive } from "../../liveNotifications";
 import { canChangeServer } from "../../server";
@@ -46,6 +46,7 @@ import { PairingStore } from "../storage/pairing";
 import { compactTurn } from "./compact";
 import * as api from "./http";
 import { Outbox, type Refusal } from "./outbox";
+import { MAX_NAME_CHARS, problemText } from "./problems";
 import {
   PROTOCOL,
   type Payload,
@@ -164,8 +165,6 @@ interface OpenTurn {
   readonly internal: boolean;
   images: boolean;
 }
-/** Longest name of a bot or node. */
-const MAX_NAME_CHARS = 64;
 /** The node scopes an engine that does not tell them may know. */
 const LEGACY_SCOPES = 15;
 
@@ -187,41 +186,15 @@ function checkedName(name: string): string | null {
     : trimmed;
 }
 
-export const MESSAGES = {
-  badToken: "This pairing link is invalid or expired. Ask for a new one.",
-  pairLimited: "Too many pairing attempts. Wait a minute and try again.",
-  pairUnavailable: "The server could not check this link. Try again shortly.",
-  saveFailed:
-    "Could not store the device key. Fix the key store, then pair again.",
-  storeFailed:
-    "Could not read the device key store. Unlock it, then try again.",
-  androidStoreFailed:
-    "Could not read the device key. Unlock your device and reopen Croffle.",
-  keychainFailed: "Could not read Keychain. Unlock it, then try again.",
-  computerFailed: "Could not read the saved device key. Reopen the app.",
-  storeUnsupported:
-    "No supported key store. Open the link in a browser or the desktop app.",
-  clearFailed:
-    "Could not remove the stored device key. Close the app and try again.",
-  unauthorized: "This device is no longer paired. Pair it again.",
-  unreachable: "Cannot reach the engine. Retrying…",
-  unanswered: "The engine did not answer. Trying again…",
-  requestFailed: "Cannot reach the engine. Check the connection and try again.",
-  notConnected: "Not connected to the engine. Try again once it is online.",
-  unconfirmed: "The connection was lost before the engine confirmed it.",
-  attachmentsNotSent: "Its attachments could not be sent.",
-  forbidden: "This device may not do that.",
-  conflict: "Another device already handled this.",
-  limited: "Too many requests. Wait a moment and try again.",
-  invalid: "The engine refused this request. Check it and try again.",
-  botSignedOut:
-    "Bot not created: its AI account is signed out. Sign in or choose another.",
-  botModel: "Bot not created: its AI account or model is gone. Choose another.",
-  nodeName: `Use a name of 1 to ${String(MAX_NAME_CHARS)} characters, without control characters.`,
-  unavailable: "The engine could not finish this request. Try again.",
-  stranded:
-    "Could not undo the pairing. On a paired device, revoke the one that never connected.",
-} as const;
+type NameOf<K> = K extends `connection.${infer Name}` ? Name : never;
+
+/** Each `connection` text by its name, in the language when it is read. */
+export const MESSAGES = new Proxy(
+  {} as Readonly<Record<NameOf<ProblemKey>, string>>,
+  {
+    get: (_, name) => problemText(`connection.${String(name)}` as ProblemKey),
+  },
+);
 
 const NOTHING_ATTACHED: Attachments = {
   imageIds: [],
@@ -232,6 +205,7 @@ const NOTHING_ATTACHED: Attachments = {
 
 export interface Snapshot {
   status: EngineStatus;
+  /** In the language when it is read, as what failed in the others. */
   error: string | null;
   errorId: number;
   linkNeed: LinkNeed | null;
@@ -274,21 +248,30 @@ interface Move {
   settled: number | null;
 }
 
-function codeMessage(code: string): string {
+function codeProblem(code: string): ProblemKey {
   switch (code) {
     case "unauthorized":
-      return MESSAGES.unauthorized;
+      return "connection.unauthorized";
     case "forbidden":
-      return MESSAGES.forbidden;
+      return "connection.forbidden";
     case "conflict":
-      return MESSAGES.conflict;
+      return "connection.conflict";
     case "limited":
-      return MESSAGES.limited;
+      return "connection.limited";
     case "invalid":
-      return MESSAGES.invalid;
+      return "connection.invalid";
     default:
-      return MESSAGES.unavailable;
+      return "connection.unavailable";
   }
+}
+
+/** Whether the user sees `problem` there, instead of in `error`. */
+type ShowProblem = (problem: ProblemKey) => boolean;
+
+function inWords(
+  show: ((message: string) => boolean) | undefined,
+): ShowProblem | undefined {
+  return show && ((problem) => show(problemText(problem)));
 }
 
 /** A background socket can still answer pings, suppressing mobile push. */
@@ -298,36 +281,36 @@ function away(): boolean {
 }
 
 /** What went wrong creating a bot with a chosen AI account and model. */
-function botModelMessage({ status, code }: api.RequestError): string {
+function botModelProblem({ status, code }: api.RequestError): ProblemKey {
   switch (status) {
     case 409:
-      return MESSAGES.botSignedOut;
+      return "connection.botSignedOut";
     case 400:
-      return MESSAGES.botModel;
+      return "connection.botModel";
     default:
-      return codeMessage(code);
+      return codeProblem(code);
   }
 }
 
-function botImportMessage(
+function botImportProblem(
   error: api.RequestError,
   imported: BotImport,
-): string {
+): ProblemKey {
   // A timed-out request or malformed success reply may have committed.
   if (error.code === "timeout" || error.status === 0 || error.status === 504) {
-    return MESSAGES.requestFailed;
+    return "connection.requestFailed";
   }
   switch (error.status) {
     case 400:
-      return "The engine refused the import. Deselect items with credentials or long messages.";
+      return "connection.importRefused";
     case 413:
       return imported.chats !== undefined || imported.notes !== undefined
-        ? "The import is over 32 MiB. Deselect large chats or notes."
-        : "The import is over 1 MiB. Shorten the text or select fewer skills.";
+        ? "connection.importTooLarge"
+        : "connection.importTextTooLarge";
     case 404:
-      return "This engine cannot import bots. Update it and try again.";
+      return "connection.importUnsupported";
     default:
-      return botModelMessage(error);
+      return botModelProblem(error);
   }
 }
 
@@ -355,7 +338,7 @@ export class EngineClient {
   /** Kept for replacement or disconnect only, never exposed to the UI. */
   #suspended = "";
   #replaced = false;
-  #error: string | null = null;
+  #error: ProblemKey | null = null;
   #errorId = 0;
   /** Told only while unpaired; null while the last key is being removed. */
   #linkNeed: LinkNeed | null = null;
@@ -533,7 +516,7 @@ export class EngineClient {
     }
     const parsed = pairingToken(input, window.location.origin);
     if ("error" in parsed) {
-      this.#error = parsed.error;
+      this.#error = parsed.problem;
       this.#linkNeed = "refused";
       this.#emit();
       return;
@@ -608,7 +591,7 @@ export class EngineClient {
     );
     this.#outbox.fail(
       sent,
-      this.#ready ? MESSAGES.invalid : MESSAGES.notConnected,
+      this.#ready ? "connection.invalid" : "connection.notConnected",
     );
     this.#emit();
   };
@@ -666,7 +649,7 @@ export class EngineClient {
         }
       } catch {
         if (this.#outbox.waits(sent)) {
-          this.#outbox.fail(sent, MESSAGES.attachmentsNotSent);
+          this.#outbox.fail(sent, "connection.attachmentsNotSent");
           this.#emit();
         }
         return false;
@@ -689,7 +672,7 @@ export class EngineClient {
     } else {
       this.#outbox.fail(
         sent,
-        this.#ready ? MESSAGES.invalid : MESSAGES.notConnected,
+        this.#ready ? "connection.invalid" : "connection.notConnected",
       );
     }
     this.#emit();
@@ -721,7 +704,7 @@ export class EngineClient {
         throw stale();
       }
       if (error instanceof api.RequestError && error.status === 401) {
-        this.#forget(MESSAGES.unauthorized);
+        this.#forget("connection.unauthorized");
       }
       throw error;
     }
@@ -745,7 +728,7 @@ export class EngineClient {
         error instanceof api.RequestError &&
         error.status === 401
       ) {
-        this.#forget(MESSAGES.unauthorized);
+        this.#forget("connection.unauthorized");
       }
       throw error;
     }
@@ -754,7 +737,7 @@ export class EngineClient {
   readonly decide = (approvalId: bigint, approve: boolean): void => {
     const socket = this.#socket;
     if (socket === null || !this.#ready) {
-      this.#report(MESSAGES.notConnected);
+      this.#report("connection.notConnected");
       return;
     }
     if (approvalId > 0n) {
@@ -802,7 +785,7 @@ export class EngineClient {
         (known?.bot_ids === undefined ||
           (botIds !== null && !isBotList(botIds))))
     ) {
-      this.#report(MESSAGES.invalid, showFailure);
+      this.#report("connection.invalid", inWords(showFailure));
       return false;
     }
     return this.#act(
@@ -813,7 +796,7 @@ export class EngineClient {
           known.id === node.id ? node : known,
         );
       },
-      showFailure,
+      inWords(showFailure),
     );
   };
 
@@ -823,12 +806,12 @@ export class EngineClient {
     showFailure?: (message: string) => boolean,
   ): Promise<boolean> => {
     if (!Number.isSafeInteger(nodeId) || nodeId <= 0) {
-      this.#report(MESSAGES.invalid, showFailure);
+      this.#report("connection.invalid", inWords(showFailure));
       return false;
     }
     const checked = name === null ? null : checkedName(name);
     if (name !== null && checked === null) {
-      this.#report(MESSAGES.nodeName, showFailure);
+      this.#report("connection.nodeName", inWords(showFailure));
       return false;
     }
     return this.#act(
@@ -852,7 +835,7 @@ export class EngineClient {
         });
         this.#fetch("devices");
       },
-      showFailure,
+      inWords(showFailure),
     );
   };
 
@@ -898,21 +881,23 @@ export class EngineClient {
   ): Promise<string | null> | undefined => {
     const checked = checkedName(name);
     if (checked === null) {
-      if (imported !== undefined) return Promise.resolve(MESSAGES.invalid);
-      this.#report(MESSAGES.invalid);
+      if (imported !== undefined) {
+        return Promise.resolve(problemText("connection.invalid"));
+      }
+      this.#report("connection.invalid");
       return undefined;
     }
     // A change of workspace can end the request without reporting an
     // error to the previous pairing.
-    let failure: string = MESSAGES.notConnected;
-    const showImportFailure = (message: string) => {
+    let failure: ProblemKey = "connection.notConnected";
+    const showImportFailure = (problem: ProblemKey) => {
       failure =
-        message === MESSAGES.requestFailed
-          ? "Could not confirm the import. Check your bot list before trying again."
-          : message;
+        problem === "connection.requestFailed"
+          ? "connection.importUnconfirmed"
+          : problem;
       return true;
     };
-    const explain = ai === undefined ? undefined : botModelMessage;
+    const explain = ai === undefined ? undefined : botModelProblem;
     const result = this.#act(
       (key) => api.createBot(key, checked, ai, imported),
       (sessionId) => {
@@ -923,13 +908,13 @@ export class EngineClient {
       imported === undefined ? undefined : showImportFailure,
       imported === undefined
         ? explain
-        : (error) => botImportMessage(error, imported),
+        : (error) => botImportProblem(error, imported),
     );
     if (imported === undefined) {
       void result;
       return undefined;
     }
-    return result.then((ok) => (ok ? null : failure));
+    return result.then((ok) => (ok ? null : problemText(failure)));
   };
 
   readonly refresh = (): void => {
@@ -1010,7 +995,7 @@ export class EngineClient {
         throw new api.RequestError(0, "unavailable");
       }
       if (error.status === 401) {
-        this.#forget(MESSAGES.unauthorized);
+        this.#forget("connection.unauthorized");
       }
       throw error;
     }
@@ -1161,7 +1146,7 @@ export class EngineClient {
           throw new api.RequestError(0, "stale");
         }
         if (error instanceof api.RequestError && error.status === 401) {
-          this.#forget(MESSAGES.unauthorized);
+          this.#forget("connection.unauthorized");
         }
         throw error;
       }
@@ -1197,7 +1182,7 @@ export class EngineClient {
     } catch (error) {
       if (fresh()) {
         if (error instanceof api.RequestError && error.status === 401) {
-          this.#forget(MESSAGES.unauthorized);
+          this.#forget("connection.unauthorized");
         }
         throw error;
       }
@@ -1257,7 +1242,7 @@ export class EngineClient {
     } catch (error) {
       if (fresh()) {
         if (error instanceof api.RequestError && error.status === 401) {
-          this.#forget(MESSAGES.unauthorized);
+          this.#forget("connection.unauthorized");
         }
         throw error;
       }
@@ -1309,7 +1294,7 @@ export class EngineClient {
     }
     if (page === null) {
       if (failure instanceof api.RequestError && failure.status === 401) {
-        this.#forget(MESSAGES.unauthorized);
+        this.#forget("connection.unauthorized");
       }
       throw failure;
     }
@@ -1318,9 +1303,12 @@ export class EngineClient {
 
   #build(): Snapshot {
     const status = this.#status();
+    const problem = this.#error;
     return {
       status,
-      error: this.#error,
+      get error() {
+        return problem && problemText(problem);
+      },
       errorId: this.#errorId,
       linkNeed: status === "unpaired" ? this.#linkNeed : null,
       linkRetry: this.#linkRetry,
@@ -1473,7 +1461,7 @@ export class EngineClient {
           error instanceof Error && error.cause === "unsupported"
             ? "unsupported"
             : "failed";
-        this.#error = this.#blockedMessage();
+        this.#error = this.#blockedProblem();
         this.#linkNeed = "held";
       }
       this.#loaded = true;
@@ -1528,7 +1516,7 @@ export class EngineClient {
 
   #leaveLink(expired: boolean): void {
     this.#dropLink();
-    this.#error = expired ? MESSAGES.badToken : null;
+    this.#error = expired ? "connection.badToken" : null;
     this.#linkNeed = expired ? "refused" : "required";
     this.#emit();
   }
@@ -1540,10 +1528,12 @@ export class EngineClient {
       : null;
   }
 
-  #offerRetry(message: string): void {
+  #offerRetry(problem: ProblemKey): void {
     const retry: LinkRetry = {
       busy: false,
-      message,
+      get message() {
+        return problemText(problem);
+      },
       retry: () => {
         if (this.#linkRetry === retry) void this.#redeem();
       },
@@ -1589,7 +1579,7 @@ export class EngineClient {
     if (!(await this.#storeReady())) {
       this.#pairing = false;
       this.#dropLink();
-      this.#error = this.#blockedMessage();
+      this.#error = this.#blockedProblem();
       this.#linkNeed = "held";
       this.#emit();
       return;
@@ -1636,7 +1626,7 @@ export class EngineClient {
       });
     } catch {
       // The previous key, if any, stays in use.
-      await this.#undo(paired, MESSAGES.saveFailed);
+      await this.#undo(paired, "connection.saveFailed");
       return;
     }
     if (!saved) {
@@ -1677,23 +1667,23 @@ export class EngineClient {
     return retried === null && this.#key === "";
   }
 
-  #blockedMessage(): string | null {
+  #blockedProblem(): ProblemKey | null {
     switch (this.#blocked) {
       case "unsupported":
-        return MESSAGES.storeUnsupported;
+        return "connection.storeUnsupported";
       case "failed":
-        if (inAndroidApp()) return MESSAGES.androidStoreFailed;
-        if (inIosApp()) return MESSAGES.keychainFailed;
+        if (inAndroidApp()) return "connection.androidStoreFailed";
+        if (inIosApp()) return "connection.keychainFailed";
         return canChangeServer() || inDesktopApp()
-          ? MESSAGES.computerFailed
-          : MESSAGES.storeFailed;
+          ? "connection.computerFailed"
+          : "connection.storeFailed";
       case null:
         return null;
     }
   }
 
   /** Revokes a device this client paired but cannot keep, with its own key. */
-  async #undo(paired: api.Paired, error: string | null): Promise<void> {
+  async #undo(paired: api.Paired, error: ProblemKey | null): Promise<void> {
     let undone = true;
     try {
       await api.revokeDevice(paired.key, paired.id);
@@ -1701,7 +1691,7 @@ export class EngineClient {
       undone = false;
     }
     this.#pairing = false;
-    this.#error = undone ? error : MESSAGES.stranded;
+    this.#error = undone ? error : "connection.stranded";
     if (this.#error !== null) this.#linkNeed = "held";
     this.#emit();
   }
@@ -1719,7 +1709,7 @@ export class EngineClient {
       (status === 400 && this.#invitation === null)
     ) {
       this.#dropLink();
-      this.#error = MESSAGES.badToken;
+      this.#error = "connection.badToken";
       this.#linkNeed = "refused";
     } else if (
       this.#invitation !== null &&
@@ -1738,20 +1728,20 @@ export class EngineClient {
     } else if (transient) {
       this.#offerRetry(
         status === 429
-          ? MESSAGES.pairLimited
+          ? "connection.pairLimited"
           : response === null
-            ? MESSAGES.requestFailed
-            : MESSAGES.pairUnavailable,
+            ? "connection.requestFailed"
+            : "connection.pairUnavailable",
       );
     } else {
       this.#dropLink();
-      this.#error = codeMessage(response?.code ?? "invalid");
+      this.#error = codeProblem(response?.code ?? "invalid");
       this.#linkNeed = "held";
     }
   }
 
   /** Drops the key here and in storage, with all engine data. */
-  #forget(error: string | null): void {
+  #forget(error: ProblemKey | null): void {
     this.#epoch += 1;
     this.#dropLink();
     const previous = this.#suspended || this.#key;
@@ -1779,7 +1769,7 @@ export class EngineClient {
           this.#emit();
         },
         () => {
-          this.#error = MESSAGES.clearFailed;
+          this.#error = "connection.clearFailed";
           this.#linkNeed = "held";
           this.#emit();
         },
@@ -1971,8 +1961,8 @@ export class EngineClient {
       this.#connect();
     } else {
       this.#failures += 1;
-      if (this.#error === null || this.#error === MESSAGES.unanswered) {
-        this.#error = MESSAGES.unreachable;
+      if (this.#error === null || this.#error === "connection.unanswered") {
+        this.#error = "connection.unreachable";
       }
       const delay = Math.min(
         RETRY_MAX_MS,
@@ -2033,7 +2023,7 @@ export class EngineClient {
         }
         this.#outbox.replayed(
           (session) => this.#replying(session),
-          MESSAGES.unconfirmed,
+          "connection.unconfirmed",
         );
         this.#reads.opened();
         this.#poll = window.setInterval(() => {
@@ -2181,7 +2171,7 @@ export class EngineClient {
       .map((sent) => ({ sent, sentAtMs: sent.sentAtMs }));
     if (waiting.length > 0) {
       window.setTimeout(() => {
-        if (this.#outbox.expire(waiting, t("connection.takenBack"))) {
+        if (this.#outbox.expire(waiting, "connection.takenBack")) {
           this.#emit();
         }
       }, TAKEN_BACK_MS);
@@ -2486,7 +2476,7 @@ export class EngineClient {
 
   #refused(code: string): void {
     if (code === "unauthorized") {
-      this.#forget(MESSAGES.unauthorized);
+      this.#forget("connection.unauthorized");
       return;
     }
     if (code === "forbidden") {
@@ -2521,7 +2511,7 @@ export class EngineClient {
       }
       return;
     }
-    const refusal = this.#outbox.refused(code, codeMessage(code));
+    const refusal = this.#outbox.refused(code, codeProblem(code));
     if (refusal.told) {
       // The message it is about says so itself.
       this.#emit();
@@ -2534,17 +2524,17 @@ export class EngineClient {
   /**
    * Runs an authenticated request and applies its result; resolves to
    * whether the request succeeded. A failure is reported as by `#report`,
-   * a refusal in the words of `explain` if given.
+   * a refusal as `explain` has it if given.
    */
   async #act<T>(
     run: (key: string) => Promise<T>,
     apply: (result: T) => void,
-    showFailure?: (message: string) => boolean,
-    explain?: (error: api.RequestError) => string,
+    showFailure?: ShowProblem,
+    explain?: (error: api.RequestError) => ProblemKey,
   ): Promise<boolean> {
     const key = this.#key;
     if (key === "") {
-      this.#report(MESSAGES.notConnected, showFailure);
+      this.#report("connection.notConnected", showFailure);
       return false;
     }
     let result: T;
@@ -2588,8 +2578,8 @@ export class EngineClient {
           this.#failed(key, error);
         } else {
           this.#error ??= this.#ready
-            ? MESSAGES.unanswered
-            : MESSAGES.unreachable;
+            ? "connection.unanswered"
+            : "connection.unreachable";
           this.#emit();
         }
         if (resource === "tree") {
@@ -2599,7 +2589,7 @@ export class EngineClient {
     };
     const succeeded = () => {
       this.#unread.delete(resource);
-      if (this.#unread.size === 0 && this.#error === MESSAGES.unanswered) {
+      if (this.#unread.size === 0 && this.#error === "connection.unanswered") {
         this.#error = null;
       }
     };
@@ -2648,27 +2638,27 @@ export class EngineClient {
   #failed(
     key: string,
     error: unknown,
-    showFailure?: (message: string) => boolean,
-    explain?: (error: api.RequestError) => string,
+    showFailure?: ShowProblem,
+    explain?: (error: api.RequestError) => ProblemKey,
   ): void {
     if (key !== this.#key) {
       return;
     }
     if (!(error instanceof api.RequestError)) {
-      this.#report(MESSAGES.requestFailed, showFailure);
+      this.#report("connection.requestFailed", showFailure);
     } else if (error.status === 401) {
-      this.#forget(MESSAGES.unauthorized);
+      this.#forget("connection.unauthorized");
     } else {
-      this.#report(explain?.(error) ?? codeMessage(error.code), showFailure);
+      this.#report(explain?.(error) ?? codeProblem(error.code), showFailure);
     }
   }
 
-  /** Puts `message` in `error`, unless `showFailure` shows it to the user. */
-  #report(message: string, showFailure?: (message: string) => boolean): void {
-    if (showFailure?.(message) === true) {
+  /** Puts `problem` in `error`, unless `showFailure` shows it to the user. */
+  #report(problem: ProblemKey, showFailure?: ShowProblem): void {
+    if (showFailure?.(problem) === true) {
       return;
     }
-    this.#error = message;
+    this.#error = problem;
     this.#errorId += 1;
     this.#emit();
   }

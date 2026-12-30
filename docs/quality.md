@@ -780,6 +780,14 @@ explicit delegation (owner-delegated, 2026-12-19):
   `croffle/i18n` refuses texts that would stay in the old language after a
   change. New texts go into `web/src/i18n` in English and Korean; its
   [README](../web/src/i18n/README.md) has the Korean style and terms.
+  The iPhone, Mac and Android apps' own texts follow the system's language:
+  `localized` in `native/ios/Sources/PreviewCrypto.swift`, and
+  `croffle_strings.xml` in `native/android/`, which needs the same names in
+  `values` and `values-ko`. No automated check compares them.
+  The Mac, Windows and Linux apps' menus and dialogs give both texts to
+  `text` in `native/src/language.rs`. The setup page and the review window
+  (`native/launcher/`) name the Korean text by the English one in `text.js`:
+  a changed English text shows in English until it is changed there too.
 
 Enforcement details and what is still unverified are listed in
 [ADR 0013](adr/0013-design-system.md#m1-implementation-status).
@@ -1449,7 +1457,9 @@ profiles and data, with no debugger attached:
    see setup keep it, switch servers and quit from the tray. Reopen with and without a
    run-time override. Check the initial background, saved origin,
    credentials and choices stay separate; the old node stops and Back
-   cannot give the old page access to the new origin.
+   cannot give the old page access to the new origin. With Korean as the
+   Windows display language, check that setup, the tray, reviews and dialogs
+   are all in Korean, whatever **Language** says in Settings.
 3. Try setup, cancellation and [access edits](adr/0177-apply-desktop-node-access.md).
    Check both tray and Settings: a manual start needs the local review,
    Stop works offline and survives relaunch. Check login startup is off
@@ -1588,6 +1598,8 @@ data. Report the device, Android version and which steps actually ran.
 2. On Android 13 or later deny the first prompt. Check that restart does
    not ask again. Allow notifications in Settings and retry. Also try an
    older supported Android version and a disabled notification channel.
+   Switch the system between English and Korean and reopen the app: the
+   channels are renamed and stay as the user set them.
    The registration proof must not appear as a notification.
 3. Check a foreground receipt suppresses a duplicate alert. Background
    the app and trigger a reply, question and approval from another device.

@@ -1,27 +1,17 @@
+import type { PlainKey } from "../../i18n";
 import type { ImportedChat } from "./botImport";
 
 export interface HermesHistory {
   chats: ImportedChat[];
-  warnings: string[];
+  /** Keys, as the worker does not know the language of the app. */
+  warnings: PlainKey[];
 }
-
-export const INVALID_HERMES_DATABASE =
-  "Could not read the Hermes database. Use a consistent SQLite backup.";
-
-export const HERMES_JOURNAL_PROBLEM =
-  "Couldn't read state.db and its journal safely. Close Hermes and retry.";
-
-export const LARGE_HERMES_HINT =
-  "Load larger databases from a node or the desktop app.";
 
 /** Only the explicit history preview loads SQLite. The worker owns the database
  * and its memory, and can be stopped even while SQLite is inside a query. */
 export async function readHermesHistory(file: File): Promise<HermesHistory> {
   if (file.size > 64 * 1024 * 1024) {
-    return {
-      chats: [],
-      warnings: [`Skipped database over 64 MiB. ${LARGE_HERMES_HINT}`],
-    };
+    return { chats: [], warnings: ["bots.hermes.large"] };
   }
   try {
     const worker = new Worker(
@@ -34,12 +24,7 @@ export async function readHermesHistory(file: File): Promise<HermesHistory> {
     try {
       return await new Promise<HermesHistory>((resolve, reject) => {
         timer = window.setTimeout(() => {
-          resolve({
-            chats: [],
-            warnings: [
-              "Reading the database took too long. Export fewer chats instead.",
-            ],
-          });
+          resolve({ chats: [], warnings: ["bots.hermes.slow"] });
         }, 30_000);
         worker.onmessage = ({ data }: MessageEvent<HermesHistory>) => {
           resolve(data);
@@ -54,9 +39,6 @@ export async function readHermesHistory(file: File): Promise<HermesHistory> {
       worker.terminate();
     }
   } catch {
-    return {
-      chats: [],
-      warnings: ["Could not open the Hermes history reader."],
-    };
+    return { chats: [], warnings: ["bots.hermes.reader"] };
   }
 }

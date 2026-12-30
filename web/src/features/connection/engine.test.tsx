@@ -33,6 +33,7 @@ import type {
   TreeChange,
 } from "./types";
 
+import { setLocale } from "../../i18n";
 import { nativeNotifications } from "../../nativeNotifications";
 import { haptic } from "../../ios";
 import { subscribeLiveNotifications } from "../../liveNotifications";
@@ -6242,6 +6243,24 @@ describe("useEngine", () => {
     expect(socket.sent.map(({ case: kind }) => kind)).toEqual(["authenticate"]);
     expect(view.result.current.send(1n, "right account")).toBe(true);
     view.unmount();
+  });
+
+  it("tells what failed in the language of the app, also after a change", async () => {
+    onTestFinished(async () => {
+      await setLocale("en");
+      localStorage.clear();
+    });
+    const view = renderHook(useEngine);
+    await act(settle);
+    act(() => {
+      view.result.current.pair("not a link");
+    });
+    expect(view.result.current.error).toBe(MESSAGES.notALink);
+    await act(() => setLocale("ko"));
+    expect(view.result.current.error).toBe(
+      "연결 링크나 64자 토큰을 붙여넣어 주세요.",
+    );
+    expect(MESSAGES.notALink).toBe(view.result.current.error);
   });
 
   it("does not auto-pair over a stored key while loading", async () => {

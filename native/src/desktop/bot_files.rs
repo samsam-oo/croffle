@@ -22,6 +22,7 @@ use cap_std::fs::{Dir, File, Metadata, OpenOptions};
 use serde::{Deserialize, Serialize};
 
 use super::question::clean;
+use crate::language::text;
 use bot_layout::Section;
 
 const MIB: usize = 1024 * 1024;
@@ -47,7 +48,9 @@ impl Bot {
             Self::OpenClaw => "OpenClaw",
             Self::Hermes => "Hermes Agent",
             Self::OpenManus => "OpenManus",
-            Self::OpenManusHidden => "OpenManus (hidden installation)",
+            Self::OpenManusHidden => {
+                text("OpenManus (hidden installation)", "OpenManus (숨김 설치)")
+            }
         }
     }
 

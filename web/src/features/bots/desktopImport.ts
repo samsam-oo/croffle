@@ -2,28 +2,32 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 
 import { inAndroidApp } from "../../android";
 import { inDesktopApp } from "../../desktop";
+import { t, type PlainKey } from "../../i18n";
 import { inIosApp } from "../../ios";
 import { displayLabels } from "../labels";
 import { isBotImportPath } from "./botImport";
-import {
-  HERMES_JOURNAL_PROBLEM,
-  INVALID_HERMES_DATABASE,
-} from "./hermesHistory";
 import { validPath } from "./nodeImport";
 import { isMausBot, isMausPath, MAUS_ROOT, mausLabel } from "./openMausBot";
 
 export interface DesktopBot {
   readonly id: string;
+  /** Shown through `desktopBotLabel`. */
   readonly label: string;
 }
 
+const HIDDEN_MANUS = "openmanus-hidden";
 const LABELS = new Map([
   ["openclaw", "OpenClaw"],
   ["hermes", "Hermes Agent"],
   ["openmanus", "OpenManus"],
-  ["openmanus-hidden", "OpenManus (hidden install)"],
+  [HIDDEN_MANUS, "OpenManus (hidden install)"],
 ]);
 const MIB = 1024 * 1024;
+
+/** All but the hidden install are called by a name, the same in any language. */
+export function desktopBotLabel({ id, label }: DesktopBot): string {
+  return id === HIDDEN_MANUS ? t("bots.source.openManusHidden") : label;
+}
 
 export function hasDesktopImport(): boolean {
   if (inAndroidApp() || inIosApp()) return false;
@@ -148,18 +152,17 @@ export async function loadDesktopBot(
 export function desktopImportProblem(
   reason: unknown,
   stage: "discovery" | "load" = "load",
-): string | null {
-  if (stage === "discovery")
-    return "Could not search this computer. Update the desktop app or choose files manually.";
+): PlainKey | null {
+  if (stage === "discovery") return "bots.detect.failedLocal";
   if (reason === "cancelled") return null;
-  if (reason === "database") return INVALID_HERMES_DATABASE;
-  if (reason === "journal") return HERMES_JOURNAL_PROBLEM;
+  if (reason === "database") return "bots.load.database";
+  if (reason === "journal") return "bots.load.journal";
   if (reason instanceof Error && reason.message === "empty")
-    return "No supported files found for this bot.";
+    return "bots.load.emptyBot";
   if (
     reason === "large" ||
     (reason instanceof Error && reason.message === "large")
   )
-    return "This bot is too large. Turn off chat history or choose a smaller export.";
-  return "Could not read the local bot. Update the desktop app or choose files manually.";
+    return "bots.load.large";
+  return "bots.load.localFailed";
 }

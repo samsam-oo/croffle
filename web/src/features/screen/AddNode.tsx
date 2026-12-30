@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 
+import { t, tx, type PlainKey } from "../../i18n";
 import type { Engine } from "../connection";
 import {
   Button,
@@ -52,20 +53,20 @@ type Invite =
   | { phase: "loading" }
   | { phase: "ready"; token: string; expires: number; now: number }
   | { phase: "expired" }
-  | { phase: "failed"; reason: string }
+  | { phase: "failed"; reason: PlainKey }
   | { phase: "paired"; nodeId: number };
 
-const METHODS: readonly { value: Method; label: string }[] = [
-  { value: "clipboard", label: "Clipboard" },
-  { value: "prompt", label: "Terminal prompt" },
+const METHODS: readonly { value: Method; label: PlainKey }[] = [
+  { value: "clipboard", label: "screen.add.method.clipboard" },
+  { value: "prompt", label: "screen.add.method.prompt" },
 ];
 
 /** Whether a Mac node runs with Cua Driver; off unless the user picks it. */
 type AiControl = "off" | "on";
 
-const AI_CONTROLS: readonly { value: AiControl; label: string }[] = [
-  { value: "off", label: "Off" },
-  { value: "on", label: "Let AI see and control this Mac" },
+const AI_CONTROLS: readonly { value: AiControl; label: PlainKey }[] = [
+  { value: "off", label: "screen.add.ai.off" },
+  { value: "on", label: "screen.add.ai.on" },
 ];
 
 function remaining(ms: number): string {
@@ -141,7 +142,9 @@ function Command({
             }}
           >
             <Copy aria-hidden="true" className="size-4" />
-            <span className="max-sm:sr-only">Copy command</span>
+            <span className="max-sm:sr-only">
+              {t("screen.add.command.copy")}
+            </span>
           </Button>
         )}
       </div>
@@ -215,7 +218,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
     () => new Set(engine.nodes.map((node) => node.id)),
   );
   const [shown, setShown] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<PlainKey | null>(null);
   // Browsers offer the clipboard only on HTTPS or localhost.
   const canCopy = window.isSecureContext && "clipboard" in navigator;
   const loopback = isLoopback(window.location.hostname);
@@ -228,7 +231,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
   ) {
     setInvite({ phase: "paired", nodeId: fresh.id });
     setShown(false);
-    setNotice("");
+    setNotice(null);
   }
 
   useEffect(() => {
@@ -285,11 +288,11 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
   const renew = () => {
     setKnown(new Set(engine.nodes.map((node) => node.id)));
     setInvite({ phase: "loading" });
-    setNotice("");
+    setNotice(null);
     setAttempt((value) => value + 1);
   };
 
-  const copy = (value: string, done: string, failed: string) => {
+  const copy = (value: string, done: PlainKey, failed: PlainKey) => {
     navigator.clipboard.writeText(value).then(
       () => {
         setNotice(done);
@@ -304,8 +307,8 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
     ? (command: string) => {
         copy(
           command,
-          "Command copied.",
-          "Couldn’t copy. Select the command and copy it.",
+          "screen.add.command.copied",
+          "screen.add.command.notCopied",
         );
       }
     : null;
@@ -320,7 +323,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
     case "loading":
       linkStatus = (
         <p className="text-sm text-muted-foreground">
-          Creating a one-time link…
+          {t("screen.add.link.creating")}
         </p>
       );
       break;
@@ -329,25 +332,28 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
           <Clock aria-hidden="true" className="size-4 shrink-0" />
           <span>
-            One-time link expires in{" "}
-            <span className="font-medium text-foreground tabular-nums">
-              {remaining(invite.expires - invite.now)}
-            </span>
+            {tx("screen.add.link.expires", {
+              time: (
+                <span className="font-medium text-foreground tabular-nums">
+                  {remaining(invite.expires - invite.now)}
+                </span>
+              ),
+            })}
           </span>
         </p>
       );
       break;
     case "expired":
-      linkStatus = <Caution>This link expired.</Caution>;
+      linkStatus = <Caution>{t("screen.add.link.expired")}</Caution>;
       break;
     case "failed":
-      linkStatus = <Caution>{invite.reason}</Caution>;
+      linkStatus = <Caution>{t(invite.reason)}</Caution>;
       break;
     case "paired":
       linkStatus = (
         <p className="flex items-start gap-2 text-sm text-foreground">
           <Check aria-hidden="true" className="size-4 shrink-0 text-success" />
-          <span>The node is paired and waits for approval.</span>
+          <span>{t("screen.add.link.paired")}</span>
         </p>
       );
       break;
@@ -363,7 +369,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
       >
         <DialogTitle className="flex items-center gap-2">
           <Monitor aria-hidden="true" className="size-5" />
-          Add node
+          {t("screen.add")}
         </DialogTitle>
       </DialogHeader>
       <div
@@ -373,65 +379,71 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
           sm:px-6
         "
       >
-        {loopback ? (
-          <Caution>This link only works on this computer.</Caution>
-        ) : null}
-        <Step number={1} title="Computer setup">
+        {loopback ? <Caution>{t("screen.add.link.loopback")}</Caution> : null}
+        <Step number={1} title={t("screen.add.setup")}>
           <Choices
-            label="Operating system"
+            label={t("screen.add.os")}
             options={OPERATING_SYSTEMS}
             value={os}
             onChange={(next) => {
               setOs(next);
-              setNotice("");
+              setNotice(null);
             }}
           />
           {os === "macos" ? (
             <Choices
-              label="AI screen control"
-              options={AI_CONTROLS}
+              label={t("screen.add.ai")}
+              options={AI_CONTROLS.map(({ value, label }) => ({
+                value,
+                label: t(label),
+              }))}
               value={ai}
               onChange={(next) => {
                 setAi(next);
-                setNotice("");
+                setNotice(null);
               }}
             />
           ) : null}
           <Choices
-            label="How the node reads the link"
-            options={METHODS}
+            label={t("screen.add.method")}
+            options={METHODS.map(({ value, label }) => ({
+              value,
+              label: t(label),
+            }))}
             value={method}
             onChange={(next) => {
               setMethod(next);
-              setNotice("");
+              setNotice(null);
             }}
           />
           {method === "clipboard" && os === "linux" ? (
             <p className="text-xs text-muted-foreground">
-              Clipboard needs wl-paste, xclip, or xsel.
+              {t("screen.add.method.clipboard.needs")}
             </p>
           ) : null}
         </Step>
-        <Step number={2} title="Pair in the terminal">
+        <Step number={2} title={t("screen.add.pair")}>
           <p className="text-sm text-muted-foreground">
-            {aiControl
-              ? "On the Mac itself, open Terminal in the Mac bundle folder."
-              : "Open a terminal in a Croffle checkout, with Rust’s cargo installed."}
+            {t(aiControl ? "screen.add.open.mac" : "screen.add.open.checkout")}
           </p>
           <p className="text-sm">
-            {method === "clipboard"
-              ? `Paste the command, ${canCopy ? "choose Copy link" : "copy the link"}, then press Enter.`
-              : "Run the command, then paste the link."}
+            {t(
+              method !== "clipboard"
+                ? "screen.add.run"
+                : canCopy
+                  ? "screen.add.paste.button"
+                  : "screen.add.paste",
+            )}
           </p>
           {aiControl ? (
             <>
               <Command
-                label="Pair (first time only)"
+                label={t("screen.add.command.first")}
                 command={MACOS_BUNDLE_PAIR[method]}
                 onCopy={copyCommand}
               />
               <Command
-                label="Already paired (no link needed)"
+                label={t("screen.add.command.paired")}
                 command={MACOS_BUNDLE_SERVICE}
                 onCopy={copyCommand}
               />
@@ -439,31 +451,29 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
           ) : (
             <>
               <Command
-                label="Install and pair"
+                label={t("screen.add.command.install")}
                 command={installAndPairCommand(os, method)}
                 onCopy={copyCommand}
               />
               <Command
-                label="Pair only (already installed)"
+                label={t("screen.add.command.pair")}
                 command={pairCommand(os, method)}
                 onCopy={copyCommand}
               />
             </>
           )}
         </Step>
-        <Step number={3} title="Approve access">
+        <Step number={3} title={t("screen.add.approve")}>
           {aiControl ? (
-            <p className="text-sm">
-              On the Mac, allow Accessibility and{" "}
-              {"Screen & System Audio Recording"} for Cua Driver.
-            </p>
+            <p className="text-sm">{t("screen.add.approve.mac")}</p>
           ) : null}
-          <p className="text-sm">Choose Review under Nodes.</p>
+          <p className="text-sm">{t("screen.add.approve.review")}</p>
           {os === "windows" ? (
             <p className="text-xs text-muted-foreground">
-              To share the screen, include screen in{" "}
-              <code>CROFFLE_NODE_SCOPES</code> and run{" "}
-              <code>croffle daemon install</code> in the same terminal.
+              {tx("screen.add.approve.windows", {
+                variable: <code>CROFFLE_NODE_SCOPES</code>,
+                command: <code>croffle daemon install</code>,
+              })}
             </p>
           ) : null}
         </Step>
@@ -481,7 +491,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
         {shown && link !== null ? (
           <Input
             readOnly
-            aria-label="Pairing link"
+            aria-label={t("screen.add.link")}
             value={link}
             autoComplete="off"
             spellCheck={false}
@@ -506,14 +516,14 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
                 if (link !== null) {
                   copy(
                     link,
-                    "Link copied.",
-                    "Couldn’t copy. Use Show link and copy it.",
+                    "screen.add.link.copied",
+                    "screen.add.link.notCopied",
                   );
                 }
               }}
             >
               <ClipboardCopy aria-hidden="true" className="size-4" />
-              Copy link
+              {t("screen.add.link.copy")}
             </Button>
           ) : null}
           <Button
@@ -531,12 +541,12 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
             ) : (
               <Eye aria-hidden="true" className="size-4" />
             )}
-            {shown ? "Hide link" : "Show link"}
+            {t(shown ? "screen.add.link.hide" : "screen.add.link.show")}
           </Button>
           {invite.phase === "loading" || invite.phase === "ready" ? null : (
             <Button variant="secondary" size="sm" onClick={renew}>
               <RefreshCw aria-hidden="true" className="size-4" />
-              New link
+              {t("screen.add.link.new")}
             </Button>
           )}
           <DialogClose asChild>
@@ -548,7 +558,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
                 max-sm:px-2
               "
             >
-              Done
+              {t("screen.done")}
             </Button>
           </DialogClose>
         </DialogFooter>
@@ -559,7 +569,7 @@ function AddNodeContent({ engine }: { readonly engine: AddNodeEngine }) {
             empty:hidden
           "
         >
-          {notice}
+          {notice && t(notice)}
         </p>
       </div>
     </>
@@ -574,7 +584,7 @@ export function AddNode({ engine }: { readonly engine: AddNodeEngine }) {
       <DialogTrigger asChild>
         <Button size="sm" disabled={engine.status !== "online"}>
           <Plus aria-hidden="true" className="size-4" />
-          Add node
+          {t("screen.add")}
         </Button>
       </DialogTrigger>
       <DialogContent

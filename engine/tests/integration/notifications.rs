@@ -839,6 +839,10 @@ async fn routes_need_an_active_device_and_strict_bodies() {
         r#"{"input_ms_ago":0,"view":"chat:0","computer":true}"#,
         r#"{"input_ms_ago":0,"view":null,"computer":null}"#,
         r#"{"input_ms_ago":0,"view":null,"computer":true,"tab":"a"}"#,
+        r#"{"language":"fr"}"#,
+        r#"{"language":"KO"}"#,
+        r#"{"language":null}"#,
+        r#"{"language":"ko","replies":true}"#,
     ] {
         support::request_with_body(engine.addr(), "POST", ALERTS, &[JSON, &auth], body)
             .await
@@ -1049,6 +1053,94 @@ async fn live_previews_follow_the_pairing_without_a_push_registration() {
         }
         fx.finish().await;
     }).await;
+}
+
+/// The same event reaches each device in the language of its app. A direct
+/// chat is named before its bot, once it has a title to show.
+#[tokio::test]
+async fn alerts_name_the_chat_first_in_the_language_of_each_device() {
+    isolated(
+        "alerts_name_the_chat_first_in_the_language_of_each_device",
+        async {
+            let mut fx = Fixture::start().await;
+            let korean = fx.phone(&token('a')).await;
+            fx.phone(&token('b')).await;
+            for language in ["ko", "en", "ko"] {
+                fx.post_to(&korean, ALERTS, &json!({"language":language}))
+                    .await
+                    .assert_json(200, r#"{"ok":true}"#);
+            }
+            let bot: String = sqlx::query_scalar("SELECT name FROM croffle.bots WHERE id = $1")
+                .bind(fx.bot)
+                .fetch_one(&fx.pool)
+                .await
+                .expect("bot name");
+            let pool = fx.pool.clone();
+            let title = async |session: i64, title: &str| {
+                sqlx::query("UPDATE croffle.sessions SET title = $2 WHERE id = $1")
+                    .bind(session)
+                    .bind(title)
+                    .execute(&pool)
+                    .await
+                    .expect("rename the chat");
+            };
+            let long = "길".repeat(80);
+            title(fx.session, &long).await;
+            fx.watch().await;
+            let turn = fx.turn(fx.session, "").await;
+            let (_, approval) = fx.approval(fx.session, Some(turn)).await;
+            let mut calls = [fx.call().await, fx.call().await];
+            calls.sort_by(|a, b| a.token.cmp(&b.token));
+            for (call, label, body) in [
+                (&calls[0], "승인 필요", "채팅을 열어 요청을 확인해 주세요."),
+                (
+                    &calls[1],
+                    "Approval needed",
+                    "Open the chat to review this request.",
+                ),
+            ] {
+                let alert = call.decrypt(&PREVIEW_KEY);
+                let suffix = format!(" · {bot} · {label}");
+                let kept = 96 - suffix.chars().count();
+                let shown = "길".repeat(kept.min(80));
+                assert_eq!(alert["title"], format!("{shown}{suffix}"));
+                assert_eq!(alert["body"], body);
+                assert!(alert.get("language").is_none());
+            }
+            let live = live_alert(fx.preview(&korean, approval).await);
+            assert_eq!(live, calls[0].decrypt(&PREVIEW_KEY));
+
+            // Unnamed, it goes by its first message, but not by a typed action.
+            fx.event("user", "Plan a trip").await;
+            title(fx.session, "New chat").await;
+            assert_eq!(
+                live_alert(fx.preview(&korean, approval).await)["title"],
+                format!("Plan a trip · {bot} · 승인 필요")
+            );
+            let unnamed: i64 = sqlx::query_scalar(
+                "INSERT INTO croffle.sessions (bot_id, is_primary, title) \
+             VALUES ($1, false, 'New chat') RETURNING id",
+            )
+            .bind(fx.bot)
+            .fetch_one(&fx.pool)
+            .await
+            .expect("a second chat");
+            let reply = async |text: &str| {
+                fx.event_in(unnamed, fx.bot, "ai_started", "").await;
+                let cursor = fx.event_in(unnamed, fx.bot, "assistant", text).await;
+                live_alert(fx.preview(&korean, cursor).await)
+            };
+            assert_eq!(reply("답").await["title"], bot);
+            fx.event_in(unnamed, fx.bot, "user", "/run deploy").await;
+            assert_eq!(reply("답").await["title"], bot);
+            title(unnamed, "Trip").await;
+            let named = reply("<!-- nothing to show -->").await;
+            assert_eq!(named["title"], format!("Trip · {bot}"));
+            assert_eq!(named["body"], "답장 완료");
+            fx.finish().await;
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

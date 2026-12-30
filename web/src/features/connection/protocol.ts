@@ -4,7 +4,7 @@
  */
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 
-import type { ModelOverride } from "./types";
+import type { ModelOverride, ProblemKey } from "./types";
 
 import {
   AuthenticateSchema,
@@ -15,6 +15,7 @@ import {
   PingSchema,
   SendChatSchema,
 } from "../../generated/croffle/v1/envelope_pb";
+import { problemText } from "./problems";
 
 /** WebSocket subprotocol of the event stream. */
 export const PROTOCOL = "croffle.v1";
@@ -289,7 +290,13 @@ function valid(payload: Payload): boolean {
   }
 }
 
-export type PairingInput = { token: string } | { error: string };
+/** `error` is the text of `problem`, in the language of the moment. */
+export type PairingInput =
+  { token: string } | { problem: ProblemKey; error: string };
+
+function refused(problem: ProblemKey): PairingInput {
+  return { problem, error: problemText(problem) };
+}
 
 /**
  * The pairing token in `input`: a bare 64-hex token or a link on `origin`
@@ -302,17 +309,15 @@ export function pairingToken(input: string, origin: string): PairingInput {
   }
   const url = URL.parse(value);
   if (url === null) {
-    return { error: "Paste the pairing link or its 64-character token." };
+    return refused("connection.notALink");
   }
   if (url.origin !== origin) {
-    return {
-      error: "This link is for another engine address. Open it there.",
-    };
+    return refused("connection.otherEngine");
   }
   const token = url.hash.startsWith(PAIR) ? url.hash.slice(PAIR.length) : "";
   return TOKEN.test(token)
     ? { token: token.toLowerCase() }
-    : { error: "This link has no valid pairing token." };
+    : refused("connection.noToken");
 }
 
 /**

@@ -30,12 +30,12 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
-- App languages (proposed, [ADR 0350](docs/adr/0350-app-languages.md)): the
-  app starts in the system's language, Korean or else English, and Settings →
-  General → Appearance → Language changes it at once on this device, without a
-  reload. Texts are in `web/src/i18n`. So far only the frame of Settings and
-  Appearance are translated; engine texts, native menus and the loading screen
-  stay English. Not verified on real devices.
+- **App languages** (proposed, [ADR 0350](docs/adr/0350-app-languages.md)):
+  English and Korean, the system's or the one chosen in Settings → General →
+  Appearance, changed at once without a reload. Alerts and the Inbox are
+  written in the language each device reports; native menus, prompts and the
+  server setup follow the system. One-to-one alerts name the chat before the
+  bot. Not verified on real devices.
 
 - Sign-ins outlive a browser restart
   ([ADR 0351](docs/adr/0351-sign-ins-outlive-a-browser-restart.md), proposed;

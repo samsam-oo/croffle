@@ -1,6 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { useId, useState } from "react";
 
+import { t } from "../../i18n";
 import {
   Button,
   cn,
@@ -9,20 +10,11 @@ import {
   type SettingsSelectProps,
 } from "../../ui";
 import type { Account } from "../ai/api";
-import { MODEL_PROBLEM } from "../ai/botAutosave";
 import type { AiView } from "../ai/ChatAi";
-import {
-  AUTO_LABEL,
-  CUSTOM_MODEL,
-  type ModelOption,
-  useFreshModels,
-} from "../ai/models";
+import { CUSTOM_MODEL, type ModelOption, useFreshModels } from "../ai/models";
 import { PROVIDER_NAMES } from "../ai/names";
 import type { BotModel } from "../connection";
 import { MODEL } from "../connection/protocol";
-
-/** What the account select calls leaving the choice to the engine. */
-const DEFAULT_LABEL = "Default";
 
 const NO_ACCOUNTS: readonly Account[] = [];
 
@@ -81,16 +73,18 @@ export function useBotModelChoice(
   let awaitingModel = false;
   if (choice !== null) {
     if (selected === undefined) {
-      accountProblem = `${choice.accountName} is no longer signed in. Choose another account or ${DEFAULT_LABEL}.`;
+      accountProblem = t("bots.model.signedOut", {
+        account: choice.accountName,
+      });
     } else if (choice.modelName === null) {
       const id = choice.model.trim();
       awaitingModel = id === "";
-      if (!MODEL.test(id)) modelProblem = MODEL_PROBLEM;
+      if (!MODEL.test(id)) modelProblem = t("bots.model.customId.invalid");
     } else if (choice.model !== "") {
       if (models === null) {
         awaitingModel = true;
       } else if (!models.some((option) => option.id === choice.model)) {
-        modelProblem = `${choice.modelName} is not available from this account. Choose another model.`;
+        modelProblem = t("bots.model.missing", { model: choice.modelName });
       }
     }
   }
@@ -186,7 +180,7 @@ function SelectField({
             onClick={onRefresh ?? undefined}
           >
             <RefreshCw aria-hidden="true" className="size-4" />
-            Refresh models
+            {t("bots.model.refresh")}
           </Button>
         )}
       </div>
@@ -253,7 +247,7 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
           max-lg:text-base
         "
       >
-        No AI account is signed in yet.
+        {t("bots.model.none")}
       </p>
     ) : null;
   }
@@ -266,11 +260,11 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
       )}
     >
       <SelectField
-        label="AI account"
+        label={t("bots.model.account")}
         value={choice === null ? "" : String(choice.accountId)}
         problem={accountProblem}
         options={[
-          { value: "", label: DEFAULT_LABEL },
+          { value: "", label: t("bots.model.default") },
           ...accounts.map((account) => ({
             value: account.id,
             label: accountName(account),
@@ -293,7 +287,7 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
       />
       {choice === null ? null : (
         <SelectField
-          label="Model"
+          label={t("bots.model.model")}
           value={choice.modelName === null ? CUSTOM_MODEL.value : choice.model}
           disabled={accountProblem !== null}
           onRefresh={models === null ? null : value.refresh}
@@ -301,19 +295,19 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
             accountProblem !== null
               ? null
               : models === null
-                ? "Loading models…"
+                ? t("bots.model.loading")
                 : models.length === 0
-                  ? "Model list unavailable."
+                  ? t("bots.model.unavailable")
                   : null
           }
           problem={choice.modelName === null ? null : modelProblem}
           options={[
-            { value: "", label: AUTO_LABEL },
+            { value: "", label: t("bots.model.auto") },
             ...listed.map((option) => ({
               value: option.id,
               label: option.label,
             })),
-            CUSTOM_MODEL,
+            { value: CUSTOM_MODEL.value, label: t("bots.model.custom") },
             ...(choice.modelName === null ||
             choice.model === "" ||
             listed.some((option) => option.id === choice.model)
@@ -338,7 +332,7 @@ export function BotModelFields({ value }: { readonly value: BotModelChoice }) {
               max-lg:text-base
             "
           >
-            Custom model ID
+            {t("bots.model.customId")}
           </label>
           <Input
             id={customId}

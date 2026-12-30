@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { t } from "../../i18n";
 import {
   desktopImportProblem,
   discoverDesktopBots,
@@ -16,6 +17,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 const bot = { id: "hermes", label: "Hermes Agent" };
 const maus = { id: ".openmausbot/fake-bot_1", label: "OpenMausBot · Pip" };
 const encoder = new TextEncoder();
+
+/** What `desktopImportProblem` has the page say. */
+function problemText(...args: Parameters<typeof desktopImportProblem>) {
+  const key = desktopImportProblem(...args);
+  return key && t(key);
+}
 
 function record(path: string, bytes = new Uint8Array(), size = bytes.length) {
   const name = encoder.encode(path);
@@ -109,7 +116,7 @@ describe("desktop bot discovery", () => {
     document.documentElement.dataset["croffleDesktop"] = "true";
     vi.mocked(invoke).mockRejectedValueOnce(new Error("command missing"));
     const problem = await discoverDesktopBots().catch((reason: unknown) =>
-      desktopImportProblem(reason, "discovery"),
+      problemText(reason, "discovery"),
     );
     expect(problem).toMatch(/could not search this computer/iu);
     expect(problem).not.toMatch(/command missing/u);
@@ -314,12 +321,10 @@ describe("desktop bot preview", () => {
   });
 
   it("keeps cancellation silent and never echoes native error details", () => {
-    expect(desktopImportProblem("cancelled")).toBeNull();
-    expect(desktopImportProblem("journal")).toMatch(/journal/u);
-    expect(desktopImportProblem("large")).toMatch(/too large/u);
-    expect(desktopImportProblem("database")).toMatch(/Hermes database/u);
-    expect(desktopImportProblem("/private/file")).toEqual(
-      desktopImportProblem("unavailable"),
-    );
+    expect(problemText("cancelled")).toBeNull();
+    expect(problemText("journal")).toMatch(/journal/u);
+    expect(problemText("large")).toMatch(/too large/u);
+    expect(problemText("database")).toMatch(/Hermes database/u);
+    expect(problemText("/private/file")).toEqual(problemText("unavailable"));
   });
 });

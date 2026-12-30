@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="croffle_reply_finished">답장이 완료됐어요.</string>
+    <string name="croffle_answer_needed">답변이 필요해요.</string>
+    <string name="croffle_review_inbox">받은 알림을 확인해 주세요.</string>
+    <string name="croffle_alerts_channel">채팅 알림</string>
+    <string name="croffle_unread_channel">읽지 않은 메시지</string>
+    <string name="croffle_unread_one">읽지 않은 메시지 1개</string>
+    <string name="croffle_unread_many">읽지 않은 메시지 %s개</string>
+    <string name="croffle_update_title">Croffle 앱을 업데이트할까요?</string>
+    <string name="croffle_update_message">서버를 쓰려면 더 새로운 버전의 Croffle 앱이 필요해요. Google Play에서 업데이트를 확인해 주세요.</string>
+    <string name="croffle_update_later">나중에</string>
+    <string name="croffle_update_open">Google Play 열기</string>
+    <string name="croffle_update_failed">Google Play를 열지 못했어요.</string>
+    <string name="croffle_webview_outdated">Croffle을 쓰려면 Android 시스템 WebView를 업데이트한 뒤 앱을 다시 열어 주세요.</string>
+    <string name="croffle_close">닫기</string>
+</resources>

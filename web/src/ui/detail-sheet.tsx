@@ -1,6 +1,7 @@
 import { XIcon } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 
+import { t } from "../i18n";
 import { Button } from "./button";
 import {
   BottomSheetContent,
@@ -139,7 +140,11 @@ export function DetailSheet({
           <div className="flex shrink-0">
             {action}
             <DialogClose asChild>
-              <Button variant="ghost" size="icon" aria-label="Close">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={t("common.close")}
+              >
                 <XIcon aria-hidden="true" className="size-4" />
               </Button>
             </DialogClose>

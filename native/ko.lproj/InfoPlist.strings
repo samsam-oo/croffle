@@ -1,0 +1,6 @@
+/* The texts of ../Info.plist in Korean. */
+"NSCameraUsageDescription" = "이 기기를 연결하는 QR 코드를 스캔할 때 카메라를 사용해요.";
+"NSLocalNetworkUsageDescription" = "로컬 네트워크에 있는 엔진에 연결해요.";
+"NSDesktopFolderUsageDescription" = "이 Mac의 노드는 사용자가 허용한 봇에게 홈 폴더를 공유해요.";
+"NSDocumentsFolderUsageDescription" = "이 Mac의 노드는 사용자가 허용한 봇에게 홈 폴더를 공유해요.";
+"NSDownloadsFolderUsageDescription" = "이 Mac의 노드는 사용자가 허용한 봇에게 홈 폴더를 공유해요.";

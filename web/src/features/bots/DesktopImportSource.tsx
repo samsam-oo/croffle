@@ -1,15 +1,16 @@
 import { useId } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import { Button, Checkbox, SettingsSelect } from "../../ui";
 import { Problem } from "../settings/Problem";
-import type { DesktopBot } from "./desktopImport";
+import { desktopBotLabel, type DesktopBot } from "./desktopImport";
 import { isMausBot } from "./openMausBot";
 
 export interface DesktopChoice {
   readonly bots: readonly DesktopBot[];
   readonly selected: DesktopBot | undefined;
   readonly history: boolean;
-  readonly problem: string | null;
+  readonly problem: PlainKey | null;
 }
 
 interface Props {
@@ -52,7 +53,7 @@ export function DesktopImportSource({
               "
               htmlFor={field}
             >
-              Detected bot
+              {t("bots.detect.title")}
             </label>
             <SettingsSelect
               id={field}
@@ -60,8 +61,11 @@ export function DesktopImportSource({
               disabled={disabled}
               value={selected?.id ?? ""}
               options={[
-                { value: "", label: "Choose a bot", disabled: true },
-                ...bots.map(({ id, label }) => ({ value: id, label })),
+                { value: "", label: t("bots.detect.choose"), disabled: true },
+                ...bots.map((bot) => ({
+                  value: bot.id,
+                  label: desktopBotLabel(bot),
+                })),
               ]}
               onValueChange={(id) => {
                 onChange({
@@ -75,7 +79,7 @@ export function DesktopImportSource({
           </div>
           {selected !== undefined && isMausBot(selected.id) ? null : (
             <Checkbox
-              label="Include chat history"
+              label={t("bots.load.history")}
               className="font-medium"
               checked={history}
               disabled={!selected || disabled}
@@ -86,7 +90,7 @@ export function DesktopImportSource({
           )}
           <div className="flex flex-wrap items-center gap-2">
             <Button disabled={!selected || disabled} onClick={onLoad}>
-              {loading ? "Loading bot…" : "Load bot"}
+              {loading ? t("bots.load.bot.loading") : t("bots.load.bot")}
             </Button>
             {manual ? null : (
               <Button
@@ -95,20 +99,20 @@ export function DesktopImportSource({
                 disabled={disabled}
                 onClick={onManual}
               >
-                Can&apos;t find your bot?
+                {t("bots.detect.manual")}
               </Button>
             )}
           </div>
         </>
       ) : problem === null ? (
         <p role="status" className="text-muted-foreground">
-          No local bots found.
+          {t("bots.detect.noneLocal")}
         </p>
       ) : null}
-      <Problem>{problem}</Problem>
+      <Problem>{problem && t(problem)}</Problem>
       {manual ? (
         <Button size="sm" variant="ghost" onClick={onRetry}>
-          Search again
+          {t("bots.detect.again")}
         </Button>
       ) : null}
     </div>

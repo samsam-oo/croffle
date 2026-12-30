@@ -1,6 +1,7 @@
 import { Camera, ScanQrCode } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Dialog,
@@ -32,27 +33,27 @@ export function PairingScanner({
   readonly children: ReactNode;
 }) {
   const [scan, setScan] = useState<Scan | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<PlainKey | null>(null);
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const errorId = useId();
 
   useEffect(() => {
     if (scan === null) return;
-    function fail(message: string) {
-      setProblem(message);
+    function fail(reason: PlainKey) {
+      setProblem(reason);
       setScan(null);
     }
     function review(text: string | null) {
       if (text === null) {
-        fail("Couldn’t read a QR code. Try a clearer photo or paste the link.");
+        fail("pairing.scan.unreadable");
         return;
       }
       const match = PAIRING_CODE.exec(text);
       if (!match) {
-        fail("Not a pairing code. Scan the code from Pair another device.");
+        fail("pairing.scan.wrongCode");
       } else if (match[1] !== window.location.origin) {
-        fail("This code is for a different server.");
+        fail("pairing.scan.otherServer");
       } else {
         setScan({ step: "confirm", link: text });
       }
@@ -63,13 +64,8 @@ export function PairingScanner({
       return scanQr(video, (result) => {
         if ("text" in result) review(result.text);
         else if (result.error === "cancelled") setScan(null);
-        else if (result.error === "denied") {
-          fail(
-            "Camera access denied. Allow it, use a photo or paste the link.",
-          );
-        } else {
-          fail("Live camera unavailable. Use a photo or paste the link.");
-        }
+        else if (result.error === "denied") fail("pairing.scan.denied");
+        else fail("pairing.scan.unavailable");
       });
     }
     if (scan.step === "photo") {
@@ -83,7 +79,7 @@ export function PairingScanner({
     }
     // The server counts from issue. Bound the lifetime of an unconfirmed scan too.
     const timer = window.setTimeout(() => {
-      fail("This code has expired. Get a new code from Pair another device.");
+      fail("pairing.scan.expired");
     }, 5 * 60_000);
     return () => {
       window.clearTimeout(timer);
@@ -99,7 +95,7 @@ export function PairingScanner({
       }}
     >
       <div className="flex flex-col gap-3">
-        <Problem id={errorId}>{problem}</Problem>
+        <Problem id={errorId}>{problem && t(problem)}</Problem>
         <div className="flex flex-wrap gap-2">
           <DialogTrigger asChild>
             <Button
@@ -108,7 +104,7 @@ export function PairingScanner({
               aria-describedby={problem ? errorId : undefined}
             >
               <ScanQrCode aria-hidden="true" className="size-4" />
-              Scan QR code
+              {t("pairing.scan")}
             </Button>
           </DialogTrigger>
           {children}
@@ -121,7 +117,7 @@ export function PairingScanner({
               type="file"
               accept="image/*"
               capture="environment"
-              aria-label="QR code photo"
+              aria-label={t("pairing.scan.photo")}
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 event.target.value = "";
@@ -130,7 +126,7 @@ export function PairingScanner({
             />
             <Button variant="outline" onClick={() => picker.current?.click()}>
               <Camera aria-hidden="true" className="size-4" />
-              Use a photo
+              {t("pairing.scan.usePhoto")}
             </Button>
           </>
         ) : null}
@@ -142,13 +138,15 @@ export function PairingScanner({
         >
           <DialogHeader>
             <DialogTitle>
-              {scan.step === "confirm" ? "Pair this device?" : "Scan QR code"}
+              {scan.step === "confirm"
+                ? t("pairing.scan.confirm")
+                : t("pairing.scan")}
             </DialogTitle>
             {scan.step === "camera" ? null : (
               <DialogDescription role="status" className="wrap-anywhere">
                 {scan.step === "confirm"
                   ? window.location.origin
-                  : "Reading photo…"}
+                  : t("pairing.scan.reading")}
               </DialogDescription>
             )}
           </DialogHeader>
@@ -157,7 +155,7 @@ export function PairingScanner({
               ref={setVideo}
               muted
               playsInline
-              aria-label="Camera preview"
+              aria-label={t("pairing.scan.camera")}
               className="
                 aspect-square w-full rounded-xl bg-surface-sunken object-cover
               "
@@ -165,7 +163,7 @@ export function PairingScanner({
           ) : null}
           <DialogFooter>
             <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
+              <Button variant="outline">{t("pairing.cancel")}</Button>
             </DialogClose>
             {scan.step === "confirm" ? (
               <Button
@@ -174,7 +172,7 @@ export function PairingScanner({
                   onPair(scan.link);
                 }}
               >
-                Pair device
+                {t("pairing.pair")}
               </Button>
             ) : null}
           </DialogFooter>

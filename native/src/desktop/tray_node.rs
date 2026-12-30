@@ -5,6 +5,7 @@ use tauri::{AppHandle, Manager as _};
 use tokio::sync::watch;
 
 use super::{CANCELLED, Desktop, menu, refresh_menu, session, show, show_node, start_question};
+use crate::language::text;
 use crate::shell::Session;
 
 pub(super) fn start(app: &AppHandle) {
@@ -93,11 +94,16 @@ pub(super) fn stop(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         if save.await.is_err() {
             rfd::AsyncMessageDialog::new()
-                .set_title("Croffle couldn’t save Stop node")
-                .set_description(
+                .set_title(text(
+                    "Croffle couldn’t save Stop node",
+                    "노드 중지를 저장하지 못했어요",
+                ))
+                .set_description(text(
                     "The node stopped, but it may start again when Croffle opens, \
-                                  including at Windows login. Check Windows Credential Manager.",
-                )
+                     including at Windows login. Check Windows Credential Manager.",
+                    "노드는 중지됐지만, Windows에 로그인할 때를 포함해 Croffle이 열리면 다시 \
+                     시작될 수 있어요. Windows 자격 증명 관리자를 확인해 주세요.",
+                ))
                 .set_level(rfd::MessageLevel::Warning)
                 .show()
                 .await;

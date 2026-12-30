@@ -6,7 +6,7 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use super::{content, extras};
+use super::{Language, content, extras};
 use crate::Fault;
 use crate::api::{device, read_json, respond};
 use crate::http::{self, AppState};
@@ -14,6 +14,8 @@ use crate::http::{self, AppState};
 #[derive(Serialize, sqlx::FromRow)]
 struct Binding {
     binding: String,
+    #[serde(skip)]
+    language: Language,
 }
 
 #[derive(Deserialize)]
@@ -24,11 +26,13 @@ enum Preview {
 }
 
 async fn load(pool: &PgPool, device: i64) -> Result<Binding, Fault> {
-    sqlx::query_as("SELECT notification_binding AS binding FROM croffle.devices WHERE id = $1")
-        .bind(device)
-        .fetch_optional(pool)
-        .await?
-        .ok_or(Fault::Unauthorized)
+    sqlx::query_as(
+        "SELECT notification_binding AS binding, language FROM croffle.devices WHERE id = $1",
+    )
+    .bind(device)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Fault::Unauthorized)
 }
 
 /// `GET /api/notifications/binding`.
@@ -55,7 +59,7 @@ pub(crate) async fn preview(State(state): State<AppState>, request: Request) -> 
         Err(response) => return response,
     };
     let result = async {
-        let Binding { binding } = load(&state.pool, device).await?;
+        let Binding { binding, language } = load(&state.pool, device).await?;
         match preview {
             Preview::Cursor(cursor) => {
                 if cursor.starts_with('0') || !cursor.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -65,7 +69,7 @@ pub(crate) async fn preview(State(state): State<AppState>, request: Request) -> 
                 let source = content::source(&state.pool, cursor, true, device)
                     .await?
                     .ok_or(Fault::Invalid)?;
-                source.alert(&state.pool, binding).await
+                source.alert(&state.pool, binding, language).await
             }
             Preview::Item(id) => {
                 // A Mac with push gets these from the gateway even while
@@ -79,7 +83,7 @@ pub(crate) async fn preview(State(state): State<AppState>, request: Request) -> 
                 {
                     return Err(Fault::Invalid);
                 }
-                Ok(extras::alert(binding))
+                Ok(extras::alert(binding, language))
             }
         }
     };

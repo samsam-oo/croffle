@@ -7,18 +7,18 @@ use serde::Serialize;
 use sqlx::PgPool;
 
 use crate::ai::tools::asking::schema::{self, Quick};
+use crate::chat::tree;
 use crate::{Fault, guard};
 
 pub(super) mod reply;
 pub(super) mod text;
 
+use super::language::Language;
 use super::policy::{self, Category, Topic};
 
-/// An approval's action is only shown in the app, where it is decided.
-const APPROVAL: &str = "Open the chat to review this request.";
-const CHANNEL_APPROVAL: &str = "Open Croffle to review this request.";
-/// Its words may tell of a conversation that the app does not show.
-const CHANNEL_QUESTION: &str = "Open Croffle to answer this question.";
+/// The title of a bot's main chat until someone renames it. The app shows
+/// the bot's name alone for it (`web/src/features/labels.ts`).
+const MAIN_CHAT: &str = "General";
 
 #[derive(Serialize)]
 pub(super) struct Alert {
@@ -48,33 +48,37 @@ pub(super) struct Question {
     pub(super) mode: Quick,
 }
 
-/// The eligible event at `$1`, never a copy. Skip display text for keyless Apple push
-/// (`$2` false). As in `DUE`, match the start, trigger and any
+/// The eligible event at `$3`, never a copy. Skip display text for keyless Apple push
+/// (`$4` false); `$1` and `$2` are for the title a direct chat displays, as
+/// in the Inbox. As in `DUE`, match the start, trigger and any
 /// gallery by turn, not by adjacency: group members can answer in parallel.
 /// The first question is always visible (conditions can only refer to an
 /// earlier one). The prompt only decides whether a quick answer is possible;
 /// one over 8 KiB holds more than such a question and stays in the database.
 /// Never return the card's answers, an approval's action, or anything that
 /// tells which channel session it is of, a question's words included.
-const SOURCE: &str = "\
-    SELECT e.cursor, CASE WHEN s.channel_only THEN 0 ELSE s.id END AS session_id, \
+const SOURCE: &str = concat!(
+    "SELECT e.cursor, CASE WHEN s.channel_only THEN 0 ELSE s.id END AS session_id, \
            e.bot_id, t.cursor AS turn, b.name AS bot, \
-           CASE WHEN $2 AND NOT s.channel_only AND cardinality(s.members) > 0 \
-               THEN s.title END AS room, \
+           cardinality(s.members) = 0 AS direct, \
+           CASE WHEN $4 AND NOT s.channel_only THEN \
+               CASE WHEN cardinality(s.members) > 0 THEN s.title ELSE ",
+    tree::displayed_title!(),
+    " END END AS room, \
            coalesce(c.kind IN ('scheduled', 'check_back', 'reminder'), false) AS scheduled, \
            e.kind, e.created_at_ms, \
-           CASE WHEN $2 AND q.request_id IS NOT NULL AND NOT s.channel_only THEN \
+           CASE WHEN $4 AND q.request_id IS NOT NULL AND NOT s.channel_only THEN \
                coalesce(q.prompt::json #>> '{questions,0,title}', q.title) END AS question, \
-           CASE WHEN $2 THEN q.title END AS card, \
-           CASE WHEN $2 THEN q.request_id END AS request_id, \
-           CASE WHEN $2 AND octet_length(q.prompt) <= 8192 THEN q.prompt END AS prompt, \
-           CASE WHEN $2 THEN i.text END AS caption \
+           CASE WHEN $4 THEN q.title END AS card, \
+           CASE WHEN $4 THEN q.request_id END AS request_id, \
+           CASE WHEN $4 AND octet_length(q.prompt) <= 8192 THEN q.prompt END AS prompt, \
+           CASE WHEN $4 THEN i.text END AS caption \
     FROM croffle.events e \
     JOIN croffle.sessions s ON s.id = e.session_id \
     LEFT JOIN croffle.approvals a \
         ON e.kind = 'approval_requested' AND a.id = e.approval_id \
         AND a.session_id = e.session_id AND a.state = 'pending' \
-    LEFT JOIN croffle.bots b ON $2 AND b.id = e.bot_id \
+    LEFT JOIN croffle.bots b ON $4 AND b.id = e.bot_id \
     LEFT JOIN LATERAL ( \
         SELECT t.cursor, t.text FROM croffle.events t \
         WHERE t.session_id = e.session_id AND t.bot_id = e.bot_id \
@@ -94,7 +98,7 @@ const SOURCE: &str = "\
             AND i.cursor > t.cursor AND i.cursor < e.cursor AND i.kind = 'assistant_images' \
         ORDER BY i.cursor DESC LIMIT 1 \
     ) i ON true \
-    WHERE e.cursor = $1 AND e.origin = 0 AND CASE e.kind \
+    WHERE e.cursor = $3 AND e.origin = 0 AND CASE e.kind \
         WHEN 'approval_requested' THEN e.bot_id > 0 AND a.id IS NOT NULL \
             AND (a.ai_turn IS NULL OR (a.ai_turn = s.ai_turn OR a.ai_turn = ANY (s.parallel_turns)) \
                 AND NOT s.cancel_requested AND s.lease_expires > now()) \
@@ -103,7 +107,8 @@ const SOURCE: &str = "\
             AND (c.kind IS NULL OR c.kind NOT IN ('assignment', 'channel', 'bot_message', 'notice') \
                 AND NOT (c.kind = 'report' AND croffle.nested_report(t.cursor))) \
             AND (e.text ~ '\\S' OR i.text IS NOT NULL) \
-        ELSE false END";
+        ELSE false END"
+);
 
 /// What an alert is about.
 #[derive(Clone, Copy)]
@@ -121,6 +126,9 @@ pub(super) struct Source {
     bot_id: i64,
     turn: Option<i64>,
     bot: Option<String>,
+    /// With one bot, not a group.
+    direct: bool,
+    /// The chat's title, never that of a channel's session.
     room: Option<String>,
     scheduled: bool,
     /// Of the event, as is the time.
@@ -140,6 +148,8 @@ pub(super) async fn source(
     device: i64,
 ) -> Result<Option<Source>, Fault> {
     let Some(source) = sqlx::query_as::<_, Source>(SOURCE)
+        .bind(tree::NEW_CHAT)
+        .bind(tree::MAX_TITLE_CHARS as i32)
         .bind(cursor)
         .bind(with_text)
         .fetch_optional(pool)
@@ -188,25 +198,45 @@ impl Source {
         Some((body, schema::quick(self.prompt.as_deref()?)?))
     }
 
-    pub(super) async fn alert(self, pool: &PgPool, binding: String) -> Result<Alert, Fault> {
+    /// The chat's title as the app shows it before the bot: none for a
+    /// direct chat without one of its own.
+    fn chat(&self, unnamed: &'static str) -> Option<&str> {
+        let title = self.room.as_deref()?;
+        if self.direct {
+            text::named(title).filter(|title| *title != MAIN_CHAT)
+        } else if title == tree::NEW_CHAT {
+            Some(unnamed)
+        } else {
+            Some(title)
+        }
+    }
+
+    pub(super) async fn alert(
+        self,
+        pool: &PgPool,
+        binding: String,
+        language: Language,
+    ) -> Result<Alert, Fault> {
+        let texts = language.texts();
         let subject = self.subject();
         let label = match subject {
-            Subject::Reply => "Reply finished",
-            Subject::Question => "Answer needed",
-            Subject::Approval => "Approval needed",
+            Subject::Reply => texts.reply_finished,
+            Subject::Question => texts.answer_needed,
+            Subject::Approval => texts.approval_needed,
         };
         let scheduled = self.scheduled && matches!(subject, Subject::Reply);
         let title = text::title(
             self.bot.as_deref().unwrap_or_default(),
-            self.room.as_deref(),
+            self.chat(texts.new_chat),
             match subject {
-                Subject::Reply => scheduled.then_some("Scheduled"),
+                Subject::Reply => scheduled.then_some(texts.scheduled),
                 _ => Some(label),
             },
         );
         let (body, mode) = match subject {
-            Subject::Reply => (reply::body(pool, &self).await?, None),
-            Subject::Question if self.session_id == 0 => (CHANNEL_QUESTION.to_owned(), None),
+            Subject::Reply => (reply::body(pool, &self, language).await?, None),
+            // Its words may tell of a conversation that the app does not show.
+            Subject::Question if self.session_id == 0 => (texts.answer_in_app.to_owned(), None),
             Subject::Question => match self.quick() {
                 Some((body, mode)) => (body, Some(mode)),
                 None => (
@@ -214,8 +244,9 @@ impl Source {
                     None,
                 ),
             },
-            Subject::Approval if self.session_id == 0 => (CHANNEL_APPROVAL.to_owned(), None),
-            Subject::Approval => (APPROVAL.to_owned(), None),
+            // The action is only shown in the app, where it is decided.
+            Subject::Approval if self.session_id == 0 => (texts.review_in_app.to_owned(), None),
+            Subject::Approval => (texts.review_in_chat.to_owned(), None),
         };
         // Stripping markup or hidden characters can join guarded fragments
         // into a credential. Keep the click target with safe, generic text,

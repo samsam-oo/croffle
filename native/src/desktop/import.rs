@@ -6,6 +6,7 @@ use tauri::{AppHandle, Manager, State};
 
 use super::question::{Detail, Question};
 use super::{Desktop, bot_files};
+use crate::language::text;
 use crate::{EngineCaller, FORBIDDEN, INVALID, MAIN, UNAVAILABLE};
 
 pub(crate) const PERMISSIONS: [&str; 3] = [
@@ -115,28 +116,43 @@ pub(crate) async fn load_local_bot(
 
 fn question(origin: &str, bot: String, history: bool) -> Question {
     let scope = if history {
-        "Include chat history, which can expose private messages, tool results and \
-         the entire Hermes chat database when present."
+        text(
+            "Include chat history, which can expose private messages, tool results and \
+             the entire Hermes chat database when present.",
+            "채팅 기록도 포함돼요. 비공개 메시지와 도구 결과, 그리고 Hermes 채팅 데이터베이스가 \
+             있으면 그 전체가 드러날 수 있어요.",
+        )
     } else {
-        "Chat history files are not included."
+        text(
+            "Chat history files are not included.",
+            "채팅 기록 파일은 포함되지 않아요.",
+        )
     };
     Question {
-        title: "Load this bot from your computer?",
-        accept: Some("Load bot"),
+        title: text(
+            "Load this bot from your computer?",
+            "내 컴퓨터에서 이 봇을 불러올까요?",
+        ),
+        accept: Some(text("Load bot", "봇 불러오기")),
         details: vec![
             Detail::server(origin),
             Detail {
-                label: "Bot",
+                label: text("Bot", "봇"),
                 value: bot,
             },
         ],
         paragraphs: vec![
-            "This server’s page will get the bot’s files, including instructions, memories \
-             and skills. They may contain secrets. The page can send them to the server \
-             before you review them."
-                .into(),
+            text(
+                "This server’s page will get the bot’s files, including instructions, memories \
+                 and skills. They may contain secrets. The page can send them to the server \
+                 before you review them.",
+                "이 서버의 페이지가 지침, 기억, 스킬을 포함한 봇의 파일을 받아요. 파일에 비밀 \
+                 정보가 들어 있을 수 있어요. 내용을 검토하기 전에 페이지가 파일을 서버로 보낼 \
+                 수도 있어요.",
+            )
+            .into(),
             scope.into(),
-            "This allows one load only.".into(),
+            text("This allows one load only.", "한 번만 불러오도록 허용해요.").into(),
         ],
     }
 }

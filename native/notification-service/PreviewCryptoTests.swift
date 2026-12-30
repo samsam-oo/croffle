@@ -281,10 +281,22 @@ private enum PreviewCryptoTests {
     try check(
       "answer_needed", ["session_id": "inbox", "title": "Inbox"],
       title: "Inbox", subtitle: "", category: "")
-    // The engine's text when the real one looks like a credential.
+    // The engine's language, whatever the system's is.
     try check(
-      "answer_needed", ["title": "Croffle", "body": "Answer needed"],
-      title: "Croffle", subtitle: "", category: "croffle.open")
+      "reply_finished", ["title": "여행 · Ada · 예약", "scheduled": true],
+      title: "예약", subtitle: "여행 · Ada", category: "croffle.reply")
+    try check(
+      "answer_needed", ["title": "여행 · Ada · 답변 필요", "question": question("text")],
+      title: "답변 필요", subtitle: "여행 · Ada", category: "croffle.answer")
+    try check(
+      "answer_needed", ["title": "Ada · 승인 필요", "approval": true],
+      title: "승인 필요", subtitle: "Ada", category: "croffle.review")
+    // The engine's text when the real one looks like a credential.
+    for label in ["Answer needed", "답변 필요"] {
+      try check(
+        "answer_needed", ["title": "Croffle", "body": label],
+        title: "Croffle", subtitle: "", category: "croffle.open")
+    }
   }
 
   private static func rejectInvalidQuestions() throws {

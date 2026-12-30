@@ -1,6 +1,7 @@
 //! What the menu of the icon says and offers.
 
 use super::icon::Badge;
+use crate::language::text;
 
 /// What the user can choose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,17 +71,17 @@ pub(super) enum Item {
 /// state of the node, or `unsupported`, like everything here.
 pub(super) fn status(state: &str) -> &'static str {
     match state {
-        "stopped" => "Node: Stopped",
-        "connecting" => "Node: Connecting…",
-        "ready" => "Node: Running",
-        "busy" => "Node: Running, in use",
-        "waiting" => "Node: Waiting for approval",
-        "denied" => "Node: No shared access",
-        "error" => "Node: Needs attention",
-        "removed" => "Node: Removed",
-        "orphan" => "Node: Setup not finished",
-        "unsupported" => "Node: Needs macOS 14 or later",
-        _ => "Node: Off",
+        "stopped" => text("Node: Stopped", "노드: 중지됨"),
+        "connecting" => text("Node: Connecting…", "노드: 연결 중…"),
+        "ready" => text("Node: Running", "노드: 실행 중"),
+        "busy" => text("Node: Running, in use", "노드: 실행 중, 사용 중"),
+        "waiting" => text("Node: Waiting for approval", "노드: 승인 대기 중"),
+        "denied" => text("Node: No shared access", "노드: 공유한 권한 없음"),
+        "error" => text("Node: Needs attention", "노드: 확인 필요"),
+        "removed" => text("Node: Removed", "노드: 삭제됨"),
+        "orphan" => text("Node: Setup not finished", "노드: 설정이 끝나지 않음"),
+        "unsupported" => text("Node: Needs macOS 14 or later", "노드: macOS 14 이상 필요"),
+        _ => text("Node: Off", "노드: 꺼짐"),
     }
 }
 
@@ -104,10 +105,19 @@ pub(super) fn update(step: Option<crate::desktop_update::Step>) -> Option<Item> 
     use crate::desktop_update::Step;
 
     match step? {
-        Step::Idle => Some(Item::Action(Action::Update, "Check for Updates…")),
-        Step::Checking => Some(Item::Text("Checking for Updates…")),
-        Step::Downloading => Some(Item::Text("Downloading Update…")),
-        Step::Installing => Some(Item::Text("Installing Update…")),
+        Step::Idle => Some(Item::Action(
+            Action::Update,
+            text("Check for Updates…", "업데이트 확인…"),
+        )),
+        Step::Checking => Some(Item::Text(text(
+            "Checking for Updates…",
+            "업데이트 확인 중…",
+        ))),
+        Step::Downloading => Some(Item::Text(text(
+            "Downloading Update…",
+            "업데이트 다운로드 중…",
+        ))),
+        Step::Installing => Some(Item::Text(text("Installing Update…", "업데이트 설치 중…"))),
         Step::Leaving => None,
     }
 }
@@ -121,14 +131,14 @@ pub(super) struct Shortcuts {
 #[cfg(any(windows, test))]
 pub(super) fn control(state: &str, starting: bool) -> Item {
     if starting || running(state) {
-        return Item::Action(Action::Stop, "Stop node");
+        return Item::Action(Action::Stop, text("Stop node", "노드 중지"));
     }
-    let text = match state {
-        "stopped" | "error" => "Start node…",
-        "orphan" => "Review node…",
-        _ => "Set up node…",
+    let label = match state {
+        "stopped" | "error" => text("Start node…", "노드 시작…"),
+        "orphan" => text("Review node…", "노드 확인…"),
+        _ => text("Set up node…", "노드 설정…"),
     };
-    Item::Action(Action::Start, text)
+    Item::Action(Action::Start, label)
 }
 
 pub(super) fn items(
@@ -144,12 +154,12 @@ pub(super) fn items(
         Item::Action(Action::Node, node)
     };
     let quit = if running(state) {
-        "Quit Croffle and stop node"
+        text("Quit Croffle and stop node", "노드를 중지하고 Croffle 종료")
     } else {
-        "Quit Croffle"
+        text("Quit Croffle", "Croffle 종료")
     };
     [
-        Item::Action(Action::Open, "Open Croffle"),
+        Item::Action(Action::Open, text("Open Croffle", "Croffle 열기")),
         Item::Separator,
         node,
     ]

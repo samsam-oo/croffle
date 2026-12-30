@@ -3,6 +3,13 @@ import Foundation
 import Security
 import UserNotifications
 
+/// The app's own words, in the language of the system for this app. The
+/// notification extension has only this file, and no choice from the page.
+func localized(_ english: String, _ korean: String) -> String {
+  let language = Locale.preferredLanguages.first ?? ""
+  return language == "ko" || language.hasPrefix("ko-") ? korean : english
+}
+
 struct PreviewAlert: Decodable {
   /// In place of a chat: the approvals and questions that linked channels
   /// wait for.
@@ -64,7 +71,7 @@ struct PreviewAlert: Decodable {
   func show(in content: UNMutableNotificationContent) {
     if sessionID == Self.inbox {
       content.title = title ?? "Croffle"
-      content.body = body ?? "Review your Inbox."
+      content.body = body ?? localized("Review your Inbox.", "받은 알림을 확인해 주세요.")
       content.subtitle = ""
       content.categoryIdentifier = ""
       return
@@ -73,19 +80,21 @@ struct PreviewAlert: Decodable {
     content.title = title
     content.body = body
     #if os(macOS)
-      let label: String?
+      let label: (String, String)?
       if kind == "answer_needed" {
-        label = approval == true ? "Approval needed" : "Answer needed"
+        label = approval == true ? ("Approval needed", "승인 필요") : ("Answer needed", "답변 필요")
       } else {
-        label = scheduled == true ? "Scheduled" : nil
+        label = scheduled == true ? ("Scheduled", "예약") : nil
       }
       content.subtitle = ""
       // The engine's fallback for unsafe text has the label as its body.
-      if let label, body != label {
-        let suffix = " · " + label
-        content.title = label
+      if let (english, korean) = label, body != english, body != korean {
+        // Written in the language chosen in the app, maybe not the system's.
+        let separator = " · "
+        let sent = [english, korean].first { title.hasSuffix(separator + $0) }
+        content.title = sent ?? localized(english, korean)
         content.subtitle =
-          title.hasSuffix(suffix) ? String(title.dropLast(suffix.count)) : title
+          sent.map { String(title.dropLast(separator.count + $0.count)) } ?? title
       }
       content.categoryIdentifier = category.rawValue
     #endif
@@ -138,7 +147,7 @@ enum NotificationCategory: String, CaseIterable, Sendable {
 
   #if os(macOS)
     /// Also covers alerts the extension shows while the app is closed: the
-    /// system remembers the categories of the last launch.
+    /// system remembers the categories of the last launch, and its language.
     static func register() {
       let categories = allCases.map {
         UNNotificationCategory(
@@ -149,13 +158,28 @@ enum NotificationCategory: String, CaseIterable, Sendable {
 
     var actions: [UNNotificationAction] {
       switch self {
-      case .reply: return [Self.input(.reply, title: "Reply", placeholder: "Message")]
-      case .answer: return [Self.input(.answer, title: "Answer", placeholder: "Your answer")]
-      case .decide: return [Self.button(.yes, title: "Yes"), Self.button(.no, title: "No")]
+      case .reply:
+        return [
+          Self.input(
+            .reply, title: localized("Reply", "답장"), placeholder: localized("Message", "메시지"))
+        ]
+      case .answer:
+        return [
+          Self.input(
+            .answer, title: localized("Answer", "답변"),
+            placeholder: localized("Your answer", "내 답변"))
+        ]
+      case .decide:
+        return [
+          Self.button(.yes, title: localized("Yes", "예")),
+          Self.button(.no, title: localized("No", "아니요")),
+        ]
       case .open:
-        return [Self.button(.open, title: "Open Chat", options: [.foreground])]
+        return [
+          Self.button(.open, title: localized("Open Chat", "채팅 열기"), options: [.foreground])
+        ]
       case .review:
-        return [Self.button(.open, title: "Review", options: [.foreground])]
+        return [Self.button(.open, title: localized("Review", "확인"), options: [.foreground])]
       }
     }
 
@@ -164,7 +188,7 @@ enum NotificationCategory: String, CaseIterable, Sendable {
     ) -> UNNotificationAction {
       UNTextInputNotificationAction(
         identifier: action.rawValue, title: title, options: [.authenticationRequired],
-        textInputButtonTitle: "Send", textInputPlaceholder: placeholder)
+        textInputButtonTitle: localized("Send", "보내기"), textInputPlaceholder: placeholder)
     }
 
     private static func button(

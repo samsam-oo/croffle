@@ -1,4 +1,5 @@
 /** Paired-device access to one bot. The device key selects the workspace. */
+import type { PlainKey } from "../../i18n";
 import {
   RequestError,
   flag,
@@ -515,19 +516,19 @@ export async function listSources(
 }
 
 /** Never present arbitrary server text or request content in the UI. */
-export function profileProblem(error: unknown): string {
+export function profileProblem(error: unknown): PlainKey {
   switch (error instanceof RequestError ? error.status : 0) {
     case 409:
-      return "This changed since you opened it. Reload before trying again.";
+      return "profile.problem.changed";
     case 401:
     case 403:
-      return "This device no longer has access. Check your connection to the engine.";
+      return "profile.problem.access";
     case 400:
     case 404:
-      return "The engine refused this request. Check your changes or reload the profile.";
+      return "profile.problem.refused";
     case 429:
-      return "Too many requests. Wait a moment and try again.";
+      return "profile.problem.limited";
     default:
-      return "Could not confirm the request. Reload the profile and try again.";
+      return "profile.problem.unconfirmed";
   }
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { t } from "../../i18n";
 import { useServerSetup } from "../../server";
 import { Button } from "../../ui";
 import type { LinkNeed, LinkRetry } from "../connection";
@@ -31,10 +32,10 @@ function Progress({ label }: { readonly label: string }) {
 export function OpeningLink() {
   return (
     <>
-      <Progress label="Opening link" />
+      <Progress label={t("pairing.opening.label")} />
       <div className="m-auto flex flex-col gap-2">
         <p role="status" className="text-base font-medium">
-          Opening link…
+          {t("pairing.opening")}
         </p>
         <p className="text-sm wrap-anywhere text-muted-foreground">
           {window.location.origin}
@@ -62,7 +63,7 @@ export function RetryLink({ attempt }: { readonly attempt: LinkRetry }) {
           <>
             <div className="flex flex-col gap-2">
               <h1 className="text-2xl font-semibold tracking-tight">
-                Couldn’t open your link
+                {t("pairing.openFailed")}
               </h1>
               <p className="text-sm wrap-anywhere text-muted-foreground">
                 {window.location.origin}
@@ -73,10 +74,10 @@ export function RetryLink({ attempt }: { readonly attempt: LinkRetry }) {
         )}
         <div className="flex flex-wrap gap-3">
           <Button autoFocus className="flex-1" disabled={busy} onClick={retry}>
-            Try again
+            {t("common.tryAgain")}
           </Button>
           <Button variant="outline" disabled={busy} onClick={cancel}>
-            Cancel
+            {t("pairing.cancel")}
           </Button>
         </div>
       </div>
@@ -137,7 +138,7 @@ export function LinkEntry({
           <CroffleMark />
           <div className="flex flex-col gap-2">
             <h1 className="text-2xl font-semibold tracking-tight">
-              This device is not paired
+              {t("pairing.notPaired")}
             </h1>
             <p className="text-sm wrap-break-word text-muted-foreground">
               {window.location.origin}
@@ -151,13 +152,13 @@ export function LinkEntry({
               enterLink(reason);
             }}
           >
-            Enter pairing link
+            {t("pairing.enterLink")}
           </Button>
         </div>
       ) : pairing ? (
         <OpeningLink />
       ) : (
-        <Progress label="Opening server setup" />
+        <Progress label={t("pairing.openingSetup")} />
       )}
     </main>
   );

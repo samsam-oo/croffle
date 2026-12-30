@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { Button } from "../../ui";
 import type { Engine } from "../connection";
 import { CroffleMark } from "../shell/CroffleMark";
@@ -24,12 +25,14 @@ export function SessionEnded({
         <CroffleMark />
         <div className="flex flex-col gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">
-            {suspended ? "Account suspended" : "Pairing changed"}
+            {suspended
+              ? t("pairing.ended.suspended")
+              : t("pairing.ended.replaced")}
           </h1>
           <p className="text-base text-muted-foreground">
             {suspended
-              ? "Contact an administrator to restore access, then reload."
-              : "Reload to use the current pairing or pair again."}
+              ? t("pairing.ended.suspended.hint")
+              : t("pairing.ended.replaced.hint")}
           </p>
         </div>
         {engine.error === null ? null : (
@@ -38,15 +41,18 @@ export function SessionEnded({
           </p>
         )}
         {suspended && offer.needsConsent ? (
-          <section aria-label="Pairing link" className="flex flex-col gap-3">
+          <section
+            aria-label={t("pairing.ended.link")}
+            className="flex flex-col gap-3"
+          >
             <p className="text-sm text-muted-foreground">
-              Pair again with the link you opened?
+              {t("pairing.ended.question")}
             </p>
             <div className="flex gap-2">
               <Button variant="secondary" onClick={offer.dismiss}>
-                Ignore
+                {t("pairing.ended.ignore")}
               </Button>
-              <Button onClick={offer.accept}>Pair again</Button>
+              <Button onClick={offer.accept}>{t("pairing.ended.again")}</Button>
             </div>
           </section>
         ) : (
@@ -56,7 +62,7 @@ export function SessionEnded({
                 window.location.reload();
               }}
             >
-              Reload
+              {t("pairing.ended.reload")}
             </Button>
             {suspended ? (
               <DisconnectDialog node={null} onDisconnect={engine.disconnect} />

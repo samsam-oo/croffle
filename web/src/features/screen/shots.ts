@@ -7,6 +7,7 @@
  */
 import { useEffect, useState } from "react";
 
+import { t } from "../../i18n";
 import { picture } from "../browser/session";
 import { type Engine, PROTOCOL, authenticateFrame } from "../connection";
 import { isReady } from "./screen";
@@ -28,7 +29,7 @@ export const STEADY_MS = 30_000;
 /** Bytes before the picture: its cursor and its source. */
 const HEADER = 9;
 /** What a picture shows, by its source byte. */
-const TITLES = ["Computer", "Browser"] as const;
+const TITLES = ["screen.computer", "screen.browser"] as const;
 
 const NONE: readonly Shot[] = [];
 
@@ -36,16 +37,18 @@ const NONE: readonly Shot[] = [];
 export interface Shot {
   /** The `ai_tool` or `approval_requested` event of the action it is from. */
   readonly cursor: bigint;
-  /** "Computer" or "Browser". */
+  /** "Computer" or "Browser", in the language of the moment it is read. */
   readonly title: string;
   /** A `data:` URL; the app's policy allows no `blob:` picture. */
   readonly url: string;
 }
 
 /** The message `data` with its picture, or null when it is none. */
-function parse(
-  data: unknown,
-): (Omit<Shot, "url"> & { readonly image: Blob }) | null {
+function parse(data: unknown): {
+  readonly cursor: bigint;
+  readonly title: (typeof TITLES)[number];
+  readonly image: Blob;
+} | null {
   if (!(data instanceof ArrayBuffer) || data.byteLength < HEADER) {
     return null;
   }
@@ -130,7 +133,13 @@ function watch(
       const reader = new FileReader();
       reader.onload = () => {
         if (socket === current && typeof reader.result === "string") {
-          onShot({ cursor, title, url: reader.result });
+          onShot({
+            cursor,
+            get title() {
+              return t(title);
+            },
+            url: reader.result,
+          });
         }
       };
       reader.readAsDataURL(image);

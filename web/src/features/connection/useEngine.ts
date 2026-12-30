@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { Engine } from "./types";
 
+import { useLocale } from "../../i18n";
 import { EngineClient, MESSAGES, type Snapshot } from "./client";
 import { RequestError } from "./http";
 
@@ -84,7 +85,9 @@ export function useEngine(): Engine {
     return client.stop;
   }, [client]);
 
-  const { key } = snapshot;
+  // Another language makes it another text, and so another engine.
+  useLocale();
+  const { key, error } = snapshot;
   const actions = useMemo(() => {
     const { uploadImage, uploadFile, quotes, branches, ...base } = forPairing(
       client,
@@ -108,6 +111,7 @@ export function useEngine(): Engine {
       snapshot;
     return {
       ...rest,
+      error,
       ...actions.base,
       ...(tree === null ? {} : { tree }),
       ...(chatImages ? { uploadImage: actions.uploadImage } : {}),
@@ -115,7 +119,7 @@ export function useEngine(): Engine {
       ...(chatReplies ? { quotes: actions.quotes } : {}),
       branches: chatBranches ? actions.branches : null,
     };
-  }, [snapshot, actions]);
+  }, [snapshot, error, actions]);
 }
 
 const never = () => () => undefined;

@@ -123,6 +123,12 @@ html.dark .boot {
   display: none;
 }
 
+/* boot.ts names the language of the page. Without it both stay English. */
+html:not([lang="ko"]) .boot [lang="ko"],
+html[lang="ko"] .boot [lang="en"] {
+  display: none;
+}
+
 /*
  * Moves the macOS app's window until the app brings its own strip
  * (WindowDragStrip), at the same height.

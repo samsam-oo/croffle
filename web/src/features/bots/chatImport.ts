@@ -1,3 +1,4 @@
+import type { PlainKey } from "../../i18n";
 import {
   MAX_IMAGE_BYTES,
   MAX_IMAGES,
@@ -6,17 +7,17 @@ import {
 } from "../connection/protocol";
 import { MAX_TITLE_CHARS } from "../connection/tree";
 import type { ImportedChat, ImportedImage, ImportedMessage } from "./botImport";
+import type { ImportWarning } from "./importWarning";
 
 type Row = Record<string, unknown>;
-type Warn = (reason: string) => void;
+type Warn = (reason: PlainKey) => void;
 type Role = ImportedMessage["role"];
 
 const MAX_FILE = 10 * 1024 * 1024;
 const MAX_TEXT = 1024 * 1024;
 const MAX_RECORDS = 100_000;
-const SKIPPED = "Skipped hidden, system, tool or unsupported records.";
-const MEDIA =
-  "Skipped unsupported or invalid media. Only inline PNG and JPEG images are supported.";
+const SKIPPED = "bots.chat.skipped";
+const MEDIA = "bots.chat.media";
 const encoder = new TextEncoder();
 
 function row(value: unknown): value is Row {
@@ -151,9 +152,7 @@ export function readChatContent(
       bytes + size > MAX_IMAGES_BYTES ||
       images.length >= MAX_IMAGES
     ) {
-      warn(
-        "Skipped images over the limit of 6 per message, 4 MiB each and 8 MiB combined.",
-      );
+      warn("bots.chat.imageLimit");
       return;
     }
     images.push(image);
@@ -188,12 +187,12 @@ export function readChatContent(
       ) {
         addImage(block);
       } else {
-        warn("Skipped unsupported non-text blocks, tools or reasoning.");
+        warn("bots.chat.blocks");
       }
     }
     text = parts.join("\n");
   } else if (content !== undefined && content !== null) {
-    warn("Skipped invalid message content.");
+    warn("bots.chat.content");
   }
   if (base64Image !== undefined && base64Image !== null)
     addImage({ data: base64Image });
@@ -203,11 +202,11 @@ export function readChatContent(
     /\p{Cs}/u.test(text) ||
     (!images.length && !text.trim())
   ) {
-    warn("Skipped empty or invalid messages.");
+    warn("bots.chat.emptyMessages");
     return null;
   }
   if (tooLarge(text, MAX_TEXT)) {
-    warn("Skipped messages with more than 1 MiB of text.");
+    warn("bots.chat.longMessages");
     return null;
   }
   return images.length ? { text, images } : { text };
@@ -282,7 +281,7 @@ function readTime(message: Row, entry: Row, warn: Warn) {
   if (value === undefined || value === null) return 0;
   const time = timestamp(value, ms !== undefined && ms !== null);
   if (time !== null) return time;
-  warn("Skipped invalid dates.");
+  warn("bots.chat.dates");
   return message === entry ? 0 : (timestamp(entry["timestamp"], false) ?? 0);
 }
 
@@ -306,8 +305,7 @@ function readMessage(entry: Row, warn: Warn): ImportedMessage | null {
   )
     warn(SKIPPED);
   if (message["attachments"] || message["images"]) warn(MEDIA);
-  if (message["content_truncated"] === true)
-    warn("Some messages were already shortened in this export.");
+  if (message["content_truncated"] === true) warn("bots.chat.shortened");
   const content = readChatContent(
     message["content"] ?? message["text"],
     role,
@@ -338,12 +336,12 @@ interface Session {
 export function readChatImport(
   text: string,
   source: string,
-): { chats: ImportedChat[]; warnings: string[] } {
+): { chats: ImportedChat[]; warnings: ImportWarning[] } {
   if (tooLarge(text, MAX_FILE)) {
-    return { chats: [], warnings: [`${source}: skipped history over 10 MiB.`] };
+    return { chats: [], warnings: [{ source, key: "bots.chat.tooLarge" }] };
   }
-  const warnings = new Set<string>();
-  function warn(reason: string) {
+  const warnings = new Set<PlainKey>();
+  function warn(reason: PlainKey) {
     warnings.add(reason);
   }
   const sessions: Session[] = [];
@@ -358,7 +356,7 @@ export function readChatImport(
   }
   function append(session: Session, entry: unknown) {
     if (!row(entry)) {
-      warn("Skipped invalid message records.");
+      warn("bots.chat.messageRecords");
       return;
     }
     if (entry["type"] === "session_info" && !hidden(entry)) {
@@ -371,7 +369,7 @@ export function readChatImport(
       const position = session.entries?.get(previous);
       if (position !== undefined) {
         (session.superseded ??= new Set<number>()).add(position);
-        warn("Skipped replaced message versions.");
+        warn("bots.chat.replaced");
       }
     }
     const message = readMessage(entry, warn);
@@ -415,7 +413,7 @@ export function readChatImport(
       }
       current = undefined;
     } else if (!info) {
-      warn("Skipped invalid history records.");
+      warn("bots.chat.historyRecords");
     } else if (info["type"] === "session") {
       current = start(info["title"] ?? info["name"]);
       const id = info["id"] ?? info["session_id"] ?? info["sessionId"];
@@ -434,7 +432,7 @@ export function readChatImport(
         byId.set(id, session);
         append(session, info);
       } else {
-        warn("Skipped records with invalid session IDs.");
+        warn("bots.chat.sessionIds");
       }
     }
   }
@@ -444,7 +442,7 @@ export function readChatImport(
       value = JSON.parse(input);
     } catch {
       records++;
-      warn("Skipped malformed JSON records.");
+      warn("bots.chat.json");
       return;
     }
     const entries =
@@ -469,24 +467,19 @@ export function readChatImport(
     }
   } else document(text.trim());
   if (records > MAX_RECORDS) {
-    return {
-      chats: [],
-      warnings: [
-        `${source}: skipped history over 100,000 records. Choose a smaller export.`,
-      ],
-    };
+    return { chats: [], warnings: [{ source, key: "bots.chat.recordLimit" }] };
   }
   const chats: ImportedChat[] = [];
   for (const { title, messages: all, superseded } of sessions) {
     const messages = superseded
       ? all.filter((_, index) => !superseded.has(index))
       : all;
-    if (!messages.length) warn("Skipped sessions with no readable messages.");
+    if (!messages.length) warn("bots.chat.emptySessions");
     else chats.push({ title: readChatTitle(title, messages), messages });
   }
-  if (!chats.length) warn("No supported chat messages found.");
+  if (!chats.length) warn("bots.chat.none");
   return {
     chats,
-    warnings: Array.from(warnings, (reason) => `${source}: ${reason}`),
+    warnings: Array.from(warnings, (key) => ({ source, key })),
   };
 }

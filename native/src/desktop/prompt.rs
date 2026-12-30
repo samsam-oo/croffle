@@ -15,7 +15,7 @@ use tokio::time::timeout;
 
 use super::question::Question;
 use super::{CANCELLED, Desktop, lock};
-use crate::{Caller, EngineCaller, FORBIDDEN, MAIN, UNAVAILABLE, granted_through};
+use crate::{Caller, EngineCaller, FORBIDDEN, MAIN, UNAVAILABLE, granted_through, language};
 
 const PAGE: &str = if cfg!(windows) {
     "http://tauri.localhost/node.html"
@@ -80,6 +80,8 @@ fn allowed<'a>(
 #[derive(Serialize)]
 pub(crate) struct Prompt {
     id: String,
+    /// Of the question, for the buttons that the page adds.
+    language: &'static str,
     #[serde(flatten)]
     question: Question,
 }
@@ -102,6 +104,7 @@ impl Pending {
         ready.send(()).map_err(|_| CANCELLED)?;
         Ok(Prompt {
             id: caller.0,
+            language: language::text("en", "ko"),
             question,
         })
     }

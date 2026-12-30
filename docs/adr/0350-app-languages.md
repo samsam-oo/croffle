@@ -39,9 +39,12 @@ collide, and a check that no language falls behind.
    app refuses unknown values, so the page does not send it there.
 6. **Dates and numbers** follow the language of the app, in the region of the
    browser if that has the same language (`en-GB`).
-7. **The other texts move later.** So far the frame of Settings and Appearance
-   are in both languages. Everything else stays English until it is moved;
-   `pnpm --dir web run i18n:untranslated` lists it.
+7. **Everything a person reads is in both languages**: the app, its start
+   screens, the engine's alerts and Inbox, and the native apps. A device reports
+   its language with `POST /api/inbox/alerts`; the engine keeps it on
+   `croffle.devices` (migration `0170`), English until then. Native texts follow
+   the system's language. `pnpm --dir web run i18n:untranslated` guesses at
+   English left in the code.
 
 ## Alternatives considered
 
@@ -50,16 +53,14 @@ collide, and a check that no language falls behind.
 - **A reload on change.** Not chosen: it could lose a draft or an open form.
 - **Showing the whole app anew under another React key.** Not chosen for the
   same reason.
-- **The engine keeps the language.** Not chosen: like the theme it belongs to
-  one device.
+- **One language for the account.** Not chosen: like the theme it belongs to
+  one device, and the engine only keeps what each device reported.
 
 ## Consequences
 
-- In Korean most of the app is still English for now, while `<html lang>`
-  already says Korean, so a screen reader may read English with a Korean voice.
-- Texts made by the engine (alerts on a phone, errors, bots' own words), the
-  loading and problem screens before the app starts, and the native menus and
-  setup pages stay English.
+- Text that is stored or that the AI reads stays as it was written: names,
+  bots' own words, instructions, and error details of other services.
+- Native menus can be in another language than the app, if one was chosen there.
 - On an iPhone, a Mac, Windows and Linux an older app forgets the choice when
   it ends, and then starts in the system's language. A new app build keeps it.
 - After going back to an older app version, that app cannot read settings saved

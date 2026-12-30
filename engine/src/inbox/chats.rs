@@ -9,7 +9,8 @@ use sqlx::postgres::PgRow;
 use super::{Item, Sender};
 use crate::chat::tree;
 use crate::http::AppState;
-use crate::{Fault, guard, notifications};
+use crate::notifications::{self, Language};
+use crate::{Fault, guard};
 
 /// Longest action offered for a decision in the Inbox. A longer one is
 /// reviewed in its chat, never cut.
@@ -139,7 +140,8 @@ const FAILURES: &str = concat!(
     ") ORDER BY f.created_at_ms DESC, f.cursor DESC"
 );
 
-pub(crate) async fn failures(state: &AppState) -> Result<Vec<Item>, Fault> {
+pub(crate) async fn failures(state: &AppState, language: Language) -> Result<Vec<Item>, Fault> {
+    let texts = language.texts();
     let mut rows = sqlx::query(FAILURES)
         .bind(tree::NEW_CHAT)
         .bind(tree::MAX_TITLE_CHARS as i32)
@@ -147,14 +149,15 @@ pub(crate) async fn failures(state: &AppState) -> Result<Vec<Item>, Fault> {
     let mut items = Vec::new();
     while let Some(row) = rows.try_next().await? {
         let body = match row.try_get("reason")? {
-            "unauthorized" => "The bot couldn’t reply. Check its AI account and model.",
-            "limited" => "The bot reached a limit. Try again later or shorten the request.",
-            "interrupted" => "The engine restarted before the reply finished.",
-            "runaway" => "The bot stopped after too many tool calls. Try a smaller task.",
-            "invalid" => "The reply couldn’t be shown. Check the request before retrying.",
-            _ => "The reply didn’t finish. Open the chat to review the task.",
+            "unauthorized" => texts.failed_unauthorized,
+            "limited" => texts.failed_limited,
+            "interrupted" => texts.failed_interrupted,
+            "runaway" => texts.failed_runaway,
+            "invalid" => texts.failed_invalid,
+            _ => texts.failed,
         };
-        items.push(item(&row, "failure", body.into(), row.try_get("pending")?)?);
+        let pending = row.try_get("pending")?;
+        items.push(item(&row, "failure", body.into(), pending, language)?);
     }
     Ok(items)
 }
@@ -208,7 +211,7 @@ const REPLIES: &str = concat!(
     ") ORDER BY r.cursor DESC, p.cursor"
 );
 
-async fn replies(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
+async fn replies(state: &AppState, language: Language, items: &mut Vec<Item>) -> Result<(), Fault> {
     let mut rows = sqlx::query(REPLIES)
         .bind(tree::NEW_CHAT)
         .bind(tree::MAX_TITLE_CHARS as i32)
@@ -219,7 +222,7 @@ async fn replies(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
         let kind = row.try_get("kind")?;
         let text: &str = row.try_get("fragment")?;
         let body = if kind == "reminder" {
-            notifications::body(text, "Reminder")
+            notifications::body(text, language.texts().reminder)
         } else {
             reply.event(kind, text);
             if kind == "assistant_images" {
@@ -228,7 +231,7 @@ async fn replies(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
             if kind != "assistant" {
                 continue;
             }
-            let body = reply.body(caption.take().as_deref());
+            let body = reply.body(caption.take().as_deref(), language);
             reply = notifications::Reply::default();
             body
         };
@@ -237,7 +240,7 @@ async fn replies(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
         } else {
             "reply"
         };
-        let mut entry = item(&row, kind, body, false)?;
+        let mut entry = item(&row, kind, body, false, language)?;
         entry.count = row.try_get("total")?;
         entry.unread = row.try_get("unread")?;
         entry.read = entry.unread == 0;
@@ -289,13 +292,18 @@ const REQUESTS: &str = concat!(
     running!("q.turn"),
     ")) \
     ) SELECT r.*, b.name AS bot, CASE WHEN s.channel_only THEN 0 ELSE s.id END AS session, \
-        CASE WHEN s.channel_only THEN 'Channel approvals' ELSE ",
+        CASE WHEN NOT s.channel_only THEN ",
     tree::displayed_title!(),
     " END AS title FROM cards r JOIN croffle.sessions s ON s.id = r.session_id \
         JOIN croffle.bots b ON b.id = r.bot_id"
 );
 
-async fn requests(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> {
+async fn requests(
+    state: &AppState,
+    language: Language,
+    items: &mut Vec<Item>,
+) -> Result<(), Fault> {
+    let texts = language.texts();
     let mut rows = sqlx::query(REQUESTS)
         .bind(tree::NEW_CHAT)
         .bind(tree::MAX_TITLE_CHARS as i32)
@@ -307,20 +315,20 @@ async fn requests(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> 
             "question" => (
                 "question",
                 match row.try_get::<Option<&str>, _>("question")? {
-                    Some(question) => notifications::body(question, "Question"),
-                    None => "Answer the question.".to_owned(),
+                    Some(question) => notifications::body(question, texts.question),
+                    None => texts.answer_question.to_owned(),
                 },
             ),
             _ => {
                 let body = match status {
-                    "approved" => "Request approved.",
-                    "denied" => "Request declined.",
-                    _ => "Review the approval request.",
+                    "approved" => texts.approved,
+                    "denied" => texts.denied,
+                    _ => texts.review_approval,
                 };
                 ("approval", body.to_owned())
             }
         };
-        let mut entry = item(&row, kind, body, status == "pending")?;
+        let mut entry = item(&row, kind, body, status == "pending", language)?;
         entry.target = Some(row.try_get("target")?);
         entry.action = row
             .try_get::<Option<String>, _>("action")?
@@ -330,16 +338,21 @@ async fn requests(state: &AppState, items: &mut Vec<Item>) -> Result<(), Fault> 
     Ok(())
 }
 
-fn item(row: &PgRow, kind: &'static str, body: String, pending: bool) -> Result<Item, Fault> {
+fn item(
+    row: &PgRow,
+    kind: &'static str,
+    body: String,
+    pending: bool,
+    language: Language,
+) -> Result<Item, Fault> {
+    let texts = language.texts();
     let cursor: i64 = row.try_get("cursor")?;
     let session: i64 = row.try_get("session")?;
     let bot: &str = row.try_get("bot")?;
-    let chat: &str = row.try_get("title")?;
-    // An unnamed chat may display its first message, even a typed action.
-    let chat = if chat.starts_with('/') || (chat.starts_with('@') && chat.contains(" /")) {
-        tree::NEW_CHAT
+    let chat = if session == 0 {
+        texts.channel_approvals
     } else {
-        chat
+        notifications::named(row.try_get("title")?).unwrap_or(texts.new_chat)
     };
     let title = notifications::title(bot, Some(chat), None);
     // Removing markup and invisible characters can reassemble a secret. One
@@ -365,7 +378,7 @@ fn item(row: &PgRow, kind: &'static str, body: String, pending: bool) -> Result<
     let body = if guard::check(&body).is_ok() {
         body
     } else {
-        "Open the chat to review.".into()
+        texts.withheld.into()
     };
     Ok(Item {
         id: format!("{kind}:{cursor}"),
@@ -387,10 +400,10 @@ fn item(row: &PgRow, kind: &'static str, body: String, pending: bool) -> Result<
     })
 }
 
-pub(crate) async fn items(state: &AppState) -> Result<Vec<Item>, Fault> {
-    let mut items = failures(state).await?;
-    requests(state, &mut items).await?;
-    replies(state, &mut items).await?;
+pub(crate) async fn items(state: &AppState, language: Language) -> Result<Vec<Item>, Fault> {
+    let mut items = failures(state, language).await?;
+    requests(state, language, &mut items).await?;
+    replies(state, language, &mut items).await?;
     items.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
     Ok(items)
 }

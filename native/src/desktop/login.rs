@@ -5,6 +5,8 @@
 #[cfg(windows)]
 use super::{Action, Desktop, Item, Question, lock, refresh_menu};
 #[cfg(windows)]
+use crate::language::text;
+#[cfg(windows)]
 use tauri::{AppHandle, Manager as _};
 
 /// A single quoted executable, without a shell, arguments or a server name.
@@ -85,9 +87,15 @@ mod registry {
 #[cfg(windows)]
 pub(super) fn item() -> Item {
     match registry::enabled() {
-        Ok(false) => Item::Action(Action::LoginOn, "Start at login…"),
-        Ok(true) => Item::Action(Action::LoginOff, "Turn off Start at login"),
-        Err(_) => Item::Text("Start at login unavailable"),
+        Ok(false) => Item::Action(Action::LoginOn, text("Start at login…", "로그인 시 시작…")),
+        Ok(true) => Item::Action(
+            Action::LoginOff,
+            text("Turn off Start at login", "로그인 시 시작 끄기"),
+        ),
+        Err(_) => Item::Text(text(
+            "Start at login unavailable",
+            "로그인 시 시작을 쓸 수 없음",
+        )),
     }
 }
 
@@ -110,18 +118,32 @@ pub(super) fn change(app: &AppHandle, enable: bool) {
             let desktop = app.state::<Desktop>();
             desktop.dismiss_notice();
             let question = Question {
-                title: "Start Croffle at Windows login?",
-                accept: Some("Start at login"),
+                title: text(
+                    "Start Croffle at Windows login?",
+                    "Windows 로그인 시 Croffle을 시작할까요?",
+                ),
+                accept: Some(text("Start at login", "로그인 시 시작")),
                 details: Vec::new(),
                 paragraphs: vec![
-                    "Croffle will open automatically when you sign in to this Windows account."
-                        .into(),
-                    "A linked node you left on can start again without asking. Bots and paired \
-                     devices may then use this computer with the access you allowed."
-                        .into(),
-                    "Choose “Stop node” to keep the node off. To stop opening Croffle at login, \
-                     choose “Turn off Start at login” in the tray."
-                        .into(),
+                    text(
+                        "Croffle will open automatically when you sign in to this Windows account.",
+                        "이 Windows 계정으로 로그인하면 Croffle이 자동으로 열려요.",
+                    )
+                    .into(),
+                    text(
+                        "A linked node you left on can start again without asking. Bots and paired \
+                         devices may then use this computer with the access you allowed.",
+                        "연결된 노드를 켜 두었다면 묻지 않고 다시 시작될 수 있어요. 그러면 내 연결된 \
+                         기기와 봇이 허용한 권한으로 이 컴퓨터를 쓸 수 있어요.",
+                    )
+                    .into(),
+                    text(
+                        "Choose “Stop node” to keep the node off. To stop opening Croffle at login, \
+                         choose “Turn off Start at login” in the tray.",
+                        "노드를 꺼 두려면 “노드 중지”를 선택해 주세요. 로그인할 때 Croffle이 열리지 \
+                         않게 하려면 알림 영역의 메뉴에서 “로그인 시 시작 끄기”를 선택해 주세요.",
+                    )
+                    .into(),
                 ],
             };
             if desktop.present(&app, question, || Ok(())).await.is_err() {
@@ -132,8 +154,14 @@ pub(super) fn change(app: &AppHandle, enable: bool) {
         refresh(&app);
         if saved.is_err() {
             rfd::AsyncMessageDialog::new()
-                .set_title("Croffle couldn’t change Start at login")
-                .set_description("Check Startup apps in Windows Settings for this account.")
+                .set_title(text(
+                    "Croffle couldn’t change Start at login",
+                    "로그인 시 시작을 바꾸지 못했어요",
+                ))
+                .set_description(text(
+                    "Check Startup apps in Windows Settings for this account.",
+                    "Windows 설정의 시작 프로그램에서 이 계정의 설정을 확인해 주세요.",
+                ))
                 .set_level(rfd::MessageLevel::Warning)
                 .show()
                 .await;

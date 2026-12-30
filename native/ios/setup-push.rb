@@ -54,6 +54,15 @@ privacy = project.files.find { |file| file.path == manifest } || project.new_fil
 privacy.last_known_file_type = 'text.xml'
 host.resources_build_phase.add_file_reference(privacy, true)
 
+# The Korean permission texts of Info.plist, which Tauri does not copy.
+strings = '../../ko.lproj/InfoPlist.strings'
+unless project.files.any? { |file| file.path == strings }
+  texts = project.main_group.new_variant_group('InfoPlist.strings')
+  texts.new_file(strings).name = 'ko'
+  host.resources_build_phase.add_file_reference(texts)
+  project.root_object.known_regions |= ['ko']
+end
+
 host.build_configurations.each do |config|
   config.build_settings['DEVELOPMENT_TEAM'] = team
 end

@@ -8,7 +8,7 @@ import {
   takePairingFragment,
 } from "./features/connection";
 import { prepareTheme } from "./features/theme/theme";
-import { prepareLocale } from "./i18n";
+import { locale, prepareLocale } from "./i18n";
 import { closeKeyboardByTouch } from "./ios";
 import { trackTouchFocus } from "./touchFocus";
 import { showVisibleArea } from "./viewport";
@@ -37,6 +37,8 @@ closeKeyboardByTouch();
 const root = createRoot(container);
 
 async function start(): Promise<void> {
+  // boot.ts named the language to start in, whose texts may not have loaded.
+  document.documentElement.lang = locale();
   // Dev only (removed from production builds): the design preview on fixture
   // data. `#design-preview` is the width switch, `#design-preview-app` the
   // app shell inside its frame, which never reaches an engine.

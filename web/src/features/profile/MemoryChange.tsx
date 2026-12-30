@@ -1,6 +1,7 @@
 import { Pencil } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { t, type PlainKey } from "../../i18n";
 import {
   Button,
   Dialog,
@@ -33,6 +34,22 @@ interface Props {
   readonly onDone: (next: Doc | null) => void;
 }
 
+/** What forgetting does to a document, by its role. */
+const FORGET = {
+  user: {
+    action: "profile.forget.user",
+    title: "profile.forget.user.question",
+  },
+  memory: {
+    action: "profile.forget.memory",
+    title: "profile.forget.memory.question",
+  },
+  other: {
+    action: "profile.forget.document",
+    title: "profile.forget.document.question",
+  },
+} as const satisfies Readonly<Record<string, Record<string, PlainKey>>>;
+
 function ChangeDialog({
   engineKey,
   botId,
@@ -43,7 +60,7 @@ function ChangeDialog({
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PlainKey | "tooLong" | null>(null);
   const [conflict, setConflict] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -54,22 +71,16 @@ function ChangeDialog({
   }, []);
 
   const limit = doc.role === "user" ? MAX_USER_BYTES : MAX_DOCUMENT_BYTES;
-  const confirm =
-    doc.role === "user"
-      ? "Clear shared profile"
-      : doc.role === "memory"
-        ? "Clear memory"
-        : "Archive document";
+  const forget =
+    FORGET[doc.role === "user" || doc.role === "memory" ? doc.role : "other"];
   function submit() {
     if (edit && !conflict) {
       if (doc.role !== null && !draft.trim()) {
-        setError("To clear this memory, cancel and choose Forget.");
+        setError("profile.change.empty");
         return;
       }
       if (exceedsBytes(draft, limit)) {
-        setError(
-          `Shorten the text to ${limit.toLocaleString()} bytes or less.`,
-        );
+        setError("tooLong");
         return;
       }
     }
@@ -94,9 +105,7 @@ function ChangeDialog({
         setBusy(false);
         if (reason instanceof RequestError && reason.status === 409) {
           setConflict(true);
-          setError(
-            "This memory changed. Review the latest version before trying again.",
-          );
+          setError("profile.change.conflict");
         } else {
           setError(profileProblem(reason));
         }
@@ -118,21 +127,24 @@ function ChangeDialog({
       <DialogTrigger asChild>
         {edit ? (
           <Button size="sm" variant="outline">
-            <Pencil aria-hidden="true" className="size-4" /> Edit
+            <Pencil aria-hidden="true" className="size-4" />{" "}
+            {t("profile.change.edit")}
           </Button>
         ) : (
           <Button size="sm" variant="ghost" className="text-destructive">
-            Forget
+            {t("profile.forget")}
           </Button>
         )}
       </DialogTrigger>
       <DialogContent aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>{edit ? "Edit memory" : `${confirm}?`}</DialogTitle>
+          <DialogTitle>
+            {t(edit ? "profile.change.edit.title" : forget.title)}
+          </DialogTitle>
         </DialogHeader>
         {edit && (
           <label className="flex flex-col gap-2 text-sm font-medium">
-            Memory content
+            {t("profile.change.content")}
             <Textarea
               value={draft}
               rows={6}
@@ -146,16 +158,20 @@ function ChangeDialog({
             />
           </label>
         )}
-        <Problem>{error}</Problem>
+        <Problem>
+          {error === "tooLong"
+            ? t("profile.change.tooLong", { size: limit })
+            : error && t(error)}
+        </Problem>
         {conflict && edit && (
           <p className="text-sm text-muted-foreground">
-            Reloading discards your draft.
+            {t("profile.change.reload.hint")}
           </p>
         )}
         <DialogFooter>
           <DialogClose asChild>
             <Button variant="secondary" disabled={busy}>
-              Cancel
+              {t("profile.cancel")}
             </Button>
           </DialogClose>
           <Button
@@ -164,7 +180,13 @@ function ChangeDialog({
             aria-busy={busy}
             onClick={submit}
           >
-            {conflict ? "Reload latest" : edit ? "Save changes" : confirm}
+            {t(
+              conflict
+                ? "profile.change.reload"
+                : edit
+                  ? "profile.save"
+                  : forget.action,
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>
