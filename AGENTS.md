@@ -3,7 +3,8 @@
 These rules apply to every human or AI agent working in this repository.
 croffle is pre-alpha. See
 [CONTEXT.md](CONTEXT.md#current-status) for what currently exists and
-[docs/quality.md](docs/quality.md) for the commands every change must pass.
+[docs/quality.md](docs/quality.md) for the quality gates and which of them a
+change needs.
 
 ## Before you start
 
@@ -40,9 +41,16 @@ croffle is pre-alpha. See
   without having executed the check in this unit of work.
 - Report only checks you actually ran, with the command and its result. List
   anything that was skipped, not verified, or not implemented.
-- While you work on Rust code, check it with `cargo check`. Collect your
-  changes before you run `cargo test`, and run only one `cargo test` at a
-  time, also across parallel agents. Run the full test suite once, at the end.
+- During development, run only the tests and checks the change needs
+  ([ADR 0388](docs/adr/0388-run-only-the-checks-a-change-needs.md)). While
+  you work on Rust code, check it with `cargo check`, then run the tests that
+  exercise the changed code. Collect your changes before you run
+  `cargo test`, and run only one `cargo test` at a time, also across parallel
+  agents.
+- When a change touches shared code, such as database migrations or
+  protobuf and wire types, its tests also cover the affected dependents.
+- Run the full suite (`pnpm quality`, the full `cargo test`) only when
+  deploying, not for every change or commit.
 - All code follows the shared [quality contract](docs/quality.md). No
   per-app relaxations; exceptions need a documented reason and owner approval.
 - Do not hide failures with suppressions, skipped tests, or lowered
@@ -82,8 +90,9 @@ This repository is public. Everything committed here is visible to anyone.
   be committed, identify what remains uncommitted and why in the final report.
 - Message format: `<scope>: <imperative summary>`, for example
   `docs: define initial service boundaries`.
-- Commit code only after the required verification for that change has
-  passed. For docs-only changes, check links, status values, consistency, and
-  the diff.
+- Commit code only after the checks that change needs have passed (see
+  [Verification and reporting](#verification-and-reporting)); the full suite
+  is not required for a commit. For docs-only changes, check links, status
+  values, consistency, and the diff.
 - No amend, rebase, reset, or force push without authorization.
 - Never commit secrets, `.env` files, customer data, or build artifacts.
