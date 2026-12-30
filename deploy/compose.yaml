@@ -56,6 +56,14 @@
 #   docker compose --env-file .env -f deploy/compose.yaml --profile https \
 #     cp caddy-https:/data/caddy/pki/authorities/local/root.crt ./croffle-local-root.crt
 #
+# The optional `public` profile adds `caddy-public`, which serves the whole app
+# to the internet at https://$CROFFLE_DOMAIN on ports 80 and 443 of every
+# interface, whatever CROFFLE_BIND_ADDR says, with an automatic certificate.
+# It needs CROFFLE_ALLOW_PUBLIC=1 for clients from the internet; keep
+# CROFFLE_BIND_ADDR on loopback then, since `caddy` keeps serving plain HTTP
+# there. Set the variables and COMPOSE_PROFILES=public in the env file (see
+# .env.example and the README, "Public domain with HTTPS").
+#
 # Caddy proves itself to the engine with CROFFLE_PROXY_KEY and forwards the
 # peer address in X-Forwarded-For (see caddy/engine-proxy.caddyfile). The
 # engine accepts only loopback, private (RFC 1918), unique-local, and
@@ -69,14 +77,14 @@
 
 name: croffle
 
-# Shared by both Caddy services.
+# Shared by all Caddy services.
 x-caddy: &caddy
   image: caddy:2.11-alpine
   restart: unless-stopped
   depends_on:
     engine:
       condition: service_healthy
-  environment:
+  environment: &caddy-environment
     # Read per request by the {env.CROFFLE_PROXY_KEY} placeholder; never
     # written into the Caddy config.
     CROFFLE_PROXY_KEY: ${CROFFLE_PROXY_KEY:?set CROFFLE_PROXY_KEY in the env file}
@@ -308,8 +316,51 @@ services:
     tmpfs:
       - /config
 
+  # Optional public HTTPS ingress for one domain, with automatic certificates
+  # (caddy/public.caddyfile).
+  caddy-public:
+    <<: *caddy
+    profiles:
+      - public
+    environment:
+      <<: *caddy-environment
+      # Not required with `:?`: Compose would then demand it from every
+      # stack, also without this profile. The command below checks it.
+      CROFFLE_DOMAIN: ${CROFFLE_DOMAIN:-}
+    # Starts Caddy only for one full DNS name. Anything else, such as an empty
+    # value, a port, a wildcard, a list, or an IP address, could serve other
+    # names or get no public certificate.
+    command:
+      - /bin/sh
+      - -c
+      - |
+        case "$$CROFFLE_DOMAIN" in
+          "") problem="is empty" ;;
+          *[!A-Za-z0-9.-]* | .* | *. | *..*) problem="is not a bare DNS name" ;;
+          *.*[A-Za-z]*) exec caddy run --config /etc/caddy/public.caddyfile --adapter caddyfile ;;
+          *) problem="is not a full public DNS name" ;;
+        esac
+        echo "caddy-public: CROFFLE_DOMAIN $$problem; set it in the env file, for example CROFFLE_DOMAIN=engine.example.com" >&2
+        exit 1
+    ports:
+      - target: 8080
+        published: "80"
+        protocol: tcp
+      - target: 8443
+        published: "443"
+        protocol: tcp
+    volumes:
+      - ./caddy:/etc/caddy:ro
+      # The certificates with their private keys and the ACME account. Treat
+      # the volume as a secret. Apart from `caddy-data`, so that the public
+      # service never holds the key of the local CA that clients trust.
+      - caddy-public-data:/data
+    tmpfs:
+      - /config
+
 networks:
-  # Only Caddy joins this network, to publish its port on the host.
+  # Only Caddy joins this network, to publish its ports on the host and, with
+  # the `public` profile, to reach the certificate authority.
   edge: {}
   # Engine and database: no route outside the Compose stack.
   backend:
@@ -321,6 +372,7 @@ networks:
 volumes:
   postgres-data: {}
   caddy-data: {}
+  caddy-public-data: {}
   cli: {}
   ai-profiles: {}
   engine-secrets: {}

@@ -8,6 +8,10 @@
 #   docker compose --env-file .env -f deploy/compose.yaml \
 #     -f deploy/compose.browser.yaml up --build -d
 #
+# For a trusted prebuilt image instead of the local build, set
+# CROFFLE_BROWSER_IMAGE in the env file, pull it, and start without building
+# (see .env.example).
+#
 # The engine reaches it only through the Unix socket control.sock on the
 # volume `browser-socket`, mounted at /cache/croffle-browser in both
 # containers and read-only in the engine's. The service listens on no network
@@ -41,8 +45,10 @@ services:
     build:
       context: ..
       dockerfile: deploy/browser.Dockerfile
-    # Local name only; never pushed.
-    image: croffle-browser:local
+    # Like the engine's, `up` never pulls it; pull a prebuilt image
+    # explicitly first (see .env.example).
+    image: ${CROFFLE_BROWSER_IMAGE:-croffle-browser:local}
+    pull_policy: never
     environment:
       # Desktop presented to sites: linux, windows, or macos. Human checks
       # such as Cloudflare's can fail with any but linux, whoever solves them.

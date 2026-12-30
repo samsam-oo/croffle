@@ -1463,14 +1463,17 @@ services such as GitHub cannot deliver. To let them:
 
 1. Run a public HTTPS site of your own in Caddy for the engine that
    imports `deploy/caddy/engine-proxy.caddyfile`, and have it forward only
-   `/hooks/*`. The sites shipped with croffle serve only `localhost` and
-   the local network.
+   `/hooks/*`. None of the sites shipped with croffle does that.
 2. Set `CROFFLE_PUBLIC_HOOKS=1` and restart the engine. It needs
    `CROFFLE_PROXY_KEY`, and the engine does not start without it.
 
 The engine then accepts public senders for `POST /hooks/<ID>` over HTTPS
 and nothing else; the app and every other address stay local. Do not use
 `CROFFLE_ALLOW_PUBLIC=1` for this: it opens everything.
+
+If the whole app already runs on a
+[public domain](../README.md#public-domain-with-https), webhooks from the
+internet arrive there and you need neither step.
 
 ### Outgoing
 

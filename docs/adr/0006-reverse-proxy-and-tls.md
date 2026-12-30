@@ -8,6 +8,10 @@
   [0015](0015-local-network-transport-and-ingress.md): plain HTTP by
   default, HTTPS as an optional Compose profile. Caddy as the reverse proxy
   and TLS for public exposure still stand. The text below is unchanged.
+- Note (2026-12-31): the proposed
+  [0372](0372-public-domain-in-the-compose-stack.md) gets certificates in the
+  Compose stack over ports 80 and 443, as an opt-in. The other options below
+  stay open.
 
 ## Context
 

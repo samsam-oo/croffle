@@ -10,6 +10,9 @@
   keeps the ingress policy and adds a stricter check for a room exchange:
   HTTPS between installations, not plain HTTP on the LAN. Only loopback
   testing uses HTTP. This does not make the app's own connection secure.
+- Note (2026-12-31): [0372](0372-public-domain-in-the-compose-stack.md)
+  (proposed) adds an opt-in profile for a public domain. The defaults and the
+  engine's address policy below are unchanged.
 
 ## Context
 

@@ -281,6 +281,8 @@ docker compose --env-file .env -f deploy/compose.yaml pull --policy always engin
 docker compose --env-file .env -f deploy/compose.yaml up -d --no-build
 ```
 
+The bots' browser has a prebuilt image of its own; see
+[Browser for bots](#browser-for-bots).
 Skip `pull` if the image is already loaded locally. Unset
 `CROFFLE_ENGINE_IMAGE` before switching back to local builds. Keep
 `deploy/compose.cli.yaml` beside `deploy/compose.yaml`; Compose loads
@@ -617,6 +619,8 @@ can reach that interface. Traffic is
 plaintext and not safe on a shared or hostile network; see
 [docs/security.md](docs/security.md#local-network-transport) and
 [ADR 0015](docs/adr/0015-local-network-transport-and-ingress.md).
+To reach croffle from the internet, use a
+[public domain with HTTPS](#public-domain-with-https) instead.
 
 Optional HTTPS for `https://localhost:8443` on the host, with Caddy's
 internal CA (HTTP stays up):
@@ -627,6 +631,74 @@ docker compose --env-file .env -f deploy/compose.yaml --profile https \
   cp caddy-https:/data/caddy/pki/authorities/local/root.crt /tmp/croffle-local-root.crt
 curl --cacert /tmp/croffle-local-root.crt https://localhost:8443/healthz
 ```
+
+### Public domain with HTTPS
+
+The Compose stack can serve croffle at your own domain. Caddy gets a
+certificate from a public authority such as Let's Encrypt and renews it by
+itself (proposed
+[ADR 0372](docs/adr/0372-public-domain-in-the-compose-stack.md)). You need
+a domain and a server with a public address. For Dokploy, follow
+[its own steps](#quick-start) instead.
+
+**This puts the whole app on the internet.** Anyone can open the pairing
+page and try every other address; getting further takes a paired device or
+another credential from you. Read
+[docs/security.md](docs/security.md#public-domain) first.
+
+1. **DNS.** Point the domain directly at the server: an `A` record, and an
+   `AAAA` record only if the server has IPv6. Don't put a CDN or another
+   proxy in front (in Cloudflare choose "DNS only"): the engine would then
+   see the proxy's address instead of the client's.
+2. **Ports.** Open TCP ports 80 and 443 to the internet, and make sure no
+   other program on the server uses them. Port 80 only gets certificates
+   and redirects to HTTPS.
+3. **Settings.** Fill `.env` as in the [quick start](#quick-start). Then
+   uncomment or change these lines:
+
+   ```sh
+   COMPOSE_PROFILES=public
+   CROFFLE_DOMAIN=engine.example.com
+   CROFFLE_ALLOW_PUBLIC=1
+   # Leave these two out to build the images yourself.
+   CROFFLE_ENGINE_IMAGE=ghcr.io/samsam-oo/croffle-engine:<VERSION>
+   CROFFLE_BROWSER_IMAGE=ghcr.io/samsam-oo/croffle-browser:<VERSION>
+   ```
+
+   `CROFFLE_DOMAIN` is the bare name, without `https://`, a port or a
+   path. `<VERSION>` is the release these files are from, the same for
+   both images. Keep `CROFFLE_BIND_ADDR=127.0.0.1`: plain HTTP on port
+   8080 stays on and must not be reachable from outside.
+4. **Start** from the repository root:
+
+   ```sh
+   dc() { docker compose --env-file .env -f deploy/compose.yaml \
+     -f deploy/compose.browser.yaml "$@"; }
+   dc pull --policy always engine browser
+   dc up -d --no-build
+   ```
+
+   To build the images yourself, run `dc up -d --build` instead of the last
+   two commands. Without a [browser for the bots](#browser-for-bots), leave
+   out `-f deploy/compose.browser.yaml` and `browser`.
+5. **Check and pair.** The first certificate can take a minute:
+
+   ```sh
+   curl https://engine.example.com/healthz
+   dc exec engine croffle-engine pair device https://engine.example.com
+   ```
+
+| What you see | What to do |
+|---|---|
+| No connection, or a certificate error | Run `dc logs caddy-public`. "CROFFLE_DOMAIN is empty" or "is not a bare DNS name": correct `.env` and run `dc up -d --no-build`. Errors about the certificate: check the DNS record and that both ports are open. |
+| `403` with `{"error":"forbidden"}` | Set `CROFFLE_ALLOW_PUBLIC=1` and run `dc up -d --no-build`. |
+| "port is already allocated" or "address already in use" | Another program uses port 80 or 443. Stop it first. |
+
+The certificates are on the volume `caddy-public-data`. Keep it: asking for
+new ones too often runs into the authority's limits. To take croffle off the
+internet, run `dc rm --stop --force caddy-public`, remove `COMPOSE_PROFILES`
+and `CROFFLE_DOMAIN` from `.env`, set `CROFFLE_ALLOW_PUBLIC=0`, and run
+`dc up -d --no-build`.
 
 ### The engine's secret key
 
@@ -3675,10 +3747,11 @@ add it. Other native apps do not offer notifications.
 
 **Browser setup.** Use the engine's HTTPS address with a certificate the
 browser trusts. [Dokploy ingress](docs/security.md#dokploy-ingress) uses
-Traefik directly, without Caddy or a proxy key. With the regular
-[Compose HTTPS profile](#quick-start), the browser must trust Caddy's
-local CA. A replacement TLS proxy in that stack must forward the scheme
-and client address with the engine's proxy key, as in
+Traefik directly, without Caddy or a proxy key. In the regular Compose
+stack, a [public domain](#public-domain-with-https) has a certificate every
+browser trusts. With its [HTTPS profile for `localhost`](#quick-start), the
+browser must trust Caddy's local CA. A replacement TLS proxy in that stack
+must forward the scheme and client address with the engine's proxy key, as in
 [the Caddy configuration](deploy/caddy/engine-proxy.caddyfile).
 
 Pair at the HTTPS address even if already paired over HTTP. Allow site storage, service
@@ -4495,6 +4568,10 @@ engines, each operator needs a stable public DNS name and HTTPS on port
 including for verification. The default Compose stack doesn't set this
 up. Its local CA and private LAN addresses aren't sufficient.
 
+If croffle already runs on a [public domain](#public-domain-with-https),
+continue with step 4: the exchange is reachable there, along with the rest of
+the app. To expose nothing but the exchange, set up your own proxy instead:
+
 1. Choose a domain you control, for example `chat.example.com`. Point it
    at your HTTPS reverse proxy and install a publicly trusted certificate.
    Keep the engine port private. Allow outbound DNS and HTTPS to peers.
@@ -4636,10 +4713,11 @@ it to copy.
   profile from the [quick start](#quick-start) and use
   `https://localhost:8443/mcp`; the AI app must trust the root certificate
   copied there.
-- For other computers, add an HTTPS site with your own name and
-  certificate to the engine's Caddy that imports
-  `deploy/caddy/engine-proxy.caddyfile`. Another HTTPS proxy in front of
-  the plain HTTP port does not work.
+- For other computers, set up a
+  [public domain](#public-domain-with-https). To stay on your own network,
+  add an HTTPS site with your own name and certificate to the engine's Caddy
+  that imports `deploy/caddy/engine-proxy.caddyfile`. Another HTTPS proxy in
+  front of the plain HTTP port does not work.
 - An engine run without Docker also takes
   `http://127.0.0.1:3000/mcp` from the same computer.
 - The app must return from the sign-in to an `https` address or to
@@ -5907,6 +5985,19 @@ dc up --build -d
 
 Pass both files, and any other overlay you use, on every later command.
 
+**Using a prebuilt browser image instead?** Set `CROFFLE_BROWSER_IMAGE` in
+`.env` to its full reference, from the same release as the engine image and
+these files. With `CROFFLE_ENGINE_IMAGE` set too, replace the build command
+above with:
+
+```sh
+dc pull --policy always engine browser
+dc up -d --no-build
+```
+
+`up` alone never pulls either image. Unset `CROFFLE_BROWSER_IMAGE` before
+switching back to local builds.
+
 **Use it.** Ask the bot in chat to do something on the web. It opens
 pages, reads them, clicks, types, chooses from lists and ticks boxes with
 `/browser`, a tool only the AI has; typed by you it is ordinary text. The
@@ -6026,6 +6117,7 @@ image pinned in the Dokploy template. A node that offers a browser needs the
 same update, though secure forms never use it. Chromium
 comes from Debian and is not pinned, so also rebuild it regularly for
 security updates: `dc build --no-cache --pull browser`, then `dc up -d`.
+With a prebuilt image, pull a newer one instead.
 
 **Stored data.** The volume `browser-profiles` holds the profiles with
 their sign-ins; treat it as a secret. `dc down --volumes` deletes it

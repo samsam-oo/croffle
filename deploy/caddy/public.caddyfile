@@ -1,0 +1,25 @@
+# Public HTTPS ingress for https://$CROFFLE_DOMAIN (service `caddy-public`,
+# Compose profile `public`). Caddy gets and renews a publicly trusted
+# certificate for that name by itself, so the name must resolve directly to
+# this host and ports 80 and 443 must be reachable from the internet. Every
+# path of the engine is served.
+{
+	# No admin API and no config autosave.
+	admin off
+	persist_config off
+	# Ports inside the container; compose.yaml publishes them as 80 and 443.
+	# Plain HTTP answers only certificate challenges and redirects to HTTPS.
+	http_port 8080
+	https_port 8443
+	servers {
+		# TCP only; HTTP/3 would need an extra UDP listener.
+		protocols h1 h2
+	}
+}
+
+# Without a scheme on purpose: an empty name is then a syntax error, while
+# `https://` alone would serve every host name. The service checks the value
+# first and explains what is wrong.
+{$CROFFLE_DOMAIN} {
+	import engine-proxy.caddyfile
+}
