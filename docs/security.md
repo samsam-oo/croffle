@@ -2683,7 +2683,10 @@ risks:
 - **Stored sign-ins.** The `browser-profiles` volume, or a node's profile
   directory, holds live cookies, not encrypted by croffle. Treat it as a
   secret. Stopping the service or revoking a node does not delete it, and
-  does not sign out any site.
+  does not sign out any site. Session cookies, which end with the browser
+  elsewhere, stay too
+  ([ADR 0351](adr/0351-sign-ins-outlive-a-browser-restart.md), proposed):
+  closing the browser ends no sign-in. Sign out on the site itself.
 - **Not verified.** The automated tests use mocks, not a real browser,
   site, or model. The service's newer actions and presented desktops were
   tried by hand in a real Chromium, not together with the engine or a model.

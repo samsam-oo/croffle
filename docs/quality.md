@@ -987,6 +987,11 @@ understand a screen stays unverified until people are tested with it.
   for each preset in a page, a cross-site frame and a worker, for the first
   page, a new tab and after a restart of Chromium. An invalid value must not
   start. No action may fail or hang because of it.
+- For [sign-ins and new tabs](adr/0351-sign-ins-outlive-a-browser-restart.md),
+  use a real Chromium and a local test site that sets a session cookie. It must
+  arrive from a tab opened by a link with and without `noopener`,
+  `window.open`, a form and `new_tab`, and again after Chromium closed by
+  itself and after it was killed. The old tabs must not load again.
 - For [masked secrets and one-time codes](adr/0272-masked-secrets-and-one-time-codes-in-chat.md),
   fill synthetic values and let the page show them as text, in its address,
   title and a dialog, in another tab and on a later page. Check that
