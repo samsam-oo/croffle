@@ -291,7 +291,8 @@ async fn a_reply_of_only_images_shows_them() {
 }
 
 /// A typed node action shows its verb and node only, after the mentions of a
-/// group, however long its path or mentions are; other text stays.
+/// group, however long its path or mentions are. Direct-chat references to
+/// other bots and other prose stay intact.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_action_shows_no_arguments() {
     let env = Env::start().await;
@@ -309,7 +310,12 @@ async fn a_node_action_shows_no_arguments() {
             "@Ada Lovelace /run ls",
             "@Ada Lovelace /run ls",
         ),
-        (env.session, "@croffle /run ls", "@croffle /run"),
+        (
+            env.session,
+            "@croffle /run echo @Ada Lovelace @Unknown",
+            "@croffle /run",
+        ),
+        (env.session, "@croffle, /run ls", "@croffle, /run ls"),
         (room, "/read notes.txt", "/read"),
         (
             room,

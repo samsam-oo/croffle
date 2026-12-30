@@ -1,14 +1,13 @@
 //! Archived private chats over the authenticated account API, without restoring.
 
 use croffle_engine::auth::Kind;
-use croffle_engine::db;
+use croffle_engine::db::{self, PgPool};
 use croffle_engine::events::Events;
 use croffle_proto::v1;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use crate::fakes::Fakes;
-use crate::support::accounts::{Device, finish, parsed, start};
+use crate::support::accounts::{Device, finish, parsed, repeat_ids, start};
 use crate::support::mcp;
 use crate::support::{self, Harness, TestDb};
 
@@ -446,11 +445,17 @@ async fn archive_dates_counts_and_previews_use_visible_logical_messages() {
     assert_eq!(row["message_count"], 2);
     assert_eq!(row["last_message"]["cursor"], reply);
     assert_eq!(row["last_message"]["text"], "마지막 답변");
+    // A real own-bot command still hides arguments, including argument
+    // mentions, through the archive's shared latest-message loader.
     setup
-        .say(chat, "user", "/run@2 echo private arguments")
+        .say(
+            chat,
+            "user",
+            "@Atlas /run@2 echo private arguments @Unknown",
+        )
         .await;
     let row = setup.list(json!({"q":"첫 메시지"})).await["chats"][0].clone();
-    assert_eq!(row["last_message"]["text"], "/run@2");
+    assert_eq!(row["last_message"]["text"], "@Atlas /run@2");
     // Taking a message back removes it from all archive-derived fields.
     let removed = setup.say(chat, "user", "사라질단어").await;
     setup.say(chat, "assistant", "사라질답변").await;
@@ -474,7 +479,7 @@ async fn archive_dates_counts_and_previews_use_visible_logical_messages() {
     );
     let row = setup.list(json!({"q":"첫 메시지"})).await["chats"][0].clone();
     assert_eq!(row["message_count"], 3);
-    assert_eq!(row["last_message"]["text"], "/run@2");
+    assert_eq!(row["last_message"]["text"], "@Atlas /run@2");
     setup.finish().await;
 }
 
@@ -628,6 +633,11 @@ async fn archive_is_isolated_between_accounts_with_colliding_chat_ids() {
     setup.say(setup.chat, "user", "owner전용회의").await;
     setup.archive("chat", setup.chat, true).await;
     let member = setup.device.invite("archive_member").await;
+    repeat_ids(
+        &setup.harness.db,
+        &[("bot_records", setup.bot), ("session_records", setup.chat)],
+    )
+    .await;
     let chat = member.bot("Member").await["session_id"]
         .as_i64()
         .expect("member chat");
@@ -637,7 +647,10 @@ async fn archive_is_isolated_between_accounts_with_colliding_chat_ids() {
             &json!({"op":"archive","kind":"chat","id":chat,"archived":true}),
         )
         .await;
-    assert_eq!(chat, setup.chat, "isolated databases use their own IDs");
+    assert_eq!(
+        chat, setup.chat,
+        "fixture must exercise overlapping chat IDs"
+    );
     assert!(
         ids(&member
             .post(ARCHIVED, &json!({"q":"owner전용","search_messages":true}))
@@ -669,7 +682,7 @@ async fn archive_date_migration_keeps_legacy_unknown_and_tracks_future_transitio
     let database = TestDb::create().await;
     let pool = database.pool().await;
     db::migrator()
-        .run_to(178, &pool)
+        .run_to(178, pool.raw())
         .await
         .expect("schema before archive dates");
     let device: i64 = sqlx::query_scalar(

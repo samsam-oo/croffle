@@ -1645,7 +1645,9 @@ describe("model for one chat", () => {
       "@Helper go",
       "@Second go",
       "@Helper @Second go",
+      "안녕@Second, @Helper compare",
       "@all go",
+      "compare @all now",
     ]) {
       expectNoChoices();
       await user.type(field, text);
@@ -2415,24 +2417,38 @@ describe("model for one chat", () => {
     ]);
   });
 
-  it("keeps the choice in the wide header, but not for a draft to several bots", async () => {
+  it("keeps the choice in the wide header when a direct draft references several bots", async () => {
     const user = userEvent.setup();
+    const send = vi.fn<Engine["send"]>(() => true);
     server.accounts = [account(4, "Home", "claude")];
     server.bots = [
       { bot_id: 1, steps: [step("claude", 4, "fake-claude-dawn")] },
       { bot_id: 2, steps: [step("claude", 4, "fake-claude-dawn")] },
     ];
-    render(<Harness bots={[HELPER, SECOND]} />);
+    render(<Harness bots={[HELPER, SECOND]} send={send} />);
 
     await chosen("Home · Fake Dawn");
+    await pick(user, "Home · Claude Code", "Fake Dusk");
     const field = screen.getByRole("textbox", { name: "Message" });
     const form = screen.getByRole("form", { name: "Message Helper" });
-    expect(within(form).queryByRole("button", { name: TRIGGER })).toBeNull();
-    // Each answers with its own saved choice, so the chat's would mislead.
-    await user.type(field, "@Second @Helper compare");
-    expect(screen.queryByRole("button", { name: TRIGGER })).toBeNull();
-    await user.clear(field);
-    expect(screen.getByRole("button", { name: TRIGGER })).toBeEnabled();
+    // References never invite Second or replace Helper's chosen model.
+    for (const text of [
+      "@Second @Helper compare",
+      "비교해줘@Second, 그리고 @Helper 의견은?",
+    ]) {
+      await user.type(field, text);
+      expect(await chosen("Home · Fake Dusk")).toBeEnabled();
+      expect(within(form).queryByRole("button", { name: TRIGGER })).toBeNull();
+      await user.keyboard("{Enter}");
+      expect(send.mock.lastCall).toEqual([
+        11n,
+        text,
+        { provider: "claude", model: "fake-claude-dusk", accountId: 4 },
+      ]);
+      expect(field).toHaveValue("");
+      expect(await chosen("Home · Fake Dusk")).toBeEnabled();
+    }
+    expect(server.saves).toEqual([]);
   });
 
   it("closes the effort choices around the draft, keeping it and the pick", async () => {

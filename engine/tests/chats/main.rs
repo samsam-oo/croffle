@@ -6,6 +6,7 @@
 
 mod accounts;
 mod archived;
+mod bot_waits;
 mod channels;
 mod chat;
 mod chat_images;

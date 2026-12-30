@@ -52,10 +52,12 @@ $$;
 DO $$
 DECLARE
     item record;
-    -- PostgreSQL tracks the SQL body's dependency on this composite type.
+    -- PostgreSQL tracks SQL-body dependencies on these table composite types.
     faded text := pg_get_functiondef('croffle.dream_faded(croffle.dream_strength)'::regprocedure);
+    reachable text := pg_get_functiondef('croffle.document_reachable(croffle.documents,bigint)'::regprocedure);
 BEGIN
     DROP FUNCTION croffle.dream_faded(croffle.dream_strength);
+    DROP FUNCTION croffle.document_reachable(croffle.documents, bigint);
     FOR item IN
         SELECT oid FROM pg_class
         WHERE relnamespace = 'croffle'::regnamespace AND relkind IN ('r', 'p')
@@ -72,6 +74,7 @@ BEGIN
                        item.oid::regclass, 'primary', '^[0-9a-f]{32}$');
     END LOOP;
     EXECUTE faded;
+    EXECUTE reachable;
 END
 $$;
 

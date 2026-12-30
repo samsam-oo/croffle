@@ -22,6 +22,9 @@ pub(super) struct Responder<'a> {
     /// The typed command after a whitespace-only mention prefix, or the
     /// entire original prose. Direct references never retarget commands.
     pub(super) command: &'a str,
+    /// The title helper's opening: group addressing prefixes removed, but
+    /// direct references and mentions within prose kept.
+    pub(super) opening: &'a str,
     /// Those of `bots` that are guests.
     pub(super) guests: Vec<i64>,
     /// Whether each of `bots` answers with its own saved model alone: in a group.
@@ -51,14 +54,14 @@ pub(super) async fn responder<'a>(
     .fetch_optional(pool)
     .await?
     .ok_or(Fault::Invalid)?;
-    let (mut bots, command) = if text.contains('@') {
+    let (mut bots, command, opening) = if text.contains('@') {
         let names: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM croffle.bots")
             .fetch_all(pool)
             .await?;
         let names = names.iter().map(|(id, name)| (*id, name.as_str()));
-        Roster::new(lead, &members, names).user_addressed(text)?
+        Roster::new(lead, &members, names).user_message(text)?
     } else {
-        (Vec::new(), text)
+        (Vec::new(), text, text)
     };
     if bots.is_empty() {
         bots.push(lead);
@@ -69,6 +72,7 @@ pub(super) async fn responder<'a>(
         own_models: !members.is_empty() || !guests.is_empty(),
         bots,
         command,
+        opening,
         guests,
         unnamed,
     })
@@ -179,14 +183,26 @@ pub(crate) struct Roster<'n> {
 impl<'n> Roster<'n> {
     /// User routing, distinct from the leading-only AI reply parser.
     pub(crate) fn user_addressed<'a>(&self, text: &'a str) -> Result<(Vec<i64>, &'a str), Fault> {
+        self.user_message(text)
+            .map(|(bots, command, _)| (bots, command))
+    }
+
+    /// User routing and the separate title opening, from the same prefix
+    /// parse. Stripping group addressing for a title must not cut AI prose.
+    fn user_message<'a>(&self, text: &'a str) -> Result<(Vec<i64>, &'a str, &'a str), Fault> {
         // A command has only a whitespace-delimited prefix. Punctuation
         // never turns prose into a typed action, and arguments stay literal.
         let leading = self.addressed(text);
+        let opening = if self.group {
+            leading.as_ref().map_or(text, |(_, rest)| *rest)
+        } else {
+            text
+        };
         if let Ok((ids, command)) = &leading
             && command.trim_start().starts_with('/')
         {
             if self.group {
-                return Ok((ids.clone(), command));
+                return Ok((ids.clone(), command, opening));
             }
             return Ok((
                 vec![self.lead],
@@ -195,10 +211,11 @@ impl<'n> Roster<'n> {
                 } else {
                     text
                 },
+                opening,
             ));
         }
         if !self.group {
-            return Ok((vec![self.lead], text));
+            return Ok((vec![self.lead], text, opening));
         }
         // A valid punctuation-ended token begins prose, not a command
         // prefix. Unknown/ambiguous leading tokens still reject the message.
@@ -221,6 +238,7 @@ impl<'n> Roster<'n> {
                     ids
                 }),
             text,
+            opening,
         ))
     }
 
@@ -548,6 +566,26 @@ mod tests {
         );
         for text in ["@Nobody hi @Al", "@Bea @Nobody hi", "@Twin hi"] {
             assert_eq!(roster.user_addressed(text), Err(Fault::Invalid));
+        }
+    }
+
+    #[test]
+    fn title_openings_strip_only_group_addressing_prefixes() {
+        let group = Roster::new(9, &[1, 9, 3], ACCOUNT);
+        let direct = Roster::new(1, &[], ACCOUNT);
+        for (text, opening) in [
+            ("@all 여행 계획을 세워 줘", "여행 계획을 세워 줘"),
+            (" @Bea @#4 여행 계획", "여행 계획"),
+            ("여행@Bea, 의견은?", "여행@Bea, 의견은?"),
+            ("@Bea! hello @Al", "@Bea! hello @Al"),
+            ("@all", ""),
+        ] {
+            let (_, prose, actual) = group.user_message(text).expect("valid group prose");
+            assert_eq!(prose, text);
+            assert_eq!(actual, opening);
+            let (_, prose, actual) = direct.user_message(text).expect("direct references");
+            assert_eq!(prose, text);
+            assert_eq!(actual, text);
         }
     }
 

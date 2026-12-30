@@ -26,6 +26,8 @@ const PRESERVED: &[&str] = &[
     "document_sources",
     "ai_accounts",
     "ai_sessions",
+    "skill_activations",
+    "rpc_uploads",
 ];
 
 #[derive(Debug, PartialEq)]
@@ -350,12 +352,22 @@ async fn seed(pool: &LegacyPool, name: &str, high_water: i64) {
 async fn assert_preserved(runtime: &PgPool, source: &Snapshot) {
     for name in PRESERVED {
         let qualified = format!("croffle.{name}");
-        let (_, rows) = source
+        let rows = source
             .tables
             .iter()
             .find(|(name, _)| name == &qualified)
-            .expect("preserved table exists in legacy snapshot");
-        let rows = rows.as_array().expect("snapshot is a JSON array");
+            .map(|(_, rows)| {
+                rows.as_array()
+                    .expect("snapshot is a JSON array")
+                    .as_slice()
+            })
+            .unwrap_or_else(|| {
+                assert_eq!(
+                    *name, "rpc_uploads",
+                    "preserved table exists in legacy snapshot"
+                );
+                &[]
+            });
         let count: i64 =
             sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM {qualified}")))
                 .fetch_one(runtime)
@@ -476,6 +488,37 @@ async fn allocate_after_import(runtime: &PgPool) {
 #[tokio::test(flavor = "multi_thread")]
 async fn operator_dry_run_import_and_offline_rerun_preserve_colliding_legacy_workspaces() {
     let fixture = Fixture::new().await;
+    // Mix an old source with one that already has the parallel feature
+    // migrations. The importer must preserve both shapes without modifying
+    // either source or losing receipts and selected-skill activations.
+    let modern = &fixture.members[0].pool;
+    db::migrator()
+        .run_to(189, modern)
+        .await
+        .expect("upgrade one source through every pre-RLS feature migration");
+    let mut modern_tx = modern.begin().await.expect("begin newer source fixture");
+    sqlx::raw_sql(
+        "SET LOCAL croffle.skill_scope_aware = 'on'; \
+         INSERT INTO croffle.bot_records (id, name, created_by) OVERRIDING SYSTEM VALUE \
+             VALUES (702, 'Chosen recipient', 701); \
+         INSERT INTO croffle.documents \
+             (id, bot_id, title, summary, content, metadata, skill_bot_ids) \
+             OVERRIDING SYSTEM VALUE \
+             VALUES (701, 701, 'Chosen procedure', 'When asked', '1. Test', \
+                     '{\"kind\":\"skill\"}', ARRAY[702]); \
+         INSERT INTO croffle.skill_activations \
+             (bot_id, document_id, version, approved_by) VALUES (701, 701, 1, 701); \
+         INSERT INTO croffle.rpc_uploads (device_id, token, fingerprint, upload_id) \
+             VALUES (701, decode(repeat('11', 16), 'hex'), \
+                     decode(repeat('22', 32), 'hex'), repeat('f', 32));",
+    )
+    .execute(&mut *modern_tx)
+    .await
+    .expect("seed chosen skill and RPC retry receipt in the newer source");
+    modern_tx
+        .commit()
+        .await
+        .expect("commit newer source fixture");
     let before = snapshot(&fixture.pool).await;
     let mut sources = Vec::new();
     for member in &fixture.members {
@@ -533,6 +576,17 @@ async fn operator_dry_run_import_and_offline_rerun_preserve_colliding_legacy_wor
     for (member, source) in fixture.members.iter().zip(&sources) {
         let workspace = runtime.workspace(&member.id);
         assert_preserved(&workspace, source).await;
+        if member.id == fixture.members[0].id {
+            let audience: (bool, bool) = sqlx::query_as(
+                "SELECT COALESCE(croffle.document_reachable(d, 702), false), \
+                        COALESCE(croffle.document_reachable(d, 703), false) \
+                 FROM croffle.documents d WHERE d.id = 701",
+            )
+            .fetch_one(&workspace)
+            .await
+            .expect("selected skill remains usable after composite-type migration");
+            assert_eq!(audience, (true, false));
+        }
         let users: Vec<(String, String)> =
             sqlx::query_as("SELECT id, username FROM croffle.users ORDER BY id")
                 .fetch_all(&workspace)

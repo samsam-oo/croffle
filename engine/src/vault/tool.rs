@@ -2,10 +2,11 @@
 //! callers approve the original templates and pin their target before resolving.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{Field, Item, Provider, StoredProvider, Values, access, catalog, providers, store};
+use crate::db::PgPool;
 use crate::{Fault, nodes::Hub};
 
 const MAX_INPUTS: usize = 256;

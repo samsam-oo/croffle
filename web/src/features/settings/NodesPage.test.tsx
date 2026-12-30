@@ -94,9 +94,10 @@ async function openDialog(
   name: string,
   button: Opener,
 ): Promise<HTMLElement> {
-  const toggle = within(row(name)).getByRole("button", { name });
-  if (toggle.getAttribute("aria-expanded") === "false")
-    await user.click(toggle);
+  const toggle = within(row(name)).queryByRole("button", {
+    expanded: false,
+  });
+  if (toggle !== null) await user.click(toggle);
   await user.click(opener(name, button));
   return dialogOf(name, button);
 }
@@ -232,7 +233,7 @@ describe("node grants", () => {
     ]);
     render(<NodesPage engine={engine} />);
     await user.click(
-      within(row("Unnamed node")).getByRole("button", { name: "Unnamed node" }),
+      within(row("Unnamed node")).getByRole("button", { expanded: false }),
     );
     expect(allowedScopes(row("Unnamed node"))).toEqual([
       "Shell",
@@ -867,7 +868,7 @@ describe("a node linked with the device that set it up", () => {
     render(<NodesPage engine={linked(studio, BROWSER.id)} />);
     expect(screen.queryByRole("region", { name: "This computer" })).toBeNull();
     await user.click(
-      within(row("Studio")).getByRole("button", { name: "Studio" }),
+      within(row("Studio")).getByRole("button", { expanded: false }),
     );
     expect(opener("Studio", "Details")).toBeVisible();
     await openDialog(user, "Studio", "Edit access");
@@ -1141,6 +1142,55 @@ describe("a node linked with the device that set it up", () => {
 });
 
 describe("node list", () => {
+  it.each<{
+    node: NodeInfo;
+    name: string;
+  }>([
+    {
+      node: { id: 3, name: "Studio", scopes: 0, online: true },
+      name: "Studio Pending approval",
+    },
+    {
+      node: { id: 3, name: "Studio", scopes: 0, online: false },
+      name: "Studio Pending approval Offline",
+    },
+    {
+      node: { id: 3, name: "Studio", scopes: 7, online: true },
+      name: "Studio Approved Online · Shell, Files, Screen",
+    },
+    {
+      node: {
+        id: 3,
+        name: "Studio",
+        scopes: 7,
+        online: false,
+        bot_ids: [1, 2],
+      },
+      name: "Studio Approved Offline · Shell, Files, Screen · 2 bots",
+    },
+    {
+      node: {
+        id: 3,
+        name: "Studio",
+        scopes: 16,
+        online: true,
+        effective: 0,
+        bot_ids: null,
+      },
+      name: "Studio Approved Online · MCP · All bots, including new ones Not available: MCP",
+    },
+  ])("$name includes its full visible summary", async ({ node, name }) => {
+    const user = userEvent.setup();
+    render(<NodesPage engine={fakeEngine([node])} />);
+    const disclosure = within(row("Studio")).getByRole("button", {
+      expanded: false,
+    });
+    expect(disclosure).toHaveAccessibleName(name);
+    await user.click(disclosure);
+    expect(disclosure).toHaveAccessibleName(name);
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  });
+
   it("separates connected and pending nodes and acts on the right one of equal names", async () => {
     // Numbered in the engine's order, so approving one renames neither.
     const user = userEvent.setup();

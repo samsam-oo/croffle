@@ -17,6 +17,11 @@ workspaces offline](#upgrade-and-operation) before starting the new engine.
 Below, “all paired devices” means those of one account, not every user on
 the engine.
 
+The [phase 1 RPC foundation](docs/adr/0375-typed-rpc-and-rest-retirement.md)
+moves web chat/room read marks and chat files to `/rpc`. The main live log
+still uses `/ws`, and REST routes remain; this is not the completed REST
+retirement. Update the engine and web client together.
+
 **Before upgrading:** New and existing bots now default to **Auto** for
 all ten approvals and **Manage Croffle** on. Saved settings still win
 independently. **croffle assumes that only people and services you trust reach
@@ -619,6 +624,15 @@ without anything private. Steps from before this was added stay general. See
 [docs/security.md](docs/security.md#tool-details-in-the-shared-log)
 (proposed
 [ADR 0100](docs/adr/0100-safe-details-and-elapsed-time-of-tool-steps.md)).
+
+When a bot delegates work, one quiet line below its requesting message names
+the bots whose replies it still awaits. A truncated result has its own
+full-reply action below the reporting message. Reading it opens the stored
+original without sending a message or running the work again. A divider marks
+when shorter AI context actually takes effect; earlier messages stay readable.
+These owner-confirmed designs need the matching engine and web client
+(proposed [ADR 0385](docs/adr/0385-bot-waits-full-replies-and-compaction-divider.md)).
+Real AI, the complete pairing-to-live-job flow and real devices are unverified.
 
 **Upgrading a stack from before M6 deletes its imported AI accounts and
 needs other commands;** follow
@@ -3056,10 +3070,15 @@ Each address starts with your engine's own, for example
 Earlier links to individual pages and settings still open the corresponding
 section, including `/settings/general/items/reply-finished` and `/settings/mcp`.
 
-On wide screens, Settings replaces the chat workspace, and closing it brings
-that chat back. On a phone, Settings is a separate screen. A back swipe
-from its list returns to the previous screen. A Settings link names only
-the setting or page, not the chat you came from.
+On wide screens, Settings is a wide, non-modal screen that replaces the chat
+workspace; closing returns to that same chat without removing Forward entries.
+Its address is temporarily replaced and remains copyable; direct links still
+open Settings. On a phone, Settings is a separate tab: its list, like Friends,
+Chats and Inbox, has no in-app back swipe. Settings details still return to
+the list. A Settings link names only the setting or page, not the chat you
+came from (proposed
+[ADR 0378](docs/adr/0378-scroll-and-navigation-without-surprises.md) and
+owner-confirmed [ADR 0384](docs/adr/0384-settings-as-a-wide-screen.md) design).
 
 When you open one channel, node, device, AI account, MCP server, or
 connected Integrations account in Settings, the address names it and the
@@ -3446,10 +3465,14 @@ text the quick window hides and keeps it until reopened with the shortcut;
 otherwise it closes. Closing the quick window or ending the app does not
 save that text.
 
-The approved design is not real-device verification. Global shortcuts,
-conflicts, focus, window controls, input methods and display scaling have not
-been verified here on real macOS or Windows. See the
-[security contract](docs/security.md#desktop-quick-chat).
+Quick chat is text-first: use **Open in app** for tool calls, approvals and
+interactive questions. A turn awaiting an answer can look unfinished in the
+quick window. Its message field has no attachment controls.
+
+The approved design is not real-device verification. macOS/Windows compilation,
+global shortcuts, conflicts, focus, window controls, input methods, display
+scaling and two-window handoff have not been verified here on those systems.
+See the [security contract](docs/security.md#desktop-quick-chat).
 
 #### Links in the app
 

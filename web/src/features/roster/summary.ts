@@ -270,9 +270,10 @@ function messageLine(
   // In a one-to-one chat only what went to a guest surely starts with one.
   const mention =
     !oneToOne(participants) || participants[0]?.id !== Number(botId);
+  // The recorded respondent governs commands, not which references have names.
   const words =
     commandLabel(text, readers, mention, partial) ??
-    oneLine(shownMentions(text, readers));
+    oneLine(shownMentions(text, participants));
   const line = words === "" ? attached : words;
   if (line === "") {
     return null;

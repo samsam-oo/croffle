@@ -30,6 +30,92 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **One PostgreSQL database for all local workspaces** (owner-directed
+  2026-12-31; details proposed in
+  [ADR 0373](docs/adr/0373-workspace-row-security.md)): migration `0190`
+  scopes every croffle table, key and foreign key by `workspace_id`,
+  enables and forces row-level security, and makes views security-invoker.
+  Serving uses non-owner LOGIN `croffle_runtime`, with transaction-local
+  context and no pooled-session setting. `DATABASE_URL` remains the migration
+  owner; runtime uses its password unless `CROFFLE_RUNTIME_PASSWORD` overrides
+  it. Default password reuse is not protection against credential theft.
+  Additional workspaces no longer need `CREATEDB` or separate databases.
+  Existing installations must [stop all writers, back up databases,
+  profiles and keys, provision the role, and run the offline importer](README.md#upgrade-and-operation)
+  (`croffle-engine migrate-workspaces [--dry-run]`) before serving.
+  Startup refuses pending imports; old source databases remain untouched.
+  No online upgrade, automatic downgrade or hostile-tenant isolation is claimed.
+  Verification commands and unverified operational scenarios are listed in
+  [quality](docs/quality.md#workspace-row-security-and-migration).
+
+- **App RPC foundation, not REST removal yet** (owner-directed 2026-12-31;
+  protocol details drafted in proposed
+  [ADR 0375](docs/adr/0375-typed-rpc-and-rest-retirement.md)): phase 1 adds
+  typed binary protobuf at `/rpc`, with request deadlines, cancellation,
+  a separately usable resumable log subscription and bounded file chunks.
+  Web chat/room read marks and chat-file upload/list/download use it without
+  REST fallback. The main app still uses `/ws` for live events, and every
+  existing REST route remains. Node `/node` RPC and native privileges are
+  unchanged; standalone-node pairing and native Rust HTTP callers remain
+  for phase 2.
+  [The inventory](docs/adr/0375-typed-rpc-and-rest-retirement.md#5-route-inventory-and-concrete-replacement-plan)
+  separates remaining calls from static/OAuth/webhook/health exceptions.
+  Implementation scope is not a claim of passing checks or real-device use.
+
+- **Mentions and multiline answers** (owner-directed 2026-12-31; details
+  drafted in proposed
+  [ADR 0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)):
+  in a private one-to-one chat mentions are references only; the chat's own
+  bot answers with the chosen model and gets the original text and referenced
+  bot identities. In private groups, mentions anywhere in user prose choose
+  who answers, including right after Korean text, without cutting the prose.
+  The picker and highlighting follow the caret and respect IME composition.
+  Already mention-enabled chats with friends use any position too, without
+  changing access, explicit recipients or literal modes. Typed commands and
+  bots' follow-up routing keep leading-only addressing. Text question-card
+  answers and "Something else" accept several lines in growing fields; their
+  existing length limits remain. Owner-confirmed draft 11 applies to every
+  free-input question card in the app, including Inbox: Enter and Shift+Enter
+  add newlines; only the send arrow submits. IME confirmation never submits.
+  OS notification quick replies and ordinary chat-message keyboard submission
+  are unchanged. Owner-confirmed New chat draft 08 keeps the title and first
+  text line in place before the first send; the field and send button grow
+  downward. The text field caps at 384px desktop / 352px mobile, or earlier
+  in short visible space, where only the text scrolls. After the first send
+  the existing chat behavior stays unchanged. These approvals are separate
+  from the chat designs in [0385](docs/adr/0385-bot-waits-full-replies-and-compaction-divider.md)
+  and [0386](docs/adr/0386-quick-chat-from-a-desktop-shortcut.md).
+  No migration; real AI, devices and native input methods remain unverified.
+
+- **Scrolling and navigation** (owner feedback, 2026-12-31; choices drafted in
+  proposed [ADR 0378](docs/adr/0378-scroll-and-navigation-without-surprises.md)):
+  wide and tall Markdown tables scroll in their own bounded box, with Copy
+  outside it; after the reader scrolls up, older chat pages load ahead of the
+  top without restarting the opening animation. Wide Settings is a non-modal
+  screen ([0384](docs/adr/0384-settings-as-a-wide-screen.md)) that temporarily
+  replaces the address; the desktop bot profile and Inbox's hidden-channel
+  approval or question dialog (at every width) keep it unchanged. These
+  temporary views add no Back, Forward or recent-page stops and preserve
+  Forward entries. Phone tab roots have no in-app back swipe; detail screens
+  keep their back actions. Android system Back at a tab root backgrounds the
+  app; browser-owned history gestures are not claimed blocked. The browser
+  picture is centered on both axes like the computer's, without resizing
+  Chromium for the panel. Real-device and native-shell behavior is unverified.
+
+- **Desktop quick chat** (owner-approved 2026-12-31: Mac/Windows input and
+  bot-picker designs and transcript alternative B; details drafted in proposed
+  [ADR 0386](docs/adr/0386-quick-chat-from-a-desktop-shortcut.md)): a global
+  shortcut opens a small window for a question and follow-ups, with only
+  history scrolling. Option+Shift+Space on Mac, Ctrl+Alt+Space on Windows,
+  changeable in Settings → Shortcuts; the app shows a message on OS refusal.
+  Changing recipients starts a new chat. Open in app continues the same chat.
+  Unsent text stays in the hidden quick window, not in the handoff, and is not
+  saved across app restarts. Quick chat is text-first: tool calls, approvals,
+  interactive questions and attachments need the full app. An awaiting turn
+  can look unfinished; Open in app lets the user approve or answer.
+  Real macOS/Windows compilation, shortcut registration, focus, window
+  controls, input methods, scaling and two-window handoff are unverified.
+
 - **Long bot messages and waiting data** (owner-directed 2026-12-31; details
   drafted in proposed
   [0379](docs/adr/0379-reread-bot-messages-and-wait-data.md)): the whole exact
@@ -45,8 +131,15 @@ tied to a single bot: one node holds separate sessions for several bots.
   the exact source chat only while source and report `ai_started` remain
   visible. Waits bind to `source_turn`, replies to `report_turn` with each
   target's name. Stored handoffs survive reloads; a report starting is not a
-  finished report. Chat UI is handled separately, not built in this branch.
-  Real AI and app integration unverified.
+  finished report. The owner-confirmed chat designs
+  ([0385](docs/adr/0385-bot-waits-full-replies-and-compaction-divider.md))
+  show one grouped wait below the requesting message and a separate full-reply
+  reader for each truncated target result below the reporting message.
+  Reading never sends or reruns work; snapshots refresh after chat events and
+  reconnect. A durable `context_compacted` event shows a divider only when
+  shorter context actually takes effect, leaving earlier history readable.
+  Update the engine and web client together. Real AI, full app transport
+  from pairing through a live job, native apps and real devices are unverified.
 
 - **Secrets in commands and MCP** (owner-directed 2026-12-31; details drafted
   in proposed [0380](docs/adr/0380-saved-secrets-in-commands-and-mcp.md)):
@@ -1123,8 +1216,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   or menu is open, and "New chat" only while its button is enabled. None
   acts during input method composition, and a computer or browser under
   the user's control keeps its keys. The browser or system may reserve
-  other combinations too. There is no list of shortcuts in the app and
-  no way to change them. Escape stops a running reply (next item).
+  other combinations too. Settings → Shortcuts lists and changes bindings
+  on this device, with a visible reset beside changed bindings
+  ([0355](docs/adr/0355-a-menu-on-every-right-click-and-shortcuts-to-change.md),
+  [0384](docs/adr/0384-settings-as-a-wide-screen.md), proposed).
+  Escape stops a running reply (next item).
   Backspace outside a field focuses the open chat's message field, asked
   for by the user on 2026-12-29, and never goes back a page.
 - Stopping a reply in the web client (user direction, 2026-12-24; details

@@ -318,11 +318,15 @@ async fn the_first_message_names_direct_and_group_chats_in_the_background() {
     env.say(direct, "And the invitations").await;
     env.say(group, "그리고 숙소도").await;
     let last = env.new_chat(&[], "New chat").await;
-    env.say(last, "Third chat").await;
+    env.say(last, "@Bea Third chat").await;
     env.titled(last, "Another pick").await;
     assert_eq!(
         env.openings(),
-        ["Plan the launch party", "여행 계획을 세워 줘", "Third chat"]
+        [
+            "Plan the launch party",
+            "여행 계획을 세워 줘",
+            "@Bea Third chat"
+        ]
     );
     assert_eq!(env.title(direct).await, "Launch party");
     assert_eq!(env.title(group).await, "여행 계획");

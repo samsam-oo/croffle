@@ -427,6 +427,129 @@ describe("search and changed shortcuts", () => {
   });
 });
 
+describe("Quick chat", () => {
+  it.each([
+    ["macos", "Windows NT 10.0", "⌥⇧Space"],
+    ["windows", "Macintosh", "Ctrl+Alt+Space"],
+  ] as const)("has its usual keys on %s", async (platform, agent, label) => {
+    vi.stubGlobal("isTauri", true);
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
+    document.documentElement.dataset["croffleQuickChat"] = platform;
+    await showPage();
+    expect(change("Quick chat")).toBeVisible();
+    expect(screen.getAllByText(label)[0]).toBeVisible();
+  });
+
+  it.each([
+    [undefined, true, false],
+    ["macos", false, false],
+    ["linux", true, false],
+    ["windows", true, true],
+  ] as const)(
+    "is absent without a capable main window (%s, %s, %s)",
+    async (platform, native, secondary) => {
+      vi.stubGlobal("isTauri", native);
+      if (platform !== undefined) {
+        document.documentElement.dataset["croffleQuickChat"] = platform;
+      }
+      if (secondary) {
+        document.documentElement.dataset["croffleQuickWindow"] = "true";
+      }
+      changeShortcuts({ quickChat: [] });
+      await showPage();
+      expect(
+        screen.queryByRole("button", { name: "Change keys for Quick chat" }),
+      ).toBeNull();
+      expect(screen.getByRole("button", { name: "Changed 0" })).toBeVisible();
+    },
+  );
+
+  it("moves Space only after Replace, and clears and resets Quick chat", async () => {
+    vi.stubGlobal("isTauri", true);
+    document.documentElement.dataset["croffleQuickChat"] = "windows";
+    const user = userEvent.setup();
+    await showPage();
+
+    await user.click(change("Stop the reply"));
+    press("Space", " ", { ctrlKey: true, altKey: true });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Already used by Quick chat.",
+    );
+    expect(shortcutLabel("quickChat")).toBe("Ctrl+Alt+Space");
+    await user.click(screen.getByRole("button", { name: "Replace" }));
+    expect(shortcutBindings("quickChat")).toEqual([]);
+    expect(shortcutLabel("stop")).toBe("Ctrl+Alt+Space");
+
+    await user.click(
+      screen.getByRole("button", { name: "Reset keys for Quick chat" }),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Already used by Stop the reply.",
+    );
+    await user.click(screen.getByRole("button", { name: "Replace" }));
+    expect(shortcutLabel("quickChat")).toBe("Ctrl+Alt+Space");
+    expect(shortcutBindings("stop")).toEqual([]);
+
+    await user.click(change("Quick chat"));
+    press("Space", " ", { ctrlKey: true, shiftKey: true });
+    expect(shortcutLabel("quickChat")).toBe("Ctrl+Shift+Space");
+    expect(
+      JSON.parse(localStorage.getItem("croffle.shortcuts") ?? "{}"),
+    ).toMatchObject({
+      quickChat: ["Mod+Shift+Space"],
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Clear keys for Quick chat" }),
+    );
+    expect(shortcutBindings("quickChat")).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Reset all" }));
+    const question = screen.getByRole("dialog", {
+      name: "Reset all shortcuts?",
+    });
+    await user.click(
+      within(question).getByRole("button", { name: "Reset all" }),
+    );
+    expect(shortcutLabel("quickChat")).toBe("Ctrl+Alt+Space");
+  });
+
+  it("explains that Quick chat needs a modifier even for function keys", async () => {
+    vi.stubGlobal("isTauri", true);
+    document.documentElement.dataset["croffleQuickChat"] = "windows";
+    const user = userEvent.setup();
+    await showPage();
+    await user.click(change("Quick chat"));
+
+    press("F4", "F4");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Hold Ctrl or Alt with it.",
+    );
+    press("F4", "F4", { shiftKey: true });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Hold Ctrl or Alt with it.",
+    );
+    expect(screen.getByText("Press the new keys…")).toBeVisible();
+    expect(shortcutLabel("quickChat")).toBe("Ctrl+Alt+Space");
+
+    press("F4", "F4", { ctrlKey: true });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(shortcutLabel("quickChat")).toBe("Ctrl+F4");
+  });
+
+  it("does not let the global shortcut take Settings search silently", async () => {
+    vi.stubGlobal("isTauri", true);
+    document.documentElement.dataset["croffleQuickChat"] = "windows";
+    const user = userEvent.setup();
+    await showPage();
+    await user.click(change("Quick chat"));
+    press("KeyF", "f", { ctrlKey: true });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Already used by Search Settings.",
+    );
+    expect(shortcutLabel("quickChat")).toBe("Ctrl+Alt+Space");
+  });
+});
+
 it("shows a changed key on the Settings button at once", async () => {
   const user = userEvent.setup();
   await showPage();

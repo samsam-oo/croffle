@@ -187,7 +187,6 @@ export default {
   "roster.archiveUi.recent": "최근 보관순",
   "roster.archiveUi.oldest": "오래된 보관순",
   "roster.archiveUi.titleSort": "이름순",
-  "roster.archiveUi.detailsOf": "{title} 상세 보기",
   "roster.archiveUi.details": "보관 항목 상세 정보",
   "roster.archiveUi.back": "목록으로",
   "roster.archiveUi.select": "보관한 항목의 자세한 정보가 여기에 표시돼요.",

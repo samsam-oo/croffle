@@ -666,7 +666,7 @@ describe("the node on this computer", () => {
     expect(commands()).toEqual([]);
 
     const remote = settings.getByRole("group", { name: "Studio" });
-    await user.click(within(remote).getByRole("button", { name: "Studio" }));
+    await user.click(within(remote).getByRole("button", { expanded: false }));
     await user.click(within(remote).getByRole("button", { name: "Details" }));
     const details = await screen.findByRole("dialog", {
       name: "Details · Studio",

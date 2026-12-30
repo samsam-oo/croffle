@@ -617,7 +617,9 @@ describe("links to other details", () => {
       const page = openAt(`/settings/${root}`);
       if (root === "nodes") {
         await user.click(
-          await screen.findByRole("button", { name: "studio.local" }),
+          within(
+            await screen.findByRole("group", { name: "studio.local" }),
+          ).getByRole("button", { expanded: false }),
         );
       }
       const button = await screen.findByRole("button", { name: opener });
@@ -857,7 +859,9 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
       await user.click(screen.getByRole("button", { name: "Settings" }));
       await user.click(await screen.findByRole("button", { name: "Nodes" }));
       await user.click(
-        await screen.findByRole("button", { name: "studio.local" }),
+        within(
+          await screen.findByRole("group", { name: "studio.local" }),
+        ).getByRole("button", { expanded: false }),
       );
       await user.click(screen.getByRole("button", { name: surface.opener }));
       const dialog = await screen.findByRole("dialog", { name: surface.title });
@@ -904,7 +908,9 @@ describe.each(["desktop", "phone"])("a node's dialogs on a %s", (kind) => {
     const user = userEvent.setup();
     openAt(list);
     await user.click(
-      await screen.findByRole("button", { name: "studio.local" }),
+      within(
+        await screen.findByRole("group", { name: "studio.local" }),
+      ).getByRole("button", { expanded: false }),
     );
     await user.click(await screen.findByRole("button", { name: "Details" }));
     const dialog = await screen.findByRole("dialog", { name: details.title });

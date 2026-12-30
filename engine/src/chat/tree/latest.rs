@@ -299,7 +299,9 @@ async fn split(
 }
 
 /// The user's `text` in a chat of `lead` and, in a group, `members`, up to
-/// the verb and node when it is a node action; `names` are those of the bots.
+/// the verb and node when user routing treats it as a node action. Direct-chat
+/// references to other bots remain prose, as do inline and punctuation-ended
+/// mentions. `names` are those of the bots; command arguments are never scanned.
 fn without_arguments<'a>(
     text: &'a str,
     lead: i64,
@@ -355,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn only_node_actions_lose_what_follows_the_verb() {
+    fn only_routed_node_actions_lose_what_follows_the_verb() {
         let names = HashMap::from([(1, "Al".to_owned()), (2, "Al Bo".to_owned())]);
         let (direct, group): (&[i64], &[i64]) = (&[], &[1, 2]);
         for (text, members, shown) in [
@@ -365,6 +367,9 @@ mod tests {
             ("/computer {\"action\":\"x\"}", direct, "/computer"),
             ("@Al Bo /run ls", group, "@Al Bo /run"),
             ("@#2\n/write p\nq", group, "@#2\n/write"),
+            ("@Al @#2 /run echo @Unknown", group, "@Al @#2 /run"),
+            ("@Al /run echo @#2", direct, "@Al /run"),
+            ("@#1 /read private", direct, "@#1 /read"),
             ("/run ls", group, "/run"),
             // Plain chat stays whole.
             ("/computer says no", direct, "/computer says no"),
@@ -372,7 +377,12 @@ mod tests {
             ("why /run ls?", direct, "why /run ls?"),
             ("@Al why /run ls?", group, "@Al why /run ls?"),
             ("@Al /run ls", direct, "@Al /run"),
-            ("@Al Bo /run ls", direct, "@Al Bo /run"),
+            ("@Al Bo /run ls", direct, "@Al Bo /run ls"),
+            ("@#2 /read private", direct, "@#2 /read private"),
+            ("@Al @Al Bo /run ls", direct, "@Al @Al Bo /run ls"),
+            ("@Al, /run ls", group, "@Al, /run ls"),
+            ("@Al! /run ls", direct, "@Al! /run ls"),
+            ("please @Al /run ls", group, "please @Al /run ls"),
             ("@Zed /run ls", direct, "@Zed /run ls"),
         ] {
             assert_eq!(

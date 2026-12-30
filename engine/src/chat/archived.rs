@@ -13,10 +13,11 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::types::Json;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tokio::sync::Semaphore;
 
 use super::{search, tree};
+use crate::db::PgPool;
 use crate::http::{self, AppState};
 use crate::{Fault, api};
 

@@ -3392,7 +3392,7 @@ describe("settings links", () => {
     await shows("General", "/settings/bot-settings/1");
 
     await user.click(
-      within(sections(dialog)).getByRole("button", { name: "Second" }),
+      within(botsList(dialog)).getByRole("button", { name: "Second" }),
     );
     await shows("General", page);
     await openTab(user, dialog, "Access");
@@ -3458,23 +3458,18 @@ describe("settings links", () => {
       within(sections(dialog)).getByRole("button", { name: "Integrations" }),
     );
     expect(window.location.pathname).toBe("/settings/integrations");
-    const entries = window.history.length;
-
-    window.history.back();
-    expect(await shownRegion("General")).toBeVisible();
-    expect(screen.getByRole("region", { name: "Settings" })).toBe(dialog);
+    expect(window.history.length).toBe(entries);
 
     window.history.back();
     await waitFor(() => {
       expect(dialog).not.toBeInTheDocument();
       expect(window.location.pathname).toBe("/chats/20");
     });
-    expect(window.location.pathname).toBe("/");
-
-    window.history.go(2);
-    await screen.findByRole("region", { name: "Settings" });
-    expect(await shownRegion("Integrations")).toBeVisible();
-    expect(window.history.length).toBe(entries);
+    window.history.forward();
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/chats/21");
+    });
+    expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
   });
 
   it("goes back from a page to the list on phones, on the entry used", async () => {
@@ -3607,7 +3602,7 @@ describe("archived chats", () => {
   function archiveEntries(page: HTMLElement) {
     return within(within(page).getByRole("list", { name: "Archived" }))
       .getAllByRole("button")
-      .map((button) => button.getAttribute("aria-label"));
+      .map((button) => button.querySelector(".truncate")?.textContent);
   }
 
   async function selectArchive(
@@ -3616,7 +3611,9 @@ describe("archived chats", () => {
     title: string,
   ) {
     await user.click(
-      within(page).getByRole("button", { name: `Details: ${title}` }),
+      within(page).getByRole("button", {
+        name: new RegExp(`^${title} (?:Chat|Folder)\\b`, "u"),
+      }),
     );
     return within(page).getByRole("button", { name: `Restore ${title}` });
   }
@@ -3668,11 +3665,11 @@ describe("archived chats", () => {
       "By name",
     );
     expect(archiveEntries(page)).toEqual([
-      "Details: Done",
-      "Details: Old",
-      "Details: Other",
-      "Details: Plan",
-      "Details: Team",
+      "Done",
+      "Old",
+      "Other",
+      "Plan",
+      "Team",
     ]);
     // A folder says what returns with it; a chat names its bots, the lead
     // first, and its folder.
@@ -3697,16 +3694,16 @@ describe("archived chats", () => {
     ]);
     await waitFor(() => {
       expect(archiveEntries(page)).toEqual([
-        "Details: Done",
-        "Details: Older",
-        "Details: Other",
-        "Details: Plan",
-        "Details: Team",
+        "Done",
+        "Older",
+        "Other",
+        "Plan",
+        "Team",
       ]);
     });
     await waitFor(() => {
       expect(
-        within(page).getByRole("button", { name: "Details: Older" }),
+        within(page).getByRole("button", { name: /^Older Chat /u }),
       ).toHaveFocus();
     });
     expect(
@@ -3766,7 +3763,7 @@ describe("archived chats", () => {
     await user.click(
       within(page).getByRole("button", { name: "Back to list" }),
     );
-    expect(archiveEntries(page)).toContain("Details: Done");
+    expect(archiveEntries(page)).toContain("Done");
     await selectArchive(user, page, "Done");
 
     view.rerender(
@@ -3792,7 +3789,9 @@ describe("archived chats", () => {
     const page = await openArchive(user);
     expect(page).toHaveTextContent("Loading…");
     expect(
-      within(page).queryByRole("button", { name: /^Details:/u }),
+      within(within(page).getByRole("list", { name: "Archived" })).queryByRole(
+        "button",
+      ),
     ).toBeNull();
 
     view.rerender(<Harness bots={BOTS} tree={{ folders: [], chats: [] }} />);

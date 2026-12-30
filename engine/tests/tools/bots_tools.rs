@@ -541,8 +541,71 @@ async fn result_pages_keep_the_exact_job_turn_and_exclude_interleaved_and_later_
 
 #[tokio::test]
 async fn old_report_truncation_backfill_uses_only_exact_successful_reported_job_replies() {
-    let setup = Setup::start_in(ApprovalMode::Auto).await;
-    let source = Thread::main(&setup);
+    async fn event(
+        pool: &sqlx::PgPool,
+        device: i64,
+        thread: Thread,
+        kind: &str,
+        text: &str,
+    ) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO croffle.event_records \
+             (actor_id, kind, bot_id, session_id, approval_id, text) \
+             VALUES ($1, $2, $3, $4, 0, $5) RETURNING cursor",
+        )
+        .bind(device)
+        .bind(kind)
+        .bind(thread.bot)
+        .bind(thread.session)
+        .bind(text)
+        .fetch_one(pool)
+        .await
+        .expect("append legacy event")
+    }
+
+    async fn thread(pool: &sqlx::PgPool, device: i64, name: &str, cause: &str) -> Thread {
+        let (bot, session) = sqlx::query_as(
+            "WITH bot AS (INSERT INTO croffle.bots (name, created_by) \
+             VALUES ($1, $2) RETURNING id) \
+             INSERT INTO croffle.sessions (bot_id) SELECT id FROM bot \
+             RETURNING bot_id, id",
+        )
+        .bind(name)
+        .bind(device)
+        .fetch_one(pool)
+        .await
+        .expect("create legacy chat");
+        let mut thread = Thread {
+            bot,
+            session,
+            turn: 0,
+        };
+        let cause = event(pool, device, thread, cause, "Work on this.").await;
+        thread.turn = event(pool, device, thread, "ai_started", &cause.to_string()).await;
+        thread
+    }
+
+    // Start with the real old schema, before reply_truncated existed. Schema
+    // changes belong to the migration owner, never the serving runtime role.
+    let database = TestDb::create().await;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(database.options())
+        .await
+        .expect("connect migration owner");
+    let migrator = croffle_engine::db::migrator();
+    migrator
+        .run_to(170, &pool)
+        .await
+        .expect("migrate to pre-0171 schema");
+    let device: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.devices (kind, key_hash) VALUES ('device', $1) RETURNING id",
+    )
+    .bind(vec![7_u8; 32])
+    .fetch_one(&pool)
+    .await
+    .expect("seed legacy sponsor");
+    let source = thread(&pool, device, "source", "user").await;
     let mut expected = Vec::new();
     for (name, mode, reported, state, text, truncated) in [
         ("long", "delegate", true, "done", "x".repeat(2049), true),
@@ -589,37 +652,52 @@ async fn old_report_truncation_backfill_uses_only_exact_successful_reported_job_
             false,
         ),
     ] {
-        let assigned = level(&setup, mode, source, None, name).await;
-        appended(
-            &setup,
-            assigned.thread.bot,
-            assigned.thread.session,
-            "assistant_part",
-            &text,
+        let target = thread(
+            &pool,
+            device,
+            name,
+            if mode == "send" {
+                "bot_message"
+            } else {
+                "assignment"
+            },
         )
         .await;
-        appended(
-            &setup,
-            source.bot,
-            assigned.thread.session,
+        let handoff: i64 = sqlx::query_scalar(
+            "WITH a AS (INSERT INTO croffle.approvals \
+                 (session_id, requested_by, action, ai_turn, state, decided_by, decided_at) \
+                 VALUES ($2, $5, '/bots', $4, 'approved', $5, now()) RETURNING id) \
+             INSERT INTO croffle.handoffs \
+                 (mode, session_id, bot_id, source_turn, device_id, approval_id) \
+             SELECT $1, $2, $3, $4, $5, a.id FROM a RETURNING id",
+        )
+        .bind(mode)
+        .bind(source.session)
+        .bind(source.bot)
+        .bind(source.turn)
+        .bind(device)
+        .fetch_one(&pool)
+        .await
+        .expect("store legacy handoff");
+        event(&pool, device, target, "assistant_part", &text).await;
+        event(
+            &pool,
+            device,
+            Thread {
+                bot: source.bot,
+                ..target
+            },
             "assistant_part",
             &"N".repeat(3000),
         )
         .await;
         if name == "wrong-turn" {
-            appended(
-                &setup,
-                assigned.thread.bot,
-                assigned.thread.session,
-                "ai_started",
-                "",
-            )
-            .await;
+            event(&pool, device, target, "ai_started", "").await;
         }
-        let ended = appended(
-            &setup,
-            assigned.thread.bot,
-            assigned.thread.session,
+        let ended = event(
+            &pool,
+            device,
+            target,
             if state == "done" {
                 "assistant"
             } else {
@@ -628,71 +706,50 @@ async fn old_report_truncation_backfill_uses_only_exact_successful_reported_job_
             if state == "done" { "" } else { "unavailable" },
         )
         .await;
-        sqlx::query(
-            "UPDATE croffle.handoff_jobs SET state = $2, ended = $3, ended_at = now() WHERE id = $1",
+        let job = sqlx::query_scalar(
+            "INSERT INTO croffle.handoff_jobs \
+                 (handoff_id, position, bot_id, session_id, brief, state, turn, ended, ended_at) \
+             VALUES ($1, 1, $2, $3, 'Work on this.', $4, $5, $6, now()) RETURNING id",
         )
-        .bind(assigned.job)
+        .bind(handoff)
+        .bind(target.bot)
+        .bind(target.session)
         .bind(state)
+        .bind(target.turn)
         .bind(ended)
-        .execute(setup.pool())
+        .fetch_one(&pool)
         .await
-        .expect("finish old job");
+        .expect("store completed legacy job");
         if reported {
-            let cause = appended(&setup, source.bot, source.session, "report", "Results.").await;
-            let report = appended(
-                &setup,
-                source.bot,
-                source.session,
-                "ai_started",
-                &cause.to_string(),
-            )
-            .await;
+            let cause = event(&pool, device, source, "report", "Results.").await;
+            let report = event(&pool, device, source, "ai_started", &cause.to_string()).await;
             sqlx::query(
                 "UPDATE croffle.handoffs SET state = 'done', report_turn = $2 WHERE id = $1",
             )
-            .bind(assigned.handoff)
+            .bind(handoff)
             .bind(report)
-            .execute(setup.pool())
+            .execute(&pool)
             .await
             .expect("old report");
         }
         // Later turns of the same bot must not turn a short result into a
         // long one, nor be mistaken for a previously completed job.
-        appended(
-            &setup,
-            assigned.thread.bot,
-            assigned.thread.session,
-            "ai_started",
-            "",
-        )
-        .await;
-        appended(
-            &setup,
-            assigned.thread.bot,
-            assigned.thread.session,
-            "assistant",
-            &"L".repeat(3000),
-        )
-        .await;
-        expected.push((assigned.job, truncated));
+        event(&pool, device, target, "ai_started", "").await;
+        event(&pool, device, target, "assistant", &"L".repeat(3000)).await;
+        expected.push((job, truncated));
     }
-    sqlx::query("ALTER TABLE croffle.handoff_jobs DROP COLUMN reply_truncated")
-        .execute(setup.pool())
+    migrator
+        .run_to(171, &pool)
         .await
-        .expect("pre-0171 schema");
-    sqlx::raw_sql(include_str!(
-        "../../migrations/0171_long_handoff_briefs.sql"
-    ))
-    .execute(setup.pool())
-    .await
-    .expect("backfill old report results");
+        .expect("backfill old report results");
     let actual: Vec<(i64, bool)> =
         sqlx::query_as("SELECT id, reply_truncated FROM croffle.handoff_jobs ORDER BY id")
-            .fetch_all(setup.pool())
+            .fetch_all(&pool)
             .await
             .expect("backfilled flags");
     assert_eq!(actual, expected);
-    setup.harness.finish().await;
+    pool.close().await;
+    database.drop_database().await;
 }
 
 #[tokio::test]

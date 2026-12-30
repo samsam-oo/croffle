@@ -684,9 +684,6 @@ function ArchiveBrowser({
                   >
                     <Button
                       variant="ghost"
-                      aria-label={t("roster.archiveUi.detailsOf", {
-                        title: item.title,
-                      })}
                       aria-current={
                         selected?.key === item.key ? true : undefined
                       }
@@ -714,7 +711,7 @@ function ArchiveBrowser({
                         >
                           <span className="truncate">
                             <ArchiveText text={item.title} term={term} />
-                          </span>
+                          </span>{" "}
                           {item.kind !== "chat" ? (
                             <Badge
                               variant="secondary"
@@ -728,10 +725,10 @@ function ArchiveBrowser({
                                 : t("roster.archiveUi.closedBadge")}
                             </Badge>
                           ) : null}
-                        </span>
+                        </span>{" "}
                         <span className="truncate text-xs text-muted-foreground">
                           <ArchiveText text={item.detail} term={term} />
-                        </span>
+                        </span>{" "}
                         {item.match === undefined ? null : (
                           <span
                             className="
@@ -745,7 +742,7 @@ function ArchiveBrowser({
                             />
                           </span>
                         )}
-                      </span>
+                      </span>{" "}
                       {item.archived === undefined ? null : (
                         <time
                           dateTime={new Date(item.archived).toISOString()}

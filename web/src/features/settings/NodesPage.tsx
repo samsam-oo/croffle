@@ -575,7 +575,6 @@ function NodeRow({
     <div role="group" aria-label={label} className="flex min-w-0 flex-col">
       <Button
         variant="ghost"
-        aria-label={label}
         aria-expanded={expanded}
         onClick={() => {
           setExpanded(!expanded);
@@ -592,14 +591,14 @@ function NodeRow({
         <div className="flex min-w-0 flex-col gap-1">
           <p className="text-sm font-semibold wrap-anywhere text-foreground">
             <bdi>{label}</bdi>
-          </p>
+          </p>{" "}
           <span
             className="
               flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs
               text-muted-foreground
             "
           >
-            <NodeApproval pending={pending} />
+            <NodeApproval pending={pending} />{" "}
             {pending || disabled ? null : (
               <span>
                 {t(node.online ? "nodes.state.online" : "nodes.state.offline")}
@@ -609,13 +608,13 @@ function NodeRow({
                   ? ""
                   : ` · ${botCount(node.bot_ids?.length ?? null)}`}
               </span>
-            )}
+            )}{" "}
             {disabled || node.online || !pending ? null : (
               <span className="inline-flex items-center gap-1">
                 <WifiOff aria-hidden="true" className="size-4" />
                 {t("nodes.state.offline")}
               </span>
-            )}
+            )}{" "}
             {absent === "" ? null : (
               <span className="text-warning">
                 {t("nodes.absent", { names: absent })}

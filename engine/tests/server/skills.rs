@@ -4,7 +4,7 @@
 //! it.
 
 use crate::support::TestDb;
-use croffle_engine::db;
+use croffle_engine::db::{self, PgPool};
 use serde_json::{Value, json};
 
 use crate::support::Harness;
@@ -716,7 +716,7 @@ async fn selected_skill_visibility_rejects_invalid_grants_atomically() {
     );
     let old_enable = sqlx::query(
         "INSERT INTO croffle.skill_activations (bot_id, document_id, version, approved_by) \
-         VALUES ($1, $2, 1, $3) ON CONFLICT (bot_id, document_id) DO UPDATE SET version = 1",
+         VALUES ($1, $2, 1, $3) ON CONFLICT (workspace_id, bot_id, document_id) DO UPDATE SET version = 1",
     )
     .bind(env.bot.0)
     .bind(saved["id"].as_i64())
@@ -730,7 +730,7 @@ async fn selected_skill_visibility_rejects_invalid_grants_atomically() {
     let private = env.create("Private guard control", env.bot.0, false).await;
     sqlx::query(
         "INSERT INTO croffle.skill_activations (bot_id, document_id, version, approved_by) \
-         VALUES ($1, $2, 1, $3) ON CONFLICT (bot_id, document_id) DO UPDATE SET version = 1",
+         VALUES ($1, $2, 1, $3) ON CONFLICT (workspace_id, bot_id, document_id) DO UPDATE SET version = 1",
     )
     .bind(env.bot.0)
     .bind(private["id"].as_i64())
@@ -859,7 +859,10 @@ async fn selected_skill_visibility_survives_owner_deletion_and_prunes_deleted_re
 async fn skill_visibility_migration_preserves_old_audiences_and_activations() {
     let database = TestDb::create().await;
     let pool = database.pool().await;
-    db::migrator().run_to(170, &pool).await.expect("old schema");
+    db::migrator()
+        .run_to(170, pool.raw())
+        .await
+        .expect("old schema");
     let device: i64 = sqlx::query_scalar(
         "INSERT INTO croffle.devices (kind, key_hash) VALUES ('device', $1) RETURNING id",
     )
@@ -899,7 +902,7 @@ async fn skill_visibility_migration_preserves_old_audiences_and_activations() {
         .expect("old binding");
         ids.push(id);
     }
-    db::migrator().run(&pool).await.expect("upgrade");
+    db::migrate(&pool).await.expect("upgrade");
     type MigratedSkill = (i64, bool, Option<Vec<i64>>, i64, i64, bool);
     let rows: Vec<MigratedSkill> = sqlx::query_as(
         "SELECT d.id, d.shared, d.skill_bot_ids, d.version, a.version, \

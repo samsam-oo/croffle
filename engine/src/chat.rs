@@ -704,6 +704,7 @@ impl Chat {
             guests,
             own_models,
             unnamed,
+            opening,
         } = room::responder(&self.pool, session, text).await?;
         let request = parse(&bots, command, own_models, model)?;
         let lease = Lease::acquire(&self.pool, session, None).await?;
@@ -720,6 +721,7 @@ impl Chat {
             model,
             channels,
             unnamed,
+            opening,
             asked: None,
             recorded: None,
             slot: None,
@@ -817,6 +819,7 @@ impl Chat {
             guests,
             own_models,
             unnamed,
+            opening,
         } = room::responder(&self.pool, session, text).await?;
         let request = parse(&bots, command, own_models, model)?;
         if request.is_some() && !uploads.is_empty() {
@@ -854,7 +857,7 @@ impl Chat {
             };
             self.commit(tx).await?;
             if let (Some(user), true) = (user, unnamed) {
-                self.name_later(device, session, user, command);
+                self.name_later(device, session, user, opening);
             }
             user
         } else {
@@ -910,6 +913,7 @@ impl Chat {
             model,
             channels,
             unnamed,
+            opening,
             asked,
             recorded,
             slot: lease.slot.as_ref().filter(|_| connection.is_none()),
@@ -1004,6 +1008,7 @@ impl Chat {
             model,
             channels,
             unnamed,
+            opening,
             asked,
             recorded,
             slot,
@@ -1058,7 +1063,7 @@ impl Chat {
             let turns = start_turns(&mut tx, device, &bots, session, cause).await?;
             self.commit(tx).await?;
             if unnamed && asked.is_none() {
-                self.name_later(device, session, user, command);
+                self.name_later(device, session, user, opening);
             }
             // Several bots bring in nobody.
             let calls = (bots.len() == 1).then(tools::Calls::default);
@@ -2511,6 +2516,8 @@ struct Turn<'a> {
     /// Whether the chat still waited for an automatic title when the
     /// message arrived (module `title`).
     unnamed: bool,
+    /// The title opening, separate from the full prose sent to the AI.
+    opening: &'a str,
     /// Cursor of the `user` event stored while the message waited.
     asked: Option<i64>,
     /// Dropped once the turn's first events are stored, so that the next

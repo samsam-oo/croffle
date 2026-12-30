@@ -146,15 +146,17 @@ export function FieldInput<T>({
       data-slot="message-field"
       className={cn("relative min-w-0 flex-1", className)}
     >
-      <DraftBackdrop
-        text={text}
-        mentions={mentions}
-        participants={participants}
-        allMentions={allMentions}
-        literal={literal}
-        large={large}
-        field={input}
-      />
+      {compact ? null : (
+        <DraftBackdrop
+          text={text}
+          mentions={mentions}
+          participants={participants}
+          allMentions={allMentions}
+          literal={literal}
+          large={large}
+          field={input}
+        />
+      )}
       <Textarea
         ref={input}
         className={cn(
@@ -162,8 +164,13 @@ export function FieldInput<T>({
             relative w-full composer-placeholder bg-transparent px-1
             focus-visible:outline-none
             aria-invalid:inset-ring-transparent
+            max-lg:text-lg
           `,
-          large ? "composer-field-first" : "composer-field",
+          compact
+            ? "max-h-8 min-h-8 py-1 text-sm"
+            : large
+              ? "composer-field-first"
+              : "composer-field",
         )}
         data-workspace-shortcuts=""
         data-chat-composer=""

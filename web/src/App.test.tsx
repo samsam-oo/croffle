@@ -7128,7 +7128,7 @@ describe("the page in the address", () => {
     expect(screen.getByRole("button", { name: "Go forward" })).toBeEnabled();
 
     await user.keyboard("{Control>},{/Control}");
-    const settings = await screen.findByRole("dialog", { name: "Settings" });
+    const settings = await screen.findByRole("region", { name: "Settings" });
     await user.click(within(settings).getByRole("button", { name: "Devices" }));
     expect(address()).toBe("/settings/devices");
     await user.keyboard("{Escape}");
@@ -7139,7 +7139,7 @@ describe("the page in the address", () => {
     await waitFor(() => {
       expect(address()).toBe("/chats/12");
     });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
   });
 
   it("leaves a deleted bot's open group without opening another conversation", async () => {
@@ -7234,10 +7234,11 @@ describe("the page in the address", () => {
     expect(openRows()).toEqual([chatRow("Research", "Plans")]);
 
     await travel(-1);
-    expect(
-      await screen.findByRole("region", { name: "Settings" }),
-    ).toBeInTheDocument();
-    expect(address()).toBe("/settings/devices");
+    expect(address()).toBe("/chats/12");
+    expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
+    await travel(1);
+    expect(address()).toBe("/chats/21");
+    expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
   });
 
   it("closes linked Settings on desktop and shows the chat used last", async () => {
@@ -7538,14 +7539,12 @@ describe("the page in the address", () => {
       expect(recipients("Inbox, Research")).toBeInTheDocument();
 
       await travel(-1);
-      expect(
-        await screen.findByRole("region", { name: "Settings" }),
-      ).toBeInTheDocument();
-      expect(address()).toBe("/settings/devices");
+      expect(address()).toBe("/chats/12");
+      expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
       await travel(1);
       expect(address()).toBe(link);
       expect(recipients("Inbox, Research")).toBeInTheDocument();
-      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
     });
 
     it("holds the bots of a message on its way, then names the chat created", async () => {
@@ -7898,11 +7897,11 @@ describe("the page in the address", () => {
       await travel(-1);
       expect(address()).toBe("/chats/12");
       expect(linked.current).toEqual({ general: null, plans: null });
-      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
       await travel(1);
       expect(address()).toBe(MESSAGE);
       expect(linked.current).toEqual({ general: null, plans: CURSOR });
-      expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Settings" })).toBeNull();
     });
 
     it.each([
@@ -7953,7 +7952,9 @@ describe("the page in the address", () => {
       );
       expect(address()).toBe("/settings/archived-chats");
       await user.click(
-        await screen.findByRole("button", { name: `Details: ${name}` }),
+        await screen.findByRole("button", {
+          name: new RegExp(`^${name} (?:Chat|Folder)\\b`, "u"),
+        }),
       );
       const restore = await screen.findByRole("button", {
         name: `Restore ${name}`,
@@ -8390,7 +8391,12 @@ describe("devices", () => {
     await user.click(pane.getByRole("button", { name: "1 pending node" }));
     expect(window.location.pathname).toBe("/settings/nodes");
     expect(phoneNavigation()).toBeNull();
-    await user.click(pane.getByRole("button", { name: "Unnamed node" }));
+    await user.click(
+      within(pane.getByRole("group", { name: "Unnamed node" })).getByRole(
+        "button",
+        { expanded: false },
+      ),
+    );
     expect(pane.getByRole("button", { name: "Review" })).toBeEnabled();
   });
 

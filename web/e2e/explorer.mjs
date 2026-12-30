@@ -1198,12 +1198,11 @@ export async function checkChatExplorer(page, kit) {
     return (await archived.items.count()) === 2;
   });
   const folderItem = archived.items.filter({
-    has: page.getByRole("button", { name: "Details: Ideas", exact: true }),
+    has: page.getByRole("button", { name: /^Ideas Folder /u }),
   });
   const chatItem = archived.items.filter({
     has: page.getByRole("button", {
-      name: "Details: Packing list",
-      exact: true,
+      name: /^Packing list Chat /u,
     }),
   });
   await visible(folderItem.getByText("Ideas", { exact: true }));
@@ -1213,9 +1212,7 @@ export async function checkChatExplorer(page, kit) {
     chatItem.getByText(`Chat · ${LEAD} · In Travel`, { exact: true }),
   );
   await none("a link in the archived chats", archived.shown.getByRole("link"));
-  await chatItem
-    .getByRole("button", { name: "Details: Packing list", exact: true })
-    .click();
+  await chatItem.getByRole("button", { name: /^Packing list Chat /u }).click();
   const details = await visible(
     archived.shown.getByRole("complementary", {
       name: "Archived item details",
@@ -1238,9 +1235,7 @@ export async function checkChatExplorer(page, kit) {
   await until("the restored chat to leave Archived chats", async () => {
     return (await archived.items.count()) === 1;
   });
-  await folderItem
-    .getByRole("button", { name: "Details: Ideas", exact: true })
-    .click();
+  await folderItem.getByRole("button", { name: /^Ideas Folder /u }).click();
   await restore(archived.shown, "Ideas").click();
   await visible(
     archived.shown.getByText("No archived chats.", { exact: true }),

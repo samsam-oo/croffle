@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use croffle_engine::auth::{Auth, Kind};
+use croffle_engine::db::PgPool;
 use croffle_engine::events::Events;
 use croffle_engine::http::{self, AppState};
 use croffle_engine::ingress::IngressPolicy;
@@ -17,7 +18,6 @@ use croffle_proto::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
-use sqlx::PgPool;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -1458,14 +1458,16 @@ async fn rpc_routes_by_account_key_not_overlapping_device_chat_or_file_cursor_an
     let _uploads = UPLOAD_TESTS.lock().await;
     let (harness, _home) = accounts::start().await;
     let alice = Device::owner(&harness).await;
+    accounts::repeat_ids(&harness.db, &[("devices", alice.number)]).await;
     let bob = alice.invite("bob").await;
     assert_eq!(
         alice.number, bob.number,
-        "device numbers overlap in independent workspaces"
+        "fixture must exercise overlapping device IDs"
     );
     let a_chat = alice.bot("Private reports").await["session_id"]
         .as_i64()
         .expect("Alice chat");
+    accounts::repeat_ids(&harness.db, &[("session_records", a_chat)]).await;
     let b_chat = bob.bot("Private recipes").await["session_id"]
         .as_i64()
         .expect("Bob chat");
@@ -1482,9 +1484,23 @@ async fn rpc_routes_by_account_key_not_overlapping_device_chat_or_file_cursor_an
     let cursor = attach(&alice, a_chat, "Alice's attached message", &[id], None)
         .await
         .expect("Alice message");
-    let b_cursor = attach(&bob, b_chat, "Bob's unattached message", &[], None)
-        .await
-        .expect("Bob message");
+    // Normal writes share a sequence; imported workspaces can have the same
+    // cursor. Seed Bob's real event explicitly without rewinding that sequence
+    // while Alice's detached chat turn may still be writing events.
+    let b_cursor: i64 = sqlx::query_scalar(
+        "INSERT INTO croffle.events \
+         (cursor, actor_id, kind, bot_id, session_id, approval_id, text) \
+         OVERRIDING SYSTEM VALUE \
+         SELECT $1, $2, 'user', bot_id, id, 0, $4 FROM croffle.sessions WHERE id = $3 \
+         RETURNING cursor",
+    )
+    .bind(cursor)
+    .bind(bob.number)
+    .bind(b_chat)
+    .bind("Bob's unattached message")
+    .fetch_one(&harness.pool.workspace(&bob.user))
+    .await
+    .expect("Bob message with Alice's cursor in a separate workspace");
     assert_eq!(
         cursor, b_cursor,
         "cursor alone does not identify a workspace"

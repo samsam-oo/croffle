@@ -118,10 +118,10 @@ it("keeps hidden chats off the archive and out of what a folder returns", async 
     />,
   );
   expect(
-    screen.getByRole("button", { name: "Details: Old" }),
+    screen.getByRole("button", { name: /^Old Folder /u }),
   ).toBeInTheDocument();
   expect(
-    await screen.findByRole("button", { name: "Details: Done" }),
+    await screen.findByRole("button", { name: /^Done Chat /u }),
   ).toBeInTheDocument();
   expect(screen.queryByText("Nightly")).not.toBeInTheDocument();
   expect(screen.queryByText("Put away")).not.toBeInTheDocument();

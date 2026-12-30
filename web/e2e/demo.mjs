@@ -314,6 +314,8 @@ const fatal = Promise.withResolvers();
 let finished = false;
 /** The isolated HOME of every child process, inside the run's directory. */
 let childHome = "";
+const runStarted = performance.now();
+let axeElapsed = 0;
 
 /** Removes anything that looks like a token, key, or pairing fragment. */
 function redact(text) {
@@ -323,7 +325,9 @@ function redact(text) {
 }
 
 function log(message) {
-  process.stdout.write(`e2e: ${redact(message)}\n`);
+  process.stdout.write(
+    `e2e: [${((performance.now() - runStarted) / 1000).toFixed(1)}s] ${redact(message)}\n`,
+  );
 }
 
 /** Fails the run from a watcher or a process that died. */
@@ -676,7 +680,23 @@ async function animationsEnded(scope, what) {
 async function axe(page, label) {
   // Half-faded text would fail the contrast rules.
   await animationsEnded(page.locator("html"), label);
-  const result = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+  const started = performance.now();
+  // This app permits no off-origin content. Enforce that for frames too,
+  // so axe.run can audit every frame without a new report page per audit.
+  const origin = new URL(page.url()).origin;
+  check(
+    page.frames().every((frame) => new URL(frame.url()).origin === origin),
+    `${label}: a frame requires cross-origin accessibility auditing`,
+  );
+  // All rules still run. Only violations need their full node reports;
+  // serializing passing nodes for every repeated audit is unnecessary.
+  const result = await new AxeBuilder({ page })
+    .options({ resultTypes: ["violations"] })
+    .withTags(AXE_TAGS)
+    .setLegacyMode()
+    .analyze();
+  const elapsed = performance.now() - started;
+  axeElapsed += elapsed;
   if (result.violations.length > 0) {
     const report = result.violations
       .map(
@@ -689,7 +709,9 @@ async function axe(page, label) {
       .join("; ");
     throw new Error(`axe found violations on ${label}: ${report}`);
   }
-  log(`axe: no violations on ${label}`);
+  log(
+    `axe: no violations on ${label} (${(elapsed / 1000).toFixed(2)}s; ${(axeElapsed / 1000).toFixed(1)}s total)`,
+  );
 }
 
 /** Saves a screenshot with sign-in links and codes masked. */
@@ -2843,10 +2865,11 @@ async function checkPendingNarrow(page, shots) {
   await screenshot(page, shots, "nodes-pending-narrow");
   await approveNode(page, nodes, stage, shots, "node-review-narrow");
   await close();
-  // Leaving the Settings tab goes back to the list, on the open chat's row.
-  await until(`${stage}: focus on the open chat after leaving Settings`, () =>
-    focused(openChatRow(page)),
+  // Escape restores the tab button that opened this Settings screen.
+  await until(`${stage}: focus on Settings after closing its screen`, () =>
+    focused(button),
   );
+  await visible(openChatRow(page));
   await gone(count);
   log("a phone opened the pending node from its badge and approved it");
 }
@@ -3232,6 +3255,11 @@ async function openPendingNodes(page, stage) {
 async function approveNode(page, nodes, stage, shots, shot) {
   const entry = nodeEntry(nodes);
   await visible(entry.getByText("Pending approval", { exact: true }));
+  await visible(
+    entry.getByRole("button", {
+      name: /Pending approval/u,
+    }),
+  );
   check(
     (await entry.getByRole("button", { name: "Approve node" }).count()) === 0,
     `${stage}: the node list approves without a review`,
@@ -3259,6 +3287,7 @@ async function approveNode(page, nodes, stage, shots, shot) {
   // Only the engine's own report of the grant closes the review.
   await gone(dialog, NODE_TIMEOUT_MS);
   await visible(entry.getByText("Approved", { exact: true }));
+  await axe(page, `${stage}: the approved node`);
   await until(`${stage}: focus on Edit access after approving`, () =>
     focused(entry.getByRole("button", { name: "Edit access", exact: true })),
   );
@@ -3599,6 +3628,7 @@ const APPROVAL_KINDS = Object.freeze([
   "Skills",
   "Schedules",
   "Bot handoffs",
+  "Croffle settings",
 ]);
 
 /**
@@ -5929,7 +5959,7 @@ async function noSettingsWrite(page, stage, action) {
 /**
  * A Codex account added and signed in from AI Accounts: its sign-in shows
  * the device code until the fake Codex is approved, then says it is
- * connected without the code, and the account is listed under Codex with
+ * connected without the code, and the account is listed as Codex with
  * its own profile directory; the chat behind Settings gets no line about
  * it.
  */
@@ -5957,11 +5987,7 @@ async function addCodexAccount(page, tools, aiHome) {
   );
   await codex.getByRole("button", { name: "Done", exact: true }).click();
   await gone(codex);
-  await visible(
-    ai
-      .getByRole("region", { name: "Codex", exact: true })
-      .getByRole("group", { name: "Account E2E Codex", exact: true }),
-  );
+  await visible(row(ai, "E2E Codex").getByText(/^Codex · Signed in/));
   check(
     (await profileDirs(aiHome)).length === 2,
     "the Codex account did not get its own profile directory",
@@ -5986,7 +6012,7 @@ async function heldUnsaved(page, bot, stage, reason, action) {
 
 /**
  * AI settings after the first sign-in. AI Accounts lists only the signed-in
- * account (the cancelled one was dropped) under its provider; from its
+ * account (the cancelled one was dropped), naming its provider; from its
  * actions it is checked, a rename is cancelled with Escape, and it is
  * renamed inline with Enter. The bot's page answers with every Claude Code
  * account on Auto, as the first sign-in chose, offering exactly the models
@@ -6006,12 +6032,8 @@ async function heldUnsaved(page, bot, stage, reason, action) {
 async function checkAiSettings(page, tools, aiHome, shots) {
   let settings = await openSettings(page);
   const ai = await settings.show("AI Accounts");
-  const signedIn = await visible(
-    ai
-      .getByRole("region", { name: "Claude Code", exact: true })
-      .getByRole("group", { name: "Account Claude 1", exact: true }),
-  );
-  await visible(signedIn.getByText(/^Signed in/));
+  const signedIn = await visible(row(ai, "Claude 1"));
+  await visible(signedIn.getByText(/^Claude Code · Signed in/));
   check(
     (await ai.getByRole("group", { name: /^Account / }).count()) === 1,
     "Settings lists more than the signed-in account",
@@ -6759,7 +6781,7 @@ async function checkSetDefault(page, name, shots) {
 }
 
 /**
- * Access starts with Manage Croffle on and all nine approvals on Auto.
+ * Access starts with Manage Croffle on and all ten approvals on Auto.
  * Changing one kind to Manual shows Custom. Both bulk choices include MCP
  * setup, and Manual sticks across a reopen.
  */
@@ -8162,9 +8184,6 @@ async function demo(work) {
 
   // Neither typed commands nor an AI without Computer Use show a screen.
   await assertScreenClosed(page, rfb, "before Open");
-  await checkScreen(page, rfb, shots);
-  await assertKeyStored(page, "after the screen viewer");
-  log("viewer showed the mock screen; input only after takeover, large");
 
   // Device 2 pairs from a #pair= link, sees the shared conversation, and is
   // revoked from device 1.
@@ -8193,8 +8212,18 @@ async function demo(work) {
       1,
     );
   }
+  // These journeys use separate browsers. The viewer never changes node
+  // access, and this Settings audit never opens a screen; run both in
+  // parallel without omitting their checks or serializing unrelated work.
+  await Promise.all([
+    (async () => {
+      await checkScreen(page, rfb, shots);
+      await assertKeyStored(page, "after the screen viewer");
+      log("viewer showed the mock screen; input only after takeover, large");
+    })(),
+    checkSettings(secondPage, "settings (device 2)", { node: true }),
+  ]);
   // Settings shows the loaded engine-wide answer; no question is left.
-  await checkSettings(secondPage, "settings (device 2)", { node: true });
   check(
     (await usageQuestion(secondPage).count()) === 0,
     "device 2 was asked again after the engine-wide answer",

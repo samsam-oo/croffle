@@ -200,7 +200,9 @@ async fn start(
             return Err(fault);
         }
     };
-    chain::check_command(&mut *context.pool.acquire().await?, context.turn).await?;
+    let mut tx = context.pool.begin().await?;
+    chain::check_command(&mut tx, context.turn).await?;
+    tx.commit().await?;
     let mut plan = match &private_argv {
         Some(argv) => Some(command_secret::prepare(context, argv).await?),
         None => None,

@@ -84,7 +84,7 @@ it("keeps closed history readable while loading and excludes it from folder rest
     </ClosedChats>
   );
   const { rerender } = render(renderPage());
-  await user.click(list().getByRole("button", { name: "Details: Trip" }));
+  await user.click(list().getByRole("button", { name: /^Trip(?: |$)/u }));
   expect(
     screen.getByRole("button", { name: "View history: Trip" }),
   ).toBeEnabled();
@@ -99,7 +99,7 @@ it("keeps closed history readable while loading and excludes it from folder rest
       ],
     }),
   );
-  await user.click(list().getByRole("button", { name: "Details: Work" }));
+  await user.click(list().getByRole("button", { name: /^Work(?: |$)/u }));
   const restore = screen.getByRole("button", { name: "Restore Work" });
   expect(restore).toBeDisabled();
   expect(restore).toHaveAccessibleDescription("Folder · 1 chat");
@@ -131,9 +131,9 @@ it("shows only outermost archives, excluding hidden chats and separately archive
   expect(
     list()
       .getAllByRole("button")
-      .map((button) => button.getAttribute("aria-label")),
-  ).toEqual(["Details: Work"]);
-  await user.click(list().getByRole("button", { name: "Details: Work" }));
+      .map((button) => button.querySelector(".truncate")?.textContent),
+  ).toEqual(["Work"]);
+  await user.click(list().getByRole("button", { name: /^Work(?: |$)/u }));
   expect(
     screen.getByRole("button", { name: "Restore Work" }),
   ).toHaveAccessibleDescription("Folder · 2 chats");
@@ -150,13 +150,13 @@ it("shows only outermost archives, excluding hidden chats and separately archive
     ),
   );
   expect(
-    list().getByRole("button", { name: "Details: Old" }),
+    list().getByRole("button", { name: /^Old(?: |$)/u }),
   ).toBeInTheDocument();
   expect(
-    list().getByRole("button", { name: "Details: Done" }),
+    list().getByRole("button", { name: /^Done(?: |$)/u }),
   ).toBeInTheDocument();
   expect(list().queryByText("Hidden")).not.toBeInTheDocument();
-  await user.click(list().getByRole("button", { name: "Details: Old" }));
+  await user.click(list().getByRole("button", { name: /^Old(?: |$)/u }));
   expect(
     screen.getByRole("button", { name: "Restore Old" }),
   ).toHaveAccessibleDescription("Folder · 2 chats · In Work › Plans");
@@ -191,15 +191,15 @@ it("searches titles, folder paths and bot names by default without exposing mess
     "Travel",
   );
   expect(
-    list().getByRole("button", { name: "Details: Kyoto" }),
+    list().getByRole("button", { name: /^Kyoto(?: |$)/u }),
   ).toBeInTheDocument();
   expect(
-    list().queryByRole("button", { name: "Details: Draft" }),
+    list().queryByRole("button", { name: /^Draft(?: |$)/u }),
   ).not.toBeInTheDocument();
   await user.clear(screen.getByRole("searchbox"));
   await user.type(screen.getByRole("searchbox"), "Writing");
   expect(
-    list().getByRole("button", { name: "Details: Draft" }),
+    list().getByRole("button", { name: /^Draft(?: |$)/u }),
   ).toBeInTheDocument();
   expect(screen.queryByText(/Do not leak/u)).not.toBeInTheDocument();
   expect(
@@ -250,14 +250,14 @@ it("opts into body search, clears snippets immediately on opt-out and ignores st
     await Promise.resolve();
   });
   expect(
-    list().getByRole("button", { name: "Details: Kyoto" }),
+    list().getByRole("button", { name: /^Kyoto(?: |$)/u }),
   ).toHaveTextContent("Keep the receipts");
   await user.click(
     screen.getByRole("checkbox", { name: "Include message contents" }),
   );
   expect(document.body).not.toHaveTextContent("Keep the receipts");
   expect(
-    list().queryByRole("button", { name: "Details: Kyoto" }),
+    list().queryByRole("button", { name: /^Kyoto(?: |$)/u }),
   ).not.toBeInTheDocument();
   await user.click(
     screen.getByRole("checkbox", { name: "Include message contents" }),
@@ -341,7 +341,7 @@ it("searches only visible closed-room messages after opt-in and keeps history re
   );
   await user.type(screen.getByRole("searchbox"), "museum");
   expect(
-    list().queryByRole("button", { name: "Details: Trip" }),
+    list().queryByRole("button", { name: /^Trip(?: |$)/u }),
   ).not.toBeInTheDocument();
   expect(document.body).not.toHaveTextContent("Latest museum");
   await user.click(screen.getByText("Search scope"));
@@ -349,12 +349,12 @@ it("searches only visible closed-room messages after opt-in and keeps history re
     screen.getByRole("checkbox", { name: "Include message contents" }),
   );
   expect(
-    list().getByRole("button", { name: "Details: Trip" }),
+    list().getByRole("button", { name: /^Trip(?: |$)/u }),
   ).toBeInTheDocument();
   expect(
-    list().getByRole("button", { name: "Details: Trip" }),
+    list().getByRole("button", { name: /^Trip(?: |$)/u }),
   ).toHaveTextContent("Latest museum opening hours");
-  await user.click(list().getByRole("button", { name: "Details: Trip" }));
+  await user.click(list().getByRole("button", { name: /^Trip(?: |$)/u }));
   expect(
     within(
       screen.getByRole("complementary", { name: "Archived item details" }),
@@ -371,7 +371,7 @@ it("searches only visible closed-room messages after opt-in and keeps history re
   await user.clear(screen.getByRole("searchbox"));
   await user.type(screen.getByRole("searchbox"), "private-offer-secret");
   expect(
-    list().queryByRole("button", { name: "Details: Trip" }),
+    list().queryByRole("button", { name: /^Trip(?: |$)/u }),
   ).not.toBeInTheDocument();
   await user.clear(screen.getByRole("searchbox"));
   await user.type(screen.getByRole("searchbox"), "museum");
@@ -402,18 +402,18 @@ it("filters by bot and archive date, sorts and pages the real metadata", async (
   await user.click(screen.getByRole("combobox", { name: "Bot" }));
   await user.click(screen.getByRole("option", { name: "Writing" }));
   expect(
-    list().getByRole("button", { name: "Details: Plan 8" }),
+    list().getByRole("button", { name: /^Plan 8(?: |$)/u }),
   ).toBeInTheDocument();
   await user.click(screen.getByRole("combobox", { name: "Archive date" }));
   await user.click(screen.getByRole("option", { name: "Last 7 days" }));
   expect(
-    list().queryByRole("button", { name: "Details: Plan 8" }),
+    list().queryByRole("button", { name: /^Plan 8(?: |$)/u }),
   ).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Reset search" }));
   await user.click(screen.getByRole("combobox", { name: "Sort" }));
   await user.click(screen.getByRole("option", { name: "By name" }));
   expect(list().getAllByRole("button")[0]).toHaveAccessibleName(
-    "Details: Plan 1",
+    /^Plan 1 Chat /u,
   );
 });
 
@@ -434,9 +434,9 @@ it("keeps folder results searchable by descendant bots and filters their type", 
   expect(
     list()
       .getAllByRole("button")
-      .map((button) => button.getAttribute("aria-label")),
-  ).toEqual(["Details: Work"]);
-  await user.click(list().getByRole("button", { name: "Details: Work" }));
+      .map((button) => button.querySelector(".truncate")?.textContent),
+  ).toEqual(["Work"]);
+  await user.click(list().getByRole("button", { name: /^Work(?: |$)/u }));
   expect(
     screen.getByRole("button", { name: "Restore Work" }),
   ).toHaveAccessibleDescription("Folder · 1 chat");
@@ -463,7 +463,7 @@ it("consumes the real opaque continuation and never sends a one-character body q
     expect(api).toHaveBeenCalledTimes(2);
   });
   expect(api).toHaveBeenNthCalledWith(2, "key", { limit: 100, after: cursor });
-  await user.click(list().getByRole("button", { name: "Details: Beta" }));
+  await user.click(list().getByRole("button", { name: /^Beta(?: |$)/u }));
   expect(await screen.findByText("48 messages")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Back to list" }));
   await user.click(screen.getByText("Search scope"));
@@ -499,7 +499,7 @@ it("recovers metadata and restore errors, preserving the original folder change 
   await waitFor(() => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
-  await user.click(list().getByRole("button", { name: "Details: Work" }));
+  await user.click(list().getByRole("button", { name: /^Work(?: |$)/u }));
   await user.click(screen.getByRole("button", { name: "Restore Work" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Work");
   await user.click(screen.getByRole("button", { name: "Restore Work" }));
@@ -524,7 +524,7 @@ it("restores from a row menu and drills back to the selected row", async () => {
       changeTree,
     ),
   );
-  const row = list().getByRole("button", { name: "Details: Work" });
+  const row = list().getByRole("button", { name: /^Work(?: |$)/u });
   await user.click(row);
   await user.click(screen.getByRole("button", { name: "Back to list" }));
   await waitFor(() => {

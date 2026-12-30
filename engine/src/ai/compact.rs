@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::db::PgPool;
+use croffle_proto::v1;
 use sqlx::{Postgres, Transaction};
 use tokio::sync::Notify;
 

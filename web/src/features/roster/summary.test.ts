@@ -626,8 +626,41 @@ describe("summarize a reply in Markdown", () => {
   });
 });
 
-describe("summarize a one-to-one chat with a guest", () => {
+describe("summarize direct references and historical guests", () => {
   const chat: ChatRoom = { ...room, members: [] };
+
+  it.each([
+    [1n, "@#2 and you?", "@Ada and you?"],
+    [1n, "안녕@#2, 의견은?", "안녕@Ada, 의견은?"],
+    [1n, "@#2 /run secret", "@Ada /run secret"],
+    [1n, "@all @#99 and you?", "@all @#99 and you?"],
+    [2n, "@#2 and you?", "@Ada and you?"],
+  ] as const)(
+    "names references to bot %s in live, imported and listed text %s",
+    (botId, text, shown) => {
+      const preview = `You: ${shown}`;
+      expect(
+        summary([event(1, "user", text, botId)], bots, chat)?.preview,
+      ).toBe(preview);
+      expect(
+        summary([event(1, "import_user", text, botId)], bots, chat)?.preview,
+      ).toBe(preview);
+      expect(
+        summary([], bots, {
+          ...chat,
+          archived: true,
+          lastMessage: {
+            cursor: 1n,
+            kind: "user",
+            botId,
+            actorId: DEVICE,
+            createdAtMs: 1000n,
+            text,
+          },
+        })?.preview,
+      ).toBe(preview);
+    },
+  );
 
   it("names the guest of a reply, never the chat's own bot", () => {
     const own = [

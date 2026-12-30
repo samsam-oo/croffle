@@ -6,6 +6,13 @@ REST routes or replace the main app's `/ws` log yet. The record includes the
 full route inventory, node/native caller plan and narrow HTTP exceptions;
 wire defaults remain proposed, and no verification result is asserted there.
 
+Local accounts now share one PostgreSQL database with forced workspace row
+security, a non-owner runtime role and an offline import for existing member
+databases. Follow the [upgrade procedure](../README.md#offline-workspace-migration)
+before serving an existing installation; see proposed
+[ADR 0373](adr/0373-workspace-row-security.md). This is not hostile-tenant
+isolation or a zero-downtime migration.
+
 croffle is pre-alpha. The milestone M1 skeleton (engine health check with a
 local-network address policy, protobuf pipeline, web shell, local Compose
 stack, quality runner), the M2 engine core (pairing, shared event log,
@@ -69,8 +76,10 @@ for a check-back turn in that chat and an agent-only `/bots` tool for
 one-way messages and parallel delegation to other bots with one report
 turn on the results, with [paged rereads of long briefs and replies and paired
 app wait data](documents.md#agent-tool-bots), including
-[reported reply pages](documents.md#reported-reply-pages-for-paired-apps)
-(chat UI handled separately),
+[reported reply pages](documents.md#reported-reply-pages-for-paired-apps),
+a grouped wait under the requesting message and per-target full-reply readers
+under the reporting message, plus a durable applied-compaction divider
+(owner-confirmed designs, proposed [0385](adr/0385-bot-waits-full-replies-and-compaction-divider.md)),
 and [secret placeholders in commands and HTTPS MCP arguments](documents.md#secrets-in-tool-arguments)
 with [paired API grants](../README.md#secrets-in-commands-and-mcp) instead of
 new controls (proposed 0379–0380; real services and AI unverified), and an agent-only
@@ -295,6 +304,15 @@ in [0381](adr/0381-skills-for-chosen-bots.md),
 client together for these features and archive metadata/search. Design
 confirmation does not establish a verification result. See
 [0384](adr/0384-settings-as-a-wide-screen.md).
+
+The Mac/Windows apps also implement the owner-approved quick-chat input,
+bot picker and transcript alternative B
+([0386](adr/0386-quick-chat-from-a-desktop-shortcut.md), proposed technical
+details). A changeable global shortcut opens a small text-first conversation;
+Open in app continues the same chat without copying unsent text. Approvals,
+interactive questions, tool calls and attachments need the full app. Actual
+macOS/Windows compilation, shortcut registration, focus, window controls,
+input methods, scaling and two-window handoff remain unverified.
 
 ## Documents
 
@@ -676,10 +694,17 @@ the project owner has not accepted yet; it is not a requirement.
 | [0367](adr/0367-a-new-browser-view.md) | A new browser view | proposed; design approved as pictures, beside the chat on a desktop and no phone-sized page owner-directed 2026-12-30; messages, limits, menu and all other details drafted; amends 0043, 0079, 0082 and 0305 in part; not verified on real phones or in the native apps |
 | [0371](adr/0371-four-engine-test-binaries.md) | Four engine test binaries | proposed; splitting the tests by area and keeping the engine crate whole owner-directed 2026-12-30; the four areas and the shared helpers drafted |
 | [0372](adr/0372-public-domain-in-the-compose-stack.md) | Public domain in the Compose stack | proposed; automatic HTTPS on a public domain and the published browser image through `.env` alone, with unchanged defaults, owner-approved 2026-12-31; the profile `public`, the check of the name and a volume of its own drafted. Settles an open question of 0006 for Compose |
-| [0381](adr/0381-skills-for-chosen-bots.md) | Skills for chosen bots | proposed; owner-only, chosen existing bots or all including future bots owner-directed 2026-12-31; engine/API, fail-closed migration, grants and compatibility drafted; no new UI |
-| [0382](adr/0382-security-notifications.md) | Optional Vault use notices | proposed; default OFF workspace security notices owner-directed 2026-12-31; API, retained read marks and read-alert eligibility drafted; sent values still never alert; amends 0292 item 8 and 0322 item 2 in part |
-| [0383](adr/0383-first-message-title-and-filing.md) | First-message title and filing | proposed; optional automatic topic naming and filing, default on, owner-directed 2026-12-31; the combined switch, account API, conservative local matching and race rules drafted; engine/API only |
+| [0373](adr/0373-workspace-row-security.md) | Workspace row security in one PostgreSQL database | proposed; shared PostgreSQL database with forced RLS and migration of existing users owner-directed 2026-12-31; workspace keys, runtime role, transaction context and offline importer/rollback drafted. Supersedes 0163's separate databases in part |
+| [0375](adr/0375-typed-rpc-and-rest-retirement.md) | Typed RPC and retirement of the app REST API | proposed; RPC/REST-removal direction owner-directed 2026-12-31, endpoint/schema/limits and two-phase plan drafted. Phase 1 migrates web read marks and chat files, keeps production `/ws` and every REST handler, inventories routes and native/node callers; HTTP bootstrap and peer exchange decisions remain open |
+| [0377](adr/0377-mentions-anywhere-and-multiline-answers.md) | Mentions anywhere and multiline answers | proposed; one-to-one references, any-position user mentions and multiline answers owner-directed 2026-12-31; owner-confirmed drafts 11 and 08: Enter/Shift+Enter only add newlines in every in-app free-input question card, including Inbox, and only the send arrow submits; OS notification replies unchanged. Before the first send New chat grows downward with title/first line fixed, text-field ceilings of 384px desktop / 352px mobile and earlier text-only scrolling in short space; existing behavior after send unchanged. Command isolation, punctuation, shared access/literal modes and retained answer limits drafted; no migration |
+| [0378](adr/0378-scroll-and-navigation-without-surprises.md) | Scroll and navigation without surprises | proposed; bounded table scrolling, earlier-message loading, temporary desktop views outside history, no tab-root back swipe, and centered browser pictures without shared viewport resizing; owner feedback 2026-12-31, details drafted; amends 0037, 0041, 0168, 0182, 0202, 0268, 0356 and 0367 in part; wide non-modal Settings design confirmed separately in 0384; real devices and native shells unverified |
+| [0379](adr/0379-reread-bot-messages-and-wait-data.md) | Reread bot messages and expose wait data | proposed; recover long bot messages and expose waiting owner-directed 2026-12-31; 16 KiB total exact approval including framing/all briefs, 12 KiB read pages, scoped rereads, pointers, paired source-chat wait snapshots and reported reply pages drafted; waits bind to source turns, named target replies to report turns; approved chat presentation implemented separately under 0385 |
+| [0381](adr/0381-skills-for-chosen-bots.md) | Skills for chosen bots | proposed; owner-only, chosen existing bots or all including future bots owner-directed 2026-12-31; engine/API, fail-closed migration, grants and compatibility drafted; recipient controls implemented separately in the confirmed 0384 Settings design |
+| [0382](adr/0382-security-notifications.md) | Optional Vault use notices | proposed; default OFF workspace security notices owner-directed 2026-12-31; API, retained read marks and read-alert eligibility drafted; sent values still never alert; Notifications control implemented separately under 0384; amends 0292 item 8 and 0322 item 2 in part |
+| [0383](adr/0383-first-message-title-and-filing.md) | First-message title and filing | proposed; optional automatic topic naming and filing, default on, owner-directed 2026-12-31; combined switch, account API, conservative local matching and race rules drafted; General control implemented separately under 0384 |
 | [0384](adr/0384-settings-as-a-wide-screen.md) | Settings as a wide screen | proposed; desktop and mobile design, non-modal Settings closing back to the same chat, an explicit choice of all current bots staying chosen bots, and archive message search only after opt-in with a short snippet owner-confirmed 2026-12-31; unspecified details remain proposed. Notifications separate from General, Skill management, visible shortcut reset and archive details; amends 0026, 0057, 0074, 0168, 0202, 0355 and 0359 in part. No verification result recorded |
+| [0385](adr/0385-bot-waits-full-replies-and-compaction-divider.md) | Bot waits, full replies, and the compaction divider | proposed; a grouped wait under the requesting message (alternative A), separate full-reply readers under the reporting message, and a divider when shorter context takes effect owner-confirmed 2026-12-31; paired engine routes and durable application event implemented; real AI, complete app transport and real devices unverified. Amends 0045, 0304 and 0191 in part |
+| [0386](adr/0386-quick-chat-from-a-desktop-shortcut.md) | Quick chat from a desktop shortcut | proposed; Mac/Windows quick chat and input, picker and transcript B designs owner-approved 2026-12-31; shortcut lifecycle, scoped secondary-window authority and identifier-only handoff drafted; real OS behavior unverified |
 
 ## Adding an ADR
 

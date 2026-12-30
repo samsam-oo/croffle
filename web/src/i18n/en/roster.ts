@@ -189,7 +189,6 @@ export default {
   "roster.archiveUi.recent": "Recently archived",
   "roster.archiveUi.oldest": "Oldest archived",
   "roster.archiveUi.titleSort": "By name",
-  "roster.archiveUi.detailsOf": "Details: {title}",
   "roster.archiveUi.details": "Archived item details",
   "roster.archiveUi.back": "Back to list",
   "roster.archiveUi.select": "Select an archived item to see its details.",

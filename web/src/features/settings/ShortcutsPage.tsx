@@ -365,6 +365,11 @@ function ShortcutRow({
           )}
         </div>
       </div>
+      {error === null ? null : (
+        <p role="alert" className="pt-2 text-sm text-destructive">
+          {error}
+        </p>
+      )}
       {note === null ? null : note.kind === "refused" ? (
         <p role="alert" className="pt-2 text-sm text-destructive">
           <RefusalText refusal={note.refusal} />
@@ -561,13 +566,17 @@ export function ShortcutsPage() {
   useShortcuts();
   const [recording, setRecording] = useState<Shortcut | null>(null);
   const [note, setNote] = useState<Note | null>(null);
+  const quickChatError = useQuickChatShortcutError();
   const [query, setQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
   const search = useRef<HTMLInputElement>(null);
-  const count = SHORTCUTS.filter(changed).length;
+  const count = SHORTCUTS.filter(
+    (name) => shortcutAvailable(name) && changed(name),
+  ).length;
   const needle = searchText(query.trim());
   const visible = SHORTCUTS.filter((name) => {
-    if (onlyChanged && !changed(name)) return false;
+    if (!shortcutAvailable(name) || (onlyChanged && !changed(name)))
+      return false;
     const keys = keysOf(name);
     const text = [
       t(shortcutCommand(name).title),
@@ -719,6 +728,7 @@ export function ShortcutsPage() {
                   name={name}
                   recording={recording === name}
                   note={note?.name === name ? note : null}
+                  error={name === "quickChat" ? quickChatError : null}
                   onRecord={() => {
                     setNote(null);
                     setRecording(name);

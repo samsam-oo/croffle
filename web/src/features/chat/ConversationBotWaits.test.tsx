@@ -377,6 +377,7 @@ describe("full replies below the reporting turn", () => {
     vi.spyOn(chatHistory, "useChatHistory").mockReturnValue({
       events: old.events,
       older: false,
+      olderCursor: old.events[0]?.cursor ?? null,
       newer: true,
       full: false,
       loading: null,

@@ -21,9 +21,9 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use serde::Serialize;
-use sqlx::PgPool;
 use url::form_urlencoded;
 
+use crate::db::PgPool;
 use crate::http::{self, AppState};
 use crate::{Fault, api};
 
