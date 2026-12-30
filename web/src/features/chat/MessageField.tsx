@@ -132,7 +132,10 @@ export function FieldInput<T>({
     };
   }, [input]);
   return (
-    <div className={cn("relative min-w-0 flex-1", className)}>
+    <div
+      data-slot="message-field"
+      className={cn("relative min-w-0 flex-1", className)}
+    >
       <DraftBackdrop
         text={text}
         mentions={mentions}
@@ -150,7 +153,7 @@ export function FieldInput<T>({
             aria-invalid:inset-ring-transparent
             max-lg:text-lg
           `,
-          large ? "composer-field-large" : "composer-field",
+          large ? "composer-field-first" : "composer-field",
         )}
         data-workspace-shortcuts=""
         data-chat-composer=""

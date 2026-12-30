@@ -866,13 +866,13 @@ export function Composer({
           relative mx-auto flex w-full thread-width flex-col gap-2
           chat-flat:flex-row chat-flat:flex-wrap chat-flat:items-end
         `,
+        large && "new-chat-compose",
         showsAttachments && "composer-images",
         held !== undefined && !showsStop && "opacity-50",
         stacked && modelShown && "pointer-coarse:max-sm:composer-stacked",
         direct && "composer-narrow:composer-stacked",
       )}
     >
-      {large ? problem : null}
       <FieldBox
         bare={!attaches}
         quote={
@@ -899,6 +899,7 @@ export function Composer({
             attachments have the line over the field, or on a very short
             screen a place beside it. */}
         <div
+          data-slot="composer-content"
           className={cn(
             `flex flex-wrap items-end gap-x-1`,
             buttonRow &&
@@ -912,12 +913,7 @@ export function Composer({
                 files={files}
                 sending={busy}
                 className={cn(
-                  large
-                    ? `
-                      mb-1 w-full shrink-0
-                      new-chat-row:mb-0 new-chat-row:w-1/3
-                    `
-                    : "composer-strip",
+                  large ? "mb-1 w-full shrink-0" : "composer-strip",
                 )}
                 onRemove={(id, keyboard) => {
                   setFailed(false);
@@ -936,7 +932,7 @@ export function Composer({
               </p>
             </>
           ) : null}
-          {wide ? attachButton : null}
+          {wide && !large ? attachButton : null}
           <FieldInput
             field={field}
             text={handed ? "" : text}
@@ -958,10 +954,7 @@ export function Composer({
             }}
             className={cn(
               large
-                ? `
-                  basis-full
-                  new-chat-row:basis-0
-                `
+                ? "basis-full"
                 : stacked
                   ? showsAttachments
                     ? "pointer-coarse:max-sm:composer-strip-field"
@@ -972,6 +965,7 @@ export function Composer({
             )}
           />
           <div
+            data-slot="composer-actions"
             className={cn(
               `
                 flex items-end gap-2
@@ -979,10 +973,7 @@ export function Composer({
                 pointer-coarse:gap-1
               `,
               large
-                ? `
-                  grow
-                  new-chat-row:grow-0
-                `
+                ? "shrink-0"
                 : stacked
                   ? "pointer-coarse:max-sm:grow"
                   : "composer-narrow:grow",
@@ -1010,7 +1001,7 @@ export function Composer({
                 <AtSign aria-hidden="true" className="size-4" />
               </Button>
             ) : null}
-            {wide ? null : attachButton}
+            {wide && !large ? null : attachButton}
             {wide && modelShown ? contextMeter : null}
             <SendButton
               ref={mainButton}
@@ -1043,6 +1034,7 @@ export function Composer({
           </div>
         </div>
       </FieldBox>
+      {large ? problem : null}
       {wide ? null : modelShown ? (
         <div
           className={cn(
