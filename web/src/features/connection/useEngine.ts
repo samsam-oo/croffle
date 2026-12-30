@@ -54,6 +54,8 @@ function forPairing(client: EngineClient, key: string): Actions {
     },
     changeTree: (...args) => (current() ? client.changeTree(...args) : stale()),
     history: (...args) => (current() ? client.history(...args) : stale()),
+    botWaits: (...args) => (current() ? client.botWaits(...args) : stale()),
+    botReply: (...args) => (current() ? client.botReply(...args) : stale()),
     searchMessages: (...args) =>
       current() ? client.searchMessages(...args) : stale(),
     uploadImage: (image) => (current() ? client.uploadImage(image) : stale()),

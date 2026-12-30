@@ -9,6 +9,8 @@ import type {
   Attachments,
   Bot,
   BotModel,
+  BotReplyPage,
+  BotWaitPage,
   ChatHistory,
   ChatRoom,
   ChatTree,
@@ -1164,6 +1166,23 @@ export class EngineClient {
     }
   };
 
+  readonly botWaits = (
+    sessionId: bigint,
+    before: string | null,
+    signal: AbortSignal,
+  ): Promise<BotWaitPage> =>
+    this.#branch((key) => api.loadBotWaits(key, sessionId, before, signal));
+
+  readonly botReply = (
+    sessionId: bigint,
+    jobId: number,
+    offset: number,
+    signal: AbortSignal,
+  ): Promise<BotReplyPage> =>
+    this.#branch((key) =>
+      api.loadBotReply(key, sessionId, jobId, offset, signal),
+    );
+
   readonly quotes = async (
     sessionId: bigint,
     cursors: readonly bigint[],
@@ -1226,7 +1245,7 @@ export class EngineClient {
     );
   };
 
-  /** Runs one request on `Branches`, which rejects as `history` does. */
+  /** A paired, log-scoped request, which rejects as `history` does. */
   async #branch<T>(run: (key: string) => Promise<T>): Promise<T> {
     const key = this.#key;
     const log = this.#log;

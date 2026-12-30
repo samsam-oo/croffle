@@ -6157,6 +6157,96 @@ describe.each(["iOS", "Android"])("the %s app", (os) => {
   });
 });
 
+describe("paired delegation reads", () => {
+  const path = "/api/bot-waits?session_id=1&limit=100";
+  const replyPath = "/api/bot-waits/12/reply?session_id=1&offset=0";
+  const snapshot = JSON.stringify({
+    session_id: 1,
+    title: null,
+    hidden: false,
+    waits: [],
+    next_before: null,
+  });
+
+  it("reads snapshots and originals without changing the log or sending a turn", async () => {
+    route("GET", path, 200, snapshot);
+    route(
+      "GET",
+      replyPath,
+      200,
+      JSON.stringify({
+        job_id: 12,
+        target_bot_id: 2,
+        target_bot_name: "Mochi",
+        text: "The original reply",
+        offset: 0,
+        next: null,
+      }),
+    );
+    const { engine, state, socket } = await online([event(4n, "user")]);
+    const events = state().events;
+    const sent = socket.sent.length;
+    const signal = new AbortController().signal;
+    await expect(engine.botWaits(1n, null, signal)).resolves.toMatchObject({
+      session_id: 1,
+      waits: [],
+    });
+    await expect(engine.botReply(1n, 12, 0, signal)).resolves.toMatchObject({
+      text: "The original reply",
+    });
+    expect(calls.slice(-2)).toEqual([
+      { method: "GET", url: path, authorization: `Bearer ${KEY}`, body: null },
+      {
+        method: "GET",
+        url: replyPath,
+        authorization: `Bearer ${KEY}`,
+        body: null,
+      },
+    ]);
+    expect(state().events).toBe(events);
+    expect(socket.sent).toHaveLength(sent);
+    expect(state().error).toBeNull();
+  });
+
+  it.each(["waits", "reply"])(
+    "unpairs on an unauthorized %s read",
+    async (kind) => {
+      route(
+        "GET",
+        kind === "waits" ? path : replyPath,
+        401,
+        `{"error":"unauthorized"}`,
+      );
+      const { engine, state } = await online();
+      const signal = new AbortController().signal;
+      await expect(
+        kind === "waits"
+          ? engine.botWaits(1n, null, signal)
+          : engine.botReply(1n, 12, 0, signal),
+      ).rejects.toMatchObject({ status: 401 });
+      await settle();
+      expect(state().status).toBe("unpaired");
+      expect(clearKey).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("discards a late snapshot from a pairing that was removed", async () => {
+    const { engine } = await online();
+    let finish: (response: Response) => void = () => undefined;
+    const previous = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      if (url !== path) return previous(url, init);
+      return new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+    });
+    const pending = engine.botWaits(1n, null, new AbortController().signal);
+    engine.disconnect();
+    finish(new Response(snapshot));
+    await expect(pending).rejects.toMatchObject({ code: "stale" });
+  });
+});
+
 describe("useEngine", () => {
   function Harness({
     link,

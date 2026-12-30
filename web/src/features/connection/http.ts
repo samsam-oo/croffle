@@ -9,6 +9,9 @@ import type { BotImport } from "../bots/botImport";
 import type {
   Bot,
   BotModel,
+  BotReplyPage,
+  BotWait,
+  BotWaitPage,
   ChatEvent,
   ChatFile,
   ChatFolder,
@@ -1145,6 +1148,160 @@ export async function chatFile(
   return new Blob([await response.arrayBuffer()], {
     type: "application/octet-stream",
   });
+}
+
+const BOT_WAITS_LIMIT_MS = 15_000;
+const BOT_WAITS_PAGE = 100;
+const BOT_WAIT_CURSOR = /^[1-9][0-9]*:[0-9]+$/;
+
+function nullable<T>(
+  value: Json | undefined,
+  read: (value: Json | undefined) => T,
+): T | null {
+  return value === null ? null : read(value);
+}
+
+function botWait(value: Json): BotWait {
+  const fields = record(value);
+  const state = fields["state"];
+  const phase = fields["phase"];
+  const handoff = fields["handoff_state"];
+  if (
+    (state !== "waiting" &&
+      state !== "done" &&
+      state !== "failed" &&
+      state !== "cancelled") ||
+    (phase !== "pending" &&
+      phase !== "running" &&
+      phase !== "waiting" &&
+      phase !== "done" &&
+      phase !== "failed" &&
+      phase !== "cancelled") ||
+    (handoff !== "open" && handoff !== "done" && handoff !== "cancelled")
+  ) {
+    throw invalid();
+  }
+  return {
+    handoff_id: id(fields["handoff_id"]),
+    job_id: id(fields["job_id"]),
+    source_bot_id: id(fields["source_bot_id"]),
+    target_bot_id: id(fields["target_bot_id"]),
+    target_session_id: id(fields["target_session_id"]),
+    source_turn: id(fields["source_turn"]),
+    created_at_ms: count(fields["created_at_ms"]),
+    source_bot_name: nullable(fields["source_bot_name"], text),
+    target_bot_name: nullable(fields["target_bot_name"], text),
+    target_session_title: nullable(fields["target_session_title"], text),
+    target_hidden: nullable(fields["target_hidden"], flag),
+    source_rewound: flag(fields["source_rewound"]),
+    report_turn: nullable(fields["report_turn"], id),
+    ended_at_ms: nullable(fields["ended_at_ms"], count),
+    state,
+    phase,
+    handoff_state: handoff,
+    reply_truncated: flag(fields["reply_truncated"]),
+  };
+}
+
+/** Paired, session-scoped delegation history, newest handoff first. */
+export async function loadBotWaits(
+  key: string,
+  sessionId: bigint,
+  before: string | null,
+  signal: AbortSignal,
+): Promise<BotWaitPage> {
+  if (
+    sessionId <= 0n ||
+    sessionId > MAX_INT64 ||
+    (before !== null && !BOT_WAIT_CURSOR.test(before))
+  ) {
+    throw invalid();
+  }
+  const query = new URLSearchParams({
+    session_id: String(sessionId),
+    limit: String(BOT_WAITS_PAGE),
+  });
+  if (before !== null) query.set("before", before);
+  const fields = record(
+    await request(
+      "GET",
+      `/api/bot-waits?${query.toString()}`,
+      key,
+      undefined,
+      undefined,
+      BOT_WAITS_LIMIT_MS,
+      signal,
+    ),
+  );
+  const session = id(fields["session_id"]);
+  const next = nullable(fields["next_before"], text);
+  const waits = list(fields["waits"] ?? null, BOT_WAITS_PAGE).map(botWait);
+  if (
+    BigInt(session) !== sessionId ||
+    (next !== null &&
+      (!BOT_WAIT_CURSOR.test(next) || next === before || waits.length === 0)) ||
+    new Set(waits.map((wait) => wait.job_id)).size !== waits.length
+  ) {
+    throw invalid();
+  }
+  return {
+    session_id: session,
+    title: nullable(fields["title"], text),
+    hidden: flag(fields["hidden"]),
+    waits,
+    next_before: next,
+  };
+}
+
+/** One original reply slice. `offset` and `next` count UTF-8 bytes. */
+export async function loadBotReply(
+  key: string,
+  sessionId: bigint,
+  jobId: number,
+  offset: number,
+  signal: AbortSignal,
+): Promise<BotReplyPage> {
+  if (
+    sessionId <= 0n ||
+    sessionId > MAX_INT64 ||
+    !Number.isSafeInteger(jobId) ||
+    jobId <= 0 ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0
+  ) {
+    throw invalid();
+  }
+  const query = new URLSearchParams({
+    session_id: String(sessionId),
+    offset: String(offset),
+  });
+  const fields = record(
+    await request(
+      "GET",
+      `/api/bot-waits/${String(jobId)}/reply?${query.toString()}`,
+      key,
+      undefined,
+      undefined,
+      BOT_WAITS_LIMIT_MS,
+      signal,
+    ),
+  );
+  const reply = {
+    job_id: id(fields["job_id"]),
+    target_bot_id: id(fields["target_bot_id"]),
+    target_bot_name: nullable(fields["target_bot_name"], text),
+    text: text(fields["text"]),
+    offset: count(fields["offset"]),
+    next: nullable(fields["next"], count),
+  };
+  if (
+    reply.job_id !== jobId ||
+    reply.offset !== offset ||
+    (reply.next !== null && reply.next <= offset)
+  ) {
+    throw invalid();
+  }
+  return reply;
 }
 
 /** `POST /api/chat/read`: tells how far a chat or shared room was read. */
