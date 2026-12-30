@@ -8,8 +8,9 @@
 //! through the platform shell in the operator's root directory with a cleared
 //! environment (only a minimal `PATH`), closed stdin, a 10-second limit, and
 //! at most [`MAX_OUTPUT`] bytes of combined output. A background command
-//! ([`start`], [`poll`], [`stop`]) runs the same way for up to 60 minutes,
-//! at most 8 at a time, and ends with this process at the latest. A command
+//! ([`start`], [`poll`], [`stop`]) runs the same way for as long as the
+//! engine allows it, at most 7 days and at most 8 at a time, and ends with
+//! this process at the latest. A command
 //! can still read and change anything that user can, open network
 //! connections, and start processes that leave its process group (Unix) or
 //! job (Windows). Those limits only bound how long and how loudly one
@@ -32,6 +33,7 @@ mod shell;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::managed::Home;
 pub(crate) use shell::background::{Report, State};
@@ -96,17 +98,22 @@ pub async fn run(root: &Path, command: &str) -> Result<String, &'static str> {
 }
 
 /// Starts `command` like [`run`], but returns at once and lets it run on,
-/// for up to 60 minutes, under the name `id`: 32 lowercase hex digits that
-/// were never used before.
+/// for up to `limit`, under the name `id`: 32 lowercase hex digits that were
+/// never used before.
 ///
 /// Errors are invalid input, a missing root, a failed start, or 8 background
 /// commands already running.
-pub(crate) async fn start(root: &Root, id: &str, command: &str) -> Result<(), &'static str> {
-    root.commands.start(root, id, command).await
+pub(crate) async fn start(
+    root: &Root,
+    id: &str,
+    command: &str,
+    limit: Duration,
+) -> Result<(), &'static str> {
+    root.commands.start(root, id, command, limit).await
 }
 
 /// How far the background command `id` got, with at most `tail` bytes of the
-/// 64 KiB of output kept of it. One that ended is known for an hour.
+/// 64 KiB of output kept of it. One that ended is known for a day.
 pub(crate) fn poll(root: &Root, id: &str, tail: usize) -> Result<Report, &'static str> {
     root.commands.poll(id, tail)
 }

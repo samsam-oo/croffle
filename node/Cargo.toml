@@ -70,6 +70,7 @@ xkeysym = "0.2.1"
 [dev-dependencies]
 flate2 = "1.1.11"
 tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["test-util"] }
 xkeysym = "0.2.1"
 
 [lints]
