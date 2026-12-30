@@ -186,6 +186,7 @@ async fn the_document_is_served_at_every_page_with_a_strict_policy() {
         // Several of these sections also route their items by ID and view.
         "/settings/general/items/theme",
         "/settings/general/items/reports",
+        "/settings/general/items/auto-topic",
         "/settings/general/items/reply-finished",
         "/settings/general/items/helper-model",
         "/settings/appearance/items/theme",
@@ -205,6 +206,7 @@ async fn the_document_is_served_at_every_page_with_a_strict_policy() {
         "/settings/integrations/items/app-provider",
         "/settings/channels/items/channels",
         "/settings/notifications/items/reply-finished",
+        "/settings/notifications/items/security-key-read",
         "/settings/helper-model/items/helper-model",
         "/settings/archived-chats/items/archived-chats",
         // The sections stay pages of their own beside their items.
