@@ -278,6 +278,7 @@ impl Work {
         // Leave updated_at (the ordering of accounts by last app usage)
         // alone. Even a fold retains the old remote until replacement wins.
         // No stamp: the compacted session may lack the documents and lists.
+        let mut tx = self.pool.begin().await?;
         let changed = sqlx::query(concat!(
             "WITH eligible AS (",
             eligible!(),
@@ -303,11 +304,23 @@ impl Work {
         .bind(fork)
         .bind(summary)
         .bind(through)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         if changed.rows_affected() == 0 && token.is_some() {
             return Err(Fault::Conflict);
         }
+        if changed.rows_affected() > 0 && kind == "native" {
+            let (device, bot): (i64, i64) = sqlx::query_as(
+                "SELECT actor_id, bot_id FROM croffle.events \
+                 WHERE cursor = $1 AND session_id = $2 AND kind = 'ai_started'",
+            )
+            .bind(turn)
+            .bind(self.session)
+            .fetch_one(&mut *tx)
+            .await?;
+            super::super::append(&mut tx, device, bot, self.session).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 }

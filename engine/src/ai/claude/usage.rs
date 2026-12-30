@@ -15,6 +15,12 @@ pub(super) struct Usage {
     counts: Option<[i64; 4]>,
     streaming: bool,
     compacted: bool,
+    boundaries: usize,
+    statuses: usize,
+    iterations: usize,
+    request_iterations: usize,
+    request: String,
+    reported: usize,
 }
 
 impl Usage {
@@ -27,13 +33,13 @@ impl Usage {
         match frame["type"].as_str() {
             Some("system") if frame["subtype"] == "init" => self.model(frame),
             Some("system") if frame["subtype"] == "compact_boundary" => {
+                self.boundaries += 1;
                 self.boundary(meter, frame["compact_metadata"]["pre_tokens"].as_i64());
             }
             Some("system")
-                if frame["subtype"] == "status"
-                    && frame["compact_result"] == "success"
-                    && !self.compacted =>
+                if frame["subtype"] == "status" && frame["compact_result"] == "success" =>
             {
+                self.statuses += 1;
                 self.boundary(meter, None);
             }
             Some("stream_event") => {
@@ -42,6 +48,7 @@ impl Usage {
                     Some("message_start") => {
                         self.streaming = true;
                         self.model(&event["message"]);
+                        self.request(&event["message"]);
                         self.read(&event["message"]["usage"], false, meter);
                     }
                     Some("message_delta") if event["usage"].is_object() => {
@@ -71,6 +78,7 @@ impl Usage {
                     // The CLI emits an assistant frame per completed content
                     // block. Those copies do not supersede a streamed delta.
                     self.model(message);
+                    self.request(message);
                     self.read(&message["usage"], false, meter);
                 }
             }
@@ -104,7 +112,20 @@ impl Usage {
         }
     }
 
+    fn request(&mut self, message: &Value) {
+        if let Some(id) = message["id"].as_str()
+            && self.request != id
+        {
+            id.clone_into(&mut self.request);
+            self.request_iterations = 0;
+        }
+    }
+
     fn boundary(&mut self, meter: &Meter, pre: Option<i64>) {
+        let count = self.boundaries.max(self.statuses).max(self.iterations);
+        if count <= self.reported {
+            return;
+        }
         if !self.compacted {
             if let Some(before) = pre.filter(|&n| n > 0) {
                 meter.usage(before, None);
@@ -115,7 +136,10 @@ impl Usage {
         self.counts = None;
         self.compacted = true;
         self.streaming = false;
-        meter.compacted();
+        for _ in self.reported..count {
+            meter.compacted();
+        }
+        self.reported = count;
     }
 
     fn read(&mut self, usage: &Value, delta: bool, meter: &Meter) {
@@ -123,7 +147,13 @@ impl Usage {
         // multiple contexts. A compaction entry is the summarizer's bill,
         // not a measurement of the new context.
         if let Some(iterations) = usage["iterations"].as_array().filter(|v| !v.is_empty()) {
-            if iterations.iter().any(|item| item["type"] == "compaction") {
+            let count = iterations
+                .iter()
+                .filter(|item| item["type"] == "compaction")
+                .count();
+            if count > self.request_iterations {
+                self.iterations += count - self.request_iterations;
+                self.request_iterations = count;
                 self.boundary(meter, None);
             }
             let last = iterations
@@ -266,6 +296,49 @@ mod tests {
         usage.observe(&next, &meter).expect("new API call");
         usage.observe(&finish, &meter).expect("complete");
         assert_eq!(meter.snapshot().used, Some(5247));
+    }
+
+    #[test]
+    fn boundary_status_and_repeated_usage_describe_one_applied_operation() {
+        let applied = std::sync::Arc::new(crate::ai::compact::Boundaries::default());
+        let mut meter = Meter::default();
+        meter.track(Some(applied.clone()), 1);
+        let mut usage = Usage::default();
+        let boundary = json!({"type":"system","subtype":"compact_boundary",
+            "compact_metadata":{"pre_tokens":120000}});
+        let status = json!({"type":"system","subtype":"status","compact_result":"success"});
+        let message = |id: &str| {
+            json!({"type":"assistant","message":{"id":id,"model":"main",
+            "usage":{"iterations":[{"type":"compaction"},{"type":"message","input_tokens":5100}]}}})
+        };
+        let finish = json!({"type":"result","subtype":"success","is_error":false});
+        for frame in [
+            boundary.clone(),
+            message("first"),
+            finish.clone(),
+            status.clone(),
+            message("first"),
+            finish.clone(),
+        ] {
+            usage.observe(&frame, &meter).expect("confirmed compaction");
+        }
+        assert_eq!(applied.count(), 1);
+        assert_eq!(meter.snapshot().used, Some(5100));
+
+        usage.observe(&boundary, &meter).expect("second boundary");
+        assert_eq!(meter.snapshot().used, None);
+        for frame in [
+            status,
+            message("second"),
+            message("second"),
+            finish,
+            json!({"type":"system","subtype":"status","compact_result":"failed"}),
+            json!({"type":"system","subtype":"compact_boundary","parent_tool_use_id":"child"}),
+        ] {
+            usage.observe(&frame, &meter).expect("second compaction");
+        }
+        assert_eq!(applied.count(), 2);
+        assert_eq!(meter.snapshot().used, Some(5100));
     }
 
     #[test]

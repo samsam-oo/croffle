@@ -454,10 +454,20 @@ searches)
   done
   delta m1 'searches done'
   finish ;;
-measured|auto-native|native-broken|native-hang)
+measured|auto-native|auto-native-many|native-broken|native-hang)
   say "{\"method\":\"thread/tokenUsage/updated\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"tokenUsage\":{\"last\":{\"totalTokens\":12345},\"total\":{\"totalTokens\":987654},\"modelContextWindow\":200000}}}"
   if [ "$plan" != measured ]; then
     say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"c\"}}}"
+    # Modern and legacy reports of the same applied operation are one.
+    say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"c\"}}}"
+    say "{\"method\":\"thread/compacted\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\"}}"
+  fi
+  if [ "$plan" = auto-native-many ]; then
+    say "{\"method\":\"item/started\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"next\"}}}"
+    say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"old\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"old\"}}}"
+    say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"failed\",\"status\":\"failed\"}}}"
+    say "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"next\"}}}"
+    say "{\"method\":\"thread/compacted\",\"params\":{\"threadId\":\"$thread\",\"turnId\":\"u1\"}}"
   fi
   case "$plan" in
   native-broken) fail '"internalServerError"' ;;
@@ -1263,7 +1273,8 @@ impl Fakes {
     /// (Claude only, streams [`Fakes::deltas`]), `leak`, or `lost`
     /// (forgets the resumed session). `overflow` exceeds a resumed
     /// context only. Codex `measured` supports manual compaction,
-    /// `auto-native` reports one mid-turn, `native-broken` fails and
+    /// `auto-native` reports one mid-turn, `auto-native-many` reports two
+    /// with duplicate, stale and failed notifications, `native-broken` fails and
     /// `native-hang` hangs after one, `reject-compact` refuses
     /// it, and `tooloverflow` overflows after a tool call. `metered` reports
     /// the tokens of two calls, and Claude `metered-hang` those of one before

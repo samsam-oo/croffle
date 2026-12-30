@@ -191,6 +191,10 @@ message Event {
   // default browser, which is no node. A client may show that screen live
   // and ignores a replayed one.
   // "ai_fallback" names the next account as "<provider>:<account id>".
+  // "context_compacted" has empty text and marks a confirmed in-place
+  // shortening, or a prepared shorter context successfully adopted by a
+  // direct chat. Requests and preparation alone emit nothing. It never
+  // removes the earlier messages from history.
   // "settings_changed" carries the changed setting key as its text.
   // "chat_read" means that a device of the account, the event's actor, has
   // seen messages, and belongs to no session: its text is

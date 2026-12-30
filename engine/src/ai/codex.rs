@@ -595,6 +595,7 @@ impl<'t, 'a> Rpc<'t, 'a> {
         let mut final_text = String::new();
         let mut drawings = Drawings::default();
         let mut searched = HashSet::new();
+        let mut compactions = Compactions::default();
         let mut failure = None;
         // The `croffle` calls that run. The model no longer waits for one
         // still open when the turn completes.
@@ -673,7 +674,9 @@ impl<'t, 'a> Rpc<'t, 'a> {
                         turn.meter.usage(used, usage["modelContextWindow"].as_i64());
                     }
                 }
-                _ if current && compaction(method, params) => turn.meter.compacted(),
+                _ if current && compactions.observe(method, params) => {
+                    turn.meter.compacted();
+                }
                 "item/agentMessage/delta" => {
                     let (Some(item_id), Some(delta)) =
                         (params["itemId"].as_str(), params["delta"].as_str())
@@ -1174,7 +1177,44 @@ async fn web_step(turn: &Turn<'_>, item: &Value) -> Result<(), Fault> {
 /// corresponding legacy notification.
 fn compaction(method: &str, params: &Value) -> bool {
     method == "thread/compacted"
-        || (method == "item/completed" && params["item"]["type"] == "contextCompaction")
+        || (method == "item/completed"
+            && params["item"]["type"] == "contextCompaction"
+            && !matches!(
+                params["item"]["status"].as_str(),
+                Some("failed" | "cancelled")
+            )
+            && params["item"]["success"] != false
+            && params["item"]["error"].is_null())
+}
+
+/// Some CLI versions send both forms for each boundary. Count the stronger
+/// stream, not their sum; repeated completed items keep their identity.
+#[derive(Default)]
+struct Compactions {
+    items: HashSet<String>,
+    legacy: usize,
+    reported: usize,
+}
+
+impl Compactions {
+    fn observe(&mut self, method: &str, params: &Value) -> bool {
+        if !compaction(method, params) {
+            return false;
+        }
+        if method == "thread/compacted" {
+            self.legacy += 1;
+        } else if let Some(id) = params["item"]["id"].as_str().filter(|id| !id.is_empty()) {
+            self.items.insert(id.to_owned());
+        } else {
+            return false;
+        }
+        let count = self.legacy.max(self.items.len());
+        if count <= self.reported {
+            return false;
+        }
+        self.reported = count;
+        true
+    }
 }
 
 /// Only a structured, terminal context failure can trigger recovery. Rate
@@ -1236,6 +1276,23 @@ mod tests {
     use tokio::sync::mpsc;
 
     const THREAD: &str = "01a28f30-ce1f-78d3-acd1-04c36eeec3c9";
+
+    #[test]
+    fn compaction_notifications_count_operations_not_overlapping_formats() {
+        let mut compacted = Compactions::default();
+        let item = |id: &str| json!({"item":{"type":"contextCompaction","id":id}});
+        assert!(!compacted.observe("item/started", &item("first")));
+        assert!(compacted.observe("item/completed", &item("first")));
+        assert!(!compacted.observe("item/completed", &item("first")));
+        assert!(!compacted.observe("thread/compacted", &json!({})));
+        assert!(!compacted.observe(
+            "item/completed",
+            &json!({"item":{"type":"contextCompaction","id":"failed","status":"failed"}}),
+        ));
+        assert!(compacted.observe("thread/compacted", &json!({})));
+        assert!(!compacted.observe("item/completed", &item("second")));
+        assert_eq!(compacted.reported, 2);
+    }
 
     /// Answers tool calls (`/run ls` succeeds, anything else is forbidden)
     /// and collects every piece as text, `tool:<action>`, `fallback:`,

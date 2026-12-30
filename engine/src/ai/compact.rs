@@ -3,8 +3,9 @@
 //! away or a checkpoint is ready. Never replay history on an ordinary resume.
 
 use std::borrow::Cow;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use croffle_proto::v1;
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::Notify;
 
@@ -12,6 +13,7 @@ use super::ledger::Bill;
 use super::{Ai, Hold, Profile, Turn, context, data, web};
 use crate::Fault;
 use crate::config::ApprovalMode;
+use crate::events;
 
 /// The direct chat `$1` as the session row `s`, unless it is archived, also
 /// one of a connected app or a channel conversation: where idle work on its
@@ -120,6 +122,101 @@ pub(super) struct Meter {
     pub(super) bill: Bill,
     reading: Mutex<Reading>,
     boundary: Notify,
+    applied: Option<(Arc<Boundaries>, i64)>,
+}
+
+/// Confirmed native boundaries of one stored chat turn. The chat records
+/// them in its ordered transactions, including any still pending at its end.
+#[derive(Default)]
+pub(crate) struct Boundaries {
+    state: Mutex<BoundaryState>,
+    changed: Notify,
+}
+
+#[derive(Default)]
+struct BoundaryState {
+    accounts: Vec<i64>,
+    stored: usize,
+}
+
+impl Boundaries {
+    fn state(&self) -> std::sync::MutexGuard<'_, BoundaryState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) async fn changed(&self) {
+        self.changed.notified().await;
+    }
+
+    #[cfg(test)]
+    pub(super) fn count(&self) -> usize {
+        self.state().accounts.len()
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        let state = self.state();
+        state.accounts.len() > state.stored
+    }
+
+    pub(crate) async fn store(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        device: i64,
+        bot: i64,
+        session: i64,
+    ) -> Result<usize, Fault> {
+        let (stored, count, accounts) = {
+            let state = self.state();
+            if state.stored == state.accounts.len() {
+                return Ok(state.stored);
+            }
+            (
+                state.stored,
+                state.accounts.len(),
+                state.accounts[state.stored..].to_vec(),
+            )
+        };
+        // The same session lock prevents another turn from replacing these
+        // provider sessions. Forget their stamps even if this reply failed
+        // or was stopped before the runtime's own unstamp could finish.
+        sqlx::query(
+            "UPDATE croffle.ai_sessions SET context = NULL \
+             WHERE session_id = $1 AND account_id = ANY($2)",
+        )
+        .bind(session)
+        .bind(&accounts)
+        .execute(&mut **tx)
+        .await?;
+        for _ in stored..count {
+            append(tx, device, bot, session).await?;
+        }
+        Ok(count)
+    }
+
+    pub(crate) fn committed(&self, count: usize) {
+        self.state().stored = count;
+    }
+}
+
+/// No provider output, session identifier or generated summary enters the log.
+async fn append(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    bot: i64,
+    session: i64,
+) -> Result<(), Fault> {
+    events::append_in(
+        tx,
+        device,
+        v1::Event {
+            kind: "context_compacted".into(),
+            bot_id: bot,
+            session_id: session,
+            ..v1::Event::default()
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 fn tokens(value: i64) -> Option<i64> {
@@ -127,6 +224,10 @@ fn tokens(value: i64) -> Option<i64> {
 }
 
 impl Meter {
+    pub(super) fn track(&mut self, applied: Option<Arc<Boundaries>>, account: i64) {
+        self.applied = applied.map(|applied| (applied, account));
+    }
+
     fn reading(&self) -> std::sync::MutexGuard<'_, Reading> {
         self.reading.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -153,6 +254,10 @@ impl Meter {
         if let Some(before) = reading.used.take() {
             reading.before = Some(before);
         }
+        if let Some((applied, account)) = &self.applied {
+            applied.state().accounts.push(*account);
+            applied.changed.notify_one();
+        }
         self.boundary.notify_one();
     }
 
@@ -177,6 +282,7 @@ pub(super) struct Resume {
     remote: Option<String>,
     context: Option<Vec<i64>>,
     pending: Option<String>,
+    prepared: bool,
     pub(super) keep_warm: bool,
     recall: bool,
 }
@@ -187,6 +293,12 @@ impl Resume {
             "SELECT a.remote, a.context, CASE WHEN ",
             stale!("s"),
             " THEN 'fold' ELSE a.pending END AS pending, \
+                    COALESCE(a.compact_turn = a.last_turn AND \
+                        ((a.pending = 'fork' AND a.compact_kind = 'fork') OR \
+                         (a.pending = 'fold' AND a.compact_kind IN ('summary', 'excerpts'))) \
+                        AND NOT ",
+            stale!("s"),
+            ", false) AS prepared, \
                     COALESCE(p.keep_warm, true) AS keep_warm, \
                     COALESCE(p.recall, true) AS recall \
              FROM croffle.sessions s \
@@ -216,7 +328,7 @@ impl Resume {
         input: &'a str,
         query: &recall::Query<'_>,
         recovering: bool,
-    ) -> Result<Cow<'a, str>, Fault> {
+    ) -> Result<(Cow<'a, str>, bool), Fault> {
         let received = self.remote(recovering).map(|_| self.context.as_deref());
         if let Some(Some(stamp)) = received
             && let Some(unsettled) = context.unsettled(stamp)
@@ -233,9 +345,10 @@ impl Resume {
             .execute(pool)
             .await?;
         }
+        let adopted = self.prepared && !recovering && self.pending.as_deref() == Some("fork");
         let budget = REPLAY_BYTES.saturating_sub(input.len());
         if budget == 0 {
-            return Ok(context.prompt(input, received));
+            return Ok((context.prompt(input, received), adopted));
         }
         let (bot, session, _) = ids;
         let (continuation, ()) = tokio::try_join!(
@@ -247,13 +360,17 @@ impl Resume {
                 Ok(())
             },
         )?;
+        let adopted = adopted
+            || (self.prepared
+                && self.pending.as_deref() == Some("fold")
+                && !continuation.is_empty());
         let recalled = if self.recall {
             query.block(budget.saturating_sub(continuation.len()))
         } else {
             String::new()
         };
         if recalled.is_empty() && continuation.is_empty() {
-            return Ok(context.prompt(input, received));
+            return Ok((context.prompt(input, received), adopted));
         }
         let mut text = context.prompt("", received).into_owned();
         if text.is_empty() {
@@ -269,7 +386,7 @@ impl Resume {
             text.push_str(&continuation);
         }
         text.push_str(input);
-        Ok(Cow::Owned(text))
+        Ok((Cow::Owned(text), adopted))
     }
 
     /// Earlier messages of this chat that the provider session does not
@@ -412,15 +529,17 @@ pub(crate) struct Completion {
     pub(super) stamp: Option<Vec<i64>>,
     pub(super) reading: Reading,
     pub(super) recovered: bool,
+    pub(super) adopted: bool,
 }
 
 impl Completion {
     /// In the transaction that locked and checked the live `ai_started`
-    /// cursor and stores `assistant`. No event is needed for the checkpoint.
+    /// cursor and stores `assistant`. A prepared switch becomes applied here,
+    /// not when a background worker merely prepares it.
     pub(crate) async fn store(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        session: i64,
+        (device, bot, session): (i64, i64, i64),
         turn: i64,
     ) -> Result<Option<(bool, bool)>, Fault> {
         let reading = self.reading;
@@ -442,7 +561,7 @@ impl Completion {
                 self.attempt.fast,
             )
         };
-        Ok(sqlx::query_as(concat!(
+        let preferences = sqlx::query_as(concat!(
             "WITH saved AS ( \
                 INSERT INTO croffle.ai_sessions AS a \
                     (session_id, account_id, remote, context, last_turn, last_model, last_effort, \
@@ -490,7 +609,11 @@ impl Completion {
         .bind(kind)
         .bind(reading.before)
         .fetch_optional(&mut **tx)
-        .await?)
+        .await?;
+        if self.adopted {
+            append(tx, device, bot, session).await?;
+        }
+        Ok(preferences)
     }
 
     /// Never start idle work for an uncommitted reply or a guessed reading.

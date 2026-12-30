@@ -48,6 +48,8 @@ pub(crate) struct Stream {
     pub kind: Kind,
     /// Cursor of the turn's `ai_started`, if it is one of a chat.
     pub turn: Option<i64>,
+    /// Only the chat's ordered writer records native shortening boundaries.
+    pub compactions: Option<Arc<super::compact::Boundaries>>,
 }
 
 /// A user message offered to a running turn. Dropped without an answer, it

@@ -675,6 +675,7 @@ impl Ai {
             approvals: ApprovalMode::Manual,
             kind: Kind::Chat,
             turn: None,
+            compactions: None,
         };
         self.run_interactive(pool, bot, session, prompt, model, stream)
             .await
@@ -707,6 +708,7 @@ impl Ai {
             approvals,
             kind: Kind::Channel,
             turn: None,
+            compactions: None,
         };
         self.run_attempts(
             pool,
@@ -847,6 +849,7 @@ impl Ai {
             images,
             approvals,
             turn: started,
+            compactions,
             ..
         } = stream;
         let origin = Origin {
@@ -926,7 +929,7 @@ impl Ai {
             let mut recovering = false;
             let (finished, fault) = loop {
                 let input: Cow<'_, str>;
-                let text = match &source {
+                let (text, adopted) = match &source {
                     Source::Direct(context) => {
                         let prompt = noticed
                             .get_or_try_init(|| notice::prompt(pool, bot, session, &prompt))
@@ -949,11 +952,16 @@ impl Ai {
                             )
                             .await?
                     }
-                    Source::Group(room) => Cow::Owned(room.prompt(&prompt)),
-                    Source::Channel | Source::Private => Cow::Borrowed(prompt.as_ref()),
+                    Source::Group(room) => (Cow::Owned(room.prompt(&prompt)), false),
+                    Source::Channel | Source::Private => (Cow::Borrowed(prompt.as_ref()), false),
                 };
                 let remote = resume.remote(recovering);
                 let mut turn = Turn::new(&text, model, remote, &tx, self.settings.idle);
+                if matches!(source, Source::Direct(_)) {
+                    Arc::get_mut(&mut turn.meter)
+                        .expect("new turn meter")
+                        .track(compactions.clone(), profile.id);
+                }
                 turn.inbox = inbox.as_ref();
                 turn.attach(&images);
                 turn.effort = effort;
@@ -1013,6 +1021,7 @@ impl Ai {
                             stamp,
                             reading,
                             recovered: recovering,
+                            adopted,
                         }));
                     }
                     // Neither a group's nor a channel's provider session is

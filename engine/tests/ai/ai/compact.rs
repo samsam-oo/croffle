@@ -24,6 +24,26 @@ async fn context(env: &Env, session: i64) -> Value {
     post(env, CONTEXT, json!({"session_id": session})).await
 }
 
+async fn assert_compactions(env: &Env, count: usize) {
+    let log = super::Turn::after(&env.events, 0, env.session).await;
+    let markers: Vec<_> = log
+        .events
+        .iter()
+        .filter(|event| event.kind == "context_compacted")
+        .collect();
+    assert_eq!(markers.len(), count, "{:?}", log.kinds());
+    for marker in markers {
+        assert_eq!(marker.actor_id, env.device);
+        assert_eq!(marker.bot_id, env.bot);
+        assert!(marker.text.is_empty());
+        assert_eq!(marker.approval_id, 0);
+        assert_eq!(marker.call_id, 0);
+        assert_eq!(marker.image_count, 0);
+        assert_eq!(marker.file_count, 0);
+        assert_eq!(marker.reply_to, 0);
+    }
+}
+
 async fn manual(env: &Env) {
     let started = post(env, COMPACT, json!({"session_id":env.session})).await;
     assert_eq!(started["status"], "compacting");
@@ -491,6 +511,7 @@ async fn codex_measures_the_latest_request_warms_without_a_turn_and_compacts_in_
     wait_until(|| env.fakes.lines("launched-codex-alpha").len() >= 2).await;
     let prepared = env.fakes.lines("launched-codex-alpha")[1].clone();
     assert_eq!(env.fakes.tuning("codex").len(), 1);
+    assert_compactions(&env, 0).await;
     env.say("next detail").await.assert_reply("measured reply");
     assert_eq!(last_line(&env, "pid-codex-alpha"), prepared);
     manual(&env).await;
@@ -502,6 +523,7 @@ async fn codex_measures_the_latest_request_warms_without_a_turn_and_compacts_in_
     assert_eq!(result["before_tokens"], 12345);
     assert!(result["used_tokens"].is_null());
     assert_eq!(env.fakes.lines("compact-codex-alpha").len(), 1);
+    assert_compactions(&env, 1).await;
     assert!(env.fakes.lines("review-codex-alpha").is_empty());
     assert_eq!(env.fakes.tuning("codex").len(), 2);
     env.fakes.plan("codex", TOKEN_A, "auto-native");
@@ -516,6 +538,56 @@ async fn codex_measures_the_latest_request_warms_without_a_turn_and_compacts_in_
     assert_eq!(info["compact_count"], 2);
     assert_eq!(info["can_compact"], false);
     assert!(info["used_tokens"].is_null(), "discard pre-boundary usage");
+    assert_compactions(&env, 2).await;
+    env.finish(&[]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn confirmed_boundaries_are_durable_in_history_and_the_live_stream() {
+    let env = Env::start().await;
+    let (account, _) = env.signed_in("codex", "Codex", TOKEN_A).await;
+    env.choose(env.bot, &[("codex", account, "")]).await;
+    post(
+        &env,
+        SETTINGS,
+        json!({"session_id":env.session,"auto_compact":false,"keep_warm":false}),
+    )
+    .await;
+    env.fakes.plan("codex", TOKEN_A, "measured");
+    env.say("still readable")
+        .await
+        .assert_reply("measured reply");
+    let before = env.events.latest().await.expect("cursor");
+    let mut socket = super::connect(env.addr(), &env.key, before).await;
+    env.fakes.plan("codex", TOKEN_A, "auto-native-many");
+    let live = super::chat_over(&mut socket, env.session, "shorten twice").await;
+    let markers: Vec<_> = live
+        .iter()
+        .filter(|event| event.kind == "context_compacted")
+        .collect();
+    assert_eq!(markers.len(), 2);
+    assert_compactions(&env, 2).await;
+    let history = post(
+        &env,
+        "/api/chat/history",
+        json!({"session_id":env.session,"after":0}),
+    )
+    .await;
+    let history = history["events"].as_array().expect("history");
+    for marker in markers {
+        assert!(history.iter().any(|event| event["cursor"] == marker.cursor));
+    }
+    assert!(
+        history
+            .iter()
+            .any(|event| event["text"] == "still readable")
+    );
+    assert!(
+        history
+            .iter()
+            .any(|event| event["text"] == "measured reply")
+    );
+    socket.close(None).await.expect("close socket");
     env.finish(&[]).await;
 }
 
@@ -548,16 +620,19 @@ async fn lists_return_once_after_every_native_compaction() {
     manual(&env).await;
     completed(&env, "native").await;
     returned("compacted on request").await;
+    assert_compactions(&env, 1).await;
 
     env.fakes.plan("codex", TOKEN_A, "auto-native");
     env.say("long work").await.assert_reply("measured reply");
     lists(&prompt(&env, "codex"), false);
     returned("compacted in a turn").await;
+    assert_compactions(&env, 2).await;
 
     env.fakes.plan("codex", TOKEN_A, "native-broken");
     let turn = env.say("fails").await;
     assert_eq!(turn.terminal().0, "ai_failed");
     returned("compacted in a failed turn").await;
+    assert_compactions(&env, 3).await;
 
     env.fakes.plan("codex", TOKEN_A, "native-hang");
     let before = env.events.latest().await.expect("latest cursor");
@@ -584,6 +659,7 @@ async fn lists_return_once_after_every_native_compaction() {
         .expect("stop the reply");
     running.await.expect("join turn").expect("stopped turn");
     returned("compacted in a stopped turn").await;
+    assert_compactions(&env, 4).await;
 
     due_prompt(&env, "on time").await;
     env.fakes.plan("codex", TOKEN_A, "auto-native");
@@ -592,6 +668,7 @@ async fn lists_return_once_after_every_native_compaction() {
     assert!(text.contains("on time"), "{text}");
     lists(&text, false);
     returned("compacted in a scheduled turn").await;
+    assert_compactions(&env, 5).await;
     env.finish(&[]).await;
 }
 
@@ -657,12 +734,17 @@ async fn idle_claude_forks_then_replays_only_six_completed_exchanges_once() {
     assert_eq!(ready["before_tokens"], 165432);
     assert_eq!(env.fakes.lines("fork-claude-alpha"), [CLAUDE_ALPHA]);
     assert!(env.fakes.lines("review-claude-alpha").is_empty());
+    assert_compactions(&env, 0).await;
     let fork = env.remotes().await.pop().expect("forked session").2;
     assert_ne!(fork, CLAUDE_ALPHA);
+    env.fakes.plan("claude", TOKEN_A, "broken");
+    assert_eq!(env.say("failed switch").await.terminal().0, "ai_failed");
+    assert_compactions(&env, 0).await;
     env.fakes.plan("claude", TOKEN_A, "reply");
     env.say("resume fork")
         .await
         .assert_reply("Hello from alpha");
+    assert_compactions(&env, 1).await;
     assert_eq!(
         last_line(&env, "threads-claude"),
         format!("alpha resume {fork} -")
@@ -685,6 +767,7 @@ async fn idle_claude_forks_then_replays_only_six_completed_exchanges_once() {
     let text = prompt(&env, "claude");
     assert!(!text.contains("질문"));
     lists(&text, false);
+    assert_compactions(&env, 1).await;
     env.finish(&[]).await;
 }
 
@@ -893,11 +976,13 @@ async fn a_scheduled_turn_takes_up_a_fork_and_the_user_goes_on_from_it() {
     env.say("long work").await.assert_reply("answer seven");
     env.fakes.open_gate();
     completed(&env, "fork").await;
+    assert_compactions(&env, 0).await;
     let fork = env.remotes().await.pop().expect("forked session").2;
     assert_ne!(fork, CLAUDE_ALPHA);
 
     env.fakes.plan("claude", TOKEN_A, "reply");
     on_time(&env, "claude").await;
+    assert_compactions(&env, 1).await;
     let resumed = format!("alpha resume {fork} -");
     assert_eq!(last_line(&env, "threads-claude"), resumed);
     let text = prompt(&env, "claude");
@@ -936,9 +1021,11 @@ async fn a_scheduled_turn_takes_up_a_fold_and_is_replayed_as_no_message_of_the_u
     env.fakes.review("checkpoint oak");
     manual(&env).await;
     completed(&env, "summary").await;
+    assert_compactions(&env, 0).await;
 
     env.fakes.plan("codex", TOKEN_A, "reply");
     on_time(&env, "codex").await;
+    assert_compactions(&env, 1).await;
     assert_eq!(
         last_line(&env, "threads-codex"),
         format!("alpha start {CODEX_ALPHA} -")
@@ -1037,6 +1124,7 @@ async fn rejected_native_request_folds_only_this_accounts_older_turns() {
     assert_eq!(ready["status"], "ready");
     assert_eq!(ready["can_compact"], false);
     assert!(!ready.to_string().contains("checkpoint oak"));
+    assert_compactions(&env, 0).await;
     assert_eq!(env.fakes.lines("compact-codex-alpha").len(), 1);
     let review = last_line(&env, "review-codex-alpha");
     once(&review, "old alpha detail");
@@ -1047,6 +1135,9 @@ async fn rejected_native_request_folds_only_this_accounts_older_turns() {
             .status,
         409
     );
+    env.fakes.plan("codex", TOKEN_A, "broken");
+    assert_eq!(env.say("failed switch").await.terminal().0, "ai_failed");
+    assert_compactions(&env, 0).await;
     env.fakes.plan("codex", TOKEN_A, "reply");
     env.say("new detail")
         .await
@@ -1055,6 +1146,7 @@ async fn rejected_native_request_folds_only_this_accounts_older_turns() {
         last_line(&env, "threads-codex"),
         format!("alpha start {CODEX_ALPHA} -")
     );
+    assert_compactions(&env, 1).await;
     let text = prompt(&env, "codex");
     lists(&text, true);
     once(&text, "checkpoint oak");
@@ -1075,6 +1167,91 @@ async fn rejected_native_request_folds_only_this_accounts_older_turns() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_prepared_verbatim_fold_counts_only_when_successfully_adopted() {
+    let env = Env::start().await;
+    let (account, _) = env.signed_in("codex", "Codex", TOKEN_A).await;
+    env.choose(env.bot, &[("codex", account, "")]).await;
+    post(
+        &env,
+        SETTINGS,
+        json!({"session_id":env.session,"auto_compact":false,"keep_warm":false}),
+    )
+    .await;
+    env.say("keep this detail")
+        .await
+        .assert_reply("Hello from alpha\n\nBye.");
+    env.fakes.plan("codex", TOKEN_A, "reject-compact");
+    manual(&env).await;
+    completed(&env, "excerpts").await;
+    assert_compactions(&env, 0).await;
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    env.say("continue")
+        .await
+        .assert_reply("Hello from alpha\n\nBye.");
+    once(&prompt(&env, "codex"), "keep this detail");
+    assert_compactions(&env, 1).await;
+    env.say("ordinary resume")
+        .await
+        .assert_reply("Hello from alpha\n\nBye.");
+    assert_compactions(&env, 1).await;
+    env.finish(&[]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_preparation_and_forking_a_chat_do_not_apply_compaction() {
+    let mut env = Env::start().await;
+    let (account, _) = env.signed_in("codex", "Codex", TOKEN_A).await;
+    env.choose(env.bot, &[("codex", account, "")]).await;
+    post(
+        &env,
+        SETTINGS,
+        json!({"session_id":env.session,"auto_compact":false,"keep_warm":false}),
+    )
+    .await;
+    env.say("retained")
+        .await
+        .assert_reply("Hello from alpha\n\nBye.");
+    let removed = env.say("take this back").await;
+    let cursor = removed
+        .events
+        .iter()
+        .find(|event| event.kind == "user")
+        .expect("user")
+        .cursor;
+    env.fakes.plan("codex", TOKEN_A, "reject-compact");
+    manual(&env).await;
+    completed(&env, "excerpts").await;
+    let seen = env.events.latest().await.expect("cursor");
+    post(
+        &env,
+        "/api/chat/rewind",
+        json!({"session_id":env.session,"cursor":cursor,"seen":seen}),
+    )
+    .await;
+    env.fakes.plan("codex", TOKEN_A, "reply");
+    env.say("after taking it back")
+        .await
+        .assert_reply("Hello from alpha\n\nBye.");
+    assert!(!prompt(&env, "codex").contains("take this back"));
+    assert_compactions(&env, 0).await;
+
+    let fork = post(
+        &env,
+        "/api/chat/fork",
+        json!({"session_id":env.session,"cursor":0}),
+    )
+    .await["id"]
+        .as_i64()
+        .expect("fork");
+    env.session = fork;
+    env.say("continue the copy")
+        .await
+        .assert_reply("Hello from alpha\n\nBye.");
+    assert_compactions(&env, 0).await;
+    env.finish(&[]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn unsafe_summary_falls_back_to_excerpts_without_losing_recent_corrections() {
     let env = Env::start().await;
     let (alpha, _) = env.signed_in("codex", "Alpha", TOKEN_A).await;
@@ -1088,11 +1265,13 @@ async fn unsafe_summary_falls_back_to_excerpts_without_losing_recent_corrections
     env.fakes.review(&format!("Bearer {TOKEN_A}"));
     manual(&env).await;
     completed(&env, "excerpts").await;
+    assert_compactions(&env, 0).await;
     once(&last_line(&env, "review-codex-alpha"), "revision number 1");
     env.fakes.plan("codex", TOKEN_A, "reply");
     env.say("use latest")
         .await
         .assert_reply("Hello from alpha\n\nBye.");
+    assert_compactions(&env, 1).await;
     let text = prompt(&env, "codex");
     assert!(!text.contains(TOKEN_A));
     for n in 1..=7 {
