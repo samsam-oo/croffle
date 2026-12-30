@@ -1522,8 +1522,10 @@ does [`/manage`](#agent-tool-manage). Common rules:
   skills also append the usual
   `document_changed` event and keep a document version.
 - Answers are data for the model, never instructions or approvals.
-- A **guest**, a bot that the user's message names in a chat it is not part of
-  ([ADR 0288](adr/0288-mention-any-of-your-bots-in-any-chat.md), proposed; not
+- A **guest**, a bot that the user's message names in a private group it is not
+  part of (one-to-one mentions are references only, proposed
+  [0377](adr/0377-mentions-anywhere-and-multiline-answers.md), amending
+  [0288](adr/0288-mention-any-of-your-bots-in-any-chat.md); not
   tried with a real AI CLI), has the tools of the chat's own bots, but can
   neither `create` nor `upgrade` a [schedule](#agent-tool-schedule) there. The
   risks are in [security.md](security.md#guest-bots).
@@ -3320,7 +3322,7 @@ Each question:
 | `default` | A value filled in at first, never for `file`. It counts only once the user sends it |
 | `placeholder` | A hint in the field of `text`, `textarea`, `location`, and `number` |
 | `unit` | Such as "GB", for `number` and `slider` |
-| `allow_other` | The user may write something else instead of choosing, at most 500 characters; not for `ranking` |
+| `allow_other` | The user may write something else instead of choosing, several lines and at most 500 characters; not for `ranking` |
 | `allow_delegate` | The user may leave the decision to the bot |
 | `allow_skip` | The user may skip, also when `required` |
 | `validation` | `min`, `max`, and `step` for `number` and `slider`, which needs the first two; `min_length` and `max_length` for typed text; `min_selected` and `max_selected` for `multi_select` |
@@ -3337,13 +3339,28 @@ Each question:
 | `entity_select` | `option`, a real bot's or node's ID; the engine makes the list, of nodes only approved ones that this bot may use. With none or over 100 the request fails |
 | `ranking` | `options`, every ID once, in order |
 | `boolean` | `value`, `true` or `false` |
-| `text`, `location` | `value`, one line of at most 500 characters (`max_length` up to 1000) or 300; a location is a place the user types, not the device's position |
+| `text` | `value`, several lines, at most 500 characters by default (`max_length` up to 1000) |
+| `location` | `value`, one line of at most 300 characters; a place the user types, not the device's position |
 | `textarea` | `value`, several lines, at most 4000 characters (`max_length` up to 8000) |
 | `number`, `slider` | `value`, a number |
 | `date`, `time`, `datetime` | `value`: `YYYY-MM-DD`, `HH:MM`, or `YYYY-MM-DDTHH:MM`, seconds allowed, local and without a time zone |
 | `date_range` | `value`, `{"start","end"}` |
 | `color` | `value`, such as `#1a2b3c` |
 | `file` | `value`, `{"name","content"}`: the text of one file, at most 16 KiB ([below](#files-in-an-answer)) |
+
+Text, textarea and free "other" answers use growing multiline fields.
+In every free-input question card in the app, including Inbox and all card
+presentations, Enter and Shift+Enter insert newlines on physical and virtual
+keyboards; neither submits. Only explicit activation of the send arrow
+("Send answer") submits. IME confirmation never submits. OS notification quick
+replies keep their existing behavior.
+The engine keeps the limits above, counts Unicode code points (including
+line breaks), and validates defaults by the same type, length, control and
+secret rules as submitted values. An invalid default rejects the request
+before storing the card. A default still isn't an answer until sent.
+Newlines and tabs are allowed in multiline answers, not other control or
+hidden/reordering characters (proposed
+[ADR 0377](adr/0377-mentions-anywhere-and-multiline-answers.md)).
 
 A field that does not fit the type, an unknown one, or a duplicate key makes the
 request `invalid`. So do hidden or reordering characters, and a request for a
@@ -3415,7 +3432,9 @@ is consent, a delegation, or a sign to take the recommendation or a default.
   turn or a restart of the engine (`interrupted`). A refused message closes
   nothing.
 - **Log.** `ask_requested` with the request's ID, then `ask_resolved` with
-  the outcome, the title, and a short summary without file contents. `/ask`
+  the outcome, the title, and a short summary without file contents. Multiline
+  answers keep their original line breaks for the bot; summaries collapse
+  whitespace to one line per actual question, within 1024 bytes. `/ask`
   writes no `ai_tool` or `result`.
 
 #### How often a bot asks

@@ -1,6 +1,10 @@
 # 0047 — Chat explorer: several chats per bot, folders, and group chats
 
 - Status: proposed
+- Amended in part by [0377](0377-mentions-anywhere-and-multiline-answers.md)
+  (proposed, owner clarification 2026-12-31): user-prose mentions, the picker
+  and highlighting work at any position; command parsing and AI follow-up
+  prefixes retain their existing guards. Historical text below is unchanged.
 - Date: 2026-12-20
 - Deciders: project owner
 - Amends, in part:

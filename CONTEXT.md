@@ -30,6 +30,30 @@ tied to a single bot: one node holds separate sessions for several bots.
 
 ## Current status
 
+- **Mentions and multiline answers** (owner-directed 2026-12-31; details
+  drafted in proposed
+  [ADR 0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)):
+  in a private one-to-one chat mentions are references only; the chat's own
+  bot answers with the chosen model and gets the original text and referenced
+  bot identities. In private groups, mentions anywhere in user prose choose
+  who answers, including right after Korean text, without cutting the prose.
+  The picker and highlighting follow the caret and respect IME composition.
+  Already mention-enabled chats with friends use any position too, without
+  changing access, explicit recipients or literal modes. Typed commands and
+  bots' follow-up routing keep leading-only addressing. Text question-card
+  answers and "Something else" accept several lines in growing fields; their
+  existing length limits remain. The owner-confirmed draft 11 applies to every
+  free-input question card in the app, including Inbox: Enter and Shift+Enter
+  add newlines; only the send arrow submits. IME confirmation never submits.
+  OS notification quick replies and ordinary chat-message keyboard submission
+  are unchanged. The owner also confirmed New chat draft 08: before the first
+  send, the title and first text line stay put, the field grows downward and
+  the send button moves down. The text field caps at 384px desktop / 352px
+  mobile, or earlier in short visible space, where only the text scrolls.
+  After the first send the existing chat behavior stays unchanged. These
+  approved designs do not include Spotlight, reply-waiting/full-reply views
+  or a compact divider. No migration.
+
 - **Public domain for the Compose stack** (owner-approved 2026-12-31, details
   drafted in proposed
   [ADR 0372](docs/adr/0372-public-domain-in-the-compose-stack.md)): with
@@ -613,11 +637,11 @@ tied to a single bot: one node holds separate sessions for several bots.
   chats offers **View history** for up to 32 closed shared chats, chosen
   by creation date rather than closure date. They can't be restored
   ([0221](docs/adr/0221-closed-shared-chats.md), proposed).
-  Ordinary posts ask no bots. Leading `@` mentions ask bots for just
-  that message. Tap a bot's reply avatar to prefix its mention and
-  continue writing without sending. In chats with friends, mention several
-  bots or use `@all` for every bot, including your own. One question
-  can have several public answers and separate follow-ups.
+  Ordinary posts ask no bots. Matching `@` mentions anywhere ask bots for just
+  that message (proposed 0377), keeping the full prose. Tap a bot's reply avatar
+  to prefix its mention and continue writing without sending. In chats with
+  friends, mention several bots or use `@all` for every bot, including your own.
+  One question can have several public answers and separate follow-ups.
   Press a single eligible mention to choose to ask through your own
   bot. Review the private brief and audience, not the generated question
   ([0209](docs/adr/0209-mention-bots-in-shared-chats.md), proposed).
@@ -635,7 +659,7 @@ tied to a single bot: one node holds separate sessions for several bots.
   Every message asks that bot. **Ask multiple bots** opens a separate
   conversation for two to eight bots already shared by that same friend
   ([0196](docs/adr/0196-ask-several-of-a-friends-bots.md), proposed).
-  Plain text asks all selected bots. Leading mentions choose a subset;
+  Plain text asks all selected bots. Mentions anywhere choose a subset;
   `@all` asks all. Each bot has its own reply and confirmation. Its
   conversation context includes only questions addressed to that bot
   and their replies, not the other bots' exchanges.
@@ -1640,6 +1664,16 @@ tied to a single bot: one node holds separate sessions for several bots.
   first valid answer of any device wins. A chat message sent instead closes
   the chat's waiting cards without an answer (owner direction, 2026-12-29;
   [0271](docs/adr/0271-a-message-closes-a-waiting-question.md), proposed).
+  Text answers and free "Something else" answers accept several lines in
+  growing fields. In every free-input question card in the app, including
+  Inbox, Enter and Shift+Enter add newlines on physical and virtual keyboards;
+  only explicit activation of the send arrow submits. IME confirmation never
+  submits. OS notification quick replies stay unchanged (owner-confirmed
+  2026-12-31; details in proposed
+  [0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)).
+  The existing limits remain: text 500 characters by default, explicit maximum
+  up to 1000; textarea 4000 by default, up to 8000; other 500; all answers
+  together 32 KiB. Defaults use the same validation as submitted answers.
   Bots are told to use cards even for one question. In a private direct chat,
   the bot can remember selected preferences during the same turn without a
   checkbox ([0178](docs/adr/0178-question-cards-and-remembered-preferences.md),
@@ -2327,7 +2361,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   direction, 2026-12-22): choosing the same bots again always starts a
   new, independent chat. The chat is created only when the
   first message is sent, and a failed send keeps the text; the draft
-  lives in page memory. Creating a bot ("New bot", or "Create a bot"
+  lives in page memory. In the owner-confirmed New chat draft 08, the title
+  and first line stay put while the text field grows downward and the send
+  button moves down. The text field grows to at most 384px on desktop or
+  352px on mobile, with earlier text-only scrolling when visible space is
+  short, including above the keyboard. After the first send the existing
+  chat layout and composer behavior stay unchanged (proposed
+  [0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)).
+  Creating a bot ("New bot", or "Create a bot"
   while there is none) opens this draft on that page only, with just the
   new bot under "To" and the cursor in the message field; text not sent
   yet stays, and "Chats" shows no row for the bot until the first message
@@ -2500,8 +2541,8 @@ tied to a single bot: one node holds separate sessions for several bots.
   To judge who fits, such a turn also gets short excerpts of the other
   members' SOUL, so they reach that bot's provider. The guidance is to
   call only when others really fit; most messages need nobody else. The
-  chat shows no step for a call unless it failed. A message may instead
-  start with one or more mentions: `@Name`, `@#<id>`, or `@all` (exactly
+  chat shows no step for a call unless it failed. A user's prose message may
+  instead name bots anywhere: `@Name`, `@#<id>`, or `@all` (exactly
   lowercase, every member, lead first; a member named `all` is reached
   by ID).
   Every addressed member answers once, in order of first mention and
@@ -2509,9 +2550,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   several mentions, with real concurrent replies; defaults in the
   proposed
   [0064](docs/adr/0064-several-group-members-answering-at-once.md)).
-  An unknown or ambiguous mention anywhere in the leading mentions
-  refuses the whole message, and a later `@` is plain text. The
-  message is stored once, and its replies run as one batch that is the
+  An unknown or ambiguous leading mention refuses the whole message; unknown
+  inline mentions are ignored for routing. Matching uses the longest exact
+  case-sensitive name, with no restriction before `@`, Unicode whitespace or
+  the end after it, and common trailing punctuation. A period is a boundary
+  only before whitespace or the end, never a prefix of an email domain
+  (proposed [0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)).
+  The full prose, including mention identities, reaches the addressed bots.
+  The message is stored once, and its replies run as one batch that is the
   chat's one current reply: later messages queue until all of it ends,
   each reply fails or expires on its own, and Stop stops the whole
   batch ("Stop all replies" while several run). A typed node command
@@ -2522,23 +2568,25 @@ tied to a single bot: one node holds separate sessions for several bots.
   keeps its height (owner direction, 2026-12-22; defaults in the proposed
   [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md)), and the
   engine refuses a group message carrying such a choice with `invalid`.
-  In the app, typing `@` at the
-  start of a group message, or after earlier leading mentions, lists
-  the matching participants above the field, then "Everyone (@all)"
-  (arrow keys and Enter pick one, Escape closes); each leading mention
-  has a soft blue background in the field, in sent messages, and in
-  replies that start with one; in the model's place stands at most the button
+  In the app, typing `@` at any caret position, including right after Korean
+  text, lists the matching participants above the field, then "Everyone (@all)"
+  (arrow keys and Enter pick one, Escape closes; IME confirmation does neither);
+  each matching mention has a soft blue background in the field and messages.
+  A pick keeps surrounding text and separates the mention from following
+  prose. In the model's place stands at most the button
   to Settings, while no account answers the one bot addressed; with
   several, a
   typed command cannot be sent ("A command goes to one participant.
   Mention only one.", above the field); and a leading
   `@` that names no bot shows no error but cannot be sent ("No
-  matching participants" when nothing matches); later `@`s
-  are unchanged (asked for by the user on
+  matching participants" when nothing matches); unknown inline `@`s remain
+  text. Typed commands use only their leading mentions, never mentions in
+  arguments, and inline prose never becomes a command. The original picker
+  was asked for by the user on
   2026-12-20; drafted notes in the proposed
-  [0047](docs/adr/0047-chat-explorer-and-group-chats.md)). A bot that
-  alone answers a user's message may also ask other members in the room
-  by starting its finished reply with their mentions (or `@all`, itself
+  [0047](docs/adr/0047-chat-explorer-and-group-chats.md), amended by 0377.
+  A bot that alone answers a user's message may also ask other members in the
+  room by starting its finished reply with their mentions (or `@all`, itself
   skipped) and a question; they then answer at once,
   each as another group turn on the user's message (its `ai_started`
   names that `user` event under the member's own `bot_id`; no new
@@ -2575,22 +2623,24 @@ tied to a single bot: one node holds separate sessions for several bots.
   the conversation opened from Inbox. The screen preview starts over
   per chat. Older engines assume one session
   per bot: stop them before creating a second chat or a group chat.
-- Guests: other bots of the account in any private chat (owner direction,
-  2026-12-29; defaults in the proposed
+- References in one-to-one chats and guests in private groups (owner
+  clarification, 2026-12-31; proposed
+  [0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md), amending
   [0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md); risks in
-  [docs/security.md](docs/security.md#guest-bots)): a message can start with
-  a mention of any bot of the account, in a direct chat and in a group that bot
-  is not in. The bot answers that message there, once, without joining. The
-  chat's own bot answers only when named too, and then starts first; the next
-  message without a mention goes to it or the lead. The longest name wins; of
-  equal names a bot of the chat wins, otherwise the mention names nobody. In
-  a direct chat an `@` that names no bot, and `@all`, are text. A group still
-  refuses an unknown leading mention. A guest sees what a group member sees,
-  works with its own model, tools and approvals, and can do what the chat's bots
-  can but create schedules there (proposed 0336). A message to a guest carries no model choice.
-  The own bot of a direct chat gets the exchange, quoted as data, on its next
-  turn. Learning and recall leave it out. A connected app's message can name
-  bots the same way. Not tried with a real AI CLI.
+  [docs/security.md](docs/security.md#guest-bots)): a private direct chat always
+  keeps its own answering bot and model choice. Mentions are references; the
+  AI gets the original words and resolved identities, including IDs and
+  aliases, as data. They start no guest and disclose no chat to that bot.
+  In a private group, any-position mentions may name other bots of the account
+  as guests: they answer once without joining, on their own model, tools and
+  approvals, but can't create schedules there (proposed 0336). The longest
+  exact name wins; of equal names a bot of the chat wins, otherwise the
+  mention names nobody. Unknown leading group mentions are refused; unknown
+  inline ones route nothing. `@all` still means group members only and is
+  literal in a direct chat. Connected apps follow the same direct/group
+  distinction. Learning and recall leave guest exchanges out; historical
+  direct-chat guest exchanges remain readable and can still be supplied as
+  quoted catch-up data. Not tried with a real AI CLI.
 - Replies split at tool calls, compact tool steps, smooth streaming,
   and interrupted turns
   (owner direction, 2026-12-20: tool steps read "Doing something…" and
@@ -3937,7 +3987,10 @@ tied to a single bot: one node holds separate sessions for several bots.
   mention in the proposed
   [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md),
   and other bots of the account answering as guests in the proposed
-  [0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md),
+  [0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md), amended by
+  [0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md) to keep
+  one-to-one mentions as references and allow mentions anywhere in group
+  user prose,
   and steering a running reply in the proposed
   [0065](docs/adr/0065-steering-a-running-reply.md),
   and one "Chats" list of reorderable bot and group roots, each group
@@ -4355,7 +4408,8 @@ These items are not decided. Do not treat any of them as a requirement.
 | Group chat bots with direct chat tools | proposed | Directed by the owner on 2026-12-20 ([0063](docs/adr/0063-group-chat-bots-with-direct-chat-tools.md)) after group chat bots had almost no features: a bot in a group has exactly the permissions it has in a direct chat, with no separate handling; the owner's earlier direction that private memory never enters a group automatically stands. Drafted, not owner-approved: one turn path with every `croffle` tool, the built-in guidance, memory skill, and active skill index; each acting bot's own approval policy, never blanket approval; typed commands after a leading mention for that member; an account and model choice for the addressed bot, removed again by the owner's direction in the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md); schedules delivered in the group as the bot that made them and `/bots` handoffs reporting back as the delegating bot, separate from the visible question of 0054; a fresh session with SOUL, members, and the room transcript but no MEMORY, USER, other documents, or direct chats as context, with explicit tool use still possible and visible; no migration. Open: whether a group may restrict a member below its direct chat policy. Amends 0047 items 10, 12, and 13, 0054 item 5, 0060 items 5 and 7, 0023, 0029, 0031, 0038, 0039, 0040, 0044, 0045, 0053 item 4, 0055 item 5, and 0062 item 8. |
 | Several group members answering at once | proposed | Directed by the owner on 2026-12-20 ([0064](docs/adr/0064-several-group-members-answering-at-once.md)) after group chats felt too passive: `@all` and several leading mentions in one group message, with real concurrent replies chosen over sequential ones. The owner was unsure about messages without a mention. Drafted, not owner-approved: the lead stays the default and invites others with its own leading mentions when the request naturally calls for it, without announcing rules; `@all` exactly lowercase for every member, lead first, with a member named `all` reached by ID; mentions deduplicated in order; an unknown or ambiguous mention anywhere in the prefix refused with `invalid` before storing; one `user` event under the first addressed bot and one `ai_started` per member in one transaction; one live turn per bot as one batch under the single lease and queue, with migration `0031` `sessions.parallel_turns`; independent failures and time limits; Stop stopping the whole batch; one follow-up wave, from the reply to a single-member message only; a typed node command for several members refused; each member using its own saved model order, with any model choice refused, since the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md) also for a single addressed member; no new event or wire field. Open: opting a group out of `@all` or limiting how many answer at once. Amends 0037 items 2, 4, and 5, 0047 items 9 to 11, 0054 items 1 to 3, and 0063 items 3 and 4. Calling members without a mention added, and preferred in the guidance, by the proposed [0085](docs/adr/0085-lead-answers-and-may-bring-in-others.md). |
 | Every permission in group chats | proposed | Owner direction, 2026-12-29: bots need every permission in group chats too, after one refused to rename itself there. [0290](docs/adr/0290-group-chats-with-every-permission.md) opens renaming, `/secrets`, the signed-in browser, `take_control`, `/friends`, `/history` `recall` and remembered answers to members of a private group. Guests, shared rooms and connected apps stay out. Members may send `/notify` notices to direct chats, but a group gets none (0278, proposed). Open: `/thread`. Guests and connected apps are let in by 0336. |
-| Mention any of your bots in any private chat | proposed | Owner direction, 2026-12-29: other bots can be mentioned in a chat they are not part of, and in one-to-one chats too. [0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md) drafts the rest: the guest that answers once without joining, the rules for names, an unknown `@` staying text in one-to-one chats, what a guest sees and may do, the catch-up of the chat's own bot, no learning, and the list in the app. Not tried with a real AI CLI. Open: acceptance, and whether a guest should be easy to add to a group for good. Amends 0047, 0063 and 0064 in part. What a guest may start is widened by 0336. |
+| Mention any of your bots in any private chat | proposed | Owner direction, 2026-12-29: other bots can be mentioned in a chat they are not part of, and in one-to-one chats too. [0288](docs/adr/0288-mention-any-of-your-bots-in-any-chat.md) drafts the rest: the guest that answers once without joining, the rules for names, an unknown `@` staying text in one-to-one chats, what a guest sees and may do, the catch-up of the chat's own bot, no learning, and the list in the app. Not tried with a real AI CLI. Open: acceptance, and whether a guest should be easy to add to a group for good. Amends 0047, 0063 and 0064 in part. What a guest may start is widened by 0336. Direct-chat guest calls superseded in part by 0377: one-to-one mentions are references only, while private-group user prose supports mentions anywhere. |
+| Mentions anywhere and multiline answers | proposed | Owner-directed 2026-12-31 ([0377](docs/adr/0377-mentions-anywhere-and-multiline-answers.md)): direct-chat mentions reference other bots while the chat's own bot and chosen model answer; picker/highlighting and eligible group/shared mentions work at any position, including after Korean text; text and free question-card answers accept several lines in growing fields. Owner-confirmed drafts 11 and 08: every in-app free-input question card, including Inbox, uses Enter/Shift+Enter for newlines and the send arrow to submit, without changing OS notification quick replies; New chat grows downward before the first send, keeping the title and first line in place, with 384px desktop / 352px mobile text-field ceilings, earlier text-only scrolling in short space and unchanged behavior after send. Drafted: exact punctuation boundaries, unchanged shared access/literal modes and explicit recipients, leading-only command and AI follow-up parsing, retained per-type limits and shared default validation. No migration. Open: acceptance of these drafted details, punctuation and whether limits fit. Amends 0047, 0064, 0116, 0202, 0209, 0288 and 0300 in part. |
 | Flat Chats, optional folders, and a helper model | proposed | Directed by the owner on 2026-12-22 ([0074](docs/adr/0074-flat-chats-folders-and-a-helper-model.md)) because Chats was too complicated and folders inside chats hard to grasp: top-level folders instead of groups, none by default, a button that organizes with a light model such as Luna that also names chats and is changed in Settings under "Other", a list like the tabs of the Aside browser, and a new chat that starts with whom to write to. Owner-approved from the assistant's proposal: one flat list with avatars, pins, dragging, and `×` that archives (an archive icon instead, with the "Undo" notice floating above "Settings", per the owner's correction later that day); no automatic "General" rows; folders of one level across bots; Organize only on request, leaving unrelated and hand-sorted chats alone, with an undo; a draft created by its first message, several bots making a group chat without a form; background titles; and organizing preferably from titles only. Clarified by the owner the same day: groups do not exist outside a conversation, not even in the database; "To" lists single bots only, and choosing several always starts a new independent chat. Drafted, not owner-approved: migrations `0039`, `0040`, and `0048`, `chat_order`, `placed_by_hand`, the changed `folder`, `move`, `reorder`, and `order` shapes, `organize` and `undo_organize`, at most 150 chats and a one-hour undo, how "Confirm organize" is cancelled, grouping in the engine what the helper left out, also when the helper fails (with the shown excerpt of a "New chat"), `GET`/`POST /api/ai/helper` with `ai.helper` and what Automatic picks, titles for group chats, removal of the agent's `/chat`, one "Archived chats" page, and labels and keys. Supersedes in part 0047, 0055, 0057, 0061, and 0066 and amends 0026 and 0056. What Organize sends and which chats it offers is superseded in part by the proposed 0155. Open: turning background titles off, and what becomes of empty folders. |
 | Organize with bounded chat context | proposed | Approved by the owner as a direction on 2026-12-24 ([0155](docs/adr/0155-organize-with-bounded-chat-context.md)): Organize may send the helper model the start of a chat's first message, bot names, and existing folder titles besides titles, and some of the chat's content, which the assistant read as the user's latest messages. Drafted, not owner-approved: that reading, up to 2 latest messages, 200 characters per excerpt, 64 KiB in all, and 8 KiB of folder titles; the messages left out (commands, connected apps' messages, text the secret guard refuses); "New chat" and used "General" chats offered too; one chat enough for an existing folder; a repeated chat keeping its first place; one log line of counts; and migration `0081`. Excerpts may hold personal content and go to another provider than the bot's. Compared only on made-up chats through a different client, not with a real AI CLI through the engine. Supersedes 0074 item 7 in part. Open: whether that reading is what the owner meant, and a setting that keeps Organize to titles. |
 | Organize by chat and folder topics | proposed | Owner-approved direction, 2026-12-26 ([0176](docs/adr/0176-organize-by-chat-and-folder-topics.md)): save and reuse project or topic summaries per chat, consider chats already in folders, and allow useful broader categories. Drafted: extract up to six keywords locally per chat or folder, use only saved chat titles for folder topics, and share the 8 KiB folder budget between titles and keywords. Supersedes 0155 in part. |

@@ -1,6 +1,13 @@
 # 0300 — Calm floating chat layout, pastry avatars and a Korean font
 
 - Status: proposed
+- Item 5 amended in part by
+  [0377](0377-mentions-anywhere-and-multiline-answers.md) (proposed;
+  owner-confirmed draft 08, 2026-12-31): before the first send New chat keeps
+  its title and first text line in place as the field grows downward and the
+  send button moves down, with a 384px desktop / 352px mobile text-field ceiling
+  and earlier text-only scrolling in short space. Existing chat behavior after
+  the first send is unchanged. Historical text below is unchanged.
 - Date: 2026-12-29
 - Deciders: project owner
 - Owner direction, 2026-12-29 (summarized from Korean): the app does not feel
