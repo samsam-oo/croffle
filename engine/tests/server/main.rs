@@ -16,6 +16,7 @@ mod ingress;
 mod mcp;
 mod nodes;
 mod notifications;
+mod rpc;
 mod settings;
 mod skills;
 mod telemetry;

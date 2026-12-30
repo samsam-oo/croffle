@@ -53,6 +53,8 @@ use crate::http::{self, AppState};
 use crate::images::original;
 use crate::{Fault, api, images};
 
+pub(crate) mod rpc;
+
 /// Largest text of a file, in bytes of UTF-8.
 const MAX_TEXT: usize = 1024 * 1024;
 /// Largest original of an .xlsx or PDF, in bytes.
@@ -81,6 +83,18 @@ enum Kind {
 }
 
 impl Kind {
+    fn is_text(self) -> bool {
+        matches!(self, Self::Text | Self::Csv)
+    }
+
+    fn limit(self) -> usize {
+        if self.is_text() {
+            MAX_TEXT
+        } else {
+            MAX_ORIGINAL
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::Text => "text",
@@ -130,17 +144,23 @@ impl File {
             text,
             truncated,
         } = serde_json::from_slice(body).map_err(|_| Fault::Invalid)?;
-        let is_text = matches!(kind, Kind::Text | Kind::Csv);
-        let limit = if is_text { MAX_TEXT } else { MAX_ORIGINAL };
-        if !(1..=MAX_NAME).contains(&name.chars().count())
-            || name.contains(|c: char| c.is_control() || matches!(c, '/' | '\\'))
-            || data.len() > limit.div_ceil(3) * 4
-        {
+        if !valid_name(&name) || data.len() > kind.limit().div_ceil(3) * 4 {
             return Err(Fault::Invalid);
         }
         let data = STANDARD
             .decode(data.as_bytes())
             .map_err(|_| Fault::Invalid)?;
+        Self::new(name, kind, data, text, truncated)
+    }
+
+    /// Checks the same file rules for REST's decoded bytes and RPC's chunks.
+    fn new(
+        name: String,
+        kind: Kind,
+        data: Vec<u8>,
+        text: Option<String>,
+        truncated: bool,
+    ) -> Result<Self, Fault> {
         let signed = match kind {
             Kind::Text | Kind::Csv => true,
             Kind::Xlsx => data.starts_with(b"PK\x03\x04"),
@@ -149,11 +169,13 @@ impl File {
                 .any(|bytes| bytes == b"%PDF-"),
         };
         let readable = match &text {
-            None if is_text => std::str::from_utf8(&data).is_ok_and(is_readable) && !truncated,
-            Some(text) if !is_text => is_readable(text),
+            None if kind.is_text() => {
+                std::str::from_utf8(&data).is_ok_and(is_readable) && !truncated
+            }
+            Some(text) if !kind.is_text() => is_readable(text),
             _ => false,
         };
-        if data.len() > limit || !signed || !readable {
+        if !valid_name(&name) || data.len() > kind.limit() || !signed || !readable {
             return Err(Fault::Invalid);
         }
         Ok(Self {
@@ -164,6 +186,11 @@ impl File {
             truncated,
         })
     }
+}
+
+fn valid_name(name: &str) -> bool {
+    (1..=MAX_NAME).contains(&name.chars().count())
+        && !name.contains(|c: char| c.is_control() || matches!(c, '/' | '\\'))
 }
 
 fn is_readable(text: &str) -> bool {
@@ -201,22 +228,34 @@ pub(crate) async fn upload(State(state): State<AppState>, request: Request) -> R
 
 /// Keeps `file` for the next messages of `device` and names it.
 async fn stage(pool: &PgPool, device: i64, file: &File) -> Result<String, Fault> {
-    let id = images::upload_id()?;
     let mut tx = pool.begin().await?;
     images::hold_device(&mut tx, device).await?;
+    let id = stage_locked(&mut tx, device, file).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Stages a file within the caller's transaction, which holds the device.
+/// RPC records its durable retry receipt in this same transaction.
+async fn stage_locked(
+    tx: &mut Transaction<'_, Postgres>,
+    device: i64,
+    file: &File,
+) -> Result<String, Fault> {
+    let id = images::upload_id()?;
     sqlx::query(
         "DELETE FROM croffle.chat_files WHERE id IN ( \
              SELECT id FROM croffle.chat_files WHERE expires_at <= now() \
              FOR UPDATE SKIP LOCKED \
          )",
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     let staged: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM croffle.chat_files WHERE device_id = $1 AND expires_at > now()",
     )
     .bind(device)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if staged >= MAX_STAGED {
         return Err(Fault::Limited);
@@ -234,9 +273,8 @@ async fn stage(pool: &PgPool, device: i64, file: &File) -> Result<String, Fault>
     .bind(&file.data)
     .bind(&file.extracted)
     .bind(file.truncated)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await?;
     Ok(id)
 }
 
@@ -362,26 +400,34 @@ pub(crate) async fn list(
         let Ok(Path(cursor)) = place else {
             return Err(Fault::Invalid);
         };
-        let files: Vec<Listed> = sqlx::query_as(concat!(
-            "SELECT f.name, f.type, octet_length(f.data) AS bytes, f.truncated \
-             FROM croffle.events e \
-             JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
-             JOIN croffle.chat_files f ON f.event_cursor = ",
-            original!("e"),
-            " WHERE e.cursor = $1 ORDER BY f.position",
-        ))
-        .bind(cursor)
-        .fetch_all(&state.pool)
-        .await?;
-        if files.is_empty() {
-            return Err(Fault::Invalid);
-        }
-        Ok(files)
+        visible_files(&state.pool, cursor).await
     };
     match found.await {
         Ok(files) => api::respond(StatusCode::OK, &Files { files }),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// The files of an event visible to devices in this workspace.
+async fn visible_files(pool: &PgPool, cursor: i64) -> Result<Vec<Listed>, Fault> {
+    if cursor <= 0 {
+        return Err(Fault::Invalid);
+    }
+    let files: Vec<Listed> = sqlx::query_as(concat!(
+        "SELECT f.name, f.type, octet_length(f.data) AS bytes, f.truncated \
+         FROM croffle.events e \
+         JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
+         JOIN croffle.chat_files f ON f.event_cursor = ",
+        original!("e"),
+        " WHERE e.cursor = $1 ORDER BY f.position",
+    ))
+    .bind(cursor)
+    .fetch_all(pool)
+    .await?;
+    if files.is_empty() {
+        return Err(Fault::Invalid);
+    }
+    Ok(files)
 }
 
 /// `GET /api/chat/files/{cursor}/{index}`.
@@ -395,18 +441,8 @@ pub(crate) async fn read(
         let Ok(Path((cursor, index))) = place else {
             return Err(Fault::Invalid);
         };
-        let data: Option<Vec<u8>> = sqlx::query_scalar(concat!(
-            "SELECT f.data FROM croffle.events e \
-             JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
-             JOIN croffle.chat_files f ON f.event_cursor = ",
-            original!("e"),
-            " WHERE e.cursor = $1 AND f.position = $2",
-        ))
-        .bind(cursor)
-        .bind(index)
-        .fetch_optional(&state.pool)
-        .await?;
-        data.ok_or(Fault::Invalid)
+        let (_, data) = visible_data(&state.pool, cursor, index, 0, MAX_ORIGINAL as i32).await?;
+        Ok::<_, Fault>(data)
     };
     match found.await {
         Ok(data) => (
@@ -419,6 +455,39 @@ pub(crate) async fn read(
             .into_response(),
         Err(fault) => http::fault(fault),
     }
+}
+
+/// One range of an original visible to devices. PostgreSQL slices the
+/// externally stored bytes, so RPC never loads a whole file for one chunk.
+async fn visible_data(
+    pool: &PgPool,
+    cursor: i64,
+    index: i16,
+    offset: i32,
+    limit: i32,
+) -> Result<(i32, Vec<u8>), Fault> {
+    if cursor <= 0
+        || !(0..croffle_proto::MAX_CHAT_ATTACHMENTS as i16).contains(&index)
+        || offset < 0
+        || offset >= MAX_ORIGINAL as i32
+    {
+        return Err(Fault::Invalid);
+    }
+    sqlx::query_as(concat!(
+        "SELECT octet_length(f.data), substring(f.data FROM $3 + 1 FOR $4) \
+         FROM croffle.events e \
+         JOIN croffle.sessions s ON s.id = e.session_id AND NOT s.channel_only \
+         JOIN croffle.chat_files f ON f.event_cursor = ",
+        original!("e"),
+        " WHERE e.cursor = $1 AND f.position = $2 AND $3 < octet_length(f.data)",
+    ))
+    .bind(cursor)
+    .bind(index)
+    .bind(offset)
+    .bind(limit)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Fault::Invalid)
 }
 
 /// A file as [`block`] tells the model of it.

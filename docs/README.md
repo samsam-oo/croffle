@@ -1,5 +1,11 @@
 # Documentation index
 
+The [phase 1 app RPC foundation](adr/0375-typed-rpc-and-rest-retirement.md)
+adds `/rpc` and migrates read marks and chat files. It does **not** remove
+REST routes or replace the main app's `/ws` log yet. The record includes the
+full route inventory, node/native caller plan and narrow HTTP exceptions;
+wire defaults remain proposed, and no verification result is asserted there.
+
 croffle is pre-alpha. The milestone M1 skeleton (engine health check with a
 local-network address policy, protobuf pipeline, web shell, local Compose
 stack, quality runner), the M2 engine core (pairing, shared event log,
@@ -300,6 +306,7 @@ confirmation does not establish a verification result. See
 | [AGENTS.md](../AGENTS.md) | Working rules for agents and contributors, including commit rules. |
 | [Workspace upgrade](../README.md#upgrade-and-operation) | Provision the non-owner LOGIN runtime role, optional independent runtime password, offline database/profile/key backup, `migrate-workspaces [--dry-run]`, verification and rollback. See proposed [ADR 0373](adr/0373-workspace-row-security.md). |
 | [quality.md](quality.md) | Shared quality contract, gate commands, and the first-view review every new or changed UI gets (proposed). |
+| [App RPC and route inventory](adr/0375-typed-rpc-and-rest-retirement.md) | Owner-directed REST retirement, proposed wire/security defaults, phase 1 read/file migration, remaining native/node/web calls and HTTP exceptions. |
 | [security.md](security.md) | Threat-model notes, security rules, and M1 to M7 boundaries, MCP servers, also through a node, their OAuth sign-in, integrations, channel connections, connected apps, and notifications included (living skeleton). |
 | [documents.md](documents.md) | [Import a bot and chats](documents.md#import-a-bot), [bot profile and memory browser](documents.md#bot-profile), bot documents and the shared USER profile: the `POST /api/bots/profile`, `POST /api/documents` and `/doc` reference, where something belongs, the built-in memory skill and guides, the agent's `/history`, `/task`, `/thread` (notes for one chat), `/ask` (questions to the user), `/skill`, `/nodes`, `/schedule` (with `POST /api/schedules`), `/bots`, `/notify` (facts for another chat), `/room call`, `/mcp`, and `/manage` (the AI setting up croffle itself, with its permission per bot), search, the embedding service, Capture, Consolidation, [Dream](documents.md#dream), and Skill Learning with their settings per bot, upgrades, cost, and verification limits. |
 | [channels.md](channels.md) | Discord and Slack bots and webhooks: setup, per-bot tool permissions, attachment uploads and downloads, memory and profile, who is speaking, what the bot learns from Discord, raw API scope and approval behavior, who may talk to a bot and where, answer/context rules, and the agent's `/discord`, `/slack`, and `/webhook` tools (proposed). |

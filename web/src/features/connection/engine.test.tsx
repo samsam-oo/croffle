@@ -58,8 +58,29 @@ import {
   TAKEN_BACK_MS,
   type Snapshot,
 } from "./client";
+import {
+  RpcOkSchema,
+  RpcUploadedSchema,
+  type RpcFrame,
+} from "../../generated/croffle/v1/rpc_pb";
+import { closeRpc, RpcError, type RpcClient } from "./rpc";
 import { READ_DELAY_MS } from "./reads";
 import { useEngine } from "./useEngine";
+
+const { rpcCall } = vi.hoisted(() => ({
+  rpcCall: vi.fn<RpcClient["call"]>(),
+}));
+
+vi.mock(import("./rpc"), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    rpcFor: vi.fn((key: string) =>
+      Object.assign(new original.RpcClient(key), { call: rpcCall }),
+    ),
+    closeRpc: vi.fn(),
+  };
+});
 
 vi.mock("../storage", () => ({
   loadKey: vi.fn(),
@@ -331,6 +352,10 @@ async function online(replay: Payload[] = []) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  rpcCall.mockReset().mockResolvedValue({
+    case: "ok",
+    value: create(RpcOkSchema),
+  });
   vi.useFakeTimers();
   FakeSocket.sockets.length = 0;
   calls = [];
@@ -2334,25 +2359,29 @@ describe("messages taken back", () => {
 });
 
 describe("read marks", () => {
-  const PATH = "/api/chat/read";
-
-  /** The bodies sent so far. */
+  /** Domain marks, after their typed RPC mapping. */
   const told = () =>
-    calls
-      .filter(({ url }) => url === PATH)
-      .map(({ body }): unknown => JSON.parse(body ?? "null"));
+    rpcCall.mock.calls.flatMap(([request]) =>
+      request.case !== "markRead"
+        ? []
+        : [
+            request.value.room === ""
+              ? {
+                  chat: Number(request.value.chat),
+                  cursor: Number(request.value.cursor),
+                }
+              : {
+                  room: request.value.room,
+                  count: Number(request.value.count),
+                },
+          ],
+    );
 
-  const taken = () => {
-    route("POST", PATH, 200, `{"ok":true}`);
-  };
-
-  /** Past the delay after which a waiting mark goes out, and its answer. */
   async function pause() {
     await vi.advanceTimersByTimeAsync(READ_DELAY_MS);
     await settle();
   }
 
-  /** Back online after the connection broke. */
   async function resume() {
     await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
     latest().open();
@@ -2364,8 +2393,12 @@ describe("read marks", () => {
     return event(cursor, "chat_read", { sessionId: 0n, botId: 0n, text });
   }
 
+  const accepted = (): RpcFrame["payload"] => ({
+    case: "ok",
+    value: create(RpcOkSchema),
+  });
+
   it("sends the furthest mark of each chat and room, never one twice", async () => {
-    taken();
     const { engine, state } = await online();
     const updates = vi.fn();
     engine.subscribe(updates);
@@ -2390,37 +2423,34 @@ describe("read marks", () => {
     expect(told().at(-1)).toEqual({ chat: 1, cursor: 10 });
     expect(updates).not.toHaveBeenCalled();
     expect(state().error).toBeNull();
+    expect(calls.some(({ url }) => url === "/api/chat/read")).toBe(false);
   });
 
   it("has one request under way at a time", async () => {
-    taken();
     const { engine } = await online();
-    let answer: (reply: Response) => void = () => undefined;
-    vi.mocked(fetch)
-      .mockClear()
-      .mockReturnValueOnce(
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-      );
+    let answer: (reply: RpcFrame["payload"]) => void = () => undefined;
+    rpcCall.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
     engine.markRead({ chat: 1, cursor: 5n });
     await pause();
     engine.markRead({ chat: 1, cursor: 5n });
     engine.markRead({ chat: 1, cursor: 6n });
     engine.markRead({ chat: 1, cursor: 8n });
     await pause();
-    expect(fetch).toHaveBeenCalledTimes(1);
-    answer(Response.json({ ok: true }));
+    expect(told()).toEqual([{ chat: 1, cursor: 5 }]);
+    answer(accepted());
     await settle();
     await pause();
-    expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.body)).toEqual([
-      `{"chat":1,"cursor":5}`,
-      `{"chat":1,"cursor":8}`,
+    expect(told()).toEqual([
+      { chat: 1, cursor: 5 },
+      { chat: 1, cursor: 8 },
     ]);
   });
 
   it("does not tell what the log already says, and shows it for rooms", async () => {
-    taken();
     const { engine, state, socket } = await online();
     engine.markRead({ chat: 1, cursor: 5n });
     engine.markRead({ room: "a:b", count: 3 });
@@ -2440,21 +2470,19 @@ describe("read marks", () => {
   });
 
   it.each(["visibilitychange", "pagehide"])(
-    "sends what waits at once on %s, also as the app closes its socket",
+    "flushes waiting marks over RPC on %s, independently of the live socket",
     async (type) => {
-      taken();
       const { engine, socket } = await online();
       engine.markRead({ chat: 1, cursor: 5n });
       await pause();
-      let answer: (reply: Response) => void = () => undefined;
-      vi.mocked(fetch).mockReturnValueOnce(
+      let answer: (reply: RpcFrame["payload"]) => void = () => undefined;
+      rpcCall.mockReturnValueOnce(
         new Promise((resolve) => {
           answer = resolve;
         }),
       );
       engine.markRead({ chat: 1, cursor: 6n });
       engine.markRead({ room: "a:b", count: 3 });
-      vi.mocked(fetch).mockClear();
 
       const hides = type === "visibilitychange";
       const visibility = vi.spyOn(document, "visibilityState", "get");
@@ -2465,21 +2493,16 @@ describe("read marks", () => {
       });
       visibility.mockReturnValue(hides ? "hidden" : "visible");
       (hides ? document : window).dispatchEvent(new Event(type));
-      // No timer or promise ran yet.
-      expect(fetch).toHaveBeenCalledExactlyOnceWith(
-        PATH,
-        expect.objectContaining({
-          body: `{"chat":1,"cursor":6}`,
-          keepalive: true,
-        }),
-      );
+      expect(told().at(-1)).toEqual({ chat: 1, cursor: 6 });
       expect(socket.closed).toBe(hides);
+      expect(closeRpc).not.toHaveBeenCalledWith(KEY);
 
       engine.markRead({ chat: 1, cursor: 7n });
-      answer(Response.json({ ok: true }));
+      answer(accepted());
       await settle();
       expect(told()).toEqual([
         { chat: 1, cursor: 5 },
+        { chat: 1, cursor: 6 },
         { room: "a:b", count: 3 },
         { chat: 1, cursor: 7 },
       ]);
@@ -2487,7 +2510,6 @@ describe("read marks", () => {
   );
 
   it("sends what was read offline once it is back online", async () => {
-    taken();
     const { engine, socket } = await online();
     socket.end();
     engine.markRead({ chat: 1, cursor: 5n });
@@ -2499,82 +2521,76 @@ describe("read marks", () => {
   });
 
   it("sends a failed mark again after the next Ready, not before", async () => {
-    route("POST", PATH, 503, `{"error":"unavailable"}`);
+    rpcCall.mockRejectedValueOnce(new RpcError("unavailable"));
     const { engine, state, socket } = await online();
     engine.markRead({ chat: 1, cursor: 5n });
     await pause();
     await pause();
     expect(told()).toHaveLength(1);
     expect(state().error).toBeNull();
-    taken();
     socket.end();
     await resume();
     await pause();
     await pause();
-    expect(told()).toHaveLength(2);
-    expect(told()[1]).toEqual({ chat: 1, cursor: 5 });
+    expect(told()).toEqual([
+      { chat: 1, cursor: 5 },
+      { chat: 1, cursor: 5 },
+    ]);
   });
 
-  it("sends a mark again whose request broke only after the reconnect", async () => {
+  it("sends a mark whose request broke only after reconnect", async () => {
     const { engine, socket } = await online();
     let fail: (reason: Error) => void = () => undefined;
-    vi.mocked(fetch).mockReturnValueOnce(
+    rpcCall.mockReturnValueOnce(
       new Promise((_, reject) => {
         fail = reject;
       }),
     );
     engine.markRead({ chat: 1, cursor: 5n });
     await pause();
-    taken();
-    socket.end();
-    await resume();
-    await pause();
-    expect(told()).toEqual([]);
-    fail(new TypeError("Load failed"));
-    await settle();
-    await pause();
-    expect(told()).toEqual([{ chat: 1, cursor: 5 }]);
-  });
-
-  it.each([404, 405])(
-    "stops until the next connection when the engine answers %i",
-    async (status) => {
-      route("POST", PATH, status, `{"error":"not_found"}`);
-      const { engine, state, socket } = await online();
-      engine.markRead({ chat: 1, cursor: 5n });
-      await pause();
-      engine.markRead({ chat: 1, cursor: 6n });
-      engine.markRead({ chat: 2, cursor: 6n });
-      await pause();
-      expect(told()).toEqual([{ chat: 1, cursor: 5 }]);
-      expect(state().error).toBeNull();
-
-      taken();
-      socket.end();
-      await resume();
-      await pause();
-      await pause();
-      expect(told().slice(1)).toEqual([
-        { chat: 1, cursor: 6 },
-        { chat: 2, cursor: 6 },
-      ]);
-    },
-  );
-
-  it("does not repeat a mark the engine refused", async () => {
-    route("POST", PATH, 400, `{"error":"invalid"}`);
-    const { engine, state, socket } = await online();
-    engine.markRead({ chat: 9, cursor: 5n });
-    await pause();
     socket.end();
     await resume();
     await pause();
     expect(told()).toHaveLength(1);
-    expect(state().error).toBeNull();
+    fail(new RpcError("unavailable"));
+    await settle();
+    await pause();
+    expect(told()).toEqual([
+      { chat: 1, cursor: 5 },
+      { chat: 1, cursor: 5 },
+    ]);
   });
 
-  it("forgets marks with the pairing", async () => {
-    taken();
+  it.each(["not_found", "invalid", "forbidden"])(
+    "does not retry a mark refused as %s or block other chats",
+    async (code) => {
+      rpcCall.mockRejectedValueOnce(new RpcError(code));
+      const { engine, state, socket } = await online();
+      engine.markRead({ chat: 9, cursor: 5n });
+      await pause();
+      engine.markRead({ chat: 2, cursor: 6n });
+      await pause();
+      socket.end();
+      await resume();
+      await pause();
+      expect(told()).toEqual([
+        { chat: 9, cursor: 5 },
+        { chat: 2, cursor: 6 },
+      ]);
+      expect(state().error).toBeNull();
+    },
+  );
+
+  it("forgets the pairing when RPC authentication is revoked", async () => {
+    rpcCall.mockRejectedValueOnce(new RpcError("unauthorized"));
+    const { engine, state } = await online();
+    engine.markRead({ chat: 1, cursor: 5n });
+    await pause();
+    expect(state().status).toBe("unpaired");
+    expect(closeRpc).toHaveBeenCalledWith(KEY);
+  });
+
+  it("forgets marks and closes RPC with the pairing", async () => {
     const { engine } = await online();
     engine.markRead({ chat: 1, cursor: 5n });
     engine.disconnect();
@@ -2586,6 +2602,16 @@ describe("read marks", () => {
     latest().receive(ready(2n, 0n));
     await pause();
     expect(told()).toEqual([]);
+    expect(closeRpc).toHaveBeenCalledWith(KEY);
+  });
+
+  it("closes RPC on unmount but not when only the live stream reconnects", async () => {
+    const { engine, socket } = await online();
+    socket.end();
+    expect(closeRpc).not.toHaveBeenCalledWith(KEY);
+    await resume();
+    engine.stop();
+    expect(closeRpc).toHaveBeenCalledWith(KEY);
   });
 });
 
@@ -2985,11 +3011,12 @@ describe("api actions", () => {
     });
   });
 
-  it("uploads a file as base64 with the text read from it", async () => {
+  it("uploads file bytes and extracted text through RPC with the current pairing", async () => {
     const { engine } = await online();
-    route("POST", "/api/chat/files", 200, `{"id":"${"c".repeat(32)}"}`);
-    // The engine is not asked before the file was read, which needs real time.
-    vi.useRealTimers();
+    rpcCall.mockResolvedValueOnce({
+      case: "uploaded",
+      value: create(RpcUploadedSchema, { id: "c".repeat(32) }),
+    });
     await expect(
       engine.uploadFile({
         name: "표.pdf",
@@ -2999,13 +3026,53 @@ describe("api actions", () => {
         truncated: true,
       }),
     ).resolves.toBe("c".repeat(32));
-    expect(JSON.parse(calls.at(-1)?.body ?? "")).toEqual({
-      name: "표.pdf",
-      type: "pdf",
-      data: "Jf8A",
-      text: "안녕",
-      truncated: true,
+    const request = rpcCall.mock.calls.at(-1)?.[0];
+    expect(request).toMatchObject({
+      case: "upload",
+      value: {
+        name: "표.pdf",
+        kind: "pdf",
+        size: 3,
+        textSize: 6,
+        truncated: true,
+      },
     });
+    if (request?.case !== "upload") throw new Error("no upload");
+    expect(new Uint8Array(await request.bytes.arrayBuffer())).toEqual(
+      Uint8Array.of(0x25, 0xff, 0x00, ...new TextEncoder().encode("안녕")),
+    );
+    expect(calls.some(({ url }) => url === "/api/chat/files")).toBe(false);
+  });
+
+  it("rejects a late RPC upload after pairing changes and unpairs on revocation", async () => {
+    const { engine } = await online();
+    const file = {
+      name: "a.txt",
+      type: "text",
+      data: new Blob(["a"]),
+    } as const;
+    let answer: (reply: RpcFrame["payload"]) => void = () => undefined;
+    rpcCall.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const pending = engine.uploadFile(file);
+    engine.disconnect();
+    answer({
+      case: "uploaded",
+      value: create(RpcUploadedSchema, { id: "d".repeat(32) }),
+    });
+    await expect(pending).rejects.toMatchObject({ code: "stale" });
+
+    const other = await online();
+    rpcCall.mockRejectedValueOnce(new RpcError("unauthorized"));
+    await expect(other.engine.uploadFile(file)).rejects.toMatchObject({
+      status: 401,
+      code: "unauthorized",
+    });
+    expect(other.state().status).toBe("unpaired");
+    expect(closeRpc).toHaveBeenCalledWith(KEY);
   });
 
   it("unpairs when an upload's key is refused, and tells no ID after unpairing", async () => {

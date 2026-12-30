@@ -4,7 +4,7 @@
  */
 import type { ChatFile, SentFile, SentImage } from "../connection";
 import { dataUrl } from "../connection/dataUrl";
-import { chatFile, chatFiles } from "../connection/http";
+import { chatFile, chatFiles } from "../connection/chatRpc";
 import { identify } from "./identify";
 import { chatImage } from "./images";
 

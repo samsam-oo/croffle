@@ -269,6 +269,7 @@ For chats with other people, use the [shared room rules](#shared-rooms).
 
 | Surface | Behavior |
 |---|---|
+| App RPC | Phase 1 guarded `GET /rpc`, binary protobuf with `croffle.rpc.v1`, device authentication, read marks, credited file transfer and a separate resumable subscription. REST and the main `/ws` log remain. See [App RPC](#app-rpc) for limits, receipt retention and deferred security boundaries. |
 | Local accounts and friends | [ADR 0163](adr/0163-local-accounts-and-friends.md) (proposed). `GET`/`POST /api/accounts` and `GET`/`POST /api/social` require an active device; usual origin and JSON rules, POST limits 128 KiB and 544 KiB respectively. See [Local accounts](#local-accounts). |
 | Native app updates | `GET /api/app-versions` is public after ingress, with the usual origin and query restrictions and `Cache-Control: no-store`. Only two minimum versions, no account or installation data. See [Native app updates](#native-app-updates). |
 | Federation | [ADR 0210](adr/0210-friends-across-engines.md) and [ADR 0301](adr/0301-change-the-federation-domain.md) (proposed). `GET`/`POST /api/federation` require a paired device; policy changes require owner or admin. Only `POST /api/federation/exchange` is for peer traffic. See [policy, verification and limits](#federation). |
@@ -2322,6 +2323,90 @@ category runs like an allowed one ([Approval mode](#approval-mode)).
 - **Shared approval.** Any active device can approve, including a stolen
   but not yet revoked one, until it is revoked in the app (M4) or with the
   operator CLI.
+
+## App RPC
+
+[ADR 0375](adr/0375-typed-rpc-and-rest-retirement.md) is proposed: moving
+communication to RPC and retiring app REST is owner-directed; its wire
+contract and limits are draft defaults. Phase 1 adds guarded `GET /rpc`
+with subprotocol `croffle.rpc.v1`, not an unguarded alternative to `/api`.
+Only read marks, chat-file upload/list/download and a separately usable
+resumable event subscription are exposed. Existing REST handlers remain;
+the production app log stays on `/ws`.
+
+- **Before and after upgrade:** existing ingress/trusted-proxy policy,
+  same-origin check and no-query guard apply. The first binary frame must
+  authenticate an active device within ten seconds, with connection ID 0
+  and authentication cursor 0. The key is never in a URL, subprotocol,
+  log or event. Account routing selects its workspace from authentication,
+  not an account supplied by a method. Node keys are refused. Device
+  revocation is rechecked for work/delivery and on the periodic wake; a
+  terminal authentication failure closes the connection.
+- **No widened authority:** handlers retain device/object/workspace checks,
+  transaction rechecks and visible-event rules, including exclusion of
+  channel-only attachment history. Read marks are monotone; an RPC mark
+  beyond the current log or room message count is `conflict` (the legacy
+  REST handler still clamps). A subscription cannot expose hidden events;
+  its checkpoint can advance over them without disclosing their contents.
+  `/node` keeps its separate node credentials, scopes and Apache codec.
+  Native shells load the same trusted web transport with no new IPC rights.
+- **Untrusted wire and bounded work:** complete canonical protobuf frames
+  are at most 65,536 bytes, including overhead. Text, malformed,
+  noncanonical and unexpected frames are refused. Method semantics are
+  validated separately. Nonzero new-call IDs increase strictly per socket;
+  responses from old sockets are not applied. At most 16 calls, one
+  subscription and six partial uploads per connection; new-call deadlines
+  are at most 180 seconds. Bounded outgoing queues and send deadlines stop
+  a stalled peer retaining unlimited work. Cancel is best effort, not a
+  rollback guarantee.
+- **File resources:** a server credit permits exactly the next chunk of at
+  most 49,152 bytes. Offsets, original/extracted lengths and existing file
+  limits are checked. Partial state drops on disconnect/cancel. Twelve
+  upload permits per engine process, shared across connections and
+  accounts, bound accumulated original/extracted payload bytes to 132 MiB,
+  not all temporary allocations, database storage or all replicas' memory.
+  Permits last through validation and commit. Existing per-device staged
+  file limits and attachment lifetime still apply. The engine does not
+  parse PDF/workbook originals or certify extracted text.
+- **Durable retry receipts:** migration
+  [`0181`](../engine/migrations/0181_rpc_uploads.sql) stores the device ID,
+  random 16-byte token, 32-byte complete-input fingerprint and 32-character
+  upload ID, atomically with the completed file. Identical retries return
+  that ID; changed inputs conflict. Receipts survive expiry/attachment of
+  the file until device revocation deletes them. They do not recreate an
+  expired or consumed staged upload or grant cross-device attachment
+  access. Neither upload permits nor the 24-staged-file limit bounds the
+  lifetime receipt count: successful distinct uploads keep adding rows and
+  index overhead. There is no receipt pruning or lifetime quota in phase 1;
+  a future retention policy must account for late duplicate writes.
+- **Content and confidentiality:** binary chunks remove base64, not the
+  [file disclosure risks](#files-in-chat). Originals and extracted text remain
+  in clear in the database/backups under existing attachment rules. File
+  bytes/names and device keys are not transport logs or events. Downloads
+  remain inert bytes, not active engine-origin documents; native download
+  restrictions remain. `ws://` on a LAN is still plaintext: use only a
+  trusted network, or `wss://`. Same-origin script can still act with the key.
+- **Retry and push boundaries:** only safe reads, monotone read marks and
+  token-deduplicated uploads may retry within their original total deadline.
+  Transient connection-level (ID-0) `limited`, `unavailable` and `timeout`
+  errors use that same reconnect/safe-retry path without resetting the
+  total deadline. Authentication/revocation failures and invalid protocol
+  errors remain terminal; connection-level errors are not all terminal.
+  There is no generic write replay or REST fallback. Replay follows the
+  last applied cursor and ignores stale/duplicate frames; it is not a claim
+  of exactly-once arbitrary side effects. Main-log and live-view migration
+  are deferred, not duplicated streams on every page.
+
+Later Vault RPC must keep its HTTPS-or-local-admitted-client restriction,
+not rely only on `/rpc`'s general guard. Native OAuth completion must keep
+its starting-device, callback-port, cookie, state and issuer bindings.
+Pairing, external OAuth/MCP, signed webhook and peer-engine credentials
+must not be replaced by an already-authenticated device session. These
+methods are outside phase 1. The ADR's
+[HTTP exceptions and bootstrap questions](adr/0375-typed-rpc-and-rest-retirement.md#bootstrap-external-protocols-and-http-exceptions)
+separate outsiders' protocols from unconverted first-party calls.
+This section records implementation boundaries and proposed defaults, not
+passing verification or a completed REST retirement.
 
 ## M3 nodes
 

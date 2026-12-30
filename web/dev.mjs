@@ -67,9 +67,9 @@ export async function startWeb() {
         allow: [root, join(root, "..", "node_modules", ".pnpm")],
       },
       proxy: {
-        // /api and below, /ws, /node, and /healthz, with or without a query;
+        // /api and below, /ws, /rpc, /node, and /healthz, with or without a query;
         // never /node_modules or Vite's own paths.
-        "^/(?:api|ws|node|healthz)(?:[/?]|$)": {
+        "^/(?:api|ws|rpc|node|healthz)(?:[/?]|$)": {
           target: engine,
           ws: true,
           changeOrigin: false,

@@ -1,0 +1,53 @@
+# Shared croffle.v1.RpcFrame vectors for Rust and TypeScript.
+# Format: <valid|malformed|noncanonical|invalid> <name> <lowercase hex>
+# Valid entries must encode and decode byte-for-byte. Noncanonical entries
+# may parse but must be rejected by the canonical transport codec. Invalid
+# entries have canonical bytes but break reused Authenticate/Event/Error rules.
+
+valid authenticate 1a060a0430306666
+valid ready 22020805
+valid ping-default 2a00
+valid ping-max-nonce 2a0b08ffffffffffffffffff01
+valid cancel 08073200
+valid terminal-error 3a0e0a0c756e617574686f72697a6564
+valid call-error 08073a090a0774696d656f7574
+valid subscribe 080110a0fe0a420308ac02
+valid subscribe-from-start 08011088274200
+valid event 08014a1708ad02120475736572180120022a06686920e298953809
+valid event-max-cursor 08014a1208ffffffffffffffff7f1204757365723809
+valid subscribed 0801520308ae02
+valid mark-read-chat 08021088275a05080710ac02
+valid mark-read-room 08031088275a101a0c726f6f6d2d6578616d706c652003
+valid ok 08026200
+valid upload 08041088276a2f0a10000102030405060708090a0b0c0d0e0f12096e6f7465732e7478741a0a746578742f706c61696e200428033001
+valid chunk 0804720a08808003120400ff0180
+valid credit-zero 08047a00
+valid credit-next 08047a0408808003
+valid uploaded 08048201220a203031323334353637383961626364656630313233343536373839616263646566
+valid list-files 08051088278a010308ac02
+valid files 08059201440a1b0a096e6f7465732e747874120a746578742f706c61696e180420010a250a09656d7074792e62696e12186170706c69636174696f6e2f6f637465742d73747265616d
+valid download 08061088279a010908ac02100118808003
+valid data 0806a2010e08808003108480031a0400ff0180
+valid max-id-offset 08ffffffff0f10a0fe0a9a011608ffffffffffffffff7f10ffffffff0f18ffffffff0f
+malformed truncated-payload 1a020a
+malformed invalid-wire-type 2f
+malformed unterminated-varint 0880
+malformed invalid-auth-utf8 1a030a01ff
+malformed invalid-file-utf8 08059201050a030a01ff
+noncanonical reordered-frame 62000802
+noncanonical reordered-nested 08061088279a0105100108ac02
+noncanonical duplicate-id 080208026200
+noncanonical duplicate-payload 62003200
+noncanonical padded-id 0882006200
+noncanonical explicit-default 08002a00
+noncanonical unknown-frame-field 2a00a80101
+noncanonical unknown-nested-field 080732020801
+noncanonical bool-two 08041088276a023002
+noncanonical uint32-overflow 0881808080106200
+invalid authenticate-empty-key 1a00
+invalid authenticate-key-shape 1a0b0a094e4f545f415f4b4559
+invalid authenticate-negative-cursor 1a110a043030666610ffffffffffffffffff01
+invalid event-zero-cursor 08014a081204757365723809
+invalid event-zero-actor 08014a0908ad02120475736572
+invalid event-image-count 08014a1208ad021209617373697374616e7438094801
+invalid error-code 08073a0a0a0842616420436f6465
