@@ -416,6 +416,49 @@ describe("Markdown with a leading mention", () => {
     expect(container.textContent).toBe("@Bo @**Al**  @all\n@_Cy_ (2) hi @Bo");
   });
 
+  it("highlights inline references after Korean and across formatted text, never showing ID placeholders", () => {
+    const text = "앞@#12! **middle** 뒤@Bo.";
+    const { container } = render(
+      <Markdown
+        text={text}
+        mentions={[
+          { start: 1, end: 5, label: "@_Cy_ (2)" },
+          { start: 19, end: 22, label: "@Bo" },
+        ]}
+      />,
+    );
+    expect(
+      Array.from(
+        container.querySelectorAll(".mention-highlight"),
+        (mark) => mark.textContent,
+      ),
+    ).toEqual(["@_Cy_ (2)", "@Bo"]);
+    expect(container.querySelector("strong")).toHaveTextContent("middle");
+    expect(container.textContent).toBe("앞@_Cy_ (2)! middle 뒤@Bo.");
+  });
+
+  it("keeps inline code readable and link destinations unchanged around inline mentions", () => {
+    const code = "before `@#12` after";
+    const href = "https://example.com/@#12!";
+    const text = `[go](${href})`;
+    const at = text.indexOf("@");
+    const { container } = render(
+      <>
+        <Markdown
+          text={code}
+          mentions={[{ start: 8, end: 12, label: "@Bo" }]}
+        />
+        <Markdown
+          text={text}
+          mentions={[{ start: at, end: at + 4, label: "@Bo" }]}
+        />
+      </>,
+    );
+    expect(container.querySelector("code")).toHaveTextContent("@Bo");
+    expect(container.querySelector("a")).toHaveAttribute("href", href);
+    expect(container.textContent).toBe("before @Bo aftergo");
+  });
+
   it("shows it as written but plain in indented code", () => {
     const { container } = render(
       <Markdown

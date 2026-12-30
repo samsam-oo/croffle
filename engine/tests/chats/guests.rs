@@ -1,5 +1,5 @@
-//! Guests: a message may name any bot of the account at its start, in a
-//! one-to-one chat and in a group the bot is not in. That bot answers the
+//! Guests: a group message may name any bot of the account anywhere.
+//! Direct mentions are references only. A group guest answers the
 //! one message there without joining the chat. It sees the chat's visible
 //! messages and nothing private, may bring in the members of a group, gets
 //! back what it delegated there, and may leave no schedule. A one-to-one chat's own bot goes on in its
@@ -20,8 +20,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use crate::explorer::{
-    Env, ending, entry, fault, group_block, log, of_kind, said, search, starts, tool_log,
-    transcript,
+    Env, ending, fault, group_block, of_kind, said, search, starts, tool_log, transcript,
 };
 use crate::fakes::{TOKEN_A, TOKEN_B, escaped};
 
@@ -83,168 +82,130 @@ fn count(events: &[v1::Event], kind: &str) -> usize {
     of_kind(events, kind).len()
 }
 
-/// A guest answers in place, knowing the chat's messages and its own SOUL
-/// but no MEMORY, in no session that is kept. The chat stays its own bot's:
-/// the next message goes there, in the session it had, and brings what it
-/// missed exactly once.
+/// Direct mentions never disclose history to another provider, change the
+/// replying bot, or discard any of the user's text.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_guest_answers_in_a_direct_chat_and_its_bot_catches_up_once() {
+async fn direct_mentions_are_references_with_explicit_identity_data() {
     let env = Env::start().await;
     let own = env.bot;
-    let (guest, _) = env.bot_with("민지 봇", TOKEN_B).await;
-    env.remember(own, "memory-marker of the chat's bot").await;
-    env.remember(guest, "memory-marker of the guest").await;
-    let chat = env.session;
-    env.say(chat, "주말에 어디 갈까?").await;
-    assert!(env.missed().is_none());
-    let sessions = env.provider_sessions().await;
-
-    let asked = "@민지 봇 너는 어떻게 생각해?";
-    let turn = env.say(chat, asked).await;
-    assert_eq!(
-        log(&turn),
-        [
-            entry("user", guest, asked),
-            entry("ai_started", guest, ""),
-            entry("assistant", guest, BRAVO),
-        ]
-    );
-    assert!(turn.iter().all(|event| event.bot_id == guest), "{turn:?}");
-    let prompt = env.prompt("bravo");
-    let (lines, text) = group_block(&prompt);
-    assert_eq!(text, asked);
-    assert!(prompt.contains("one-to-one chat"), "{prompt}");
-    assert!(prompt.contains("You are a guest here"), "{prompt}");
-    assert!(!prompt.contains("memory-marker"), "{prompt}");
-    assert_eq!(lines[0]["you"]["id"], json!(guest));
-    assert_eq!(
-        lines[1]["participants"],
-        json!([
-            {"id": own, "name": "croffle"},
-            {"id": guest, "name": "민지 봇", "guest": true},
-        ])
-    );
-    assert_eq!(
-        transcript(&lines),
-        [said("user", "주말에 어디 갈까?"), said("croffle", ALPHA)]
-    );
-    assert_eq!(env.provider_sessions().await, sessions, "nothing kept");
-
-    let turn = env.say(chat, "그럼 그렇게 하자").await;
-    assert!(turn.iter().all(|event| event.bot_id == own), "{turn:?}");
-    assert_eq!(env.session_use(), "resume");
-    assert_eq!(
-        env.missed(),
-        Some(vec![said("user", asked), said("민지 봇", BRAVO)])
-    );
-    assert!(env.prompt("alpha").ends_with("그럼 그렇게 하자"));
-    env.say(chat, "고마워").await;
-    assert_eq!(env.missed(), None, "told once");
-
-    // A guest that comes back sees the chat again, itself included.
-    env.say(chat, "@민지 봇 하나 더").await;
-    let prompt = env.prompt("bravo");
-    let lines = transcript(&group_block(&prompt).0);
-    assert!(lines.contains(&said("민지 봇", BRAVO)), "{lines:?}");
-    env.finish().await;
-}
-
-/// The chat's own bot answers beside a guest only when named too: first,
-/// whatever the order typed, in its own session, knowing who answers with
-/// it. It saw the message, so afterwards it misses only the guest's reply.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_own_bot_comes_first_beside_a_guest() {
-    let env = Env::start().await;
-    let own = env.bot;
-    let (guest, _) = env.bot_with("Bea", TOKEN_B).await;
-    let chat = env.session;
-    env.say(chat, "Hi").await;
-
-    let asked = "@Bea @croffle 둘 다 의견 줘";
-    let turn = env.say(chat, asked).await;
-    let users = of_kind(&turn, "user");
-    assert_eq!((users[0].bot_id, users[0].text.as_str()), (own, asked));
-    let cause = users[0].cursor.to_string();
-    assert_eq!(starts(&turn), [(own, cause.clone()), (guest, cause)]);
-    let mut replies: Vec<(i64, &str)> = of_kind(&turn, "assistant")
-        .iter()
-        .map(|event| (event.bot_id, event.text.as_str()))
-        .collect();
-    replies.sort_unstable();
-    assert_eq!(replies, [(own, ALPHA), (guest, BRAVO)]);
-
-    assert_eq!(env.session_use(), "resume");
-    let prompt = env.prompt("alpha");
-    let (missed, block) = guests_block(&prompt).expect("who answers beside it");
-    assert!(missed.is_empty(), "{block}");
-    let named = json!([{"bot_id": guest, "name": "Bea"}]).to_string();
-    assert!(block.contains(&named), "{block}");
-    assert!(!prompt.contains("<croffle-group>"), "{prompt}");
-    let prompt = env.prompt("bravo");
-    assert!(
-        prompt.contains(&format!("bot_id {own} is named first")),
-        "{prompt}"
-    );
-    assert!(prompt.contains("You are a guest here"), "{prompt}");
-
-    env.say(chat, "Then?").await;
-    assert_eq!(env.missed(), Some(vec![said("Bea", BRAVO)]));
-    env.say(chat, "Thanks").await;
-    assert_eq!(env.missed(), None);
-    env.finish().await;
-}
-
-/// A turn is told what guests did before it, never what was only queued
-/// behind it: that comes with the turn after. A turn that failed counts as
-/// none, so the next one is told again.
-#[tokio::test(flavor = "multi_thread")]
-async fn queued_and_failed_turns_lose_and_repeat_nothing() {
-    let env = Env::start().await;
-    let own = env.bot;
-    let (guest, _) = env.bot_with("Bea", TOKEN_B).await;
-    let chat = env.session;
-    env.fakes.plan("claude", TOKEN_B, "gate");
-    let before = env.latest().await;
-    let first = env.queue(chat, "@Bea one");
-    env.wait_until(before, chat, |events| count(events, "ai_started") == 1)
-        .await;
-    let second = env.queue(chat, "two");
-    env.wait_until(before, chat, |events| count(events, "user") == 2)
-        .await;
-    let third = env.queue(chat, "@Bea three");
-    let waiting = env
-        .wait_until(before, chat, |events| count(events, "user") == 3)
-        .await;
-    assert_eq!(count(&waiting, "assistant"), 0);
-    env.fakes.open_gate();
-    for sent in [first, second, third] {
-        assert_eq!(sent.await.expect("answered"), Ok(()));
+    let (other, _) = env.bot_with("민지 봇", TOKEN_B).await;
+    env.remember(own, "private-memory-marker").await;
+    env.say(env.session, "private-history-marker").await;
+    for text in [
+        "@민지 봇 너는 어떻게 생각해?".to_owned(),
+        format!("앞말@#{other}, 그리고 @민지 봇!"),
+        format!("숫자 참조@#{other}."),
+        "@민지 봇 /run ls".to_owned(),
+        "@croffle @민지 봇 /run ls".to_owned(),
+    ] {
+        let turn = env.say(env.session, &text).await;
+        assert!(turn.iter().all(|event| event.bot_id == own), "{turn:?}");
+        assert_eq!(count(&turn, "ai_started"), 1);
+        assert_eq!(ending(&turn), "assistant");
+        assert_eq!(of_kind(&turn, "user")[0].text, text);
+        let prompt = env.prompt("alpha");
+        assert!(prompt.ends_with(&text), "{prompt}");
+        assert!(prompt.contains("<croffle-mentions>"), "{prompt}");
+        assert!(prompt.contains(&format!(r#""bot_id":{other}"#)), "{prompt}");
+        assert!(prompt.contains(r#""name":"민지 봇""#), "{prompt}");
+        assert_eq!(env.session_use(), "resume");
     }
-    let answering: Vec<i64> = starts(&env.after(before).await)
-        .into_iter()
-        .map(|(bot, _)| bot)
-        .collect();
-    assert_eq!(answering, [guest, own, guest]);
     assert_eq!(
-        env.missed(),
-        Some(vec![said("user", "@Bea one"), said("Bea", BRAVO)])
+        env.fakes.record("turn-claude-bravo"),
+        "",
+        "no disclosure to the referenced bot"
     );
-
-    let missed = Some(vec![said("user", "@Bea three"), said("Bea", BRAVO)]);
-    env.fakes.plan("claude", TOKEN_A, "broken");
-    assert_eq!(ending(&env.say(chat, "four").await), "ai_failed");
-    assert_eq!(env.missed(), missed);
-    env.fakes.plan("claude", TOKEN_A, "reply");
-    assert_eq!(ending(&env.say(chat, "five").await), "assistant");
-    assert_eq!(env.missed(), missed, "again after a failed turn");
-    env.say(chat, "six").await;
     assert_eq!(env.missed(), None);
     env.finish().await;
 }
 
-/// A group takes a guest the same way: it stays outside and is no part of
-/// `@all`, but brings members in by call and by reply. A mention that names nobody
-/// is still refused there.
+/// A reference queued behind an own-bot reply stays with that bot and
+/// reaches it intact, without starting the referenced provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_direct_references_keep_the_own_bot_and_full_text() {
+    let env = Env::start().await;
+    let (other, _) = env.bot_with("Bea", TOKEN_B).await;
+    env.fakes.plan("claude", TOKEN_A, "gate");
+    let before = env.latest().await;
+    let first = env.queue(env.session, "first");
+    env.wait_until(before, env.session, |events| {
+        count(events, "ai_started") == 1
+    })
+    .await;
+    let text = format!("앞@#{other}, middle @Bea!");
+    // A different model choice deliberately queues instead of steering.
+    // The gate fake does not implement steering acknowledgements.
+    let ticket = env.chat.queue(env.session).expect("a place in line");
+    let (chat, device, queued_text) = (env.chat.clone(), env.device, text.clone());
+    let second = tokio::spawn(async move {
+        let model = ModelOverride::new("claude", "", Some("low"), false, None, None)
+            .expect("valid override");
+        chat.send_queued(
+            ticket,
+            device,
+            &queued_text,
+            Some(&model),
+            &Channels::default(),
+        )
+        .await
+        .map(|action| assert_eq!(action, None))
+    });
+    env.wait_until(before, env.session, |events| count(events, "user") == 2)
+        .await;
+    env.fakes.open_gate();
+    assert_eq!(first.await.expect("first"), Ok(()));
+    assert_eq!(second.await.expect("second"), Ok(()));
+    let turn = env.after(before).await;
+    assert!(turn.iter().all(|event| event.bot_id == env.bot), "{turn:?}");
+    assert_eq!(count(&turn, "ai_started"), 2);
+    assert_eq!(count(&turn, "assistant"), 2);
+    let prompt = env.prompt("alpha");
+    assert!(prompt.ends_with(&text), "{prompt}");
+    assert!(prompt.contains("<croffle-mentions>"), "{prompt}");
+    assert!(prompt.contains(r#""name":"Bea""#), "{prompt}");
+    assert_eq!(env.fakes.record("turn-claude-bravo"), "");
+    env.finish().await;
+}
+
+/// Existing direct-chat guest exchanges still catch up after an upgrade.
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_direct_guest_history_is_preserved() {
+    let env = Env::start().await;
+    let (guest, _) = env.bot_with("Bea", TOKEN_B).await;
+    let chat = env.session;
+    env.say(chat, "Before the legacy exchange").await;
+    // Reproduce historical direct-guest events without changing the chat's
+    // immutable membership or using today's reference-only user routing.
+    for (kind, text) in [
+        ("user", "@Bea old exchange"),
+        ("ai_started", ""),
+        ("assistant", BRAVO),
+    ] {
+        env.events
+            .append(
+                env.device,
+                v1::Event {
+                    kind: kind.to_owned(),
+                    bot_id: guest,
+                    session_id: chat,
+                    text: text.to_owned(),
+                    ..v1::Event::default()
+                },
+            )
+            .await
+            .expect("historical guest event");
+    }
+    env.say(chat, "Continue").await;
+    assert_eq!(
+        env.missed(),
+        Some(vec![said("user", "@Bea old exchange"), said("Bea", BRAVO)])
+    );
+    env.say(chat, "Thanks").await;
+    assert_eq!(env.missed(), None, "legacy catchup delivered once");
+    env.finish().await;
+}
+
+/// A group takes a guest without adding it to its members or @all.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guest_answers_in_a_group_without_joining_it() {
     let env = Env::start().await;
@@ -303,73 +264,81 @@ async fn a_guest_answers_in_a_group_without_joining_it() {
     env.finish().await;
 }
 
-/// A one-to-one chat refuses no `@`: what names nobody is the message of its
-/// own bot. A model for one message is only for that bot alone, and a typed
-/// node action for exactly one bot, which is then a guest's.
+/// Direct references keep model overrides and do not retarget typed actions.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_direct_chat_reads_other_mentions_as_text_and_checks_the_rest() {
     let env = Env::start().await;
     let own = env.bot;
-    let (guest, _) = env.bot_with("Bea", TOKEN_B).await;
+    env.bot_with("Bea", TOKEN_B).await;
     let chat = env.session;
     let channels = Channels::default();
-    for text in ["@Nobody hi", "@all hi", "@bea hi", "@ hi", "tell @Bea"] {
-        let turn = env.say(chat, text).await;
-        assert!(turn.iter().all(|event| event.bot_id == own), "{turn:?}");
-        assert!(env.prompt("alpha").ends_with(text), "{text}");
-    }
-
     let model = ModelOverride::new("claude", "", Some("low"), false, None, None);
     let model = Some(model.as_ref().expect("valid override"));
-    let before = env.latest().await;
-    for text in ["@Bea hi", "@Bea @croffle hi"] {
-        let sent = env.chat.send(env.device, chat, text, model, &channels);
-        assert_eq!(sent.await, Err(Fault::Invalid), "{text}");
-        let ticket = env.chat.queue(chat).expect("a place in line");
-        let queued = env
-            .chat
-            .send_queued(ticket, env.device, text, model, &channels);
-        assert_eq!(queued.await, Err(Fault::Invalid), "{text}");
+    for text in [
+        "@Nobody hi",
+        "@all hi",
+        "@bea hi",
+        "tell @Bea",
+        "@Bea hi",
+        "@Bea @croffle hi",
+        "@Bea /run ls",
+        "@croffle @Bea /run ls",
+    ] {
+        for queued in [false, true] {
+            let before = env.latest().await;
+            let result = if queued {
+                let ticket = env.chat.queue(chat).expect("a place in line");
+                env.chat
+                    .send_queued(ticket, env.device, text, model, &channels)
+                    .await
+            } else {
+                env.chat
+                    .send(env.device, chat, text, model, &channels)
+                    .await
+            };
+            assert_eq!(result, Ok(None), "{text}");
+            let turn = env.after(before).await;
+            assert!(turn.iter().all(|event| event.bot_id == own), "{turn:?}");
+            assert_eq!(ending(&turn), "assistant");
+            assert!(env.prompt("alpha").ends_with(text));
+            assert_eq!(
+                env.fakes.tuning("claude").last().map(String::as_str),
+                Some("alpha - low -"),
+                "the direct model override is unchanged"
+            );
+        }
     }
     assert_eq!(
-        env.send(chat, "@croffle @Bea /run ls").await,
-        Err(Fault::Invalid)
-    );
-    assert_eq!(env.latest().await, before, "nothing refused was stored");
-    for text in ["@croffle hi", "@Nobody hi"] {
-        let sent = env.chat.send(env.device, chat, text, model, &channels);
-        assert_eq!(sent.await, Ok(None), "{text}");
-    }
-
-    let sent = env
-        .chat
-        .send(env.device, chat, "@Bea /run ls", None, &channels);
-    assert_eq!(
-        sent.await,
+        env.chat
+            .send(env.device, chat, "@croffle /run ls", None, &channels)
+            .await,
         Ok(Some(Action {
             session_id: chat,
-            bot_id: guest,
-            text: "/run ls".to_owned(),
+            bot_id: own,
+            text: "/run ls".to_owned()
         }))
     );
+    assert_eq!(env.fakes.record("turn-claude-bravo"), "");
     env.finish().await;
 }
 
-/// Only a schedule, which would keep the guest in the chat, is refused, before
-/// anyone is asked. The rest works as itself, under its own approvals, and the
-/// chat's `/history` names all speakers.
+/// A group guest retains its own tools, approvals and history, but no schedule.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guest_uses_its_tools_but_leaves_no_schedule() {
     let env = Env::start().await;
     let (guest, _) = env.bot_with("Bea", TOKEN_B).await;
-    let chat = env.session;
-    env.say(chat, "apple marker").await;
+    let direct = env.session;
+    env.say(direct, "apple marker").await;
     // Alone in its chat, the bot names no speakers.
     env.fakes.plan("claude", TOKEN_A, "tools");
     env.fakes.actions(&[search("apple")]);
-    env.say(chat, "look").await;
+    env.say(direct, "look").await;
     let answer = env.answers("alpha").pop().expect("an answer");
     assert!(answer.0 && !answer.1.contains("speaker"), "{answer:?}");
+    let (member, _) = env.bot("Member").await;
+    let chat = env.group(env.bot, &[env.bot, member], "Guest tools").await;
+    env.fakes.plan("claude", TOKEN_A, "reply");
+    env.say(chat, "apple marker").await;
 
     let refused = [
         json!({"op": "create", "kind": "prompt", "text": "again", "after_seconds": 60}),
@@ -426,6 +395,7 @@ async fn a_guest_uses_its_tools_but_leaves_no_schedule() {
     assert_eq!(env.answers("bravo"), [fault("forbidden")]);
 
     // Now the chat's own bot is told who said what.
+    env.fakes.plan("claude", TOKEN_A, "tools");
     env.fakes.actions(&[search("Bea")]);
     env.say(chat, "who?").await;
     let answer = env.answers("alpha").pop().expect("an answer");
@@ -445,7 +415,7 @@ async fn a_guests_delegated_work_comes_back_to_the_chat() {
     let own = env.bot;
     let (guest, _) = env.bot_with("Bea", TOKEN_B).await;
     let (helper, _) = env.bot("Cy").await;
-    let chat = env.session;
+    let chat = env.group(own, &[own, helper], "Delegation").await;
     let jobs = json!([{"target": helper, "text": "Look up the opening hours."}]);
     let delegate = call("/bots", json!({"op": "delegate", "jobs": jobs}));
     let ask = async || {
@@ -478,9 +448,8 @@ async fn a_guests_delegated_work_comes_back_to_the_chat() {
     assert_eq!(env.pass().await, 0);
     let turn = env.say(chat, "Good").await;
     assert!(turn.iter().all(|event| event.bot_id == own), "{turn:?}");
-    let missed = env.missed().expect("the exchange");
-    assert_eq!(missed.last(), Some(&said("Bea", BRAVO)));
-    assert_eq!(missed.len(), 3, "{missed:?}");
+    let prompt = env.prompt("alpha");
+    assert!(transcript(&group_block(&prompt).0).contains(&said("Bea", BRAVO)));
 
     ask().await;
     env.post(DELETE, &json!({"bot_id": guest}))
@@ -501,7 +470,10 @@ async fn a_guests_delegated_work_comes_back_to_the_chat() {
 async fn a_guest_asks_with_its_own_card_and_keeps_no_answer() {
     let env = Env::start().await;
     let (guest, _) = env.bot_with("Bea", TOKEN_B).await;
-    let chat = env.session;
+    let (member, _) = env.bot("Member").await;
+    let chat = env
+        .group(env.bot, &[env.bot, member], "Guest question")
+        .await;
     let card = json!({"title": "Report", "questions": [{
         "id": "paid", "type": "boolean", "title": "Paid ads?",
     }]});
@@ -532,7 +504,8 @@ async fn deleting_a_guest_leaves_the_chat() {
     let env = Env::start().await;
     let own = env.bot;
     let (guest, _) = env.bot_with("Bea", TOKEN_B).await;
-    let chat = env.session;
+    let (member, _) = env.bot("Member").await;
+    let chat = env.group(own, &[own, member], "Guest deletion").await;
     env.fakes.plan("claude", TOKEN_B, "gate");
     let before = env.latest().await;
     let held = env.queue(chat, "@Bea hi");
@@ -548,13 +521,11 @@ async fn deleting_a_guest_leaves_the_chat() {
         .await
         .assert_json(200, r#"{"ok":true}"#);
 
-    let turn = env.say(chat, "@Bea still here?").await;
+    let turn = env.say(chat, "Is @Bea still here?").await;
     assert_eq!(ending(&turn), "assistant");
     assert!(turn.iter().all(|event| event.bot_id == own), "{turn:?}");
-    assert_eq!(
-        env.missed(),
-        Some(vec![said("user", "@Bea hi"), said("Bea", BRAVO)])
-    );
+    let prompt = env.prompt("alpha");
+    assert!(transcript(&group_block(&prompt).0).contains(&said("Bea", BRAVO)));
     env.finish().await;
 }
 
@@ -564,8 +535,11 @@ async fn deleting_a_guest_leaves_the_chat() {
 async fn nobody_learns_from_a_guest() {
     let env = Env::start().await;
     env.bot_with("Bea", TOKEN_B).await;
-    let chat = env.session;
-    env.say(chat, "own-marker").await;
+    env.say(env.session, "own-marker").await;
+    let (member, _) = env.bot("Member").await;
+    let chat = env
+        .group(env.bot, &[env.bot, member], "Guest learning")
+        .await;
     env.say(chat, "@Bea guest-marker").await;
     let reviewed = idle::pass(&env.pool, &env.events, &env.ai, Duration::ZERO).await;
     assert_eq!(reviewed, Ok(1), "only the chat's own bot");

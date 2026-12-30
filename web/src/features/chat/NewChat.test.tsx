@@ -1263,8 +1263,8 @@ describe("Tab in the message of a new chat", () => {
   });
 });
 
-describe("New chat with a guest in its first message", () => {
-  it("starts the chat with its own bot and the mention, without a model", async () => {
+describe("New chat with a reference in its first message", () => {
+  it("starts the chat with its own bot and the mention", async () => {
     const { user, send } = setup([mine, atlas], true, [mine.id]);
     const field = screen.getByRole("textbox", { name: "Message" });
     await user.type(field, "@at{Enter}hello{Enter}");

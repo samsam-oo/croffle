@@ -84,6 +84,7 @@ export default {
   "composer.mention.bots": "봇",
   "composer.mention.everyone": "모두 (@all)",
   "composer.mention.guests": "다른 봇 · 이 채팅을 읽을 수 있어요",
+  "composer.mention.references": "다른 봇 · 언급만 해요",
   "composer.mention.lead": "{name} (리더)",
   "composer.mention.none": "맞는 참여자가 없어요",
   "composer.mention.participants": "참여자",

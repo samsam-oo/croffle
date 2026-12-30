@@ -562,6 +562,34 @@ describe("Composer mentions", () => {
     );
   });
 
+  it("completes and highlights at a Korean caret before existing text without submitting", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith();
+    render(
+      <Composer
+        engine={engine}
+        bot={bot}
+        participants={[scout, ada]}
+        turn={0n}
+      />,
+    );
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox");
+    fireEvent.change(field, { target: { value: "한글@기존 문장" } });
+    field.setSelectionRange(3, 3);
+    fireEvent.select(field);
+    await user.click(screen.getByRole("option", { name: "Ada" }));
+    expect(marked(field)).toBe("한글@Ada |기존 문장");
+    expect(engine.send).not.toHaveBeenCalled();
+    expect(document.querySelector(".mention-highlight")).toHaveTextContent(
+      "@Ada",
+    );
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      bot.sessionId,
+      "한글@Ada 기존 문장",
+    );
+  });
+
   it("addresses one of two bots of a name without showing an ID", async () => {
     const user = userEvent.setup();
     const send = vi.fn(() => true);
@@ -673,7 +701,7 @@ describe("Composer with bots that are not of the chat", () => {
       (mark) => mark.textContent,
     );
 
-  it("lists the other bots under what they can read and asks the one picked", async () => {
+  it("lists other bots as references and keeps the own bot and selected model", async () => {
     const { engine, field, onRecipient, user } = direct();
     expect(
       screen.queryByRole("button", { name: "Mention a participant" }),
@@ -682,43 +710,42 @@ describe("Composer with bots that are not of the chat", () => {
     await user.type(field, "@");
     const list = screen.getByRole("listbox", { name: "Bots" });
     const others = within(list).getByRole("group", {
-      name: "Other bots · can read this chat",
+      name: "Other bots · reference only",
     });
     expect(
       within(others)
         .getAllByRole("option")
         .map((option) => option.textContent),
     ).toEqual(["Ada", "Ann"]);
-    expect(options()).toEqual(["Ada", "Ann"]);
-    await user.keyboard("{ArrowDown}{Enter}");
+    expect(options()).toEqual(["Scout", "Ada", "Ann"]);
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     expect(field).toHaveValue("@Ann ");
     expect(marks()).toEqual(["@Ann"]);
-    expect(onRecipient).toHaveBeenLastCalledWith(3);
-
-    // It answers with its own model, so none is sent.
+    expect(onRecipient).toHaveBeenLastCalledWith(1);
     await user.keyboard("look at this{Enter}");
     expect(engine.send).toHaveBeenCalledExactlyOnceWith(
       bot.sessionId,
       "@Ann look at this",
+      saved,
     );
     expect(onRecipient).toHaveBeenLastCalledWith(1);
   });
 
-  it("offers the own bot once a guest is named, which hides the model on a phone", async () => {
+  it("keeps the model on a phone while several bots are referenced", async () => {
     narrow();
     const { engine, field, onRecipient, user } = direct();
     expect(screen.getByRole("button", { name: "Fast model" })).toBeVisible();
     await user.type(field, "@Ada @");
-    expect(options()).toEqual(["Scout", "Ann"]);
+    expect(options()).toEqual(["Scout", "Ada", "Ann"]);
     await user.keyboard("{Enter}compare");
     expect(field).toHaveValue("@Ada @Scout compare");
-    expect(screen.queryByRole("button", { name: "Fast model" })).toBeNull();
-    // To several: no one bot whose model the chat could offer.
-    expect(onRecipient).toHaveBeenLastCalledWith(null);
+    expect(screen.getByRole("button", { name: "Fast model" })).toBeVisible();
+    expect(onRecipient).toHaveBeenLastCalledWith(1);
     await user.keyboard("{Enter}");
     expect(engine.send).toHaveBeenCalledExactlyOnceWith(
       bot.sessionId,
       "@Ada @Scout compare",
+      saved,
     );
   });
 
@@ -748,11 +775,88 @@ describe("Composer with bots that are not of the chat", () => {
       { id: 6, name: "Ada" },
     ]);
     await user.type(field, "@sc");
-    expect(options()).toEqual(["Scout (2)"]);
-    await user.keyboard("{Enter}hi{Enter}");
-    expect(engine.send).toHaveBeenLastCalledWith(bot.sessionId, "@#5 hi");
+    expect(options()).toEqual(["Scout (1)", "Scout (2)"]);
+    await user.keyboard("{ArrowDown}{Enter}hi{Enter}");
+    expect(engine.send).toHaveBeenLastCalledWith(
+      bot.sessionId,
+      "@#5 hi",
+      saved,
+    );
     await user.type(field, "@ad{ArrowDown}{Enter}hi{Enter}");
-    expect(engine.send).toHaveBeenLastCalledWith(bot.sessionId, "@#6 hi");
+    expect(engine.send).toHaveBeenLastCalledWith(
+      bot.sessionId,
+      "@#6 hi",
+      saved,
+    );
+  });
+
+  it("references inline and repeated bots without losing suffix text, drafts or model choice", async () => {
+    const { engine, field, onRecipient, user } = direct([
+      ...bots,
+      { id: 5, name: "Ada" },
+    ]);
+    const input = field as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "앞@뒤 내용" } });
+    input.setSelectionRange(2, 2);
+    fireEvent.select(input);
+    await user.click(screen.getByRole("option", { name: "Ada (2)" }));
+    expect(marked(input)).toBe("앞@Ada (2) |뒤 내용");
+    expect(marks()).toEqual(["@Ada (2)"]);
+    expect(onRecipient).toHaveBeenLastCalledWith(1);
+    await user.keyboard("@ad{ArrowDown}{Enter}");
+    expect(marked(input)).toBe("앞@Ada (2) @Ada (2) |뒤 내용");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      bot.sessionId,
+      "앞@#5 @#5 뒤 내용",
+      saved,
+    );
+  });
+
+  it("restores inline direct aliases from the wire draft and keeps the selected model", async () => {
+    const engine = engineWith();
+    const drafts = new Map([[bot.sessionId, "앞 @#5! 뒤"]]);
+    render(
+      <Composer
+        engine={engine}
+        bot={bot}
+        participants={participantsOf(1, [], [...bots, { id: 5, name: "Ada" }])}
+        drafts={drafts}
+        override={saved}
+        turn={0n}
+      />,
+    );
+    const field = screen.getByRole("textbox", { name: "Message" });
+    expect(field).toHaveValue("앞 @Ada (2)! 뒤");
+    expect(marks()).toEqual(["@Ada (2)"]);
+    expect(drafts.get(bot.sessionId)).toBe("앞 @#5! 뒤");
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Send message" }));
+    expect(engine.send).toHaveBeenCalledExactlyOnceWith(
+      bot.sessionId,
+      "앞 @#5! 뒤",
+      saved,
+    );
+  });
+
+  it("leaves @other command-looking references as prose and command arguments literal", async () => {
+    const { engine, field, user } = direct();
+    await user.type(field, "@Ann /run echo @Ada");
+    expect(screen.queryByRole("listbox", { name: "Commands" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(engine.send).toHaveBeenLastCalledWith(
+      bot.sessionId,
+      "@Ann /run echo @Ada",
+      saved,
+    );
+    await user.type(field, "@Scout /run echo @Ada");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(engine.send).toHaveBeenLastCalledWith(
+      bot.sessionId,
+      "@Scout /run echo @Ada",
+      saved,
+    );
   });
 
   it("lists a group's guests after everyone, which no quick pick reaches first", async () => {
@@ -1797,6 +1901,56 @@ describe("Composer sending", () => {
     fireEvent.blur(field);
     fireEvent.keyUp(field, { key: "Enter" });
     expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it("confirms an inline Korean IME mention before a later Enter selects it", () => {
+    const engine = engineWith();
+    render(
+      <Composer
+        engine={engine}
+        bot={bot}
+        participants={[scout, { id: 4, name: "테스트", label: "테스트" }]}
+        turn={0n}
+      />,
+    );
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox");
+    field.focus();
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "앞@텟 뒤" } });
+    field.setSelectionRange(3, 3);
+    fireEvent.select(field);
+    expect(screen.getByRole("option", { name: "테스트" })).toBeVisible();
+    fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+    fireEvent.compositionEnd(field, { data: "테" });
+    fireEvent.keyUp(field, { key: "Enter" });
+    expect(field).toHaveValue("앞@텟 뒤");
+    expect(engine.send).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(marked(field)).toBe("앞@테스트 |뒤");
+    expect(engine.send).not.toHaveBeenCalled();
+  });
+
+  it("allows an explicit inline mention pick during Korean composition without sending", async () => {
+    const user = userEvent.setup();
+    const engine = engineWith();
+    render(
+      <Composer
+        engine={engine}
+        bot={bot}
+        participants={[scout, { id: 4, name: "테스트", label: "테스트" }]}
+        turn={0n}
+      />,
+    );
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox");
+    field.focus();
+    fireEvent.compositionStart(field);
+    fireEvent.change(field, { target: { value: "앞@텟 뒤" } });
+    field.setSelectionRange(3, 3);
+    fireEvent.select(field);
+    await user.click(screen.getByRole("option", { name: "테스트" }));
+    expect(marked(field)).toBe("앞@테스트 |뒤");
+    expect(engine.send).not.toHaveBeenCalled();
+    expect(field).toHaveFocus();
   });
 
   it("uses Enter after committed Hangul to select an active mention, not send", () => {

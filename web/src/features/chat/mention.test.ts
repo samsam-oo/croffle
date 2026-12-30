@@ -106,7 +106,7 @@ describe("mentions in a group", () => {
     expect(recipientOf("@Annie hi", people)).toBeNull();
     expect(recipientOf("@#9 hi", people)).toBeNull();
     expect(recipientOf("@", people)).toBeNull();
-    expect(recipientOf("mail me@Ann", people)).toBe(scout);
+    expect(recipientOf("mail me@Ann", people)).toBe(ann);
   });
 
   it("refuses a name two participants share, as the engine does", () => {
@@ -126,8 +126,7 @@ describe("mentions in a group", () => {
     expect(recipientsOf("@Ann Lee\n@#3\thi", people)).toEqual([annLee, ann]);
     expect(recipientsOf("@Ann @Ann hi", people)).toEqual([ann]);
     expect(recipientsOf("@Ann\u3000@Scout hi", people)).toEqual([ann, scout]);
-    // A mention later in the message routes nothing.
-    expect(recipientsOf("@Ann hi @Scout", people)).toEqual([ann]);
+    expect(recipientsOf("@Ann hi @Scout", people)).toEqual([ann, scout]);
     expect(unmentioned("@Ann @#4 /run ls", people)).toBe(" /run ls");
   });
 
@@ -181,8 +180,16 @@ describe("the range of a leading mention", () => {
 
   it("is absent for anything but a mention of one participant", () => {
     expect(mentionRange("@Nobody hi", people)).toBeNull();
-    expect(mentionRange("@Ann, hi", people)).toBeNull();
-    expect(mentionRange("hi @Ann", people)).toBeNull();
+    expect(mentionRange("@Ann, hi", people)).toEqual({
+      start: 0,
+      end: 4,
+      label: "@Ann",
+    });
+    expect(mentionRange("hi @Ann", people)).toEqual({
+      start: 3,
+      end: 7,
+      label: "@Ann",
+    });
     expect(mentionRange("", people)).toBeNull();
   });
 
@@ -191,9 +198,11 @@ describe("the range of a leading mention", () => {
       { start: 1, end: 5, label: "@Ann" },
       { start: 6, end: 10, label: "@all" },
       { start: 12, end: 15, label: "@Ann Lee" },
+      { start: 19, end: 25, label: "@Scout" },
     ]);
     expect(mentionRanges("@Ann @Nobody @Scout hi", people)).toEqual([
       { start: 0, end: 4, label: "@Ann" },
+      { start: 13, end: 19, label: "@Scout" },
     ]);
   });
 });
@@ -221,13 +230,7 @@ describe("a draft and the message it sends", () => {
   });
 
   it("leaves everything else as typed", () => {
-    for (const text of [
-      "hi @Scout (2)",
-      "@#5 hi",
-      "@Scout (3) hi",
-      "@Scout (2)! hi",
-      "@Scout hi",
-    ]) {
+    for (const text of ["@#5 hi", "@Scout (3) hi", "@Scout hi"]) {
       expect(wireText(text, twins)).toBe(text);
     }
     // A numbered list after a name is the message, not part of the name.
@@ -236,7 +239,8 @@ describe("a draft and the message it sends", () => {
     );
     expect(wireText("@Scout (2) hi", undefined)).toBe("@Scout (2) hi");
     expect(shownMentions("@#5 hi", undefined)).toBe("@#5 hi");
-    expect(shownMentions("@#9 hi @#5", twins)).toBe("@#9 hi @#5");
+    expect(shownMentions("@#9 hi @#5", twins)).toBe("@#9 hi @Scout (2)");
+    expect(wireText("hi @Scout (2)!", twins)).toBe("hi @#5!");
   });
 
   it("reads a bot's own name before another's number", () => {
@@ -286,6 +290,80 @@ describe("a draft and the message it sends", () => {
   });
 });
 
+describe("references anywhere in prose", () => {
+  it.each([
+    ",",
+    "!",
+    "?",
+    ";",
+    ":",
+    "，",
+    "。",
+    "！",
+    "？",
+    "、",
+    ".",
+    "\u0085",
+    "\u3000",
+    "",
+  ])(
+    "routes and highlights before %j without requiring space before @",
+    (suffix) => {
+      const text = `한글@Ann Lee${suffix}`;
+      expect(recipientsOf(text, people)).toEqual([annLee]);
+      expect(mentionRanges(text, people)).toEqual([
+        { start: 2, end: 10, label: "@Ann Lee" },
+      ]);
+    },
+  );
+
+  it("does not match email domain prefixes or case-fold routing", () => {
+    for (const text of ["mail@Ann.com", "hi @ann", "hi @#3.com"]) {
+      expect(recipientsOf(text, people)).toEqual([scout]);
+      expect(mentionRanges(text, people)).toEqual([]);
+    }
+    expect(recipientsOf("앞@#4! 뒤 @all", people)).toEqual([
+      annLee,
+      scout,
+      ann,
+    ]);
+    expect(recipientsOf("hi @Nobody then @Ann", people)).toEqual([ann]);
+    expect(recipientsOf("@Nobody hi @Ann", people)).toBeNull();
+  });
+
+  it("keeps command arguments and inline command-looking prose intact", () => {
+    expect(recipientsOf("@Ann /run echo @Scout", people)).toEqual([ann]);
+    expect(recipientsOf("/run echo @Ann", people)).toEqual([scout]);
+    expect(wireText("/run echo @Scout (2)", twins)).toBe(
+      "/run echo @Scout (2)",
+    );
+    expect(unmentioned("먼저@Ann /run echo hi", people)).toBe(
+      "먼저@Ann /run echo hi",
+    );
+    expect(unmentioned("@Ann, /run echo hi", people)).toBe(
+      "@Ann, /run echo hi",
+    );
+    const direct = participantsOf(1, [], [scout, ann]);
+    expect(unmentioned("@Ann /run echo hi", direct)).toBe("@Ann /run echo hi");
+    expect(unmentioned("@Scout @Ann /run echo hi", direct)).toBe(
+      "@Scout @Ann /run echo hi",
+    );
+    expect(unmentioned("@Scout /run echo @Ann", direct)).toBe(
+      " /run echo @Ann",
+    );
+  });
+
+  it("completes before existing suffixes, preserves punctuation and follows Korean caret text", () => {
+    expect(complete("앞@|suffix 뒤", scout)).toBe("앞@Scout |suffix 뒤");
+    expect(complete("앞@|Ann 뒤", scout)).toBe("앞@Scout |Ann 뒤");
+    expect(complete("앞@A|nn, 뒤", scout)).toBe("앞@Scout |, 뒤");
+    expect(complete("앞@테|뒤", tester, [scout, tester])).toBe("앞@테스트 |뒤");
+    expect(suggest("앞@텟| 뒤", [scout, tester])).toEqual([tester]);
+    expect(wireText("앞 @Scout (2)! 뒤", twins)).toBe("앞 @#5! 뒤");
+    expect(shownMentions("앞 @#5! 뒤", twins)).toBe("앞 @Scout (2)! 뒤");
+  });
+});
+
 describe("participants of a group", () => {
   it("numbers shared names over all bots and never shows an ID", () => {
     const bots = [
@@ -332,7 +410,7 @@ describe("participants offered while a mention is typed", () => {
     expect(suggest("@A|nn @Scout")).toEqual([ann, annLee]);
     expect(suggest("@Ann @Scout |")).toBeNull();
     expect(suggest("@Ann |@Scout")).toBeNull();
-    expect(suggest("@Ann hi @|")).toBeNull();
+    expect(suggest("@Ann hi @|")).toEqual([scout, annLee, "all"]);
   });
 
   it("filters by any part of the name, ignoring case", () => {
@@ -378,13 +456,13 @@ describe("participants offered while a mention is typed", () => {
     expect(suggest("@Annie|")).toEqual([]);
   });
 
-  it("is absent with the caret before the `@`, on a later line, or mid-message", () => {
+  it("is absent before @ or after a mention's line, but works mid-message", () => {
     expect(suggest("|@Ann")).toBeNull();
     expect(suggest(" |@Ann")).toBeNull();
     expect(suggest("@Nobody\nhi|")).toBeNull();
     expect(suggest("@Ann\n|")).toBeNull();
-    expect(suggest("mail me@An|")).toBeNull();
-    expect(suggest("hi @|")).toBeNull();
+    expect(suggest("mail me@An|")).toEqual([ann, annLee]);
+    expect(suggest("hi @|")).toEqual([...people, "all"]);
     expect(suggest("|")).toBeNull();
   });
 
@@ -398,16 +476,16 @@ describe("completing a mention", () => {
   it("puts the mention and one space in place of the typed word", () => {
     expect(complete("@Sc|", scout)).toBe("@Scout |");
     expect(complete("@|", scout)).toBe("@Scout |");
-    expect(complete("  @sc|", scout)).toBe("@Scout |");
+    expect(complete("  @sc|", scout)).toBe("  @Scout |");
     expect(complete("@Ann L|", annLee)).toBe("@Ann Lee |");
     expect(complete("@테|", tester, [scout, tester])).toBe("@테스트 |");
   });
 
   it("keeps the rest of the draft when the start is edited", () => {
     expect(complete("@Sc| ship it", scout)).toBe("@Scout |ship it");
-    expect(complete("@A|nn  ship it", annLee)).toBe("@Ann Lee |ship it");
-    expect(complete("@Sc|xyz ship it", scout)).toBe("@Scout |ship it");
-    expect(complete("@Nob|ody ship it", scout)).toBe("@Scout |ship it");
+    expect(complete("@A|nn  ship it", annLee)).toBe("@Ann Lee | ship it");
+    expect(complete("@Sc|xyz ship it", scout)).toBe("@Scout |xyz ship it");
+    expect(complete("@Nob|ody ship it", scout)).toBe("@Scout |ody ship it");
     expect(complete("@Ann L|ee ship it", scout)).toBe("@Scout |ship it");
   });
 
@@ -448,7 +526,7 @@ describe("completing a mention", () => {
 
   it("puts `@all` in place of the leading mentions", () => {
     expect(complete("@Ann @Scout ship| it", "all")).toBe("@all |ship it");
-    expect(complete("@Ann @al|", "all")).toBe("@all |");
+    expect(complete("@Ann @al|", "all")).toBe("@Ann @all |");
     expect(complete("ship it|", "all")).toBe("@all |ship it");
   });
 
@@ -458,7 +536,7 @@ describe("completing a mention", () => {
     expect(complete("  |", scout)).toBe("@Scout |");
     expect(complete("@Nobody ship it|", scout)).toBe("@Scout |@Nobody ship it");
     expect(complete("|@Nobody ship it", scout)).toBe("@Scout |@Nobody ship it");
-    expect(complete("hi @An|", ann)).toBe('@"Ann" |hi @An');
+    expect(complete("hi @An|", ann)).toBe('hi @"Ann" |');
   });
 
   it("leaves mentions the caller can read back", () => {
@@ -487,21 +565,19 @@ describe("mentions of bots that are not of the chat", () => {
   const max = named(8, "Max");
   const group = [scout, max, visitor, lee];
 
-  it("names a guest in both kinds of chat, the longest name first", () => {
-    for (const list of [direct, group]) {
-      expect(recipientsOf("@Ann Lee hi", list)).toEqual([lee]);
-      expect(recipientsOf("@#3 hi", list)).toEqual([visitor]);
-      expect(recipientsOf("hi @Ann", list)).toEqual([list[0]]);
-      expect(unmentioned("@Ann /run ls", list)).toBe(" /run ls");
+  it("references another bot without changing a direct chat's respondent", () => {
+    for (const text of ["@Ann Lee hi", "@#3 hi", "hi @Ann"]) {
+      expect(recipientsOf(text, direct)).toEqual([own]);
     }
+    expect(recipientsOf("@Ann Lee hi", group)).toEqual([lee]);
+    expect(recipientsOf("@#3 hi", group)).toEqual([visitor]);
+    expect(recipientsOf("hi @Ann", group)).toEqual([visitor]);
+    expect(unmentioned("@Ann /run ls", direct)).toBe("@Ann /run ls");
+    expect(unmentioned("@Ann /run ls", group)).toBe(" /run ls");
   });
 
   it("starts the chat's own bot first, whatever the order", () => {
-    expect(recipientsOf("@Ann @Scout @Ann Lee hi", direct)).toEqual([
-      own,
-      visitor,
-      lee,
-    ]);
+    expect(recipientsOf("@Ann @Scout @Ann Lee hi", direct)).toEqual([own]);
     expect(recipientsOf("@Ann @Scout hi", group)).toEqual([visitor, scout]);
   });
 
@@ -512,8 +588,8 @@ describe("mentions of bots that are not of the chat", () => {
       expect(wireText(text, direct)).toBe(text);
       expect(mentionRanges(text, direct)).toEqual([]);
     }
-    expect(recipientsOf("@Ann @Nobody hi", direct)).toEqual([visitor]);
-    expect(unmentioned("@Ann @all hi", direct)).toBe(" @all hi");
+    expect(recipientsOf("@Ann @Nobody hi", direct)).toEqual([own]);
+    expect(unmentioned("@Ann @all hi", direct)).toBe("@Ann @all hi");
     expect(recipientsOf("@Ann @Nobody hi", group)).toBeNull();
   });
 
@@ -549,10 +625,10 @@ describe("mentions of bots that are not of the chat", () => {
     expect(wireText(`${mentionOf(all, list)} hi`, list)).toBe("@#9 hi");
   });
 
-  it("offers guests after the chat's bots, and the own bot once one is named", () => {
+  it("offers group guests last, and allows repeated direct references", () => {
     expect(suggest("@|", group)).toEqual([scout, max, "all", visitor, lee]);
-    expect(suggest("@|", direct)).toEqual([visitor, lee]);
-    expect(suggest("@Ann Lee @|", direct)).toEqual([own, visitor]);
+    expect(suggest("@|", direct)).toEqual([own, visitor, lee]);
+    expect(suggest("@Ann Lee @|", direct)).toEqual([own, visitor, lee]);
     // Text, so there is nothing to say about it.
     expect(suggest("@Nobody|", direct)).toBeNull();
     expect(suggest("@Nobody|", group)).toEqual([]);
@@ -560,15 +636,14 @@ describe("mentions of bots that are not of the chat", () => {
 
   it("tells who a message is to only where that is not plain", () => {
     expect(addresseesOf("hi", direct)).toBeNull();
-    expect(addresseesOf("@Ann @Scout hi", direct)).toBe("Scout, Ann");
+    expect(addresseesOf("@Ann @Scout hi", direct)).toBeNull();
     expect(addresseesOf("hi", group)).toBe("Scout");
   });
 
   it("goes by the bot the engine asked for a stored message", () => {
-    expect(readersOf("@Ann hi", 3n, direct)).toBe(direct);
+    expect(readersOf("@Ann hi", 3n, direct)).toBeUndefined();
     expect(readersOf("@Ann @Scout hi", 1n, direct)).toBe(direct);
-    // From before, from a connected app, or the guest was renamed.
-    expect(readersOf("@Ann hi", 1n, direct)).toBeUndefined();
+    expect(readersOf("@Ann hi", 1n, direct)).toBe(direct);
     expect(readersOf("@Bea hi", 3n, direct)).toBeUndefined();
     expect(readersOf("@Bea hi", 3n, group)).toBe(group);
   });

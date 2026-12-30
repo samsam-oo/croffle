@@ -303,9 +303,9 @@ async fn turns_of_any_cause_use_the_notes() {
 }
 
 /// The chats of a connected app and of a channel conversation have notes
-/// like the user's own, and a guest shares those of the chat it is named in.
+/// like the user's own. A direct reference still answers with its own bot.
 #[tokio::test(flavor = "multi_thread")]
-async fn chats_of_others_and_guests_have_notes_too() {
+async fn connected_chats_and_direct_references_keep_their_own_notes() {
     let env = Env::start("codex").await;
     for column in ["connected_app", "channel_only"] {
         let session = chat(&env, env.bot, &[]).await;
@@ -351,12 +351,13 @@ async fn chats_of_others_and_guests_have_notes_too() {
 
     env.bot("Bravo", "codex").await;
     run(&env, env.session, "only here", &[write(0, NOTE)]).await;
-    let calls = [read(), write(1, "- of a guest")];
+    let calls = [read(), write(1, "- from a reference")];
     let (answers, _) = run(&env, env.session, "@Bravo look", &calls).await;
-    assert!(env.prompt("codex").contains("<croffle-group>"));
+    assert!(!env.prompt("codex").contains("<croffle-group>"));
+    assert!(env.prompt("codex").contains("<croffle-mentions>"));
     assert!(env.prompt("codex").contains("<croffle-chat-notes>"));
     assert_eq!(answer(&answers[0]), notes(1, NOTE));
-    assert_eq!(answer(&answers[1]), notes(2, "- of a guest"));
+    assert_eq!(answer(&answers[1]), notes(2, "- from a reference"));
     env.finish().await;
 }
 

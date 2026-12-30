@@ -79,6 +79,7 @@ export default {
   "composer.mention.bots": "Bots",
   "composer.mention.everyone": "Everyone (@all)",
   "composer.mention.guests": "Other bots · can read this chat",
+  "composer.mention.references": "Other bots · reference only",
   "composer.mention.lead": "{name} (lead)",
   "composer.mention.none": "No matching participants",
   "composer.mention.participants": "Participants",

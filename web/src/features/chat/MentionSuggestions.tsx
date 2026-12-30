@@ -29,13 +29,18 @@ interface SuggestionProps<T> {
 }
 
 /**
- * Whom a leading `@` can mention, each with its avatar: the bots of the chat,
- * then the guests under a heading that says what naming one lets it do.
+ * Whom @ at the caret can mention, each with its avatar: chat bots first,
+ * then other bots under a heading that distinguishes references from guests.
  */
 export function MentionSuggestions({
   name = t("composer.mention.participants"),
+  references = false,
   ...props
-}: SuggestionProps<MentionTarget> & { readonly name?: string }) {
+}: SuggestionProps<MentionTarget> & {
+  readonly name?: string;
+  /** In a private direct chat mentions are references, not invitations. */
+  readonly references?: boolean;
+}) {
   if (props.options.length === 0) {
     return (
       <p
@@ -57,7 +62,14 @@ export function MentionSuggestions({
       section={
         guests === -1
           ? undefined
-          : { from: guests, heading: t("composer.mention.guests") }
+          : {
+              from: guests,
+              heading: t(
+                references
+                  ? "composer.mention.references"
+                  : "composer.mention.guests",
+              ),
+            }
       }
       iconOf={(target) =>
         target === "all" ? (

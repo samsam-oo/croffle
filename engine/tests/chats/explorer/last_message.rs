@@ -304,6 +304,12 @@ async fn a_node_action_shows_no_arguments() {
         (env.session, RISKY, "/run"),
         (env.session, long.as_str(), "/write@2"),
         (env.session, "why /run ls?", "why /run ls?"),
+        (
+            env.session,
+            "@Ada Lovelace /run ls",
+            "@Ada Lovelace /run ls",
+        ),
+        (env.session, "@croffle /run ls", "@croffle /run"),
         (room, "/read notes.txt", "/read"),
         (
             room,

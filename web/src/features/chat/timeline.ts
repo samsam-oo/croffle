@@ -9,6 +9,7 @@ import {
 import { parseResolved, type Resolved } from "./asking/resolved";
 import { Kept, KeptList } from "./kept";
 import {
+  draftAddresses,
   readersOf,
   recipientsOf,
   unmentioned,
@@ -1231,7 +1232,23 @@ function readLog(
         break;
       case "user": {
         const readers = readersOf(text, botId, participants);
-        const typed = unmentioned(text, readers);
+        // Stored direct messages addressed to another bot predate reference-
+        // only mentions. Read their commands using the recorded respondent,
+        // without interpreting a new own-bot reference as a guest command.
+        const legacy =
+          readers === undefined &&
+          participants?.[0]?.part === "own" &&
+          participants[0].id !== Number(botId)
+            ? draftAddresses(text, participants)
+            : null;
+        const typed =
+          legacy?.valid === true &&
+          legacy.tokens.length > 0 &&
+          legacy.tokens.every(
+            ({ target }) => target !== "all" && target.id === Number(botId),
+          )
+            ? text.slice(legacy.end)
+            : unmentioned(text, readers);
         channelCommand = parseChannelCommand(typed) !== null;
         // A node action goes to one bot; addressed to several, it is chat.
         const to =

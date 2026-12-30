@@ -55,8 +55,8 @@ export function BubbleQuote({ children }: { readonly children: ReactNode }) {
  * start of a Markdown text that is still being revealed; meanwhile the
  * bubble is marked busy, so assistive technology waits for the whole piece.
  * `writing` tells that more of the text may still come.
- * Each mention that starts the text and names one of `participants`, or all
- * of a group, shows by name, highlighted. The message a
+ * References anywhere in prose to `participants`, or all of a group, show
+ * by name, highlighted. The message a
  * link just opened (`linked`) has a ring around its bubble. The `quote` of
  * the message it answers stands at the top of the bubble.
  */
@@ -66,6 +66,7 @@ export function MessageText({
   length,
   writing,
   participants,
+  allMentions = true,
   linked = false,
   quote,
   className,
@@ -77,8 +78,10 @@ export function MessageText({
   readonly length?: number;
   /** Whether more text may still come; not when left out. */
   readonly writing?: boolean;
-  /** Whom its leading mentions can name; left out where they are text. */
+  /** Whom references can name; left out where mentions are literal. */
   readonly participants?: readonly Participant[] | undefined;
+  /** False in single-recipient shared rooms, where @all stays literal. */
+  readonly allMentions?: boolean;
   /** Marks the message a link just opened. */
   readonly linked?: boolean;
   /** A ReplyQuote. */
@@ -102,8 +105,8 @@ export function MessageText({
     () =>
       literal || participants === undefined
         ? undefined
-        : kept.of(mentionRanges(text, participants)),
-    [kept, literal, participants, text],
+        : kept.of(mentionRanges(text, participants, allMentions)),
+    [kept, literal, participants, allMentions, text],
   );
   const revealing = length !== undefined && length < text.length;
   return (

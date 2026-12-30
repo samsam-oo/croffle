@@ -241,7 +241,7 @@ describe("answering a post", () => {
     const request = {
       op: "send",
       room: "room",
-      text: "Who comes?",
+      text: "@Echo Who comes?",
       target: "kai",
       target_bot: 2,
       via_bot: false,
@@ -253,7 +253,10 @@ describe("answering a post", () => {
 
     const sent = within(log).getByRole("article", { name: "You" });
     expect(bubble("Who comes?")).toHaveTextContent("KaiLunch at noon?");
-    const own = post("lea", "Who comes?", { target: "kai", target_bot: 2 });
+    const own = post("lea", "@Echo Who comes?", {
+      target: "kai",
+      target_bot: 2,
+    });
     show([lunch, own], undefined, {
       replies: true,
       quotes: new Map([[own.id, lunch.id]]),
@@ -351,9 +354,12 @@ describe("writing in a chat between people", () => {
     const { user, field } = open([]);
     await user.type(field(), "@Echo and @Scout");
     const marks = document.querySelectorAll(".mention-highlight");
-    expect([...marks].map((mark) => mark.textContent)).toEqual(["@Echo"]);
+    expect([...marks].map((mark) => mark.textContent)).toEqual([
+      "@Echo",
+      "@Scout",
+    ]);
     expect(field()).toHaveAccessibleDescription(
-      "Asking Echo (Kai) · Visible to everyone",
+      "Asking Echo (Kai), Scout (Kai) · Visible to everyone",
     );
   });
 

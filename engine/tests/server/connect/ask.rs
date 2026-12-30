@@ -810,42 +810,39 @@ async fn a_connected_app_can_have_the_bot_rename_itself() {
     env.finish(&[&client.access, TOKEN_A]).await;
 }
 
-/// A leading `@` names bots in the chat of an app as in any one-to-one chat,
-/// for the app and for the user who writes there. The app gets the reply of
-/// the bot it named, and of several each one's, also when one of them fails.
+/// App and paired-user messages keep the connection's bot, with referenced
+/// identities as data and no disclosure to another provider.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_mention_in_an_apps_chat_names_other_bots() {
+async fn a_mention_in_an_apps_chat_is_only_a_reference() {
     let env = Env::start().await;
     let (first, second) = (env.account(TOKEN_A).await, env.account(TOKEN_B).await);
     env.answer_with(env.alpha, &[first]).await;
     env.answer_with(env.bravo, &[second]).await;
     let client = env.connect(env.alpha, &CHAT).await;
     let mut app = App::open(&env).await;
-    let one = env.ask(&client.access, "@Bravo what do you think?").await;
-    assert_eq!(one.text, "Hello from bravo");
-    let log = env.log(one.session).await;
-    assert!(log.iter().all(|event| event.bot_id == env.bravo), "{log:?}");
-    app.say(one.session, "@Bravo and you?").await;
-    assert_eq!(app.shown("assistant").await.bot_id, env.bravo);
-
-    let both = env.ask(&client.access, "@Bravo @Alpha and together?").await;
-    assert_eq!(
-        both.text,
-        "Alpha:\nHello from alpha\n\nBravo:\nHello from bravo"
-    );
-    env.fakes.plan("claude", TOKEN_B, "broken");
-    let one = env.ask(&client.access, "@Bravo @Alpha again?").await;
-    assert_eq!(one.text, "Alpha:\nHello from alpha\n\nBravo: (no reply)");
-    env.fakes.plan("claude", TOKEN_A, "broken");
-    let none = env
-        .try_ask(&client.access, "@Bravo @Alpha once more?")
-        .await;
-    let none = none.expect_err("nobody replied");
-    assert!(none.starts_with("unavailable"), "{none}");
-    // What names nobody is text.
-    env.fakes.plan("claude", TOKEN_A, "reply");
-    let text = env.ask(&client.access, "@Nobody hi").await;
-    assert_eq!(text.text, "Hello from alpha");
+    for text in [
+        "@Bravo what do you think?".to_owned(),
+        format!("앞말@#{}, 그리고 @Bravo!", env.bravo),
+        "@Bravo /run ls".to_owned(),
+        "@Bravo @Alpha and together?".to_owned(),
+        "@Nobody hi".to_owned(),
+    ] {
+        let answer = env.ask(&client.access, &text).await;
+        assert_eq!(answer.text, "Hello from alpha");
+        let log = env.log(answer.session).await;
+        assert!(log.iter().all(|event| event.bot_id == env.alpha), "{log:?}");
+        let record = env.fakes.record("turn-claude-alpha");
+        let prompt: Value = serde_json::from_str(record.trim()).expect("JSON turn");
+        let prompt = prompt["message"]["content"].as_str().expect("text");
+        assert!(prompt.ends_with(&text), "{prompt}");
+        if text.contains("@Bravo") {
+            assert!(prompt.contains("croffle-mentions"), "{prompt}");
+        }
+    }
+    let one = env.ask(&client.access, "@Bravo again?").await;
+    app.say(one.session, "inline @Bravo and you?").await;
+    assert_eq!(app.shown("assistant").await.bot_id, env.alpha);
+    assert_eq!(env.fakes.record("turn-claude-bravo"), "");
     drop(app);
     env.finish(&[&client.access, TOKEN_A, TOKEN_B]).await;
 }

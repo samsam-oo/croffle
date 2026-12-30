@@ -300,13 +300,13 @@ export function Composer({
   /** Only for an existing direct chat. Null until its AI choices are known. */
   readonly contextAccounts?: ReadonlyMap<number, string> | null | undefined;
   /**
-   * What a message asks for instead of the bot's saved first step; never
-   * given in a group, and never sent with a message that names a guest.
+   * What a direct message asks for instead of its bot's saved first step.
+   * References never change that choice. Never given in a group.
    */
   readonly override?: ModelOverride | undefined;
   /**
-   * Told the ID of the bot the draft is to whenever it changes: the one its
-   * leading mention names, else `bot`; null while it is to several.
+   * Told the ID of the bot the draft is to: always the own bot in a direct
+   * chat, otherwise the addressed group bot; null while several answer.
    */
   readonly onRecipient?: ((id: number | null) => void) | undefined;
   /**
@@ -413,7 +413,7 @@ export function Composer({
       ? undefined
       : recipientsOf(message, participants);
   const several = (recipients?.length ?? 0) > 1;
-  // Guests answer with their saved models, so the engine takes no choice.
+  // Group guests use saved models. Direct references never select guests.
   const guests = recipients?.some(isGuest) === true;
   const choice = guests ? undefined : override;
   const contextShown = contextAccounts !== undefined && !guests;
@@ -520,11 +520,10 @@ export function Composer({
           : mentionSuggestions(text, caret, participants))
       );
     },
-    // Only in direct chats for a possible command or mention.
+    // Commands stay leading-only; references follow the caret anywhere.
     follows: (written, caret) =>
-      group ||
-      (caret === written.length && /^[ \t]*\//u.test(written)) ||
-      (participants !== undefined && /^\p{White_Space}*@/u.test(written)),
+      participants !== undefined ||
+      (caret === written.length && /^[ \t]*\//u.test(written)),
     initial: (options) => options.findIndex((option) => option !== "all"),
     tabPicks: isCommand,
     complete: (target, caret) => {
@@ -1075,6 +1074,7 @@ export function Composer({
           />
         ) : targets !== null ? (
           <MentionSuggestions
+            references={participants !== undefined && oneToOne(participants)}
             {...field.listProps}
             name={t(
               group ? "composer.mention.participants" : "composer.mention.bots",
