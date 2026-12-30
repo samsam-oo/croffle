@@ -100,6 +100,14 @@ tied to a single bot: one node holds separate sessions for several bots.
   command and output are not. Stop in the app starts no turn. Migration `0169`.
   Needs only a new engine. Not tried with a real AI model, node or phone.
 
+- **Hidden chats** (owner-directed 2026-12-30; details drafted in proposed
+  [0360](docs/adr/0360-hidden-chats.md)): a private chat can go on out of the chat
+  list, unread counts and reply alerts, by hand or when a connected app or a bot
+  starts it with `hidden`. It is no secret: Settings lists it and search finds it.
+  Approvals, questions and failures still reach the user. The user's own message
+  shows it again; schedules don't. Hidden work between two bots has a chat of its
+  own. "Hide chats of apps and bots" is off by default. Migration `0162`.
+
 - **[Vault and secure forms](README.md#vault-and-secure-forms)** (proposed
   [0237](docs/adr/0237-vault-and-secure-forms.md),
   [0238](docs/adr/0238-vault-lock-and-browser-approvals.md),
