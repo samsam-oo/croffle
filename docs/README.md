@@ -637,6 +637,7 @@ the project owner has not accepted yet; it is not a requirement.
 | [0365](adr/0365-edit-and-take-back-messages.md) | Edit and take back messages | proposed; the look, files staying and undo owner-directed 2026-12-30; events, view and sessions drafted. Amends 0003, 0191 and 0362 in part |
 | [0366](adr/0366-background-commands-in-the-app.md) | Background commands in the app | proposed; the look, Stop and names owner-directed 2026-12-30; events, API, limits and which chat drafted. Amends 0303 in part |
 | [0367](adr/0367-a-new-browser-view.md) | A new browser view | proposed; design approved as pictures, beside the chat on a desktop and no phone-sized page owner-directed 2026-12-30; messages, limits, menu and all other details drafted; amends 0043, 0079, 0082 and 0305 in part; not verified on real phones or in the native apps |
+| [0371](adr/0371-four-engine-test-binaries.md) | Four engine test binaries | proposed; splitting the tests by area and keeping the engine crate whole owner-directed 2026-12-30; the four areas and the shared helpers drafted |
 
 ## Adding an ADR
 
